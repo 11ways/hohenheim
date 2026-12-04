@@ -24,7 +24,8 @@ import java.util.Map;
  */
 public final class SystemUsers {
 
-    private static final String SAFE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+    /** The PATH every child of this controller runs with, and the one a server's programs are looked up on. */
+    public static final String SAFE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
     private SystemUsers() {}
 

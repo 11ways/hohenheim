@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.host.HostKeys;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.protoblast.server.process.ProcessOutcome;
 import be.elevenways.protoblast.server.process.Subprocess;
 import be.elevenways.protoblast.server.process.Termination;
@@ -85,7 +86,7 @@ public interface NftRunner {
                 @Override
                 public @NonNull Result run(@NonNull List<String> args, @Nullable String stdin) {
                     HelperCall call = HelperCall.of(args, stdin);
-                    StringBuilder legacy = new StringBuilder("sudo -n -- nft");
+                    StringBuilder legacy = new StringBuilder("sudo -n -- " + ServerPrograms.NFT.command());
                     for (String arg : args) {
                         legacy.append(' ').append(HostShell.quote(arg));
                     }
@@ -201,7 +202,8 @@ public interface NftRunner {
                 // the legacy grant when it installed the helper.
                 case TOO_OLD -> new Result(1, "", PrivilegedHelper.TOO_OLD);
                 case LEGACY -> {
-                    List<String> argv = new ArrayList<>(List.of("/usr/bin/sudo", "-n", "--", "nft"));
+                    List<String> argv = new ArrayList<>(List.of("/usr/bin/sudo", "-n", "--",
+                        ServerPrograms.NFT.command()));
                     argv.addAll(nftArgs);
                     yield Result.of(argv, stdin, COMMAND_TIMEOUT_SECONDS);
                 }

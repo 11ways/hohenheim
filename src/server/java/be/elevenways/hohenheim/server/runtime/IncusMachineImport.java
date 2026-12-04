@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.IncusPools;
+import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusTransport;
@@ -95,7 +96,7 @@ public final class IncusMachineImport {
     public enum Format {
 
         /** A vzdump container archive compressed with zstd, the Proxmox default. */
-        ZSTD_TAR("zstd -dc --"),
+        ZSTD_TAR(ServerPrograms.ZSTD.command() + " -dc --"),
 
         /** A vzdump container archive compressed with gzip. */
         GZIP_TAR("gzip -dc --"),
@@ -387,13 +388,14 @@ public final class IncusMachineImport {
      */
     private @NonNull Stated requireVzdump(@NonNull Format format, @NonNull String real, @NonNull String serverName)
             throws IOException {
-        String script = (format == Format.ZSTD_TAR ? "command -v zstd >/dev/null || { echo nozstd; exit 0; }\n" : "")
+        String script = (format == Format.ZSTD_TAR ? "command -v " + ServerPrograms.ZSTD.command()
+            + " >/dev/null || { echo nozstd; exit 0; }\n" : "")
             + format.reader + " " + HostShell.quote(real) + " 2>/dev/null | head -c " + FIRST_ENTRY_BYTES
             + " | base64 -w0; echo\n";
         String text = this.shell.run(script).text().trim();
         if ("nozstd".equals(text)) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("import_needs_zstd")
-                .withArg("server", serverName));
+            throw Violations.ofForm(ServerPrograms.missingWords(ServerPrograms.ZSTD, ServerPrograms.nameOf(serverName),
+                HohenheimMicrocopy.HOST_PROGRAM.of("so_zstd_import")));
         }
         byte[] start;
         try {

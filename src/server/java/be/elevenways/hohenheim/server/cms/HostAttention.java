@@ -23,6 +23,10 @@ import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostStorage;
 import be.elevenways.hohenheim.server.host.StorageDevice;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
+import be.elevenways.hohenheim.server.host.ProgramUse;
+import be.elevenways.hohenheim.server.host.ServerProgram;
+import be.elevenways.hohenheim.server.host.ServerProgramCheck;
+import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.protoblast.common.platform.PlatformSeam;
@@ -31,7 +35,10 @@ import be.elevenways.hohenheim.server.task.VerifyWorkloadIsolation;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.server.page.SettingsPage;
+import be.elevenways.zenit.cms.common.resource.HeldRecords.Holder;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.routing.RouteTarget;
+import be.elevenways.zenit.server.peer.KeptRow;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.task.TaskStatus;
 import be.elevenways.zenit.common.task.orm.SystemTaskHistoryModel;
@@ -161,6 +168,51 @@ public final class HostAttention {
                     .about(AttentionSubject.host(id), null));
             });
         }
+    }
+
+    /**
+     * Every program a server lacks that something configured there needs ({@link ServerProgramCheck}): one item per
+     * program and server, naming what is refused without it and that the installer brings it. A missing program
+     * nothing there needs yet raises nothing; the server's page says it. The servers this one manages are read off
+     * their kept records, with what needed it as each server judged it when it was checked.
+     */
+    public static void programsMissing(@NonNull List<AttentionItem> items) {
+        for (Row server : Models.get(HostModel.class).find().all()) {
+            ServerProgramCheck.Stored stored = ServerProgramCheck.storedOf(server);
+            if (stored == null || stored.missing().isEmpty()) {
+                continue;
+            }
+            int id = server.get(HostModel.ID);
+            ServerProgramCheck.neededNow(server, stored.missing()).forEach((program, uses) -> items.add(
+                programItem(program, uses, ServerPrograms.nameOf(server), CmsRoutes.open(ADMIN, HohenheimSlugs.HOSTS,
+                    id), HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_host")).about(AttentionSubject.host(id),
+                    null)));
+        }
+        for (KeptRow kept : ClusterLists.rows(Models.get(HostModel.class), HostModel.MODEL_ID)) {
+            ServerProgramCheck.Stored stored = kept.readable() ? ServerProgramCheck.storedOf(kept) : null;
+            Holder holder = ClusterLists.holderOf(kept);
+            if (stored == null || stored.missing().isEmpty() || holder == null) {
+                continue;
+            }
+            // A managed server's own machine is its "local" row there: it is named as the server it is.
+            String name = HostModel.LOCAL_HOST_NAME.equals(kept.get(HostModel.NAME)) ? holder.name()
+                : String.valueOf((Object) kept.get(HostModel.NAME));
+            ServerProgramCheck.neededAsTold(stored).forEach((program, uses) -> items.add(programItem(program, uses,
+                name, CmsRoutes.list(ADMIN, HohenheimSlugs.SERVERS),
+                HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_linked_servers"))));
+        }
+    }
+
+    /** @return the item of one missing program something needs on the server named {@code server} */
+    private static @NonNull AttentionItem programItem(@NonNull ServerProgram program, @NonNull List<ProgramUse> uses,
+                                                      @NonNull String server, @NonNull RouteTarget target,
+                                                      @NonNull Microcopy action) {
+        return item(AttentionSeverity.WARNING, "server",
+            HohenheimMicrocopy.HOST_PROGRAM.of("missing_title").withArg("program", program.command())
+                .withArg("server", server),
+            HohenheimMicrocopy.HOST_PROGRAM.of("missing_detail").withArg("refused", ServerProgramCheck.refusedBy(uses))
+                .withArg("server", server),
+            target, action);
     }
 
     /**

@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.server.build.SandboxedBuilds;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -259,7 +260,7 @@ public final class RuntimeImages {
 
         HostShell shell = HostShell.forHost(server);
 
-        HostShell.Result present = shell.run("incus image info " + HostShell.quote(alias)
+        HostShell.Result present = shell.run(ServerPrograms.INCUS.command() + " image info " + HostShell.quote(alias)
             + " >/dev/null 2>&1");
 
         if (present.ok()) {
@@ -292,10 +293,11 @@ public final class RuntimeImages {
         Blast.log("RUNTIME IMAGE:", alias, "is not in the Incus store on", serverName,
             "- converting it there");
 
-        if (!shell.run("command -v docker >/dev/null 2>&1").ok()) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("runtime_image_no_builder")
-                .withArg("name", String.valueOf((Object) image.get(RuntimeImageModel.NAME)))
-                .withArg("host", serverName));
+        if (ServerPrograms.missing(shell, ServerPrograms.DOCKER)) {
+            throw Violations.ofForm(ServerPrograms.missingWords(ServerPrograms.DOCKER,
+                ServerPrograms.nameOf(serverName),
+                HohenheimMicrocopy.HOST_PROGRAM.of("so_runtime_image")
+                    .withArg("name", String.valueOf((Object) image.get(RuntimeImageModel.NAME)))));
         }
 
         String dockerReference = referenceFor(image, HostModel.RUNTIME_DOCKER);
@@ -310,16 +312,19 @@ public final class RuntimeImages {
                 + "trap 'rm -rf \"$tmp\"' EXIT\n"
                 + "mkdir -p \"$tmp/ctx\"\n"
                 + shipContext(context)
-                + "docker build -q -t " + HostShell.quote(dockerReference) + " \"$tmp/ctx\"\n"
-                + "cid=$(docker create " + HostShell.quote(dockerReference) + " /bin/true)\n"
-                + "docker export \"$cid\" | gzip > \"$tmp/rootfs.tar.gz\"\n"
-                + "docker rm \"$cid\" >/dev/null\n"
+                + ServerPrograms.DOCKER.command() + " build -q -t " + HostShell.quote(dockerReference)
+                + " \"$tmp/ctx\"\n"
+                + "cid=$(" + ServerPrograms.DOCKER.command() + " create " + HostShell.quote(dockerReference)
+                + " /bin/true)\n"
+                + ServerPrograms.DOCKER.command() + " export \"$cid\" | gzip > \"$tmp/rootfs.tar.gz\"\n"
+                + ServerPrograms.DOCKER.command() + " rm \"$cid\" >/dev/null\n"
                 + "printf 'architecture: %s\\ncreation_date: %s\\nproperties:\\n"
                 + "  description: %s\\n  os: hohenheim\\n  release: runtime\\n' "
                 + "\"$(uname -m)\" \"$(date +%s)\" " + HostShell.quote(description)
                 + " > \"$tmp/metadata.yaml\"\n"
                 + "tar -C \"$tmp\" -czf \"$tmp/metadata.tar.gz\" metadata.yaml\n"
-                + "incus image import \"$tmp/metadata.tar.gz\" \"$tmp/rootfs.tar.gz\" --alias "
+                + ServerPrograms.INCUS.command() + " image import \"$tmp/metadata.tar.gz\" \"$tmp/rootfs.tar.gz\""
+                + " --alias "
                 + HostShell.quote(alias) + "\n";
 
             HostShell.Result imported = shell.run(script, HOST_TIMEOUT_SECONDS);

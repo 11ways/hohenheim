@@ -83,4 +83,7 @@ public interface VolumeBackendKind extends VolumeBackend {
     default @Nullable String accountingCommand(@NonNull String root) {
         return null;
     }
+
+    /** @return the programs its operations run on the server ({@link ServerPrograms}), beside Debian's own */
+    @NonNull List<ServerProgram> programs();
 }

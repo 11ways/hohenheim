@@ -13087,10 +13087,6 @@
     "text": "Host '{$name}' delegeert geen subuid-bereik aan root, dus geen enkele onbevoorrechte container erop kan gemapt worden en een workspace kan zijn datamap niet bezitten.",
     "scope": "violations"
   },
-  "runtime_image_no_builder": {
-    "text": "Runtime-image '{$name}' kan niet voorbereid worden op host '{$host}': een Incus-host met workspaces heeft ook Docker nodig, want dat bouwt de rootfs waaruit de image geïmporteerd wordt.",
-    "scope": "violations"
-  },
   "expose": {
     "text": "Publiceren",
     "scope": "instance"
@@ -23033,10 +23029,6 @@
     "text": "{$path} ligt niet in een opslagruimte van server '{$server}'. Zet het bestand in een van zijn opslagruimtes: {$areas}.",
     "scope": "violations"
   },
-  "import_needs_zstd": {
-    "text": "Server '{$server}' kan geen zstd-archief lezen: zstd is daar niet geinstalleerd. Installeer het (apt install zstd) en probeer het opnieuw.",
-    "scope": "violations"
-  },
   "import_lzo": {
     "text": "{$path} is gecomprimeerd met LZO, dat Hohenheim niet kan importeren. Pak het eerst opnieuw in met zstd: lzop -dc BESTAND | zstd -o BESTAND.tar.zst",
     "scope": "violations"
@@ -23719,5 +23711,60 @@
   "disk_pool_confirm": [{"text": "Deze wissen", "scope": "hohenheim_field"}, {"text": "De schijven die iets bevatten, op serienummer, genoemd om ze te laten wissen.", "scope": "help"}],
   "mcp_tool_host_pool_set": {"text": "Maakt een schijfpool van de schijven van een server: name, drives op serienummer (minstens vier, elk bij de installatie toegestaan), confirm met de schijven die iets bevatten. Het wist de schijven, bouwt de eerste delen als RAID 6 met schrijfjournalen, maakt een Btrfs-volume, koppelt het op /srv/pool/<name> en registreert het als opslaggebied; het loopt op de achtergrond, lees de run. Met preview true beoordeelt het alleen dezelfde argumenten en antwoordt het plan (bruikbaar, bescherming, wat wacht en waarom, het deel van de snelle schijven) of elke reden waarom hij geweigerd wordt, zonder iets aan te raken.", "scope": "hohenheim"},
   "mcp_pool_preview": {"text": "Beoordeel de pool alleen en antwoord zijn plan of elke reden waarom hij geweigerd wordt; er wordt niets aangeraakt.", "scope": "hohenheim"},
-  "pool_sentence": {"text": "{$words}.", "scope": "disk_pool"}
+  "pool_sentence": {"text": "{$words}.", "scope": "disk_pool"},
+  "unasked_ping_missing": {"text": "Kan van hieruit niet gevraagd worden: ping is niet geinstalleerd op deze server", "scope": "outside_check"},
+  "host_program_missing": {"text": "Een programma dat hiervoor nodig is, is niet geinstalleerd op de server", "scope": "violations"},
+  "refusal": {"text": "{$program} is niet geinstalleerd op {$server}, dus {$consequence}. Voer de installer van deze build opnieuw uit op {$server}.", "scope": "host_program"},
+  "so_checkout": {"text": "kan de broncode niet worden opgehaald", "scope": "host_program"},
+  "so_key_scan": {"text": "kunnen de sleutels die een server aanbiedt niet worden gelezen", "scope": "host_program"},
+  "so_ssh_key": {"text": "kan er geen SSH-sleutel voor een server worden gemaakt", "scope": "host_program"},
+  "so_incus_certificate": {"text": "kan er geen clientcertificaat voor een Incus-server worden gemaakt", "scope": "host_program"},
+  "so_runtime_image": {"text": "kan de runtime-image {$name} daar niet worden gebouwd", "scope": "host_program"},
+  "so_zstd_import": {"text": "kan een met zstd gecomprimeerde back-up daar niet worden gelezen", "scope": "host_program"},
+  "missing_title": {"text": "{$program} is niet geinstalleerd op {$server}", "scope": "host_program"},
+  "missing_detail": {"text": "{$refused}. Voer de installer van deze build opnieuw uit op {$server}.", "scope": "host_program"},
+  "joined": {"text": "{$first}. {$then}", "scope": "host_program"},
+  "listed": {"text": "{$first}, {$then}", "scope": "host_program"},
+  "refused_unknown": {"text": "Wat het daar nodig heeft, wordt geweigerd", "scope": "host_program"},
+  "fact_label": {"text": "Niet geinstalleerd", "scope": "host_program"},
+  "missing_fact": {"text": "{$programs}", "scope": "host_program"},
+  "read_all_present": {"text": "geen programma dat het nodig heeft of dat de installer altijd meebrengt, ontbreekt", "scope": "host_program"},
+  "read_missing": {"text": "niet geinstalleerd (pakket {$package}); nodig voor {$needed}", "scope": "host_program"},
+  "read_missing_unneeded": {"text": "niet geinstalleerd (pakket {$package}); niets daar heeft het al nodig", "scope": "host_program"},
+  "use_git_builds": {"text": "bouwen vanuit een Git-repository", "scope": "host_program"},
+  "refused_git_builds": {"text": "Bouwen vanuit een Git-repository wordt geweigerd", "scope": "host_program"},
+  "use_ssh_servers": {"text": "servers bereiken over SSH", "scope": "host_program"},
+  "refused_ssh_servers": {"text": "Servers die over SSH bereikt worden, kunnen niet bereikt of ingeschreven worden", "scope": "host_program"},
+  "use_ssh_git": {"text": "SSH-Git-verbindingen", "scope": "host_program"},
+  "refused_ssh_git": {"text": "SSH-Git-verbindingen kunnen hun repository's niet bereiken", "scope": "host_program"},
+  "use_incus_https": {"text": "een Incus-server vertrouwen die over HTTPS bereikt wordt", "scope": "host_program"},
+  "refused_incus_https": {"text": "Een Incus-server die over HTTPS bereikt wordt, krijgt geen clientcertificaat", "scope": "host_program"},
+  "use_outside_ping": {"text": "controles van een machine die alleen op een ping antwoordt", "scope": "host_program"},
+  "refused_outside_ping": {"text": "Een machine die alleen op een ping antwoordt, wordt niet gecontroleerd", "scope": "host_program"},
+  "use_ssh_watch": {"text": "SSH-brute-force blokkeren", "scope": "host_program"},
+  "refused_ssh_watch": {"text": "SSH-brute-force wordt niet geblokkeerd", "scope": "host_program"},
+  "use_firewall": {"text": "blokkades en firewallregels per app", "scope": "host_program"},
+  "refused_firewall": {"text": "Blokkades en firewallregels worden niet toegepast", "scope": "host_program"},
+  "use_privileged": {"text": "rootwerk via de bevoorrechte helper", "scope": "host_program"},
+  "refused_privileged": {"text": "Mappen, blokkades en schijfuitlezingen die root nodig hebben, worden geweigerd", "scope": "host_program"},
+  "use_storage_areas": {"text": "app-mappen op zijn opslaggebieden", "scope": "host_program"},
+  "refused_storage_areas": {"text": "App-mappen kunnen daar niet gemaakt of gewijzigd worden", "scope": "host_program"},
+  "use_drive_health": {"text": "schijfgezondheid", "scope": "host_program"},
+  "refused_drive_health": {"text": "De gezondheid van zijn schijven wordt niet uitgelezen", "scope": "host_program"},
+  "use_drive_holdings": {"text": "uitlezen wat een schijf bevat", "scope": "host_program"},
+  "refused_drive_holdings": {"text": "LVM-volumes op zijn schijven worden niet benoemd", "scope": "host_program"},
+  "use_docker_runtime": {"text": "de Docker-runtime", "scope": "host_program"},
+  "refused_docker_runtime": {"text": "Apps op Docker kunnen daar niet draaien", "scope": "host_program"},
+  "use_docker_over_ssh": {"text": "Docker bereikt over SSH", "scope": "host_program"},
+  "refused_docker_over_ssh": {"text": "Zijn Docker kan niet bereikt worden", "scope": "host_program"},
+  "use_incus_images": {"text": "runtime-images op Incus", "scope": "host_program"},
+  "refused_incus_images": {"text": "Workspaces daar krijgen geen runtime-image", "scope": "host_program"},
+  "use_machine_import": {"text": "een machineback-up importeren", "scope": "host_program"},
+  "refused_machine_import": {"text": "Een met zstd gecomprimeerde machineback-up kan daar niet geimporteerd worden", "scope": "host_program"},
+  "use_port_probes": {"text": "de gepubliceerde poorten van een app controleren", "scope": "host_program"},
+  "refused_port_probes": {"text": "De gepubliceerde poorten van zijn apps worden niet gecontroleerd", "scope": "host_program"},
+  "use_operator": {"text": "de installer en uw eigen blik op de server", "scope": "host_program"},
+  "refused_operator": {"text": "Niets in Hohenheim wordt geweigerd", "scope": "host_program"},
+  "use_disk_pools": {"text": "een schijfpool maken en bijhouden", "scope": "host_program"},
+  "refused_disk_pools": {"text": "Zijn schijfpool kan niet gemaakt, uitgebreid of weer samengesteld worden", "scope": "host_program"}
 }

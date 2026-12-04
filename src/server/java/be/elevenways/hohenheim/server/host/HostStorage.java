@@ -32,6 +32,9 @@ import java.util.Set;
  * and is itself the reading "did not answer in time". The latch of each device's alerts is {@link HostAlerts}: only a
  * state a source judged now moves it, so not known never re-alerts and never swallows a recovery.
  *
+ * AIDEV-NOTE: this read is the heartbeat's one round trip to a server's own machine, so the drive inventory and the
+ * programs check ({@link ServerProgramCheck}) ride it as parts of their own rather than as a second process per beat.
+ *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -87,33 +90,53 @@ public final class HostStorage {
     /**
      * One read of every source.
      *
-     * @param answers each registered source's answer, by its id
-     * @param drives  every whole disk the inventory read ({@link HostDrives}), null when it could not be read
+     * @param answers  each registered source's answer, by its id
+     * @param drives   every whole disk the inventory read ({@link HostDrives}), null when it could not be read
+     * @param programs per command asked ({@link ServerProgramCheck}) whether the server has it, null when none was
+     *                 asked or the check did not answer
      */
-    public record Read(@NonNull Map<Identifier, Answer> answers, @Nullable List<HostDrives.Listed> drives) {
+    public record Read(@NonNull Map<Identifier, Answer> answers, @Nullable List<HostDrives.Listed> drives,
+                       @Nullable Map<String, Boolean> programs) {
+
+        /** A read that asked for no program (a drive inventory read on its own). */
+        public Read(@NonNull Map<Identifier, Answer> answers, @Nullable List<HostDrives.Listed> drives) {
+            this(answers, drives, null);
+        }
     }
 
     private HostStorage() {
     }
 
     /**
-     * Reads the named host's storage health now, outside any transaction.
+     * Reads the named host's storage health and its programs now, outside any transaction.
      *
      * @return the read, null when the host is unknown, has no shell on its own machine ({@link HostMemory#measurable})
      *         or the read did not run to its end
      */
     public static @Nullable Read read(@NonNull String serverName) {
         Row server = Models.get(HostModel.class).findByName(serverName);
-        return server == null || !HostMemory.measurable(server) ? null : read(HostShell.forHost(server));
+        return server == null || !HostMemory.measurable(server) ? null
+            : read(HostShell.forHost(server), ServerPrograms.checkedOn(server));
     }
 
     /** @return every source's answer read through {@code shell}, null when the read did not run to its end */
     public static @Nullable Read read(@NonNull HostShell shell) {
+        return read(shell, List.of());
+    }
+
+    /**
+     * @param programs the programs to ask the server for in the same round trip ({@link ServerProgramCheck}), none
+     *                 for no such part
+     * @return every source's answer and the programs' read through {@code shell}, null when the read did not run to
+     *         its end
+     */
+    public static @Nullable Read read(@NonNull HostShell shell, @NonNull List<ServerProgram> programs) {
         List<StorageHealthSource> sources = new ArrayList<>();
         for (StorageHealthSource source : StorageHealthSources.REGISTRY) {
             sources.add(source);
         }
-        // The parts: every source's lines, then the drive inventory's, each run on its own in the background.
+        // The parts: every source's lines, then the drive inventory's and the programs' check, each run on its own in
+        // the background.
         List<String> ids = new ArrayList<>();
         List<String> lines = new ArrayList<>();
         for (StorageHealthSource source : sources) {
@@ -122,6 +145,10 @@ public final class HostStorage {
         }
         ids.add(HostDrives.PART);
         lines.add(HostDrives.lines(shell));
+        if (!programs.isEmpty()) {
+            ids.add(ServerProgramCheck.PART);
+            lines.add(ServerProgramCheck.lines(programs));
+        }
         StringBuilder script = new StringBuilder("d=$(mktemp -d) || exit 1; ");
         StringBuilder answered = new StringBuilder();
         for (int index = 0; index < lines.size(); index++) {
@@ -175,8 +202,12 @@ public final class HostStorage {
         }
         StringBuilder drives = parts.get(HostDrives.PART);
         Integer drivesStatus = statuses.get(HostDrives.PART);
+        StringBuilder programs = parts.get(ServerProgramCheck.PART);
+        Integer programsStatus = statuses.get(ServerProgramCheck.PART);
+        Map<String, Boolean> answered = programs == null || programsStatus == null || programsStatus != 0 ? Map.of()
+            : ServerProgramCheck.parse(programs.toString());
         return new Read(answers, drives == null || drivesStatus == null ? null
-            : HostDrives.parse(drives.toString(), drivesStatus));
+            : HostDrives.parse(drives.toString(), drivesStatus), answered.isEmpty() ? null : answered);
     }
 
     /**

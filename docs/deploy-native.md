@@ -85,9 +85,11 @@ What each step does, in order:
    name) it REFUSES before changing anything when it would have to install a
    package, naming them; a host that already has every package runs on with a
    warning. It never repoints apt at archive.debian.org for you.
-2. **Base packages** -- `curl gnupg sqlite3 unzip nftables sudo dnsutils zstd smartmontools git openssh-client` plus
-   `ca-certificates`, decided per COMMAND (`dig`, not the transitional
-   `dnsutils` package name, which would reinstall on every run).
+2. **Base packages** -- `curl gnupg sqlite3 unzip nftables sudo dnsutils zstd smartmontools git openssh-client
+   iputils-ping openssl systemd e2fsprogs` plus `ca-certificates`, decided per COMMAND (`dig`, not the transitional
+   `dnsutils` package name, which would reinstall on every run). An XFS `--area` without `xfs_quota` gets
+   `xfsprogs` in the same step, and a server given `--pool-drive` or `--pool-controller` gets a disk pool's tools
+   (`mdadm gdisk lvm2 btrfs-progs udev`) while one of them is missing.
 3. **Java 25** -- the build targets Java 25. An existing java >= 25 is used as
    is (Debian 13 ships openjdk 25, so trixie needs nothing); otherwise
    `temurin-25-jre` comes from Adoptium's apt repo (the repo's own codename when
@@ -196,6 +198,74 @@ What it deliberately does NOT do: create the first administrator (there is no
 offline command for it -- see below), touch the registrar, open the provider's
 firewall, enrol this host as a DNS peer, or rewrite a settings file an operator
 has edited.
+
+### Programs Hohenheim runs on a server
+
+Every program Hohenheim runs by name on a machine is declared once, in
+`server/host/ServerPrograms`, with the Debian package that brings it; the installer's package lists and this table
+are bound to it both ways by `ServerProgramsDriftTest`. Each server checks its own on every heartbeat (one
+`command -v` loop in the same round trip as its storage read): a missing one the installer always brings is a quiet
+line on its page and in its read (an assistant's `read` of its code), an attention item once something configured
+there needs it ("git is not installed on Merlina: Builds from a Git repository are refused. Run the installer of this
+build on Merlina again."),
+and work that runs it is refused in those words before it starts. A master shows the same for the servers it
+manages, from their kept records. Re-running the installer of the build installs what is missing and changes nothing
+else.
+
+"Controller" programs run only on the machine Hohenheim itself runs on; "every server" ones on each server through
+its own shell. Programs of Debian's required packages (`coreutils`, `util-linux`, `tar`, `grep`, `sed`, `mawk`,
+`dash`, `bash`, `gzip`) are on every Debian install and are not checked. Programs run inside an app's container or a
+guest (a database dump, a workspace's own git) are no server's programs.
+
+| Program | Package | Installed | Runs on | What needs it |
+| --- | --- | --- | --- | --- |
+| `git` | `git` | base | controller | building from a Git repository |
+| `ssh` | `openssh-client` | base | controller | reaching servers over SSH; SSH Git connections |
+| `ssh-keygen` | `openssh-client` | base | controller | reaching servers over SSH |
+| `ssh-keyscan` | `openssh-client` | base | controller | reaching servers over SSH |
+| `openssl` | `openssl` | base | controller | trusting an Incus server reached over HTTPS |
+| `ping` | `iputils-ping` | base | controller | checks of a machine that answers only a ping |
+| `journalctl` | `systemd` | base | controller | blocking SSH brute force |
+| `sqlite3` | `sqlite3` | base | controller | the installer and your own look at the server |
+| `gpg` | `gnupg` | base | controller | the installer and your own look at the server |
+| `unzip` | `unzip` | base | controller | the installer and your own look at the server |
+| `dig` | `dnsutils` | base | controller | the installer and your own look at the server |
+| `curl` | `curl` | base | every server | checking an app's published ports |
+| `zstd` | `zstd` | base | every server | importing a machine backup |
+| `smartctl` | `smartmontools` | base | every server | drive health |
+| `nft` | `nftables` | base | every server | bans and per-app firewall rules |
+| `sudo` | `sudo` | base | every server | root work through the privileged helper |
+| `chattr` | `e2fsprogs` | base | every server | app folders on its storage areas |
+| `lsattr` | `e2fsprogs` | base | every server | app folders on its storage areas |
+| `dockerd` | `docker-ce` | docker | every server | the Docker runtime |
+| `docker` | `docker-ce-cli` | docker | every server | Docker reached over SSH; runtime images on Incus |
+| `btrfs` | `btrfs-progs` | btrfs | every server | app folders on its storage areas; making and keeping a disk pool |
+| `xfs_quota` | `xfsprogs` | xfs | every server | app folders on its storage areas |
+| `xfs_io` | `xfsprogs` | xfs | every server | app folders on its storage areas |
+| `incus` | `incus` | incus | every server | runtime images on Incus |
+| `zfs` | `zfsutils-linux` | with its storage | every server | app folders on its storage areas |
+| `zpool` | `zfsutils-linux` | with its storage | every server | app folders on its storage areas |
+| `systemctl` | `systemd` | base | every server | making and keeping a disk pool |
+| `pvs` | `lvm2` | pool | every server | reading what a drive holds; making and keeping a disk pool |
+| `mdadm` | `mdadm` | pool | every server | making and keeping a disk pool |
+| `sgdisk` | `gdisk` | pool | every server | making and keeping a disk pool |
+| `mkfs.btrfs` | `btrfs-progs` | pool | every server | making and keeping a disk pool |
+| `udevadm` | `udev` | pool | every server | making and keeping a disk pool |
+| `pvcreate` | `lvm2` | pool | every server | making and keeping a disk pool |
+| `pvremove` | `lvm2` | pool | every server | making and keeping a disk pool |
+| `vgcreate` | `lvm2` | pool | every server | making and keeping a disk pool |
+| `vgextend` | `lvm2` | pool | every server | making and keeping a disk pool |
+| `vgremove` | `lvm2` | pool | every server | making and keeping a disk pool |
+| `vgs` | `lvm2` | pool | every server | making and keeping a disk pool |
+| `lvcreate` | `lvm2` | pool | every server | making and keeping a disk pool |
+| `lvextend` | `lvm2` | pool | every server | making and keeping a disk pool |
+| `lvremove` | `lvm2` | pool | every server | making and keeping a disk pool |
+| `lvs` | `lvm2` | pool | every server | making and keeping a disk pool |
+
+"Installed" names the installer step: base on every run; docker with the instances, databases or stacks role;
+btrfs with a btrfs volume root, loop file or Incus pool; xfs with an XFS `--area`; incus with `--incus-pool`; pool
+with `--pool-drive` or `--pool-controller`, while one of the pool's tools is missing; with its storage never, as it
+comes with the ZFS pool made before the installer runs (a ZFS place without its tools is refused).
 
 ### The first administrator
 

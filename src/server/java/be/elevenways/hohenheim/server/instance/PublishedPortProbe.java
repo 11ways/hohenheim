@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.protoblast.common.net.Turns;
 import be.elevenways.protoblast.server.io.StreamTurns;
 import be.elevenways.protoblast.server.process.RunningProcess;
@@ -261,7 +262,7 @@ public interface PublishedPortProbe {
             HostShell.Result result;
             try {
                 result = this.shell.run(
-                    "curl --silent --output /dev/null --write-out '%{http_code}'"
+                    ServerPrograms.CURL.command() + " --silent --output /dev/null --write-out '%{http_code}'"
                         + " --connect-timeout 2 --max-time 5 -- "
                         + HostShell.quote(targetOf(port, path).toString()), 10);
             } catch (RuntimeException unanswerable) {

@@ -380,6 +380,61 @@ else
     fi
 fi
 
+# 2f. A re-run installs what is missing and changes nothing else. The PATH holds this machine's programs except the
+#     base packages' commands, and a stand-in for each of those: every base package reads as present and none is
+#     installed; with git's stand-in taken away the base step installs git and nothing else.
+BASEBIN="$WORK/basebin"
+SYSBIN="$WORK/sysbin"
+mkdir -p "$BASEBIN" "$SYSBIN"
+declare -A BASE_COMMAND=()
+for entry in $(sed -n 's/^BASE_PACKAGES="\(.*\)"$/\1/p' "$SCRIPT"); do
+    BASE_COMMAND["${entry##*:}"]=1
+    printf '#!/bin/sh\nexit 0\n' > "$BASEBIN/${entry##*:}"
+done
+# A disk pool's tools, as the installer asks for them, stand in a folder of their own: on the PATH or not.
+POOLBIN="$WORK/poolbin"
+mkdir -p "$POOLBIN"
+for command in $(sed -n 's/^    for pool_command in \(.*\); do$/\1/p' "$SCRIPT"); do
+    BASE_COMMAND["$command"]=1
+    printf '#!/bin/sh\nexit 0\n' > "$POOLBIN/$command"
+done
+chmod +x "$POOLBIN"/*
+# dpkg answers that ca-certificates is installed, as on every Debian this runs on.
+printf '#!/bin/sh\nexit 0\n' > "$BASEBIN/dpkg"
+chmod +x "$BASEBIN"/*
+IFS=: read -r -a PATH_DIRS <<< "$PATH"
+for dir in "${PATH_DIRS[@]}"; do
+    [ -d "$dir" ] || continue
+    for program in "$dir"/*; do
+        name="${program##*/}"
+        [ -z "${BASE_COMMAND[$name]:-}" ] && [ -x "$program" ] && [ ! -e "$SYSBIN/$name" ] || continue
+        ln -s "$program" "$SYSBIN/$name"
+    done
+done
+rerun() {
+    PATH="$BASEBIN:$SYSBIN" bash "$SCRIPT" --dry-run --jar "$JAR" --roles proxy --prefix "$WORK/rerun" 2>&1
+}
+PLAN="$(rerun)"
+expect "a re-run finds every base package present" "$PLAN" "skip: all base packages present"
+expect "and installs none" "$PLAN" "installing:" no
+rm -f "$BASEBIN/git"
+PLAN="$(rerun)"
+if printf '%s\n' "$PLAN" | grep -qxF '   installing: git'; then
+    ok "a re-run without git installs git and nothing else"
+else
+    no "a re-run without git installs git and nothing else"
+fi
+expect "through one apt line naming git alone" "$PLAN" "PLAN: apt-get install -y -qq git"
+expect "the other base packages are left as they are" "$PLAN" "skip: all base packages present" no
+PLAN="$(PATH="$BASEBIN:$POOLBIN:$SYSBIN" bash "$SCRIPT" --dry-run --jar "$JAR" --roles proxy --prefix "$WORK/rerun" \
+    --pool-drive ZCT1A2B7 2>&1)"
+expect "a server with pool drives and its pool's tools installs none of them" "$PLAN" "a disk pool's tools" no
+PLAN="$(PATH="$BASEBIN:$SYSBIN" bash "$SCRIPT" --dry-run --jar "$JAR" --roles proxy --prefix "$WORK/rerun" \
+    --pool-drive ZCT1A2B7 2>&1)"
+expect "a server with pool drives and without its pool's tools installs them" "$PLAN" \
+    "PLAN: apt-get install -y -qq mdadm gdisk lvm2 btrfs-progs udev"
+expect "and no pool's tools on a server without pool drives" "$(rerun)" "a disk pool's tools" no
+
 # 3. Refusals.
 if OUT="$(bash "$SCRIPT" --dry-run --jar "$JAR" --roles proxy,bogus 2>&1)"; then
     no "unknown role is refused"

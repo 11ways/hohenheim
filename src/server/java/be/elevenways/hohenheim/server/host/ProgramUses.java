@@ -1,0 +1,235 @@
+package be.elevenways.hohenheim.server.host;
+
+import be.elevenways.hohenheim.HohenheimIds;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.host.VolumeBackend;
+import be.elevenways.hohenheim.host.VolumeBackendRegistry;
+import be.elevenways.hohenheim.model.GitProviderModel;
+import be.elevenways.hohenheim.model.DiskPoolModel;
+import be.elevenways.hohenheim.model.HostDriveModel;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.WatchedThingModel;
+import be.elevenways.hohenheim.server.HohenheimRoles;
+import be.elevenways.hohenheim.server.HohenheimRoles.Role;
+import be.elevenways.hohenheim.server.outside.CheckKinds;
+import be.elevenways.hohenheim.server.source.SiteSources;
+import be.elevenways.hohenheim.server.source.SshProviderKind;
+import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.protoblast.common.registry.Registry;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
+import org.checkerframework.checker.nullness.qual.NonNull;
+
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
+
+/**
+ * The registry of what runs programs on a server ({@link ProgramUse}), and the uses Hohenheim itself has: each judged
+ * from the rows and settings that already say whether it is configured there, never from a second set of flags.
+ *
+ * AIDEV-NOTE: a use the controller's own machine alone runs (a git checkout, an ssh connection out) is judged on the
+ * controller's own server only, whatever server the app it serves runs on: git checks out on the controller.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+@BlastAutoLoad
+public final class ProgramUses {
+
+    public static final Registry<ProgramUse> REGISTRY = Registry.autoLoaded(HohenheimIds.id("program_use"));
+
+    /** An app built from a Git repository: its checkout runs git on the controller. */
+    public static final ProgramUse GIT_BUILDS = onController("git_builds", List.of(ServerPrograms.GIT),
+        ProgramUses::anAppBuildsFromGit);
+
+    /** A server reached over ssh: its lane, the scan that pins its key, its client key. */
+    public static final ProgramUse SSH_SERVERS = onController("ssh_servers",
+        List.of(ServerPrograms.SSH, ServerPrograms.SSH_KEYSCAN, ServerPrograms.SSH_KEYGEN),
+        () -> anyServer(HostModel::hasSshLane));
+
+    /** A Git connection over SSH. */
+    public static final ProgramUse SSH_GIT = onController("ssh_git", List.of(ServerPrograms.SSH),
+        () -> Models.get(GitProviderModel.class).find()
+            .where(GitProviderModel.KIND.eq(SshProviderKind.ID.toString())).first() != null);
+
+    /** An Incus server reached over HTTPS, whose client certificate the controller makes. */
+    public static final ProgramUse INCUS_HTTPS = onController("incus_https", List.of(ServerPrograms.OPENSSL),
+        () -> anyServer(HostModel::isIncusHttps));
+
+    /** A machine watched from outside that answers only a ping. */
+    public static final ProgramUse OUTSIDE_PING = onController("outside_ping", List.of(ServerPrograms.PING),
+        () -> Models.get(WatchedThingModel.class).find()
+            .where(WatchedThingModel.KIND.eq(CheckKinds.PING.token())).first() != null);
+
+    /** The SSH brute-force watch of the firewall role. */
+    public static final ProgramUse SSH_WATCH = onController("ssh_watch", List.of(ServerPrograms.JOURNALCTL),
+        () -> HohenheimRoles.enabled(Role.FIREWALL)
+            && HohenheimSettings.isOn(HohenheimSettings.Security.SSH_WATCH_ENABLED));
+
+    /** Bans and per-app firewall rules, on the controller's machine and every server reached over ssh. */
+    public static final ProgramUse FIREWALL = everywhere("firewall", List.of(ServerPrograms.NFT),
+        server -> HohenheimSettings.isOn(HohenheimSettings.Security.NFTABLES_ENABLED)
+            && (ServerPrograms.isController(server) || HostModel.hasSshLane(server)));
+
+    /** Root work through the privileged helper, on a server whose shell is no root's. */
+    public static final ProgramUse PRIVILEGED = everywhere("privileged", List.of(ServerPrograms.SUDO),
+        server -> !HostShell.forHost(server).elevated());
+
+    /** App folders on the server's storage areas, by what each area's kind runs. */
+    public static final ProgramUse STORAGE_AREAS = register(new Use("storage_areas", ProgramUses::areaPrograms,
+        ProgramUses::areaProgramsOn));
+
+    /** The health of the drives the server's inventory lists. */
+    public static final ProgramUse DRIVE_HEALTH = everywhere("drive_health", List.of(ServerPrograms.SMARTCTL),
+        server -> !Models.get(HostDriveModel.class).findByServerId(server.get(HostModel.ID)).isEmpty());
+
+    /** What a drive holds, read where LVM is installed: its absence says no drive holds LVM, so nothing needs it. */
+    public static final ProgramUse DRIVE_HOLDINGS = everywhere("drive_holdings", List.of(ServerPrograms.PVS),
+        server -> false);
+
+    /** The Docker runtime of a Docker server: on the controller's own one, while a role runs apps on Docker. */
+    public static final ProgramUse DOCKER_RUNTIME = everywhere("docker_runtime", List.of(ServerPrograms.DOCKERD),
+        server -> !HostModel.isIncus(server)
+            && (!ServerPrograms.isController(server) || HohenheimRoles.dockerRequired()));
+
+    /** A Docker server reached over ssh: the daemon is dialled through its client. */
+    public static final ProgramUse DOCKER_OVER_SSH = everywhere("docker_over_ssh", List.of(ServerPrograms.DOCKER),
+        server -> !HostModel.isIncus(server) && HostModel.hasSshLane(server));
+
+    /** A workspace's runtime image on an Incus server with apps: built with Docker there and imported into Incus. */
+    public static final ProgramUse INCUS_IMAGES = everywhere("incus_images",
+        List.of(ServerPrograms.INCUS, ServerPrograms.DOCKER), server -> HostModel.isIncus(server) && holdsApps(server));
+
+    /** An operator's import of a compressed machine backup: asked only when one is imported. */
+    public static final ProgramUse MACHINE_IMPORT = everywhere("machine_import", List.of(ServerPrograms.ZSTD),
+        server -> false);
+
+    /** The check of an app's published ports, on the server it runs on. */
+    public static final ProgramUse PORT_PROBES = everywhere("port_probes", List.of(ServerPrograms.CURL),
+        ProgramUses::holdsApps);
+
+    /** @return whether any app runs on the server */
+    private static boolean holdsApps(@NonNull Row server) {
+        return Models.get(InstanceModel.class).find().where(InstanceModel.HOST_ID.eq(server.get(HostModel.ID)))
+            .first() != null;
+    }
+
+    /** A disk pool on the server: its arrays, partitions, LVM, filesystem and its mount at boot. */
+    public static final ProgramUse DISK_POOLS = everywhere("disk_pools", diskPoolPrograms(),
+        server -> !Models.get(DiskPoolModel.class).findByServerId(server.get(HostModel.ID)).isEmpty());
+
+    /** @return what a disk pool runs */
+    private static @NonNull List<ServerProgram> diskPoolPrograms() {
+        List<ServerProgram> programs = new ArrayList<>(List.of(ServerPrograms.MDADM, ServerPrograms.SGDISK,
+            ServerPrograms.MKFS_BTRFS, ServerPrograms.BTRFS, ServerPrograms.UDEVADM, ServerPrograms.SYSTEMCTL));
+        programs.addAll(ServerPrograms.LVM);
+        return List.copyOf(programs);
+    }
+
+    /** The installer itself and an operator's own look: nothing in Hohenheim runs them. */
+    public static final ProgramUse OPERATOR = everywhere("operator", List.of(ServerPrograms.SQLITE3,
+        ServerPrograms.GPG, ServerPrograms.UNZIP, ServerPrograms.DIG), server -> false);
+
+    private ProgramUses() {
+    }
+
+    /** One use, its words under {@code use_<path>} and {@code refused_<path>}. */
+    private record Use(@NonNull Identifier id, @NonNull Supplier<List<ServerProgram>> declared,
+                       @NonNull Function<Row, List<ServerProgram>> needed) implements ProgramUse {
+
+        Use(@NonNull String path, @NonNull Supplier<List<ServerProgram>> declared,
+            @NonNull Function<Row, List<ServerProgram>> needed) {
+            this(HohenheimIds.id(path), declared, needed);
+        }
+
+        @Override
+        public @NonNull Microcopy label() {
+            return HohenheimMicrocopy.HOST_PROGRAM.of("use_" + this.id.getPath());
+        }
+
+        @Override
+        public @NonNull Microcopy refused() {
+            return HohenheimMicrocopy.HOST_PROGRAM.of("refused_" + this.id.getPath());
+        }
+
+        @Override
+        public @NonNull List<ServerProgram> programs() {
+            return this.declared.get();
+        }
+
+        @Override
+        public @NonNull List<ServerProgram> neededOn(@NonNull Row server) {
+            return this.needed.apply(server);
+        }
+    }
+
+    private static @NonNull ProgramUse register(@NonNull ProgramUse use) {
+        REGISTRY.add(use.id(), ProgramUses.class, use);
+        return use;
+    }
+
+    /** A use every server it is configured on runs there. */
+    private static @NonNull ProgramUse everywhere(@NonNull String path, @NonNull List<ServerProgram> programs,
+                                                  @NonNull Predicate<Row> configured) {
+        return register(new Use(path, () -> programs, server -> configured.test(server) ? programs : List.of()));
+    }
+
+    /** A use the controller's own machine runs, configured install-wide. */
+    private static @NonNull ProgramUse onController(@NonNull String path, @NonNull List<ServerProgram> programs,
+                                                    @NonNull Supplier<Boolean> configured) {
+        return everywhere(path, programs, server -> ServerPrograms.isController(server) && configured.get());
+    }
+
+    /** @return whether any server record matches */
+    private static boolean anyServer(@NonNull Predicate<Row> matching) {
+        for (Row server : Models.get(HostModel.class).find().all()) {
+            if (matching.test(server)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** @return whether any app's own settings name a Git repository it is built from */
+    private static boolean anAppBuildsFromGit() {
+        for (Row instance : Models.get(InstanceModel.class).find().all()) {
+            Map<String, Object> settings = SiteSources.settingsOfInstance(instance);
+            if (settings != null && SiteSources.hasRepository(settings)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** @return every program a filesystem kind of a storage area runs */
+    private static @NonNull List<ServerProgram> areaPrograms() {
+        Set<ServerProgram> programs = new LinkedHashSet<>();
+        for (VolumeBackend backend : VolumeBackendRegistry.REGISTRY) {
+            if (backend instanceof VolumeBackendKind kind) {
+                programs.addAll(kind.programs());
+            }
+        }
+        return new ArrayList<>(programs);
+    }
+
+    /** @return the programs the kinds of the server's storage areas run */
+    private static @NonNull List<ServerProgram> areaProgramsOn(@NonNull Row server) {
+        Set<ServerProgram> programs = new LinkedHashSet<>();
+        for (StorageAreas.Area area : StorageAreas.of(server)) {
+            if (area.kind() instanceof VolumeBackendKind kind) {
+                programs.addAll(kind.programs());
+            }
+        }
+        return new ArrayList<>(programs);
+    }
+}

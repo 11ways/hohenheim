@@ -1,0 +1,96 @@
+package be.elevenways.hohenheim.server.host;
+
+import be.elevenways.protoblast.common.registry.Identifier;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+/**
+ * A program Hohenheim runs by name on a machine, declared once in {@link ServerPrograms} with the Debian package that
+ * brings it and the installer step that installs it.
+ *
+ * AIDEV-NOTE: what NEEDS a program is not a fact of the program but of what is configured on a server: a
+ * {@link ProgramUse} names the programs it runs, so a program's "what needs it" is every use naming it.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+public interface ServerProgram {
+
+    /** @return the id it is registered under */
+    @NonNull Identifier id();
+
+    /** @return the name it is run by, as a shell finds it on the PATH */
+    @NonNull String command();
+
+    /** @return the Debian package that brings it */
+    @NonNull String debianPackage();
+
+    /** @return the installer step that installs its package */
+    @NonNull InstallerStep installedBy();
+
+    /** @return the machine it runs on */
+    @NonNull RunsOn runsOn();
+
+    /** Which machine runs a program: the controller's own, or every server it manages through that server's shell. */
+    enum RunsOn {
+
+        /** Only the machine this controller runs on (a git checkout, an ssh connection out). */
+        CONTROLLER,
+
+        /** Every server, through its own shell (the controller's machine included). */
+        SERVER
+    }
+
+    /**
+     * The step of {@code tools/install-host.sh} that installs a package; ServerProgramsDriftTest binds each member to
+     * the installer's text.
+     *
+     * AIDEV-NOTE: an enum, not a registry: its members are the installer's own steps, and a new one is an edit of the
+     * installer that the drift test refuses until both sides name it.
+     */
+    enum InstallerStep {
+
+        /** {@code BASE_PACKAGES}: on every run, each package only while its command is missing. */
+        BASE(null),
+
+        /** The Docker engine, with the instances, databases or stacks role. */
+        DOCKER("DOCKER"),
+
+        /** {@code btrfs-progs}, with a btrfs volume root, loop file or Incus pool. */
+        BTRFS("BTRFS"),
+
+        /** {@code xfsprogs}, with an XFS storage area. */
+        XFS("XFS"),
+
+        /** Incus from the Zabbly repository, with an Incus pool. */
+        INCUS("INCUS"),
+
+        /** mdadm, gdisk, lvm2, btrfs-progs and udev, with a disk pool's drives or controller. */
+        POOL("POOL"),
+
+        /**
+         * Never installed: it comes with the storage it serves (a ZFS pool), which exists before the
+         * installer runs; a ZFS place without its tools is refused.
+         */
+        WITH_ITS_STORAGE(null),
+
+        /** Never installed: one of Debian's required packages, present on every Debian install. */
+        DEBIAN(null);
+
+        private final @Nullable String flag;
+
+        InstallerStep(@Nullable String flag) {
+            this.flag = flag;
+        }
+
+        /** @return the installer's {@code <FLAG>_MISSING} variable deciding the step, null for a step without one */
+        public @Nullable String flag() {
+            return this.flag;
+        }
+
+        /** @return whether a server is asked for the programs of this step: a required package cannot be missing */
+        public boolean checked() {
+            return this != DEBIAN;
+        }
+    }
+}

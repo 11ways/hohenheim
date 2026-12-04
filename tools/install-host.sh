@@ -314,6 +314,14 @@ done
 case "$POOL_FAST_VG" in
     *[!A-Za-z0-9_.-]*|-*) fail "--pool-fast '$POOL_FAST_VG' is not a plain volume group name" ;;
 esac
+# A server whose drives a disk pool may use gets the pool's tools: the base packages step installs them while one of
+# them is missing (ServerPrograms' POOL step).
+POOL_MISSING="no"
+if [ "${#POOL_DRIVE_SERIALS[@]}" -gt 0 ] || [ "${#POOL_CONTROLLER_ADDRS[@]}" -gt 0 ]; then
+    for pool_command in mdadm sgdisk pvcreate mkfs.btrfs udevadm; do
+        command -v "$pool_command" >/dev/null 2>&1 || POOL_MISSING="yes"
+    done
+fi
 
 # The filesystem a path lies on, as the mount table names it (ext4, btrfs, zfs): stat -f names a filesystem by its
 # magic number, which ext2, ext3 and ext4 share, so it said "ext2/ext3" of an ext4 root (R13 N1).
@@ -331,6 +339,8 @@ if [ "$HELPER_ONLY" = "no" ] && [ "$VOLUME_ROOT_GIVEN" = "yes" ] && [ -z "$VOLUM
 fi
 # A further storage area must be a filesystem mounted at it whose kind Hohenheim drives, and lie neither in nor over
 # the volume root or another area: the helper decides a path's root by where it lies.
+# Set when an XFS area's xfs_quota is missing: the base packages step installs xfsprogs.
+XFS_MISSING="no"
 for area_dir in ${AREA_DIRS[@]+"${AREA_DIRS[@]}"}; do
     for other in "$VOLUME_ROOT_DIR" ${AREA_DIRS[@]+"${AREA_DIRS[@]}"}; do
         [ "$other" != "$area_dir" ] || [ "$other" = "$VOLUME_ROOT_DIR" ] || continue
@@ -353,8 +363,7 @@ for area_dir in ${AREA_DIRS[@]+"${AREA_DIRS[@]}"}; do
                 *,prjquota,*|*,pquota,*) ;;
                 *) fail "--area $area_dir is XFS mounted without prjquota (options: $area_options); nothing was changed. Add prjquota to its fstab line and mount it again, then run this again." ;;
             esac
-            command -v xfs_quota >/dev/null 2>&1 || [ "$DRY_RUN" = yes ] \
-                || fail "--area $area_dir is XFS but xfs_quota is missing; nothing was changed. Install xfsprogs, then run this again."
+            command -v xfs_quota >/dev/null 2>&1 || XFS_MISSING="yes"
             ;;
         *) fail "--area $area_dir is a $area_type filesystem, which keeps no folder with a size limit; nothing was changed. Mount XFS with prjquota, btrfs or ZFS there." ;;
     esac
@@ -414,7 +423,9 @@ command -v systemctl >/dev/null 2>&1 || info "WARNING: no systemctl found; the u
 # refusal reads the same answers the steps act on.
 # Each base entry is package:command -- the COMMAND decides, because a package name can
 # be transitional (dnsutils became bind9-dnsutils) and would reinstall on every run.
-BASE_PACKAGES="curl:curl gnupg:gpg sqlite3:sqlite3 unzip:unzip nftables:nft sudo:sudo dnsutils:dig zstd:zstd smartmontools:smartctl git:git openssh-client:ssh"
+# Every package here and every conditional one below is a program Hohenheim declares in
+# be.elevenways.hohenheim.server.host.ServerPrograms; ServerProgramsDriftTest binds the two both ways.
+BASE_PACKAGES="curl:curl gnupg:gpg sqlite3:sqlite3 unzip:unzip nftables:nft sudo:sudo dnsutils:dig zstd:zstd smartmontools:smartctl git:git openssh-client:ssh iputils-ping:ping openssl:openssl systemd:journalctl e2fsprogs:chattr"
 BASE_MISSING=""
 for entry in $BASE_PACKAGES; do
     pkg="${entry%%:*}"
@@ -541,6 +552,8 @@ TO_INSTALL="$BASE_MISSING"
 [ "$DOCKER_MISSING" = "no" ] || TO_INSTALL="$TO_INSTALL docker-ce"
 [ "$BTRFS_MISSING" = "no" ] || TO_INSTALL="$TO_INSTALL btrfs-progs"
 [ "$INCUS_MISSING" = "no" ] || TO_INSTALL="$TO_INSTALL incus"
+[ "$XFS_MISSING" = "no" ] || TO_INSTALL="$TO_INSTALL xfsprogs"
+[ "$POOL_MISSING" = "no" ] || TO_INSTALL="$TO_INSTALL mdadm gdisk lvm2 btrfs-progs udev"
 
 # AIDEV-NOTE: a Debian release past its long-term support is ARCHIVED: its indexes still
 # load, but the security pool no longer serves the packages they name, so an apt-get
@@ -630,6 +643,16 @@ if [ -n "$BASE_MISSING" ]; then
     run apt-get install -y -qq $BASE_MISSING
 else
     skip "all base packages present"
+fi
+if [ "$XFS_MISSING" = "yes" ]; then
+    info "installing xfsprogs: an XFS storage area needs xfs_quota"
+    [ -n "$BASE_MISSING" ] || run apt-get update -qq
+    run apt-get install -y -qq xfsprogs
+fi
+if [ "$POOL_MISSING" = "yes" ]; then
+    info "installing a disk pool's tools: mdadm, gdisk, lvm2, btrfs-progs, udev"
+    [ -n "$BASE_MISSING" ] || [ "$XFS_MISSING" = "yes" ] || run apt-get update -qq
+    run apt-get install -y -qq mdadm gdisk lvm2 btrfs-progs udev
 fi
 
 # --- 3. Java runtime --------------------------------------------------------

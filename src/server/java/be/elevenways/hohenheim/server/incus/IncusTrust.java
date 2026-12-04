@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.server.host.HostIdentities;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.host.HostKeys;
 import be.elevenways.hohenheim.server.host.HostPins;
+import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.server.process.Subprocess;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -110,8 +111,10 @@ public final class IncusTrust {
      * trust entry is removed there -- rotation here is the client half.
      */
     public static void rotateIdentity(@NonNull Row server) {
+        ServerPrograms.requireOnController(ServerPrograms.OPENSSL,
+            HohenheimMicrocopy.HOST_PROGRAM.of("so_incus_certificate"));
         HostIdentities.rotate(server, HostTrustSlot.INCUS_TLS, "hohenheim-incus-identity", "client.key", "client.crt",
-            false, (privateHalf, publicHalf, name) -> Subprocess.of("openssl", "req",
+            false, (privateHalf, publicHalf, name) -> Subprocess.of(ServerPrograms.OPENSSL.command(), "req",
                     "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
                     "-sha384", "-days", "3650", "-nodes",
                     "-subj", "/CN=" + ControllerScope.scoped(name),

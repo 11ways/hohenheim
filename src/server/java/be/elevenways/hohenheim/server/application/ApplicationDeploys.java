@@ -23,6 +23,7 @@ import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -208,6 +209,10 @@ public final class ApplicationDeploys {
             } catch (Violations refused) {
                 DeployStatuses.deployFailed(settings, pushedSha,
                     ConsoleRedaction.reasonOf(InstanceModel.MODEL_ID, applicationId, refused));
+                throw refused;
+            } catch (DomainRefusal refused) {
+                // A program the checkout needs is missing: refused in its own words before anything was cloned.
+                DeployStatuses.deployFailed(settings, pushedSha, HohenheimViolations.textOf(refused.shown()));
                 throw refused;
             } catch (Exception failed) {
                 // Git or daemon text can quote a secret value: the reason leaves (forge status, refusal) redacted.

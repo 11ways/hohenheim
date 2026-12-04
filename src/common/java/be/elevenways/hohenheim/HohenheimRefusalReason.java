@@ -11,8 +11,8 @@ import org.checkerframework.checker.nullness.qual.NonNull;
  * The refusals Hohenheim answers in its own words: the uniform "not permitted" that never names the missing
  * capability, a dependency that is not ready yet, a build hook shaped after it was revoked, a stored dump a
  * restore cannot use, a database a dump or restore already holds, an unsafe dump staging area, a restore that
- * failed after it began, an instance backup a restore cannot use where or how it was asked, and a certificate order
- * for names its requester already holds a certificate for.
+ * failed after it began, an instance backup a restore cannot use where or how it was asked, a certificate order
+ * for names its requester already holds a certificate for, and work whose program its server lacks.
  *
  * AIDEV-NOTE: each {@link #code()} is today's {@code /api/v1} wire code, the violation key {@code ApiConduits.refusal}
  * writes, and each message is the same violations copy the service gates throw, so the API answers a refusal of the
@@ -116,7 +116,14 @@ public enum HohenheimRefusalReason implements DomainRefusal.Explained {
      * A move to another server was refused or failed before it landed there: the run carries the words of the check or
      * the step that stopped it, and the app is as it was where it ran.
      */
-    APP_MOVE_REFUSED("app_move_refused", DomainRefusal.Recovery.NEVER, "The move was refused");
+    APP_MOVE_REFUSED("app_move_refused", DomainRefusal.Recovery.NEVER, "The move was refused"),
+
+    /**
+     * A program the work runs is not installed on the server it runs on: the words name the program, the server, what
+     * cannot happen and that the installer brings it (ServerPrograms.refusal).
+     */
+    HOST_PROGRAM_MISSING("host_program_missing", DomainRefusal.Recovery.NEVER,
+        "A program this needs is not installed on the server");
 
     static {
         DomainRefusals.declare(values());

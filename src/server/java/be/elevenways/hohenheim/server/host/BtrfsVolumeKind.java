@@ -7,6 +7,8 @@ import be.elevenways.zenit.common.ui.BadgeVariant;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.List;
+
 /**
  * Btrfs: a subvolume per folder, a qgroup limit, read-only snapshots; a folder may be overwritten in place
  * (nodatacow), and one put back from a snapshot is a new subvolume beside the others, so every other snapshot stays.
@@ -51,5 +53,10 @@ public final class BtrfsVolumeKind implements VolumeBackendKind {
     @Override
     public @Nullable String accountingCommand(@NonNull String root) {
         return "sudo btrfs quota enable " + HostShell.quote(root);
+    }
+
+    @Override
+    public @NonNull List<ServerProgram> programs() {
+        return List.of(ServerPrograms.BTRFS, ServerPrograms.CHATTR, ServerPrograms.LSATTR);
     }
 }

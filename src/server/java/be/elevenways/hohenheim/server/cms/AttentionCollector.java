@@ -273,6 +273,7 @@ public final class AttentionCollector {
         HostAttention.disksFillingUp(items, HohenheimRoles.hostWorkloadsEnabled());
         HostAttention.storageInTrouble(items);
         HostAttention.helpersBehind(items);
+        HostAttention.programsMissing(items);
         return items;
     }
 

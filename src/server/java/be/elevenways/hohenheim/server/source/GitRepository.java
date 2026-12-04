@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.source;
 
 import be.elevenways.hohenheim.server.SystemUsers;
+import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.instance.ConsoleRedaction;
 import be.elevenways.hohenheim.server.process.ProcessGroupSupport;
 
@@ -258,7 +259,7 @@ public class GitRepository {
      */
     private List<String> git(String... arguments) {
         List<String> command = new ArrayList<>();
-        command.add("git");
+        command.add(ServerPrograms.GIT.command());
         if (!localSourcesAllowed) {
             command.add("-c");
             command.add("protocol.file.allow=never");

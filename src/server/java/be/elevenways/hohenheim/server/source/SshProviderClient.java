@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.source;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.DataDirectory;
 import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.io.DurableFiles;
@@ -130,7 +131,7 @@ final class SshProviderClient implements GitProviderClient {
             DurableFiles.createOwnerOnlyFile(file);
             Files.writeString(file, key, StandardCharsets.UTF_8);
             // LogLevel=ERROR keeps ssh's own notices (a host key pinned on first use) out of the reason a refusal shows.
-            String command = "ssh -i " + HostShell.quote(file.toAbsolutePath().toString())
+            String command = ServerPrograms.SSH.command() + " -i " + HostShell.quote(file.toAbsolutePath().toString())
                 + " -o IdentitiesOnly=yes -o IdentityAgent=none"
                 + " -o BatchMode=yes -o ConnectTimeout=20 -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR"
                 + " -o UserKnownHostsFile=" + HostShell.quote(pinned.toAbsolutePath().toString());

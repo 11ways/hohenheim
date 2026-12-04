@@ -13087,10 +13087,6 @@
     "text": "Host '{$name}' delegates no subordinate uid range to root, so no unprivileged container on it can be mapped and a workspace cannot own its data directory.",
     "scope": "violations"
   },
-  "runtime_image_no_builder": {
-    "text": "Runtime image '{$name}' cannot be prepared on host '{$host}': an Incus host that carries workspaces also needs Docker, which is what builds the rootfs the image is imported from.",
-    "scope": "violations"
-  },
   "expose": {
     "text": "Expose",
     "scope": "instance"
@@ -23033,10 +23029,6 @@
     "text": "{$path} is not inside a storage area of server '{$server}'. Put the file in one of its areas: {$areas}.",
     "scope": "violations"
   },
-  "import_needs_zstd": {
-    "text": "Server '{$server}' cannot read a zstd archive: zstd is not installed there. Install it (apt install zstd) and try again.",
-    "scope": "violations"
-  },
   "import_lzo": {
     "text": "{$path} is compressed with LZO, which Hohenheim cannot import. Repack it with zstd first: lzop -dc FILE | zstd -o FILE.tar.zst",
     "scope": "violations"
@@ -23719,5 +23711,60 @@
   "disk_pool_confirm": [{"text": "Erase these", "scope": "hohenheim_field"}, {"text": "The drives that hold something, by serial, named to have them erased.", "scope": "help"}],
   "mcp_tool_host_pool_set": {"text": "Makes a disk pool of a server's drives: name, drives by serial (at least four, each allowed at install), confirm naming the drives that hold something. It erases the drives, builds the first parts as RAID 6 with write journals, makes one Btrfs volume, mounts it at /srv/pool/<name> and registers it as a storage area; it runs in the background, read its run. With preview true it only judges the same arguments and answers the plan (usable, protection, what waits and why, the fast drives' share) or every reason it is refused, touching nothing.", "scope": "hohenheim"},
   "mcp_pool_preview": {"text": "Only judge the pool and answer its plan or every reason it is refused; nothing is touched.", "scope": "hohenheim"},
-  "pool_sentence": {"text": "{$words}.", "scope": "disk_pool"}
+  "pool_sentence": {"text": "{$words}.", "scope": "disk_pool"},
+  "unasked_ping_missing": {"text": "Cannot be asked from here: ping is not installed on this server", "scope": "outside_check"},
+  "host_program_missing": {"text": "A program this needs is not installed on the server", "scope": "violations"},
+  "refusal": {"text": "{$program} is not installed on {$server}, so {$consequence}. Run the installer of this build on {$server} again.", "scope": "host_program"},
+  "so_checkout": {"text": "the source cannot be checked out", "scope": "host_program"},
+  "so_key_scan": {"text": "the keys a server offers cannot be read", "scope": "host_program"},
+  "so_ssh_key": {"text": "no SSH key can be made for a server", "scope": "host_program"},
+  "so_incus_certificate": {"text": "no client certificate can be made for an Incus server", "scope": "host_program"},
+  "so_runtime_image": {"text": "the runtime image {$name} cannot be built there", "scope": "host_program"},
+  "so_zstd_import": {"text": "a zstd-compressed backup cannot be read there", "scope": "host_program"},
+  "missing_title": {"text": "{$program} is not installed on {$server}", "scope": "host_program"},
+  "missing_detail": {"text": "{$refused}. Run the installer of this build on {$server} again.", "scope": "host_program"},
+  "joined": {"text": "{$first}. {$then}", "scope": "host_program"},
+  "listed": {"text": "{$first}, {$then}", "scope": "host_program"},
+  "refused_unknown": {"text": "What needs it there is refused", "scope": "host_program"},
+  "fact_label": {"text": "Not installed", "scope": "host_program"},
+  "missing_fact": {"text": "{$programs}", "scope": "host_program"},
+  "read_all_present": {"text": "no program it needs or the installer always brings is missing", "scope": "host_program"},
+  "read_missing": {"text": "not installed (package {$package}); needed for {$needed}", "scope": "host_program"},
+  "read_missing_unneeded": {"text": "not installed (package {$package}); nothing there needs it yet", "scope": "host_program"},
+  "use_git_builds": {"text": "building from a Git repository", "scope": "host_program"},
+  "refused_git_builds": {"text": "Builds from a Git repository are refused", "scope": "host_program"},
+  "use_ssh_servers": {"text": "reaching servers over SSH", "scope": "host_program"},
+  "refused_ssh_servers": {"text": "Servers reached over SSH cannot be reached or enrolled", "scope": "host_program"},
+  "use_ssh_git": {"text": "SSH Git connections", "scope": "host_program"},
+  "refused_ssh_git": {"text": "SSH Git connections cannot reach their repositories", "scope": "host_program"},
+  "use_incus_https": {"text": "trusting an Incus server reached over HTTPS", "scope": "host_program"},
+  "refused_incus_https": {"text": "An Incus server reached over HTTPS gets no client certificate", "scope": "host_program"},
+  "use_outside_ping": {"text": "checks of a machine that answers only a ping", "scope": "host_program"},
+  "refused_outside_ping": {"text": "A machine that answers only a ping is not checked", "scope": "host_program"},
+  "use_ssh_watch": {"text": "blocking SSH brute force", "scope": "host_program"},
+  "refused_ssh_watch": {"text": "SSH brute force is not blocked", "scope": "host_program"},
+  "use_firewall": {"text": "bans and per-app firewall rules", "scope": "host_program"},
+  "refused_firewall": {"text": "Bans and firewall rules are not applied", "scope": "host_program"},
+  "use_privileged": {"text": "root work through the privileged helper", "scope": "host_program"},
+  "refused_privileged": {"text": "Folders, bans and drive reads that need root are refused", "scope": "host_program"},
+  "use_storage_areas": {"text": "app folders on its storage areas", "scope": "host_program"},
+  "refused_storage_areas": {"text": "App folders there cannot be made or changed", "scope": "host_program"},
+  "use_drive_health": {"text": "drive health", "scope": "host_program"},
+  "refused_drive_health": {"text": "Its drives' health is not read", "scope": "host_program"},
+  "use_drive_holdings": {"text": "reading what a drive holds", "scope": "host_program"},
+  "refused_drive_holdings": {"text": "LVM volumes on its drives are not named", "scope": "host_program"},
+  "use_docker_runtime": {"text": "the Docker runtime", "scope": "host_program"},
+  "refused_docker_runtime": {"text": "Apps on Docker cannot run there", "scope": "host_program"},
+  "use_docker_over_ssh": {"text": "Docker reached over SSH", "scope": "host_program"},
+  "refused_docker_over_ssh": {"text": "Its Docker cannot be reached", "scope": "host_program"},
+  "use_incus_images": {"text": "runtime images on Incus", "scope": "host_program"},
+  "refused_incus_images": {"text": "Workspaces there get no runtime image", "scope": "host_program"},
+  "use_machine_import": {"text": "importing a machine backup", "scope": "host_program"},
+  "refused_machine_import": {"text": "A zstd-compressed machine backup cannot be imported there", "scope": "host_program"},
+  "use_port_probes": {"text": "checking an app's published ports", "scope": "host_program"},
+  "refused_port_probes": {"text": "Its apps' published ports are not checked", "scope": "host_program"},
+  "use_operator": {"text": "the installer and your own look at the server", "scope": "host_program"},
+  "refused_operator": {"text": "Nothing in Hohenheim is refused", "scope": "host_program"},
+  "use_disk_pools": {"text": "making and keeping a disk pool", "scope": "host_program"},
+  "refused_disk_pools": {"text": "Its disk pool cannot be made, grown or put back together", "scope": "host_program"}
 }

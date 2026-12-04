@@ -189,6 +189,7 @@ public final class HostProbe {
      * {@link #recordSuccess(String, Map, DiskSpace, Integer)} with the host's storage health read on the same contact
      * ({@link HostStorage}); a disk that passes the full threshold, and a pool, array or drive that enters or leaves
      * trouble or is no longer listed, alerts once, after the reading is saved ({@link HostAlerts}).
+     * The programs the same read asked for are recorded with it ({@link ServerProgramCheck}).
      *
      * @param storage every storage source's answer as the caller read it, outside any transaction; null records none
      */
@@ -219,6 +220,9 @@ public final class HostProbe {
             }
             if (devices != null) {
                 HostStorage.record(server, devices, now);
+            }
+            if (storage != null && storage.programs() != null) {
+                ServerProgramCheck.record(server, storage.programs(), now);
             }
         }
         // A heartbeat is bookkeeping, never activity: HostModel captures none of the fields it writes.

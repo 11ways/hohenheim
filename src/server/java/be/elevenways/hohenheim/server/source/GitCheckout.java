@@ -5,9 +5,11 @@ import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.source.GitRefNames;
 import be.elevenways.hohenheim.source.GitSourceSchema;
 import be.elevenways.hohenheim.server.DataDirectory;
+import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -112,11 +114,13 @@ public final class GitCheckout {
      * provider's credentials: what a checkout clones and the scheduled check asks for the branch's head.
      *
      * @throws Violations when no repository is declared, or the URL or the ref may not be cloned
+     * @throws DomainRefusal when git is not installed on the controller's machine, before anything is cloned
      */
     public static @NonNull GitRepository repositoryFor(@NonNull Identifier ownerModel, int ownerId,
                                                        @NonNull String ref,
                                                        @NonNull Map<String, Object> sourceSettings) {
         String repoUrl = GitProviders.requireCloneUrl(sourceSettings);
+        ServerPrograms.requireOnController(ServerPrograms.GIT, HohenheimMicrocopy.HOST_PROGRAM.of("so_checkout"));
 
         if (!GitRefNames.isValid(ref)) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("source_ref_invalid"));

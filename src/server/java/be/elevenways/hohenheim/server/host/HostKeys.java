@@ -159,7 +159,7 @@ public final class HostKeys {
                                                    @NonNull List<String> extraOptions) {
         Target target = parseTarget(rawTarget);
         Path knownHosts = writeKnownHosts(alias, pinnedKeyLine);
-        List<String> argv = new ArrayList<>(List.of("ssh",
+        List<String> argv = new ArrayList<>(List.of(ServerPrograms.SSH.command(),
             "-o", "BatchMode=yes",
             "-o", "StrictHostKeyChecking=yes",
             "-o", "UserKnownHostsFile=" + knownHosts,
@@ -264,10 +264,13 @@ public final class HostKeys {
      * @throws Violations {@code host_key_scan_failed} when nothing usable came back
      */
     public static @NonNull Offer scan(@NonNull Row server) {
+        ServerPrograms.requireOnController(ServerPrograms.SSH_KEYSCAN,
+            HohenheimMicrocopy.HOST_PROGRAM.of("so_key_scan"));
         Target target = parseTarget(server.get(HostModel.SSH_TARGET));
         // Only the pinnable families (SshKeyType.hostKeyScanTypes): every other family is one more unauthenticated
         // connection OpenSSH 9.8+ penalizes, and the scan's own next login was refused for it (daystrom, run 1958).
-        List<String> argv = new ArrayList<>(List.of("ssh-keyscan", "-T", "10", "-t", SshKeyType.hostKeyScanTypes()));
+        List<String> argv = new ArrayList<>(List.of(ServerPrograms.SSH_KEYSCAN.command(), "-T", "10", "-t",
+            SshKeyType.hostKeyScanTypes()));
         if (target.port() > 0) {
             argv.add("-p");
             argv.add(String.valueOf(target.port()));
@@ -334,9 +337,11 @@ public final class HostKeys {
      * public half on the remote's authorized_keys.
      */
     public static void rotateIdentity(@NonNull Row server) {
+        ServerPrograms.requireOnController(ServerPrograms.SSH_KEYGEN,
+            HohenheimMicrocopy.HOST_PROGRAM.of("so_ssh_key"));
         // ssh-keygen writes the public half beside the private one, as <file>.pub.
         HostIdentities.rotate(server, HostTrustSlot.SSH, "hohenheim-hostkey", "id_ed25519", "id_ed25519.pub", true,
-            (privateHalf, publicHalf, name) -> Subprocess.of("ssh-keygen",
+            (privateHalf, publicHalf, name) -> Subprocess.of(ServerPrograms.SSH_KEYGEN.command(),
                     "-q", "-t", "ed25519", "-N", "", "-C", "hohenheim-" + name, "-f", privateHalf.toString())
                 .collectStdout(TOOL_OUTPUT_CAP_CHARS)
                 .stderrLimit(TOOL_OUTPUT_CAP_CHARS)

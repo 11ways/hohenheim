@@ -1,0 +1,286 @@
+package be.elevenways.hohenheim.server.host;
+
+import be.elevenways.hohenheim.HohenheimIds;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimRefusalReason;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.host.ServerProgram.InstallerStep;
+import be.elevenways.hohenheim.server.host.ServerProgram.RunsOn;
+import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.protoblast.common.registry.Registry;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+
+/**
+ * THE home of the programs Hohenheim runs by name on a machine ({@link ServerProgram}): each with the Debian package
+ * that brings it and the installer step that installs it, and the one refusal of work whose program is missing.
+ *
+ * AIDEV-NOTE: tools/install-host.sh's package lists and docs/deploy-native.md's table are bound to this registry both
+ * ways by ServerProgramsDriftTest, which also reads every command the privileged helper and the heartbeat's read run.
+ * A program from one of Debian's required packages ({@link InstallerStep#DEBIAN}) is declared for that audit only: no
+ * server is asked for it. Programs run inside a container or a guest (a database dump, a workspace's own git) are no
+ * server's programs and are not declared here.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+@BlastAutoLoad
+public final class ServerPrograms {
+
+    public static final Registry<ServerProgram> REGISTRY = Registry.autoLoaded(HohenheimIds.id("server_program"));
+
+    /** Checking out a Git source on the controller. */
+    public static final ServerProgram GIT = controller("git", "git", InstallerStep.BASE);
+
+    /** Every ssh connection out: a server's lane, a Git remote over SSH. */
+    public static final ServerProgram SSH = controller("ssh", "openssh-client", InstallerStep.BASE);
+
+    /** Making a server's ssh client key. */
+    public static final ServerProgram SSH_KEYGEN = controller("ssh-keygen", "openssh-client", InstallerStep.BASE);
+
+    /** Reading the keys a server offers, to pin one. */
+    public static final ServerProgram SSH_KEYSCAN = controller("ssh-keyscan", "openssh-client", InstallerStep.BASE);
+
+    /** Making an Incus client certificate. */
+    public static final ServerProgram OPENSSL = controller("openssl", "openssl", InstallerStep.BASE);
+
+    /** Asking a machine that answers only a ping. */
+    public static final ServerProgram PING = controller("ping", "iputils-ping", InstallerStep.BASE);
+
+    /** Following sshd's journal for brute force. */
+    public static final ServerProgram JOURNALCTL = controller("journalctl", "systemd", InstallerStep.BASE);
+
+    /** An operator's look into the control database. */
+    public static final ServerProgram SQLITE3 = controller("sqlite3", "sqlite3", InstallerStep.BASE);
+
+    /** The installer's check of a repository key. */
+    public static final ServerProgram GPG = controller("gpg", "gnupg", InstallerStep.BASE);
+
+    /** Taking the installer out of the jar on a machine without Java yet. */
+    public static final ServerProgram UNZIP = controller("unzip", "unzip", InstallerStep.BASE);
+
+    /** An operator's look at what a name resolves to. */
+    public static final ServerProgram DIG = controller("dig", "dnsutils", InstallerStep.BASE);
+
+    /** Asking an app's published port over HTTP. */
+    public static final ServerProgram CURL = server("curl", "curl", InstallerStep.BASE);
+
+    /** Reading a zstd-compressed machine backup. */
+    public static final ServerProgram ZSTD = server("zstd", "zstd", InstallerStep.BASE);
+
+    /** Reading each drive's health. */
+    public static final ServerProgram SMARTCTL = server("smartctl", "smartmontools", InstallerStep.BASE);
+
+    /** Hohenheim's own nftables tables: bans and per-app rules. */
+    public static final ServerProgram NFT = server("nft", "nftables", InstallerStep.BASE);
+
+    /** Root work through the privileged helper, and an app's children under their own user. */
+    public static final ServerProgram SUDO = server("sudo", "sudo", InstallerStep.BASE);
+
+    /** Marking a btrfs folder to be overwritten in place. */
+    public static final ServerProgram CHATTR = server("chattr", "e2fsprogs", InstallerStep.BASE);
+
+    /** Reading that mark. */
+    public static final ServerProgram LSATTR = server("lsattr", "e2fsprogs", InstallerStep.BASE);
+
+    /** The Docker daemon a Docker server runs its apps on. */
+    public static final ServerProgram DOCKERD = server("dockerd", "docker-ce", InstallerStep.DOCKER);
+
+    /** The Docker client: a daemon reached over ssh, a runtime image built on an Incus server. */
+    public static final ServerProgram DOCKER = server("docker", "docker-ce-cli", InstallerStep.DOCKER);
+
+    /** Folders, limits and snapshots on btrfs. */
+    public static final ServerProgram BTRFS = server("btrfs", "btrfs-progs", InstallerStep.BTRFS);
+
+    /** Limits on XFS. */
+    public static final ServerProgram XFS_QUOTA = server("xfs_quota", "xfsprogs", InstallerStep.XFS);
+
+    /** A folder's project on XFS. */
+    public static final ServerProgram XFS_IO = server("xfs_io", "xfsprogs", InstallerStep.XFS);
+
+    /** The Incus client on an Incus server: importing a runtime image. */
+    public static final ServerProgram INCUS = server("incus", "incus", InstallerStep.INCUS);
+
+    /** Folders, limits and snapshots on ZFS. */
+    public static final ServerProgram ZFS = server("zfs", "zfsutils-linux", InstallerStep.WITH_ITS_STORAGE);
+
+    /** A ZFS pool's health. */
+    public static final ServerProgram ZPOOL = server("zpool", "zfsutils-linux", InstallerStep.WITH_ITS_STORAGE);
+
+    /** Which drives hold LVM volumes, and a disk pool's physical volumes. */
+    public static final ServerProgram PVS = server("pvs", "lvm2", InstallerStep.POOL);
+
+    /** A disk pool's arrays. */
+    public static final ServerProgram MDADM = server("mdadm", "mdadm", InstallerStep.POOL);
+
+    /** A disk pool's partitions. */
+    public static final ServerProgram SGDISK = server("sgdisk", "gdisk", InstallerStep.POOL);
+
+    /** A disk pool's filesystem. */
+    public static final ServerProgram MKFS_BTRFS = server("mkfs.btrfs", "btrfs-progs", InstallerStep.POOL);
+
+    /** Waiting for the kernel's devices of a disk pool to settle. */
+    public static final ServerProgram UDEVADM = server("udevadm", "udev", InstallerStep.POOL);
+
+    /** A disk pool's mount at boot. */
+    public static final ServerProgram SYSTEMCTL = server("systemctl", "systemd", InstallerStep.BASE);
+
+    /** A disk pool's LVM: its physical volumes, volume groups and logical volumes. */
+    public static final List<ServerProgram> LVM = List.of(PVS, server("pvcreate", "lvm2", InstallerStep.POOL),
+        server("pvremove", "lvm2", InstallerStep.POOL), server("vgcreate", "lvm2", InstallerStep.POOL),
+        server("vgextend", "lvm2", InstallerStep.POOL), server("vgremove", "lvm2", InstallerStep.POOL),
+        server("vgs", "lvm2", InstallerStep.POOL), server("lvcreate", "lvm2", InstallerStep.POOL),
+        server("lvextend", "lvm2", InstallerStep.POOL), server("lvremove", "lvm2", InstallerStep.POOL),
+        server("lvs", "lvm2", InstallerStep.POOL));
+
+    static {
+        // Debian's required packages: every Debian install has them, so no server is asked for them; declared for the
+        // audit of what the helper and the heartbeat run (ServerProgramsDriftTest).
+        for (String command : List.of("base64", "basename", "cat", "chmod", "chown", "cp", "cut", "dd", "df",
+                "dirname", "head", "ls", "mkdir", "mktemp", "mv", "readlink", "rm", "rmdir", "sleep", "sort", "stat",
+                "timeout", "tr", "wc")) {
+            server(command, "coreutils", InstallerStep.DEBIAN);
+        }
+        for (String command : List.of("blkid", "findmnt", "flock", "lsblk", "mountpoint", "prlimit", "setpriv",
+                "setsid", "wipefs")) {
+            server(command, "util-linux", InstallerStep.DEBIAN);
+        }
+        server("sh", "dash", InstallerStep.DEBIAN);
+        server("bash", "bash", InstallerStep.DEBIAN);
+        server("awk", "mawk", InstallerStep.DEBIAN);
+        server("grep", "grep", InstallerStep.DEBIAN);
+        server("sed", "sed", InstallerStep.DEBIAN);
+        server("tar", "tar", InstallerStep.DEBIAN);
+        server("umount", "mount", InstallerStep.DEBIAN);
+        server("gzip", "gzip", InstallerStep.DEBIAN);
+    }
+
+    private ServerPrograms() {
+    }
+
+    /** One declared program. */
+    private record Declared(@NonNull Identifier id, @NonNull String command, @NonNull String debianPackage,
+                            @NonNull InstallerStep installedBy, @NonNull RunsOn runsOn) implements ServerProgram {
+    }
+
+    private static @NonNull ServerProgram controller(@NonNull String command, @NonNull String debianPackage,
+                                                     @NonNull InstallerStep step) {
+        return register(command, debianPackage, step, RunsOn.CONTROLLER);
+    }
+
+    private static @NonNull ServerProgram server(@NonNull String command, @NonNull String debianPackage,
+                                                 @NonNull InstallerStep step) {
+        return register(command, debianPackage, step, RunsOn.SERVER);
+    }
+
+    private static @NonNull ServerProgram register(@NonNull String command, @NonNull String debianPackage,
+                                                   @NonNull InstallerStep step, @NonNull RunsOn runsOn) {
+        // An id path holds lowercase letters, digits and underscores: ssh-keygen is registered as program/ssh_keygen.
+        ServerProgram program = new Declared(HohenheimIds.id("program/" + command.replaceAll("[^a-z0-9_]", "_")),
+            command, debianPackage, step, runsOn);
+        REGISTRY.add(program.id(), ServerPrograms.class, program);
+        return program;
+    }
+
+    /** @return the program run by {@code command}, null for one this home does not declare */
+    public static @Nullable ServerProgram byCommand(@NonNull String command) {
+        for (ServerProgram program : REGISTRY) {
+            if (program.command().equals(command)) {
+                return program;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * @return the programs a server is asked for: those every server runs, and on the controller's own server those
+     *         only it runs too; never a required package's
+     */
+    public static @NonNull List<ServerProgram> checkedOn(@NonNull Row server) {
+        boolean controller = isController(server);
+        List<ServerProgram> programs = new ArrayList<>();
+        for (ServerProgram program : REGISTRY) {
+            if (program.installedBy().checked() && (controller || program.runsOn() == RunsOn.SERVER)) {
+                programs.add(program);
+            }
+        }
+        return programs;
+    }
+
+    /** @return whether the record is the controller's own machine's, where the controller's own programs run */
+    public static boolean isController(@NonNull Row server) {
+        return Objects.equals(server.get(HostModel.ID), HostModel.localHostId());
+    }
+
+    /** @return how a server is named to a person: the controller's own by this server's name, any other by its own */
+    public static @NonNull String nameOf(@NonNull Row server) {
+        return isController(server) ? LinkedServers.ownName()
+            : String.valueOf((Object) server.get(HostModel.NAME));
+    }
+
+    /** @return how the server record named {@code serverName} is named to a person ({@link #nameOf(Row)}) */
+    public static @NonNull String nameOf(@NonNull String serverName) {
+        Row server = Models.get(HostModel.class).findByName(serverName);
+        return server == null ? serverName : nameOf(server);
+    }
+
+    /**
+     * Refuses work on the controller's own machine that runs {@code program} when it is not installed there, asked
+     * now through that machine's shell.
+     *
+     * @param consequence what cannot happen without it, after "so": "the source cannot be checked out"
+     * @throws DomainRefusal {@link HohenheimRefusalReason#HOST_PROGRAM_MISSING} in those words
+     */
+    public static void requireOnController(@NonNull ServerProgram program, @NonNull Microcopy consequence) {
+        Row controller = Models.get(HostModel.class).findById(HostModel.localHostId());
+        if (controller != null) {
+            require(controller, HostShell.forHost(controller), program, consequence);
+        }
+    }
+
+    /**
+     * Refuses work on {@code server} that runs {@code program} when its shell says it is not installed; a shell that
+     * does not answer refuses nothing here, and the work fails its own way.
+     *
+     * @param consequence what cannot happen without it, after "so": "the source cannot be checked out"
+     * @throws DomainRefusal {@link HohenheimRefusalReason#HOST_PROGRAM_MISSING} in those words
+     */
+    public static void require(@NonNull Row server, @NonNull HostShell shell, @NonNull ServerProgram program,
+                               @NonNull Microcopy consequence) {
+        if (missing(shell, program)) {
+            throw refusal(program, nameOf(server), consequence);
+        }
+    }
+
+    /** @return whether {@code shell} says {@code program} is not installed now; false when it did not answer */
+    public static boolean missing(@NonNull HostShell shell, @NonNull ServerProgram program) {
+        return Boolean.FALSE.equals(ServerProgramCheck.ask(shell, List.of(program)).get(program.command()));
+    }
+
+    /** @return the refusal of work that needs {@code program}, missing on the server named {@code server} */
+    public static @NonNull DomainRefusal refusal(@NonNull ServerProgram program, @NonNull String server,
+                                                 @NonNull Microcopy consequence) {
+        return new DomainRefusal(HohenheimRefusalReason.HOST_PROGRAM_MISSING,
+            program.command() + " is not installed on " + server, null, missingWords(program, server, consequence));
+    }
+
+    /**
+     * @return the words of work refused for a missing program: "git is not installed on Merlina, so the source cannot
+     *         be checked out. Run the installer of this build on Merlina again."
+     */
+    public static @NonNull Microcopy missingWords(@NonNull ServerProgram program, @NonNull String server,
+                                                  @NonNull Microcopy consequence) {
+        return HohenheimMicrocopy.HOST_PROGRAM.of("refusal").withArg("program", program.command())
+            .withArg("server", server).withArg("consequence", consequence);
+    }
+}

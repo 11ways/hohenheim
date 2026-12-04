@@ -6,6 +6,8 @@ import be.elevenways.zenit.common.ui.BadgeColor;
 import be.elevenways.zenit.common.ui.BadgeVariant;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
+import java.util.List;
+
 /**
  * ZFS: a dataset per folder, {@code refquota}, native read-only snapshots. ZFS copies every write: no dataset property
  * turns that off, so a folder overwritten in place is refused here, never silently written copy-on-write. A dataset
@@ -34,5 +36,10 @@ public final class ZfsVolumeKind implements VolumeBackendKind {
     @Override
     public @NonNull VolumeOperations operations(@NonNull HostShell shell, int helperMinimum) {
         return new ZfsVolumeOperations(this, shell, helperMinimum);
+    }
+
+    @Override
+    public @NonNull List<ServerProgram> programs() {
+        return List.of(ServerPrograms.ZFS, ServerPrograms.ZPOOL);
     }
 }

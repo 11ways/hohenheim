@@ -15,6 +15,7 @@ import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -134,6 +135,8 @@ public final class GitSourcePolls {
             head = GitCheckout.repositoryFor(InstanceModel.MODEL_ID, instanceId, branch, settings).remoteHead();
         } catch (Violations refused) {
             return unreadable(now, HohenheimViolations.reasonOf(refused));
+        } catch (DomainRefusal refused) {
+            return unreadable(now, HohenheimViolations.textOf(refused.shown()));
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             return unreadable(now, "interrupted");

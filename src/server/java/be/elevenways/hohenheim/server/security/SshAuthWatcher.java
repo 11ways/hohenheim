@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.security;
 
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
@@ -66,7 +67,8 @@ public final class SshAuthWatcher {
     static final List<String> COMMAND = buildCommand();
 
     private static @NonNull List<String> buildCommand() {
-        List<String> command = new java.util.ArrayList<>(List.of("journalctl", "-f", "-n", "0", "-o", "cat"));
+        List<String> command = new java.util.ArrayList<>(List.of(ServerPrograms.JOURNALCTL.command(), "-f", "-n", "0",
+            "-o", "cat"));
         for (String identifier : IDENTIFIERS) {
             command.add("-t");
             command.add(identifier);

@@ -32,6 +32,7 @@ import be.elevenways.hohenheim.server.host.HostDisk;
 import be.elevenways.hohenheim.server.host.HostProbe;
 import be.elevenways.hohenheim.server.host.IncusPools;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
+import be.elevenways.hohenheim.server.host.ServerProgramCheck;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.zenit.common.edit.OptionMeter;
@@ -171,8 +172,8 @@ public final class HostParts {
         // A server's read says what its privileged helper does, asked again when its answer is stale (F37),
         // its storage areas: kind, what each offers, its room (StorageAreas), and on an Incus server its storage
         // pools with their driver and room, read from the daemon now (IncusPools), its drives as the storage sweep
-        // last read them (HostDrives) and its disk pools as the machine last told them (DiskPools). One registration
-        // per model.
+        // last read them (HostDrives), its disk pools as the machine last told them (DiskPools) and the programs its
+        // last check did not find (ServerProgramCheck). One registration per model.
         RecordReadLines.register(HostModel.MODEL_ID, HostParts.class, (keys, access) -> {
             Map<String, List<RecordReadLines.Line>> lines = new LinkedHashMap<>(PrivilegedHelperCheck.readLines(keys,
                 access));
@@ -185,6 +186,7 @@ public final class HostParts {
             IncusPools.readLines(keys, access).forEach((key, pools) -> lines.merge(key, pools, both));
             HostDrives.readLines(keys, access).forEach((key, drives) -> lines.merge(key, drives, both));
             DiskPools.readLines(keys, access).forEach((key, pools) -> lines.merge(key, pools, both));
+            ServerProgramCheck.readLines(keys, access).forEach((key, programs) -> lines.merge(key, programs, both));
             return lines;
         });
     }

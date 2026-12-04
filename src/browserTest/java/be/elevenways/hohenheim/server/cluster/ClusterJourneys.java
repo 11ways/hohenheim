@@ -39,7 +39,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * @author Jelle De Loecker
  * @since  0.10.0
  */
-final class ClusterJourneys {
+public final class ClusterJourneys {
 
     private ClusterJourneys() {
     }
@@ -83,7 +83,7 @@ final class ClusterJourneys {
      *
      * @return its id
      */
-    static @NonNull UUID plant(@NonNull String name, @NonNull String address) {
+    public static @NonNull UUID plant(@NonNull String name, @NonNull String address) {
         UUID id = Uuids.v7();
         Row row = Models.get(LinkedServerModel.class).createEmptyRow();
         row.set(LinkedServerModel.ID, id);

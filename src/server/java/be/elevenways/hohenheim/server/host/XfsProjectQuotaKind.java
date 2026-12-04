@@ -47,4 +47,9 @@ public final class XfsProjectQuotaKind implements VolumeBackendKind {
     public @NonNull VolumeOperations operations(@NonNull HostShell shell, int helperMinimum) {
         return new XfsVolumeOperations(this, shell, Math.max(this.helperSince(), helperMinimum));
     }
+
+    @Override
+    public @NonNull List<ServerProgram> programs() {
+        return List.of(ServerPrograms.XFS_QUOTA, ServerPrograms.XFS_IO);
+    }
 }

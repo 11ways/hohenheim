@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.docker;
 
+import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.util.Watchdog;
 import be.elevenways.protoblast.server.process.ProcessOutcome;
 import be.elevenways.protoblast.server.process.RunningProcess;
@@ -42,7 +43,7 @@ public class ProcessDockerTransport implements DockerTransport, DockerStreamTran
      * user's ambient known_hosts, i.e. silent trust-on-first-use with no pin an operator
      * could ever see; keeping it as a reachable API is how that would come back.
      */
-    public static final List<String> DIAL_STDIO = List.of("docker", "system", "dial-stdio");
+    public static final List<String> DIAL_STDIO = List.of(ServerPrograms.DOCKER.command(), "system", "dial-stdio");
 
     @Override
     public byte[] roundTrip(byte[] request, long timeoutMs) throws IOException {

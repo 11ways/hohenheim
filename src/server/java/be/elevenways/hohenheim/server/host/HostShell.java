@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.host;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.SystemUsers;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.platform.PlatformSeam;
 import be.elevenways.protoblast.server.process.ProcessOutcome;
 import be.elevenways.protoblast.server.process.RunningProcess;
 import be.elevenways.protoblast.server.process.Subprocess;
@@ -121,13 +122,28 @@ public interface HostShell {
 
     /** The shell for an inventoried host record. */
     static @NonNull HostShell forHost(@NonNull Row server) {
-        return new ProcessHostShell(server);
+        return SHELLS.require().of(server);
     }
 
     /** The shell of the controller's own machine. */
     static @NonNull HostShell local() {
-        return new ProcessHostShell(null);
+        return SHELLS.require().of(null);
     }
+
+    /** Opens the shell of a host record, or of the controller's own machine for none. */
+    interface Shells {
+
+        /** @return the shell of {@code server}, the controller's own machine's for null */
+        @NonNull HostShell of(@Nullable Row server);
+    }
+
+    /**
+     * The seam behind {@link #forHost} and {@link #local}: the process shell, local or over the host's pinned ssh lane.
+     *
+     * AIDEV-NOTE: the same seam shape as {@code VolumeOperations.HOSTS}: a journey hands one host a shell that answers
+     * what its machine would (a program missing there) while every other host keeps its real one.
+     */
+    PlatformSeam<Shells> SHELLS = PlatformSeam.withDefault(Shells.class, ProcessHostShell::new);
 
     /**
      * POSIX single-quoting, THE shell quoter of this controller: one shell word for any text, an embedded quote

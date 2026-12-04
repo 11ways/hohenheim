@@ -1,5 +1,7 @@
 package be.elevenways.hohenheim.server.outside;
 
+import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.protoblast.server.process.ProcessOutcome;
 import be.elevenways.protoblast.server.process.Subprocess;
 import be.elevenways.zenit.server.net.OutboundUrlGuard;
@@ -57,7 +59,10 @@ public final class PingCheck implements CheckKind {
                 : new CheckAnswer.Failed(CheckFailure.NO_NAME, null);
         }
         InetAddress address = ((OutboundUrlGuard.Allowed) verdict).addresses().getFirst();
-        ProcessOutcome outcome = Subprocess.of("ping", "-n", "-c", "1", "-W", "2",
+        if (ServerPrograms.missing(HostShell.local(), ServerPrograms.PING)) {
+            return new CheckAnswer.NotAsked(CheckUnasked.PING_MISSING);
+        }
+        ProcessOutcome outcome = Subprocess.of(ServerPrograms.PING.command(), "-n", "-c", "1", "-W", "2",
                 family == CheckFamily.IPV6 ? "-6" : "-4", address.getHostAddress())
             .timeout(LIMIT)
             .run();

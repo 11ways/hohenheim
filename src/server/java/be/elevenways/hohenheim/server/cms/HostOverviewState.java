@@ -34,6 +34,7 @@ import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostProbe;
 import be.elevenways.hohenheim.server.host.IncusPreflight;
 import be.elevenways.hohenheim.server.host.PreflightFinding;
+import be.elevenways.hohenheim.server.host.ServerProgramCheck;
 import be.elevenways.hohenheim.server.incus.IncusEndpoint;
 import be.elevenways.hohenheim.server.incus.IncusKernelIsolation;
 import be.elevenways.hohenheim.server.incus.IncusTrust;
@@ -198,6 +199,13 @@ public final class HostOverviewState {
             state.add(FactListWidget.of(List.of(WidgetFact.badge(
                 HohenheimMicrocopy.SERVER_OVERVIEW.of("acknowledgement").resolve(locales, resolver),
                 acknowledgementBadge(acknowledgement, locales, resolver)))));
+        }
+
+        // The programs its last check did not find, as a quiet fact: only one something there needs raises an
+        // attention item (HostAttention.programsMissing), which the page leads with like every other.
+        List<WidgetFact> programs = programFacts(server, locales, resolver);
+        if (!programs.isEmpty()) {
+            state.add(FactListWidget.of(programs));
         }
 
         // The host's actions are its record heading's (zenitcms:record-head), never a second row here.
@@ -537,6 +545,14 @@ public final class HostOverviewState {
         facts.add(WidgetFact.of(HohenheimMicrocopy.SERVER_OVERVIEW.of("maximums").resolve(locales, resolver),
             Wording.bytes(Reader.of(locales, resolver), ByteUnit.MEGABYTE.bytes(capacity.maximumsMb()), resolver)));
         return facts;
+    }
+
+    /** @return the one quiet row naming the programs the server's last check did not find; none when none is */
+    static @NonNull List<WidgetFact> programFacts(@NonNull Row server, @NonNull LocaleChain locales,
+                                                  @Nullable MessageResolver resolver) {
+        Microcopy missing = ServerProgramCheck.missingFact(server);
+        return missing == null ? List.of() : List.of(WidgetFact.of(HohenheimMicrocopy.HOST_PROGRAM.of("fact_label")
+            .resolve(locales, resolver), missing.resolve(locales, resolver)));
     }
 
     /** @return one row per stored device as it may be shown ({@link HostStorage.Reading#shown}), its state in words */

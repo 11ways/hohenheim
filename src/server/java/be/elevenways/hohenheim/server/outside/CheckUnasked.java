@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.outside;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -22,7 +23,10 @@ import java.util.Locale;
 public enum CheckUnasked {
 
     /** The outbound guard refuses it: it resolves to no public address. */
-    NOT_PUBLIC;
+    NOT_PUBLIC,
+
+    /** The server that asks it has no ping program ({@link ServerPrograms#PING}): its installer brings one. */
+    PING_MISSING;
 
     /** @return the token it is sent by */
     public @NonNull String token() {
@@ -33,6 +37,7 @@ public enum CheckUnasked {
     public @NonNull Microcopy shortWords() {
         return switch (this) {
             case NOT_PUBLIC -> HohenheimMicrocopy.OUTSIDE_CHECK.of("unasked_not_public");
+            case PING_MISSING -> HohenheimMicrocopy.OUTSIDE_CHECK.of("unasked_ping_missing");
         };
     }
 
