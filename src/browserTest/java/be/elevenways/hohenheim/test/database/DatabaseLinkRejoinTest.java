@@ -9,7 +9,9 @@ import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler;
 import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler.Verdict;
+import be.elevenways.hohenheim.server.instance.InstancePurges;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
@@ -19,6 +21,9 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
+import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.test.support.ServedApp;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -27,6 +32,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.time.Duration;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -34,7 +40,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * A database container REPLACED by a lane outside the database tier (the reconciler's crash restart, an operator
- * restart) rejoins the link network of every workload attached to the databases it serves.
+ * restart) rejoins the link network of every workload attached to the databases it serves; an attachment of an app in
+ * the trash is never retried, and one never outlives its app's record.
  *
  * AIDEV-NOTE: the defect this exists for (Robbedoes, 2026-10-30): the shared Mongo engine died, the reconciler
  * redeployed it through the generic instance deploy, and the fresh container sat on its own network only. Only
@@ -160,11 +167,11 @@ class DatabaseLinkRejoinTest {
             daemon.disconnectOutside(link, engineHandle);
             assertThat(daemon.linkMembersOf(link)).as("step 5 anchor: the engine is off the network")
                 .containsExactly(appHandle);
-            assertThat(InstanceDatabaseNetworks.repairAll()).as("step 5: the sweep repaired one membership")
+            assertThat(InstanceDatabaseNetworks.repairAll().joined()).as("step 5: the sweep repaired one membership")
                 .isEqualTo(1);
             assertThat(daemon.linkMembersOf(link)).as("step 5: the engine is back on the workload's link network")
                 .containsExactlyInAnyOrder(appHandle, engineHandle);
-            assertThat(InstanceDatabaseNetworks.repairAll()).as("step 5: a healthy network needs no repair")
+            assertThat(InstanceDatabaseNetworks.repairAll().joined()).as("step 5: a healthy network needs no repair")
                 .isZero();
 
             // 6. THE REBOOT (Robbedoes, 2026-11-16): every container is gone at once, and the app's crash restart
@@ -183,6 +190,47 @@ class DatabaseLinkRejoinTest {
                 .containsKeys("DATABASE_URL", "DB_URL");
             assertThat(daemon.linkMembersOf(link)).as("step 6: and both sit on the link network again")
                 .containsExactlyInAnyOrder(appHandle, engineHandle);
+
+            // 7. The app moves away to another server: its record is the leftover in the trash, its database still
+            //    attached to it. The sweep neither rejoins it nor retries it, and leaves its attachment for its own
+            //    delete (live, 2026-12-04: "could not rejoin ... instance_not_found" every five minutes).
+            InstanceModel instances = Models.get(InstanceModel.class);
+            instances.find().where(InstanceModel.ID.eq(appId)).assign(InstanceModel.MOVE_TO, "elsewhere").updateAll();
+            InstanceModel.SOFT_DELETE.trash(instances.findById(appId));
+            InstanceDatabaseNetworks.Repair afterMove = InstanceDatabaseNetworks.repairAll();
+            assertThat(List.of(afterMove.joined(), afterMove.failed()))
+                .as("step 7: nothing rejoined and nothing retried").containsExactly(0, 0);
+            assertThat(Models.get(InstanceDatabaseModel.class).findByInstanceId(appId))
+                .as("step 7: the leftover keeps its attachment").hasSize(1);
+
+            // 8. Another app attached to the same database is deleted for good from the trash by the operator: its
+            //    attachment goes with its record, and the database stays.
+            int otherId = container(PREFIX + "other");
+            save(Models.get(InstanceDatabaseModel.class), Map.of(
+                InstanceDatabaseModel.INSTANCE_ID.getName(), otherId,
+                InstanceDatabaseModel.DATABASE_ID.getName(), databaseId,
+                InstanceDatabaseModel.ENV_PREFIX.getName(), "OTHER"));
+            Row other = InstanceModel.SOFT_DELETE.trash(instances.findById(otherId));
+            OperationPipeline.invoke(OperationRequest.of(InstancePurges.PURGE, CmsPlacementSurface.ADMIN_ACTION)
+                .caller(TenantConduits.operator()).subjects(List.of(other))).value();
+            assertThat(List.of(Models.get(InstanceDatabaseModel.class).findByInstanceId(otherId).size(),
+                    Models.get(DatabaseModel.class).findById(databaseId) != null))
+                .as("step 8: no attachment names the purged app; the database stays").containsExactly(0, true);
+
+            // 9. An attachment a purge before this one left behind, naming an app record that no longer exists: the
+            //    sweep's first step removes it and says so once.
+            Row stale = save(Models.get(InstanceDatabaseModel.class), Map.of(
+                InstanceDatabaseModel.INSTANCE_ID.getName(), otherId,
+                InstanceDatabaseModel.DATABASE_ID.getName(), databaseId,
+                InstanceDatabaseModel.ENV_PREFIX.getName(), "STALE"));
+            String said = "link " + stale.get(InstanceDatabaseModel.ID) + " (app " + otherId + ", database "
+                + databaseId + ")";
+            assertThat(InstanceDatabaseNetworks.repairAll().orphans()).as("step 9: the sweep removed it and said so")
+                .contains(said);
+            assertThat(Models.get(InstanceDatabaseModel.class).findById(stale.get(InstanceDatabaseModel.ID)))
+                .as("step 9: it is gone").isNull();
+            assertThat(InstanceDatabaseNetworks.repairAll().orphans()).as("step 9: and it is said once")
+                .doesNotContain(said);
         });
     }
 

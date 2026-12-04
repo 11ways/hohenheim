@@ -45,10 +45,11 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * The databases an app takes along to another server, against REAL engines on this machine's Docker: each engine's
- * size answer for known data or its refusal in words, a MongoDB and a MySQL database dumped with their fingerprint,
- * landed as their own engine of the same image and read there with the name, user and password kept, a landing whose
- * fingerprint does not match taken back to nothing, and a move back over the leftover setting the leftover's database
- * aside and giving it back, rows and login, when that landing fails.
+ * size answer for known data or its refusal in words, a MongoDB, a MySQL and a PostgreSQL database dumped with their
+ * fingerprint, landed as their own engine of the same image and read there with the name, user and password kept and
+ * their floating-point values as the dump says them, a row changed after the dump told by the fingerprint, a landing
+ * whose fingerprint does not match taken back to nothing, and a move back over the leftover setting the leftover's
+ * database aside and giving it back, rows and login, when that landing fails.
  *
  * AIDEV-NOTE: one install stands in for both servers. Its source half (outgoing, dump, leaveBehind) and its target
  * half (requireReceivable, land, takeBack) run against real engines here, the source destroyed once dumped since one
@@ -188,10 +189,35 @@ class CarriedDatabasesLiveTest {
         });
     }
 
-    /** The engines of his sites a move carries, each a row of the carry journey; MongoDB walks the move back too. */
+    /**
+     * The engines of his sites a move carries, each a row of the carry journey with what its client writes and reads:
+     * measures whose floating-point values do not survive a short print (0.1, 1/3, 1e-7, a large value, an integer a
+     * FLOAT cannot hold), one of them changed, and the numbers of its rows. MongoDB walks the move back too.
+     */
     enum Carried {
-        MONGO(ManagedDatabase.Engine.MONGO, MONGO_IMAGE, "admin"),
-        MYSQL(ManagedDatabase.Engine.MYSQL, MYSQL_IMAGE, null);
+        MONGO(ManagedDatabase.Engine.MONGO, MONGO_IMAGE, "admin",
+            "db.measures.insertMany([{n: 1, f: 0.1, d: 1 / 3, c: NumberDecimal('0.3333333333')},"
+                + " {n: 2, f: 1e-7, d: 1e-7, c: NumberDecimal('0.0000001')},"
+                + " {n: 3, f: 0.123456789, d: 1.7976931348623157e308,"
+                + " c: NumberDecimal('12345678901234567890.1234567890')},"
+                + " {n: 4, f: 16777217, d: 9007199254740993, c: NumberDecimal('-0.5')}]); print('ok')",
+            "print(EJSON.stringify(db.measures.find({}, {_id: 0}).sort({n: 1}).toArray(), {relaxed: false}))",
+            "db.measures.updateOne({n: 1}, {$set: {d: 2}}); print('ok')",
+            "print(db.things.find({}, {_id: 0}).sort({n: 1}).toArray().map(d => d.n).join(','))"),
+        MYSQL(ManagedDatabase.Engine.MYSQL, MYSQL_IMAGE, null,
+            "CREATE TABLE measures (n INT PRIMARY KEY, f FLOAT, d DOUBLE, c DECIMAL(30,10)); INSERT INTO measures"
+                + " VALUES (1, 0.1, 1e0 / 3, 1 / 3), (2, 1e-7, 1e-7, 0.0000001), (3, 0.123456789,"
+                + " 1.7976931348623157e300, 12345678901234567890.1234567890), (4, 16777217, 9007199254740993, -0.5);",
+            "SELECT n, f, d, c FROM measures ORDER BY n",
+            "UPDATE measures SET d = 2 WHERE n = 1;",
+            "SELECT GROUP_CONCAT(n ORDER BY n) FROM things"),
+        POSTGRES(ManagedDatabase.Engine.POSTGRES, POSTGRES_IMAGE, null,
+            "CREATE TABLE measures (n INT PRIMARY KEY, f REAL, d DOUBLE PRECISION, c NUMERIC(30,10)); INSERT INTO"
+                + " measures VALUES (1, 0.1, 1e0 / 3, 1.0 / 3), (2, 1e-7, 1e-7, 0.0000001), (3, 0.123456789,"
+                + " 1.7976931348623157e300, 12345678901234567890.1234567890), (4, 16777217, 9007199254740993, -0.5);",
+            "SELECT n, f, d, c FROM measures ORDER BY n",
+            "UPDATE measures SET d = 2 WHERE n = 1;",
+            "SELECT string_agg(n::text, ',' ORDER BY n) FROM things");
 
         final ManagedDatabase.Engine engine;
         final String image;
@@ -199,19 +225,33 @@ class CarriedDatabasesLiveTest {
         /** The database its own user authenticates in, null for the one it uses. */
         final String authDatabase;
 
-        Carried(ManagedDatabase.Engine engine, String image, String authDatabase) {
+        /** Writes the measures; reads them back as the client prints them; changes one of them. */
+        final String measure;
+        final String measured;
+        final String change;
+
+        /** Reads the numbers of the rows "things" holds, in order, comma-separated. */
+        final String numbers;
+
+        Carried(ManagedDatabase.Engine engine, String image, String authDatabase, String measure, String measured,
+                String change, String numbers) {
             this.engine = engine;
             this.image = image;
             this.authDatabase = authDatabase;
+            this.measure = measure;
+            this.measured = measured;
+            this.change = change;
+            this.numbers = numbers;
         }
     }
 
     /**
      * A database moves with its app as its own engine of the same image: measured, dumped with its fingerprint, its
-     * engine stopped where it left, landed and compared, read with the kept login under its name and code; taken back
-     * to no record and no engine; a landing whose fingerprint differs taken back to nothing. MongoDB then moves back
-     * over the leftover: a landing that fails gives the leftover's database back with its own rows, one that succeeds
-     * replaces it.
+     * engine stopped where it left, landed and compared, read with the kept login under its name and code and its
+     * floating-point values as the dump says them, though MySQL's stored floats differ in bits its dump does not print;
+     * a row changed there no longer fingerprints as the dump did; taken back to no record and no engine; a landing
+     * whose fingerprint differs taken back to nothing. MongoDB then moves back over the leftover: a landing that fails
+     * gives the leftover's database back with its own rows, one that succeeds replaces it.
      */
     @ParameterizedTest
     @EnumSource(Carried.class)
@@ -236,13 +276,17 @@ class CarriedDatabasesLiveTest {
         List<Integer> apps = new ArrayList<>();
         Path folder = Files.createTempDirectory("pxd-carry-");
         try {
-            // 1. An app uses its database, holding rows 1 to 3.
+            // 1. An app uses its database, holding rows 1 to 3 and the measures; MySQL's stored measures checksummed.
             service.create(name, row.engine, row.image, user, password, dbName, true, HostService.LOCAL_HOST_NAME,
                 ResourceLimits.none(), DatabaseModel.PLACEMENT_DEDICATED);
             Row source = Models.get(DatabaseModel.class).findByName(name);
             int sourceId = source.get(DatabaseModel.ID);
             String code = RecordCodes.codeUnjudged(DatabaseModel.MODEL_ID, String.valueOf(sourceId));
-            write(row.engine, handleOf(sourceId), login, 1, 2, 3);
+            write(row, handleOf(sourceId), login, 1, 2, 3);
+            talk(row, handleOf(sourceId), login, row.measure);
+            String measuredHere = talk(row, handleOf(sourceId), login, row.measured);
+            String checksumHere = row.engine == ManagedDatabase.Engine.MYSQL
+                ? talk(row, handleOf(sourceId), login, "CHECKSUM TABLE measures") : null;
             int app = appRecord("pxd-shop-app-" + kind + STAMP);
             apps.add(app);
             attach(app, sourceId, "SHOP");
@@ -283,7 +327,7 @@ class CarriedDatabasesLiveTest {
                 folder.resolve("aside"), landing);
             int landedId = landing.made().get(0);
             Row landed = Models.get(DatabaseModel.class).findById(landedId);
-            String readThere = read(row.engine, handleOf(landedId), login);
+            String readThere = talk(row, handleOf(landedId), login, row.numbers);
             System.out.println("=== " + row + ": read on the landed engine with the kept login: " + readThere);
             assertThat(List.of(String.valueOf((Object) landed.get(DatabaseModel.NAME)),
                     String.valueOf(RecordCodes.codeUnjudged(DatabaseModel.MODEL_ID, String.valueOf(landedId))),
@@ -293,23 +337,46 @@ class CarriedDatabasesLiveTest {
                     String.valueOf((Object) landed.get(DatabaseModel.DB_PASSWORD)), readThere))
                 .as("step 3: its name, code, placement, image, user and password kept; the rows read there")
                 .containsExactly(name, code, DatabaseModel.PLACEMENT_DEDICATED, row.image, user, password, "1,2,3");
+            String measuredThere = talk(row, handleOf(landedId), login, row.measured);
+            System.out.println("=== " + row + ": the measures where they left: " + measuredHere.replace('\n', '|')
+                + "; where they landed: " + measuredThere.replace('\n', '|'));
+            assertThat(measuredThere).as("step 3: the measures read there as the dump says them, as where they left")
+                .isEqualTo(measuredHere);
+            if (checksumHere != null) {
+                String checksumThere = talk(row, handleOf(landedId), login, "CHECKSUM TABLE measures");
+                System.out.println("=== " + row + ": CHECKSUM TABLE where they left " + checksumHere
+                    + ", where they landed " + checksumThere);
+                assertThat(checksumThere).as("step 3: though the stored floats differ in bits the dump does not print")
+                    .isNotEqualTo(checksumHere);
+            }
 
-            // 4. Taken back, as a landing that fails later is once its app was taken back: no record and no engine.
+            // 4. A row changed after the dump: the landed database no longer fingerprints as the dump travelled,
+            //    which is the comparison its landing makes.
             EngineHost landedHost = EngineHost.dedicated(landed);
+            talk(row, handleOf(landedId), login, row.change);
+            String carriedFingerprint = String.valueOf(CarriedDatabases.listed(moved.get(CarriedDatabases.DATABASES))
+                .get(0).get("fingerprint"));
+            String changedFingerprint = service.fingerprint(landedHost, service.handleOf(landed, landedHost), dbName);
+            System.out.println("=== " + row + ": the fingerprint after a changed row: "
+                + changedFingerprint.replace('\n', '|'));
+            assertThat(changedFingerprint).as("step 4: a changed row no longer fingerprints as the dump did")
+                .isNotEqualTo(carriedFingerprint);
+
+            // 5. Taken back, as a landing that fails later is once its app was taken back: no record and no engine.
             takenBack(arrival);
             CarriedDatabases.takeBack(landing);
             assertThat(List.of(Models.get(DatabaseModel.class).findById(landedId) == null,
                     DatabaseInstances.ownedOn(landedHost) == null))
-                .as("step 4: no record and no engine").containsExactly(true, true);
+                .as("step 5: no record and no engine").containsExactly(true, true);
 
-            // 5. A landing whose fingerprint does not match fails, and its take-back leaves nothing.
+            // 6. A landing whose fingerprint does not match fails, and its take-back leaves nothing.
             int mismatched = appRecord("pxd-shop-mismatch-" + kind + STAMP);
             apps.add(mismatched);
             CarriedDatabases.Landing failing = new CarriedDatabases.Landing();
             Throwable differs = catchThrowable(() -> CarriedDatabases.land(tampered(moved), fromArchive, mismatched,
                 HostModel.localHostId(), null, folder.resolve("aside"), failing));
             System.out.println("=== " + row + ": the mismatched landing said: " + differs);
-            assertThat(differs).as("step 5: refused by its fingerprint").hasMessageContaining("fingerprint");
+            assertThat(differs).as("step 6: refused by its fingerprint").hasMessageContaining("fingerprint");
             List<EngineHost> made = new ArrayList<>();
             for (Integer id : failing.made()) {
                 made.add(EngineHost.dedicated(Models.get(DatabaseModel.class).findById(id)));
@@ -318,19 +385,19 @@ class CarriedDatabasesLiveTest {
             CarriedDatabases.takeBack(failing);
             assertThat(List.of(Models.get(DatabaseModel.class).findByName(name) == null,
                     made.stream().allMatch(host -> DatabaseInstances.ownedOn(host) == null)))
-                .as("step 5: no record and no engine").containsExactly(true, true);
+                .as("step 6: no record and no engine").containsExactly(true, true);
             if (row != Carried.MONGO) {
                 return;
             }
 
-            // 6. A move back over the leftover: a copy that landed is the leftover in the trash, holding a row 4 of
+            // 7. A move back over the leftover: a copy that landed is the leftover in the trash, holding a row 4 of
             //    its own; a landing that fails sets it aside and gives it back with its own rows and login.
             int leftoverApp = appRecord("pxd-shop-leftover-" + kind + STAMP);
             apps.add(leftoverApp);
             CarriedDatabases.Landing kept = new CarriedDatabases.Landing();
             CarriedDatabases.land(moved, fromArchive, leftoverApp, HostModel.localHostId(), null,
                 folder.resolve("aside"), kept);
-            write(row.engine, handleOf(kept.made().get(0)), login, 4);
+            write(row, handleOf(kept.made().get(0)), login, 4);
             Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(leftoverApp))
                 .assign(InstanceModel.MOVE_TO, "elsewhere").updateAll();
             Row leftover = InstanceModel.SOFT_DELETE.trash(Models.get(InstanceModel.class).findById(leftoverApp));
@@ -340,29 +407,29 @@ class CarriedDatabasesLiveTest {
             CarriedDatabases.Landing overLeftover = new CarriedDatabases.Landing();
             assertThat(catchThrowable(() -> CarriedDatabases.land(tampered(moved), fromArchive, back,
                 HostModel.localHostId(), leftover, folder.resolve("aside"), overLeftover)))
-                .as("step 6: the landing over the leftover fails").hasMessageContaining("fingerprint");
+                .as("step 7: the landing over the leftover fails").hasMessageContaining("fingerprint");
             takenBack(back);
             CarriedDatabases.takeBack(overLeftover);
             Row givenBack = Models.get(DatabaseModel.class).findByName(name);
-            assertThat(givenBack).as("step 6: the leftover's database is back under its name").isNotNull();
+            assertThat(givenBack).as("step 7: the leftover's database is back under its name").isNotNull();
             int givenBackId = givenBack.get(DatabaseModel.ID);
-            String readBack = read(row.engine, handleOf(givenBackId), login);
+            String readBack = talk(row, handleOf(givenBackId), login, row.numbers);
             System.out.println("=== " + row + ": the leftover's database given back reads " + readBack);
             assertThat(List.of(readBack, String.valueOf((Object) Models.get(InstanceDatabaseModel.class).find()
                     .where(InstanceDatabaseModel.DATABASE_ID.eq(givenBackId)).first()
                     .get(InstanceDatabaseModel.INSTANCE_ID))))
-                .as("step 6: with its own rows, read with its login, attached to the leftover")
+                .as("step 7: with its own rows, read with its login, attached to the leftover")
                 .containsExactly("1,2,3,4", String.valueOf(leftoverApp));
 
-            // 7. A landing over the leftover that succeeds: the arriving rows there, the leftover's copy gone.
+            // 8. A landing over the leftover that succeeds: the arriving rows there, the leftover's copy gone.
             int again = appRecord("pxd-shop-again-" + kind + STAMP);
             apps.add(again);
             CarriedDatabases.Landing overAgain = new CarriedDatabases.Landing();
             CarriedDatabases.land(moved, fromArchive, again, HostModel.localHostId(), leftover,
                 folder.resolve("aside"), overAgain);
             assertThat(List.of(String.valueOf(Models.get(DatabaseModel.class).findById(givenBackId) == null),
-                    read(row.engine, handleOf(overAgain.made().get(0)), login)))
-                .as("step 7: the leftover's copy gone, the arriving rows there").containsExactly("true", "1,2,3");
+                    talk(row, handleOf(overAgain.made().get(0)), login, row.numbers)))
+                .as("step 8: the leftover's copy gone, the arriving rows there").containsExactly("true", "1,2,3");
             takenBack(again);
             CarriedDatabases.takeBack(overAgain.made());
         } finally {
@@ -457,31 +524,27 @@ class CarriedDatabasesLiveTest {
     }
 
     /** Writes rows (documents) of these numbers into the table (collection) "things", logged in as the app is. */
-    private static void write(ManagedDatabase.Engine engine, String handle, Login login, int... numbers)
-            throws IOException {
+    private static void write(Carried row, String handle, Login login, int... numbers) throws IOException {
+        boolean mongo = row.engine == ManagedDatabase.Engine.MONGO;
         StringBuilder values = new StringBuilder();
         for (int number : numbers) {
-            values.append(values.isEmpty() ? "" : ",").append(engine == ManagedDatabase.Engine.MONGO
-                ? "{n: " + number + "}" : "(" + number + ")");
+            values.append(values.isEmpty() ? "" : ",").append(mongo ? "{n: " + number + "}" : "(" + number + ")");
         }
-        if (engine == ManagedDatabase.Engine.MONGO) {
-            mongo(handle, login.user(), login.password(), login.database(), login.authDatabase(),
-                "db.things.insertMany([" + values + "]); print('ok')");
-            return;
-        }
-        ok(docker.exec(handle, List.of("mysql", "-h", "127.0.0.1", "-u", login.user(), login.database(), "-e",
-            "CREATE TABLE IF NOT EXISTS things (n INT PRIMARY KEY); INSERT INTO things VALUES " + values + ";"),
-            List.of("MYSQL_PWD=" + login.password())));
+        talk(row, handle, login, mongo ? "db.things.insertMany([" + values + "]); print('ok')"
+            : "CREATE TABLE IF NOT EXISTS things (n INT PRIMARY KEY); INSERT INTO things VALUES " + values + ";");
     }
 
-    /** @return the numbers of the table (collection) "things", in order, read logged in as the app is */
-    private static String read(ManagedDatabase.Engine engine, String handle, Login login) throws IOException {
-        if (engine == ManagedDatabase.Engine.MONGO) {
-            return mongo(handle, login.user(), login.password(), login.database(), login.authDatabase(),
-                "print(db.things.find({}, {_id: 0}).sort({n: 1}).toArray().map(d => d.n).join(','))");
-        }
-        return ok(docker.exec(handle, List.of("mysql", "-h", "127.0.0.1", "-u", login.user(), login.database(), "-N",
-            "-B", "-e", "SELECT GROUP_CONCAT(n ORDER BY n) FROM things"), List.of("MYSQL_PWD=" + login.password())));
+    /** @return what the engine's own client printed for the script (mongosh) or statements (SQL), logged in as the app */
+    private static String talk(Carried row, String handle, Login login, String script) throws IOException {
+        return switch (row.engine) {
+            case MONGO -> mongo(handle, login.user(), login.password(), login.database(), login.authDatabase(), script);
+            case MYSQL -> ok(docker.exec(handle, List.of("mysql", "-h", "127.0.0.1", "-u", login.user(),
+                login.database(), "-N", "-B", "-e", script), List.of("MYSQL_PWD=" + login.password())));
+            case POSTGRES -> ok(docker.exec(handle, List.of("psql", "-v", "ON_ERROR_STOP=1", "-q", "-h", "127.0.0.1",
+                "-U", login.user(), "-d", login.database(), "-tA", "-c", script),
+                List.of("PGPASSWORD=" + login.password())));
+            case REDIS -> throw new IllegalArgumentException("a Redis database carries no rows of a table");
+        };
     }
 
     /** Fills a database with 4000 rows (documents, keys) of 1000 bytes, logged in as the app is. */

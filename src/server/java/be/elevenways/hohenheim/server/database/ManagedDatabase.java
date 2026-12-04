@@ -68,6 +68,22 @@ public class ManagedDatabase {
     private static final Pattern MYSQL_USE = Pattern.compile("USE\\s+`(?:[^`]|``)+`\\s*;\\s*",
         Pattern.CASE_INSENSITIVE);
 
+    /** The options every mysqldump of a database runs with: the move's dump and the content fingerprint alike. */
+    private static final List<String> MYSQL_DUMP_OPTIONS = List.of(
+        // --no-tablespaces: MySQL 8 otherwise needs the global PROCESS privilege, which a per-database app user
+        // lacks. --single-transaction: consistent InnoDB dump, no locks.
+        "--no-tablespaces", "--single-transaction");
+
+    /**
+     * What the content fingerprint's mysqldump adds to {@link #MYSQL_DUMP_OPTIONS}: the rows only, one statement per
+     * row in primary key order, without the comments that carry the host and the time.
+     *
+     * AIDEV-NOTE: rows only, no CREATE TABLE and no trigger: a shared database server of another MySQL version
+     * renders the same table in other words, and the fingerprint compares data, as CHECKSUM TABLE did before.
+     */
+    private static final List<String> MYSQL_FINGERPRINT_OPTIONS = List.of("--skip-comments", "--no-create-info",
+        "--skip-triggers", "--skip-extended-insert", "--order-by-primary");
+
     /**
      * Supported engines with their stored token, default image, port, data path,
      * footprint, and env mapping.
@@ -394,10 +410,12 @@ public class ManagedDatabase {
             return switch (this) {
                 case POSTGRES -> List.of("pg_dump", "--no-owner", "--no-acl", "--clean", "--if-exists",
                     "-U", user, "-d", database);
-                // --no-tablespaces: MySQL 8 otherwise needs the global PROCESS privilege, which a
-                // per-database app user lacks. --single-transaction: consistent InnoDB dump, no locks.
-                case MYSQL -> List.of("mysqldump", "--no-tablespaces", "--single-transaction",
-                    "-u", user, database);
+                case MYSQL -> {
+                    List<String> command = new ArrayList<>(List.of("mysqldump"));
+                    command.addAll(MYSQL_DUMP_OPTIONS);
+                    command.addAll(List.of("-u", user, database));
+                    yield List.copyOf(command);
+                }
                 case REDIS, MONGO -> throw new UnsupportedOperationException(
                     this + " has no text dump; use backupToFile for its binary dump");
             };
@@ -956,16 +974,29 @@ public class ManagedDatabase {
         }
 
         /**
-         * The command printing a CONTENT fingerprint of one database: equal output on two
-         * engines of the same kind means equal data. Mongo's {@code dbHash} (per-collection
-         * md5 plus the database md5), MySQL's {@code CHECKSUM TABLE} per table, Postgres a
-         * per-table row count plus an md5 over the ordered row texts, Redis the key count of
-         * every logical database ({@code INFO keyspace}).
+         * The command printing a CONTENT fingerprint of one database: equal output on two engines of the same kind
+         * means the landed database holds exactly what the dump carried. Mongo's {@code dbHash} (per-collection md5 plus
+         * the database md5), MySQL a sha256 of its rows as mysqldump prints them, Postgres a per-table row count plus an
+         * md5 over the ordered row texts, Redis the key count of every logical database ({@code INFO keyspace}).
          *
          * AIDEV-NOTE: every script fails when any of its stages fails and never prints nothing: a header line leads
          * the answer, so an empty database still prints one, and a stage that failed (a pipe's first client, a
          * dbHash that answered ok:0, a redis-cli that took an error reply) exits non-zero. A failing first stage
          * used to print nothing, and two nothings compared equal.
+         *
+         * AIDEV-NOTE: MySQL is compared by what its dump SAYS, never by its stored bits. mysqldump prints a FLOAT in
+         * six significant digits, so a loaded FLOAT differs from the one dumped in its last bits, and CHECKSUM TABLE
+         * refused a WordPress move whose data was right (live, 2026-12-04: wp_blc_links' request_duration float).
+         * mysqldump has no option that prints floats exactly, and the reference manual says so for every dump
+         * ("Problems with Floating-Point Values", MySQL 8.0 B.3.4.8: tables with floating-point columns dumped and
+         * reloaded "might differ"). A landed database dumps to the same rows text as the database it came from (a
+         * printed float reads back as the float that prints the same), so equal digests mean the landing holds what
+         * the dump carried and a changed row still differs; CarriedDatabasesLiveTest proves both on real engines.
+         *
+         * AIDEV-NOTE: Postgres reads its rows as text in session settings pinned by the script (PGOPTIONS), the way
+         * pg_dump pins its own: float digits, time zone, date, interval, bytea and money spellings. Unpinned, two
+         * servers of other settings printed equal rows in other words, and a server set to fewer float digits read
+         * rows rounded below what pg_dump carries.
          *
          * AIDEV-NOTE: Redis's is a COUNT, not a digest: keys per logical database, since DEBUG DIGEST is off by
          * default since Redis 7 ({@code enable-debug-command no}). It runs with {@link #fingerprintEnv}, Redis having
@@ -980,8 +1011,11 @@ public class ManagedDatabase {
                 }
                 case MYSQL -> {
                     requireLogical(rootUser, database, rootUser);
-                    yield List.of("sh", "-c", MYSQL_FINGERPRINT_SCRIPT, "hohenheim-fingerprint",
-                        rootUser, database);
+                    List<String> command = new ArrayList<>(List.of("sh", "-c", MYSQL_FINGERPRINT_SCRIPT,
+                        "hohenheim-fingerprint", rootUser, database));
+                    command.addAll(MYSQL_DUMP_OPTIONS);
+                    command.addAll(MYSQL_FINGERPRINT_OPTIONS);
+                    yield List.copyOf(command);
                 }
                 case POSTGRES -> {
                     requireLogical(rootUser, database, rootUser);
@@ -1308,24 +1342,22 @@ public class ManagedDatabase {
             + " \"DROP DATABASE IF EXISTS \\`$2\\`;\"; fi";
 
         /**
-         * sh -c body; $1 root user, $2 database. A header line, then one CHECKSUM TABLE line per base table; a database
-         * that does not exist fails.
+         * sh -c body; $1 root user, $2 database, then mysqldump's options. A header line, then one line with the sha256
+         * of the database's rows as mysqldump prints them; a database that does not exist, a dump that fails or no
+         * digest fails.
          *
-         * AIDEV-NOTE: the table names are TENANT-CONTROLLED and this runs as root. They
-         * never pass through the shell: SQL builds the CHECKSUM statements with every
-         * identifier backtick-quoted (embedded backticks doubled), and the statements reach
-         * the second client as DATA on stdin. The old loop pasted each name into a shell
-         * word and then into the SQL text, so a table name was a root-level injection, and
-         * a name with a space broke the fingerprint.
+         * AIDEV-NOTE: the table names are TENANT-CONTROLLED and this runs as root: they never pass through the shell
+         * or into SQL text, mysqldump reads them itself. The dump's failure is told through a file in the private
+         * directory, because a pipe's exit status is its last stage's and sh has no pipefail everywhere.
          */
-        static final String MYSQL_FINGERPRINT_SCRIPT = "set -e; [ \"$(mysql -u \"$1\" -N -B -e \"SELECT COUNT(*) FROM"
-            + " information_schema.schemata WHERE schema_name = '$2'\")\" = 1 ] || { echo \"hohenheim: no database"
-            + " $2\" >&2; exit 1; }; stmts=$(mysql -u \"$1\" -N -B -r -e \"SELECT"
-            + " CONCAT('CHECKSUM TABLE \\`',"
-            + " REPLACE(table_schema, '\\`', '\\`\\`'), '\\`.\\`', REPLACE(table_name, '\\`',"
-            + " '\\`\\`'), '\\`;') FROM information_schema.tables WHERE table_schema = '$2' AND"
-            + " table_type = 'BASE TABLE' ORDER BY table_name\"); echo hohenheim-fingerprint;"
-            + " if [ -n \"$stmts\" ]; then printf '%s\\n' \"$stmts\" | mysql -u \"$1\" -N -B; fi";
+        static final String MYSQL_FINGERPRINT_SCRIPT = "set -e; u=\"$1\"; db=\"$2\"; shift 2; " + PRIVATE_DIRECTORY
+            + " [ \"$(mysql -u \"$u\" -N -B -e \"SELECT COUNT(*) FROM"
+            + " information_schema.schemata WHERE schema_name = '$db'\")\" = 1 ] || { echo \"hohenheim: no database"
+            + " $db\" >&2; exit 1; };"
+            + " sum=$( { mysqldump \"$@\" -u \"$u\" \"$db\" || echo failed > \"$d/dump\"; } | sha256sum );"
+            + " [ ! -e \"$d/dump\" ] || { echo \"hohenheim: the dump of $db failed\" >&2; exit 1; };"
+            + " sum=${sum%% *}; case \"$sum\" in ''|*[!0-9a-f]*) echo \"hohenheim: no digest of $db\" >&2; exit 1 ;;"
+            + " esac; echo hohenheim-fingerprint; echo \"rows sha256=$sum\"";
 
         /**
          * sh -c body; $1 root user, $2 database. Prints how many tables and views, routines, events and triggers it
@@ -1431,11 +1463,16 @@ public class ManagedDatabase {
         /**
          * sh -c body; $1 root user, $2 database. A header line, then one "table count md5" line per table; the listing
          * is read whole first, so a failing listing fails the script instead of feeding the second client nothing.
+         *
+         * AIDEV-NOTE: each statement ends in its own semicolon: psql reads lines without one as ONE statement, so a
+         * database of two tables failed with a syntax error and could not move (found 2026-12-04).
          */
         static final String POSTGRES_FINGERPRINT_SCRIPT = "set -e;"
+            + " export PGOPTIONS='-c extra_float_digits=3 -c TimeZone=UTC -c DateStyle=ISO,YMD"
+            + " -c IntervalStyle=postgres -c bytea_output=hex -c lc_monetary=C';"
             + " stmts=$(psql -v ON_ERROR_STOP=1 -U \"$1\" -d \"$2\" -tA -c"
             + " \"SELECT format('SELECT %L || '' '' || count(*) || '' '' ||"
-            + " coalesce(md5(string_agg(t::text, ''|'' ORDER BY t::text)), ''empty'') FROM %I.%I t',"
+            + " coalesce(md5(string_agg(t::text, ''|'' ORDER BY t::text)), ''empty'') FROM %I.%I t;',"
             + " c.relname, n.nspname, c.relname) FROM pg_class c JOIN pg_namespace n"
             + " ON n.oid = c.relnamespace WHERE c.relkind = 'r' AND n.nspname NOT IN"
             + " ('pg_catalog', 'information_schema') ORDER BY 1\"); echo hohenheim-fingerprint;"

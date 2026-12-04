@@ -686,7 +686,7 @@ class SharedDatabaseEngineTest {
             + "printf '%s\\n' \"${0##*/} $*\" >> \"$HH_STUB_LOG/argv\"\n"
             + "cat > /dev/null\n"
             + "case \"$HH_STUB_MODE\" in\n"
-            + "  fail) echo 'stub: refused' >&2; exit 1 ;;\n"
+            + "  fail|\"fail-${0##*/}\") echo 'stub: refused' >&2; exit 1 ;;\n"
             + "  noauth) echo 'NOAUTH Authentication required.'; exit 0 ;;\n"
             + "esac\n"
             + "case \"${0##*/} $*\" in\n"
@@ -694,14 +694,16 @@ class SharedDatabaseEngineTest {
             + "  redis-cli*) printf '# Keyspace\\r\\n' ;;\n"
             + "  mongosh*) echo 'hohenheim-answer collections=0  md5=d41d'; echo hohenheim-ok ;;\n"
             + "esac\n";
-        for (String client : List.of("psql", "mysql", "mongosh", "redis-cli")) {
+        for (String client : List.of("psql", "mysql", "mysqldump", "mongosh", "redis-cli")) {
             Path file = bin.resolve(client);
             Files.writeString(file, stub);
             assertThat(file.toFile().setExecutable(true)).as("anchor: the %s stub is executable", client).isTrue();
         }
         String path = bin + ":/usr/local/bin:/usr/bin:/bin";
+        // MySQL's empty database answers the digest of no rows at all.
         Map<ManagedDatabase.Engine, String> empty = Map.of(ManagedDatabase.Engine.POSTGRES, "hohenheim-fingerprint",
-            ManagedDatabase.Engine.MYSQL, "hohenheim-fingerprint", ManagedDatabase.Engine.REDIS,
+            ManagedDatabase.Engine.MYSQL, "hohenheim-fingerprint\nrows sha256="
+                + "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", ManagedDatabase.Engine.REDIS,
             "hohenheim-fingerprint", ManagedDatabase.Engine.MONGO, "collections=0  md5=d41d");
         for (ManagedDatabase.Engine engine : ManagedDatabase.Engine.values()) {
             List<String> command = engine.fingerprintCommand("root", "tenantdb");
@@ -712,6 +714,15 @@ class SharedDatabaseEngineTest {
             ProcessOutcome refused = runShell(path, failed, null, command, env, Map.of("HH_STUB_MODE", "fail"));
             assertThat(refused.exitCode()).as("step 1 (%s): a failing stage fails the fingerprint: %s", engine,
                 refused.describe()).isNotZero();
+            if (engine == ManagedDatabase.Engine.MYSQL) {
+                // 1b. MySQL's dump fails after its first client answered: the script fails with it, though the pipe
+                //     it feeds ends well.
+                Path dumpFailed = Files.createDirectories(dir.resolve("fail-dump-" + engine.token()));
+                ProcessOutcome dumpRefused = runShell(path, dumpFailed, null, command, env,
+                    Map.of("HH_STUB_MODE", "fail-mysqldump"));
+                assertThat(dumpRefused.exitCode()).as("step 1b: a failing dump fails the fingerprint: %s",
+                    dumpRefused.describe()).isNotZero();
+            }
 
             // 2. An empty database: the script runs to its end and answers its header, never nothing.
             Path answered = Files.createDirectories(dir.resolve("empty-" + engine.token()));
@@ -985,13 +996,13 @@ class SharedDatabaseEngineTest {
             .as("step 2: a name without underscore grants on itself")
             .endsWith("root", "plain", "u1", "plain");
 
-        // 3. MySQL's fingerprint never pastes a table name into the shell: the statements
-        //    are built in SQL with backtick-quoted identifiers and piped as data.
+        // 3. MySQL's fingerprint never reads a table name at all: mysqldump reads them itself, so no tenant-controlled
+        //    name reaches the shell or an SQL text.
         String fingerprint = mysql.fingerprintCommand("root", "shop_db").get(2);
         assertThat(fingerprint)
             .as("step 3: no shell loop over tenant-controlled table names")
             .doesNotContain("for t in")
-            .contains("REPLACE(table_name");
+            .doesNotContain("table_name");
 
         // 4. Mongo needs no isolation repair and has no object owner.
         assertThat(mongo.isolationCommand("root", "shop_db", "shop_user"))

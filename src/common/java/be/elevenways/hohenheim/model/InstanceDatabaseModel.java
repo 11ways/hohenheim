@@ -23,6 +23,7 @@ import be.elevenways.zenit.common.orm.model.ModelRef;
 import be.elevenways.zenit.common.orm.model.Schema;
 import be.elevenways.zenit.common.orm.model.relation.BelongsTo;
 import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.peer.SharedWithPeersBehaviour;
 import be.elevenways.zenit.common.security.AccessContext;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -136,6 +137,21 @@ public class InstanceDatabaseModel extends Model {
     /** All links pointing at a database. */
     public List<Row> findByDatabaseId(Integer databaseId) {
         return findAll(DATABASE_ID, databaseId);
+    }
+
+    /** The links of a database whose instance exists and is out of the trash: the ones a workload consumes. */
+    public List<Row> findOfLiveInstances(Integer databaseId) {
+        return find()
+            .where(DATABASE_ID.eq(databaseId))
+            // A relation hop runs no find hook, so the trash half is spelled (by the behaviour).
+            .where(Criteria.related(INSTANCE, InstanceModel.SOFT_DELETE.isNotTrashed()))
+            .all();
+    }
+
+    /** The links whose instance record no longer exists at all; one in the trash still exists. */
+    public List<Row> findOrphaned() {
+        // A relation hop runs no find hook, so an instance in the trash counts as existing.
+        return find().where(Criteria.not(Criteria.related(INSTANCE))).all();
     }
 
     static {

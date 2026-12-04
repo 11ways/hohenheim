@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.ArtifactSourceModel;
 import be.elevenways.hohenheim.model.BuildHookModel;
 import be.elevenways.hohenheim.model.GameProxyBackendModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
+import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceDeviceModel;
 import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceLogModel;
@@ -87,6 +88,8 @@ public final class InstancePurges {
         Models.get(InstanceFileModel.class).find().where(InstanceFileModel.INSTANCE_ID.eq(id)).delete();
         Models.get(InstanceLogModel.class).find().where(InstanceLogModel.INSTANCE_ID.eq(id)).delete();
         Models.get(InstanceDeviceModel.class).find().where(InstanceDeviceModel.INSTANCE_ID.eq(id)).delete();
+        // Its attachments never outlive it: a database it was attached to stays, no longer naming it.
+        Models.get(InstanceDatabaseModel.class).find().where(InstanceDatabaseModel.INSTANCE_ID.eq(id)).delete();
         Models.get(WebhookDeliveryModel.class).find().where(WebhookDeliveryModel.INSTANCE_ID.eq(id)).delete();
         Models.get(BuildHookModel.class).find().where(BuildHookModel.INSTANCE_ID.eq(id)).delete();
         Models.get(ArtifactOperationModel.class).find().where(ArtifactOperationModel.INSTANCE_ID.eq(id)).delete();

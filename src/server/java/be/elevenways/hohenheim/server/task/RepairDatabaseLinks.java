@@ -51,9 +51,14 @@ public class RepairDatabaseLinks extends ScheduledTask {
 
     @Override
     public void executor(TaskContext ctx) {
-        int repaired = InstanceDatabaseNetworks.repairAll();
-        if (repaired > 0) {
-            ctx.report("Rejoined " + repaired + " containers to the database link networks they were missing from");
+        InstanceDatabaseNetworks.Repair repair = InstanceDatabaseNetworks.repairAll();
+        if (!repair.orphans().isEmpty()) {
+            ctx.report("Removed the attachments of app records that no longer exist: "
+                + String.join(", ", repair.orphans()));
+        }
+        if (repair.joined() > 0) {
+            ctx.report("Rejoined " + repair.joined() + " containers to the database link networks they were missing"
+                + " from");
         }
     }
 }

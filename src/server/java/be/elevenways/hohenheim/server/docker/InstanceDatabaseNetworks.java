@@ -215,33 +215,61 @@ public final class InstanceDatabaseNetworks {
     }
 
     /**
-     * The repair sweep: every database with an attached workload has each of its link networks checked, and a
-     * database or workload container missing from one is joined to it again. Never throws.
+     * The repair sweep: first every attachment row whose app record no longer exists is removed, said once by what it
+     * names; then every database with an attached workload out of the trash has each of its link networks checked,
+     * and a database or workload container missing from one is joined to it again. Never throws.
      *
      * AIDEV-NOTE: the backstop behind the rejoin every deploy lane runs (DatabaseServingLinkHook). Robbedoes
      * (2026-10-30): a crash restart recreated the shared Mongo engine on its own network only, and six apps could not
      * resolve it for 8 hours; a lane that forgets the rejoin, or a container changed outside Hohenheim, now heals at
      * the next sweep. Only workloads that run are checked: a stopped or undeployed one has no container to join.
      *
-     * @return how many containers were joined to a link network they were missing from
+     * AIDEV-NOTE: an app in the trash (the leftover a move away leaves) has no workload to rejoin, and an app record
+     * deleted for good before its purge took its attachments along left rows naming nothing: both used to be retried
+     * every five minutes as "instance_not_found" (live, 2026-12-04). The leftover's rows stay for its own delete.
      */
-    public static int repairAll() {
+    public static @NonNull Repair repairAll() {
+        List<String> orphans = new ArrayList<>();
+        InstanceDatabaseModel links = Models.get(InstanceDatabaseModel.class);
+        for (Row orphan : links.findOrphaned()) {
+            orphans.add("link " + orphan.get(InstanceDatabaseModel.ID) + " (app "
+                + orphan.get(InstanceDatabaseModel.INSTANCE_ID) + ", database "
+                + orphan.get(InstanceDatabaseModel.DATABASE_ID) + ")");
+            links.find().where(InstanceDatabaseModel.ID.eq(orphan.get(InstanceDatabaseModel.ID))).delete();
+        }
+        if (!orphans.isEmpty()) {
+            Blast.log("DB-LINK: removed the attachments of app records that no longer exist:",
+                String.join(", ", orphans));
+        }
         Set<Integer> databases = new LinkedHashSet<>();
-        for (Row link : Models.get(InstanceDatabaseModel.class).find().all()) {
+        for (Row link : links.find().all()) {
             Integer databaseId = link.get(InstanceDatabaseModel.DATABASE_ID);
             if (databaseId != null) {
                 databases.add(databaseId);
             }
         }
         int joined = 0;
+        int failed = 0;
         for (int databaseId : databases) {
-            int repaired = rejoin(databaseId, true).joined();
-            if (repaired > 0) {
-                Blast.log("DB-LINK: repaired", repaired, "missing link-network memberships of database", databaseId);
+            Rejoin rejoin = rejoin(databaseId, true);
+            if (rejoin.joined() > 0) {
+                Blast.log("DB-LINK: repaired", rejoin.joined(), "missing link-network memberships of database",
+                    databaseId);
             }
-            joined += repaired;
+            joined += rejoin.joined();
+            failed += rejoin.failed();
         }
-        return joined;
+        return new Repair(orphans, joined, failed);
+    }
+
+    /**
+     * What one repair sweep did.
+     *
+     * @param orphans the attachment rows it removed because their app record no longer exists, as it logged them
+     * @param joined  how many containers were missing from their link network and joined to it
+     * @param failed  how many attachments it could not rejoin, each logged
+     */
+    public record Repair(@NonNull List<String> orphans, int joined, int failed) {
     }
 
     /**
@@ -249,15 +277,17 @@ public final class InstanceDatabaseNetworks {
      *
      * @param touched whether at least one membership was (re)ensured
      * @param joined  how many containers were missing from their link network and joined to it
+     * @param failed  how many attachments could not be rejoined, each logged
      */
-    private record Rejoin(boolean touched, int joined) {
+    private record Rejoin(boolean touched, int joined, int failed) {
     }
 
     /** @param runningOnly whether a workload that does not run is left alone, as the repair sweep asks */
     private static @NonNull Rejoin rejoin(int databaseId, boolean runningOnly) {
         boolean touched = false;
         int joined = 0;
-        for (Row link : Models.get(InstanceDatabaseModel.class).findByDatabaseId(databaseId)) {
+        int failed = 0;
+        for (Row link : Models.get(InstanceDatabaseModel.class).findOfLiveInstances(databaseId)) {
             Integer ownerId = link.get(InstanceDatabaseModel.INSTANCE_ID);
             if (ownerId == null) {
                 continue;
@@ -309,11 +339,12 @@ public final class InstanceDatabaseNetworks {
                     resolved.serverId(), databaseId, databaseHandle);
                 touched = true;
             } catch (Exception e) {
+                failed++;
                 Blast.log("DB-LINK: could not rejoin link network for instance", instanceId,
                     "database", databaseId, "-", e.getMessage());
             }
         }
-        return new Rejoin(touched, joined);
+        return new Rejoin(touched, joined, failed);
     }
 
     /**
