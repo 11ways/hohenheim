@@ -1,10 +1,15 @@
-{#- Migrate tab on an instance: the cold move to another host. Every eligible candidate
-    carries the migrate operation's own form preset with that host, so its confirmation
-    names BOTH the source and the destination -- a single select could only say "the
-    chosen host". -#}
+{#- Move tab on an instance: to another host of its server (the cold move; every eligible candidate
+    carries the migrate operation's own form preset with that host, so its confirmation names BOTH
+    the source and the destination) and, on a cluster's master, to another server (one preset form
+    per server that can take it now, FO119 screen 9). -#}
 {% declare title: String %}
 {% declare instanceName: String %}
 {% declare instanceId: Integer %}
+{% declare held: Boolean = false %}
+{% declare server: String = "" %}
+{% declare heldHostForm: PageFormState = null %}
+{% declare servers: List<MoveServerView> %}
+{% declare master: String = "" %}
 {% declare sourceHost: String %}
 {% declare operable: Boolean = true %}
 {% declare status: String = "" %}
@@ -18,22 +23,28 @@
 
     <pl-card class="hh-overview-card">
         <pl-card-header>
-            <pl-card-title>{{ t("migrate", scope: "instance_migrate") }}</pl-card-title>
+            <pl-card-title>{{ t("to_another_host", scope: "instance_migrate", server: server) }}</pl-card-title>
             <pl-card-description>{{ t("cold_note", scope: "instance_migrate") }}</pl-card-description>
         </pl-card-header>
         <pl-card-content>
+            {% if !held %}
             <p class="hh-migrate-source">
                 {{ t("current_host", scope: "instance_migrate") }}
                 <strong>{{ sourceHost }}</strong>
             </p>
+            {% /if %}
             {% if !operable %}
             <pl-alert variant="warning" data-migrate-blocked="1">
                 {{ t("blocked_by_status", scope: "instance_migrate", name: instanceName, status: status) }}
             </pl-alert>
             {% /if %}
+            {% if heldHostForm != null %}
+            {% render "zenitcms:form/page-action" var:page=heldHostForm %}
+            {% /if %}
         </pl-card-content>
     </pl-card>
 
+    {% if !held %}
     <pl-card class="hh-overview-card">
         <pl-card-header>
             <pl-card-title>{{ t("destinations", scope: "instance_migrate") }}</pl-card-title>
@@ -83,5 +94,50 @@
             {% /if %}
         </pl-card-content>
     </pl-card>
+    {% /if %}
+
+    {% if servers %}
+    <pl-card class="hh-overview-card" data-move-servers="1">
+        <pl-card-header>
+            <pl-card-title>{{ t("to_another_server", scope: "instance_migrate") }}</pl-card-title>
+            <pl-card-description>{{ t("move_server_note", scope: "instance_migrate") }}</pl-card-description>
+        </pl-card-header>
+        <pl-card-content>
+            <pl-table>
+                <pl-table-header><pl-table-row>
+                    <pl-table-head>{{ t("move_server_field", scope: "instance_migrate") }}</pl-table-head>
+                    <pl-table-head>{{ t("state", scope: "instance_migrate") }}</pl-table-head>
+                    <pl-table-head>{{ t("action", scope: "instance_migrate") }}</pl-table-head>
+                </pl-table-row></pl-table-header>
+                <pl-table-body>
+                    {% each servers as target %}
+                    <pl-table-row data-move-server={% target.name %}>
+                        <pl-table-cell>{{ target.name }}</pl-table-cell>
+                        <pl-table-cell>
+                            {% if target.form != null %}
+                            <pl-badge variant="success">{{ t("eligible", scope: "instance_migrate") }}</pl-badge>
+                            {% else %}
+                            <span class="hh-migrate-refusal" data-move-refusal="1">{{ target.state }}</span>
+                            {% /if %}
+                        </pl-table-cell>
+                        <pl-table-cell>
+                            {% if target.form != null %}
+                            {% render "zenitcms:form/page-action" var:page=target.form %}
+                            {% /if %}
+                        </pl-table-cell>
+                    </pl-table-row>
+                    {% /each %}
+                </pl-table-body>
+            </pl-table>
+        </pl-card-content>
+    </pl-card>
+    {% elseif master != "" %}
+    <pl-card class="hh-overview-card" data-move-servers="0">
+        <pl-card-header>
+            <pl-card-title>{{ t("to_another_server", scope: "instance_migrate") }}</pl-card-title>
+            <pl-card-description>{{ t("move_server_from_master", scope: "instance_migrate", master: master) }}</pl-card-description>
+        </pl-card-header>
+    </pl-card>
+    {% /if %}
 </section>
 {% /block %}

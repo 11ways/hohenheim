@@ -58,7 +58,6 @@ import be.elevenways.zenit.ai.server.mcp.host.McpScopes;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.auth.server.ApiKeyService;
-import be.elevenways.zenit.auth.test.TestSessions;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.cms.common.render.action.CmsConfirmation;
 import be.elevenways.zenit.cms.test.support.PanelResourceCalls;
@@ -100,7 +99,6 @@ import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.CredentialPresets;
 import be.elevenways.zenit.common.security.SystemPrincipal;
 import be.elevenways.zenit.common.security.ZenitPrincipalKind;
-import be.elevenways.zenit.common.session.SessionToken;
 import be.elevenways.zenit.common.task.orm.SystemTaskHistoryModel;
 import be.elevenways.zenit.common.task.orm.SystemTaskModel;
 import be.elevenways.zenit.common.validation.Violation;
@@ -110,7 +108,6 @@ import be.elevenways.zenit.delivery.server.transport.DsnOrigin;
 import be.elevenways.zenit.delivery.server.transport.TransportTypes;
 import be.elevenways.zenit.notifications.server.NotificationDispatcher;
 import be.elevenways.zenit.notifications.server.Notifications;
-import be.elevenways.zenit.server.http.SessionCookies;
 import be.elevenways.zenit.server.operation.CarriedOperations;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.RecordCodes;
@@ -174,6 +171,11 @@ import java.util.regex.Pattern;
 
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import static be.elevenways.hohenheim.server.cluster.ClusterJourneys.after;
+import static be.elevenways.hohenheim.server.cluster.ClusterJourneys.awaitSyncs;
+import static be.elevenways.hohenheim.server.cluster.ClusterJourneys.closedPort;
+import static be.elevenways.hohenheim.server.cluster.ClusterJourneys.plant;
+import static be.elevenways.hohenheim.server.cluster.ClusterJourneys.settle;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -1036,10 +1038,11 @@ class LinkedServersJourneyTest {
                 .contains("restart_instance").contains("stop_instance").doesNotContain("rollback_instance")
                 .doesNotContain(InstanceOperations.APP_UPDATE.id().getPath());
             assertThat(pagesLinked(shown.body(), appBase))
-                .as("step 8: beside the overview only the tabs drawn from what Kuifje tells and the master keeps")
+                .as("step 8: beside the overview only the tabs drawn from what Kuifje tells and the master keeps, and"
+                    + " the Move tab of the master's own servers")
                 .contains(HohenheimSlugs.Tab.STATS).isSubsetOf(RecordOverview.SLUG, HohenheimSlugs.Tab.STATS,
                     HohenheimSlugs.Tab.VOLUMES, HohenheimSlugs.Tab.DATABASES, HohenheimSlugs.Tab.BACKUPS,
-                    HohenheimSlugs.Tab.PROVISIONING, HohenheimSlugs.Tab.CONSOLE);
+                    HohenheimSlugs.Tab.PROVISIONING, HohenheimSlugs.Tab.CONSOLE, HohenheimSlugs.Tab.MIGRATE);
             assertThat(asAdministrator(appBase + "/page/deployments").statusCode())
                 .as("step 8: a tab that shows what runs on Kuifje is not served").isEqualTo(404);
             assertThat(asAdministrator(appBase).statusCode()).as("step 8: nor is a form of it").isEqualTo(404);
@@ -1556,9 +1559,9 @@ class LinkedServersJourneyTest {
             settle(kuifje);
             awaitSyncs();
 
-            // 11q. The host choice reads what the master keeps of Kuifje ONCE per drawn choice: drawing the move's form
-            //      costs one statement on the kept records more than drawing the snapshot's (a note, no choice) of the
-            //      same app, and not one more with thirty more of Kuifje's hosts kept.
+            // 11q. The choices read what the master keeps of Kuifje ONCE per drawn choice: drawing the move's form (its
+            //      host and its database server) costs one statement on the kept records per choice more than drawing
+            //      the snapshot's (a note, no choice) of the same app, and not one more with thirty more hosts kept.
             DatasourceProbe keptProbe = DatasourceProbe.on((SqlDatasource) Models.get(PeerRecordModel.class)
                 .getResolvedDatasource());
             Runnable moveForm = () -> OperationPipeline.inputForm(OperationRequest.of(InstanceOperations.MIGRATE,
@@ -1584,8 +1587,8 @@ class LinkedServersJourneyTest {
                     .where(PeerRecordModel.MODEL.eq(HostModel.MODEL_ID.toString()))
                     .where(PeerRecordModel.RECORD_KEY.in(plantedHosts)).delete();
             }
-            assertThat(fewReads).as("step 11q: one read of the kept hosts for the one host choice")
-                .isEqualTo(noteReads + 1);
+            assertThat(fewReads).as("step 11q: one read of the kept records for each of the two choices")
+                .isEqualTo(noteReads + 2);
             assertThat(manyReads).as("step 11q: flat as the kept hosts grow").isEqualTo(fewReads);
 
             // 11r. Kuifje's apps' live memory and CPU on the master's page: the overview draws them as a local app's
@@ -2044,21 +2047,6 @@ class LinkedServersJourneyTest {
         }
     }
 
-    /**
-     * Waits until Kuifje told its master of every change, and a sync of it that STARTED after each telling ended: a
-     * sync already under way when Kuifje told may have read before the change.
-     */
-    private static void settle(ForkedHohenheim kuifje) throws Exception {
-        assertThat(kuifje.ask("settle")).as("Kuifje told its master").isEqualTo("settled true");
-        assertThat(ClusterRecords.awaitAsked(Duration.ofSeconds(60))).as("a sync started after it ended").isTrue();
-        awaitSyncs();
-    }
-
-    /** Waits, the framework's way, until every sync this master asked ended. */
-    private static void awaitSyncs() {
-        assertThat(ClusterRecords.awaitIdle(Duration.ofSeconds(60))).as("the master's syncs ended").isTrue();
-    }
-
     /** @return the stream of the relayed link the one call counted after {@code before} opened on Kuifje */
     private static String streamOpened(TlsRelay relay, int before) {
         List<String> asked = relay.asked(before);
@@ -2156,12 +2144,6 @@ class LinkedServersJourneyTest {
         return Integer.parseInt(found.group(1));
     }
 
-    /** @return what an answer says after its word */
-    private static String after(String word, String answer) {
-        assertThat(answer).as("the child answered %s", word.trim()).startsWith(word);
-        return answer.substring(word.length());
-    }
-
     /** @return the master's Apps list searched for {@code search}, as its administrator's browser is sent it */
     private static String masterApps(String search) {
         HttpResponse<String> answer = asAdministrator("/admin/" + HohenheimSlugs.APPS + "?text=" + search);
@@ -2178,15 +2160,7 @@ class LinkedServersJourneyTest {
 
     /** @return the master's answer to a page its administrator's browser asks for, redirects not followed */
     private static HttpResponse<String> asAdministrator(String path) {
-        String cookie = SessionCookies.requestHeaderValue(Zenit.getSessionStore().get(
-            SessionToken.of(TestSessions.signedIn(TenantConduits.operatorUser().get(UserModel.ID)))));
-        HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + APP.port() + path))
-            .header("Cookie", cookie).build();
-        try (HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build()) {
-            return client.send(request, HttpResponse.BodyHandlers.ofString());
-        } catch (Exception failed) {
-            throw new IllegalStateException(failed);
-        }
+        return ClusterJourneys.asAdministrator(APP.port(), path);
     }
 
     /**
@@ -2657,25 +2631,6 @@ class LinkedServersJourneyTest {
         }
     }
 
-    /**
-     * Plants a confirmed server this master manages at {@code address}, as an add leaves it before its first check.
-     *
-     * @return its id
-     */
-    private static UUID plant(String name, String address) {
-        UUID id = Uuids.v7();
-        Row row = Models.get(LinkedServerModel.class).createEmptyRow();
-        row.set(LinkedServerModel.ID, id);
-        row.set(LinkedServerModel.NAME, name);
-        row.set(LinkedServerModel.ROLE, LinkRole.MANAGES.token());
-        row.set(LinkedServerModel.BASE_URL, address);
-        row.set(LinkedServerModel.LINK_KEY, SecureTokens.randomToken(32));
-        row.set(LinkedServerModel.REMOTE_TOKEN, "silent-" + name);
-        row.set(LinkedServerModel.CONFIRMED_AT, Now.instant());
-        Models.get(LinkedServerModel.class).insert(row, Change.PLAIN);
-        return id;
-    }
-
     /** Boots Kuifje on its database and publishes how long it took. */
     private static ForkedHohenheim boot(Path directory, Path database, boolean freshIdentity, TestReporter reporter)
             throws Exception {
@@ -2753,13 +2708,6 @@ class LinkedServersJourneyTest {
                 answers.add(answer.get(60, TimeUnit.SECONDS));
             }
             return answers;
-        }
-    }
-
-    /** @return a loopback port nothing listens on: the address of a server that answers nothing */
-    private static int closedPort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            return socket.getLocalPort();
         }
     }
 

@@ -18,6 +18,10 @@ import java.util.List;
  * channel writes to and the language it writes in (notification_channels.address, locale), two nullable columns every
  * webhook channel leaves empty, and the last judged state of each thing a server's alerts watch
  * (server_alert_latches, one row per server and subject), a new table down() drops.
+ * Apps move between servers of the cluster (2026-12-04): the app moving away records the server it goes to
+ * (instances.move_to, its name in move_to_name) and whether it ran (move_restart), the record it lands as the server
+ * it came from until it landed (move_from), so a restart settles the move; null and false outside a move, so nothing
+ * stored changes, and down() drops the four (a move in flight then settles as none).
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -48,10 +52,24 @@ public final class M021_AppMoves extends HohenheimMigration {
             table.timestamps();
             table.unique("server_alert_latches_server_subject_unique", List.of("server_id", "subject"));
         });
+        // Apps move between servers of the cluster (2026-12-04).
+        builder.alterTable("instances", table -> {
+            table.addColumn("move_to", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
+            table.addColumn("move_to_name", ColumnType.STRING, column -> column.nullable(true).maxLength(191));
+            table.addColumn("move_restart", ColumnType.BOOLEAN, column -> column.nullable(true).defaultValue(false));
+            table.addColumn("move_from", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
+        });
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // Apps move between servers of the cluster (2026-12-04).
+        builder.alterTable("instances", table -> {
+            table.dropColumn("move_from");
+            table.dropColumn("move_restart");
+            table.dropColumn("move_to_name");
+            table.dropColumn("move_to");
+        });
         // A notification channel sends by email, and a server's alerts fire once per state (2026-12-04).
         builder.dropTable("server_alert_latches");
         builder.alterTable("notification_channels", table -> {

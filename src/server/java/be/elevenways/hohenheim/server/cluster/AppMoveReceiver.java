@@ -1,0 +1,633 @@
+package be.elevenways.hohenheim.server.cluster;
+
+import be.elevenways.hohenheim.HohenheimIds;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimViolations;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.server.BootSettle;
+import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
+import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.backup.BackupArchive;
+import be.elevenways.hohenheim.server.database.DatabaseBackups;
+import be.elevenways.hohenheim.server.instance.InstanceBackups;
+import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.protoblast.common.thread.JobRunnerGroup;
+import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.diagnostic.FileTrees;
+import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
+import be.elevenways.zenit.common.conduit.Conduit;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.refusal.StoredRefusalWords;
+import be.elevenways.zenit.common.result.ActionResult;
+import be.elevenways.zenit.common.result.JsonResult;
+import be.elevenways.zenit.common.routing.RequestBodyTooLargeException;
+import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.security.CallerChannel;
+import be.elevenways.zenit.common.security.ExecutionIdentity;
+import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.RecordCodes;
+import be.elevenways.zenit.server.peer.PeerCalls;
+import be.elevenways.zenit.server.security.SecureTokens;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.io.IOException;
+import java.io.OutputStream;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
+
+/**
+ * The side of a move between servers on the server the app moves to: it checks the app may land here and mints the
+ * move's ticket at its master's order, then takes the archive straight from the server the app leaves, lands it,
+ * starts it and answers what landed; asked by its master, it says how a move stands and removes what never landed.
+ *
+ * AIDEV-NOTE: the ticket is the transfer's only credential, minted here and held in memory alone (as its digest): it
+ * opens one transfer once, for the app and the source server it was minted for, within {@link #LIFE}, and only with
+ * a proof made of the move's keys (MoveKeys), which the master that relayed the ticket never holds. The archive's
+ * exact size cannot be known at the mint (it is written under keys the ticket's answer completes), so the mint judges
+ * the room for the folders the source measured, and the open declares the exact size under the proof; every part
+ * and the landing are held to it. A restarted server forgets every ticket; what a landing left half done is told by
+ * the record's {@link InstanceModel#MOVE_FROM} and taken back at boot ({@link #recoverInterrupted}).
+ *
+ * AIDEV-NOTE: every transfer call names its ticket or transfer in {@link #CREDENTIAL_HEADER}, judged BEFORE a byte of
+ * the body is read, and the body is then read no further than its step needs. A refusal answers 401 for a credential
+ * this server does not hold (none, unknown, expired), 403 for one held but not for this ask (spent, another app,
+ * another source, a wrong proof), 409 for a step out of its order, 413 past the declared size or a body too large,
+ * 507 for an archive the staging disk cannot hold, 400 for a body it cannot read; the token in the answer names
+ * which, and nothing about the move.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+final class AppMoveReceiver {
+
+    /** The surface the master carries a move's order and its addresses' repointing on. */
+    static final Identifier SURFACE = HohenheimIds.id("app_move");
+
+    /** The header a transfer call names its credential in: the ticket at the open, the transfer after. */
+    static final String CREDENTIAL_HEADER = "X-Hohenheim-Move";
+
+    /** How long a minted ticket waits for its transfer, and an open transfer for its landing. */
+    static final Duration LIFE = Duration.ofMinutes(30);
+
+    /** The largest part of an archive one call carries, before its base64. */
+    static final int PART_BYTES = 4 * 1024 * 1024;
+
+    /** What a move's staging folders here and on the server it leaves are named after, which the sweeps match. */
+    static final String STAGING_PREFIX = "move-";
+
+    /**
+     * The largest body a part comes in: its base64 and its JSON framing.
+     *
+     * AIDEV-NOTE: twice the base64, as the DRY JSON writer escapes every base64 slash with a backslash
+     * (SerializationContext); the base64 alone as bound refused an honest sender's part as too large.
+     */
+    private static final long PART_BODY_BYTES = (PART_BYTES / 3L + 1) * 4 * 2 + 4096;
+
+    /** The largest body any other step comes in. */
+    private static final long STEP_BODY_BYTES = 16 * 1024;
+
+    private static final JobRunnerGroup.Member EXPIRY =
+        RuntimeJobs.GROUP.member("hh-app-move-expiry", JobRunnerGroup.StopMode.DRAIN);
+
+    private static final Map<String, Ticket> TICKETS = new ConcurrentHashMap<>();
+
+    private static final Map<String, Transfer> TRANSFERS = new ConcurrentHashMap<>();
+
+    /** Test seam: told of a transfer before each part of it is written. */
+    static volatile Consumer<Transfer> checkpointPart = transfer -> {
+    };
+
+    /** Test seam: told before the archive's checksum is judged. */
+    static volatile Consumer<Path> checkpointReceived = file -> {
+    };
+
+    private AppMoveReceiver() {
+    }
+
+    /** A minted ticket: what it was minted for and this server's half of the move's keys. */
+    static final class Ticket {
+
+        final String code;
+        final String source;
+        final Instant until;
+        final MoveKeys.Half half;
+        final String sourceHalf;
+        final AccessContext person;
+        final int serverId;
+        boolean spent;
+
+        private Ticket(String code, String source, Instant until, MoveKeys.Half half, String sourceHalf,
+                       AccessContext person, int serverId) {
+            this.code = code;
+            this.source = source;
+            this.until = until;
+            this.half = half;
+            this.sourceHalf = sourceHalf;
+            this.person = person;
+            this.serverId = serverId;
+        }
+    }
+
+    /** An open transfer: the archive received so far, the exact size declared at its open, the keys it opens with. */
+    static final class Transfer {
+
+        final Ticket ticket;
+        final String ticketText;
+        final MoveKeys.Derived keys;
+        final Path folder;
+        final Path file;
+        final long size;
+        long received;
+        boolean landing;
+
+        private Transfer(Ticket ticket, String ticketText, MoveKeys.Derived keys, Path folder, long size) {
+            this.ticket = ticket;
+            this.ticketText = ticketText;
+            this.keys = keys;
+            this.folder = folder;
+            this.file = folder.resolve("archive.hib");
+            this.size = size;
+        }
+    }
+
+    /** Serves the master's calls of a move on this server. */
+    static void serve() {
+        PeerCalls.serve(SURFACE, AppMoveReceiver.class, AppMoveReceiver::carried);
+    }
+
+    /** The surface's answer: the receive check and ticket, or the repointing of addresses. */
+    private static @Nullable Map<String, Object> carried(@NonNull Map<String, Object> body,
+                                                         @NonNull AccessContext person) {
+        return switch (String.valueOf(body.get("op"))) {
+            case "receive" -> receive(body, person);
+            case "repoint" -> AppMoveRepoints.here(body, person);
+            default -> null;
+        };
+    }
+
+    /**
+     * Checks the app the plan names may land here and mints its ticket, as the person the master speaks for.
+     *
+     * @param plan what the master orders of the app (its code, name, kind, addresses and the server it leaves) and
+     *             what only that server knows (its settings, folders and their measured size, runtime image, half of
+     *             the keys)
+     * @return the ticket, this server's half of the keys, the host it lands on and that host's addresses; or
+     *         {@code refusal}: the words
+     */
+    static @NonNull Map<String, Object> receive(@NonNull Map<String, Object> plan, @NonNull AccessContext person) {
+        Map<String, Object> answer = new LinkedHashMap<>();
+        if (!HohenheimAccess.isAdmin(person)) {
+            answer.put("refusal", StoredRefusalWords.line(HohenheimMicrocopy.INSTANCE_MIGRATE.of(
+                "move_server_not_administrator")));
+            return answer;
+        }
+        if (!(plan.get("code") instanceof String code) || !(plan.get("name") instanceof String name)
+                || !(plan.get("kind") instanceof String kind) || !(plan.get("source") instanceof String source)
+                || !(plan.get("half") instanceof String sourceHalf)) {
+            answer.put("refusal", StoredRefusalWords.line(HohenheimMicrocopy.INSTANCE_MIGRATE.of(
+                "move_server_other_build")));
+            return answer;
+        }
+        @SuppressWarnings("unchecked")
+        Map<String, Object> settings = plan.get("settings") instanceof Map<?, ?> map ? (Map<String, Object>) map
+            : Map.of();
+        @SuppressWarnings("unchecked")
+        Map<String, Object> image = plan.get("runtime_image") instanceof Map<?, ?> map ? (Map<String, Object>) map
+            : null;
+        long folderBytes = plan.get("folder_bytes") instanceof Number number ? number.longValue() : 0L;
+        try {
+            int serverId = ExecutionIdentity.supply(ExecutionIdentity.caller(person, CallerChannel.of(person)),
+                () -> {
+                    for (String hostname : MovedSites.strings(plan.get("hostnames"))) {
+                        AppMoveRepoints.requireAddressFree(hostname);
+                    }
+                    int chosen = InstanceBackups.requireMovable(kind, name, settings,
+                        Boolean.TRUE.equals(plan.get("declares_volumes")), folderBytes, image);
+                    requireStagingRoom(folderBytes);
+                    return chosen;
+                });
+            String ticket = SecureTokens.randomToken(32);
+            MoveKeys.Half half = MoveKeys.half();
+            Instant until = Now.instant().plus(LIFE);
+            TICKETS.put(SecureTokens.sha256Hex(ticket), new Ticket(code, source, until, half, sourceHalf,
+                person.detach(), serverId));
+            prune();
+            // The ticket's end, and its transfer's after it, sweep what they left without waiting for a next move.
+            EXPIRY.get().scheduleAt(AppMoveReceiver::prune, until.plus(LIFE).plusSeconds(1));
+            answer.put("ticket", ticket);
+            answer.put("half", half.wire());
+            answer.put("host", HostModel.nameOf(serverId));
+            Row host = Models.get(HostModel.class).findById(serverId);
+            answer.put("ipv4", host == null ? null : host.get(HostModel.PUBLIC_IPV4));
+            answer.put("ipv6", host == null ? null : host.get(HostModel.PUBLIC_IPV6));
+            return answer;
+        } catch (RuntimeException refused) {
+            answer.put("refusal", wordsLine(refused));
+            return answer;
+        }
+    }
+
+    /**
+     * Refuses an archive the staging disk here cannot hold twice beside the backups' reserve: once as it arrives,
+     * once opened.
+     *
+     * @throws Violations {@code move_server_staging_room}
+     */
+    private static void requireStagingRoom(long size) {
+        Path root = InstanceBackups.stagingRoot();
+        long free;
+        try {
+            Files.createDirectories(root);
+            free = Files.getFileStore(root).getUsableSpace();
+        } catch (IOException unreadable) {
+            free = 0;
+        }
+        long needed = Math.addExact(Math.multiplyExact(size, 2), DatabaseBackups.DUMP_FREE_RESERVE_BYTES);
+        if (needed > free) {
+            throw Violations.ofForm(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_staging_room")
+                .withArg("server", LinkedServers.ownName()).withArg("free", Math.max(free, 0))
+                .withArg("needed", needed));
+        }
+    }
+
+    /** Opens the transfer of a minted ticket, once, for the app and source it was minted for. */
+    static @NonNull ActionResult<Object> open(@NonNull Conduit conduit) {
+        String ticketText = credential(conduit);
+        Ticket ticket = ticketText == null ? null : TICKETS.get(SecureTokens.sha256Hex(ticketText));
+        if (ticket == null) {
+            return refused(conduit, 401, "unknown");
+        }
+        if (Now.instant().isAfter(ticket.until)) {
+            TICKETS.remove(SecureTokens.sha256Hex(ticketText));
+            return refused(conduit, 401, "expired");
+        }
+        Body body = bodyOf(conduit, STEP_BODY_BYTES);
+        if (body.refused() != null) {
+            return body.refused();
+        }
+        MoveKeys.Derived keys = MoveKeys.derive(ticket.half.own(), ticket.sourceHalf, ticketText);
+        String code = text(body.map().get("code"));
+        String source = text(body.map().get("source"));
+        long size = body.map().get("size") instanceof Number number ? number.longValue() : -1L;
+        if (size <= 0) {
+            return refused(conduit, 400, "body");
+        }
+        synchronized (ticket) {
+            if (ticket.spent) {
+                return refused(conduit, 403, "spent");
+            }
+            if (!ticket.code.equals(code)) {
+                return refused(conduit, 403, "other_app");
+            }
+            if (!ticket.source.equals(source)) {
+                return refused(conduit, 403, "other_source");
+            }
+            if (keys == null || !SecureTokens.constantTimeEquals(keys.proof(openProof(ticketText, code, source,
+                    size)), text(body.map().get("proof")))) {
+                return refused(conduit, 403, "proof");
+            }
+            try {
+                requireStagingRoom(size);
+            } catch (RuntimeException noRoom) {
+                return refused(conduit, 507, "room");
+            }
+            ticket.spent = true;
+        }
+        String transfer = SecureTokens.randomToken(32);
+        Path folder;
+        try {
+            folder = DatabaseBackups.ownerOnlyDirectory(InstanceBackups.stagingRoot(), STAGING_PREFIX);
+            Files.createFile(folder.resolve("archive.hib"));
+        } catch (IOException | RuntimeException unwritable) {
+            return refused(conduit, 503, "staging");
+        }
+        TRANSFERS.put(SecureTokens.sha256Hex(transfer), new Transfer(ticket, ticketText, keys, folder, size));
+        return new JsonResult<>(Map.of("transfer", transfer));
+    }
+
+    /** Appends one part of the archive to its open transfer: at the offset received so far, within its size. */
+    static @NonNull ActionResult<Object> part(@NonNull Conduit conduit) {
+        Transfer transfer = transferOf(credential(conduit));
+        if (transfer == null) {
+            return refused(conduit, 401, "unknown");
+        }
+        Body body = bodyOf(conduit, PART_BODY_BYTES);
+        if (body.refused() != null) {
+            return body.refused();
+        }
+        synchronized (transfer) {
+            long offset = body.map().get("offset") instanceof Number number ? number.longValue() : -1L;
+            byte[] data;
+            try {
+                data = Base64.getDecoder().decode(String.valueOf(body.map().get("data")));
+            } catch (IllegalArgumentException unreadable) {
+                return refused(conduit, 400, "part");
+            }
+            if (transfer.landing || offset != transfer.received) {
+                return refused(conduit, 409, "offset");
+            }
+            if (data.length > PART_BYTES || transfer.received + data.length > transfer.size) {
+                return refused(conduit, 413, "past_size");
+            }
+            try (OutputStream out = Files.newOutputStream(transfer.file, StandardOpenOption.APPEND)) {
+                checkpointPart.accept(transfer);
+                out.write(data);
+            } catch (IOException | RuntimeException unwritable) {
+                return refused(conduit, 503, "staging");
+            }
+            transfer.received += data.length;
+            return new JsonResult<>(Map.of("received", transfer.received));
+        }
+    }
+
+    /**
+     * Lands the archive its transfer received, exactly its declared size: checksum, decryption, the app restored
+     * under its name and code and started, its sites, addresses and certificates; anything failing takes all of it
+     * back.
+     */
+    static @NonNull ActionResult<Object> land(@NonNull Conduit conduit) {
+        Transfer transfer = transferOf(credential(conduit));
+        if (transfer == null) {
+            return refused(conduit, 401, "unknown");
+        }
+        Body body = bodyOf(conduit, STEP_BODY_BYTES);
+        if (body.refused() != null) {
+            return body.refused();
+        }
+        synchronized (transfer) {
+            if (transfer.landing) {
+                return refused(conduit, 409, "landing");
+            }
+            if (transfer.received != transfer.size) {
+                return refused(conduit, 409, "size");
+            }
+            transfer.landing = true;
+        }
+        Map<String, Object> answer = new LinkedHashMap<>();
+        try {
+            checkpointReceived.accept(transfer.file);
+            // AIDEV-NOTE: the sha256 is the sender's own word for what it sent, never the master's guarantee: it
+            // tells a transfer that lost or mangled bytes in words before the archive opens. The archive is AES-GCM
+            // under the move's keys, so a tampered byte fails its tag in openVerified whatever the sha says.
+            String sha = SecureTokens.sha256Hex(transfer.file);
+            if (!sha.equals(text(body.map().get("sha256")))) {
+                answer.put("refusal", StoredRefusalWords.line(HohenheimMicrocopy.INSTANCE_MIGRATE.of(
+                    "move_server_checksum")));
+                return new JsonResult<>(answer);
+            }
+            AccessContext person = transfer.ticket.person;
+            Map<String, Object> landed = ExecutionIdentity.supply(ExecutionIdentity.caller(person,
+                CallerChannel.of(person)), () -> {
+                    try {
+                        return landHere(transfer);
+                    } catch (IOException unreadable) {
+                        throw new UncheckedIOException(unreadable);
+                    }
+                });
+            answer.putAll(landed);
+            return new JsonResult<>(answer);
+        } catch (IOException | RuntimeException failed) {
+            Blast.log("CLUSTER: a move's landing failed -", HohenheimViolations.reasonOf(failed));
+            answer.put("refusal", wordsLine(failed));
+            return new JsonResult<>(answer);
+        } finally {
+            TRANSFERS.values().remove(transfer);
+            FileTrees.deleteQuietly(transfer.folder);
+        }
+    }
+
+    /** Throws away an open transfer and what it received; its credential alone says which, no body is read. */
+    static @NonNull ActionResult<Object> abort(@NonNull Conduit conduit) {
+        Transfer transfer = transferOf(credential(conduit));
+        if (transfer == null) {
+            return refused(conduit, 401, "unknown");
+        }
+        synchronized (transfer) {
+            if (transfer.landing) {
+                return refused(conduit, 409, "landing");
+            }
+            TRANSFERS.values().remove(transfer);
+        }
+        FileTrees.deleteQuietly(transfer.folder);
+        return new JsonResult<>(Map.of("aborted", true));
+    }
+
+    /**
+     * Says how the move of the app {@code code} from {@code source} stands here, settling it: {@code landed} (it
+     * runs here, with its host and addresses), {@code landing} (its landing runs now: ask again), else what it left
+     * here is taken back and the answer is {@code none} (nothing of it stays) or {@code pending} (a take-back that
+     * failed: ask again). Asking again changes nothing more.
+     *
+     * AIDEV-NOTE: only what came from {@code source} is touched: the master names the source by the link that asked,
+     * never by a body, so a server can settle its own moves alone. After a restart the open tickets and transfers are
+     * gone, so the stored {@link InstanceModel#MOVE_FROM} is what tells an arrival that never finished.
+     */
+    static @NonNull Map<String, Object> settled(@NonNull String code, @NonNull String source) {
+        for (Transfer transfer : List.copyOf(TRANSFERS.values())) {
+            if (!transfer.ticket.code.equals(code) || !transfer.ticket.source.equals(source)) {
+                continue;
+            }
+            synchronized (transfer) {
+                if (transfer.landing) {
+                    return Map.of("state", "landing");
+                }
+                TRANSFERS.values().remove(transfer);
+            }
+            FileTrees.deleteQuietly(transfer.folder);
+        }
+        TICKETS.values().removeIf(ticket -> ticket.code.equals(code) && ticket.source.equals(source));
+        String key = RecordCodes.keyOfCode(InstanceModel.MODEL_ID, code);
+        Row app = key == null ? null : Models.get(InstanceModel.class).find().noCache()
+            .where(InstanceModel.ID.eq(Integer.valueOf(key))).first();
+        if (app == null) {
+            return Map.of("state", "none");
+        }
+        if (app.get(InstanceModel.MOVE_FROM) == null) {
+            Map<String, Object> landed = new LinkedHashMap<>();
+            landed.put("state", "landed");
+            landed.putAll(hostOf(app.get(InstanceModel.HOST_ID)));
+            return landed;
+        }
+        if (!source.equals(app.get(InstanceModel.MOVE_FROM))) {
+            return Map.of("state", "none");
+        }
+        boolean removed = ExecutionIdentity.supplyDetachedAsSystem(HohenheimSystemPurposes.APP_MOVE_SETTLE,
+            () -> new InstanceBackups().abandonArrival(app.get(InstanceModel.ID)));
+        return Map.of("state", removed ? "none" : "pending");
+    }
+
+    /**
+     * Boot recovery: sweeps the move staging an earlier process left and takes back every arrival it left half
+     * landed, as a failed landing does.
+     */
+    static void recoverInterrupted() {
+        DatabaseBackups.sweepLeftovers(InstanceBackups.stagingRoot(), STAGING_PREFIX);
+        for (Row arrival : Models.get(InstanceModel.class).find().noCache()
+                .where(InstanceModel.MOVE_FROM.isNotNull()).all()) {
+            if (BootSettle.writtenByThisProcess(arrival.get(InstanceModel.CREATED_AT))) {
+                continue;
+            }
+            int id = arrival.get(InstanceModel.ID);
+            boolean removed = ExecutionIdentity.supplyDetachedAsSystem(HohenheimSystemPurposes.APP_MOVE_SETTLE,
+                () -> new InstanceBackups().abandonArrival(id));
+            Blast.log("MOVE: an arrival an earlier process left half landed,", arrival.get(InstanceModel.NAME),
+                removed ? "was taken back" : "could not be taken back yet; its source settles it again");
+        }
+    }
+
+    /** {@link #land}'s body, as the person the master spoke for. */
+    private static @NonNull Map<String, Object> landHere(@NonNull Transfer transfer) throws IOException {
+        Path work = transfer.folder.resolve("open");
+        BackupArchive.Opened opened = BackupArchive.openVerified(transfer.file, work,
+            transfer.keys.archive(transfer.ticketText));
+        try {
+            Map<String, Object> moved = opened.manifest().moved();
+            if (moved == null || !transfer.ticket.code.equals(moved.get("code"))) {
+                throw new IOException("The archive carries another app than its ticket");
+            }
+            @SuppressWarnings("unchecked")
+            Map<String, Object> sites = moved.get("sites") instanceof Map<?, ?> map ? (Map<String, Object>) map
+                : Map.of();
+            Map<String, Object> answer = new LinkedHashMap<>();
+            new InstanceBackups().restoreMoved(opened, work, transfer.ticket.serverId, transfer.ticket.code,
+                transfer.ticket.source, appId -> {
+                    Row app = Models.get(InstanceModel.class).findById(appId);
+                    if (app == null || !InstanceModel.STATUS_RUNNING.equals(app.get(InstanceModel.STATUS))
+                            || !new InstanceService().resolve(appId).liveStatus().running()) {
+                        throw new IllegalStateException("The moved app does not run here");
+                    }
+                    // Its sites and the end of its arrival in one transaction: from here on it has landed.
+                    Models.get(InstanceModel.class).getResolvedDatasource().withTransaction(transaction -> {
+                        answer.put("left_behind", MovedSites.land(sites, appId));
+                        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
+                            .assign(InstanceModel.MOVE_FROM, (Object) null).updateAll();
+                    });
+                    answer.put("landed", true);
+                    answer.put("code", transfer.ticket.code);
+                    answer.putAll(hostOf(transfer.ticket.serverId));
+                });
+            return answer;
+        } finally {
+            Files.deleteIfExists(opened.zip());
+        }
+    }
+
+    /** @return the host's name and public addresses, as an answer carries them */
+    private static @NonNull Map<String, Object> hostOf(@Nullable Integer serverId) {
+        Map<String, Object> host = new LinkedHashMap<>();
+        Row row = serverId == null ? null : Models.get(HostModel.class).findById(serverId);
+        host.put("host", serverId == null ? null : HostModel.nameOf(serverId));
+        host.put("ipv4", row == null ? null : row.get(HostModel.PUBLIC_IPV4));
+        host.put("ipv6", row == null ? null : row.get(HostModel.PUBLIC_IPV6));
+        return host;
+    }
+
+    /** @return what the source proves it holds the move's keys over, at the open */
+    static @NonNull String openProof(@NonNull String ticket, @Nullable String code, @Nullable String source,
+                                     long size) {
+        return "open\n" + ticket + "\n" + code + "\n" + source + "\n" + size;
+    }
+
+    /** @return the credential the call names in {@link #CREDENTIAL_HEADER}, null without one */
+    private static @Nullable String credential(@NonNull Conduit conduit) {
+        return text(conduit.getRequestHeader(CREDENTIAL_HEADER));
+    }
+
+    /** @return the open transfer the credential names, null for none open */
+    private static @Nullable Transfer transferOf(@Nullable String token) {
+        Transfer transfer = token == null ? null : TRANSFERS.get(SecureTokens.sha256Hex(token));
+        if (transfer != null && expired(transfer)) {
+            prune();
+            return null;
+        }
+        return transfer;
+    }
+
+    /** A call's body: its JSON object, or the refusal that answers it. */
+    private record Body(@NonNull Map<String, Object> map, @Nullable ActionResult<Object> refused) {
+    }
+
+    /** @return the call's JSON object, read no further than {@code maxBytes}; a named refusal for any other */
+    @SuppressWarnings("unchecked")
+    private static @NonNull Body bodyOf(@NonNull Conduit conduit, long maxBytes) {
+        try {
+            String text = conduit.getBodyAsString(maxBytes);
+            Object parsed = text == null || text.isBlank() ? null : Zenit.DRY.parseJsonTree(text);
+            if (parsed instanceof Map<?, ?> map) {
+                return new Body((Map<String, Object>) map, null);
+            }
+            return new Body(Map.of(), refused(conduit, 400, "body"));
+        } catch (RequestBodyTooLargeException tooLarge) {
+            return new Body(Map.of(), refused(conduit, 413, "too_large"));
+        } catch (RuntimeException unreadable) {
+            return new Body(Map.of(), refused(conduit, 400, "body"));
+        }
+    }
+
+    private static boolean expired(@NonNull Transfer transfer) {
+        return Now.instant().isAfter(transfer.ticket.until.plus(LIFE));
+    }
+
+    /**
+     * Forgets the tickets past their life and throws away the transfers past theirs with what they received: at each
+     * mint, at each look-up of an expired one, and when a ticket's life and its transfer's after it ended.
+     */
+    private static void prune() {
+        Instant now = Now.instant();
+        TICKETS.values().removeIf(ticket -> now.isAfter(ticket.until));
+        for (Transfer transfer : List.copyOf(TRANSFERS.values())) {
+            synchronized (transfer) {
+                if (transfer.landing || !expired(transfer)) {
+                    continue;
+                }
+                TRANSFERS.values().remove(transfer);
+            }
+            FileTrees.deleteQuietly(transfer.folder);
+        }
+    }
+
+    /** @return the failure's words as the wire carries them: unresolved, so the master's reader reads them */
+    static @NonNull String wordsLine(@NonNull Throwable failure) {
+        String line = StoredRefusalWords.store(failure);
+        if (line != null) {
+            return line;
+        }
+        String wrapped = StoredRefusalWords.line(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_failed")
+            .withArg("reason", HohenheimViolations.reasonOf(failure)));
+        return wrapped == null ? "" : wrapped;
+    }
+
+    private static @NonNull ActionResult<Object> refused(@NonNull Conduit conduit, int status, @NonNull String why) {
+        conduit.setResponseStatus(status);
+        return new JsonResult<>(Map.of("refusal", why));
+    }
+
+    private static @Nullable String text(@Nullable Object value) {
+        return value instanceof String text && !text.isBlank() ? text : null;
+    }
+
+    /** Forgets every ticket and transfer, for tests. */
+    static void forgetAll() {
+        TICKETS.clear();
+        for (Transfer transfer : List.copyOf(TRANSFERS.values())) {
+            FileTrees.deleteQuietly(transfer.folder);
+        }
+        TRANSFERS.clear();
+    }
+}

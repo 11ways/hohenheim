@@ -621,6 +621,50 @@ public final class InstanceOperations {
     public record MigrateInput(@Nullable Integer host, @Nullable Integer database_server) {
     }
 
+    /** The Hohenheim a move between servers lands on: its name, or its identity as the Move tab posts it. */
+    public static final StringField TARGET_SERVER = StringField.builder("hohenheim")
+        .label(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_field"))
+        .help(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_field_help"))
+        .required()
+        .build();
+
+    /**
+     * Moves an app to another server of the cluster, its code kept: checked on both servers, stopped, its data sent
+     * straight to the other server, landed and started there with its sites, then taken out of service here.
+     *
+     * AIDEV-NOTE: OPERATOR-ONLY by its gate, the permission the move to another host asks (no new permission word).
+     * It runs where its app lives: asked on the master of a linked server's app, the run is that server's, followed
+     * by the master's own; the steps name what each did. The master alone orders the server the app lands on
+     * (cluster AppMoveOrders), so a move to a sibling is asked from the master's panel or tools.
+     */
+    public static final Operation<Row, MoveToServerInput, Void> MOVE_TO_SERVER =
+        Operation.declare(HohenheimIds.id("move_instance_to_server"))
+            .happened(OperationSentences.of("move_instance_to_server"))
+            .label(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_move"))
+            .description(HohenheimMicrocopy.HOHENHEIM.of("move_instance_to_server_description"))
+            .icon(Icon.of("truck-fast"))
+            .one(INSTANCE)
+            .gate(HohenheimSources.OPERATOR)
+            .input(OperationInput.of(FormSpec.builder().add(TARGET_SERVER).build(), MoveToServerInput.class,
+                values -> new MoveToServerInput(values.get(TARGET_SERVER))))
+            .command(COMMAND_FACET)
+            .facts(OperationFact.REACHES_OUTSIDE, OperationFact.DESTRUCTIVE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
+            .background(OperationSteps.of(
+                OperationSteps.step("check", HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_step_check")),
+                OperationSteps.step("order", HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_step_order")),
+                OperationSteps.step("stop", HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_step_stop")),
+                OperationSteps.step("archive", HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_step_archive")),
+                OperationSteps.step("transfer", HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_step_transfer")),
+                OperationSteps.step("land", HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_step_land")),
+                OperationSteps.step("retire", HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_step_retire")),
+                OperationSteps.step("addresses",
+                    HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_step_addresses"))))
+            .register();
+
+    /** The move between servers' input: the server, by its name or its controller identity. */
+    public record MoveToServerInput(@Nullable String hohenheim) {
+    }
+
     /**
      * The ISO a machine boots its installer from: the attach on its record and the put-online machine wizard ask it,
      * each scoping the choice to the media present on the host. Optional here, because the wizard may create an empty

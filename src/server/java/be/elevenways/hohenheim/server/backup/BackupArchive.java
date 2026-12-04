@@ -72,7 +72,15 @@ public final class BackupArchive {
                               @NonNull Map<String, Path> volumeFiles,
                               @NonNull Path outFile,
                               @NonNull EncryptionKeyring keyring) throws IOException {
-        BackupCipher.encryptWriting(MAGIC, outFile, keyring, plain -> {
+        return create(manifest, volumeFiles, outFile, BackupKeys.of(keyring));
+    }
+
+    /** {@link #create(BackupManifest, Map, Path, EncryptionKeyring)} under {@code keys}. */
+    public static long create(@NonNull BackupManifest manifest,
+                              @NonNull Map<String, Path> volumeFiles,
+                              @NonNull Path outFile,
+                              @NonNull BackupKeys keys) throws IOException {
+        BackupCipher.encryptWriting(MAGIC, outFile, keys, plain -> {
             try (ZipOutputStream zip = new ZipOutputStream(plain)) {
                 zip.putNextEntry(new ZipEntry(MANIFEST_ENTRY));
                 zip.write(Zenit.DRY.stringify(manifest.toMap()).getBytes(StandardCharsets.UTF_8));
@@ -111,11 +119,17 @@ public final class BackupArchive {
      */
     public static @NonNull Opened openVerified(@NonNull Path archive, @NonNull Path workDir,
                                                @NonNull EncryptionKeyring keyring) throws IOException {
+        return openVerified(archive, workDir, BackupKeys.of(keyring));
+    }
+
+    /** {@link #openVerified(Path, Path, EncryptionKeyring)} under {@code keys}. */
+    public static @NonNull Opened openVerified(@NonNull Path archive, @NonNull Path workDir,
+                                               @NonNull BackupKeys keys) throws IOException {
         Files.createDirectories(workDir);
         Path plainZip = Files.createTempFile(workDir, ".backup-open", ".zip");
         boolean keep = false;
         try {
-            BackupCipher.decrypt(MAGIC, archive, plainZip, keyring);
+            BackupCipher.decrypt(MAGIC, archive, plainZip, keys);
             BackupManifest manifest;
             try (ZipFile zip = new ZipFile(plainZip.toFile())) {
                 ZipEntry manifestEntry = zip.getEntry(MANIFEST_ENTRY);

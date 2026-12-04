@@ -60,6 +60,8 @@ import be.elevenways.zenit.common.orm.model.Schema;
  * @param profile           the control-plane profile, or null for a version-1 manifest --
  *                          which DECLARES NOTHING about templates, variables or config
  *                          files rather than declaring them absent
+ * @param moved             what a move between servers carries beside the app (its code, its sites with their
+ *                          addresses and certificates), null in every backup
  */
 public record BackupManifest(int version,
                              @NonNull String created,
@@ -79,8 +81,36 @@ public record BackupManifest(int version,
                              @NonNull List<DiskEntry> disks,
                              @NonNull List<HostVolumeEntry> hostVolumes,
                              @Nullable InstanceProfile profile,
-                             @Nullable ApplicationEntry application) {
+                             @Nullable ApplicationEntry application,
+                             @Nullable Map<String, Object> moved) {
 
+    /**
+     * A backup's manifest, carrying nothing of a move.
+     *
+     * AIDEV-NOTE: the move's part rides the same format version: a backup never carries it, and only the server a
+     * move lands on reads an archive that does (both run one build: a link refuses another version).
+     */
+    public BackupManifest(int version, @NonNull String created, @NonNull String controllerVersion,
+                          @NonNull String instanceName, @NonNull String kind, @NonNull String payload,
+                          @NonNull Map<String, Object> settings, @Nullable String imageReference,
+                          @Nullable String imageId, @NonNull List<String> installMedia,
+                          @Nullable List<String> extraNics, @NonNull String ownership,
+                          @Nullable Integer containerPort, @NonNull String portProtocol,
+                          @NonNull List<VolumeEntry> volumes, @NonNull List<DiskEntry> disks,
+                          @NonNull List<HostVolumeEntry> hostVolumes, @Nullable InstanceProfile profile,
+                          @Nullable ApplicationEntry application) {
+        this(version, created, controllerVersion, instanceName, kind, payload, settings, imageReference, imageId,
+            installMedia, extraNics, ownership, containerPort, portProtocol, volumes, disks, hostVolumes, profile,
+            application, null);
+    }
+
+    /** @return this manifest carrying a move's part */
+    public @NonNull BackupManifest withMoved(@NonNull Map<String, Object> carried) {
+        return new BackupManifest(this.version, this.created, this.controllerVersion, this.instanceName, this.kind,
+            this.payload, this.settings, this.imageReference, this.imageId, this.installMedia, this.extraNics,
+            this.ownership, this.containerPort, this.portProtocol, this.volumes, this.disks, this.hostVolumes,
+            this.profile, this.application, carried);
+    }
     /** The manifest format this build WRITES; it reads every version down to 1. */
     public static final int FORMAT_VERSION = 4;
 
@@ -357,6 +387,9 @@ public record BackupManifest(int version,
             app.put("declarations", declarations);
             root.put("application", app);
         }
+        if (this.moved != null) {
+            root.put("moved", this.moved);
+        }
         if (this.profile != null) {
             List<Map<String, Object>> variableList = new ArrayList<>();
             for (VariableEntry variable : this.profile.variables()) {
@@ -515,10 +548,14 @@ public record BackupManifest(int version,
         }
         @SuppressWarnings("unchecked")
         Map<String, Object> typedSettings = (Map<String, Object>) settings;
-        return new BackupManifest(version.intValue(), created, controllerVersion, name, kind,
+        BackupManifest manifest = new BackupManifest(version.intValue(), created, controllerVersion, name, kind,
             payload, typedSettings, imageReference, imageId, List.copyOf(installMedia),
             extraNics == null ? null : List.copyOf(extraNics), ownership, containerPort,
             protocol, List.copyOf(volumes), disks, hostVolumes, profile, application);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> moved = root.get("moved") instanceof Map<?, ?> carried
+            ? (Map<String, Object>) carried : null;
+        return moved == null ? manifest : manifest.withMoved(moved);
     }
 
     /** The host volume inventory, absent in a manifest written before host volumes were captured (= none). */

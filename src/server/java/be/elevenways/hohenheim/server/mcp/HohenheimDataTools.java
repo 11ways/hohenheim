@@ -39,12 +39,21 @@ import static be.elevenways.hohenheim.server.mcp.ToolArgumentWord.SERVER;
  * @author Jelle De Loecker
  * @since  0.1.0
  */
-final class HohenheimDataTools {
+public final class HohenheimDataTools {
 
     private static final String CLEANUP_ONLY = "cleanup_only";
     private static final String IN_PLACE = "in_place";
     private static final String FOLDER = "folder";
     private static final String ARCHIVE = "archive";
+
+    /** The tool that moves an app, to another host or another Hohenheim of the cluster. */
+    public static final String MOVE_TOOL = "app_move";
+
+    /** The choice of {@link #MOVE_TOOL} that moves an app to another Hohenheim of the cluster, not another host. */
+    public static final String ACROSS = "to";
+
+    /** The value of {@link #ACROSS} that picks another Hohenheim. */
+    public static final String ACROSS_HOHENHEIM = "hohenheim";
 
     private HohenheimDataTools() {
     }
@@ -116,12 +125,16 @@ final class HohenheimDataTools {
             .route(InstanceFileOperations.EXTRACT_SITE, null, ARCHIVE, "extract")
             .route(InstanceFileOperations.PACK_SITE, null, ARCHIVE, "pack")
             .build();
-        McpHostTool move = McpCodeTool.builder("app_move", HohenheimTools.words("mcp_tool_app_move"),
+        // A move to another Hohenheim of the cluster is the same tool: "to": "hohenheim" with the Hohenheim's name. It
+        // runs on the app's own Hohenheim at the master's order (cluster AppMoves) and answers its run's code.
+        McpHostTool move = McpCodeTool.builder(MOVE_TOOL, HohenheimTools.words("mcp_tool_app_move"),
                 HohenheimTools.writes())
             .code(HohenheimTools.words("mcp_code_app_move"))
+            .optionalChoice(ACROSS, HohenheimTools.words("mcp_app_move_to"), List.of(ACROSS_HOHENHEIM))
             .argument(InstanceOperations.TARGET_HOST.name(), SERVER.word())
             .formerArgument(SERVER.former(), SERVER.word())
             .route(InstanceOperations.MIGRATE, HohenheimDataTools::moved)
+            .route(InstanceOperations.MOVE_TO_SERVER, null, ACROSS, ACROSS_HOHENHEIM)
             .build();
         McpHostTool databaseSet = McpCodeTool.builder("database_set", HohenheimTools.words("mcp_tool_database_set"),
                 HohenheimTools.writes())

@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.server.runtime.ConsoleStream;
 import be.elevenways.hohenheim.server.runtime.ConsoleStreamSupport;
 import be.elevenways.hohenheim.server.runtime.DeviceAttachSupport;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
+import be.elevenways.hohenheim.server.runtime.FileStagingSupport;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.ImageIdentity;
 import be.elevenways.hohenheim.server.runtime.LinkNetworkSupport;
@@ -209,6 +210,8 @@ public final class FakeNativeDaemons {
         final List<String> nics = new ArrayList<>();
         /** Data disks, device name to the volume (in the host's volume store) they point at. */
         final Map<String, String> disks = new LinkedHashMap<>();
+        /** Config files staged into it, container path to content. */
+        final Map<String, String> files = new LinkedHashMap<>();
     }
 
     /**
@@ -508,7 +511,8 @@ public final class FakeNativeDaemons {
 
     static final class FakeNativeRuntime
             implements InstanceRuntime, NativeSnapshotSupport, StatsStreamSupport,
-                       ConsoleStreamSupport, InstallSupport, AppUpdateSupport, DeviceAttachSupport {
+                       ConsoleStreamSupport, InstallSupport, AppUpdateSupport, DeviceAttachSupport,
+                       FileStagingSupport {
 
         private final Map<String, FakeWorkload> daemon;
         /** The host's volume store: data disks live here, beside the Docker-tier named volumes. */
@@ -942,6 +946,21 @@ public final class FakeNativeDaemons {
             }
             return workload;
         }
+
+        /**
+         * Keeps the staged files on the workload, path to content.
+         *
+         * AIDEV-NOTE: the real Incus lane stages no files yet; the fake does, so an app carrying a config file (the
+         * move between servers' journey) can start on it.
+         */
+        @Override
+        public void stageFiles(@NonNull String handle, @NonNull List<StagedFile> files,
+                               @NonNull Map<String, String> ownerLabels) throws IOException {
+            FakeWorkload workload = require(handle);
+            for (StagedFile file : files) {
+                workload.files.put(file.containerPath(), file.content());
+            }
+        }
     }
 
     /**
@@ -1040,6 +1059,12 @@ public final class FakeNativeDaemons {
                     .withArg("name", serverName)
                     .withArg("image", String.valueOf(settings.getOrDefault("image", "fake/image"))));
             }
+        }
+
+        /** The uid a journey says the app runs as on a host, null by default as for a kind that keeps none. */
+        @Override
+        public @Nullable Integer volumeOwnerUid(int instanceId, @NonNull String serverName) {
+            return VOLUME_OWNER.get();
         }
     }
 
@@ -1380,4 +1405,7 @@ public final class FakeNativeDaemons {
             return 128;
         }
     }
+
+    /** The uid every host of this JVM runs the fake native kind's apps as; a journey sets and clears its own. */
+    public static final AtomicReference<Integer> VOLUME_OWNER = new AtomicReference<>();
 }

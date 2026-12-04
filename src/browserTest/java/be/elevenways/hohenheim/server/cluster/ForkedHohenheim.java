@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.docker.ReleaseKind;
 import be.elevenways.hohenheim.server.orm.GeneratedRows;
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.cluster.LinkFailure;
 import be.elevenways.hohenheim.cluster.LinkState;
 import be.elevenways.hohenheim.model.AccessListModel;
@@ -15,6 +16,7 @@ import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.EnvironmentModel;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceLinkModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceSnapshotModel;
@@ -41,6 +43,7 @@ import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceStats;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
+import be.elevenways.hohenheim.server.tls.CertificateCoverage;
 import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -116,6 +119,7 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -326,6 +330,9 @@ final class ForkedHohenheim implements AutoCloseable {
         /** The other server's plain HTTP port. */
         private static int masterPort;
 
+        /** The fake runtime's host "moving-app" makes its apps on: Kuifje's own until "hosting" names another. */
+        private static String movingHost = FAKE_HOST;
+
         /** The latch a held start waits on ("hold-start"), null while none is held. */
         private static final AtomicReference<CountDownLatch> HELD_START = new AtomicReference<>();
 
@@ -383,23 +390,31 @@ final class ForkedHohenheim implements AutoCloseable {
             BufferedReader commands = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
             String command;
             while ((command = commands.readLine()) != null) {
-                String asked = command;
-                try {
-                    answer(ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.BOOT, () -> run(asked)));
-                } catch (Violations refused) {
-                    answer("refused " + words(refused));
-                } catch (DomainRefusal refused) {
-                    answer("refused "
-                        + refused.shown().tryResolve(LocaleChain.ofTags("en"), MessageResolvers.getDefault()));
-                } catch (RuntimeException failed) {
-                    answer("error " + failed);
-                }
+                answer(answerHere(command));
             }
             ServerZenitRuntime.stop();
             http.stop();
             stub.close();
             relay.close();
             System.exit(0);
+        }
+
+        /**
+         * Runs one command as the system and answers its outcome, a refusal in its English words: what a child
+         * answers on its stdin, and what the master's own JVM answers the same commands with.
+         */
+        static @NonNull String answerHere(@NonNull String command) {
+            try {
+                return ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.BOOT, () -> run(command));
+            } catch (Violations refused) {
+                return "refused " + words(refused);
+            } catch (DomainRefusal refused) {
+                return "refused "
+                    + refused.shown().tryResolve(LocaleChain.ofTags("en"), MessageResolvers.getDefault());
+            } catch (RuntimeException | AssertionError failed) {
+                // A command's failure is its answer: a child that died of one would answer nothing more.
+                return "error " + failed;
+            }
         }
 
         /** Runs one command through the server's own entry points; answers its outcome. */
@@ -1017,6 +1032,141 @@ final class ForkedHohenheim implements AutoCloseable {
                     LinkCalls.Answer answer = LinkCalls.carried(master.get(LinkedServerModel.BASE_URL),
                         master.get(LinkedServerModel.LINK_KEY), body, "en");
                     yield "status " + (answer instanceof LinkCalls.Answered answered ? answered.status() : -1);
+                }
+                // "hosting HOST IPV4 UID" readies this server to host moved apps on the fake runtime's host HOST,
+                // answering IPV4, folders given UID; "moving-app" makes its apps there from then on: "hosting <id>".
+                case "hosting" -> {
+                    movingHost = words[1];
+                    yield "hosting " + MovingApps.hosting(words[1], words[2], Integer.parseInt(words[3]));
+                }
+                // "route HOST PORT": this server's calls to HOST reach the plain port PORT over TLS, as its calls to
+                // its master do: another linked server's public address, as the master knows it.
+                case "route" -> {
+                    try {
+                        TlsRelay routed = TlsRelay.open();
+                        OutboundTlsStub stub = OutboundFixture.routeTls(words[1], routed.port());
+                        routed.start(stub.serverContext(), Integer.parseInt(words[2]));
+                    } catch (IOException unopened) {
+                        throw new UncheckedIOException(unopened);
+                    }
+                    yield "ok";
+                }
+                // "moving-app NAME IPV4 HOSTNAMES [KEPT]" makes the app a move between servers carries (MovingApps),
+                // on the host "hosting" named (Kuifje's own by default) answering IPV4, its site at the comma-joined
+                // HOSTNAMES, its certificate naming the comma-joined KEPT addresses too: "app <id> <code> <sha256>".
+                case "moving-app" -> MovingApps.make(words[1], movingHost, words[2], List.of(words[3].split(",")),
+                    words.length > 4 ? List.of(words[4].split(",")) : List.of());
+                // "holds NAME": the live app of that name here (MovingApps.holds).
+                case "holds" -> MovingApps.holds(words[1]);
+                // "owner ID": "owner <uid>" the app's folder was given here.
+                case "owner" -> "owner " + MovingApps.ownerOf(Integer.parseInt(words[1]));
+                // "left-of NAME HOSTNAME": what of the app is here (MovingApps.leftOf).
+                case "left-of" -> MovingApps.leftOf(words[1], words[2]);
+                // "break-parts on|off": from "on", a transfer here breaks once its first part arrived.
+                case "break-parts" -> {
+                    AppMoveReceiver.checkpointPart = "on".equals(words[1]) ? transfer -> {
+                        if (transfer.received > 0) {
+                            throw new IllegalStateException("the connection broke");
+                        }
+                    } : transfer -> {
+                    };
+                    yield "ok";
+                }
+                // "recover ID": the boot settle of the moves this server's apps were leaving, then the app as it
+                // ended: "recovered trashed", or "recovered <status> <move_to or none>".
+                case "recover" -> {
+                    int id = Integer.parseInt(words[1]);
+                    AppMoves.recoverInterrupted();
+                    yield "recovered " + Poll.value("the settle of app " + id, Duration.ofSeconds(30),
+                        Duration.ofMillis(50), () -> {
+                            Row app = Models.get(InstanceModel.class).find().noCache().withTrashed()
+                                .where(InstanceModel.ID.eq(id)).first();
+                            if (app == null || app.get(InstanceModel.DELETED_AT) != null) {
+                                return "trashed";
+                            }
+                            return app.get(InstanceModel.MOVE_TO) != null ? null
+                                : app.get(InstanceModel.STATUS) + " none";
+                        });
+                }
+                // "serves HOSTNAME": "serves <site> <certificate sha256>" this server answers HOSTNAME with.
+                case "serves" -> MovingApps.serves(words[1]);
+                // "volume-file ID FILE": "volume-file <what the app's folder holds in FILE, or none>".
+                case "volume-file" -> "volume-file " + MovingApps.readFile(Integer.parseInt(words[1]), words[2]);
+                // "noise ID FILE BYTES" writes BYTES random bytes as FILE into the app's folder.
+                case "noise" -> {
+                    MovingApps.writeNoise(Integer.parseInt(words[1]), words[2], Integer.parseInt(words[3]));
+                    yield "ok";
+                }
+                // "unfile ID FILE" removes FILE from the app's folder.
+                case "unfile" -> {
+                    MovingApps.removeFile(Integer.parseInt(words[1]), words[2]);
+                    yield "ok";
+                }
+                // "config ID": "config <path=content;...>" of the app's config files here.
+                case "config" -> "config " + MovingApps.configOf(Integer.parseInt(words[1]));
+                // "trashed ID": "trashed <true|false>", whether the app's record here is in the trash.
+                case "trashed" -> "trashed " + (Models.get(InstanceModel.class).find().noCache()
+                    .where(InstanceModel.ID.eq(Integer.parseInt(words[1]))).first() == null
+                    && Models.get(InstanceModel.class).find().noCache().withTrashed()
+                    .where(InstanceModel.ID.eq(Integer.parseInt(words[1]))).first() != null);
+                // "run INVOCATION|CODE": "run <status | each step's line | outcome>" once the run here ended.
+                case "run" -> "run " + MovingApps.runOf(words[1]);
+                // "lose-land MODE": the next move's landing answer is lost, "unsent" before it is asked, "dropped"
+                // after the other server landed it.
+                case "lose-land" -> {
+                    AppMoves.LOSE_LAND_ANSWER.set(words[1]);
+                    yield "ok";
+                }
+                // "stranded ID TARGET NAME": the app as a stop between its transfer and its landing's answer leaves
+                // it (stopped, stored as moving to the server of controller identity TARGET named NAME), then the
+                // boot settle: "stranded <status> <move_to or none>" after it.
+                case "stranded" -> {
+                    int id = Integer.parseInt(words[1]);
+                    InstanceService instances = new InstanceService();
+                    instances.holdingClaim(id, () -> {
+                        instances.stop(id);
+                        return instances.markMovingAway(id, words[2], words[3], true);
+                    });
+                    AppMoves.recoverInterrupted();
+                    Row app = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(id)).first();
+                    yield app == null ? "none" : "stranded " + app.get(InstanceModel.STATUS) + " "
+                        + Objects.requireNonNullElse(app.get(InstanceModel.MOVE_TO), "none");
+                }
+                // "untrash ID": restores the app's record from the trash: "untrash restored", or the refusal's words.
+                case "untrash" -> {
+                    Row trashed = Models.get(InstanceModel.class).find().noCache().withTrashed()
+                        .where(InstanceModel.ID.eq(Integer.parseInt(words[1]))).first();
+                    try {
+                        InstanceModel.SOFT_DELETE.restore(Objects.requireNonNull(trashed, "a trashed app"));
+                        yield "untrash restored";
+                    } catch (Violations refused) {
+                        yield "untrash " + HohenheimViolations.reasonOf(refused);
+                    }
+                }
+                // "cert-names NAME": "cert-names <the names the certificate of that name orders at its renewal>".
+                case "cert-names" -> {
+                    Row certificate = Models.get(CertificateModel.class).find().noCache()
+                        .where(CertificateModel.NICE_NAME.eq(words[1])).first();
+                    yield "cert-names " + (certificate == null ? "none"
+                        : String.join(",", CertificateCoverage.namesOf(certificate)));
+                }
+                // "attach-database ID NAME": the app uses a new database of that name here.
+                case "attach-database" -> {
+                    Row database = Models.get(DatabaseModel.class).createEmptyRow();
+                    database.set(DatabaseModel.NAME, words[2]);
+                    database.set(DatabaseModel.ENGINE, "postgres");
+                    database.set(DatabaseModel.DB_USER, "appuser");
+                    database.set(DatabaseModel.DB_PASSWORD, "s3cret");
+                    database.set(DatabaseModel.DB_NAME, "appdb");
+                    database.set(DatabaseModel.STATUS, DatabaseModel.STATUS_ACTIVE);
+                    database.set(DatabaseModel.HOST_ID, HostModel.localHostId());
+                    Models.get(DatabaseModel.class).save(database);
+                    Row link = Models.get(InstanceDatabaseModel.class).createEmptyRow();
+                    link.set(InstanceDatabaseModel.INSTANCE_ID, Integer.parseInt(words[1]));
+                    link.set(InstanceDatabaseModel.DATABASE_ID, database.get(DatabaseModel.ID));
+                    link.set(InstanceDatabaseModel.ENV_PREFIX, "DB");
+                    Models.get(InstanceDatabaseModel.class).save(link);
+                    yield "ok";
                 }
                 default -> "unknown " + command;
             };

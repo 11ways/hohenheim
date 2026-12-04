@@ -155,6 +155,51 @@ public final class ClusterEndpoints {
         .rateLimit(FRAMES_LIMIT)
         .build();
 
+    /**
+     * A managed server asks its master a step of a move between servers the master ordered there: the ticket of the
+     * server the app moves to, the repointing of addresses once it moved. Only a server this one manages may, and only
+     * of an order this one gave it.
+     */
+    public static final Endpoint<Object> MOVE = Endpoint.<Object>builder()
+        .identifier(HohenheimIds.id("cluster_move"))
+        .addRoute(EndpointRoute.builder().setMethod(HttpMethod.POST)
+            .addStatic("api").addDelimiter().addStatic("cluster").addDelimiter().addStatic("move").build())
+        .authenticatesItself()
+        .rateLimit(TOOL_LIMIT)
+        .build();
+
+    /**
+     * The server an app moves from opens the transfer this server agreed to at its master's order, proving it holds
+     * the move's keys: no link key, the move's single-use ticket is the credential.
+     */
+    public static final Endpoint<Object> MOVE_OPEN = moveStep("open");
+
+    /** The server an app moves from sends one part of the app's archive, under the transfer it opened. */
+    public static final Endpoint<Object> MOVE_PART = moveStep("part");
+
+    /** The server an app moves from asks the archive it sent to land here and run. */
+    public static final Endpoint<Object> MOVE_LAND = moveStep("land");
+
+    /** The server an app moves from gives up a transfer it opened: what it sent is thrown away. */
+    public static final Endpoint<Object> MOVE_ABORT = moveStep("abort");
+
+    /**
+     * A master asks the server an app moves to how that move stands, and has what never landed there removed: only
+     * that server's master may, with its link key.
+     */
+    public static final Endpoint<Object> MOVE_SETTLE = moveStep("settle");
+
+    private static Endpoint<Object> moveStep(String step) {
+        return Endpoint.<Object>builder()
+            .identifier(HohenheimIds.id("cluster_move_" + step))
+            .addRoute(EndpointRoute.builder().setMethod(HttpMethod.POST)
+                .addStatic("api").addDelimiter().addStatic("cluster").addDelimiter().addStatic("move")
+                .addDelimiter().addStatic(step).build())
+            .authenticatesItself()
+            .rateLimit(TOOL_LIMIT)
+            .build();
+    }
+
     private ClusterEndpoints() {
     }
 }

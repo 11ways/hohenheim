@@ -1,0 +1,436 @@
+package be.elevenways.hohenheim.server.cluster;
+
+import be.elevenways.hohenheim.model.CertificateModel;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceFileModel;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceVariableModel;
+import be.elevenways.hohenheim.model.SiteDomainModel;
+import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.server.instance.InstanceBackups;
+import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.instance.OwnedFileParts;
+import be.elevenways.hohenheim.server.tls.CertificateStore;
+import be.elevenways.hohenheim.server.upstream.kinds.InstanceUpstreamKind;
+import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
+import be.elevenways.hohenheim.test.instance.FakeNativeDaemons;
+import be.elevenways.protoblast.common.i18n.LocaleChain;
+import be.elevenways.protoblast.common.i18n.MessageResolvers;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.common.operation.OperationRunModel;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.server.operation.OperationRun;
+import be.elevenways.zenit.server.operation.OperationRuns;
+import be.elevenways.zenit.server.operation.RecordCodes;
+import be.elevenways.zenit.server.security.SecureTokens;
+import be.elevenways.zenit.test.support.CommittedWrites;
+import be.elevenways.zenit.test.support.TestAccessContexts;
+import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.asn1.x509.Extension;
+import org.bouncycastle.asn1.x509.GeneralName;
+import org.bouncycastle.asn1.x509.GeneralNames;
+import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
+import org.bouncycastle.openssl.jcajce.JcaPEMWriter;
+import org.bouncycastle.openssl.jcajce.JcaPKCS8Generator;
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.io.IOException;
+import java.io.StringWriter;
+import java.io.UncheckedIOException;
+import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.SecureRandom;
+import java.security.cert.X509Certificate;
+import java.security.spec.ECGenParameterSpec;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.stream.Stream;
+
+/**
+ * The app a move between servers carries, made and read alike on the master in this JVM and on a forked Kuifje: an app
+ * of the fake runtime with a folder holding a file, a secret variable, a config file, and a site with addresses and a
+ * certificate the proxy's own certificate store serves.
+ *
+ * AIDEV-NOTE: each JVM keeps its own fake folder storage ({@link FakeHostVolumes}), so a folder that arrives on the
+ * other server arrived through the move's archive, never through a shared directory.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+final class MovingApps {
+
+    /** The folder the app declares and the file it holds. */
+    static final String FOLDER = "data";
+    static final String FILE = "index.html";
+
+    /** The secret variable the app holds, encrypted with each server's own keyring. */
+    static final String VARIABLE = "SHOP_TOKEN";
+
+    /** The config file the app holds. */
+    static final String CONFIG = "/etc/shop.conf";
+
+    private static @Nullable FakeHostVolumes volumes;
+
+    private MovingApps() {
+    }
+
+    /** @return this JVM's fake folder storage, installed on first use */
+    static synchronized @NonNull FakeHostVolumes volumes() {
+        if (volumes == null) {
+            try {
+                volumes = FakeHostVolumes.install();
+            } catch (IOException failed) {
+                throw new UncheckedIOException(failed);
+            }
+        }
+        return volumes;
+    }
+
+    /** Puts this JVM's real folder storage back. */
+    static synchronized void release() {
+        if (volumes != null) {
+            FakeHostVolumes.uninstall();
+            volumes = null;
+        }
+    }
+
+    /**
+     * Makes and starts the app on a host of the fake runtime, which answers {@code ipv4} as its public address.
+     *
+     * @param hostnames the addresses of its site, all named by its one certificate
+     * @param kept      addresses its certificate names too that no site of the app serves
+     * @return "app", its id, its code and the sha256 of its certificate, space-separated
+     */
+    static @NonNull String make(@NonNull String name, @NonNull String hostName, @NonNull String ipv4,
+                                @NonNull List<String> hostnames, @NonNull List<String> kept) {
+        FakeNativeDaemons.register();
+        volumes();
+        int hostId = fakeHost(hostName, ipv4);
+        Row app = Models.get(InstanceModel.class).createEmptyRow();
+        app.set(InstanceModel.NAME, name);
+        app.set(InstanceModel.KIND, FakeNativeDaemons.nativeKind().toString());
+        app.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "fake/image")));
+        app.set(InstanceModel.HOST_ID, hostId);
+        Models.get(InstanceModel.class).save(app);
+        int id = app.get(InstanceModel.ID);
+        InstanceVolumes.declare(id, FOLDER, "/srv/" + FOLDER, null, false);
+        writeFile(id, FILE, ("shop " + name).getBytes(StandardCharsets.UTF_8));
+
+        Row variable = Models.get(InstanceVariableModel.class).createEmptyRow();
+        variable.set(InstanceVariableModel.INSTANCE_ID, id);
+        variable.set(InstanceVariableModel.KEY, VARIABLE);
+        variable.set(InstanceVariableModel.KIND, InstanceVariableModel.KIND_SECRET);
+        variable.set(InstanceVariableModel.SECRET_VALUE, "token-of-" + name);
+        Models.get(InstanceVariableModel.class).save(variable);
+        InstanceFileModel files = Models.get(InstanceFileModel.class);
+        Row config = files.createEmptyRow();
+        config.set(InstanceFileModel.INSTANCE_ID, id);
+        config.set(InstanceFileModel.CONTAINER_PATH, CONFIG);
+        config.set(InstanceFileModel.CONTENT, "name=" + name);
+        config.set(InstanceFileModel.MODE, "0640");
+        OwnedFileParts.byHohenheim(() -> files.save(config));
+        new InstanceService().deploy(id);
+
+        Row site = Models.get(SiteModel.class).createEmptyRow();
+        site.set(SiteModel.NAME, name + "-site");
+        site.set(SiteModel.SLUG, name + "-site");
+        site.set(SiteModel.STATUS, SiteModel.STATUS_ACTIVE);
+        site.set(SiteModel.UPSTREAM_KIND, InstanceUpstreamKind.ID.toString());
+        site.set(SiteModel.SETTINGS, Map.of());
+        site.set(SiteModel.ENABLED, true);
+        site.set(SiteModel.INSTANCE_ID, id);
+        Models.get(SiteModel.class).save(site);
+        List<String> named = new ArrayList<>(hostnames);
+        named.addAll(kept);
+        Issued issued = issue(named);
+        Row certificate = Models.get(CertificateModel.class).createEmptyRow();
+        certificate.set(CertificateModel.NICE_NAME, name + "-cert");
+        certificate.set(CertificateModel.DOMAIN_NAMES_TEXT, String.join(",", named));
+        certificate.set(CertificateModel.PROVIDER, CertificateModel.PROVIDER_LETSENCRYPT);
+        certificate.set(CertificateModel.STATUS, CertificateModel.STATUS_ACTIVE);
+        certificate.set(CertificateModel.AUTO_RENEW, true);
+        certificate.set(CertificateModel.ERROR_COUNT, 0);
+        certificate.set(CertificateModel.EXPIRES_ON, Now.instant().plus(Duration.ofDays(60)));
+        certificate.set(CertificateModel.CERTIFICATE_PEM, issued.certificatePem());
+        CertificateModel.keepKey(certificate, issued.keyPem());
+        Models.get(CertificateModel.class).save(certificate);
+        for (String hostname : hostnames) {
+            Row domain = Models.get(SiteDomainModel.class).createEmptyRow();
+            domain.set(SiteDomainModel.SITE_ID, site.get(SiteModel.ID));
+            domain.set(SiteDomainModel.HOSTNAME, hostname);
+            domain.set(SiteDomainModel.MATCH_TYPE, SiteDomainModel.MATCH_EXACT);
+            domain.set(SiteDomainModel.FORCE_SSL, false);
+            domain.set(SiteDomainModel.CERTIFICATE_ID, certificate.get(CertificateModel.ID));
+            Models.get(SiteDomainModel.class).save(domain);
+        }
+        return "app " + id + " " + RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(id)) + " "
+            + issued.sha();
+    }
+
+    /** @return the id of the host of the fake runtime of that name, admitted with {@code ipv4} on first use */
+    static int fakeHost(@NonNull String hostName, @NonNull String ipv4) {
+        FakeNativeDaemons.register();
+        Row host = Models.get(HostModel.class).findByName(hostName);
+        int id = host != null ? host.get(HostModel.ID) : HostFixtures.admittedIncusHost(hostName);
+        Row admitted = Models.get(HostModel.class).findById(id);
+        if (!ipv4.equals(admitted.get(HostModel.PUBLIC_IPV4))) {
+            admitted.set(HostModel.PUBLIC_IPV4, ipv4);
+            Models.get(HostModel.class).save(admitted);
+        }
+        return id;
+    }
+
+    /**
+     * Readies this JVM to host moved apps: the fake runtime, its folder storage, a host of {@code hostName} answering
+     * {@code ipv4}, and {@code uid} as the workload a folder that lands is given.
+     *
+     * @return the host's id
+     */
+    static int hosting(@NonNull String hostName, @NonNull String ipv4, int uid) {
+        FakeNativeDaemons.register();
+        volumes();
+        FakeNativeDaemons.VOLUME_OWNER.set(uid);
+        return fakeHost(hostName, ipv4);
+    }
+
+    /**
+     * @return "holds", then the live app of that name here: its id, code, status, host name and the server it is still
+     *         arriving from ("none" when it landed); "holds none" when no live app has the name
+     */
+    static @NonNull String holds(@NonNull String name) {
+        Row app = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.NAME.eq(name)).first();
+        if (app == null) {
+            return "holds none";
+        }
+        int id = app.get(InstanceModel.ID);
+        Object from = app.get(InstanceModel.MOVE_FROM);
+        return "holds " + id + " " + RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(id)) + " "
+            + app.get(InstanceModel.STATUS) + " " + HostModel.nameOf(app.get(InstanceModel.HOST_ID)) + " "
+            + (from == null ? "none" : from);
+    }
+
+    /** @return the uid the app's folder was given on this JVM's host, "none" when it was given none */
+    static @NonNull String ownerOf(int appId) {
+        Row folder = InstanceVolumes.declaredFor(appId).getFirst();
+        String host = HostModel.nameOf(Models.get(InstanceModel.class).findById(appId).get(InstanceModel.HOST_ID));
+        Integer owner = FakeHostVolumes.restoredOwner(host, InstanceVolumes.hostPathOf(folder, host));
+        return owner == null ? "none" : String.valueOf(owner);
+    }
+
+    /**
+     * @return "nothing" when nothing of the app {@code name} is here (no app, no site, no address, no staged
+     *         transfer), else "left" and what is, comma-separated
+     */
+    static @NonNull String leftOf(@NonNull String name, @NonNull String hostname) {
+        List<String> left = new ArrayList<>();
+        if (Models.get(InstanceModel.class).find().noCache().where(InstanceModel.NAME.eq(name)).first() != null) {
+            left.add("app");
+        }
+        if (Models.get(SiteModel.class).find().noCache().where(SiteModel.NAME.eq(name + "-site")).first() != null) {
+            left.add("site");
+        }
+        if (Models.get(SiteDomainModel.class).find().noCache().where(SiteDomainModel.HOSTNAME.eq(hostname))
+                .first() != null) {
+            left.add("address");
+        }
+        try (Stream<Path> staged = Files.isDirectory(InstanceBackups.stagingRoot())
+                ? Files.list(InstanceBackups.stagingRoot()) : Stream.empty()) {
+            if (staged.anyMatch(path -> path.getFileName().toString().startsWith("move-"))) {
+                left.add("staging");
+            }
+        } catch (IOException unreadable) {
+            throw new UncheckedIOException(unreadable);
+        }
+        return left.isEmpty() ? "nothing" : "left " + String.join(",", left);
+    }
+
+    /**
+     * @return "serves", the site whose address it is, then the sha256 of the certificate the proxy's store answers a
+     *         handshake for it with, space-separated; each "none" when there is none
+     */
+    static @NonNull String serves(@NonNull String hostname) {
+        Row domain = Models.get(SiteDomainModel.class).find().noCache()
+            .where(SiteDomainModel.HOSTNAME.eq(hostname)).first();
+        Row site = domain == null ? null : Models.get(SiteModel.class).find().noCache()
+            .where(SiteModel.ID.eq(domain.get(SiteDomainModel.SITE_ID))).first();
+        CertificateStore store = new CertificateStore();
+        store.loadFromDatabase();
+        String alias = store.resolveAlias(hostname);
+        X509Certificate[] chain = alias == null ? null : store.getDelegateKeyManager().getCertificateChain(alias);
+        String sha;
+        try {
+            sha = chain == null || chain.length == 0 ? "none" : SecureTokens.sha256Hex(chain[0].getEncoded());
+        } catch (Exception unreadable) {
+            throw new IllegalStateException(unreadable);
+        }
+        return "serves " + (site == null ? "none" : site.get(SiteModel.NAME)) + " " + sha;
+    }
+
+    /** @return what the app's folder holds in {@code file} on this server, "none" when it holds no such file */
+    static @NonNull String readFile(int appId, @NonNull String file) {
+        Path path = fileOf(appId, file);
+        try {
+            return Files.isRegularFile(path) ? Files.readString(path, StandardCharsets.UTF_8) : "none";
+        } catch (IOException failed) {
+            throw new UncheckedIOException(failed);
+        }
+    }
+
+    /** Writes {@code bytes} as {@code file} into the app's folder on this server. */
+    static void writeFile(int appId, @NonNull String file, byte @NonNull [] bytes) {
+        Path path = fileOf(appId, file);
+        try {
+            Files.createDirectories(path.getParent());
+            Files.write(path, bytes);
+        } catch (IOException failed) {
+            throw new UncheckedIOException(failed);
+        }
+    }
+
+    /** Writes {@code size} random bytes as {@code file} into the app's folder: an archive that needs several parts. */
+    static void writeNoise(int appId, @NonNull String file, int size) {
+        byte[] noise = new byte[size];
+        new SecureRandom().nextBytes(noise);
+        writeFile(appId, file, noise);
+    }
+
+    /** Removes {@code file} from the app's folder on this server. */
+    static void removeFile(int appId, @NonNull String file) {
+        try {
+            Files.deleteIfExists(fileOf(appId, file));
+        } catch (IOException failed) {
+            throw new UncheckedIOException(failed);
+        }
+    }
+
+    /** @return the app's config files here as "path=content", joined by semicolons */
+    static @NonNull String configOf(int appId) {
+        List<String> configs = new ArrayList<>();
+        for (Row file : Models.get(InstanceFileModel.class).findByInstanceId(appId)) {
+            configs.add(file.get(InstanceFileModel.CONTAINER_PATH) + "=" + file.get(InstanceFileModel.CONTENT));
+        }
+        return String.join(";", configs);
+    }
+
+    /** @return the run's row here, by its invocation id or its run code; null when none is stored */
+    private static @Nullable Row runRow(@NonNull String invocationOrCode) {
+        boolean coded = !invocationOrCode.contains("-");
+        String key = coded ? RecordCodes.keyOfCode(OperationRunModel.MODEL_ID, invocationOrCode) : null;
+        return coded && key == null ? null : Models.get(OperationRunModel.class).find().noCache()
+            .where(key != null ? OperationRunModel.ID.eq(Long.valueOf(key))
+                : OperationRunModel.INVOCATION_ID.eq(UUID.fromString(invocationOrCode))).first();
+    }
+
+    /**
+     * Waits until the run named by {@code invocationOrCode} here ended (its invocation id, or its run code as an
+     * assistant's tool answered it), as this server's operator reads it: a run of an app since moved away is read
+     * through the app in the trash.
+     *
+     * @return its status, then each step's line in English ("skipped" for one passed over), then its outcome, all
+     *         separated by " | "
+     */
+    static @NonNull String runOf(@NonNull String invocationOrCode) {
+        OperationRun ended;
+        try {
+            ended = CommittedWrites.awaitValue(OperationRunModel.MODEL_ID, Duration.ofSeconds(50), () -> {
+                Row row = runRow(invocationOrCode);
+                OperationRun found = row == null ? null
+                    : OperationRuns.of(row.get(OperationRunModel.ID), TenantConduits.operator());
+                return found != null && found.status().isTerminal() ? found : null;
+            });
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return "interrupted";
+        }
+        if (ended == null) {
+            // Says which link failed, so a red names its cause: the code, the row, the operator's read, or its end.
+            Row row = runRow(invocationOrCode);
+            OperationRun read = row == null ? null
+                : OperationRuns.of(row.get(OperationRunModel.ID), TenantConduits.operator());
+            return "unended " + (row == null ? "no-run"
+                : read == null ? "unreadable " + row.get(OperationRunModel.SUBJECT_TYPE) + "/"
+                    + row.get(OperationRunModel.SUBJECT_KEY) : read.status().name());
+        }
+        List<String> parts = new ArrayList<>();
+        parts.add(ended.status().name());
+        int steps = ended.stepsTotal() == null ? 0 : Math.toIntExact(ended.stepsTotal());
+        for (int step = 0; step < steps; step++) {
+            Microcopy detail = ended.stepDetail(step);
+            parts.add(ended.skipped(step) ? "skipped" : detail == null ? "-" : english(detail));
+        }
+        parts.add(ended.outcome() == null ? "-" : english(ended.outcome()));
+        return String.join(" | ", parts);
+    }
+
+    /** @return the words in English */
+    static @NonNull String english(@NonNull Microcopy words) {
+        return words.tryResolve(LocaleChain.ofTags("en"), MessageResolvers.getDefault());
+    }
+
+    /** @return where the app's folder keeps {@code file} on this server's fake storage */
+    private static @NonNull Path fileOf(int appId, @NonNull String file) {
+        Row app = Models.get(InstanceModel.class).find().noCache().withTrashed()
+            .where(InstanceModel.ID.eq(appId)).first();
+        if (app == null) {
+            throw new IllegalStateException("no app " + appId + " here");
+        }
+        String server = HostModel.nameOf(app.get(InstanceModel.HOST_ID));
+        Row folder = InstanceVolumes.declaredFor(appId).getFirst();
+        return volumes().directoryOf(server, InstanceVolumes.hostPathOf(folder, server)).resolve(file);
+    }
+
+    /** A certificate and its key, as PEM text. */
+    private record Issued(@NonNull String certificatePem, @NonNull String keyPem, @NonNull String sha) {
+    }
+
+    /** @return a self-signed certificate naming every one of {@code hostnames}, valid now */
+    private static @NonNull Issued issue(@NonNull List<String> hostnames) {
+        try {
+            KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
+            generator.initialize(new ECGenParameterSpec("secp256r1"));
+            KeyPair keys = generator.generateKeyPair();
+            X500Name subject = new X500Name("CN=" + hostnames.getFirst());
+            Instant now = Now.instant();
+            JcaX509v3CertificateBuilder builder = new JcaX509v3CertificateBuilder(subject,
+                BigInteger.valueOf(now.toEpochMilli()), Date.from(now.minus(Duration.ofDays(1))),
+                Date.from(now.plus(Duration.ofDays(60))), subject, keys.getPublic());
+            GeneralName[] names = new GeneralName[hostnames.size()];
+            for (int at = 0; at < names.length; at++) {
+                names[at] = new GeneralName(GeneralName.dNSName, hostnames.get(at));
+            }
+            builder.addExtension(Extension.subjectAlternativeName, false, new GeneralNames(names));
+            X509Certificate certificate = new JcaX509CertificateConverter().getCertificate(builder.build(
+                new JcaContentSignerBuilder("SHA256withECDSA").build(keys.getPrivate())));
+            return new Issued(pem(certificate), pem(new JcaPKCS8Generator(keys.getPrivate(), null)),
+                SecureTokens.sha256Hex(certificate.getEncoded()));
+        } catch (Exception failed) {
+            throw new IllegalStateException("the certificate was not made", failed);
+        }
+    }
+
+    private static @NonNull String pem(@NonNull Object value) throws IOException {
+        StringWriter text = new StringWriter();
+        try (JcaPEMWriter writer = new JcaPEMWriter(text)) {
+            writer.writeObject(value);
+        }
+        return text.toString();
+    }
+}

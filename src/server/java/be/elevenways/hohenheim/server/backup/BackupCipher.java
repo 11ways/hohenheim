@@ -75,7 +75,7 @@ public final class BackupCipher {
             throw tooLarge(plainFile.toString(), size, MAX_PLAINTEXT_BYTES);
         }
         try (InputStream in = Files.newInputStream(plainFile)) {
-            encryptStream(magic, plainFile, outFile, keyring, plain -> pump(in, plain));
+            encryptStream(magic, plainFile, outFile, BackupKeys.of(keyring), plain -> pump(in, plain));
         }
     }
 
@@ -89,7 +89,7 @@ public final class BackupCipher {
                                        @NonNull EncryptionKeyring keyring) throws IOException {
         Deflater deflater = new Deflater(Deflater.DEFAULT_COMPRESSION);
         try (InputStream in = new DeflaterInputStream(Files.newInputStream(plainFile), deflater, CHUNK_BYTES)) {
-            encryptStream(magic, plainFile, outFile, keyring, plain -> pump(in, plain));
+            encryptStream(magic, plainFile, outFile, BackupKeys.of(keyring), plain -> pump(in, plain));
         } finally {
             deflater.end();
         }
@@ -111,12 +111,18 @@ public final class BackupCipher {
      */
     public static void encryptWriting(byte @NonNull [] magic, @NonNull Path outFile, @NonNull EncryptionKeyring keyring,
                                       @NonNull Plaintext plaintext) throws IOException {
-        encryptStream(magic, outFile, outFile, keyring, plaintext);
+        encryptStream(magic, outFile, outFile, BackupKeys.of(keyring), plaintext);
+    }
+
+    /** {@link #encryptWriting(byte[], Path, EncryptionKeyring, Plaintext)} under {@code keys}. */
+    public static void encryptWriting(byte @NonNull [] magic, @NonNull Path outFile, @NonNull BackupKeys keys,
+                                      @NonNull Plaintext plaintext) throws IOException {
+        encryptStream(magic, outFile, outFile, keys, plaintext);
     }
 
     /** The one encryption of every form: the header, then everything the plaintext writes through the cipher. */
     private static void encryptStream(byte @NonNull [] magic, @NonNull Path source, @NonNull Path outFile,
-                                      @NonNull EncryptionKeyring keyring, @NonNull Plaintext plaintext)
+                                      @NonNull BackupKeys keyring, @NonNull Plaintext plaintext)
             throws IOException {
         String keyId = keyring.activeKeyId();
         byte[] keyIdBytes = keyId.getBytes(StandardCharsets.UTF_8);
@@ -169,7 +175,13 @@ public final class BackupCipher {
      */
     public static void decrypt(byte @NonNull [] magic, @NonNull Path encrypted, @NonNull Path plainOut,
                                @NonNull EncryptionKeyring keyring) throws IOException {
-        decrypt(magic, encrypted, plainOut, keyring, false);
+        decrypt(magic, encrypted, plainOut, BackupKeys.of(keyring), false);
+    }
+
+    /** {@link #decrypt(byte[], Path, Path, EncryptionKeyring)} under {@code keys}. */
+    public static void decrypt(byte @NonNull [] magic, @NonNull Path encrypted, @NonNull Path plainOut,
+                               @NonNull BackupKeys keys) throws IOException {
+        decrypt(magic, encrypted, plainOut, keys, false);
     }
 
     /**
@@ -180,11 +192,11 @@ public final class BackupCipher {
      */
     public static void decryptInflated(byte @NonNull [] magic, @NonNull Path encrypted, @NonNull Path plainOut,
                                        @NonNull EncryptionKeyring keyring) throws IOException {
-        decrypt(magic, encrypted, plainOut, keyring, true);
+        decrypt(magic, encrypted, plainOut, BackupKeys.of(keyring), true);
     }
 
     private static void decrypt(byte @NonNull [] magic, @NonNull Path encrypted, @NonNull Path plainOut,
-                                @NonNull EncryptionKeyring keyring, boolean inflate) throws IOException {
+                                @NonNull BackupKeys keyring, boolean inflate) throws IOException {
         boolean verified = false;
         Inflater inflater = inflate ? new Inflater() : null;
         try (InputStream in = Files.newInputStream(encrypted)) {
@@ -233,7 +245,7 @@ public final class BackupCipher {
     public static @NonNull InputStream decrypting(byte @NonNull [] magic, @NonNull InputStream encrypted,
                                                  @NonNull String source, @NonNull EncryptionKeyring keyring)
             throws IOException {
-        return new Decrypting(opened(magic, encrypted, keyring), encrypted, source,
+        return new Decrypting(opened(magic, encrypted, BackupKeys.of(keyring)), encrypted, source,
             MAX_PLAINTEXT_BYTES + GCM_TAG_BITS / 8);
     }
 
@@ -243,7 +255,7 @@ public final class BackupCipher {
      * @throws IOException naming a wrong magic, a truncated header or a key this keyring does not hold
      */
     private static @NonNull GCMModeCipher opened(byte @NonNull [] magic, @NonNull InputStream in,
-                                                 @NonNull EncryptionKeyring keyring) throws IOException {
+                                                 @NonNull BackupKeys keyring) throws IOException {
         byte[] found = in.readNBytes(magic.length);
         if (found.length != magic.length || !MessageDigest.isEqual(found, magic)) {
             throw new IOException("Backup artifact does not start with the "

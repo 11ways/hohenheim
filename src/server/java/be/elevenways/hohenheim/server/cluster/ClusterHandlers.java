@@ -68,6 +68,10 @@ import java.util.UUID;
  * goes the same way: frames of a live view relayed from that server (core RelayedChannels), answered not taken for a
  * view this server does not relay from it.
  *
+ * AIDEV-NOTE: "move" goes the way of "run": only a server this one manages, under an order this one gave it
+ * (AppMoveOrders). The four steps of a move's transfer (open, part, land, abort) take no link key at all: the server
+ * an app moves from calls them straight, and the move's ticket and transfer are their credential (AppMoveReceiver).
+ *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -150,6 +154,21 @@ public final class ClusterHandlers {
         ClusterEndpoints.CALL.setHandler(ClusterHandlers::call);
         ClusterEndpoints.RUN.setHandler(ClusterHandlers::run);
         ClusterEndpoints.FRAMES.setHandler(ClusterHandlers::frames);
+        ClusterEndpoints.MOVE.setHandler(ClusterHandlers::move);
+        ClusterEndpoints.MOVE_OPEN.setHandler(AppMoveReceiver::open);
+        ClusterEndpoints.MOVE_PART.setHandler(AppMoveReceiver::part);
+        ClusterEndpoints.MOVE_LAND.setHandler(AppMoveReceiver::land);
+        ClusterEndpoints.MOVE_ABORT.setHandler(AppMoveReceiver::abort);
+        // The master asks how a move to this server stands and has what never landed taken back (AppMoveReceiver).
+        ClusterEndpoints.MOVE_SETTLE.setHandler(conduit -> asMaster(conduit, (master, caller) -> {
+            Map<String, Object> body = bodyOf(conduit);
+            String code = body == null || !(body.get("code") instanceof String text) ? null : text;
+            String source = body == null || !(body.get("source") instanceof String text) ? null : text;
+            if (code == null || source == null) {
+                return refusal(conduit, ZenitRefusalReason.BAD_REQUEST);
+            }
+            return new JsonResult<>(AppMoveReceiver.settled(code, source));
+        }));
         ClusterEndpoints.JOIN.setHandler(ClusterHandlers::join);
         ClusterEndpoints.STATUS.setHandler(conduit -> {
             Row row = LinkedServers.byKey(keyOf(conduit));
@@ -334,6 +353,37 @@ public final class ClusterHandlers {
             ended)));
     }
 
+    /**
+     * Answers a server this one manages asking a step of a move under an order this one gave it with a call it
+     * carried there: 404 for an order it was not given or that is past its life. A settle needs no order: it asks only
+     * after the move it settles, whose order may be gone with a restart (AppMoveOrders.settle).
+     */
+    private static @NonNull ActionResult<Object> move(@NonNull Conduit conduit) {
+        Row row = LinkedServers.byKey(keyOf(conduit));
+        if (row == null) {
+            return unknownKey(conduit);
+        }
+        if (LinkedServers.roleOf(row) != LinkRole.MANAGES) {
+            return refusal(conduit, ZenitRefusalReason.FORBIDDEN);
+        }
+        Map<String, Object> body = bodyOf(conduit);
+        if (body == null) {
+            return refusal(conduit, ZenitRefusalReason.BAD_REQUEST);
+        }
+        AppMoveOrders.Order order = AppMoveOrders.of(body.get("order") instanceof String id ? id : null,
+            String.valueOf((Object) row.get(LinkedServerModel.ID)));
+        if ("settle".equals(body.get("op"))) {
+            return new JsonResult<>(AppMoveOrders.settle(row, body));
+        }
+        if (order == null) {
+            conduit.setResponseStatus(404);
+            return new JsonResult<>(Map.of("error", "no such order"));
+        }
+        AccessContext person = order.caller();
+        return new JsonResult<>(ExecutionIdentity.supply(ExecutionIdentity.caller(person, CallerChannel.of(person)),
+            () -> AppMoveOrders.asked(order, body)));
+    }
+
     private static @NonNull ActionResult<Object> refused(@NonNull Conduit conduit, @NonNull JoinRefusal refusal) {
         conduit.setResponseStatus(switch (refusal) {
             case TOO_MANY_TRIES -> 429;
@@ -361,7 +411,7 @@ public final class ClusterHandlers {
 
     /** @return the request's JSON object, null when it carries none */
     @SuppressWarnings("unchecked")
-    private static @Nullable Map<String, Object> bodyOf(@NonNull Conduit conduit) {
+    static @Nullable Map<String, Object> bodyOf(@NonNull Conduit conduit) {
         try {
             Object parsed = Zenit.DRY.parseJsonTree(conduit.getBodyAsString());
             return parsed instanceof Map<?, ?> map ? (Map<String, Object>) map : null;

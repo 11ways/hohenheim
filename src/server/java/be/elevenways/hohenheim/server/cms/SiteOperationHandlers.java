@@ -765,7 +765,12 @@ public final class SiteOperationHandlers {
      *
      * @return the number of sites deleted
      */
-    private static @NonNull Integer deleteSite(@NonNull Row site) {
+    /**
+     * The site delete's own body, its previews torn down with it; the caller has answered who may delete it.
+     *
+     * @return 1 when the site was deleted, else 0
+     */
+    public static @NonNull Integer deleteSite(@NonNull Row site) {
         PreviewDeployments.destroyForSite(site.get(SiteModel.ID));
         return Models.get(SiteModel.class).delete(site) ? 1 : 0;
     }

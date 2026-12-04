@@ -374,9 +374,13 @@ table migration:be.elevenways.hohenheim@2026_12_04_000001
   name first_area_of_every_server
   op data:every server stored without a first storage area gets one@1
 table migration:be.elevenways.hohenheim@2026_12_04_000002
-  checksum fc97af5643774a0f1548592d39e0c4da944c20e9ed3a79526815a5fac1870bd5
+  checksum afdaa8c423583bca7f39fb69977c35936d9ebaa68b1c01496b4f8247e465e74a
   class be.elevenways.hohenheim.migration.M021_AppMoves
   name app_moves
+  op add_column:instances:move_from|string|null=true|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null
+  op add_column:instances:move_restart|boolean|null=true|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null
+  op add_column:instances:move_to_name|string|null=true|uniq=false|pk=false|auto=false|def=none|len=191|prec=null,null
+  op add_column:instances:move_to|string|null=true|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null
   op add_column:managed_databases:move_engine_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:managed_databases:move_server_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:notification_channels:address|string|null=true|uniq=false|pk=false|auto=false|def=none|len=320|prec=null,null

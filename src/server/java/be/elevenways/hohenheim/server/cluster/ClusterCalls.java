@@ -97,6 +97,7 @@ final class ClusterCalls implements PeerCalls.Carrier {
         PlacedCreateWrites.serve();
         McpCarriedCalls.serve();
         RelayedChannels.serveCarried();
+        AppMoveReceiver.serve();
         CarriedReads.serveCarried();
     }
 
@@ -202,8 +203,14 @@ final class ClusterCalls implements PeerCalls.Carrier {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("person", String.valueOf(reference.id()));
         body.put("name", person.displayName());
-        body.putAll(MasterWord.of(caller, person instanceof ScopedPrincipal scoped ? scoped.scopes() : List.of())
-            .wire());
+        MasterWord word = MasterWord.of(caller, person instanceof ScopedPrincipal scoped ? scoped.scopes() : List.of());
+        // The one carried call that moves an app carries the master's order with it: what the managed server can ask
+        // its master a step of that move under (AppMoveOrders), made from what this master knows; no other call does.
+        AppMoveOrders.Ordered order = AppMoveOrders.orderFor(server, call);
+        if (order.refusal() != null) {
+            return new PeerCalls.Refused(order.refusal());
+        }
+        body.putAll((order.id() == null ? word : word.withOrder(order.id())).wire());
         body.put("surface", call.surface().toString());
         body.put("call", call.body());
         LinkCalls.Answer answer = LinkCalls.carried(server.get(LinkedServerModel.BASE_URL),

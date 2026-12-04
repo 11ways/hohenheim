@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.server.application.ArtifactDeploys;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.server.auth.types.ProteusRealmOptInTargets;
 import be.elevenways.hohenheim.server.build.SandboxedBuilds;
+import be.elevenways.hohenheim.server.cluster.AppMoves;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.DatabaseService;
@@ -246,6 +247,10 @@ public class ServerMain {
         // settles to error because the payload may be half-written. Virtual thread:
         // it asks the daemon per record.
         BOOT_RECOVERY.get().fireAndForget(InstanceService::recoverInterrupted);
+        // A move between servers a stop interrupted: an app leaving here is settled with the server it was going to
+        // (landed there: taken out of service here; not: here again), an arrival half landed here is taken back, and
+        // the move staging an earlier process left is swept. Asks the master: off the boot thread.
+        BOOT_RECOVERY.get().fireAndForget(AppMoves::recoverInterrupted);
     }
 
     private static void recoverReleases() {

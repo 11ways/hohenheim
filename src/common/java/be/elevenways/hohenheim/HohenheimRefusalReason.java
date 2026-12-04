@@ -110,7 +110,13 @@ public enum HohenheimRefusalReason implements DomainRefusal.Explained {
      * refusal's subject names that certificate.
      */
     CERTIFICATE_NAMES_HELD("certificate_names_held", 409, DomainRefusal.Recovery.NEVER,
-        "You already hold a certificate for exactly these names; send the new signing request to that certificate");
+        "You already hold a certificate for exactly these names; send the new signing request to that certificate"),
+
+    /**
+     * A move to another server was refused or failed before it landed there: the run carries the words of the check or
+     * the step that stopped it, and the app is as it was where it ran.
+     */
+    APP_MOVE_REFUSED("app_move_refused", DomainRefusal.Recovery.NEVER, "The move was refused");
 
     static {
         DomainRefusals.declare(values());

@@ -57,6 +57,12 @@ public final class HohenheimSystemPurposes {
      */
     public static final @NonNull SystemPurpose SPAM_SERVICE = SystemPurpose.declare(HohenheimIds.id("spam_service"),
         HohenheimSources.ADMIN_ACCESS);
+    /**
+     * Settling a move between servers of the cluster that a restart or a lost answer left open: the moving app taken
+     * back or out of service on the server it leaves, an arrival that never finished landing taken back on the other.
+     */
+    public static final @NonNull SystemPurpose APP_MOVE_SETTLE = SystemPurpose.declare(
+        HohenheimIds.id("app_move_settle"), HohenheimSources.ADMIN_ACCESS);
 
     private HohenheimSystemPurposes() {
     }

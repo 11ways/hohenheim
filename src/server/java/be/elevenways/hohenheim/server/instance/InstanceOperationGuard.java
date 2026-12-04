@@ -65,6 +65,12 @@ final class InstanceOperationGuard {
      */
     static void requireOperable(@NonNull Row row) {
         String status = row.get(InstanceModel.STATUS);
+        // An app moving to another server of the cluster, or moved there, says where, never only "migrating".
+        if (row.get(InstanceModel.MOVE_TO) != null) {
+            throw Violations.ofForm(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_moving")
+                .withArg("name", String.valueOf((Object) row.get(InstanceModel.NAME)))
+                .withArg("server", InstanceModel.movedToName(row)));
+        }
         if (!InstanceModel.isOperable(row)) {
             throw Violations.ofForm(HohenheimViolations.instanceRefusalText("instance_busy", row, null)
                 .withArg("status", status));
@@ -578,6 +584,36 @@ final class InstanceOperationGuard {
                     recordCause(instanceId, cause, null);
                 }
             });
+    }
+
+    /**
+     * Stamps the in-flight fact of a move between servers of the cluster (InstanceModel.MOVE_TO), migrating: the same
+     * fenced guard as {@link #stampMigrating}, written at once.
+     *
+     * @throws Violations {@code instance_fenced_out}
+     */
+    static void stampMovingAway(@NonNull HostLeases leases, int instanceId, int serverId, @NonNull String target,
+                                @NonNull String targetName, boolean restart, @NonNull Object instanceName) {
+        land(leases, instanceId, serverId, instanceName, false, query -> query
+            .assign(InstanceModel.STATUS, InstanceModel.STATUS_MIGRATING)
+            .assign(InstanceModel.MOVE_TO, target)
+            .assign(InstanceModel.MOVE_TO_NAME, targetName)
+            .assign(InstanceModel.MOVE_RESTART, restart), () -> { });
+    }
+
+    /**
+     * Ends a move between servers that left the app here: {@code status} stamped as {@link #clearMigration} stamps it,
+     * the in-flight fact cleared.
+     *
+     * @throws Violations {@code instance_fenced_out}
+     */
+    static void clearMovingAway(@NonNull HostLeases leases, int instanceId, int serverId, @NonNull String status,
+                                @NonNull Object instanceName) {
+        land(leases, instanceId, serverId, instanceName, isOutcome(status), query -> query
+            .assign(InstanceModel.STATUS, status)
+            .assign(InstanceModel.MOVE_TO, (Object) null)
+            .assign(InstanceModel.MOVE_TO_NAME, (Object) null)
+            .assign(InstanceModel.MOVE_RESTART, false), () -> { });
     }
 
     /**

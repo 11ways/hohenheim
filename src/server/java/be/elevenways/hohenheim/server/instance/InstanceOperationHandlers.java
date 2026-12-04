@@ -27,6 +27,7 @@ import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.cluster.AppMoves;
 import be.elevenways.hohenheim.server.cms.DeleteImpact;
 import be.elevenways.hohenheim.server.cms.DatabasePower;
 import be.elevenways.hohenheim.server.cms.WorkloadErrors;
@@ -302,6 +303,9 @@ public final class InstanceOperationHandlers {
             });
         OperationHandlers.attach(InstanceOperations.MIGRATE).source(SUBJECTS)
             .handle(InstanceOperationHandlers::migrate);
+        // A move to another server of the cluster: the app's own server runs it (cluster AppMoves).
+        OperationHandlers.attach(InstanceOperations.MOVE_TO_SERVER).source(SUBJECTS)
+            .handle(AppMoves::move);
         OperationHandlers.attach(InstanceOperations.EXEC).source(SUBJECTS)
             .applies(InstanceOperationHandlers::authored)
             .handle(InstanceOperationHandlers::exec);

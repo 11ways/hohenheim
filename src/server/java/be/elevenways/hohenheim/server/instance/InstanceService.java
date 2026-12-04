@@ -67,6 +67,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.LinkedHashSet;
 import java.util.Set;
+import java.util.Objects;
 import java.util.Map;
 import java.util.function.Supplier;
 
@@ -1847,5 +1848,65 @@ public final class InstanceService {
                 .withArg("name", serverName)
                 .withArg("reason", HohenheimViolations.reasonOf(unaddressable)));
         }
+    }
+
+    /**
+     * Runs {@code body} holding the record's claim, for work outside this package that spans several verbs (a move to
+     * another server); re-entrant on this thread, so the verbs it calls take the same claim again.
+     *
+     * @throws Violations {@code instance_operation_in_progress} when another operation holds the record
+     */
+    public <T> T holdingClaim(int instanceId, @NonNull Supplier<T> body) {
+        return this.operations.exclusive(instanceId, InstanceOperationLock.Contention.REFUSE, body);
+    }
+
+    /**
+     * Stamps the app as moving to another server of the cluster ({@link InstanceModel#MOVE_TO}): migrating, so nothing
+     * starts, deploys or changes it here until its move settles; for work holding its claim.
+     *
+     * AIDEV-NOTE: an outcome the claim's earlier verbs staged (the capture's) is written first, so it neither stands as
+     * the status before nor lands over the stamp when the claim is released.
+     *
+     * @return the status it had before the stamp, which a move taken back restores
+     */
+    public @NonNull String markMovingAway(int instanceId, @NonNull String target, @NonNull String targetName,
+                                          boolean restart) {
+        this.operations.settle(instanceId);
+        Row row = Objects.requireNonNull(liveRow(instanceId), "the app moving away");
+        String before = row.get(InstanceModel.STATUS);
+        InstanceOperationGuard.stampMovingAway(this.leases, instanceId, HostModel.canonicalHostId(
+            row.get(InstanceModel.HOST_ID)), target, targetName, restart, String.valueOf((Object) row.get(
+            InstanceModel.NAME)));
+        return before;
+    }
+
+    /**
+     * Ends a move between servers that left the app here: {@code status} (what it was before the move stamped it),
+     * its in-flight fact cleared, written at once so the caller may start it again under the claim it holds.
+     */
+    public void clearMovingAway(int instanceId, @NonNull String status) {
+        Row row = Objects.requireNonNull(liveRow(instanceId), "the app that stays");
+        InstanceOperationGuard.clearMovingAway(this.leases, instanceId, HostModel.canonicalHostId(
+            row.get(InstanceModel.HOST_ID)), status, String.valueOf((Object) row.get(InstanceModel.NAME)));
+        this.operations.settle(instanceId);
+    }
+
+    /**
+     * Runs {@code settle} for the app when no operation holds it, under its host's lease borrowed as a boot settle
+     * borrows it (BootSettle), so a live move's claim keeps its window to itself.
+     *
+     * @return false when an operation held the app, or a rival controller its host, and nothing ran
+     */
+    public boolean settleWhenIdle(int instanceId, @NonNull Runnable settle) {
+        Row row = liveRow(instanceId);
+        Integer serverId = row == null ? null : row.get(InstanceModel.HOST_ID);
+        boolean[] idle = {false};
+        Runnable guarded = () -> idle[0] = this.operations.runIfIdle(instanceId, settle);
+        if (serverId == null) {
+            guarded.run();
+            return idle[0];
+        }
+        return BootSettle.underBorrowedHostLease(this.leases, HostModel.canonicalHostId(serverId), guarded)
+            && idle[0];
     }
 }

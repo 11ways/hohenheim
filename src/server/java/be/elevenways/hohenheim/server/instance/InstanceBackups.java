@@ -73,6 +73,7 @@ import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
@@ -295,7 +296,7 @@ public final class InstanceBackups {
 
     /** The application lane of {@link #backupNow}; the caller holds the application's lock. */
     private int backupApplication(int instanceId, @Nullable Integer targetId,
-                                  @NonNull StorageAdapter target, @NonNull Attempt attempt) {
+                                  @Nullable StorageAdapter target, @NonNull Attempt attempt) {
         Row owner = requireRow(instanceId);
         if (sourceUnreproducible(owner)) {
             throw Violations.ofForm(Objects.requireNonNull(backupRefusal(owner)));
@@ -320,14 +321,48 @@ public final class InstanceBackups {
 
         private final boolean keepsFailed;
         private boolean began;
+        /** Where a move's capture goes instead of a backup target, null for a backup. */
+        private @Nullable MovedArchive move;
 
         private Attempt(boolean keepsFailed) {
             this.keepsFailed = keepsFailed;
         }
     }
 
+    /** What a move does with an app's captured manifest and payload files, instead of storing them as a backup. */
+    @FunctionalInterface
+    public interface MovedArchive {
+
+        /** Writes the files somewhere of the move's own: they are deleted once this returns. */
+        void write(@NonNull BackupManifest manifest, @NonNull Map<String, Path> files) throws IOException;
+    }
+
+    /**
+     * Captures the app as a backup does, every lane and payload of it, and hands what it captured to {@code archive}
+     * instead of storing a backup: no backup row, no storage, nothing kept.
+     *
+     * AIDEV-NOTE: the one capture of an app's data, shared with the backup so a move carries exactly what a restore
+     * restores (wave X1, 2026-12-04). The move stopped the app before; a lane that would pause or stop it finds it
+     * stopped and leaves it so. The caller holds the app's claim, which is re-entrant on its thread.
+     *
+     * @throws Violations naming the refusal or the failure, in the backup's own words
+     */
+    public void captureForMove(int instanceId, @NonNull MovedArchive archive) {
+        Row owner = requireRow(instanceId);
+        Attempt attempt = new Attempt(false);
+        attempt.move = archive;
+        if (InstanceKinds.isReleaseManaged(owner.get(InstanceModel.KIND))) {
+            this.instances.operations().exclusive(instanceId, InstanceOperationLock.Contention.QUEUE,
+                () -> backupApplication(instanceId, null, null, attempt));
+        } else {
+            this.instances.operations().exclusive(instanceId, InstanceOperationLock.Contention.REFUSE,
+                () -> backupResolved(instanceId, null, null, owner, this.instances.resolve(instanceId), false,
+                    attempt));
+        }
+    }
+
     private int backupResolved(int instanceId, @Nullable Integer targetId,
-                               StorageAdapter target, Row owner, Resolved resolved,
+                               @Nullable StorageAdapter target, Row owner, Resolved resolved,
                                boolean application, @NonNull Attempt attempt) {
         int runtimeId = resolved.row().get(InstanceModel.ID);
         InstanceOperationGuard.requireOperable(owner);
@@ -338,12 +373,14 @@ public final class InstanceBackups {
             ? InstanceSnapshots.requireSupport(resolved) : null;
         Map<String, String> volumes = application ? applicationVolumes(instanceId)
             : nativeSupport == null ? InstanceSnapshots.logicalVolumes(resolved) : Map.of();
-        // Usable BEFORE the capture: a dead storage must not cost the workload downtime.
-        try {
-            BackupStorages.requireUsable(target);
-        } catch (IOException unhealthy) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_target_unhealthy")
-                .withArg("reason", HohenheimViolations.reasonOf(unhealthy)));
+        // Usable BEFORE the capture: a dead storage must not cost the workload downtime. A move stores nothing there.
+        if (attempt.move == null) {
+            try {
+                BackupStorages.requireUsable(Objects.requireNonNull(target, "a backup's target"));
+            } catch (IOException unhealthy) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_target_unhealthy")
+                    .withArg("reason", HohenheimViolations.reasonOf(unhealthy)));
+            }
         }
         InstanceStatus live = resolved.liveStatus();
         InstanceSnapshots.requirePresent(live, resolved);
@@ -563,6 +600,17 @@ public final class InstanceBackups {
             failedRow(attempt, instanceId, targetId, started, null, stored(pastRoom(owner)));
             throw outgrown;
         }
+        if (attempt.move != null) {
+            try {
+                attempt.move.write(buildManifest(owner, image, payload, captured, disks, hostVolumes,
+                    applicationEntry), payloadFiles(applicationFiles, captured, disks, hostVolumes));
+            } catch (IOException error) {
+                throw HohenheimViolations.instanceRefusal("instance_backup_failed", resolved.row(), error);
+            } finally {
+                FileTrees.deleteQuietly(staging);
+            }
+            return 0;
+        }
 
         // -- archive + upload phase (workload already back up) ------------------
         // AIDEV-NOTE: the controller token leads the object key because a backup TARGET is
@@ -588,20 +636,11 @@ public final class InstanceBackups {
         try {
             BackupManifest manifest = buildManifest(owner, image, payload, captured, disks, hostVolumes,
                 applicationEntry);
-            Map<String, Path> files = new LinkedHashMap<>(applicationFiles);
-            for (VolumeSnapshotSupport.CapturedVolume volume : captured) {
-                files.put(volume.file().getFileName().toString(), volume.file());
-            }
-            for (NativeSnapshotSupport.ExportedDisk disk : disks) {
-                files.put(BackupArchive.DISK_PREFIX + disk.file().getFileName(), disk.file());
-            }
-            for (InstanceVolumes.Archived volume : hostVolumes) {
-                files.put(BackupArchive.HOST_VOLUME_PREFIX + volume.file().getFileName(), volume.file());
-            }
+            Map<String, Path> files = payloadFiles(applicationFiles, captured, disks, hostVolumes);
             Path archive = staging.resolve("archive.hib");
             long size = BackupArchive.create(manifest, files, archive, keyring());
             String localSha = BackupArchive.sha256Of(archive);
-            BackupStorages.store(target, key, archive);
+            BackupStorages.store(Objects.requireNonNull(target, "a backup's target"), key, archive);
             // Verification observes TARGET state: the committed artifact, re-hashed
             // by/at the target -- never the bytes still in local staging.
             String storedSha = BackupStorages.storedSha256(target, key);
@@ -666,6 +705,24 @@ public final class InstanceBackups {
         // The retention sweep follows the completed row above, once the claim is let go.
         Blast.log("BACKUP: instance", instanceId, "exported to", key);
         return backup.get(InstanceBackupModel.ID);
+    }
+
+    /** @return every payload file of a capture by the name its archive entry takes */
+    private static @NonNull Map<String, Path> payloadFiles(@NonNull Map<String, Path> applicationFiles,
+                                                           @NonNull List<VolumeSnapshotSupport.CapturedVolume> captured,
+                                                           @NonNull List<NativeSnapshotSupport.ExportedDisk> disks,
+                                                           @NonNull List<InstanceVolumes.Archived> hostVolumes) {
+        Map<String, Path> files = new LinkedHashMap<>(applicationFiles);
+        for (VolumeSnapshotSupport.CapturedVolume volume : captured) {
+            files.put(volume.file().getFileName().toString(), volume.file());
+        }
+        for (NativeSnapshotSupport.ExportedDisk disk : disks) {
+            files.put(BackupArchive.DISK_PREFIX + disk.file().getFileName(), disk.file());
+        }
+        for (InstanceVolumes.Archived volume : hostVolumes) {
+            files.put(BackupArchive.HOST_VOLUME_PREFIX + volume.file().getFileName(), volume.file());
+        }
+        return files;
     }
 
     /**
@@ -920,107 +977,10 @@ public final class InstanceBackups {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_corrupt")
                     .withArg("reason", HohenheimViolations.reasonOf(corrupt)));
             }
-            BackupManifest manifest = opened.manifest();
-            InstanceKindHandler restoredKind = InstanceKinds.getHandler(manifest.kind());
-            if (restoredKind == null) {
-                throw Violations.ofField("kind", manifest.kind(),
-                    HohenheimMicrocopy.VIOLATIONS.of("instance_kind_unknown").withArg("kind", manifest.kind()));
-            }
-            // Everything the archive names but this controller cannot honour lands in notRestored (see Restored).
-            List<String> notRestored = new ArrayList<>();
-            InstanceProfile profile = manifest.profile();
-            if (profile == null) {
-                notRestored.add("this backup carries a version " + manifest.version()
-                    + " manifest, which predates the template/variable/config-file"
-                    + " inventory: the restored instance has no template binding, no"
-                    + " variables and no config files, and its crash policy fell back to"
-                    + " " + InstanceModel.CRASH_NONE);
-            }
-            // A tenant's binding is judged first of all the archive's facts: before the host, capacity and runtime
-            // image are asked about or bound, so a refused tenant learns nothing of them and leaves nothing behind.
-            Integer templateId = localTemplateId(profile, notRestored);
-            if (tenant != null && (templateId == null || templateId != tenant.templateId())) {
-                throw new DomainRefusal(HohenheimRefusalReason.BACKUP_RESTORE_TEMPLATE_REQUIRED,
-                    "the backup's template " + templateId + " is not its instance's approved "
-                        + tenant.templateId());
-            }
-            // A copy of a container that takes its image from an app would be a second container of that app: refused
-            // in words before anything is made. Restore it onto the container itself (unchanged); an older manifest
-            // names no app and restores as it always did.
-            if (profile != null && profile.imageAppName() != null) {
-                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("restore_follows_app")
-                    .withArg("app", profile.imageAppName()));
-            }
-            Map<String, Object> settings = InstanceKindFields.typedNumbers(InstanceModel.SETTINGS, manifest.kind(),
-                manifest.restoredSettings(InstanceModel.SETTINGS.resolveSchemaForSiblingValue(manifest.kind())));
-            int serverId = serverSpelling != null
-                ? HostModel.canonicalHostId(serverSpelling)
-                : InstancePlacement.chooseForBucket(InstanceQuota.creationBucket(),
-                    InstancePlacement.Workload.imported(restoredKind, settings)
-                        .declaring(!manifest.hostVolumes().isEmpty() || !manifest.volumes().isEmpty()), null);
-            // A fixed host port the target host already holds (the original beside it) becomes one it picks.
-            PortsOnCopy ports = PortsOnCopy.of(restoredKind, settings, serverId);
-            Microcopy refused = destinationRefusal(serverId, restoredKind, ports.settings(), manifest.installMedia(),
-                !manifest.hostVolumes().isEmpty() || !manifest.volumes().isEmpty());
-            if (refused != null && tenant != null) {
-                throw new DomainRefusal(HohenheimRefusalReason.BACKUP_RESTORE_HOST_REFUSED,
-                    "the source's host " + serverId + " cannot take the restore", refused);
-            }
-            if (refused != null) {
-                throw Violations.ofForm(refused);
-            }
-            // The data disks count at their declared size: that is what each restored volume claims on the host.
-            RestoreCapacity.require(serverId, Math.addExact(manifest.totalVolumeBytes(), manifest.totalDiskBytes()));
-            RestoreCapacity.requireVolumeStorageForNew(serverId, restoredKind, manifest.totalHostVolumeBytes());
-            boolean application = InstanceKinds.isReleaseManaged(manifest.kind());
-            Integer runtimeImageId = null;
-            if (application) {
-                requireApplicationInventory(manifest);
-                RestoreCapacity.require(serverId, Math.addExact(manifest.totalVolumeBytes(),
-                    Math.addExact(manifest.application().artifact().size(), manifest.application().image().size())));
-                runtimeImageId = bindRuntimeImage(manifest.application().runtimeImage());
-            } else if (manifest.application() != null) {
-                throw new IllegalStateException("Application payload belongs to a non-application kind");
-            } else if (manifest.profile() != null && manifest.profile().runtimeImage() != null) {
-                // A workspace cannot exist without the runtime image it runs inside: re-bound by name, refused when
-                // this controller's image of that name differs.
-                runtimeImageId = bindRuntimeImage(manifest.profile().runtimeImage());
-            }
-
-            // -- create the NEW record (quota reserves in the save pipeline) ----
-            // AIDEV-NOTE: the columns BESIDE name/kind/settings/host are set here, before
-            // the save, not stamped afterwards: crash policy and template binding are
-            // ordinary create-time facts, and a record that exists for even one write
-            // without them is a record whose hooks judged the wrong instance.
-            Row record = Models.get(InstanceModel.class).createEmptyRow();
-            record.set(InstanceModel.NAME, newName != null && !newName.isBlank()
-                ? newName : manifest.instanceName() + "-restored-" + stamp);
-            record.set(InstanceModel.KIND, manifest.kind());
-            record.set(InstanceModel.SETTINGS, ports.settings());
-            record.set(InstanceModel.HOST_ID, serverId);
-            record.set(InstanceModel.RUNTIME_IMAGE_ID, runtimeImageId);
-            record.set(InstanceModel.CRASH_POLICY, profile != null
-                ? profile.crashPolicy() : InstanceModel.CRASH_NONE);
-            record.set(InstanceModel.TEMPLATE_ID, templateId);
-            record.set(InstanceModel.BACKUP_TARGET_ID, localTargetId(profile, notRestored));
-            noteUnrestorableGrouping(profile, notRestored);
-            if (tenant != null) {
-                record.set(InstanceModel.ENVIRONMENT_ID, tenant.environmentId());
-            }
-            // No game address, deliberately: the same name on this copy would take the players from the original
-            // (GameAddresses); the operator points it here on the copy's Configuration when that is what they want.
-            Models.get(InstanceModel.class).save(record);
-            int newId = record.get(InstanceModel.ID);
-            try {
-                // Before the variable and file writes, as the create funnel plants it: the creator owns the record
-                // from the moment it exists. An operator's restore plants nothing (RecordOwners.creationOwnerSubjects).
-                HohenheimAccess.grantCreatorManage(InstanceModel.MODEL_ID, newId, TenantWrites.acting());
-                return landRestore(backup, manifest, opened, staging, profile, application, record, newId,
-                    notRestored, ports.moved());
-            } catch (RuntimeException failed) {
-                abandonRestore(newId, failed);
-                throw failed;
-            }
+            String name = newName != null && !newName.isBlank() ? newName
+                : opened.manifest().instanceName() + "-restored-" + stamp;
+            return restoreOpened(opened, staging, name, serverSpelling, tenant, backup.get(InstanceBackupModel.ID),
+                null);
         } finally {
             if (opened != null) {
                 try {
@@ -1033,17 +993,261 @@ public final class InstanceBackups {
         }
     }
 
+    /** What a move does once the record it restored runs here; a throw takes the whole landing back. */
+    @FunctionalInterface
+    public interface Landed {
+
+        void landed(int instanceId);
+    }
+
+    /**
+     * A move's arrival: the code the app keeps, the server it comes from, and what runs once it runs here.
+     *
+     * @param source the controller identity of the server it comes from, stored on the record until it landed
+     */
+    private record Arrival(@NonNull String code, @NonNull String source, @NonNull Landed landed) {
+    }
+
+    /**
+     * Restores an archive a move brought from another server as a new record of the same name on {@code serverId},
+     * under the code it had there, started, then hands it to {@code landed}; anything failing on the way,
+     * {@code landed} too, takes the record back as a failed restore-to-new does, its code given up.
+     *
+     * AIDEV-NOTE: restore-to-new's own path, so a moved app lands exactly as a restored one; it differs in four
+     * facts: the name stays, the code stays (adopted in the record's insert transaction, so the app never runs here
+     * under another code), a host port held here refuses the landing instead of taking another number (the addresses
+     * pointing at the old one would break), and no "restored from a backup" fact is written.
+     *
+     * @param staging the folder the archive's plaintext was opened in; the caller removes it
+     * @param source  the controller identity of the server it comes from ({@link InstanceModel#MOVE_FROM})
+     * @throws Violations naming the refusal or the failure
+     */
+    public @NonNull Restored restoreMoved(BackupArchive.@NonNull Opened opened, @NonNull Path staging, int serverId,
+                                          @NonNull String code, @NonNull String source, @NonNull Landed landed) {
+        return restoreOpened(opened, staging, opened.manifest().instanceName(), serverId, null, null,
+            new Arrival(code, source, landed));
+    }
+
+    /**
+     * Takes back a moved app's record whose landing never finished (a restart in between): as a failed landing takes
+     * it back, its code given up.
+     *
+     * @return whether nothing of it stayed
+     */
+    public boolean abandonArrival(int instanceId) {
+        RuntimeException unfinished = new IllegalStateException("the landing of a moved app never finished");
+        abandonRestore(instanceId, unfinished);
+        forgetCode(instanceId);
+        return unfinished.getSuppressed().length == 0;
+    }
+
+    /** Gives up the code a moved app's record held here: the app runs on the server it came from. */
+    private static void forgetCode(int instanceId) {
+        Model instances = Models.get(InstanceModel.class);
+        InstanceModel.CODE.forget(instances, instances.getResolvedDatasource(), List.of(String.valueOf(instanceId)));
+    }
+
+    /**
+     * The checks a move's landing here makes again once its archive is here ({@link #restoreMoved}), asked before
+     * the app stops on its own server: the kind, the name, the host placement picks for it, its fixed host ports, its
+     * folders' room and its runtime image.
+     *
+     * AIDEV-NOTE: the room of the app's container data is judged at the landing alone, where the archive says it;
+     * before the stop only its folders' bytes are known to its server (InstanceVolumes.usedBytesAll).
+     *
+     * @param settings        the app's settings as its server stores them
+     * @param runtimeImage    the runtime image it runs inside, as a backup names it; null for none
+     * @return the host here it would land on
+     * @throws Violations naming the first refusal
+     */
+    public static int requireMovable(@NonNull String kindId, @NonNull String name,
+                                     @NonNull Map<String, Object> settings, boolean declaresVolumes, long folderBytes,
+                                     @Nullable Map<String, Object> runtimeImage) {
+        InstanceKindHandler kind = InstanceKinds.getHandler(kindId);
+        if (kind == null) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("instance_kind_unknown").withArg("kind", kindId));
+        }
+        if (Models.get(InstanceModel.class).find().where(InstanceModel.NAME.eq(name)).count() > 0) {
+            throw Violations.ofForm(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_name_taken")
+                .withArg("name", name));
+        }
+        Map<String, Object> typed = InstanceKindFields.typedNumbers(InstanceModel.SETTINGS, kindId, settings);
+        int serverId = InstancePlacement.chooseForBucket(InstanceQuota.creationBucket(),
+            InstancePlacement.Workload.imported(kind, typed).declaring(declaresVolumes), null);
+        PortsOnCopy ports = PortsOnCopy.of(kind, typed, serverId);
+        if (!ports.moved().isEmpty()) {
+            throw Violations.ofForm(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_ports_held")
+                .withArg("ports", String.join(", ", ports.moved())));
+        }
+        Microcopy refused = destinationRefusal(serverId, kind, typed, List.of(), declaresVolumes);
+        if (refused != null) {
+            throw Violations.ofForm(refused);
+        }
+        RestoreCapacity.requireVolumeStorageForNew(serverId, kind, folderBytes);
+        Row image = runtimeImage == null ? null
+            : Models.get(RuntimeImageModel.class).findByName(String.valueOf(runtimeImage.get("name")));
+        if (image != null && differs(runtimeImage, image)) {
+            throw Violations.ofForm(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_runtime_image")
+                .withArg("image", String.valueOf(runtimeImage.get("name"))));
+        }
+        return serverId;
+    }
+
+    /** @return the runtime image an app runs inside, as a backup's manifest names it; null for none */
+    public static @Nullable Map<String, Object> runtimeImageOf(@NonNull Row app) {
+        Integer imageId = app.get(InstanceModel.RUNTIME_IMAGE_ID);
+        Row image = imageId == null ? null : Models.get(RuntimeImageModel.class).findById(imageId);
+        return image == null ? null : runtimeIdentity(image);
+    }
+
+    /**
+     * Restores a verified archive as a new record named {@code name}: everything checked before the record exists.
+     *
+     * @param backupId the backup restored, null for a move
+     * @param moved    a move's arrival, null for a restore
+     */
+    private @NonNull Restored restoreOpened(BackupArchive.@NonNull Opened opened, @NonNull Path staging,
+                                            @NonNull String name, @Nullable Object serverSpelling,
+                                            @Nullable TenantRestore tenant, @Nullable Object backupId,
+                                            @Nullable Arrival moved) {
+        BackupManifest manifest = opened.manifest();
+        InstanceKindHandler restoredKind = InstanceKinds.getHandler(manifest.kind());
+        if (restoredKind == null) {
+            throw Violations.ofField("kind", manifest.kind(),
+                HohenheimMicrocopy.VIOLATIONS.of("instance_kind_unknown").withArg("kind", manifest.kind()));
+        }
+        // Everything the archive names but this controller cannot honour lands in notRestored (see Restored).
+        List<String> notRestored = new ArrayList<>();
+        InstanceProfile profile = manifest.profile();
+        if (profile == null) {
+            notRestored.add("this backup carries a version " + manifest.version()
+                + " manifest, which predates the template/variable/config-file"
+                + " inventory: the restored instance has no template binding, no"
+                + " variables and no config files, and its crash policy fell back to"
+                + " " + InstanceModel.CRASH_NONE);
+        }
+        // A tenant's binding is judged first of all the archive's facts: before the host, capacity and runtime
+        // image are asked about or bound, so a refused tenant learns nothing of them and leaves nothing behind.
+        Integer templateId = localTemplateId(profile, notRestored);
+        if (tenant != null && (templateId == null || templateId != tenant.templateId())) {
+            throw new DomainRefusal(HohenheimRefusalReason.BACKUP_RESTORE_TEMPLATE_REQUIRED,
+                "the backup's template " + templateId + " is not its instance's approved "
+                    + tenant.templateId());
+        }
+        // A copy of a container that takes its image from an app would be a second container of that app: refused
+        // in words before anything is made. Restore it onto the container itself (unchanged); an older manifest
+        // names no app and restores as it always did.
+        if (profile != null && profile.imageAppName() != null) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("restore_follows_app")
+                .withArg("app", profile.imageAppName()));
+        }
+        Map<String, Object> settings = InstanceKindFields.typedNumbers(InstanceModel.SETTINGS, manifest.kind(),
+            manifest.restoredSettings(InstanceModel.SETTINGS.resolveSchemaForSiblingValue(manifest.kind())));
+        int serverId = serverSpelling != null
+            ? HostModel.canonicalHostId(serverSpelling)
+            : InstancePlacement.chooseForBucket(InstanceQuota.creationBucket(),
+                InstancePlacement.Workload.imported(restoredKind, settings)
+                    .declaring(!manifest.hostVolumes().isEmpty() || !manifest.volumes().isEmpty()), null);
+        // A fixed host port the target host already holds (the original beside it) becomes one it picks.
+        PortsOnCopy ports = PortsOnCopy.of(restoredKind, settings, serverId);
+        if (moved != null && !ports.moved().isEmpty()) {
+            throw Violations.ofForm(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_ports_held")
+                .withArg("ports", String.join(", ", ports.moved())));
+        }
+        Microcopy refused = destinationRefusal(serverId, restoredKind, ports.settings(), manifest.installMedia(),
+            !manifest.hostVolumes().isEmpty() || !manifest.volumes().isEmpty());
+        if (refused != null && tenant != null) {
+            throw new DomainRefusal(HohenheimRefusalReason.BACKUP_RESTORE_HOST_REFUSED,
+                "the source's host " + serverId + " cannot take the restore", refused);
+        }
+        if (refused != null) {
+            throw Violations.ofForm(refused);
+        }
+        // The data disks count at their declared size: that is what each restored volume claims on the host.
+        RestoreCapacity.require(serverId, Math.addExact(manifest.totalVolumeBytes(), manifest.totalDiskBytes()));
+        RestoreCapacity.requireVolumeStorageForNew(serverId, restoredKind, manifest.totalHostVolumeBytes());
+        boolean application = InstanceKinds.isReleaseManaged(manifest.kind());
+        Integer runtimeImageId = null;
+        if (application) {
+            requireApplicationInventory(manifest);
+            RestoreCapacity.require(serverId, Math.addExact(manifest.totalVolumeBytes(),
+                Math.addExact(manifest.application().artifact().size(), manifest.application().image().size())));
+            runtimeImageId = bindRuntimeImage(manifest.application().runtimeImage());
+        } else if (manifest.application() != null) {
+            throw new IllegalStateException("Application payload belongs to a non-application kind");
+        } else if (manifest.profile() != null && manifest.profile().runtimeImage() != null) {
+            // A workspace cannot exist without the runtime image it runs inside: re-bound by name, refused when
+            // this controller's image of that name differs.
+            runtimeImageId = bindRuntimeImage(manifest.profile().runtimeImage());
+        }
+
+        // -- create the NEW record (quota reserves in the save pipeline) ----
+        // AIDEV-NOTE: the columns BESIDE name/kind/settings/host are set here, before
+        // the save, not stamped afterwards: crash policy and template binding are
+        // ordinary create-time facts, and a record that exists for even one write
+        // without them is a record whose hooks judged the wrong instance.
+        Row record = Models.get(InstanceModel.class).createEmptyRow();
+        record.set(InstanceModel.NAME, name);
+        record.set(InstanceModel.KIND, manifest.kind());
+        record.set(InstanceModel.SETTINGS, ports.settings());
+        record.set(InstanceModel.HOST_ID, serverId);
+        record.set(InstanceModel.RUNTIME_IMAGE_ID, runtimeImageId);
+        record.set(InstanceModel.CRASH_POLICY, profile != null
+            ? profile.crashPolicy() : InstanceModel.CRASH_NONE);
+        record.set(InstanceModel.TEMPLATE_ID, templateId);
+        record.set(InstanceModel.BACKUP_TARGET_ID, localTargetId(profile, notRestored));
+        noteUnrestorableGrouping(profile, notRestored);
+        if (tenant != null) {
+            record.set(InstanceModel.ENVIRONMENT_ID, tenant.environmentId());
+        }
+        // No game address, deliberately: the same name on this copy would take the players from the original
+        // (GameAddresses); the operator points it here on the copy's Configuration when that is what they want.
+        if (moved == null) {
+            Models.get(InstanceModel.class).save(record);
+        } else {
+            // The code it had there, adopted in the insert's own transaction: no reader here ever sees the record
+            // under another code, and it never starts under one (RecordCodeBehaviour.Allocated.adopt).
+            record.set(InstanceModel.MOVE_FROM, moved.source());
+            Model instances = Models.get(InstanceModel.class);
+            instances.getResolvedDatasource().withTransaction(transaction -> {
+                instances.save(record);
+                InstanceModel.CODE.adopt(instances, String.valueOf((Object) record.get(InstanceModel.ID)),
+                    moved.code());
+            });
+        }
+        int newId = record.get(InstanceModel.ID);
+        try {
+            // Before the variable and file writes, as the create funnel plants it: the creator owns the record
+            // from the moment it exists. An operator's restore plants nothing (RecordOwners.creationOwnerSubjects).
+            HohenheimAccess.grantCreatorManage(InstanceModel.MODEL_ID, newId, TenantWrites.acting());
+            Restored restored = landRestore(backupId, manifest, opened, staging, profile, application, record,
+                newId, notRestored, ports.moved(), moved == null);
+            if (moved != null) {
+                moved.landed().landed(newId);
+            }
+            return restored;
+        } catch (RuntimeException failed) {
+            abandonRestore(newId, failed);
+            if (moved != null) {
+                forgetCode(newId);
+            }
+            throw failed;
+        }
+    }
+
     /**
      * Land a verified archive in the record {@link #restoreToNew} just created: its table rows, then the payload,
      * then the first start through the ordinary deploy.
      *
+     * @param backupId the backup restored, named by the restore's fact; null for a move
+     * @param records  whether the restore's fact is written: a move writes its own
      * @throws Violations naming the failure; the caller takes the record back
      */
-    private @NonNull Restored landRestore(@NonNull Row backup, @NonNull BackupManifest manifest,
+    private @NonNull Restored landRestore(@Nullable Object backupId, @NonNull BackupManifest manifest,
                                           BackupArchive.@NonNull Opened opened, @NonNull Path staging,
                                           @Nullable InstanceProfile profile, boolean application, @NonNull Row record,
                                           int newId, @NonNull List<String> notRestored,
-                                          @NonNull List<String> movedPorts) {
+                                          @NonNull List<String> movedPorts, boolean records) {
         // The table-backed rows the settings map cannot carry, BEFORE resolve():
         // variable values substitute into the spec's command and environment, so a
         // spec resolved without them is a spec for a different workload. The host volumes
@@ -1087,7 +1291,9 @@ public final class InstanceBackups {
                         declared, tars);
                 });
                 Restored restored = new Restored(newId, List.copyOf(notRestored), movedPorts);
-                recordRestore(newId, backup.get(InstanceBackupModel.ID), restored);
+                if (records) {
+                    recordRestore(newId, backupId, restored);
+                }
                 return restored;
             } catch (IOException | RuntimeException error) {
                 throw HohenheimViolations.instanceRefusal("instance_restore_failed", record,
@@ -1113,8 +1319,10 @@ public final class InstanceBackups {
             throw HohenheimViolations.instanceRefusal("instance_restore_failed", record, error);
         }
         Restored restored = new Restored(newId, List.copyOf(notRestored), movedPorts);
-        recordRestore(newId, backup.get(InstanceBackupModel.ID), restored);
-        Blast.log("BACKUP: restored backup", backup.get(InstanceBackupModel.ID),
+        if (records) {
+            recordRestore(newId, backupId, restored);
+        }
+        Blast.log("BACKUP: restored", backupId == null ? "a moved app" : "backup " + backupId,
             "to NEW instance", newId, restored.complete()
                 ? "(complete)" : "- NOT restored: " + restored.describeLosses());
         return restored;
@@ -1614,11 +1822,16 @@ public final class InstanceBackups {
             image.set(RuntimeImageModel.UID_MODE, (String) identity.get("uid_mode"));
             Models.get(RuntimeImageModel.class).save(image);
         }
-        if (!identity.equals(runtimeIdentity(image)) || !Boolean.TRUE.equals(image.get(RuntimeImageModel.ENABLED))) {
+        if (differs(identity, image)) {
             throw new IllegalStateException("Runtime image '" + name
                 + "' differs from the backup or is disabled; refusing numerical-id rebinding");
         }
         return image.get(RuntimeImageModel.ID);
+    }
+
+    /** @return whether this controller's image of an archive's runtime image name is another one, or disabled */
+    private static boolean differs(@NonNull Map<String, Object> identity, @NonNull Row image) {
+        return !identity.equals(runtimeIdentity(image)) || !Boolean.TRUE.equals(image.get(RuntimeImageModel.ENABLED));
     }
 
     private static void requireApplicationInventory(BackupManifest manifest) {
@@ -2338,7 +2551,7 @@ public final class InstanceBackups {
     }
 
     /** @return the configured backup staging root, which migrations stage through too */
-    static @NonNull Path stagingRoot() {
+    public static @NonNull Path stagingRoot() {
         return Path.of(Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Backup.STAGING_PATH));
     }
 }

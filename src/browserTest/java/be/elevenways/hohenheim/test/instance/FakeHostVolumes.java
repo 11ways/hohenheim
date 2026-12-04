@@ -393,4 +393,9 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
             return availableBytes;
         }
     }
+
+    /** @return the uid a restore last gave the volume {@code hostPath} on the host {@code serverName}, null for none */
+    public static @Nullable Integer restoredOwner(@NonNull String serverName, @NonNull String hostPath) {
+        return RESTORED_OWNERS.get(serverName + ":" + hostPath);
+    }
 }

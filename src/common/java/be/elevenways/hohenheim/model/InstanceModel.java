@@ -21,6 +21,7 @@ import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.behaviour.SoftDeleteBehaviour;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.datasource.context.SaveToDatasource;
 import be.elevenways.zenit.common.orm.field.*;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.ModelRef;
@@ -33,6 +34,7 @@ import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.peer.SharedWithPeersBehaviour;
 import be.elevenways.zenit.common.text.Texts;
+import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.common.ui.ColorHue;
 import be.elevenways.zenit.widget.common.arrange.WidgetArrangement;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -752,6 +754,33 @@ public class InstanceModel extends Model {
     public static final IntegerField MIGRATE_RESERVED_MB = SCHEMA.addField(
         IntegerField.builder().name("migrate_reserved_mb").filterable(false).byteSize(ByteUnit.MEGABYTE).build());
 
+    /**
+     * The controller identity of the server of the cluster this app is moving to, and moved to once it sits in this
+     * server's trash; null outside a move between servers (cluster AppMoves).
+     *
+     * AIDEV-NOTE: the in-flight fact of a move between servers, as {@link #MIGRATE_TARGET_ID} is a host migration's:
+     * stamped with {@link #STATUS_MIGRATING} before anything leaves for the other server, so a restart settles the move
+     * from it (asked of the other server: landed, or nothing kept there). Kept on the trashed record, which then
+     * refuses to be restored here: its code lives on that server now.
+     */
+    public static final StringField MOVE_TO = SCHEMA.addField(
+        StringField.builder().name("move_to").filterable(false).build());
+
+    /** The name of the server in {@link #MOVE_TO}, as the move's words say it. */
+    public static final StringField MOVE_TO_NAME = SCHEMA.addField(
+        StringField.builder().name("move_to_name").filterable(false).build());
+
+    /** Whether the app ran when its move between servers began, so a move taken back starts it again. */
+    public static final BooleanField MOVE_RESTART = SCHEMA.addField(BooleanField.builder("move_restart")
+        .defaultValue(false).filterable(false).build());
+
+    /**
+     * On the server an app moves to: the controller identity of the server it comes from, from the record's insert
+     * until the landing's own transaction ends it; a record a restart finds still holding it never finished landing.
+     */
+    public static final StringField MOVE_FROM = SCHEMA.addField(
+        StringField.builder().name("move_from").filterable(false).build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at")
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("created_at")).build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
@@ -987,6 +1016,33 @@ public class InstanceModel extends Model {
         // "releasing" after -- an afterRemove-only hook would silently release NOTHING and
         // the ports would be permanently unclaimable.
         PortLedger.parkClaimsOnRemove(SCHEMA);
+        // A record whose app moved to another server of the cluster is never untrashed here: its code lives there.
+        SCHEMA.addBeforeValidateHook(InstanceModel::refuseRestoreOfMovedAway);
+    }
+
+    /**
+     * Refuses to take out of the trash an app that moved to another server of the cluster ({@link #MOVE_TO}).
+     *
+     * @throws Violations {@code move_server_moved_away} naming that server
+     */
+    private static void refuseRestoreOfMovedAway(@NonNull SaveToDatasource context) {
+        Row row = context.getRow();
+        if (row == null || !row.isWritten(DELETED_AT) || row.get(DELETED_AT.getName()) != null) {
+            return;
+        }
+        Row stored = StoredRows.of(Models.get(InstanceModel.class), row);
+        if (stored == null || stored.get(DELETED_AT) == null || stored.get(MOVE_TO) == null) {
+            return;
+        }
+        throw Violations.ofForm(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_moved_away")
+            .withArg("name", String.valueOf((Object) stored.get(NAME)))
+            .withArg("server", movedToName(stored)));
+    }
+
+    /** @return the name of the server a record moves or moved to, its identity when no name was kept */
+    public static @NonNull String movedToName(@NonNull Row row) {
+        String name = row.get(MOVE_TO_NAME);
+        return name != null ? name : String.valueOf((Object) row.get(MOVE_TO));
     }
 
     /** Every instance that is not soft-deleted, newest first. */

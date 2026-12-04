@@ -45,6 +45,12 @@ final class LinkCalls {
     static final Duration TOOL_DEADLINE = Duration.ofMinutes(3);
 
     /**
+     * How long one call of a move's transfer may take: a part of the archive on a slow line, or the landing, which
+     * restores the app and waits until it runs on the server it lands on.
+     */
+    static final Duration MOVE_DEADLINE = Duration.ofMinutes(30);
+
+    /**
      * The largest answer read, the size of one page of shared rows (PeerRecords.PAGE rows, every value of each in
      * clear): 32 MiB, so a row averages 160 KiB before a page is refused. A status answer is a few hundred bytes; the
      * one fetcher holds one limit, so the largest answer sets it.
@@ -54,6 +60,8 @@ final class LinkCalls {
     private static volatile @Nullable PinnedFetcher fetcher;
 
     private static volatile @Nullable PinnedFetcher toolFetcher;
+
+    private static volatile @Nullable PinnedFetcher moveFetcher;
 
     private LinkCalls() {
     }
@@ -170,6 +178,47 @@ final class LinkCalls {
      */
     static @NonNull Answer frames(@NonNull String baseUrl, @NonNull String key, @NonNull Map<String, Object> body) {
         return call(baseUrl, ClusterEndpoints.FRAMES, body, key);
+    }
+
+    /**
+     * @param key the key this server presents to its master
+     * @return the answer of the master at {@code baseUrl} to this server asking a step of a move it ordered
+     */
+    static @NonNull Answer move(@NonNull String baseUrl, @NonNull String key, @NonNull Map<String, Object> body) {
+        return send(request(baseUrl, ClusterEndpoints.MOVE, body, key), toolFetcher());
+    }
+
+    /**
+     * One call of a move's transfer, straight to the server the app moves to: no link key, the move's own credential
+     * (its ticket at the open, its transfer after) in a header the other server judges before it reads the body, the
+     * same guard and TLS check as every link call.
+     *
+     * @return the answer of the server at {@code baseUrl}
+     */
+    static @NonNull Answer transfer(@NonNull String baseUrl, @NonNull Endpoint<?> endpoint,
+                                    @NonNull String credential, @NonNull Map<String, Object> body) {
+        PinnedFetcher current = moveFetcher;
+        if (current == null) {
+            synchronized (LinkCalls.class) {
+                current = moveFetcher;
+                if (current == null) {
+                    current = built(MOVE_DEADLINE);
+                    moveFetcher = current;
+                }
+            }
+        }
+        return send(request(baseUrl, endpoint, body, null).withHeader(AppMoveReceiver.CREDENTIAL_HEADER, credential),
+            current);
+    }
+
+    /**
+     * @param key the key this server presents to the server it manages
+     * @return the answer of the managed server at {@code baseUrl} to its master asking how a move of an app to it
+     *         stands, settling it there
+     */
+    static @NonNull Answer settleMove(@NonNull String baseUrl, @NonNull String key,
+                                      @NonNull Map<String, Object> body) {
+        return send(request(baseUrl, ClusterEndpoints.MOVE_SETTLE, body, key), toolFetcher());
     }
 
     private static @NonNull Answer call(@NonNull String baseUrl, @NonNull Endpoint<?> endpoint,

@@ -586,15 +586,22 @@ public final class DatabaseBackups {
      * a dump started right after boot may already stage, and no work of an earlier process can still own one.
      */
     static void sweepStaging() {
-        Path root = stagingRoot();
+        sweepLeftovers(stagingRoot(), "");
+    }
+
+    /**
+     * {@link #sweepStaging}'s one sweep over any staging root: every entry under {@code root} whose name starts with
+     * {@code prefix} that a previous process wrote is removed (a move between servers sweeps its own this way).
+     */
+    public static void sweepLeftovers(@NonNull Path root, @NonNull String prefix) {
         if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
             return;
         }
         List<Path> entries;
         try (Stream<Path> listed = Files.list(root)) {
-            entries = listed.toList();
+            entries = listed.filter(entry -> entry.getFileName().toString().startsWith(prefix)).toList();
         } catch (IOException | UncheckedIOException unreadable) {
-            Blast.log("DUMP: could not read the staging area", root, ":", unreadable.getMessage());
+            Blast.log("STAGING: could not read the staging area", root, ":", unreadable.getMessage());
             return;
         }
         for (Path entry : entries) {
@@ -613,7 +620,7 @@ public final class DatabaseBackups {
             } catch (IOException failed) {
                 leftover = "- not fully removed: " + failed.getMessage();
             }
-            Blast.log("DUMP: swept staging entry", entry, "an earlier process left", leftover);
+            Blast.log("STAGING: swept staging entry", entry, "an earlier process left", leftover);
         }
     }
 
@@ -639,6 +646,19 @@ public final class DatabaseBackups {
         Path root = stagingRoot();
         Files.createDirectories(root);
         restrictToOwner(root);
+        return ownerOnlyDirectory(root, prefix);
+    }
+
+    /**
+     * Creates a fresh owner-only directory under {@code root} (made when missing, left as it is): the narrowing a dump's
+     * staging gets, for any plaintext that passes through a staging area (a move between servers' archive).
+     *
+     * @return the new directory, its name starting with {@code prefix}; the caller deletes it
+     * @throws IOException   when the root or the directory cannot be made
+     * @throws DomainRefusal {@code database_staging_unsafe} when it cannot be narrowed to its owner; it is removed
+     */
+    public static @NonNull Path ownerOnlyDirectory(@NonNull Path root, @NonNull String prefix) throws IOException {
+        Files.createDirectories(root);
         Path job = Files.createTempDirectory(root, prefix);
         try {
             restrictToOwner(job);
