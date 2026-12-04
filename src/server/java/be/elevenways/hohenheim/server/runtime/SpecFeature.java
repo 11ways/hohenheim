@@ -126,7 +126,13 @@ public enum SpecFeature {
     NESTING(
         InstanceSpec::nesting,
         spec -> "containers running inside the guest (nesting)",
-        "nesting is an incus system-container capability");
+        "nesting is an incus system-container capability"),
+
+    /** A machine made from a file on its server (a Proxmox container dump, a qcow2 disk), never fetched. */
+    IMPORTED_MACHINE(
+        spec -> spec.imageOrigin() == ImageOrigin.IMPORTED,
+        spec -> "the machine imported from '" + spec.image() + "'",
+        "importing a container dump or a disk image is an incus capability");
 
     private final @NonNull Predicate<InstanceSpec> requested;
     private final @NonNull Function<InstanceSpec, String> what;

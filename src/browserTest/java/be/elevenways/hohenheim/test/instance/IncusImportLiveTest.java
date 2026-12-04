@@ -1,0 +1,283 @@
+package be.elevenways.hohenheim.test.instance;
+
+import be.elevenways.hohenheim.model.BackupTargetModel;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.StorageAreaModel;
+import be.elevenways.hohenheim.server.ControllerScope;
+import be.elevenways.hohenheim.server.docker.HostService;
+import be.elevenways.hohenheim.server.incus.IncusClient;
+import be.elevenways.hohenheim.server.instance.InstanceBackups;
+import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
+import be.elevenways.hohenheim.test.HardDeletes;
+import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
+import be.elevenways.hohenheim.test.McpCalls;
+import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.host.LiveIncusHost;
+import be.elevenways.protoblast.testsupport.time.Poll;
+import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
+import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
+import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
+import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.common.operation.OperationRunStatus;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.server.operation.OperationRunOperations;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * A machine brought in from a file on a live Incus host by an assistant's tools: a Proxmox-shaped container backup
+ * and a qcow2 disk become guests that boot with their files, owners and hostname file and take an address; foreign
+ * files are refused in words and a damaged one leaves no image, volume or instance; the imported container is then
+ * stopped, backed up and deleted as any app.
+ *
+ * AIDEV-NOTE: the inputs are made on the host by its own tools from the catalog's Alpine images (a container's
+ * rootfs packed in the vzdump shape, about 4 MB; the cloud VM image's qcow2 disk, about 90 MB) in a folder of this
+ * run that is planted as a storage area of the enrolled server, and everything is removed again at the end.
+ */
+@Tag("slow") // live lane: needs a real Incus host
+class IncusImportLiveTest extends HohenheimHttpTestBase {
+
+    private static final String HOST = "live-incus-import";
+
+    /** How long one import's deploy may take on the live host, a VM's boot included. */
+    private static final Duration DEPLOY_BUDGET = Duration.ofMinutes(6);
+
+    private static LiveIncusHost remote;
+    private static String enrolledFingerprint;
+    private static String folder;
+    private static final List<Integer> APPS = new ArrayList<>();
+
+    @BeforeAll
+    static void setUp() throws IOException {
+        remote = LiveIncusHost.requirePrimary();
+        enrolledFingerprint = remote.enrollThroughProduct(HOST, "hohenheim-live-import");
+        String tag = McpCalls.letters();
+        folder = "/root/live-import-" + tag;
+        String source = "live-import-src-" + tag;
+        // The inputs, made on the host: an Alpine container prepared as a Proxmox guest (a user, a hostname, the
+        // vzdump configuration) and packed from its stopped rootfs with pct.conf first; the cloud VM image's disk;
+        // a cut copy of the backup. An image the making pulled into the store is deleted again.
+        String script = "set -e\n"
+            + "mkdir -p " + folder + "\n"
+            + "before=$(incus image list -c f --format csv | sort)\n"
+            + "incus launch images:alpine/3.22 " + source + " >/dev/null\n"
+            + "for i in $(seq 60); do incus exec " + source + " -- true 2>/dev/null && break; sleep 1; done\n"
+            + "incus exec " + source + " -- sh -c 'adduser -D -u 1000 alice && echo hi > /home/alice/note"
+            + " && chown alice:alice /home/alice/note && echo proxguest > /etc/hostname && mkdir -p /etc/vzdump"
+            + " && echo \"hostname: proxguest\" > /etc/vzdump/pct.conf'\n"
+            + "incus stop " + source + "\n"
+            + "root=$(ls -d /var/lib/incus/storage-pools/*/containers/" + source + "/rootfs)\n"
+            + "tar -C \"$root\" --numeric-owner -cf - ./etc/vzdump/pct.conf ./ | zstd -q -o " + folder
+            + "/guest.tar.zst\n"
+            + "incus delete -f " + source + "\n"
+            + "head -c 1000000 " + folder + "/guest.tar.zst > " + folder + "/damaged.tar.zst\n"
+            + "incus image copy images:alpine/3.22/cloud local: --vm --alias " + source + "-vm >/dev/null\n"
+            + "incus image export " + source + "-vm " + folder + "/vm >/dev/null\n"
+            + "mv " + folder + "/vm.root " + folder + "/guest.qcow2 && rm -f " + folder + "/vm\n"
+            + "incus image delete " + source + "-vm\n"
+            + "for f in $(incus image list -c f --format csv | sort | comm -13 <(echo \"$before\") -); do"
+            + " incus image delete $f || true; done\n"
+            + "ls -l " + folder + "\n";
+        System.out.println("=== inputs:\n" + remote.hostCommand(600, "bash", "-c", quoted(script)));
+    }
+
+    @AfterAll
+    static void tearDown() {
+        if (remote == null) {
+            return;
+        }
+        // The records stay in this class run's own database; only what lives on the host is removed here.
+        InstanceService service = new InstanceService();
+        for (int id : APPS) {
+            try {
+                service.destroy(id);
+            } catch (RuntimeException gone) {
+                // already destroyed by the journey
+            }
+            remote.forceDelete(ControllerScope.handle(ControllerScope.KIND_INSTANCE, id));
+        }
+        try {
+            remote.hostCommand("rm", "-rf", "--", folder);
+            System.out.println("=== cleanup: " + folder + " removed");
+        } catch (IOException failed) {
+            System.out.println("=== cleanup: " + folder + " NOT removed: " + failed.getMessage());
+        }
+        System.out.println("=== cleanup: shared objects -> " + remote.releaseControllerSharedObjects());
+        System.out.println("=== cleanup: authorized_keys -> " + remote.releaseAuthorizedKeys());
+        if (enrolledFingerprint != null) {
+            try {
+                remote.removeTrustEntry(enrolledFingerprint);
+            } catch (IOException ignored) {
+                // nothing enrolled, nothing to remove
+            }
+        }
+    }
+
+    @Test
+    void anAssistantImportsAContainerBackupAndADiskAsOrdinaryApps() throws Exception {
+        Row host = Models.get(HostModel.class).findByName(HOST);
+        int hostId = host.get(HostModel.ID);
+        int areaId = HostFixtures.plantArea(hostId, "imports", folder, HostFixtures.btrfs());
+        AccessContext operator = TenantConduits.operator();
+        URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
+        McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
+        McpHttpSession admin = McpCalls.presetSession(server, endpoint,
+            TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+        String hostCode = McpCalls.code(HostModel.MODEL_ID, hostId, operator);
+        IncusClient incus = new HostService().incusClientFor(HOST);
+
+        // 1. An assistant creates a system container from the backup on the server, sized like any guest, and
+        //    deploys it; the run ends well.
+        String ct = created(admin, "app_system_container_set", Map.of("name", "imported-ct", "host", hostCode,
+            "image", folder + "/guest.tar.zst", "image_origin", "imported", "memory_limit_mb", 256,
+            "cpu_limit", 1), "step 1");
+        int ctId = McpCalls.keyOf(InstanceModel.MODEL_ID, ct);
+        deployed(admin, ct, "step 1");
+        String ctHandle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, ctId);
+
+        // 2. It holds the backup's files, owners and hostname file, and takes an address.
+        assertThat(remote.hostCommand("incus", "exec", ctHandle, "--", "cat", "/etc/hostname"))
+            .as("step 2: the backup's hostname file").isEqualTo("proxguest");
+        assertThat(remote.hostCommand("incus", "exec", ctHandle, "--", "stat", "-c", "%U:%u", "/home/alice/note"))
+            .as("step 2: alice still owns her file").isEqualTo("alice:1000");
+        assertThat(Poll.value("step 2: an address", Duration.ofSeconds(60), Duration.ofSeconds(2),
+            () -> ipv4Of(incus, ctHandle))).as("step 2: an address").isNotBlank();
+        assertThat(remote.hostCommand("incus", "image", "list", "-c", "d", "--format", "csv"))
+            .as("step 2: the transient image is gone").doesNotContain("Imported by Hohenheim");
+
+        // 3. The same for a VM from the qcow2 disk, with a root disk as big as the disk; the catalog's cloud disk is
+        //    not signed for Secure Boot, so the operator turns it off as for any such disk.
+        String vm = created(admin, "app_vm_set", Map.of("name", "imported-vm", "host", hostCode,
+            "image", folder + "/guest.qcow2", "image_origin", "imported", "memory_limit_mb", 512, "cpu_limit", 1,
+            "root_disk_gb", 4, "secure_boot", false), "step 3");
+        int vmId = McpCalls.keyOf(InstanceModel.MODEL_ID, vm);
+        deployed(admin, vm, "step 3");
+        String vmHandle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, vmId);
+        assertThat(Poll.value("step 3: the VM's address", Duration.ofMinutes(3), Duration.ofSeconds(3),
+            () -> ipv4Of(incus, vmHandle))).as("step 3: the VM boots and takes an address").isNotBlank();
+        assertThat(remote.hostCommand("incus", "config", "get", vmHandle, "volatile.base_image"))
+            .as("step 3: made from an image the store no longer holds")
+            .isNotIn(remote.hostCommand("incus", "image", "list", "-c", "F", "--format", "csv").split("\n"));
+
+        // 4. Foreign input is refused in words at the create; a damaged backup is created, its deploy fails, and
+        //    the server holds no image, volume or instance of it afterwards.
+        McpHttpSession.Answer outside = admin.call("app_system_container_set", Map.of("name", "imported-outside",
+            "host", hostCode, "image", "/etc/hostname", "image_origin", "imported"));
+        assertThat(outside.text()).as("step 4: a file outside the storage areas")
+            .contains("is not inside a storage area of server");
+        McpHttpSession.Answer disk = admin.call("app_system_container_set", Map.of("name", "imported-disk",
+            "host", hostCode, "image", folder + "/guest.qcow2", "image_origin", "imported"));
+        assertThat(disk.text()).as("step 4: a disk given to a container").contains("is not a container archive");
+        String damaged = created(admin, "app_system_container_set", Map.of("name", "imported-damaged",
+            "host", hostCode, "image", folder + "/damaged.tar.zst", "image_origin", "imported",
+            "memory_limit_mb", 256), "step 4");
+        int damagedId = McpCalls.keyOf(InstanceModel.MODEL_ID, damaged);
+        McpHttpSession.Answer failed = followed(admin, started(admin, damaged, "step 4"), "step 4");
+        assertThat(failed.text()).as("step 4: the deploy failed in words")
+            .contains("could not make the machine from its imported file");
+        String damagedHandle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, damagedId);
+        String images = remote.hostCommand("incus", "image", "list");
+        String instances = remote.hostCommand("incus", "list", "-c", "ns", "--format", "csv");
+        String volumes = remote.hostCommand("bash", "-c", quoted("incus storage volume list"
+            + " $(incus profile device get default root pool) --format csv -c tn"));
+        System.out.println("=== after the damaged import:\n" + images + "\n" + instances + "\n" + volumes);
+        assertThat(images).as("step 4: no image left").doesNotContain("Imported by Hohenheim");
+        assertThat(instances).as("step 4: no instance left").doesNotContain(damagedHandle);
+        assertThat(volumes).as("step 4: no volume left").doesNotContain(damagedHandle);
+
+        // 5. The imported container is an ordinary app: stopped, backed up and deleted.
+        InstanceService service = new InstanceService();
+        service.stop(ctId);
+        assertThat(remote.hostCommand("incus", "list", ctHandle, "-c", "s", "--format", "csv"))
+            .as("step 5: stopped").isEqualTo("STOPPED");
+        Path targetDir = Files.createTempDirectory("import-backup");
+        Row target = Models.get(BackupTargetModel.class).createEmptyRow();
+        target.set(BackupTargetModel.NAME, "import-live-target");
+        target.set(BackupTargetModel.KIND, "hohenheim:filesystem");
+        target.set(BackupTargetModel.SETTINGS, new LinkedHashMap<>(Map.of("path", targetDir.toString())));
+        Models.get(BackupTargetModel.class).save(target);
+        Row app = Models.get(InstanceModel.class).findById(ctId);
+        app.set(InstanceModel.BACKUP_TARGET_ID, target.get(BackupTargetModel.ID));
+        Models.get(InstanceModel.class).save(app);
+        assertThat(new InstanceBackups().backupNow(ctId)).as("step 5: backed up").isPositive();
+        service.destroy(ctId);
+        assertThat(remote.hostCommand("incus", "list", "-c", "n", "--format", "csv"))
+            .as("step 5: deleted").doesNotContain(ctHandle);
+        HardDeletes.byId(Models.get(StorageAreaModel.class), areaId);
+    }
+
+    /** @return the code of the app an assistant's create answered with; the app is removed at the end */
+    private static String created(McpHttpSession admin, String tool, Map<String, Object> arguments, String step) {
+        McpHttpSession.Answer made = admin.call(tool, arguments);
+        assertThat(made.error()).as(step + ": " + tool + ": " + made.text()).isFalse();
+        String code = McpCalls.codeIn(made.text(), "AP");
+        APPS.add(McpCalls.keyOf(InstanceModel.MODEL_ID, code));
+        return code;
+    }
+
+    /** @return the run a deploy by its tool started */
+    private static String started(McpHttpSession admin, String app, String step) {
+        McpHttpSession.Answer started = admin.call("deploy", Map.of("code", app));
+        assertThat(started.error()).as(step + ": " + started.text()).isFalse();
+        return McpCalls.codeIn(started.text(), "RUN");
+    }
+
+    private static void deployed(McpHttpSession admin, String app, String step) {
+        assertThat(followed(admin, started(admin, app, step), step).text()).as(step + ": the deploy ends well")
+            .contains("status: " + OperationRunStatus.SUCCEEDED.storageKey());
+    }
+
+    /** @return what the run's read tool tells once the run is no longer running */
+    private static McpHttpSession.Answer followed(McpHttpSession session, String run, String step) {
+        String read = Objects.requireNonNull(OperationRunOperations.READ.assistantName());
+        String running = "status: " + OperationRunStatus.RUNNING.storageKey();
+        return Poll.value(step + ": " + run + " ends", DEPLOY_BUDGET, Duration.ofSeconds(2), () -> {
+            McpHttpSession.Answer answer = session.call(read, Map.of("code", run));
+            return answer.text().contains(running) ? null : answer;
+        });
+    }
+
+    /** @return the text as one single-quoted word of a POSIX shell */
+    private static String quoted(String text) {
+        return "'" + text.replace("'", "'\\''") + "'";
+    }
+
+    /** The workload's global IPv4 on eth0, or null while it has none. */
+    private static String ipv4Of(IncusClient incus, String handle) {
+        try {
+            Map<String, Object> state = incus.instanceState(handle);
+            if (state.get("network") instanceof Map<?, ?> network && network.get("eth0") instanceof Map<?, ?> eth0
+                    && eth0.get("addresses") instanceof List<?> addresses) {
+                for (Object entry : addresses) {
+                    if (entry instanceof Map<?, ?> address && "inet".equals(address.get("family"))
+                            && "global".equals(address.get("scope")) && address.get("address") instanceof String ip) {
+                        return ip;
+                    }
+                }
+            }
+            return null;
+        } catch (IOException notYet) {
+            return null;
+        }
+    }
+}

@@ -362,6 +362,11 @@ public final class InstanceDatabaseNetworks {
             if (serverId == null) {
                 continue;
             }
+            // Link networks are Docker networks: a server of any other runtime holds none and has no daemon to ask.
+            Row server = StoredRows.byId(Models.get(HostModel.class), serverId);
+            if (server == null || !HostModel.runsDocker(server)) {
+                continue;
+            }
             try {
                 DatabaseLinkNetworks.sweepOnHost(prefix, HostModel.nameOf(serverId), serverId,
                     everything, databaseId -> {

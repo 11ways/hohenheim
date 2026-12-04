@@ -217,7 +217,8 @@ public final class InstanceOperationHandlers {
                 InstanceOperationHandlers::deployRefusals))
             .handle(call -> {
                 DeployFailure.inRun(call, call.subject(),
-                    () -> new InstanceService().deploy(instanceId(call), triggerOf(call.surface())));
+                    () -> new InstanceService().reportingTo(call.progress())
+                        .deploy(instanceId(call), triggerOf(call.surface())));
                 call.reportStepDone(HohenheimMicrocopy.DEPLOYMENTS.of("deploy_done"));
                 return null;
             });

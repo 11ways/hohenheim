@@ -953,9 +953,10 @@ class InstallMediaSurfaceTest extends HohenheimTestBase {
         // offers exactly catalog and prepared, and specFor CARRIES the choice into the
         // spec -- an unwired vocabulary is what kept this kind out of capture before.
         assertThat(SystemContainerKind.IMAGE_ORIGIN.getValues().keySet())
-            .as("the container offers catalog and prepared, and NOT install media"
+            .as("the container offers catalog, prepared and imported, and NOT install media"
                 + " -- a shared-kernel workload has no firmware to boot an ISO with")
-            .containsExactlyInAnyOrder(ImageOrigin.CATALOG.key(), ImageOrigin.PREPARED.key());
+            .containsExactlyInAnyOrder(ImageOrigin.CATALOG.key(), ImageOrigin.PREPARED.key(),
+                ImageOrigin.IMPORTED.key());
 
         InstanceSpec prepared = container.specFor(4242, Map.of(
             "image", "tpl-captured-thing",

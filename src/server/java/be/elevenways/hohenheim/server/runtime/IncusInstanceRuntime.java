@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.server.incus.IncusNetworkPolicy;
 import be.elevenways.hohenheim.server.incus.IncusReaper;
 import be.elevenways.hohenheim.server.incus.IncusLanParent;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.async.ProgressSink;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 
@@ -22,6 +23,7 @@ import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -179,10 +181,15 @@ public final class IncusInstanceRuntime
     public static final Set<SpecFeature> FEATURES = Collections.unmodifiableSet(EnumSet.of(
         SpecFeature.CLOUD_INIT, SpecFeature.ROOT_DISK_SIZE, SpecFeature.BANDWIDTH_LIMIT,
         SpecFeature.PREPARED_IMAGE, SpecFeature.INSTALL_MEDIA, SpecFeature.RUN_USER, SpecFeature.LOCAL_NETWORK,
-        SpecFeature.FIXED_MAC, SpecFeature.NESTING));
+        SpecFeature.FIXED_MAC, SpecFeature.NESTING, SpecFeature.IMPORTED_MACHINE));
 
     @Override
     public @NonNull String create(@NonNull InstanceSpec spec) throws IOException {
+        return create(spec, ProgressSink.SILENT);
+    }
+
+    @Override
+    public @NonNull String create(@NonNull InstanceSpec spec, @NonNull ProgressSink progress) throws IOException {
         OwnerLabels.Owner owner = OwnerLabels.parse(spec.ownerLabels());
         if (owner == null) {
             throw new IOException("InstanceSpec '" + spec.handle() + "' carries no valid owner"
@@ -198,6 +205,21 @@ public final class IncusInstanceRuntime
             throw new IOException("REFUSED to create '" + spec.handle() + "': nesting is a system container's"
                 + " setting, and a " + this.type.apiType() + " has no such switch.");
         }
+        // An imported machine's file is judged BEFORE anything lands on the daemon, the shared objects included, and
+        // only for a workload that does not exist yet: a made one converges and never reads its file again. A made
+        // one still marked unfinished is settled from the daemon's own evidence, and never deleted.
+        Map<String, Object> existing = ownedExisting(spec.handle(), owner);
+        if (existing != null && IncusMachineImport.pendingImage(existing) != null) {
+            settleUnfinishedImport(spec.handle());
+        }
+        IncusMachineImport machine = existing == null && spec.imageOrigin().namesFile()
+            ? IncusMachineImport.on(this.serverName, this.incus, this.type) : null;
+        IncusMachineImport.Source file = machine == null ? null : machine.judge(spec.image(), spec.rootDiskGb());
+        if (machine != null) {
+            // Only once the file is judged: an image an earlier import of this workload left (its answer lost before
+            // or after the daemon stored it) goes before the next is made.
+            IncusMachineImport.forgetLeftovers(this.incus, spec.handle());
+        }
         // The shared isolation ACL, VERIFIED in the daemon, BEFORE any instance is created
         // on it -- an Incus host whose ACL support does not really enforce refuses here,
         // never at the point where a tenant container is already running unisolated.
@@ -210,7 +232,6 @@ public final class IncusInstanceRuntime
         // driver-managed config keys rewritten; a same-named FOREIGN instance stays a
         // loud refusal; a changed settings image only applies at absent-then-create
         // (reinstall is the explicit wipe path, per the template policy).
-        Map<String, Object> existing = ownedExisting(spec.handle(), owner);
         if (existing != null) {
             // A same-named OWNED workload of the WRONG flavour is never converged over:
             // a container record cannot adopt a VM's definition or vice versa.
@@ -252,6 +273,10 @@ public final class IncusInstanceRuntime
                     + " and a " + this.type.apiType() + " cannot boot install media.");
             }
             source.put("type", "none");
+        } else if (machine != null) {
+            // An imported machine: made from the transient image its file becomes, never from the pin, which names
+            // the image an earlier import made and deleted.
+            source.put("type", "image");
         } else {
             source.put("type", "image");
             if (spec.imageOrigin() == ImageOrigin.PREPARED) {
@@ -288,10 +313,93 @@ public final class IncusInstanceRuntime
         devices.putAll(IncusDefinitions.bindDevices(spec));
         definition.put("devices", devices);
         definition.put("profiles", List.of("default"));
-        this.incus.createInstance(definition);
+        if (machine != null) {
+            createImported(definition, source, machine, Objects.requireNonNull(file), owner, spec.ownerLabels(),
+                progress);
+        } else {
+            this.incus.createInstance(definition);
+        }
         verifyIsolated(spec);
         this.devices.verifyRootDiskDeclared(spec);
         return spec.handle();
+    }
+
+    /**
+     * Makes an imported machine: its file uploaded as a transient image, the workload created from that image and
+     * marked unfinished until the daemon answered, and the image deleted once the daemon answered.
+     *
+     * AIDEV-NOTE: a create the daemon answers as failed leaves nothing of the workload (measured: the daemon removes
+     * the instance and its volume), and one of ours that did stay is deleted here as well, so a failure half-way
+     * leaves no image, volume or instance; its failure is an {@link IncusMachineImport.UnpackFailed}, which the
+     * deploy says in words. A create whose answer never came (a dropped connection, the deadline) may still be
+     * unpacking: its image is kept (its properties name the workload) and the instance keeps its
+     * {@link IncusMachineImport#PENDING_KEY}; the next deploy settles both through {@link #settleUnfinishedImport}
+     * or, when no instance came of it, removes the image before it imports again.
+     */
+    private void createImported(@NonNull Map<String, Object> definition, @NonNull Map<String, Object> source,
+                                @NonNull IncusMachineImport machine, IncusMachineImport.@NonNull Source file,
+                                OwnerLabels.@NonNull Owner owner, @NonNull Map<String, String> ownerLabels,
+                                @NonNull ProgressSink progress) throws IOException {
+        String handle = String.valueOf(definition.get("name"));
+        String fingerprint = machine.upload(file, handle, ownerLabels, progress);
+        boolean answered = false;
+        try {
+            source.put("fingerprint", fingerprint);
+            @SuppressWarnings("unchecked")
+            Map<String, Object> config = (Map<String, Object>) definition.get("config");
+            config.put(IncusMachineImport.PENDING_KEY, fingerprint);
+            try {
+                this.incus.createInstance(definition, IncusMachineImport.DEADLINE_MS);
+            } catch (IncusClient.StillRunning unfinished) {
+                throw new IOException("'" + handle + "' is still being made from its imported file on the server"
+                    + " after the deploy stopped waiting; deploy it again once the server finished", unfinished);
+            } catch (IncusClient.ApiException refused) {
+                answered = true;
+                try {
+                    if (ownedExisting(handle, owner) != null) {
+                        this.incus.deleteInstance(handle);
+                    }
+                } catch (IOException leftover) {
+                    Blast.log("INCUS IMPORT: could not remove the failed instance", handle, "-",
+                        leftover.getMessage());
+                }
+                throw IncusMachineImport.createFailure(refused);
+            }
+            answered = true;
+            // A lost answer to this edit leaves the marker on a made workload; the next deploy settles it from the
+            // daemon's own evidence and never deletes it.
+            this.incus.editInstance(handle, (made, devices) -> made.remove(IncusMachineImport.PENDING_KEY));
+        } finally {
+            if (answered) {
+                IncusMachineImport.forget(this.incus, fingerprint);
+            } else {
+                Blast.log("INCUS IMPORT: no answer to the create of", handle, "- image", fingerprint,
+                    "kept until the next deploy");
+            }
+        }
+    }
+
+    /**
+     * Settles a workload still marked as an unanswered import: while the daemon runs an operation on it, it is
+     * refused as still being made; otherwise the daemon finished making it, so its mark and the import's image go and
+     * it is converged as any made workload.
+     *
+     * AIDEV-NOTE: never a delete. A create the daemon fails removes its own instance (measured on Incus 7.3), and a
+     * running one shows only in {@code /1.0/operations} (the instance reads Stopped either way, see
+     * {@link IncusClient#runningOperationsOn}), so an instance with no operation on it is one the daemon finished.
+     * Incus reports nothing that tells a whole rootfs from one a crashed daemon left half-written; the side that never
+     * destroys is taken, and such a guest is the operator's to delete.
+     *
+     * @throws IOException in words naming the workload while the daemon is still making it
+     */
+    private void settleUnfinishedImport(@NonNull String handle) throws IOException {
+        List<String> running = this.incus.runningOperationsOn(handle);
+        if (!running.isEmpty()) {
+            throw new IOException("'" + handle + "' is still being made from its imported file on the server ("
+                + String.join(", ", running) + "); deploy it again once the server finished");
+        }
+        this.incus.editInstance(handle, (made, devices) -> made.remove(IncusMachineImport.PENDING_KEY));
+        IncusMachineImport.forgetLeftovers(this.incus, handle);
     }
 
     // -- RootDiskSizeSupport / RootDiskUsageSupport -----------------------------
@@ -581,6 +689,12 @@ public final class IncusInstanceRuntime
                 throw e;   // refused: NOT gone
             }
             // 404 = observed absent, which is the outcome destroy exists for.
+        }
+        // An image an import made for this workload and never got to delete (its answer lost) goes with it.
+        try {
+            IncusMachineImport.forgetLeftovers(this.incus, handle);
+        } catch (IOException unlisted) {
+            Blast.log("INCUS IMPORT: could not look for images left for", handle, "-", unlisted.getMessage());
         }
         releaseSharedObjects();
     }

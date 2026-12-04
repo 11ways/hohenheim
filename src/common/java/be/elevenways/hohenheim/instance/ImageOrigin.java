@@ -38,7 +38,15 @@ public enum ImageOrigin {
      * VM-only by contract -- a system container shares the host kernel and has no
      * firmware to boot media with; the driver refuses the combination by name.
      */
-    INSTALL_MEDIA("install_media", "Install media (empty VM)", "compact-disc", true);
+    INSTALL_MEDIA("install_media", "Install media (empty VM)", "compact-disc", true),
+
+    /**
+     * A machine that already exists elsewhere, brought in from a file on its server: the image reference is the
+     * file's path inside one of the server's storage areas (a Proxmox container dump for a system container, a qcow2
+     * disk for a VM). The driver imports the file as a transient image, creates the workload from it and deletes
+     * the image again; nothing of the file is changed.
+     */
+    IMPORTED("imported", "Imported machine", "file-import", false);
 
     /** The settings key every Incus kind declares this vocabulary under. */
     public static final String SETTING = "image_origin";
@@ -75,8 +83,16 @@ public enum ImageOrigin {
      */
     public boolean carriesImage() {
         return switch (this) {
-            case CATALOG, PREPARED -> true;
+            case CATALOG, PREPARED, IMPORTED -> true;
             case INSTALL_MEDIA -> false;
+        };
+    }
+
+    /** Whether the image reference names a file on the workload's server rather than an image alias. */
+    public boolean namesFile() {
+        return switch (this) {
+            case IMPORTED -> true;
+            case CATALOG, PREPARED, INSTALL_MEDIA -> false;
         };
     }
 

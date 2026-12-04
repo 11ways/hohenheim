@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.test.instance;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateFileModel;
+import be.elevenways.hohenheim.instance.ImageOrigin;
 import be.elevenways.hohenheim.instance.ReadinessKind;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.server.instance.variable.StringVariableType;
@@ -10,6 +11,7 @@ import be.elevenways.hohenheim.model.InstanceTemplateVariableModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.hohenheim.server.HohenheimDatabase;
+import be.elevenways.hohenheim.server.cms.InstanceParts;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.server.instance.InstanceImagePolicy;
@@ -677,8 +679,31 @@ class InstanceTemplatePolicyTest extends HohenheimHttpTestBase {
         assertThat((Object) ((Map<?, ?>) instances.findById(created[0])
                 .get(InstanceModel.SETTINGS)).get("image"))
             .as("step 5: with image_any the arbitrary image persists").isEqualTo("busybox");
+        // 6. Not even image_any lets a tenant import a machine from a file on a server, on an update or a create,
+        //    and the tenant's form never offers the choice: it holds no settings at all.
+        Map<String, Object> imported = imageChanged("/srv/imports/guest.tar.zst");
+        imported.put(ImageOrigin.SETTING, ImageOrigin.IMPORTED.key());
+        Throwable importedUpdate = catchThrowable(() -> TenantConduits.as(tenantPrincipal, () -> {
+            Row row = instances.findById(created[0]);
+            row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(imported));
+            instances.save(row);
+        }));
+        assertThat(violationKeys(importedUpdate)).as("step 6: an update to an imported machine is refused, named")
+            .contains("settings." + ImageOrigin.SETTING + "=image_origin_imported_operator");
+        Throwable importedCreate = catchThrowable(() -> TenantConduits.as(tenantPrincipal, () -> {
+            Row row = instances.createEmptyRow();
+            row.set(InstanceModel.NAME, PREFIX + "imported");
+            row.set(InstanceModel.KIND, "hohenheim:docker_container");
+            row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(imported));
+            instances.save(row);
+        }));
+        assertThat(violationKeys(importedCreate)).as("step 6: a create of an imported machine is refused, named")
+            .contains("settings." + ImageOrigin.SETTING + "=image_origin_imported_operator");
+        assertThat(InstanceParts.manage().form().spec().entries().stream()
+                .filter(entry -> entry.field() != null).map(entry -> entry.field().getName()).toList())
+            .as("step 6: the tenant's form offers no settings").doesNotContain(InstanceModel.SETTINGS.getName());
 
-        // 6. An ADMIN write is not tenant-originated: arbitrary images pass.
+        // 7. An ADMIN write is not tenant-originated: arbitrary images pass.
         TenantConduits.as(adminPrincipal, () -> {
             Row row = instances.createEmptyRow();
             row.set(InstanceModel.NAME, PREFIX + "admin-any");
@@ -688,7 +713,7 @@ class InstanceTemplatePolicyTest extends HohenheimHttpTestBase {
             instances.save(row);
         });
         assertThat(instances.find().where(InstanceModel.NAME.eq(PREFIX + "admin-any")).count())
-            .as("step 6: an operator's arbitrary image is allowed").isEqualTo(1);
+            .as("step 7: an operator's arbitrary image is allowed").isEqualTo(1);
     }
 
     @Test

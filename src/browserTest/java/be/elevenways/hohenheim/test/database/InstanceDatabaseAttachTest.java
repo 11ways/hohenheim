@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.server.cms.DatabaseParts;
 import be.elevenways.hohenheim.server.database.DatabaseEnvInjection;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
+import be.elevenways.hohenheim.server.docker.InstanceDatabaseNetworks;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.orm.GeneratedRows;
@@ -26,6 +27,7 @@ import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.util.BlastLog;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.auth.server.GrantService;
@@ -39,6 +41,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.Principal;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.test.support.LogLines;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -48,7 +51,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -480,11 +485,25 @@ class InstanceDatabaseAttachTest extends HohenheimTestBase {
             .isEmpty();
 
         // 3. And the explicit cleanup destroy performs drops the rows themselves, because
-        //    a soft delete fires NO remove hooks and nothing else would ever do it.
-        InstanceDatabaseLinks.deleteForInstance(instanceAId);
+        //    a soft delete fires NO remove hooks and nothing else would ever do it. Its
+        //    link-network sweep asks only a server running Docker: an Incus server has no
+        //    link networks and no Docker daemon, so it is not asked and nothing fails.
+        int incusHostId = HostFixtures.admittedIncusHost(p.tag() + "incus");
+        List<String> logged = new CopyOnWriteArrayList<>();
+        BlastLog.LogSink previous = BlastLog.getLogSink();
+        LogLines.captureInto(logged);
+        try {
+            InstanceDatabaseLinks.deleteForInstance(instanceAId);
+            InstanceDatabaseNetworks.sweepFor(instanceAId, true, Set.of(incusHostId));
+        } finally {
+            BlastLog.setLogSink(previous);
+            HardDeletes.byId(Models.get(HostModel.class), incusHostId);
+        }
         assertThat(linksOf(instanceAId))
             .as("step 3: destroying the workload dropped its attachments")
             .isEmpty();
+        assertThat(logged).as("step 3: no sweep failed, the Incus server's included")
+            .noneMatch(line -> line.contains("link-network sweep failed"));
 
         // 4. POSITIVE ANCHOR for the gate's INPUT: database B was never attached, so it
         //    names nobody while step 1's database named a workload. Asserted on

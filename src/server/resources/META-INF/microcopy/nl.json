@@ -9474,7 +9474,7 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "Een alias op images.linuxcontainers.org (simplestreams), bijv. debian/13 of alpine/3.22.",
+      "text": "Een alias op images.linuxcontainers.org (simplestreams), bijv. debian/13 of alpine/3.22. Voor een geimporteerde machine: het pad van een Proxmox-containerback-up (.tar.zst, .tar.gz of .tar) in een van de opslagruimtes van zijn server.",
       "scope": "help"
     }
   ],
@@ -9596,7 +9596,7 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "Een VM-image-alias op images.linuxcontainers.org (simplestreams). Gebruik een /cloud-variant zodat cloud-init draait, bv. alpine/3.22/cloud of debian/13/cloud.",
+      "text": "Een VM-image-alias op images.linuxcontainers.org (simplestreams). Gebruik een /cloud-variant zodat cloud-init draait, bv. alpine/3.22/cloud of debian/13/cloud. Voor een geimporteerde machine: het pad van een qcow2-schijf in een van de opslagruimtes van zijn server.",
       "scope": "help"
     }
   ],
@@ -9616,7 +9616,7 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "Waar het image vandaan komt: opgehaald uit de publieke catalogus, of een voorbereid image dat een operator al gepubliceerd heeft in de eigen image-opslag van de host.",
+      "text": "Waar het image vandaan komt: opgehaald uit de publieke catalogus, een voorbereid image dat een operator al gepubliceerd heeft in de eigen image-opslag van de host, of een machine die uit een bestand op zijn server geimporteerd wordt; dat bestand blijft zoals het is.",
       "scope": "help"
     }
   ],
@@ -14406,6 +14406,10 @@
       "text": "{$actor} importeerde {$subject}",
       "scope": "hohenheim",
       "target": "happened"
+    },
+    {
+      "text": "Geimporteerde machine",
+      "scope": "image_origin"
     }
   ],
   "records_forwarded": [
@@ -22918,5 +22922,79 @@
   "volume_sized_by_its_server": {"text": "Map {$name} is van een databaseserver: ze verandert alleen met die server, haar groottelimiet met database_server_set size_limit_mb (of database_set voor een database met een eigen server), nooit met volume_set. Er is niets gewijzigd.", "scope": "violations"},
   "database_size_limit_not_own": {"text": "Deze database draait op een gedeelde databaseserver, waarvan ze de map niet bezit: stel de groottelimiet in op die server met database_server_set. Er is niets gewijzigd.", "scope": "violations"},
   "database_size_limit_no_folder": {"text": "Haar databaseserver houdt nog geen eigen gegevensmap, dus er kan geen groottelimiet op gezet worden. Er is niets gewijzigd.", "scope": "violations"},
-  "memory_below_engine_need": {"text": "zijn geheugenlimiet van {$cap :bytes} ligt onder de {$need :bytes} die zijn engine voor dit werk nodig heeft: hij kan wegens geheugengebrek gestopt worden. Verhoog memory_limit_mb tot minstens dat.", "scope": "database"}
+  "memory_below_engine_need": {"text": "zijn geheugenlimiet van {$cap :bytes} ligt onder de {$need :bytes} die zijn engine voor dit werk nodig heeft: hij kan wegens geheugengebrek gestopt worden. Verhoog memory_limit_mb tot minstens dat.", "scope": "database"},
+  "legacy_bios": [
+    {
+      "text": "Klassieke BIOS",
+      "scope": "hohenheim_field"
+    },
+    {
+      "text": "Start de machine met een klassieke BIOS (SeaBIOS) in plaats van UEFI, zoals een Proxmox-VM standaard start. Zet dit aan voor een geimporteerde schijf zonder EFI-partitie. Secure Boot staat dan uit.",
+      "scope": "help"
+    }
+  ],
+  "import_source_missing": {
+    "text": "Het bestand {$path} bestaat niet op server '{$server}'.",
+    "scope": "violations"
+  },
+  "import_source_unreadable": {
+    "text": "{$path} op server '{$server}' is geen bestand dat Hohenheim kan lezen: maak het een leesbaar bestand voor het account waarmee Hohenheim zich daar aanmeldt.",
+    "scope": "violations"
+  },
+  "import_source_outside_area": {
+    "text": "{$path} ligt niet in een opslagruimte van server '{$server}'. Zet het bestand in een van zijn opslagruimtes: {$areas}.",
+    "scope": "violations"
+  },
+  "import_needs_zstd": {
+    "text": "Server '{$server}' kan geen zstd-archief lezen: zstd is daar niet geinstalleerd. Installeer het (apt install zstd) en probeer het opnieuw.",
+    "scope": "violations"
+  },
+  "import_lzo": {
+    "text": "{$path} is gecomprimeerd met LZO, dat Hohenheim niet kan importeren. Pak het eerst opnieuw in met zstd: lzop -dc BESTAND | zstd -o BESTAND.tar.zst",
+    "scope": "violations"
+  },
+  "import_not_container_archive": {
+    "text": "{$path} is geen containerarchief: een systeemcontainer wordt geimporteerd uit een Proxmox-containerback-up (.tar.zst, .tar.gz of .tar).",
+    "scope": "violations"
+  },
+  "import_not_vzdump": {
+    "text": "{$path} is geen Proxmox-containerback-up: zo'n back-up begint met ./etc/vzdump/pct.conf.",
+    "scope": "violations"
+  },
+  "import_not_qcow2": {
+    "text": "{$path} op server '{$server}' is geen qcow2-schijfimage. Zet het daar eerst om: qemu-img convert -O qcow2 BESTAND BESTAND.qcow2",
+    "scope": "violations"
+  },
+  "import_disk_larger_than_root": {
+    "text": "De schijf in {$path} is {$disk :bytes}, meer dan de {$root} GB rootschijf die deze machine opgeeft. Laat de rootschijf leeg of maak ze minstens zo groot.",
+    "scope": "violations"
+  },
+  "import_no_room": {
+    "text": "Opslagpool {$pool} op server '{$server}' heeft {$free :bytes} vrij, en het importeren van {$path} vraagt minstens {$need :bytes}.",
+    "scope": "violations"
+  },
+  "deploy_failed_import": {
+    "text": "de server kon de machine niet maken uit het geimporteerde bestand, dat beschadigd of onvolledig kan zijn. Er bleef niets van achter op de server",
+    "scope": "violations"
+  },
+  "import_source_control_character": {
+    "text": "Het bestandspad bevat een stuurteken, zoals een regeleinde, dus server '{$server}' wordt er niet naar gevraagd. Geef het bestand een pad zonder stuurteken.",
+    "scope": "violations"
+  },
+  "import_disk_unusable": {
+    "text": "De qcow2-kop van {$path} op server '{$server}' vermeldt geen bruikbare schijfgrootte: nul, negatief of groter dan zijn hele opslagpool.",
+    "scope": "violations"
+  },
+  "image_unjudged": {
+    "text": "Server '{$server}' kon niet gevraagd worden naar dit image, dus er wordt daar nu niets gemaakt. Controleer of de server bereikbaar is en probeer het opnieuw.",
+    "scope": "violations"
+  },
+  "image_origin_imported_operator": {
+    "text": "Alleen een operator van deze installatie mag een machine uit een bestand op een server importeren, of wijzigen welk bestand het is.",
+    "scope": "violations"
+  },
+  "deploy_failed_import_room": {
+    "text": "de server had geen ruimte meer in zijn opslagpool terwijl hij de machine uit het geimporteerde bestand maakte. Er bleef niets van achter op de server",
+    "scope": "violations"
+  }
 }

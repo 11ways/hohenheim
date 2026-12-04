@@ -19,6 +19,7 @@ import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
+import be.elevenways.hohenheim.server.runtime.IncusMachineImport;
 import be.elevenways.hohenheim.server.runtime.IncusWorkloadType;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
@@ -172,13 +173,22 @@ public final class VmKind implements InstanceKindHandler {
     /** The main NIC's fixed hardware address, operator-only like the mode ({@link GuestMacAddress}). */
     public static final StringField MAC_ADDRESS = SETTINGS_SCHEMA.addField(GuestMacAddress.field());
 
+    /**
+     * A classic BIOS (SeaBIOS) instead of UEFI: the firmware a Proxmox VM boots by default, so an imported disk with
+     * no EFI system partition boots as it did there. Secure Boot is off under it.
+     */
+    public static final BooleanField LEGACY_BIOS = SETTINGS_SCHEMA.addField(
+        BooleanField.builder("legacy_bios").defaultValue(false)
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("legacy_bios"))
+            .help(HohenheimMicrocopy.HELP.of("legacy_bios")).build());
+
     // A VM is SIZED when it is created, so memory, cores and disk stay visible -- this is
     // the one kind where the ceilings ARE the decision. What folds is the guest half:
     // a first-boot cloud-config nobody pastes while creating, and two image declarations
     // whose defaults suit every catalog image; and the ports, which "Put something online" asks.
     static {
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.GUEST,
-            List.of(CLOUD_INIT.getName(), SECURE_BOOT.getName(), GUEST_AGENT.getName())));
+            List.of(CLOUD_INIT.getName(), SECURE_BOOT.getName(), GUEST_AGENT.getName(), LEGACY_BIOS.getName())));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.NETWORK,
             IncusSpecs.NIC_SETTINGS));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.PORTS,
@@ -276,6 +286,7 @@ public final class VmKind implements InstanceKindHandler {
             .cloudInitUserData(cloudInit)
             .secureBoot(secureBoot)
             .guestAgent(guestAgent)
+            .legacyBios(RawValues.isOn(settings, LEGACY_BIOS))
             .publications(publicationsOf(settings))
             .binds(InstanceVolumes.declaredMounts(instanceId))
             .build();
@@ -366,7 +377,7 @@ public final class VmKind implements InstanceKindHandler {
 
     @Override
     public void requireImageOn(@NonNull String serverName, @NonNull Map<String, Object> settings) {
-        requirePreparedImageOn(serverName, settings, IncusWorkloadType.VIRTUAL_MACHINE);
+        requireImageSourceOn(serverName, settings, IncusWorkloadType.VIRTUAL_MACHINE);
     }
 
     /**
@@ -376,6 +387,32 @@ public final class VmKind implements InstanceKindHandler {
     @Override
     public boolean allowsBlankImage(@NonNull Map<String, Object> settings) {
         return !ImageOrigin.of(settings).carriesImage();
+    }
+
+    /**
+     * Ask the DRIVER whether this host could build a new workload of these settings from its image: a prepared alias
+     * published there, or an imported machine's file judged importable there (IncusMachineImport.judge, the same
+     * judgement the create makes).
+     *
+     * @throws Violations in the driver's words
+     */
+    static void requireImageSourceOn(@NonNull String serverName, @NonNull Map<String, Object> settings,
+                                     @NonNull IncusWorkloadType type) {
+        if (!ImageOrigin.of(settings).namesFile()) {
+            requirePreparedImageOn(serverName, settings, type);
+            return;
+        }
+        String image = RawValues.trimmed(settings.get(IMAGE.getName()));
+        if (image.isEmpty()) {
+            // A blank image is the create form's refusal to make, not this one's.
+            return;
+        }
+        try {
+            IncusMachineImport.on(serverName, new HostService().incusClientFor(serverName), type)
+                .judge(image, RootDisk.declaredGb(settings));
+        } catch (IOException unaskable) {
+            throw new IllegalStateException("Server '" + serverName + "' could not be asked about " + image, unaskable);
+        }
     }
 
     /**

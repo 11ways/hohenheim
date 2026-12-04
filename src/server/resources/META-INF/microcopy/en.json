@@ -9474,7 +9474,7 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "An alias on images.linuxcontainers.org (simplestreams), e.g. debian/13 or alpine/3.22.",
+      "text": "An alias on images.linuxcontainers.org (simplestreams), e.g. debian/13 or alpine/3.22. For an imported machine: the path of a Proxmox container backup (.tar.zst, .tar.gz or .tar) inside one of its server's storage areas.",
       "scope": "help"
     }
   ],
@@ -9596,7 +9596,7 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "A VM image alias on images.linuxcontainers.org (simplestreams). Use a /cloud variant so cloud-init runs, e.g. alpine/3.22/cloud or debian/13/cloud.",
+      "text": "A VM image alias on images.linuxcontainers.org (simplestreams). Use a /cloud variant so cloud-init runs, e.g. alpine/3.22/cloud or debian/13/cloud. For an imported machine: the path of a qcow2 disk inside one of its server's storage areas.",
       "scope": "help"
     }
   ],
@@ -9616,7 +9616,7 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "Where the image comes from: fetched from the public catalog, or a prepared image an operator already published into the host's own image store.",
+      "text": "Where the image comes from: fetched from the public catalog, a prepared image an operator already published into the host's own image store, or a machine imported from a file on its server, which stays as it is.",
       "scope": "help"
     }
   ],
@@ -14406,6 +14406,10 @@
       "text": "{$actor} imported {$subject}",
       "scope": "hohenheim",
       "target": "happened"
+    },
+    {
+      "text": "Imported machine",
+      "scope": "image_origin"
     }
   ],
   "records_forwarded": [
@@ -22918,5 +22922,79 @@
   "volume_sized_by_its_server": {"text": "Folder {$name} is a database server's: it changes only with that server, its size limit with database_server_set size_limit_mb (or database_set for a database with its own server), never with volume_set. Nothing was changed.", "scope": "violations"},
   "database_size_limit_not_own": {"text": "This database runs on a shared database server, whose folder it does not own: set the size limit on that server with database_server_set. Nothing was changed.", "scope": "violations"},
   "database_size_limit_no_folder": {"text": "Its database server keeps no data folder of its own yet, so no size limit can be set on one. Nothing was changed.", "scope": "violations"},
-  "memory_below_engine_need": {"text": "its memory limit of {$cap :bytes} is below the {$need :bytes} its engine needs for this work: it may be stopped for lack of memory. Raise memory_limit_mb to at least that.", "scope": "database"}
+  "memory_below_engine_need": {"text": "its memory limit of {$cap :bytes} is below the {$need :bytes} its engine needs for this work: it may be stopped for lack of memory. Raise memory_limit_mb to at least that.", "scope": "database"},
+  "legacy_bios": [
+    {
+      "text": "Legacy BIOS",
+      "scope": "hohenheim_field"
+    },
+    {
+      "text": "Boot the machine with a classic BIOS (SeaBIOS) instead of UEFI, as a Proxmox VM boots by default. Turn it on for an imported disk without an EFI partition. Secure Boot is off under it.",
+      "scope": "help"
+    }
+  ],
+  "import_source_missing": {
+    "text": "The file {$path} does not exist on server '{$server}'.",
+    "scope": "violations"
+  },
+  "import_source_unreadable": {
+    "text": "{$path} on server '{$server}' is not a file Hohenheim can read: make it a readable file for the account Hohenheim signs in with there.",
+    "scope": "violations"
+  },
+  "import_source_outside_area": {
+    "text": "{$path} is not inside a storage area of server '{$server}'. Put the file in one of its areas: {$areas}.",
+    "scope": "violations"
+  },
+  "import_needs_zstd": {
+    "text": "Server '{$server}' cannot read a zstd archive: zstd is not installed there. Install it (apt install zstd) and try again.",
+    "scope": "violations"
+  },
+  "import_lzo": {
+    "text": "{$path} is compressed with LZO, which Hohenheim cannot import. Repack it with zstd first: lzop -dc FILE | zstd -o FILE.tar.zst",
+    "scope": "violations"
+  },
+  "import_not_container_archive": {
+    "text": "{$path} is not a container archive: a system container is imported from a Proxmox container backup (.tar.zst, .tar.gz or .tar).",
+    "scope": "violations"
+  },
+  "import_not_vzdump": {
+    "text": "{$path} is not a Proxmox container backup: such a backup starts with ./etc/vzdump/pct.conf.",
+    "scope": "violations"
+  },
+  "import_not_qcow2": {
+    "text": "{$path} on server '{$server}' is not a qcow2 disk image. Convert it there first: qemu-img convert -O qcow2 FILE FILE.qcow2",
+    "scope": "violations"
+  },
+  "import_disk_larger_than_root": {
+    "text": "The disk in {$path} is {$disk :bytes}, more than the {$root} GB root disk this machine declares. Leave the root disk empty or make it at least that big.",
+    "scope": "violations"
+  },
+  "import_no_room": {
+    "text": "Storage pool {$pool} on server '{$server}' has {$free :bytes} free, and importing {$path} needs at least {$need :bytes}.",
+    "scope": "violations"
+  },
+  "deploy_failed_import": {
+    "text": "the server could not make the machine from its imported file, which may be damaged or incomplete. Nothing of it was left on the server",
+    "scope": "violations"
+  },
+  "import_source_control_character": {
+    "text": "The file path holds a control character, such as a line break, so server '{$server}' is not asked for it. Name the file by a path without one.",
+    "scope": "violations"
+  },
+  "import_disk_unusable": {
+    "text": "The qcow2 header of {$path} on server '{$server}' states no usable disk size: zero, negative or larger than its whole storage pool.",
+    "scope": "violations"
+  },
+  "image_unjudged": {
+    "text": "Server '{$server}' could not be asked about this image, so nothing is made there now. Check that the server is reachable and try again.",
+    "scope": "violations"
+  },
+  "image_origin_imported_operator": {
+    "text": "Only an operator of this installation may import a machine from a file on a server, or change which file it is.",
+    "scope": "violations"
+  },
+  "deploy_failed_import_room": {
+    "text": "the server ran out of room in its storage pool while it made the machine from its imported file. Nothing of it was left on the server",
+    "scope": "violations"
+  }
 }

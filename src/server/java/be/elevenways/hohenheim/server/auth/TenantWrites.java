@@ -3,6 +3,8 @@ package be.elevenways.hohenheim.server.auth;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.GuestMacAddress;
 import be.elevenways.hohenheim.instance.GuestNetworkMode;
+import be.elevenways.hohenheim.instance.ImageOrigin;
+import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
@@ -1054,7 +1056,7 @@ public final class TenantWrites {
         // Trashed included, for the reason checkSiteWrite gives.
         Row stored = StoredRows.byId(model, idValue);
         if (stored == null) {
-            refuseOperatorGuestSettings(row);
+            refuseOperatorGuestSettings(row, null);
             return;
         }
 
@@ -1066,32 +1068,67 @@ public final class TenantWrites {
 
         refuseFrozenColumns(model, row, stored, INSTANCE_TENANT_WRITABLE, INSTANCE_DERIVED);
 
+        refuseOperatorGuestSettings(row, stored);
         checkInstanceSettingsWrite(row, stored);
     }
 
     /**
-     * A tenant's create may not choose an operator-only network mode (a guest on the host's local network) nor a fixed
-     * MAC address (one names a guest on that network); an update cannot reach either, since every settings member
-     * outside the image keys is frozen to a tenant.
+     * A tenant may not choose an operator-only network mode (a guest on the host's local network) nor a fixed MAC
+     * address (one names a guest on that network) on a create, an update cannot reach either since every settings
+     * member outside the image keys is frozen to a tenant; and no tenant imports a machine from a file on a server
+     * nor changes which file an imported one names, on a create or an update: naming a server's file is host power.
      *
-     * @throws Violations {@code vm_network_mode_operator} on {@code settings.network_mode} and
-     *         {@code mac_address_operator} on {@code settings.mac_address}, together
+     * @param stored the stored record of an update, null for a create
+     * @throws Violations {@code vm_network_mode_operator} on {@code settings.network_mode},
+     *         {@code mac_address_operator} on {@code settings.mac_address} and
+     *         {@code image_origin_imported_operator} on {@code settings.image_origin}, together
      */
-    private static void refuseOperatorGuestSettings(@NonNull Row row) {
+    private static void refuseOperatorGuestSettings(@NonNull Row row, @Nullable Row stored) {
+        if (!row.has(InstanceModel.SETTINGS.getName())) {
+            return;
+        }
         Map<String, Object> settings = RawValues.map(row.get(InstanceModel.SETTINGS.getName()));
         Violations refused = new Violations();
-        GuestNetworkMode mode = GuestNetworkMode.of(settings);
-        if (mode.operatorOnly()) {
-            refused.addAll(Violations.ofField(InstanceModel.SETTINGS.getName() + "." + GuestNetworkMode.SETTING,
-                mode.token(), HohenheimMicrocopy.VIOLATIONS.of("vm_network_mode_operator")));
+        if (stored == null) {
+            GuestNetworkMode mode = GuestNetworkMode.of(settings);
+            if (mode.operatorOnly()) {
+                refused.addAll(Violations.ofField(InstanceModel.SETTINGS.getName() + "." + GuestNetworkMode.SETTING,
+                    mode.token(), HohenheimMicrocopy.VIOLATIONS.of("vm_network_mode_operator")));
+            }
+            if (GuestMacAddress.operatorOnly(settings)) {
+                refused.addAll(Violations.ofField(InstanceModel.SETTINGS.getName() + "." + GuestMacAddress.SETTING,
+                    GuestMacAddress.declaredIn(settings), HohenheimMicrocopy.VIOLATIONS.of("mac_address_operator")));
+            }
         }
-        if (GuestMacAddress.operatorOnly(settings)) {
-            refused.addAll(Violations.ofField(InstanceModel.SETTINGS.getName() + "." + GuestMacAddress.SETTING,
-                GuestMacAddress.declaredIn(settings), HohenheimMicrocopy.VIOLATIONS.of("mac_address_operator")));
+        if (namesFile(settings)) {
+            Map<String, Object> before = stored == null ? Map.of() : RawValues.map(stored.get(InstanceModel.SETTINGS));
+            boolean unchanged = namesFile(before)
+                && Objects.equals(settings.get(InstanceKindFields.IMAGE), before.get(InstanceKindFields.IMAGE));
+            if (!unchanged) {
+                refused.addAll(Violations.ofField(InstanceModel.SETTINGS.getName() + "." + ImageOrigin.SETTING,
+                    settings.get(ImageOrigin.SETTING),
+                    HohenheimMicrocopy.VIOLATIONS.of("image_origin_imported_operator")));
+            }
         }
         if (!refused.isEmpty()) {
             throw refused;
         }
+    }
+
+    /**
+     * Whether the settings declare an origin that names a file on a server.
+     *
+     * AIDEV-NOTE: an unknown origin key names no file here and is refused in words by the image policy and the
+     * settings freeze after this gate; {@link ImageOrigin#of} would throw on it instead.
+     */
+    private static boolean namesFile(@NonNull Map<String, ?> settings) {
+        Object key = settings.get(ImageOrigin.SETTING);
+        for (ImageOrigin origin : ImageOrigin.values()) {
+            if (origin.namesFile() && origin.key().equals(key)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.instance;
 
+import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.quota.OwnerBudget;
@@ -502,11 +503,14 @@ public final class InstancePlacement {
      * create's host pick shows beside each host (the Where step of "Put something online", the instance create form,
      * a template create), so a full host is refused there and not only in the run.
      *
-     * AIDEV-NOTE: the kind-on-host verdict ({@link #kindRefusalOn}), then room for the workload's footprint, priced as
-     * the chooser prices it ({@link Workload#footprintMb}) and judged by the write's own booking rule
+     * AIDEV-NOTE: the kind-on-host verdict ({@link #kindRefusalOn}), the image the new workload is built from (the
+     * half {@link #kindGateFor} asks of every new workload, so an imported machine's unreadable file is refused at its
+     * create, before anything exists on the host), then room for the workload's footprint, priced as the chooser
+     * prices it ({@link Workload#footprintMb}) and judged by the write's own booking rule
      * ({@link InstanceCapacity#roomRefusal}); never a second capacity check. A form that does not know the requested
      * memory yet passes the settings it has (none: the kind's default footprint; a template's: its own), and the run
-     * judges the final number again when it books.
+     * judges the final number again when it books. A daemon that cannot be asked about the image refuses nothing
+     * here: the run asks it again.
      *
      * @param declaresVolumes whether the workload, or the template it is made from, declares a host volume
      */
@@ -514,8 +518,32 @@ public final class InstancePlacement {
                                                       @Nullable String bucket, @NonNull Map<String, Object> settings,
                                                       boolean declaresVolumes) {
         Microcopy refusal = kindRefusalOn(serverId, kind, bucket, settings, declaresVolumes);
+        if (refusal == null) {
+            refusal = imageRefusalOn(serverId, kind, settings);
+        }
         return refusal != null ? refusal
             : InstanceCapacity.roomRefusal(serverId, Workload.of(kind, settings).footprintMb());
+    }
+
+    /**
+     * @return why the host cannot build the workload from its image, null when it can
+     *
+     * AIDEV-NOTE: fail closed. A judge that could not judge (the server or its daemon not answering, a probe answer
+     * of no known shape) refuses, naming the server: an unjudged file is never passed on to a create.
+     */
+    private static @Nullable Microcopy imageRefusalOn(int serverId, @NonNull InstanceKindHandler kind,
+                                                      @NonNull Map<String, Object> settings) {
+        String serverName = HostModel.nameOf(serverId);
+        try {
+            kind.requireImageOn(serverName, settings);
+            return null;
+        } catch (Violations refused) {
+            return refused.all().isEmpty() ? null : refused.all().get(0).message();
+        } catch (RuntimeException unaskable) {
+            Blast.log("PLACEMENT: the image of a", kind.getLabel(), "on server", serverName, "could not be judged -",
+                unaskable.getMessage());
+            return HohenheimMicrocopy.VIOLATIONS.of("image_unjudged").withArg("server", String.valueOf(serverName));
+        }
     }
 
     /** {@link #createRefusalOn} for a kind named by its identifier; one no handler answers is refused by name. */

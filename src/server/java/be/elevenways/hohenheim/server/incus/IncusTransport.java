@@ -5,6 +5,8 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 
@@ -57,6 +59,45 @@ public interface IncusTransport {
                                        @NonNull Path bodyFile, @NonNull String contentType,
                                        @Nullable Map<String, String> extraHeaders,
                                        long timeoutMs) throws IOException;
+
+    /** A request body written straight to the connection, its length known before the first byte is sent. */
+    interface UploadBody {
+
+        /** @return the exact number of bytes {@link #writeTo} writes */
+        long length();
+
+        /** @throws IOException when the body cannot be written whole */
+        void writeTo(@NonNull OutputStream out) throws IOException;
+
+        /** @return the body of one local file */
+        static @NonNull UploadBody of(@NonNull Path file) throws IOException {
+            long length = Files.size(file);
+            return new UploadBody() {
+                @Override
+                public long length() {
+                    return length;
+                }
+
+                @Override
+                public void writeTo(@NonNull OutputStream out) throws IOException {
+                    Files.copy(file, out);
+                }
+            };
+        }
+    }
+
+    /**
+     * {@link #exchangeUpload(String, String, Path, String, Map, long)} whose body is composed while it is sent (an
+     * imported machine: its metadata, then the file read off its server).
+     *
+     * AIDEV-NOTE: the default FAILS CLOSED, so a transport that cannot stream a composed body refuses by name.
+     */
+    default Http11.@NonNull Raw exchangeUpload(@NonNull String method, @NonNull String pathAndQuery,
+                                               @NonNull UploadBody body, @NonNull String contentType,
+                                               @Nullable Map<String, String> extraHeaders,
+                                               long timeoutMs) throws IOException {
+        throw new IOException("Incus transport " + describe() + " cannot stream a composed upload");
+    }
 
     /**
      * One exchange whose response body STREAMS to a local file (backup export). A JSON

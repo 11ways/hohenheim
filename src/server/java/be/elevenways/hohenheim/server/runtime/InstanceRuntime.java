@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.runtime;
 
+import be.elevenways.protoblast.common.async.ProgressSink;
 import java.io.IOException;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
@@ -26,6 +27,14 @@ public interface InstanceRuntime {
      *                     or the daemon cannot be reached
      */
     @NonNull String create(@NonNull InstanceSpec spec) throws IOException;
+
+    /**
+     * {@link #create(InstanceSpec)} telling {@code progress} how far its long work is (an imported machine's upload);
+     * a driver whose create has no such work ignores it.
+     */
+    default @NonNull String create(@NonNull InstanceSpec spec, @NonNull ProgressSink progress) throws IOException {
+        return create(spec);
+    }
 
     /** @throws IOException when the daemon did not confirm the start */
     void start(@NonNull String handle) throws IOException;

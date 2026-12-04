@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.DockerClient;
+import be.elevenways.hohenheim.server.runtime.IncusMachineImport;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.hohenheim.server.security.IsolationUnenforceable;
 import be.elevenways.protoblast.common.Blast;
@@ -83,6 +84,12 @@ public enum DeployFailure {
     /** The daemon published the container elsewhere than the host port Hohenheim holds for it, so it was stopped. */
     PUBLICATION_MISMATCH("deploy_failed_publication",
         failure -> failure instanceof PortPublications.PublicationMismatch),
+
+    /** The daemon ran out of room in its pool while it made an imported machine; nothing of it stayed. */
+    IMPORT_NO_ROOM("deploy_failed_import_room", failure -> failure instanceof IncusMachineImport.NoRoom),
+
+    /** The daemon took an imported machine's file and could not make the machine from it; nothing of it stayed. */
+    IMPORT_UNPACK_FAILED("deploy_failed_import", failure -> failure instanceof IncusMachineImport.UnpackFailed),
 
     /** Nothing above: said to be unknown, with where the server log has it. */
     UNKNOWN("deploy_failed_unknown", failure -> false);

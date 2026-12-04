@@ -75,6 +75,20 @@ public class IncusClient {
     }
 
     /**
+     * The wait on an operation ran out while the daemon still runs it: no verdict yet, never a failure.
+     *
+     * AIDEV-NOTE: an {@link ApiException} with status 500 so every caller that read a timed-out wait as a refusal
+     * keeps doing so; only a caller for whom "not answered yet" differs from "failed" (an import's create) tells them
+     * apart.
+     */
+    public static final class StillRunning extends ApiException {
+
+        StillRunning(String message) {
+            super(500, message);
+        }
+    }
+
+    /**
      * An object as read together with the {@code ETag} the daemon answered it with, the
      * token a conditional write sends back as {@code If-Match}.
      *
@@ -221,6 +235,68 @@ public class IncusClient {
         return fingerprint;
     }
 
+    /**
+     * Import one image from a composed upload ({@code POST /1.0/images}, a split image as multipart form data) and wait
+     * for it; the image carries no alias and is named by the fingerprint returned.
+     *
+     * @param contentType the body's multipart type with its boundary
+     * @throws IOException when the daemon refused the upload or the operation named no fingerprint
+     */
+    public @NonNull String importImage(IncusTransport.@NonNull UploadBody body, @NonNull String contentType,
+                                       long timeoutMs) throws IOException {
+        Map<String, Object> envelope = envelopeOf(this.transport.exchangeUpload("POST", "/1.0/images", body,
+            contentType, Map.of(), timeoutMs));
+        if (!(envelope.get("operation") instanceof String operation) || operation.isEmpty()) {
+            throw new IOException("Incus image import answered no operation to wait on");
+        }
+        Map<String, Object> finished = waitOperation(operation, timeoutMs);
+        String fingerprint = finished.get("metadata") instanceof Map<?, ?> metadata
+            ? Texts.stringOrNull(metadata.get("fingerprint")) : null;
+        if (fingerprint == null || fingerprint.isBlank()) {
+            throw new IOException("Incus image import completed without naming the image's fingerprint");
+        }
+        return fingerprint;
+    }
+
+    /** Delete one image of the daemon's own store; 404 surfaces as {@link ApiException#isNotFound}. */
+    public void deleteImage(@NonNull String fingerprint) throws IOException {
+        settleMaybeAsync("DELETE", "/1.0/images/" + fingerprint, null);
+    }
+
+    /** All images of the daemon's own store, recursed to full objects (their {@code properties} included). */
+    public @NonNull List<Map<String, Object>> images() throws IOException {
+        return recursed("/1.0/images");
+    }
+
+    /**
+     * The descriptions of the operations still running on one instance, as the daemon lists them.
+     *
+     * AIDEV-NOTE: measured on Incus 7.3 (daystrom 2026-12-04): while a create unpacks, the instance already reads
+     * as an ordinary stopped one ({@code status} Stopped, code 102), and only {@code /1.0/operations} tells it is
+     * not made yet, as a running "Creating instance" whose {@code resources.instances} names it; a delete then is
+     * refused with "Instance is busy running a "create" operation".
+     */
+    public @NonNull List<String> runningOperationsOn(@NonNull String instance) throws IOException {
+        Map<String, Object> byStatus = syncMetadata("GET", "/1.0/operations?recursion=1", null, DEFAULT_TIMEOUT_MS);
+        List<String> running = new ArrayList<>();
+        String named = "/1.0/instances/" + instance;
+        for (Object group : byStatus.values()) {
+            if (!(group instanceof List<?> operations)) {
+                continue;
+            }
+            for (Object entry : operations) {
+                if (entry instanceof Map<?, ?> operation && "Running".equals(operation.get("status"))
+                        && operation.get("resources") instanceof Map<?, ?> resources
+                        && resources.get("instances") instanceof List<?> instances
+                        && instances.stream().anyMatch(each -> named.equals(String.valueOf(each))
+                            || String.valueOf(each).startsWith(named + "?"))) {
+                    running.add(String.valueOf(operation.get("description")));
+                }
+            }
+        }
+        return running;
+    }
+
     // -- instances ------------------------------------------------------------
 
     /** The instance's definition ({@code GET /1.0/instances/{name}}). */
@@ -267,6 +343,12 @@ public class IncusClient {
     public void createInstance(@NonNull Map<String, Object> definition) throws IOException {
         waitOperation(asyncOperation("POST", "/1.0/instances", Json.stringify(definition),
             DEFAULT_TIMEOUT_MS), LONG_OP_TIMEOUT_MS);
+    }
+
+    /** {@link #createInstance(Map)} waiting up to {@code timeoutMs}: a create that unpacks a whole machine. */
+    public void createInstance(@NonNull Map<String, Object> definition, long timeoutMs) throws IOException {
+        waitOperation(asyncOperation("POST", "/1.0/instances", Json.stringify(definition),
+            DEFAULT_TIMEOUT_MS), timeoutMs);
     }
 
     /**
@@ -886,9 +968,11 @@ public class IncusClient {
         int code = RawValues.intOr(statusCode, -1);
         if (code != 200) {
             Object err = finished.get("err");
-            throw new ApiException(code == 404 ? 404 : 500, "Incus operation "
-                + finished.get("description") + " " + finished.get("status")
-                + (err != null && !String.valueOf(err).isEmpty() ? ": " + err : ""));
+            String said = "Incus operation " + finished.get("description") + " " + finished.get("status")
+                + (err != null && !String.valueOf(err).isEmpty() ? ": " + err : "");
+            // Below 200 is an operation still under way (Created, Running, Pending ...): the wait ran out, the
+            // operation did not fail.
+            throw code >= 100 && code < 200 ? new StillRunning(said) : new ApiException(code == 404 ? 404 : 500, said);
         }
         return finished;
     }

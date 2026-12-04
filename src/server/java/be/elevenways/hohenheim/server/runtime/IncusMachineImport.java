@@ -1,0 +1,548 @@
+package be.elevenways.hohenheim.server.runtime;
+
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.docker.OwnerLabels;
+import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.server.incus.IncusClient;
+import be.elevenways.hohenheim.server.incus.IncusTransport;
+import be.elevenways.hohenheim.server.util.Tar;
+import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.async.ProgressSink;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.server.process.ProcessOutcome;
+import be.elevenways.protoblast.server.process.RunningProcess;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.validation.Violations;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * A machine brought in from a file on its server ({@code ImageOrigin.IMPORTED}): the file judged where it lies, then
+ * streamed to the daemon as a transient image beside a metadata tarball Hohenheim writes, the workload made from it,
+ * and the image deleted again.
+ *
+ * AIDEV-NOTE: measured on Daystrom (Incus 7.3, 2026-12-04): a split image whose rootfs part is a vzdump tar.zst is
+ * accepted as it is (a container image) and a qcow2 sent as {@code rootfs.img} is a VM image; the daemon copies the
+ * upload once into its image store and unpacks it at the first create, so the file is never unpacked twice and never
+ * changed. A raw disk imports and then fails the create ("Image is not in qcow2 format"), so it is refused before.
+ * A create that fails to unpack (a truncated archive) removes its own instance and volume but leaves the IMAGE, which
+ * is why {@link #forget} runs after every create, failed or not.
+ *
+ * AIDEV-NOTE: the file is read through the server's own shell (its ssh lane, or locally on a local server), never by
+ * the controller's file system, so a server reached over HTTPS imports a file that lies on that server.
+ */
+public final class IncusMachineImport {
+
+    /** How long the upload of one machine, and the create that unpacks it, may take. */
+    public static final long DEADLINE_MS = Duration.ofHours(6).toMillis();
+
+    /** The config key a workload carries, naming its transient image, until its daemon answered the create. */
+    public static final String PENDING_KEY = "user.hohenheim.import";
+
+    /** The file a vzdump container archive carries first. */
+    static final String VZDUMP_CONFIG = "etc/vzdump/pct.conf";
+
+    /** How much of a container archive is unpacked to find its first entry, PAX records included. */
+    private static final int FIRST_ENTRY_BYTES = 64 * 1024;
+
+    /** How much of a file's head is read to tell its format. */
+    private static final int HEAD_BYTES = 512;
+
+    /** The first bytes of an LZO file, the oldest vzdump compression, which no daemon reads. */
+    private static final String LZO_MAGIC = "894c5a4f";
+
+    private final @NonNull Row server;
+    private final @NonNull IncusClient incus;
+    private final @NonNull IncusWorkloadType type;
+    private final @NonNull HostShell shell;
+
+    /**
+     * A file judged importable.
+     *
+     * @param path   its real path on the server, links resolved
+     * @param format what it is
+     * @param size   its size in bytes
+     */
+    public record Source(@NonNull String path, @NonNull Format format, long size) {
+    }
+
+    /** The room a vzdump configuration states its backed-up volumes take, null when it states none. */
+    record Stated(@Nullable Long bytes) {
+    }
+
+    /** The files Hohenheim imports, each the facts of how its kind reads it. */
+    public enum Format {
+
+        /** A vzdump container archive compressed with zstd, the Proxmox default. */
+        ZSTD_TAR("zstd -dc --"),
+
+        /** A vzdump container archive compressed with gzip. */
+        GZIP_TAR("gzip -dc --"),
+
+        /** An uncompressed vzdump container archive. */
+        PLAIN_TAR("cat --"),
+
+        /** A qcow2 virtual machine disk. */
+        QCOW2("cat --");
+
+        private final @NonNull String reader;
+
+        Format(@NonNull String reader) {
+            this.reader = reader;
+        }
+
+        /** @return the workload flavour this format makes */
+        public @NonNull IncusWorkloadType makes() {
+            return switch (this) {
+                case ZSTD_TAR, GZIP_TAR, PLAIN_TAR -> IncusWorkloadType.CONTAINER;
+                case QCOW2 -> IncusWorkloadType.VIRTUAL_MACHINE;
+            };
+        }
+
+        /** @return the multipart field the daemon reads the file from: a container's rootfs, a VM's disk */
+        @NonNull String part() {
+            return switch (this.makes()) {
+                case CONTAINER -> "rootfs";
+                case VIRTUAL_MACHINE -> "rootfs.img";
+            };
+        }
+    }
+
+    /**
+     * Thrown when the daemon took the file but could not make the workload from it (a damaged or incomplete file);
+     * nothing of the import is left behind by then.
+     */
+    public static final class UnpackFailed extends IOException {
+
+        UnpackFailed(@NonNull IOException cause) {
+            super("the daemon could not make the workload from the imported file: " + cause.getMessage(), cause);
+        }
+    }
+
+    /** Thrown when the daemon ran out of room in its pool while it unpacked the file; nothing of it is left. */
+    public static final class NoRoom extends IOException {
+
+        NoRoom(@NonNull IOException cause) {
+            super("the daemon ran out of room unpacking the imported file: " + cause.getMessage(), cause);
+        }
+    }
+
+    /**
+     * The failure a create the daemon answered as failed is said as.
+     *
+     * AIDEV-NOTE: Incus 7.3 answers a create whose unpack filled its pool with "Unable to unpack image, run out of
+     * disk space" (recorded on daystrom 2026-12-04, a 1.3 GB archive into a 300 MiB btrfs pool); every other failed
+     * create is the file's own.
+     */
+    public static @NonNull IOException createFailure(@NonNull IOException refused) {
+        String text = String.valueOf(refused.getMessage());
+        return text.contains("run out of disk space") ? new NoRoom(refused) : new UnpackFailed(refused);
+    }
+
+    private IncusMachineImport(@NonNull Row server, @NonNull IncusClient incus, @NonNull IncusWorkloadType type) {
+        this.server = server;
+        this.incus = incus;
+        this.type = type;
+        this.shell = HostShell.forHost(server);
+    }
+
+    /**
+     * @return the import lane of the named server's daemon
+     * @throws IOException for a daemon no server record names, which has no storage area to import from
+     */
+    public static @NonNull IncusMachineImport on(@Nullable String serverName, @NonNull IncusClient incus,
+                                                 @NonNull IncusWorkloadType type) throws IOException {
+        Row server = serverName == null ? null : Models.get(HostModel.class).findByName(serverName);
+        if (server == null) {
+            throw new IOException("An imported machine needs the server record its file lies on; this daemon has"
+                + " none" + (serverName == null ? "" : " named '" + serverName + "'"));
+        }
+        return new IncusMachineImport(server, incus, type);
+    }
+
+    /**
+     * Judges the file an imported machine names, reading nothing but its head: where it lies, what it is, and
+     * whether the daemon's pool has room for it.
+     *
+     * AIDEV-NOTE: the room a container needs is what its vzdump configuration states (the root filesystem's and every
+     * backed-up mount point's {@code size=}) beside the archive's own copy in the image store; a configuration that
+     * states no size leaves the unpacked size unknown, and the archive's own size is then the only bound judged.
+     *
+     * @param rootDiskGb the root disk the workload declares, null for the image's own size
+     * @throws Violations in the operator's words, before anything exists on the server
+     * @throws IOException when the server or its daemon cannot be asked, or answer in a shape no probe gives
+     */
+    public @NonNull Source judge(@NonNull String path, @Nullable Integer rootDiskGb) throws IOException {
+        String serverName = String.valueOf((Object) this.server.get(HostModel.NAME));
+        if (path.chars().anyMatch(Character::isISOControl)) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("import_source_control_character")
+                .withArg("server", serverName));
+        }
+        String probe = "p=$(realpath -e -- " + HostShell.quote(path) + " 2>/dev/null) || { echo missing; exit 0; }\n"
+            + "echo \"$p\"\n"
+            + "if [ ! -f \"$p\" ] || [ ! -r \"$p\" ]; then echo unreadable; exit 0; fi\n"
+            + "stat -c %s -- \"$p\"\n"
+            + "head -c " + HEAD_BYTES + " -- \"$p\" | od -An -tx1 -v | tr -d ' \\n'; echo\n";
+        HostShell.Result answer = this.shell.run(probe);
+        List<String> lines = linesOf(answer);
+        if (lines.isEmpty() || "missing".equals(lines.get(0))) {
+            throw refusal("import_source_missing", path, serverName);
+        }
+        String real = lines.get(0);
+        if (!real.startsWith("/")) {
+            throw unexpected(serverName, answer);
+        }
+        requireInArea(path, real, serverName);
+        if (lines.size() < 2 || "unreadable".equals(lines.get(1))) {
+            throw refusal("import_source_unreadable", real, serverName);
+        }
+        long size;
+        try {
+            size = Long.parseLong(lines.get(1));
+        } catch (NumberFormatException notASize) {
+            throw unexpected(serverName, answer);
+        }
+        // An empty file has no head line: it is then refused as a file of no known format.
+        String head = lines.size() > 2 ? lines.get(2) : "";
+        if (size < 0 || lines.size() > 3 || !head.matches("[0-9a-f]*")) {
+            throw unexpected(serverName, answer);
+        }
+        Format format = formatOf(head, real, serverName);
+        String pool = IncusDefinitions.managedPoolName(this.incus);
+        Map<String, Object> space = RawValues.map(this.incus.storagePoolResources(pool).get("space"));
+        long total = RawValues.longAt(space, "total");
+        long need = size + switch (format.makes()) {
+            case CONTAINER -> {
+                Stated stated = requireVzdump(format, real, serverName);
+                if (stated.bytes() == null) {
+                    Blast.log("INCUS IMPORT:", real, "states no size in its vzdump configuration; its unpacked size"
+                        + " is unknown and only the archive's own size is judged");
+                }
+                yield stated.bytes() == null ? size : stated.bytes();
+            }
+            case VIRTUAL_MACHINE -> {
+                long disk = HexFormat.fromHexDigitsToLong(head, 48, 64);
+                // A size with its top bit set reads negative; none of zero or past the whole pool is a usable disk.
+                if (disk <= 0 || disk > total) {
+                    throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("import_disk_unusable")
+                        .withArg("path", real).withArg("server", serverName));
+                }
+                if (rootDiskGb != null && disk > rootDiskGb * (1L << 30)) {
+                    throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("import_disk_larger_than_root")
+                        .withArg("path", real).withArg("disk", disk).withArg("root", rootDiskGb));
+                }
+                yield rootDiskGb == null ? disk : Math.max(disk, rootDiskGb * (1L << 30));
+            }
+        };
+        long free = total - RawValues.longAt(space, "used");
+        if (free < need) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("import_no_room").withArg("pool", pool)
+                .withArg("server", serverName).withArg("free", free).withArg("path", real).withArg("need", need));
+        }
+        return new Source(real, format, size);
+    }
+
+    /** @return the refusal of a probe answer in a shape the probe never gives */
+    private static @NonNull IOException unexpected(@NonNull String serverName, HostShell.@NonNull Result answer) {
+        String text = answer.text();
+        return new IOException("server '" + serverName + "' answered the file probe in an unexpected shape (exit "
+            + answer.exitCode() + "): " + (text.length() > 200 ? text.substring(0, 200) + "..." : text));
+    }
+
+    /**
+     * Streams the judged file to the daemon as a transient image, telling {@code progress} how much of it went.
+     *
+     * AIDEV-NOTE: the image carries the workload's owner labels as its properties from the moment the daemon stores
+     * it, so an image whose fingerprint never came back (an upload or a create that lost its answer) is still found
+     * by what it is for ({@link #forgetLeftovers}).
+     *
+     * @param handle      the workload the image is made for, named in its {@link OwnerLabels#MADE_FOR} property
+     * @param ownerLabels the owner labels of that workload, its other properties
+     * @return the image's fingerprint, for {@link #forget} once the workload is made
+     * @throws IOException when the file could not be read whole or the daemon refused it
+     */
+    public @NonNull String upload(@NonNull Source source, @NonNull String handle,
+                                  @NonNull Map<String, String> ownerLabels, @NonNull ProgressSink progress)
+            throws IOException {
+        Map<String, String> properties = new LinkedHashMap<>(ownerLabels);
+        properties.put(OwnerLabels.MADE_FOR, handle);
+        byte[] metadata = metadataOf(source, properties);
+        String boundary = "hohenheim-" + UUID.randomUUID();
+        byte[] opening = (partHead(boundary, "metadata", "metadata.tar")).getBytes(StandardCharsets.US_ASCII);
+        byte[] middle = ("\r\n" + partHead(boundary, source.format().part(), source.format().part()))
+            .getBytes(StandardCharsets.US_ASCII);
+        byte[] closing = ("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.US_ASCII);
+        IncusTransport.UploadBody body = new IncusTransport.UploadBody() {
+            @Override
+            public long length() {
+                return opening.length + metadata.length + middle.length + source.size() + closing.length;
+            }
+
+            @Override
+            public void writeTo(@NonNull OutputStream out) throws IOException {
+                out.write(opening);
+                out.write(metadata);
+                out.write(middle);
+                streamFile(source, out, progress);
+                out.write(closing);
+            }
+        };
+        return this.incus.importImage(body, "multipart/form-data; boundary=" + boundary, DEADLINE_MS);
+    }
+
+    /** Deletes the transient image; one already gone is no failure, any other is logged, never thrown over a create. */
+    public static void forget(@NonNull IncusClient incus, @NonNull String fingerprint) {
+        try {
+            incus.deleteImage(fingerprint);
+        } catch (IncusClient.ApiException absent) {
+            if (!absent.isNotFound()) {
+                Blast.log("INCUS IMPORT: could not delete the transient image", fingerprint, "-", absent.getMessage());
+            }
+        } catch (IOException unreachable) {
+            Blast.log("INCUS IMPORT: could not delete the transient image", fingerprint, "-",
+                unreachable.getMessage());
+        }
+    }
+
+    /** Deletes every image an import made for the workload {@code handle}; one that cannot go is logged. */
+    public static void forgetLeftovers(@NonNull IncusClient incus, @NonNull String handle) throws IOException {
+        for (Map<String, Object> image : incus.images()) {
+            if (handle.equals(RawValues.map(image.get("properties")).get(OwnerLabels.MADE_FOR))
+                    && image.get("fingerprint") instanceof String fingerprint) {
+                forget(incus, fingerprint);
+            }
+        }
+    }
+
+    /** @return the transient image an instance's unanswered import was made from, null for a made one */
+    public static @Nullable String pendingImage(@NonNull Map<String, Object> instance) {
+        return instance.get("config") instanceof Map<?, ?> config
+            && config.get(PENDING_KEY) instanceof String fingerprint && !fingerprint.isBlank() ? fingerprint : null;
+    }
+
+    /** @throws Violations naming the server's areas when the file's real path lies in none of them */
+    private void requireInArea(@NonNull String asked, @NonNull String real, @NonNull String serverName) {
+        List<Microcopy> areas = new ArrayList<>();
+        for (StorageAreas.Area area : StorageAreas.of(this.server)) {
+            if (real.startsWith(area.root() + "/")) {
+                return;
+            }
+            areas.add(area.words());
+        }
+        throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("import_source_outside_area")
+            .withArg("path", asked).withArg("server", serverName).withArg("areas", areas));
+    }
+
+    /** @return the format the file's head shows, when it is one this workload flavour imports */
+    private @NonNull Format formatOf(@NonNull String head, @NonNull String real, @NonNull String serverName) {
+        Format format = head.startsWith("28b52ffd") ? Format.ZSTD_TAR
+            : head.startsWith("1f8b") ? Format.GZIP_TAR
+            : head.startsWith("514649fb") && head.length() >= 64 ? Format.QCOW2
+            : head.length() >= 2 * 262 && "7573746172".equals(head.substring(2 * 257, 2 * 262)) ? Format.PLAIN_TAR
+            : null;
+        if (format != null && format.makes() == this.type) {
+            return format;
+        }
+        Microcopy refused = switch (this.type) {
+            case CONTAINER -> HohenheimMicrocopy.VIOLATIONS.of(
+                head.startsWith(LZO_MAGIC) ? "import_lzo" : "import_not_container_archive").withArg("path", real);
+            case VIRTUAL_MACHINE -> HohenheimMicrocopy.VIOLATIONS.of("import_not_qcow2").withArg("path", real)
+                .withArg("server", serverName);
+        };
+        throw Violations.ofForm(refused);
+    }
+
+    /**
+     * Refuses an archive whose first entry is not a vzdump configuration: a tar of anything else is no machine.
+     *
+     * AIDEV-NOTE: the first entry is read through the server's own decompressor, cut at {@link #FIRST_ENTRY_BYTES},
+     * and parsed by {@link Tar.Reader}, so PAX records GNU tar writes for {@code --xattrs} name it as tar itself does.
+     *
+     * AIDEV-NOTE: only the first entry is judged; every later one is unpacked by the daemon as it reads it. That is
+     * the daemon's unpack of an operator's own file: only an installation operator may name one
+     * (TenantWrites refuses image_origin imported to anyone else), so no tenant chooses what lands in a guest.
+     *
+     * @return the room its configuration states the backed-up volumes take
+     */
+    private @NonNull Stated requireVzdump(@NonNull Format format, @NonNull String real, @NonNull String serverName)
+            throws IOException {
+        String script = (format == Format.ZSTD_TAR ? "command -v zstd >/dev/null || { echo nozstd; exit 0; }\n" : "")
+            + format.reader + " " + HostShell.quote(real) + " 2>/dev/null | head -c " + FIRST_ENTRY_BYTES
+            + " | base64 -w0; echo\n";
+        String text = this.shell.run(script).text().trim();
+        if ("nozstd".equals(text)) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("import_needs_zstd")
+                .withArg("server", serverName));
+        }
+        byte[] start;
+        try {
+            start = Base64.getDecoder().decode(text);
+        } catch (IllegalArgumentException notBase64) {
+            start = new byte[0];
+        }
+        Tar.Entry first;
+        byte[] config;
+        try {
+            Tar.Reader reader = new Tar.Reader(new ByteArrayInputStream(start));
+            first = reader.next();
+            config = first == null ? new byte[0] : reader.body().readAllBytes();
+        } catch (IOException notTar) {
+            first = null;
+            config = new byte[0];
+        }
+        String name = first == null ? "" : first.name().startsWith("./") ? first.name().substring(2) : first.name();
+        if (!VZDUMP_CONFIG.equals(name)) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("import_not_vzdump").withArg("path", real));
+        }
+        return statedRoom(new String(config, StandardCharsets.UTF_8));
+    }
+
+    /**
+     * The room a vzdump configuration states: its {@code rootfs} and each mount point it backs up ({@code backup=1}),
+     * by their {@code size=}; null when the root filesystem states no size.
+     *
+     * AIDEV-NOTE: only the configuration's own section counts; a {@code [snapshot]} section after it repeats the
+     * volumes of an older state.
+     */
+    static @NonNull Stated statedRoom(@NonNull String config) {
+        Long root = null;
+        long mounts = 0;
+        for (String raw : config.split("\n")) {
+            String line = raw.trim();
+            if (line.startsWith("[")) {
+                break;
+            }
+            int colon = line.indexOf(':');
+            if (colon < 0) {
+                continue;
+            }
+            String key = line.substring(0, colon).trim();
+            String value = line.substring(colon + 1).trim();
+            if (key.equals("rootfs")) {
+                root = sizeOf(value);
+            } else if (key.matches("mp\\d+") && value.matches("(^|.*,)backup=1(,.*|$)")) {
+                Long mount = sizeOf(value);
+                mounts += mount == null ? 0 : mount;
+            }
+        }
+        return new Stated(root == null ? null : root + mounts);
+    }
+
+    /** @return the bytes a volume's {@code size=} option states (Proxmox's binary K, M, G, T), null for none */
+    private static @Nullable Long sizeOf(@NonNull String volume) {
+        for (String option : volume.split(",")) {
+            if (!option.startsWith("size=")) {
+                continue;
+            }
+            String text = option.substring(5).trim();
+            if (!text.matches("\\d+(\\.\\d+)?[KMGT]?")) {
+                return null;
+            }
+            char unit = Character.isLetter(text.charAt(text.length() - 1)) ? text.charAt(text.length() - 1) : 'B';
+            double number = Double.parseDouble(unit == 'B' ? text : text.substring(0, text.length() - 1));
+            int shift = switch (unit) {
+                case 'K' -> 10;
+                case 'M' -> 20;
+                case 'G' -> 30;
+                case 'T' -> 40;
+                default -> 0;
+            };
+            return (long) (number * (1L << shift));
+        }
+        return null;
+    }
+
+    /** Copies exactly the file's judged size from the server into {@code out}, telling how far it is. */
+    private void streamFile(@NonNull Source source, @NonNull OutputStream out, @NonNull ProgressSink progress)
+            throws IOException {
+        try (RunningProcess cat = this.shell.start("cat -- " + HostShell.quote(source.path()),
+                Duration.ofMillis(DEADLINE_MS))) {
+            if (cat == null) {
+                throw new IOException("the server's shell could not start reading " + source.path());
+            }
+            InputStream in = cat.stdout();
+            byte[] buffer = new byte[256 * 1024];
+            long remaining = source.size();
+            while (remaining > 0) {
+                int read = in.read(buffer, 0, (int) Math.min(buffer.length, remaining));
+                if (read < 0) {
+                    throw new IOException(source.path() + " ended before its " + source.size() + " bytes were read");
+                }
+                out.write(buffer, 0, read);
+                remaining -= read;
+                progress.reportProgress((double) (source.size() - remaining) / source.size());
+            }
+            ProcessOutcome outcome = cat.await();
+            if (outcome.exitCode() != 0) {
+                throw new IOException("reading " + source.path() + " ended with exit " + outcome.exitCode() + ": "
+                    + cat.stderrSoFar().text().trim());
+            }
+        }
+    }
+
+    /**
+     * @return the metadata tarball of the image: the daemon's architecture, the file it came from and the owner labels
+     *         of the workload it is made for, as the image's properties
+     */
+    private byte @NonNull [] metadataOf(@NonNull Source source, @NonNull Map<String, String> ownerLabels)
+            throws IOException {
+        Object environment = this.incus.server().get("environment");
+        List<?> architectures = environment instanceof Map<?, ?> map && map.get("architectures") instanceof List<?> l
+            ? l : List.of();
+        if (architectures.isEmpty()) {
+            throw new IOException("the daemon named no architecture to import a machine for");
+        }
+        String name = source.path().substring(source.path().lastIndexOf('/') + 1).replaceAll("[^A-Za-z0-9._-]", "_");
+        StringBuilder properties = new StringBuilder("  description: Imported by Hohenheim from " + name + "\n");
+        ownerLabels.forEach((key, value) -> properties.append("  ").append(key).append(": \"")
+            .append(value.replace("\\", "\\\\").replace("\"", "\\\"")).append("\"\n"));
+        byte[] yaml = ("architecture: " + architectures.get(0) + "\n"
+            + "creation_date: " + Now.instant().getEpochSecond() + "\n"
+            + "properties:\n" + properties).getBytes(StandardCharsets.UTF_8);
+        ByteArrayOutputStream tar = new ByteArrayOutputStream();
+        Tar.Writer writer = new Tar.Writer(tar, Tar.Ownerships.AS_ON_DISK);
+        writer.addFile("metadata.yaml", yaml.length, 0644, Now.instant().getEpochSecond(),
+            new ByteArrayInputStream(yaml));
+        writer.finish();
+        return tar.toByteArray();
+    }
+
+    private static @NonNull String partHead(@NonNull String boundary, @NonNull String name, @NonNull String file) {
+        return "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + name + "\"; filename=\"" + file
+            + "\"\r\nContent-Type: application/octet-stream\r\n\r\n";
+    }
+
+    private static @NonNull List<String> linesOf(HostShell.@NonNull Result result) {
+        List<String> lines = new ArrayList<>();
+        for (String line : result.text().split("\n")) {
+            if (!line.isBlank()) {
+                lines.add(line.trim());
+            }
+        }
+        return lines;
+    }
+
+    private static @NonNull Violations refusal(@NonNull String key, @NonNull String path, @NonNull String server) {
+        return Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of(key).withArg("path", path).withArg("server", server));
+    }
+}

@@ -781,6 +781,11 @@ public class HostModel extends Model {
         return RUNTIME_INCUS.equals(runtimeOf(server));
     }
 
+    /** Whether this host declares the Docker runtime, so a Docker daemon is there to address; any other runtime is not. */
+    public static boolean runsDocker(@NonNull Row server) {
+        return RUNTIME_DOCKER.equals(runtimeOf(server));
+    }
+
     /** Whether this host's Incus daemon is reached over HTTPS (vs the local socket). */
     public static boolean isIncusHttps(@NonNull Row server) {
         String url = server.get(INCUS_URL);

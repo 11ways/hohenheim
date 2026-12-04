@@ -42,6 +42,12 @@ public final class OwnerLabels {
     public static final String CONTROLLER = "be.elevenways.hohenheim.owner.controller";
 
     /**
+     * Label carrying the workload name a transient object is made FOR, beside the owner labels: an Incus image an
+     * import uploads names the instance it becomes, so a destroy that finds no instance still finds the image.
+     */
+    public static final String MADE_FOR = "be.elevenways.hohenheim.owner.made_for";
+
+    /**
      * A parsed owner claim: which record of which model, of which controller, created
      * the resource.
      *

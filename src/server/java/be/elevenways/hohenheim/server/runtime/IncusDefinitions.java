@@ -46,7 +46,13 @@ public final class IncusDefinitions {
             // value is the spec's declaration, not an inference: catalog Linux images are
             // unsigned and need it false, a prepared image (e.g. Microsoft-signed Windows
             // media) can genuinely need it true.
-            config.put("security.secureboot", String.valueOf(spec.secureBoot()));
+            // A classic BIOS has no Secure Boot, and the daemon refuses security.csm beside it.
+            config.put("security.secureboot", String.valueOf(spec.secureBoot() && !spec.legacyBios()));
+            // AIDEV-NOTE: written only when declared, so a converge of every other VM adds no key the daemon would
+            // refuse to change while it runs; a managed key, so turning it off takes it away again.
+            if (spec.legacyBios()) {
+                config.put("security.csm", "true");
+            }
         }
         spec.ownerLabels().forEach((key, value) -> config.put(USER_PREFIX + key, value));
         spec.env().forEach((name, value) -> config.put("environment." + name, value));
@@ -157,7 +163,7 @@ public final class IncusDefinitions {
         return key.startsWith(USER_PREFIX) || key.startsWith("environment.")
             || key.startsWith("limits.") || key.startsWith("cloud-init.")
             || key.equals("security.privileged") || key.equals("security.secureboot")
-            || key.equals(NESTING_KEY);
+            || key.equals(NESTING_KEY) || key.equals("security.csm");
     }
 
     /** Map the operator's cgroup caps onto Incus's limits vocabulary. */

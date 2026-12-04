@@ -119,16 +119,25 @@ abstract class StreamIncusTransport implements IncusTransport {
                                               @NonNull String contentType,
                                               @Nullable Map<String, String> extraHeaders,
                                               long timeoutMs) throws IOException {
-        long length = Files.size(bodyFile);
+        return exchangeUpload(method, pathAndQuery, UploadBody.of(bodyFile), contentType, extraHeaders, timeoutMs);
+    }
+
+    @Override
+    public Http11.@NonNull Raw exchangeUpload(@NonNull String method,
+                                              @NonNull String pathAndQuery,
+                                              @NonNull UploadBody body,
+                                              @NonNull String contentType,
+                                              @Nullable Map<String, String> extraHeaders,
+                                              long timeoutMs) throws IOException {
         byte[] head = Http11.requestHead(method, pathAndQuery, hostHeader(), contentType,
-            length, extraHeaders);
+            body.length(), extraHeaders);
 
         Channel channel = open(timeoutMs);
         Watchdog.Deadline watchdog = deadline(channel, method + " " + pathAndQuery, timeoutMs);
         try {
             OutputStream out = channel.out();
             out.write(head);
-            Files.copy(bodyFile, out);
+            body.writeTo(out);
             out.flush();
             return readAnswer(channel.in(), MAX_RESPONSE_BYTES);
         } catch (IOException e) {

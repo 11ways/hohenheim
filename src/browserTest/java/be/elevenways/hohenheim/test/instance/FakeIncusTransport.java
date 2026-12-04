@@ -7,14 +7,20 @@ import be.elevenways.hohenheim.server.util.Http11;
 import be.elevenways.hohenheim.server.util.Json;
 import be.elevenways.protoblast.common.dry.Dry;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * An in-memory ECHO of the handful of Incus endpoints {@link IncusInstanceRuntime}
@@ -55,6 +61,45 @@ public final class FakeIncusTransport implements IncusTransport {
 
     public Map<String, Object> lastCreateBody;
     public boolean execAttempted;
+
+    /** The rootfs part of every image a composed upload imported, by the fingerprint it answered with. */
+    public final Map<String, byte[]> importedImages = new LinkedHashMap<>();
+
+    /** The properties each imported image's metadata.yaml gave it, by fingerprint. */
+    public final Map<String, Map<String, String>> imageProperties = new LinkedHashMap<>();
+
+    /** The instances a create operation still runs on, as {@code /1.0/operations} lists them. */
+    public final Set<String> creating = new LinkedHashSet<>();
+
+    /** How many composed image uploads reached this daemon. */
+    public int imageUploads;
+
+    /** The rootfs part of the last composed image upload, kept after its image is deleted. */
+    public byte[] lastRootfs;
+
+    /** The names of the parts of the last composed image upload, in order. */
+    public final List<String> lastUploadParts = new ArrayList<>();
+
+    /** Makes the next instance create fail as a damaged archive's unpack fails (measured on Incus 7.3). */
+    public volatile boolean refuseNextCreate;
+
+    /** Makes the next instance create lose its connection after the daemon took it, as a dropped transport does. */
+    public volatile boolean dropNextCreate;
+
+    /** Makes the next instance create lose its connection before the daemon took it: no instance comes of it. */
+    public volatile boolean loseNextCreate;
+
+    /** Makes the next composed upload lose its answer after the daemon stored the image. */
+    public volatile boolean dropNextUploadAnswer;
+
+    /** Makes the next definition write of an instance lose its connection before the daemon took it. */
+    public volatile boolean loseNextInstanceEdit;
+
+    /** Makes the next instance create fail as Incus 7.3 fails an unpack that filled its pool (recorded on daystrom). */
+    public volatile boolean fillPoolOnNextCreate;
+
+    /** What each operation's wait answers as its metadata, by operation path. */
+    private final Map<String, Map<String, Object>> operationMetadata = new LinkedHashMap<>();
 
     /** The daemon's trust store: fingerprint to entry name. */
     final Map<String, String> certificates = new LinkedHashMap<>();
@@ -204,7 +249,32 @@ public final class FakeIncusTransport implements IncusTransport {
             return fingerprint == null ? notFound("Image alias not found")
                 : sync(Map.of("target", fingerprint));
         }
+        if ("GET".equals(method) && path.equals("/1.0/images")) {
+            List<Map<String, Object>> images = new ArrayList<>();
+            this.importedImages.keySet().forEach(fingerprint -> images.add(Map.of("fingerprint", fingerprint,
+                "properties", this.imageProperties.getOrDefault(fingerprint, Map.of()))));
+            return sync(images);
+        }
+        if ("GET".equals(method) && path.equals("/1.0/operations")) {
+            List<Map<String, Object>> running = new ArrayList<>();
+            this.creating.forEach(name -> running.add(Map.of("description", "Creating instance", "status", "Running",
+                "resources", Map.of("instances", List.of("/1.0/instances/" + name)))));
+            return sync(Map.of("running", running));
+        }
         if ("POST".equals(method) && path.equals("/1.0/instances")) {
+            if (this.refuseNextCreate) {
+                this.refuseNextCreate = false;
+                return error(500, "Failed creating instance from image: Unpack failed: Failed to run: tar: Unexpected"
+                    + " EOF in archive");
+            }
+            if (this.fillPoolOnNextCreate) {
+                this.fillPoolOnNextCreate = false;
+                return error(500, "Failed creating instance from image: Unable to unpack image, run out of disk space");
+            }
+            if (this.loseNextCreate) {
+                this.loseNextCreate = false;
+                throw new IOException("the connection to the daemon was reset");
+            }
             Map<String, Object> body = parse(jsonBody);
             this.lastCreateBody = body;
             Map<String, Object> stored = new LinkedHashMap<>(body);
@@ -212,6 +282,10 @@ public final class FakeIncusTransport implements IncusTransport {
             stored.put("ephemeral", false);
             stored.put("description", "");
             this.instances.put(String.valueOf(body.get("name")), stored);
+            if (this.dropNextCreate) {
+                this.dropNextCreate = false;
+                throw new IOException("the connection to the daemon was reset");
+            }
             return async();
         }
         if ("POST".equals(method) && path.endsWith("/exec")) {
@@ -233,6 +307,10 @@ public final class FakeIncusTransport implements IncusTransport {
                 ? notFound("Instance not found") : async();
         }
         if ("PUT".equals(method) && path.startsWith("/1.0/instances/")) {
+            if (this.loseNextInstanceEdit) {
+                this.loseNextInstanceEdit = false;
+                throw new IOException("the connection to the daemon was reset");
+            }
             // MERGE, never replace: a real daemon's PUT rewrites the MUTABLE definition
             // (config, devices, profiles, description) and leaves the immutable identity
             // -- notably `type` -- exactly where it was. Replacing the stored map dropped
@@ -266,7 +344,16 @@ public final class FakeIncusTransport implements IncusTransport {
             operationResult.put("status", "Success");
             operationResult.put("description", "fake operation");
             operationResult.put("err", "");
+            operationResult.put("metadata", this.operationMetadata.getOrDefault(
+                path.substring(0, path.length() - "/wait".length()), Map.of()));
             return sync(operationResult);
+        }
+        if ("GET".equals(method) && path.equals("/1.0")) {
+            return sync(Map.of("api_version", "1.0", "environment", Map.of("architectures", List.of("x86_64"))));
+        }
+        if ("DELETE".equals(method) && path.startsWith("/1.0/images/")) {
+            return this.importedImages.remove(path.substring("/1.0/images/".length())) == null
+                ? notFound("Image not found") : async();
         }
         throw new IOException("FakeIncusTransport: unhandled " + method + " " + path);
     }
@@ -370,6 +457,63 @@ public final class FakeIncusTransport implements IncusTransport {
         }
         throw new UnsupportedOperationException("not exercised by this journey: "
             + method + " " + pathAndQuery);
+    }
+
+    /**
+     * The image import lane: a composed multipart upload onto the image collection, its parts named as a real daemon
+     * reads them; the rootfs part is kept by the fingerprint the operation answers with.
+     */
+    @Override
+    public Http11.Raw exchangeUpload(String method, String pathAndQuery, UploadBody body, String contentType,
+                                     Map<String, String> extraHeaders, long timeoutMs) throws IOException {
+        if (!"POST".equals(method) || !pathAndQuery.equals("/1.0/images")
+                || !contentType.startsWith("multipart/form-data; boundary=")) {
+            throw new UnsupportedOperationException("not exercised by this journey: " + method + " " + pathAndQuery);
+        }
+        ByteArrayOutputStream sent = new ByteArrayOutputStream();
+        body.writeTo(sent);
+        byte[] bytes = sent.toByteArray();
+        if (bytes.length != body.length()) {
+            return error(400, "the upload declared " + body.length() + " bytes and sent " + bytes.length);
+        }
+        String boundary = "--" + contentType.substring("multipart/form-data; boundary=".length());
+        String text = new String(bytes, StandardCharsets.ISO_8859_1);
+        this.lastUploadParts.clear();
+        byte[] rootfs = null;
+        Map<String, String> properties = new LinkedHashMap<>();
+        for (int at = text.indexOf(boundary); at >= 0; ) {
+            int next = text.indexOf("\r\n" + boundary, at + boundary.length());
+            if (next < 0) {
+                break;
+            }
+            int headEnd = text.indexOf("\r\n\r\n", at);
+            String head = text.substring(at, headEnd);
+            String name = head.substring(head.indexOf("name=\"") + 6, head.indexOf('"', head.indexOf("name=\"") + 6));
+            this.lastUploadParts.add(name);
+            if (name.startsWith("rootfs")) {
+                rootfs = Arrays.copyOfRange(bytes, headEnd + 4, next);
+            } else if (name.equals("metadata")) {
+                // The metadata tar is uncompressed, so its metadata.yaml's quoted property lines read straight off it.
+                Matcher property = Pattern.compile("\n  ([\\w.]+): \"([^\"]*)\"\n")
+                    .matcher(text.substring(headEnd + 4, next));
+                for (int from = 0; property.find(from); from = property.end() - 1) {
+                    properties.put(property.group(1), property.group(2));
+                }
+            }
+            at = next + 2;
+        }
+        this.imageUploads++;
+        String fingerprint = "fp-imported-" + this.imageUploads;
+        this.lastRootfs = rootfs == null ? new byte[0] : rootfs;
+        this.importedImages.put(fingerprint, this.lastRootfs);
+        this.imageProperties.put(fingerprint, properties);
+        if (this.dropNextUploadAnswer) {
+            this.dropNextUploadAnswer = false;
+            throw new IOException("the daemon's answer to the upload never came");
+        }
+        Http11.Raw answer = async();
+        this.operationMetadata.put("/1.0/operations/op-" + this.operationCounter, Map.of("fingerprint", fingerprint));
+        return answer;
     }
 
     /**

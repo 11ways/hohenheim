@@ -106,6 +106,8 @@ import java.util.Map;
  *                      let the daemon mint one and keep it; a driver that cannot pin one refuses it by name
  * @param nesting       whether the guest may run containers of its own (Docker inside a system container); a driver
  *                      or flavour that cannot nest refuses it by name
+ * @param legacyBios    whether a VM boots a classic BIOS instead of UEFI (a disk made under Proxmox's default
+ *                      firmware); a guest of no firmware ignores it, as it ignores {@code secureBoot}
  */
 public record InstanceSpec(@NonNull String handle,
                            @NonNull String image,
@@ -132,7 +134,8 @@ public record InstanceSpec(@NonNull String handle,
                            @Nullable String home,
                            @NonNull GuestNetworkMode networkMode,
                            @Nullable String macAddress,
-                           boolean nesting) {
+                           boolean nesting,
+                           boolean legacyBios) {
 
     /**
      * Every collection component is defensively copied, so a caller that keeps mutating the
@@ -227,6 +230,7 @@ public record InstanceSpec(@NonNull String handle,
         private @NonNull GuestNetworkMode networkMode = GuestNetworkMode.HIDDEN;
         private @Nullable String macAddress;
         private boolean nesting;
+        private boolean legacyBios;
 
         private Builder(@NonNull String handle, @NonNull String image,
                         @NonNull ResourceLimits limits,
@@ -358,13 +362,19 @@ public record InstanceSpec(@NonNull String handle,
             return this;
         }
 
+        /** Whether a VM boots a classic BIOS instead of UEFI; see the record docblock. */
+        public @NonNull Builder legacyBios(boolean legacyBios) {
+            this.legacyBios = legacyBios;
+            return this;
+        }
+
         public @NonNull InstanceSpec build() {
             return new InstanceSpec(this.handle, this.image, this.command, this.env,
                 this.volumes, this.binds, this.publications, this.limits, this.hardening,
                 this.ownerLabels, this.cloudInitUserData, this.imageFingerprint,
                 this.imageOrigin, this.secureBoot, this.guestAgent, this.tmpfs,
                 this.healthCheck, this.rootDiskGb, this.networkLimitMbit, this.runUser,
-                this.tty, this.workdir, this.home, this.networkMode, this.macAddress, this.nesting);
+                this.tty, this.workdir, this.home, this.networkMode, this.macAddress, this.nesting, this.legacyBios);
         }
     }
 
@@ -395,7 +405,7 @@ public record InstanceSpec(@NonNull String handle,
             this.ownerLabels, this.cloudInitUserData, this.imageFingerprint, this.imageOrigin,
             this.secureBoot, this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
-            this.macAddress, this.nesting);
+            this.macAddress, this.nesting, this.legacyBios);
     }
 
     /** A copy carrying the record's pinned resolved image identity. */
@@ -405,7 +415,7 @@ public record InstanceSpec(@NonNull String handle,
             this.cloudInitUserData, fingerprint, this.imageOrigin, this.secureBoot,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
-            this.macAddress, this.nesting);
+            this.macAddress, this.nesting, this.legacyBios);
     }
 
     /** A copy made from this image instead: an image id the daemon holds, which a create never pulls. */
@@ -415,7 +425,7 @@ public record InstanceSpec(@NonNull String handle,
             this.cloudInitUserData, this.imageFingerprint, this.imageOrigin, this.secureBoot,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
-            this.macAddress, this.nesting);
+            this.macAddress, this.nesting, this.legacyBios);
     }
 
     /**
@@ -428,7 +438,7 @@ public record InstanceSpec(@NonNull String handle,
             this.cloudInitUserData, this.imageFingerprint, this.imageOrigin, this.secureBoot,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
-            this.macAddress, this.nesting);
+            this.macAddress, this.nesting, this.legacyBios);
     }
 
     /**
@@ -442,7 +452,7 @@ public record InstanceSpec(@NonNull String handle,
             this.cloudInitUserData, this.imageFingerprint, this.imageOrigin, this.secureBoot,
             this.guestAgent, this.tmpfs, null, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, false, this.workdir, this.home, this.networkMode,
-            this.macAddress, this.nesting);
+            this.macAddress, this.nesting, this.legacyBios);
     }
 
     private static @NonNull List<PortPublication> listOf(@Nullable PortPublication one) {

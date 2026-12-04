@@ -44,6 +44,7 @@ import be.elevenways.hohenheim.server.runtime.VolumeSnapshotSupport;
 import be.elevenways.hohenheim.server.runtime.WorkloadAttribution;
 import be.elevenways.hohenheim.server.source.GitCheckout;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.async.ProgressSink;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
@@ -166,6 +167,9 @@ public final class InstanceService {
     /** Test seam: runs as a destroy's staged end is written, once the destroy let go of the record. */
     private final Runnable beforeEndWrite;
 
+    /** Told how far a deploy's long daemon work is (an imported machine's upload); silent unless a run asks. */
+    private @NonNull ProgressSink progress = ProgressSink.SILENT;
+
     public InstanceService() {
         this(HostLeases.production(), () -> {});
     }
@@ -188,6 +192,12 @@ public final class InstanceService {
         this.operations = InstanceOperationLock.of(leases);
         this.beforeOutcomeWrite = beforeOutcomeWrite;
         this.beforeEndWrite = beforeEndWrite;
+    }
+
+    /** @return this service, telling {@code progress} how far its deploys' long daemon work is */
+    public @NonNull InstanceService reportingTo(@NonNull ProgressSink progress) {
+        this.progress = progress;
+        return this;
     }
 
     /**
@@ -709,7 +719,7 @@ public final class InstanceService {
         // The run this create replaces keeps its last output where the Console tab and a log read of a missing
         // container find it: a crashed run's log is never lost to its redeploy (F52).
         InstanceConsoles.keepReplacedOutput(resolved, instanceId);
-        String handle = resolved.runtime().create(spec);
+        String handle = resolved.runtime().create(spec, this.progress);
         // Pin honesty, recorded from DAEMON truth right after create: the resolved image identity behind the mutable
         // alias is what the record answers with, and what an absent-workload recreate resolves from.
         pinResolvedImage(resolved, spec);

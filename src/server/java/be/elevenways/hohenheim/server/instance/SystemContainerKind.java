@@ -303,6 +303,6 @@ public final class SystemContainerKind implements InstanceKindHandler {
         // The image-origin setting is a VM-form field today, but the rule is the DRIVER's
         // and it answers for whatever the settings declare -- keeping the two kinds on one
         // call means a prepared container alias needs no second gate later.
-        VmKind.requirePreparedImageOn(serverName, settings, IncusWorkloadType.CONTAINER);
+        VmKind.requireImageSourceOn(serverName, settings, IncusWorkloadType.CONTAINER);
     }
 }
