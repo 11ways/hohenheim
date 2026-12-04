@@ -2,6 +2,8 @@ package be.elevenways.hohenheim.server.files;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.docker.DockerClient;
+import be.elevenways.hohenheim.server.incus.IncusClient;
+import be.elevenways.hohenheim.server.incus.IncusSftp;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -47,7 +49,7 @@ public enum FileFailure {
     /** How deep a cause chain is walked; a deeper (or looping) one is cut. */
     private static final int CAUSE_DEPTH = 8;
 
-    /** The kernel's words for ENOSPC, as both the JDK and the Docker daemon pass them on. */
+    /** The kernel's words for ENOSPC, as the JDK, the Docker daemon and Incus (its API and its sftp) pass them on. */
     private static final String NO_SPACE = "no space left on device";
 
     private final @NonNull String key;
@@ -73,7 +75,8 @@ public enum FileFailure {
             } else if (message.contains("permission denied") || message.contains("operation not permitted")) {
                 found = found == UNNAMED || found == STALLED ? NOT_PERMITTED : found;
             } else if (message.contains(NO_SPACE)) {
-                if (at instanceof DockerClient.ApiException) {
+                if (at instanceof DockerClient.ApiException || at instanceof IncusSftp.Refused
+                        || at instanceof IncusClient.ApiException) {
                     return VOLUME_FULL;
                 }
                 found = CONTROLLER_FULL;

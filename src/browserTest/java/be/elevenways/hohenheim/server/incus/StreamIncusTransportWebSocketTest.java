@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -19,6 +20,7 @@ import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.regex.Matcher;
@@ -50,15 +52,31 @@ class StreamIncusTransportWebSocketTest {
             daemon.bind(UnixDomainSocketAddress.of(socketPath));
             UnixIncusTransport transport = new UnixIncusTransport(socketPath.toString());
 
-            // 1. A refused upgrade is an IOException naming the daemon and the status, never a socket.
+            // 1. A refused upgrade is an IOException naming the daemon, the operation and the status, never a socket,
+            //    and never the target: its query carries the operation's secret.
             CompletableFuture<Peer> refusing = serve(jobs, daemon,
                 head -> ascii("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"));
-            Throwable refused = catchThrowable(() -> transport.openWebSocket("/1.0/operations/op-0/websocket", 5_000));
+            Throwable refused = catchThrowable(() -> transport.openWebSocket(
+                "/1.0/operations/op-0/websocket?secret=0f1e2d3c4b5a", 5_000));
             assertThat(refused).as("step 1: the refusal").isInstanceOf(IOException.class)
-                .hasMessageContaining("unix://" + socketPath).hasMessageContaining("status 403");
+                .hasMessageContaining("unix://" + socketPath).hasMessageContaining("status 403")
+                .hasMessageContaining("/1.0/operations/op-0/websocket").hasNoCause();
+            assertThat(refused.getMessage()).as("step 1: the secret reaches no message")
+                .doesNotContain("0f1e2d3c4b5a");
             try (Peer peer = refusing.get(10, TimeUnit.SECONDS)) {
                 assertThat(peer.in.read()).as("step 1: the refused channel was closed").isEqualTo(-1);
             }
+            // 1b. A target the upgrade cannot even write (a secret no request line can carry) fails the same way:
+            //     the parse failure, whose cause quotes the whole target, never reaches the message or the chain.
+            CompletableFuture<Peer> unwritten = serve(jobs, daemon, head -> new byte[0]);
+            Throwable malformed = catchThrowable(() -> transport.openWebSocket(
+                "/1.0/operations/op-0/websocket?secret=0f1e{2d3c", 5_000));
+            assertThat(malformed).as("step 1b: the refusal").isInstanceOf(IOException.class).hasNoCause()
+                .hasMessageContaining("/1.0/operations/op-0/websocket");
+            assertThat(malformed.getMessage()).as("step 1b: the secret reaches no message").doesNotContain("0f1e");
+            assertThat(catchThrowable(() -> unwritten.get(10, TimeUnit.SECONDS)))
+                .as("step 1b: the channel closed before any request reached the daemon")
+                .isInstanceOf(ExecutionException.class).hasCauseInstanceOf(EOFException.class);
 
             // 2. The upgrade: the daemon's first frame rides in the same write as its 101 head and is not lost.
             CompletableFuture<Peer> accepting = serve(jobs, daemon, head -> {

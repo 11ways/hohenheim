@@ -9,8 +9,9 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
- * One console operation of an Incus instance, serial or VGA, held by its control websocket from the moment it starts
- * until {@link #close}, which closes that socket and cancels the operation.
+ * One console operation of an Incus instance, serial or VGA, or one interactive exec (a console of the program it
+ * runs), held by its control websocket from the moment it starts until {@link #close}, which closes that socket and
+ * cancels the operation.
  *
  * AIDEV-NOTE: an instance has ONE console: while any console operation of it runs, Incus refuses another of either
  * type without force ("Force is required to take it over"), so a serial console Hohenheim forgets keeps the VM's
@@ -63,6 +64,19 @@ public final class IncusConsoleOperation implements AutoCloseable {
     /** @return the operation's data socket; each open is a fresh connection to the console */
     public IncusClient.@NonNull OperationSocket data() {
         return this.data;
+    }
+
+    /**
+     * Sends one control message (a JSON command such as {@code window-resize} or {@code signal}) on the operation's
+     * control socket; the daemon reads its payload whatever the frame's type.
+     *
+     * @throws IOException when the socket is gone or the operation was closed
+     */
+    public void control(byte @NonNull [] message) throws IOException {
+        if (this.closed.get()) {
+            throw new IOException("the operation's control socket is closed");
+        }
+        this.control.send(message);
     }
 
     /** Ends the operation: its control socket closes and it is cancelled; only the first call acts. */

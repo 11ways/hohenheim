@@ -7,9 +7,18 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceDeviceModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
+import be.elevenways.hohenheim.server.database.DatabaseContainerKind;
+import be.elevenways.hohenheim.server.docker.ReleaseKind;
+import be.elevenways.hohenheim.server.instance.ApplicationKind;
+import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
+import be.elevenways.hohenheim.server.instance.StaticSiteKind;
+import be.elevenways.hohenheim.server.instance.SystemContainerKind;
+import be.elevenways.hohenheim.server.instance.VmKind;
+import be.elevenways.hohenheim.server.instance.WorkspaceKind;
 import be.elevenways.hohenheim.server.runtime.WorkloadLane;
+import be.elevenways.hohenheim.server.stack.StackServiceKind;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -57,15 +66,23 @@ class MachineRecordPageJourneyTest extends HohenheimHttpTestBase {
             String vmPage = "/admin/instances/" + vm.get(InstanceModel.ID);
             String appPage = "/admin/instances/" + app.get(InstanceModel.ID);
 
-            // 1. Every kind's declared driver is the class its runtimeFor builds, on each runtime it supports, so the
-            //    lanes the page reads can never disagree with the driver.
-            for (Identifier id : InstanceKindRegistry.registry().ids()) {
+            // 1. Every product kind's declared driver is the class its runtimeFor builds, on each runtime it supports,
+            //    so the lanes the page reads can never disagree with the driver.
+            // AIDEV-NOTE: the PRODUCT's kinds by name, never "every registered kind": the suite's fake kinds
+            // (FakeNativeDaemons, FakeDeviceDaemon, prefix hohenheim:fake_) register into the one global kind registry
+            // for the life of the shared JVM and declare drivers of their own, so which kinds are registered depends
+            // on the classes that ran before this one. The release-managed kinds (application, static site) own no
+            // container (their runtimeFor refuses by name): their lanes are their serving release's, checked here.
+            List<Identifier> productKinds = List.of(ReleaseKind.ID, DatabaseContainerKind.ID,
+                DockerContainerKind.ID, StackServiceKind.ID, SystemContainerKind.ID, VmKind.ID, WorkspaceKind.ID);
+            assertThat(InstanceKindRegistry.registry().ids().stream()
+                .filter(id -> !id.toString().startsWith("hohenheim:fake_")).toList())
+                .as("step 1: every product kind is registered")
+                .containsAll(productKinds)
+                .contains(ApplicationKind.ID, StaticSiteKind.ID);
+            for (Identifier id : productKinds) {
                 InstanceKindHandler kind = InstanceKinds.getHandler(id.toString());
-                // A release-managed kind owns no container (its runtimeFor refuses by name): its lanes are its
-                // serving release's, whose kind is checked here in its own right.
-                if (kind == null || kind.releaseManaged()) {
-                    continue;
-                }
+                assertThat(kind).as("step 1: %s has its handler", id).isNotNull();
                 for (String runtime : kind.supportedRuntimes()) {
                     String serverName = HostModel.RUNTIME_INCUS.equals(runtime)
                         ? host.get(HostModel.NAME) : HostModel.LOCAL_HOST_NAME;
@@ -126,17 +143,16 @@ class MachineRecordPageJourneyTest extends HohenheimHttpTestBase {
                 .as("step 3: its live gauges wait for the reading the overview itself opens")
                 .contains("Waiting for its first live reading.");
 
-            // 4. Its strip carries Devices and Metrics (the Incus driver reads live stats); Files and an empty
-            //    Provisioning are absent and their routes 404.
+            // 4. Its strip carries Devices, Metrics (the Incus driver reads live stats) and Files (the whole guest,
+            //    through the daemon's sftp); an empty Provisioning is absent and its route 404s.
             assertThat(InstanceKinds.offers(vm, WorkloadLane.LIVE_STATS)).as("step 4: Incus has a live-stats lane")
                 .isTrue();
+            assertThat(InstanceKinds.offers(vm, WorkloadLane.FILES)).as("step 4: and a file lane").isTrue();
             assertThat(vmOverview).as("step 4: the devices tab is in the strip")
                 .contains(vmPage + "/page/devices")
                 .contains(vmPage + "/page/stats")
-                .doesNotContain(vmPage + "/page/files")
+                .contains(vmPage + "/page/files")
                 .doesNotContain(vmPage + "/page/provisioning");
-            assertThat(adminGet(vmPage + "/page/files").statusCode()).as("step 4: no file lane, no page")
-                .isEqualTo(404);
             assertThat(adminGet(vmPage + "/page/stats").statusCode()).as("step 4: the Metrics tab renders")
                 .isEqualTo(200);
 

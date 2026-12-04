@@ -1,6 +1,5 @@
 package be.elevenways.hohenheim.server.instance;
 
-import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.zenit.common.security.Principal;
 import be.elevenways.zenit.common.validation.Violations;
@@ -54,19 +53,22 @@ public final class InstanceShellHandler implements WebSocketHandler {
         } catch (Violations refused) {
             // Named, in the terminal itself: an operator must be able to read WHY a shell
             // did not open, and a bare 1008 says nothing.
-            this.session.sendText("\r\n[" + HohenheimViolations.reasonOf(refused) + "]\r\n");
+            this.session.sendText(InstanceShell.terminalLine(refused));
             this.session.close(1008, "refused");
         }
     }
 
     /**
-     * Mid-session re-check of the shell admission (revoked = 1008 by the core), and the
-     * session is torn down with it rather than left attached to a dead socket.
+     * Mid-session re-check of the shell admission (revoked = 1008 by the core), and of {@code exec} for a shell that
+     * runs as root; the session is torn down with it rather than left attached to a dead socket.
      */
     @Override
     public boolean revalidate() {
-        boolean permitted = InstanceOperationHandlers.offered(InstanceOperations.OPEN_SHELL,
-            this.session.getPrincipal(), this.instanceId);
+        Principal principal = this.session.getPrincipal();
+        InstanceShell.Session current = this.shell;
+        boolean permitted = InstanceOperationHandlers.offered(InstanceOperations.OPEN_SHELL, principal,
+            this.instanceId)
+            && (current == null || !current.runsAsRoot() || InstanceShell.mayRunAsRoot(principal, this.instanceId));
         if (!permitted) {
             InstanceShell.Session live = this.shell;
             if (live != null) {

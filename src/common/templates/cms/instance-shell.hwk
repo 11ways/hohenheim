@@ -1,6 +1,6 @@
 {#- Shell tab on an instance: an interactive pseudo-terminal inside the workload,
-    running as the workload's own non-root uid. Unlike the console tab this
-    terminal is WRITABLE -- a PTY echoes, so keystrokes ride the socket. -#}
+    running as the workload's own uid (root only for whoever may exec there). Unlike
+    the console tab this terminal is WRITABLE -- a PTY echoes, so keystrokes ride the socket. -#}
 {% declare title: String %}
 {% declare instanceName: String %}
 {% declare instanceId: Integer %}

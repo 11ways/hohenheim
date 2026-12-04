@@ -1258,12 +1258,8 @@ public final class DockerInstanceRuntime
         Map<String, Object> inspect = this.docker.inspectContainer(handle);
         Object labels = inspect.get("Config") instanceof Map<?, ?> config
             ? config.get("Labels") : null;
-        OwnerLabels.Owner expected = OwnerLabels.parse(ownerLabels);
-        OwnerLabels.Owner actual = OwnerLabels.parse(labels instanceof Map<?, ?> map ? map : null);
-        if (!OwnerLabels.matches(actual, expected)) {
-            throw new IOException("REFUSED to " + what + " '" + handle
-                + "': the container is not attributably ours (labels: " + labels + ")");
-        }
+        OwnerLabels.requireOwned(OwnerLabels.parse(labels instanceof Map<?, ?> map ? map : null), ownerLabels,
+            handle, what);
     }
 
     // -- ExecSupport ----------------------------------------------------------

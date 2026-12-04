@@ -190,6 +190,9 @@ dependencies {
 
     // SFTP to app files: zenit-sftp's server over this host's InstanceSftpRealm.
     serverImplementation libs.zenit.sftp.server
+    // An Incus guest's files: IncusSftp speaks SFTP to the daemon over MINA's own wire vocabulary (SftpConstants,
+    // Buffer), the library zenit-sftp's server already brings. Without sshd's jcl-over-slf4j, as zenit-sftp declares it.
+    serverImplementation(libs.sshd.sftp) { exclude group: 'org.slf4j', module: 'jcl-over-slf4j' }
 
     // Storages a person declares (board FO128): every kind on the classpath is offered with no code here, so these
     // two lines are the whole of Hohenheim's S3 and SFTP support.

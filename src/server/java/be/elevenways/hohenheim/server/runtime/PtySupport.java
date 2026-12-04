@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.runtime;
 
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
 import java.util.List;
@@ -52,6 +53,17 @@ public interface PtySupport {
          * @throws IOException when the driver cannot be asked
          */
         boolean failedToStart() throws IOException;
+
+        /**
+         * Why the program could not run after all, asked once its stream ended: a failure some drivers learn only
+         * after the start was believed (an Incus virtual machine whose agent fails the exec once its sockets link).
+         *
+         * @return the failure, null when the program ran
+         * @throws IOException when the driver cannot be asked
+         */
+        default @Nullable IOException failure() throws IOException {
+            return null;
+        }
 
         /** Release the session; idempotent. */
         void close();

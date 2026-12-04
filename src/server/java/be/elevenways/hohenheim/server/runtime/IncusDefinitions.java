@@ -358,8 +358,6 @@ public final class IncusDefinitions {
 
     /** The refusal text for a same-named object the daemon attributes to someone else. */
     static @NonNull String foreignOwner(OwnerLabels.@Nullable Owner actual) {
-        return actual != null ? "owned by " + actual.model() + " #" + actual.id()
-            + " of controller " + actual.controller()
-            : "no hohenheim owner labels";
+        return OwnerLabels.heldBy(actual);
     }
 }

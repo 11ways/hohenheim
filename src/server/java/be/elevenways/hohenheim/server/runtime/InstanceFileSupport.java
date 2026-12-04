@@ -73,6 +73,14 @@ public interface InstanceFileSupport {
     }
 
     /**
+     * Whether the workload's files are browsed as ONE tree from {@code /} (a whole system: an Incus guest) rather than
+     * as the volumes and binds its spec declares (an app container, whose image layers are not its data).
+     */
+    default boolean browsesWholeTree() {
+        return false;
+    }
+
+    /**
      * The IMMEDIATE children of a directory, never recursive.
      *
      * @param maxEntries hard cap; an implementation that would exceed it THROWS rather

@@ -10,6 +10,8 @@ import be.elevenways.hohenheim.server.incus.IncusKernelIsolation;
 import be.elevenways.hohenheim.server.incus.IncusNetworkPolicy;
 import be.elevenways.hohenheim.server.incus.IncusReaper;
 import be.elevenways.hohenheim.server.incus.IncusLanParent;
+import be.elevenways.hohenheim.server.util.ArchiveTree;
+import be.elevenways.hohenheim.server.util.StreamRead;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.async.ProgressSink;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -25,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.LongConsumer;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -45,7 +48,9 @@ import static be.elevenways.hohenheim.server.runtime.IncusDefinitions.ROOT_DEVIC
  * export tarball. Install runs INSIDE the instance's own rootfs (created on demand,
  * started for the run, stopped after), NOT in a sibling workload: the app installs
  * into the system it will run on, which is the whole point of a system container.
- * File staging still refuses by name (files_unsupported), never a silent no-op.
+ * An instance's files are browsed and changed through the daemon's own sftp endpoint ({@link IncusFileLane}), and
+ * its shell is an interactive exec ({@link PtySupport}); configuration-file staging still refuses by name
+ * (files_unsupported), never a silent no-op.
  *
  * AIDEV-NOTE: threat model. Per-instance isolation is now ENFORCED through
  * {@link IncusNetworkPolicy}: every tenant instance's NIC carries the shared isolation
@@ -59,14 +64,15 @@ import static be.elevenways.hohenheim.server.runtime.IncusDefinitions.ROOT_DEVIC
  *
  * AIDEV-NOTE: this class keeps the LIFECYCLE (create/converge, start, stop, destroy, status)
  * and is the one public face of the driver; the definition rules live in
- * {@link IncusDefinitions}, and the device, guest (exec/console/install) and archive
- * (snapshot/backup/publish) lanes in {@link IncusDeviceLane}, {@link IncusGuestLane} and
- * {@link IncusArchiveLane}, which every capability method here delegates to.
+ * {@link IncusDefinitions}, and the device, guest (exec/console/shell/install), archive
+ * (snapshot/backup/publish) and file lanes in {@link IncusDeviceLane}, {@link IncusGuestLane},
+ * {@link IncusArchiveLane} and {@link IncusFileLane}, which every capability method here delegates to.
  */
 public final class IncusInstanceRuntime
         implements InstanceRuntime, ConsoleStreamSupport, NativeSnapshotSupport,
         InstallSupport, AppUpdateSupport, DeviceAttachSupport, RootDiskSizeSupport,
-        RootDiskUsageSupport, ExecSupport, ImagePublishSupport, GuestAddressSupport, StatsStreamSupport {
+        RootDiskUsageSupport, ExecSupport, ImagePublishSupport, GuestAddressSupport, StatsStreamSupport,
+        PtySupport, InstanceFileSupport {
 
     /** The public image server system-container aliases resolve against. */
     public static final String IMAGE_SERVER = "https://images.linuxcontainers.org";
@@ -83,6 +89,7 @@ public final class IncusInstanceRuntime
     private final @NonNull IncusDeviceLane devices;
     private final @NonNull IncusGuestLane guest;
     private final @NonNull IncusArchiveLane archive;
+    private final @NonNull IncusFileLane files;
 
     public IncusInstanceRuntime(@NonNull IncusClient incus) {
         this(incus, Egress.OPEN);
@@ -126,6 +133,7 @@ public final class IncusInstanceRuntime
         this.devices = new IncusDeviceLane(this, incus, this.policy, egress, type);
         this.guest = new IncusGuestLane(this, incus, type);
         this.archive = new IncusArchiveLane(this, incus, this.policy, egress);
+        this.files = new IncusFileLane(incus);
     }
 
     /**
@@ -1116,6 +1124,111 @@ public final class IncusInstanceRuntime
     public static @NonNull String managedPoolNameOf(@NonNull IncusClient incus)
             throws IOException {
         return IncusDefinitions.managedPoolName(incus);
+    }
+
+    // -- PtySupport -------------------------------------------------------------
+
+    /** Every Incus daemon serves an interactive exec; whether the guest answers is the open's question. */
+    @Override
+    public boolean supportsPty() {
+        return true;
+    }
+
+    @Override
+    public PtySupport.@NonNull PtySession openPty(@NonNull InstanceSpec spec, @NonNull List<String> command,
+                                                  int cols, int rows) throws IOException {
+        return this.guest.openPty(spec, command, cols, rows);
+    }
+
+    // -- InstanceFileSupport ----------------------------------------------------
+
+    /** A system container or a virtual machine is one whole system, browsed from its own root. */
+    @Override
+    public boolean browsesWholeTree() {
+        return true;
+    }
+
+    @Override
+    public @NonNull List<Entry> listDirectory(@NonNull String handle, @NonNull String path, int maxEntries)
+            throws IOException {
+        return this.files.listDirectory(handle, path, maxEntries);
+    }
+
+    @Override
+    public @NonNull Entry stat(@NonNull String handle, @NonNull String path) throws IOException {
+        return this.files.stat(handle, path);
+    }
+
+    @Override
+    public byte @NonNull [] readFile(@NonNull String handle, @NonNull String path, long maxBytes)
+            throws IOException {
+        return this.files.readFile(handle, path, maxBytes);
+    }
+
+    @Override
+    public long readFileTo(@NonNull String handle, @NonNull String path, @NonNull Path out, long maxBytes)
+            throws IOException {
+        return this.files.readFileTo(handle, path, out, maxBytes);
+    }
+
+    @Override
+    public <T> T readFileThrough(@NonNull String handle, @NonNull String path, long maxBytes,
+                                 @NonNull StreamRead<T> reading) throws IOException {
+        return this.files.readFileThrough(handle, path, maxBytes, reading);
+    }
+
+    @Override
+    public void writeFile(@NonNull String handle, @NonNull String path, byte @NonNull [] content,
+                          @NonNull String mode, @NonNull Map<String, String> ownerLabels) throws IOException {
+        this.files.writeFile(handle, path, content, mode, ownerLabels);
+    }
+
+    @Override
+    public void writeFileFrom(@NonNull String handle, @NonNull String path, @NonNull Path source,
+                              @NonNull String mode, @NonNull Map<String, String> ownerLabels) throws IOException {
+        this.files.writeFileFrom(handle, path, source, mode, ownerLabels);
+    }
+
+    @Override
+    public void setMode(@NonNull String handle, @NonNull String path, @NonNull String mode,
+                        @NonNull Map<String, String> ownerLabels) throws IOException {
+        this.files.setMode(handle, path, mode, ownerLabels);
+    }
+
+    @Override
+    public void setModified(@NonNull String handle, @NonNull String path, long epochSeconds,
+                            @NonNull Map<String, String> ownerLabels) throws IOException {
+        this.files.setModified(handle, path, epochSeconds, ownerLabels);
+    }
+
+    @Override
+    public void makeDirectory(@NonNull String handle, @NonNull String path,
+                              @NonNull Map<String, String> ownerLabels) throws IOException {
+        this.files.makeDirectory(handle, path, ownerLabels);
+    }
+
+    @Override
+    public void rename(@NonNull String handle, @NonNull String from, @NonNull String to,
+                       @NonNull Map<String, String> ownerLabels) throws IOException {
+        this.files.rename(handle, from, to, ownerLabels);
+    }
+
+    @Override
+    public void delete(@NonNull String handle, @NonNull String path, boolean recursive,
+                       @NonNull Map<String, String> ownerLabels) throws IOException {
+        this.files.delete(handle, path, recursive, ownerLabels);
+    }
+
+    @Override
+    public void unpack(@NonNull String handle, @NonNull String directory, ArchiveTree.@NonNull Reader tree,
+                       @NonNull Map<String, String> ownerLabels, @NonNull LongConsumer progress) throws IOException {
+        this.files.unpack(handle, directory, tree, ownerLabels, progress);
+    }
+
+    @Override
+    public <T> T readTree(@NonNull String handle, @NonNull String directory, long maxBytes,
+                          @NonNull TreeRead<T> reading) throws IOException {
+        return this.files.readTree(handle, directory, maxBytes, reading);
     }
 
     /**

@@ -19,6 +19,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -193,18 +194,93 @@ abstract class StreamIncusTransport implements IncusTransport {
         }
     }
 
+    /**
+     * AIDEV-NOTE: the head is read a byte at a time ({@link Http11#readHead}) and the channel is unbuffered, so the
+     * first byte of the new protocol is never swallowed by the HTTP answer. The deadline covers the switch ONLY.
+     */
+    @Override
+    public @NonNull Upgrade openUpgraded(@NonNull String pathAndQuery, @NonNull String protocol,
+                                         long connectTimeoutMs) throws IOException {
+        Channel channel = open(connectTimeoutMs);
+        Watchdog.Deadline watchdog = deadline(channel, "GET " + pathAndQuery + " (upgrade)", connectTimeoutMs);
+        boolean switched = false;
+        try {
+            Map<String, String> headers = new LinkedHashMap<>();
+            headers.put("Connection", "Upgrade");
+            headers.put("Upgrade", protocol);
+            OutputStream out = channel.out();
+            out.write(Http11.head("GET", pathAndQuery, hostHeader(), headers));
+            out.flush();
+            InputStream in = channel.in();
+            Http11.Head head = Http11.readHead(in, describe());
+            if (head.status() != 101) {
+                ByteArrayOutputStream body = new ByteArrayOutputStream();
+                Http11.copyBody(in, head, body, ByteUnit.MEGABYTE.factor(), describe());
+                return new Upgrade(null, new Http11.Raw(head.status(), head.headers(), body.toByteArray()));
+            }
+            switched = true;
+            return new Upgrade(new RawStream() {
+                @Override
+                public @NonNull InputStream in() {
+                    return in;
+                }
+
+                @Override
+                public @NonNull OutputStream out() {
+                    return out;
+                }
+
+                @Override
+                public void close() {
+                    Closeables.closeQuietly(channel);
+                }
+            }, null);
+        } catch (IOException e) {
+            if (watchdog.expired()) {
+                throw new IOException("Incus upgrade to " + protocol + " at " + describe() + " timed out after "
+                    + connectTimeoutMs + "ms");
+            }
+            throw e;
+        } finally {
+            watchdog.cancel();
+            if (!switched) {
+                Closeables.closeQuietly(channel);
+            }
+        }
+    }
+
+    /**
+     * One websocket of an operation, upgraded on a fresh channel.
+     *
+     * AIDEV-NOTE: an operation's websocket target carries its secret ({@code ?secret=}), so a failed upgrade names
+     * the operation and never the target: every query value is cut from the failure's words and its cause is dropped
+     * (a malformed target's {@code URISyntaxException} quotes the whole target). This is THE place, for every
+     * operation socket a client opens.
+     */
     @Override
     public @NonNull IncusWebSocket openWebSocket(@NonNull String pathAndQuery,
                                                  long connectTimeoutMs) throws IOException {
+        int query = pathAndQuery.indexOf('?');
+        String operation = query < 0 ? pathAndQuery : pathAndQuery.substring(0, query);
         Channel channel = open(connectTimeoutMs);
         WebSocketStream stream;
         try {
             // The deadline covers the upgrade ONLY: an established stream lives until a side closes it.
             stream = WebSocketStream.upgrade(channel.in(), channel.out(), channel, hostHeader(), pathAndQuery,
                 Duration.ofMillis(connectTimeoutMs), MAX_RESPONSE_BYTES);
-        } catch (IOException e) {
+        } catch (IOException | IllegalArgumentException e) {
             Closeables.closeQuietly(channel);
-            throw new IOException("Incus websocket upgrade at " + describe() + " failed: " + e.getMessage(), e);
+            String words = String.valueOf(e.getMessage());
+            if (query >= 0) {
+                for (String parameter : pathAndQuery.substring(query + 1).split("&")) {
+                    String value = parameter.substring(parameter.indexOf('=') + 1);
+                    if (!value.isEmpty()) {
+                        words = words.replace(value, "...");
+                    }
+                }
+            }
+            throw new IOException("Incus websocket upgrade of " + operation + " at " + describe() + " failed: "
+                + words);
         }
         return new IncusWebSocket() {
             @Override

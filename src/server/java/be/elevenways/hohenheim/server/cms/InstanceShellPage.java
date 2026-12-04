@@ -1,9 +1,11 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
+import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.instance.InstanceOperationHandlers;
 import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.HohenheimIds;
@@ -86,11 +88,11 @@ public final class InstanceShellPage implements ConsoleModes.Mode {
         vars.put("shellWsUrl", HohenheimEndpoints.INSTANCE_SHELL.toUrl(
             Map.of(HohenheimEndpoints.INSTANCE_ID, instanceId)));
 
-        // A workload that cannot carry a shell is a NAMED state, not an error banner: an
-        // Incus workload has no pseudo-terminal lane yet, and a root-running kind is
-        // refused on purpose. Both are read HERE so the socket never has to say it.
-        InstanceShell.Availability availability =
-            new InstanceShell().availabilityOf(instanceId);
+        // A workload that cannot carry a shell is a NAMED state, not an error banner: a Docker kind built without a
+        // streaming lane has no pseudo-terminal, and a root-running workload is refused on purpose to whoever may not
+        // exec in it. Both are read HERE so the socket never has to say it.
+        InstanceShell.Availability availability = new InstanceShell().availabilityOf(instanceId,
+            HohenheimAccess.hasInstanceCapability(request.access(), instanceId, HohenheimCapabilities.EXEC));
         vars.put("available", availability == InstanceShell.Availability.AVAILABLE);
         vars.put("unsupportedRuntime",
             availability == InstanceShell.Availability.NO_RUNTIME_LANE);

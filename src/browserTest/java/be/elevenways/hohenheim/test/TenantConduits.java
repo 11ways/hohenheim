@@ -53,7 +53,8 @@ public final class TenantConduits {
         return AccessContext.of(stubUnder(operatorPrincipal(), parentKey));
     }
 
-    private static UserPrincipal operatorPrincipal() {
+    /** @return the installation operator as a principal, for a funnel that takes one (a socket's shell) */
+    public static UserPrincipal operatorPrincipal() {
         return new UserPrincipal(operatorUser().get(UserModel.ID), "Test Admin");
     }
 

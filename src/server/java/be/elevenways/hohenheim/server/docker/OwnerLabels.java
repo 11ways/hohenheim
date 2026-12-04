@@ -113,6 +113,28 @@ public final class OwnerLabels {
     }
 
     /**
+     * Refuses to write into a workload the daemon does not attribute to the record {@code expectedLabels} name: a
+     * same-named foreign workload is a name collision, never a write target.
+     *
+     * @param held what the daemon's own labels of the workload say owns it
+     * @param what what would be done, for the refusal ({@code "write a file into"})
+     * @throws IOException naming who holds it
+     */
+    public static void requireOwned(@Nullable Owner held, @NonNull Map<String, String> expectedLabels,
+                                    @NonNull String handle, @NonNull String what) throws IOException {
+        if (!matches(held, parse(expectedLabels))) {
+            throw new IOException("REFUSED to " + what + " '" + handle + "': it is not attributably ours ("
+                + heldBy(held) + ")");
+        }
+    }
+
+    /** @return who a same-named object the daemon attributes to someone else is held by, for a refusal */
+    public static @NonNull String heldBy(@Nullable Owner held) {
+        return held != null ? "owned by " + held.model() + " #" + held.id() + " of controller " + held.controller()
+            : "no hohenheim owner labels";
+    }
+
+    /**
      * Remove a same-named container ONLY when the daemon attributes it to this record
      * via its owner labels; an absent container is a verified no-op.
      *

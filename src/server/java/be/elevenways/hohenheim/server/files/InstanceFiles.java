@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.OwnedFileParts;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
+import be.elevenways.hohenheim.server.runtime.GuestUnreachable;
 import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.util.ArchiveTree;
@@ -978,6 +979,9 @@ public final class InstanceFiles {
      * AIDEV-NOTE: a site's files are its stored tree ({@link SiteFiles}), one root "/" with no owner labels: no
      * container holds them, so nothing but this service writes there.
      *
+     * AIDEV-NOTE: a driver that {@code browsesWholeTree} (an Incus guest, a whole system) is ONE root "/" on the
+     * workload itself, stopped or running: its daemon reaches a stopped guest's files with no sibling.
+     *
      * @throws Violations {@code app_not_serving} for an application nothing serves, {@code site_files_off} for a site
      *                    that serves no files of its own
      */
@@ -991,14 +995,18 @@ public final class InstanceFiles {
                 InstanceFileSupport files = resolved.runtime() instanceof InstanceFileSupport support ? support : null;
                 InstanceSpec spec = resolved.spec();
                 // Asked at the first verb that touches the files, so knowing the roots never opens a sibling.
-                Handle handle = files == null || mounted.isEmpty() ? Handle.of(spec.handle()) : new Handle(() -> {
+                Handle handle = files == null || files.browsesWholeTree() || mounted.isEmpty()
+                    ? Handle.of(spec.handle()) : new Handle(() -> {
                     try {
                         return files.browsableHandle(spec);
                     } catch (IOException e) {
                         throw failure(e);
                     }
                 });
-                yield new Opened(files, handle, spec.ownerLabels(), sortedRoots(mounted));
+                // A whole system (an Incus guest) is browsed from its own root, whatever volumes it declares.
+                List<String> roots = files != null && files.browsesWholeTree() ? List.of(InstanceFilePath.TREE_ROOT)
+                    : sortedRoots(mounted);
+                yield new Opened(files, handle, spec.ownerLabels(), roots);
             }
             case FileRoot.Site site -> new Opened(SiteFiles.treeOf(site.siteId()),
                 Handle.of(SiteFiles.prefixOf(site.siteId())),
@@ -1177,6 +1185,10 @@ public final class InstanceFiles {
         }
         if (error instanceof DockerInstanceRuntime.WorkloadNotBrowsableException) {
             return Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_workload_not_browsable"));
+        }
+        Violations unreachable = GuestUnreachable.refusalOf(error);
+        if (unreachable != null) {
+            return unreachable;
         }
         if (error instanceof StoredFileTree.InvalidName) {
             return Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_tree_path_refused"));

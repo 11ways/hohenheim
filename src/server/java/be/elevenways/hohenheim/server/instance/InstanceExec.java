@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.instance.InstanceService.Resolved;
 import be.elevenways.hohenheim.server.runtime.ExecSupport;
+import be.elevenways.hohenheim.server.runtime.GuestUnreachable;
 import be.elevenways.hohenheim.server.util.CommandWords;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
@@ -88,7 +89,7 @@ public final class InstanceExec {
      *
      * @throws Violations {@code instance_not_permitted} when the caller lacks {@code exec},
      *         {@code exec_command_required}, {@code command_unbalanced_quote}, {@code app_not_serving},
-     *         {@code exec_unsupported}, {@code exec_failed}
+     *         {@code exec_unsupported}, {@code exec_failed}, a {@link GuestUnreachable} reason's own words
      */
     public @NonNull Run run(int instanceId, @NonNull String command) {
         // The gate, FIRST and on the funnel: nothing about the instance is resolved for a
@@ -123,6 +124,10 @@ public final class InstanceExec {
                 EXEC_TIMEOUT_MS);
         } catch (IOException e) {
             recordEnding(instanceId, command, e instanceof SocketTimeoutException ? Ending.TIMED_OUT : Ending.FAILED);
+            Violations unreachable = GuestUnreachable.refusalOf(e);
+            if (unreachable != null) {
+                throw unreachable;
+            }
             throw HohenheimViolations.instanceRefusal("exec_failed", resolved.row(), e);
         } catch (RuntimeException e) {
             recordEnding(instanceId, command, Ending.FAILED);

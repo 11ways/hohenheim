@@ -720,6 +720,14 @@ public final class Tar {
     }
 
     /**
+     * The bytes a tar stream spends on one entry holding {@code size} bytes: its header block and its body padded to
+     * a block, without the records a long name adds.
+     */
+    public static long entryBytes(long size) {
+        return BLOCK + Math.ceilDiv(size, BLOCK) * BLOCK;
+    }
+
+    /**
      * Read an archive that must hold EXACTLY ONE regular file -- the Docker envelope of a
      * single-file {@code GET /archive} -- and return its bytes.
      *
@@ -740,23 +748,7 @@ public final class Tar {
      */
     public static long readSingleFile(@NonNull InputStream archive, @NonNull Path outFile,
                                       long maxBytes) throws IOException {
-        boolean[] opened = {false};
-        try {
-            return readSingleFile(archive, maxBytes, body -> {
-                opened[0] = true;
-                try (OutputStream out = Files.newOutputStream(outFile, StandardOpenOption.CREATE,
-                        StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE,
-                        LinkOption.NOFOLLOW_LINKS)) {
-                    return body.transferTo(out);
-                }
-            });
-        } catch (IOException | RuntimeException failure) {
-            // Only a file this read opened goes: a refusal of the entry leaves whatever was there before.
-            if (opened[0]) {
-                Files.deleteIfExists(outFile);
-            }
-            throw failure;
-        }
+        return StreamRead.intoFile(outFile, reading -> readSingleFile(archive, maxBytes, reading));
     }
 
     /**

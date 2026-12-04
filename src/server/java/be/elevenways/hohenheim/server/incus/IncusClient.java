@@ -9,6 +9,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -526,6 +527,75 @@ public class IncusClient {
         throw new IOException("unreachable");
     }
 
+    /**
+     * Start one INTERACTIVE exec WITHOUT waiting: a command behind a pseudo-terminal of {@code cols} by {@code rows},
+     * its data and control websockets awaited by the daemon before the program starts. The returned map is the
+     * operation object whose {@code metadata.fds} carries the secrets of {@code "0"} (the terminal) and
+     * {@code "control"} (resize and signals).
+     *
+     * @param uid the numeric identity inside the instance, or null for root
+     * @param cwd the working directory, or null for the identity's default
+     */
+    public @NonNull Map<String, Object> startInteractiveExec(@NonNull String name, @NonNull List<String> command,
+                                                             @NonNull Map<String, String> environment,
+                                                             @Nullable Integer uid, @Nullable String cwd,
+                                                             int cols, int rows) throws IOException {
+        Map<String, Object> request = new LinkedHashMap<>();
+        request.put("command", command);
+        request.put("environment", environment);
+        if (uid != null) {
+            request.put("user", uid);
+            request.put("group", uid);
+        }
+        if (cwd != null && !cwd.isBlank()) {
+            request.put("cwd", cwd);
+        }
+        request.put("interactive", true);
+        request.put("wait-for-websocket", true);
+        request.put("width", cols);
+        request.put("height", rows);
+        Http11.Raw raw = this.transport.exchange("POST", "/1.0/instances/" + name + "/exec",
+            Json.stringify(request), DEFAULT_TIMEOUT_MS);
+        Object metadata = envelopeOf(raw).get("metadata");
+        if (!(metadata instanceof Map<?, ?> operation)) {
+            throw new IOException("exec operation of '" + name + "' carried no metadata");
+        }
+        return RawValues.map(operation);
+    }
+
+    // -- files ----------------------------------------------------------------
+
+    /**
+     * One SFTP session onto the instance's own filesystem ({@code GET /1.0/instances/<name>/sftp}, switched to
+     * {@code sftp}): a container's whether it runs or not, a virtual machine's through its agent.
+     *
+     * @throws ApiException carrying the daemon's refusal (a stopped virtual machine, an agent that does not answer)
+     */
+    public IncusTransport.@NonNull RawStream openSftp(@NonNull String name) throws IOException {
+        IncusTransport.Upgrade upgrade = this.transport.openUpgraded("/1.0/instances/" + name + "/sftp", "sftp",
+            DEFAULT_TIMEOUT_MS);
+        if (upgrade.stream() != null) {
+            return upgrade.stream();
+        }
+        Http11.Raw refusal = upgrade.refusal();
+        if (refusal != null) {
+            envelopeOf(refusal);
+            throw new ApiException(refusal.status(), "Incus refused the sftp switch of '" + name + "' with HTTP "
+                + refusal.status());
+        }
+        throw new IOException("Incus answered the sftp switch of '" + name + "' with neither a stream nor a refusal");
+    }
+
+    /**
+     * Delete one path inside the instance and, for a directory, everything below it, without following a link
+     * ({@code DELETE .../files} with {@code X-Incus-Force}).
+     */
+    public void deleteFileTree(@NonNull String name, @NonNull String path) throws IOException {
+        envelopeOf(this.transport.exchange("DELETE", "/1.0/instances/" + name + "/files?path="
+            + URLEncoder.encode(path, StandardCharsets.UTF_8), null, Map.of("X-Incus-Force", "true"),
+            DEFAULT_TIMEOUT_MS));
+    }
+
     // -- snapshots (daemon-side, pool-resident: NOT backups) ------------------
 
     /** Create one named snapshot (running or stopped instance; crash-consistent). */
@@ -991,6 +1061,11 @@ public class IncusClient {
      */
     public void cancelOperation(@NonNull String operationPath) throws IOException {
         syncPayload("DELETE", operationPath, null, DEFAULT_TIMEOUT_MS);
+    }
+
+    /** The current object of one operation, running or finished; never waits. */
+    public @NonNull Map<String, Object> operation(@NonNull String operationPath) throws IOException {
+        return syncMetadata("GET", operationPath, null, DEFAULT_TIMEOUT_MS);
     }
 
     /**

@@ -50,7 +50,7 @@ class InstanceFilesTabGateTest extends HohenheimTestBase {
         dockerInstanceId = instance("files-docker", "hohenheim:docker_container",
             HostModel.localHostId());
 
-        // An Incus host and an Incus workload: the runtime with no file lane.
+        // An Incus host and an Incus workload: a whole system, browsed from its own root.
         var servers = Models.get(HostModel.class);
         Row incusHost = servers.createEmptyRow();
         incusHost.set(HostModel.NAME, "files-incus-host");
@@ -117,20 +117,24 @@ class InstanceFilesTabGateTest extends HohenheimTestBase {
     }
 
     /**
-     * A runtime with no file lane offers no Files tab at all (the record page shows only what its driver offers), so
-     * nobody reaches a browser that answers every request with a refusal banner.
+     * An Incus guest is a whole system: its Files tab is offered and browses ONE root, the guest's own "/", on the
+     * workload itself; a daemon that does not answer is the tab's worded refusal, never a missing tab.
      */
     @Test
-    void anIncusWorkloadOffersNoFilesTab() throws Exception {
-        // 1. The Incus record does not offer the tab, and its route is not there by hand either.
+    void anIncusWorkloadBrowsesItsWholeSystem() throws Exception {
+        // 1. The Incus record offers the tab, and its route opens (its host is unreachable here: the page says so).
         assertThat(httpGet("/admin/instances/" + incusInstanceId, sessionToken).body())
-            .as("step 1: an Incus workload is offered no Files tab").doesNotContain("/page/files");
+            .as("step 1: an Incus workload is offered the Files tab").contains("/page/files");
         assertThat(httpGet("/admin/instances/" + incusInstanceId + "/page/files", sessionToken).statusCode())
-            .as("step 1: and its route answers not found").isEqualTo(404);
+            .as("step 1: and its route opens").isEqualTo(200);
 
-        // 2. Positive anchor: the Docker workload still gets a real browser.
+        // 2. Its one root is the guest's own "/", whatever volumes its kind declares.
+        assertThat(new InstanceFiles().volumeRoots(FileRoot.app(incusInstanceId)))
+            .as("step 2: an Incus guest is browsed from its own root").containsExactly("/");
+
+        // 3. Positive anchor: the Docker workload still browses its declared volumes.
         HttpResponse<String> docker = httpGet("/admin/instances/" + dockerInstanceId + "/page/files", sessionToken);
-        assertThat(docker.statusCode()).as("step 2: the Docker tier still opens its Files tab").isEqualTo(200);
+        assertThat(docker.statusCode()).as("step 3: the Docker tier still opens its Files tab").isEqualTo(200);
     }
 
     /**

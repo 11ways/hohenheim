@@ -2304,7 +2304,7 @@
       "scope": "instance_exec"
     },
     {
-      "text": "A terminal inside this workspace, running as its own user. Everything you type runs in the container.",
+      "text": "A terminal inside this app. Everything you type runs inside it, as the app's own user or, where it has none, as its root.",
       "scope": "instance_shell"
     },
     {
@@ -10848,6 +10848,18 @@
     "text": "Could not run the command inside {$name}: {$reason}",
     "scope": "violations"
   },
+  "guest_not_running": {
+    "text": "This app is stopped: nothing inside it can be reached until it starts.",
+    "scope": "violations"
+  },
+  "guest_agent_absent": {
+    "text": "This app declares no guest agent, so nothing inside it can be reached from here.",
+    "scope": "violations"
+  },
+  "guest_agent_silent": {
+    "text": "The agent inside this virtual machine does not answer: it answers once the machine has started, if its system runs incus-agent.",
+    "scope": "violations"
+  },
   "kept_run_output": {
     "text": "{$name} has no container now; the newest output kept from an earlier run:",
     "scope": "instance_console"
@@ -13268,7 +13280,7 @@
     "scope": "instance_shell"
   },
   "limits_hint": {
-    "text": "At most {$sessions :integer} shell sessions per workspace; an idle session closes after {$minutes :integer} minutes.",
+    "text": "At most {$sessions :integer} shell sessions per app; an idle session closes after {$minutes :integer} minutes.",
     "scope": "instance_shell"
   },
   "repository_url_credential": {
@@ -13287,18 +13299,18 @@
     {
       "scope": "instance_shell",
       "workload": "virtual_machine",
-      "text": "No shell into this virtual machine"
+      "text": "A shell here runs as root"
     }
   ],
   "runs_as_root_description": [
     {
-      "text": "A shell is only offered where the app runs as its own non-root user, because root inside the container is root on the host.",
+      "text": "A shell here runs as root, which only whoever may run commands in this app may open.",
       "scope": "instance_shell"
     },
     {
       "scope": "instance_shell",
       "workload": "virtual_machine",
-      "text": "A shell here opens only as an app's own non-root user, and this virtual machine's agent runs commands as its root. Sign in on the machine itself through its screen."
+      "text": "A shell into this virtual machine runs as its root, which only whoever may run commands in this app may open. Sign in on the machine itself through its screen."
     }
   ],
   "shell_failed": {
@@ -13318,7 +13330,7 @@
     "scope": "violations"
   },
   "shell_requires_nonroot_workload": {
-    "text": "App {$name} runs as root inside its container, so hohenheim refuses to open a shell there",
+    "text": "A shell in app {$name} runs as root, which only whoever may run commands in it may open",
     "scope": "violations"
   },
   "shell_too_many_sessions": {

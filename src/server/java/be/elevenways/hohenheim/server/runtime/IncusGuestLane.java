@@ -11,6 +11,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -45,17 +46,62 @@ final class IncusGuestLane {
                                              @NonNull List<String> command,
                                              ExecSupport.@NonNull ExecOptions options,
                                              long timeoutMs) throws IOException {
-        if (!this.runtime.status(spec.handle()).running()) {
-            throw new IOException("Instance '" + spec.handle() + "' is not running;"
-                + " an exec runs inside the live system");
+        this.requireReachable(spec, "an exec");
+        IncusClient.ExecResult result = GuestUnreachable.asking(spec.handle(), () -> this.incus.exec(spec.handle(),
+            command, options.env(), spec.runUser(), options.workdir(), timeoutMs));
+        return new ExecSupport.ExecOutcome(result.exitCode(), result.output());
+    }
+
+    // -- the shell ------------------------------------------------------------------
+
+    /**
+     * An interactive exec of {@code command} behind a pseudo-terminal, as the workload's own user (root where it
+     * declares none), in its home.
+     *
+     * AIDEV-NOTE: the daemon starts the program only once BOTH sockets linked, so the control socket links first
+     * ({@link IncusConsoleOperation#link}) and the terminal after it; a terminal that cannot link releases both.
+     */
+    PtySupport.@NonNull PtySession openPty(@NonNull InstanceSpec spec, @NonNull List<String> command,
+                                           int cols, int rows) throws IOException {
+        this.requireReachable(spec, "a shell");
+        Map<String, String> environment = new LinkedHashMap<>();
+        environment.put(ConsoleStreamSupport.TERM_VARIABLE, ConsoleStreamSupport.TERM_VALUE);
+        if (spec.home() != null) {
+            environment.put("HOME", spec.home());
+        }
+        Map<String, Object> started = GuestUnreachable.asking(spec.handle(), () -> this.incus.startInteractiveExec(
+            spec.handle(), command, environment, spec.runUser(), spec.home(), cols, rows));
+        IncusConsoleOperation operation = IncusConsoleOperation.link(this.incus, started,
+            "Incus shell of '" + spec.handle() + "'");
+        IncusWebSocket terminal;
+        try {
+            terminal = this.incus.operationWebSocket(operation.data());
+        } catch (IOException refused) {
+            operation.close();
+            throw refused;
+        }
+        return new IncusPtySession(this.incus, spec.handle(), operation, terminal);
+    }
+
+    /**
+     * @param what what would run, for the technical message
+     * @throws GuestUnreachable when the workload is stopped or declares no agent: nothing runs inside it then
+     * @throws IOException      when the daemon itself does not answer, which says nothing of the guest
+     */
+    private void requireReachable(@NonNull InstanceSpec spec, @NonNull String what) throws IOException {
+        InstanceStatus status = this.runtime.status(spec.handle());
+        if (status.state() == ContainerState.UNREACHABLE) {
+            throw new IOException("The Incus daemon holding '" + spec.handle() + "' did not answer; " + what
+                + " cannot start");
+        }
+        if (!status.running()) {
+            throw new GuestUnreachable(GuestUnreachable.Reason.NOT_RUNNING, "Instance '" + spec.handle()
+                + "' is not running; " + what + " runs inside the live system", null);
         }
         if (!spec.guestAgent()) {
-            throw new IOException("Instance '" + spec.handle() + "' declares no guest agent"
-                + " (guest_agent=false); its image cannot run an exec");
+            throw new GuestUnreachable(GuestUnreachable.Reason.NO_AGENT, "Instance '" + spec.handle()
+                + "' declares no guest agent (guest_agent=false); its image cannot run " + what, null);
         }
-        IncusClient.ExecResult result = this.incus.exec(spec.handle(), command,
-            options.env(), spec.runUser(), options.workdir(), timeoutMs);
-        return new ExecSupport.ExecOutcome(result.exitCode(), result.output());
     }
 
     // -- the console ----------------------------------------------------------------
@@ -76,7 +122,7 @@ final class IncusGuestLane {
         // container or VM is a terminal, but what answers on it is the guest's own init
         // and getty, and the surface here stays the line console it always was (the form
         // POST); flipping it to keystrokes is a separate decision with its own consumer.
-        return new ConsoleStreamSupport.Console(new IncusConsoleStream(socket, operation), true, false);
+        return new ConsoleStreamSupport.Console(IncusConsoleStream.ofConsole(socket, operation), true, false);
     }
 
     @NonNull String consoleTail(@NonNull String handle, int lines) throws IOException {

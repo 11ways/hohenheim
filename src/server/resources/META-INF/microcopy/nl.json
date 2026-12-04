@@ -2304,7 +2304,7 @@
       "scope": "instance_exec"
     },
     {
-      "text": "Een terminal in deze workspace, die draait als de eigen gebruiker ervan. Alles wat je typt draait in de container.",
+      "text": "Een terminal in deze app. Alles wat u typt draait erin, als de eigen gebruiker van de app of, waar ze er geen heeft, als haar root.",
       "scope": "instance_shell"
     },
     {
@@ -10848,6 +10848,18 @@
     "text": "Kon de opdracht in {$name} niet uitvoeren: {$reason}",
     "scope": "violations"
   },
+  "guest_not_running": {
+    "text": "Deze app staat stil: niets erin is bereikbaar tot ze start.",
+    "scope": "violations"
+  },
+  "guest_agent_absent": {
+    "text": "Deze app heeft geen gastagent, dus niets erin is van hieruit bereikbaar.",
+    "scope": "violations"
+  },
+  "guest_agent_silent": {
+    "text": "De agent in deze virtuele machine antwoordt niet: hij antwoordt zodra de machine gestart is, als haar systeem incus-agent draait.",
+    "scope": "violations"
+  },
   "kept_run_output": {
     "text": "{$name} heeft nu geen container; de nieuwste bewaarde uitvoer van een eerdere run:",
     "scope": "instance_console"
@@ -13268,7 +13280,7 @@
     "scope": "instance_shell"
   },
   "limits_hint": {
-    "text": "Maximaal {$sessions :integer} shell-sessies per workspace; een inactieve sessie sluit na {$minutes :integer} minuten.",
+    "text": "Maximaal {$sessions :integer} shell-sessies per app; een inactieve sessie sluit na {$minutes :integer} minuten.",
     "scope": "instance_shell"
   },
   "repository_url_credential": {
@@ -13287,18 +13299,18 @@
     {
       "scope": "instance_shell",
       "workload": "virtual_machine",
-      "text": "Geen shell in deze virtuele machine"
+      "text": "Een shell draait hier als root"
     }
   ],
   "runs_as_root_description": [
     {
-      "text": "Een shell wordt alleen aangeboden waar de app als eigen niet-root gebruiker draait, omdat root in de container ook root op de host is.",
+      "text": "Een shell draait hier als root, en die mag alleen openen wie opdrachten in deze app mag uitvoeren.",
       "scope": "instance_shell"
     },
     {
       "scope": "instance_shell",
       "workload": "virtual_machine",
-      "text": "Een shell opent hier alleen als de eigen gebruiker van een app zonder rootrechten, en de agent van deze virtuele machine voert opdrachten uit als root. Meld je aan op de machine zelf via het scherm."
+      "text": "Een shell in deze virtuele machine draait als haar root, en die mag alleen openen wie opdrachten in deze app mag uitvoeren. Meld u aan op de machine zelf via haar scherm."
     }
   ],
   "shell_failed": {
@@ -13318,7 +13330,7 @@
     "scope": "violations"
   },
   "shell_requires_nonroot_workload": {
-    "text": "App {$name} draait als root in haar container; hohenheim weigert daar een shell te openen",
+    "text": "Een shell in app {$name} draait als root, en die mag alleen openen wie er opdrachten in mag uitvoeren",
     "scope": "violations"
   },
   "shell_too_many_sessions": {

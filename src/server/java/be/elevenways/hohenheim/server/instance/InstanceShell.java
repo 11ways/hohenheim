@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.instance.InstanceService.Resolved;
 import be.elevenways.hohenheim.server.runtime.ConsoleStream;
 import be.elevenways.hohenheim.server.runtime.ConsoleText;
+import be.elevenways.hohenheim.server.runtime.GuestUnreachable;
 import be.elevenways.hohenheim.server.runtime.PtySupport;
 import be.elevenways.hohenheim.server.util.Watchdog;
 import be.elevenways.protoblast.common.Blast;
@@ -50,18 +51,21 @@ import java.util.function.Consumer;
  *
  * THREE gates, all on this funnel, in this order:
  * the caller holds {@code shell} on THIS record (principal-only walk -- see below).
- * the workload declares a NON-ROOT {@code runUser}.
+ * the workload declares a NON-ROOT {@code runUser}, or the caller also holds {@code exec} there.
  * its driver offers a pseudo-terminal at all.
  *
- * AIDEV-NOTE: gate 2 -- the non-root uid -- is the whole security argument, so it is an
- * explicit REFUSAL here rather than an accident of how a kind happens to be configured.
+ * AIDEV-NOTE: gate 2 -- the non-root uid -- is the whole security argument for a TENANT, so it is
+ * an explicit REFUSAL here rather than an accident of how a kind happens to be configured.
  * Hohenheim cannot use per-container user-namespace remapping: {@code UsernsMode} is a
  * DAEMON-level setting hohenheim does not own, and {@code ContainerHardening.refuseEscapes}
  * refuses it on every create. So uid 0 inside a container IS uid 0 on the host, bounded
  * only by drop-ALL capabilities and no-new-privileges -- a real but thin margin, and not
  * one to hand a tenant an interactive terminal behind. {@code WorkspaceKind} derives a bare
  * high uid with no host account ({@code WorkspaceUids}), and THAT is what makes a shell
- * there defensible. A kind that runs as root gets a named refusal, never a shell.
+ * there defensible. A workload that runs as root gets a named refusal, unless the caller
+ * holds {@code exec} on it: exec already runs any command as root there, so a root shell
+ * grants that holder nothing new (an Incus guest, whose agent runs as root, is the case).
+ * Such a session is re-checked for {@code exec} with the shell admission ({@link Session#runsAsRoot}).
  *
  * AIDEV-NOTE: the capability is checked through the PRINCIPAL-only walk and a null
  * principal is refused, deliberately NOT through
@@ -72,7 +76,7 @@ import java.util.function.Consumer;
  *
  * AIDEV-NOTE: exec and shell are NOT two spellings of one verb. exec is ADMIN, single-shot
  * and may run as any user the workload declares; shell is a tenant verb bounded to a
- * non-root workload and to an interactive terminal. Do not fold them.
+ * non-root workload and to an interactive terminal, widened to root only for whoever holds exec. Do not fold them.
  */
 public final class InstanceShell {
 
@@ -161,14 +165,19 @@ public final class InstanceShell {
         void close(@NonNull EndReason reason);
 
         boolean isOpen();
+
+        /** Whether the shell runs as root, so its holder must keep {@code exec} as well as {@code shell}. */
+        boolean runsAsRoot();
     }
 
     /**
      * Whether an interactive shell can be offered for this instance AT ALL -- the question
      * the tab asks so an absent lane renders as a named state instead of an error banner.
      * Answers the runtime and uid gates only; the CAPABILITY is the caller's to ask.
+     *
+     * @param mayRunAsRoot whether the caller holds {@code exec} on the record ({@link #mayRunAsRoot})
      */
-    public @NonNull Availability availabilityOf(int instanceId) {
+    public @NonNull Availability availabilityOf(int instanceId, boolean mayRunAsRoot) {
         Resolved resolved;
         try {
             resolved = this.instances.resolve(ApplicationReleases.requireWorkloadIdOf(instanceId));
@@ -177,8 +186,7 @@ public final class InstanceShell {
         }
         // The UID is asked first, here and in open(), and the two orders must stay the
         // same or the tab would state one reason while the socket refuses with another.
-        Integer runUser = resolved.spec().runUser();
-        if (runUser == null || runUser == 0) {
+        if (runsAsRoot(resolved) && !mayRunAsRoot) {
             return Availability.RUNS_AS_ROOT;
         }
         if (!(resolved.runtime() instanceof PtySupport pty) || !pty.supportsPty()) {
@@ -187,12 +195,27 @@ public final class InstanceShell {
         return Availability.AVAILABLE;
     }
 
+    /** @return whether {@code principal} may hold a shell that runs as root on the record: whoever may exec there */
+    public static boolean mayRunAsRoot(@NonNull Principal principal, int instanceId) {
+        return HohenheimAccess.hasInstanceCapability(principal, instanceId, HohenheimCapabilities.EXEC);
+    }
+
+    /** @return a refusal as the line a terminal shows it on, on a line of its own */
+    public static @NonNull String terminalLine(@NonNull Violations refused) {
+        return "\r\n[" + HohenheimViolations.reasonOf(refused) + "]\r\n";
+    }
+
+    private static boolean runsAsRoot(@NonNull Resolved resolved) {
+        Integer runUser = resolved.spec().runUser();
+        return runUser == null || runUser == 0;
+    }
+
     /** The three answers {@link #availabilityOf} can give, each a named state in the UI. */
     public enum Availability {
         AVAILABLE,
-        /** The driver has no pseudo-terminal lane (today: every Incus workload). */
+        /** The driver has no pseudo-terminal lane (a Docker kind built without a streaming lane). */
         NO_RUNTIME_LANE,
-        /** The workload runs as uid 0 in its container, so a shell there is refused. */
+        /** The workload runs as uid 0 and the caller may not exec there, so a shell there is refused. */
         RUNS_AS_ROOT
     }
 
@@ -240,15 +263,14 @@ public final class InstanceShell {
         // fact about the platform -- and every Docker kind but the workspace is built
         // without a streaming lane, so a driver-first order would answer "this runtime has
         // no shell lane" for a root Docker container, which is both less actionable and,
-        // read literally, wrong. The cost is that an Incus workload with no runUser hears
-        // the uid reason rather than the runtime one; both are true of it.
-        Integer runUser = resolved.spec().runUser();
-        if (runUser == null || runUser == 0) {
+        // read literally, wrong.
+        boolean root = runsAsRoot(resolved);
+        if (root && !mayRunAsRoot(principal, instanceId)) {
             throw HohenheimViolations.instanceRefusal("shell_requires_nonroot_workload", instance, null);
         }
+        int runUser = root ? 0 : resolved.spec().runUser();
 
-        // GATE 3: the driver. An Incus workload has no pseudo-terminal lane yet, exactly
-        // as it has no file lane, and says so rather than failing mid-handshake.
+        // GATE 3: the driver, which says so rather than failing mid-handshake.
         if (!(resolved.runtime() instanceof PtySupport pty) || !pty.supportsPty()) {
             throw HohenheimViolations.instanceRefusal("shell_unsupported_runtime", instance, null);
         }
@@ -270,7 +292,7 @@ public final class InstanceShell {
         Started started = openFirstWorkingShell(pty, resolved, instance, candidates, cols, rows);
 
         LiveSession session = new LiveSession(workloadId, instanceId, runUser, started.shell(), started.pty(),
-            output, onEnd, accountabilityOf(principal), Db.currentOrDefault());
+            instance, output, onEnd, accountabilityOf(principal), Db.currentOrDefault());
         sessions.add(session);
         session.start();
         startSweeper();
@@ -355,7 +377,7 @@ public final class InstanceShell {
             try {
                 attempt = pty.openPty(resolved.spec(), List.of(candidate), cols, rows);
             } catch (IOException e) {
-                throw HohenheimViolations.instanceRefusal("shell_failed", instance, e);
+                throw refusal(instance, e);
             }
             boolean dead;
             try {
@@ -370,7 +392,7 @@ public final class InstanceShell {
                 // The daemon could not be asked whether it started. Believing it started
                 // would be the silent-success shape; refuse and say why.
                 attempt.close();
-                throw HohenheimViolations.instanceRefusal("shell_failed", instance, unreachable);
+                throw refusal(instance, unreachable);
             }
             if (!dead) {
                 return new Started(candidate, attempt);
@@ -379,6 +401,13 @@ public final class InstanceShell {
         }
         throw Violations.ofForm(HohenheimViolations.instanceRefusalText("shell_missing_in_image", instance, null)
             .withArg("shell", String.join(", ", candidates)));
+    }
+
+    /** @return the refusal of a shell the driver could not open, or that failed once it was believed started */
+    private static @NonNull Violations refusal(@NonNull Row instance, @NonNull IOException failure) {
+        Violations unreachable = GuestUnreachable.refusalOf(failure);
+        return unreachable != null ? unreachable
+            : HohenheimViolations.instanceRefusal("shell_failed", instance, failure);
     }
 
     /** The same attribution shape zenit-auth's request resolver produces, off-request. */
@@ -441,6 +470,8 @@ public final class InstanceShell {
         private final int runUser;
         private final @NonNull String shell;
         private final PtySupport.@NonNull PtySession pty;
+        /** The workload's row, which a failure the driver learns after the start is worded against. */
+        private final @NonNull Row instance;
         private final @NonNull Consumer<String> output;
         private final @NonNull Runnable onEnd;
         private final @NonNull Accountability accountability;
@@ -449,7 +480,7 @@ public final class InstanceShell {
         private volatile long lastInputAt = Now.millis();
 
         LiveSession(int instanceId, int recordId, int runUser, @NonNull String shell,
-                    PtySupport.@NonNull PtySession pty, @NonNull Consumer<String> output,
+                    PtySupport.@NonNull PtySession pty, @NonNull Row instance, @NonNull Consumer<String> output,
                     @NonNull Runnable onEnd, @NonNull Accountability accountability,
                     @Nullable Datasource datasource) {
             this.instanceId = instanceId;
@@ -457,6 +488,7 @@ public final class InstanceShell {
             this.runUser = runUser;
             this.shell = shell;
             this.pty = pty;
+            this.instance = instance;
             this.output = output;
             this.onEnd = onEnd;
             this.accountability = accountability;
@@ -471,6 +503,11 @@ public final class InstanceShell {
             return this.lastInputAt;
         }
 
+        @Override
+        public boolean runsAsRoot() {
+            return this.runUser == 0;
+        }
+
         private void pump() {
             ConsoleStream stream = this.pty.stream();
             ConsoleText decoder = new ConsoleText();
@@ -482,11 +519,30 @@ public final class InstanceShell {
                     }
                 }
                 this.emit(decoder.finish());
+                this.emit(this.endingLine());
             } finally {
                 // The shell exited (or the daemon went away): tear down without waiting for
                 // anyone to ask. A close already in flight makes this a no-op.
                 this.close(EndReason.EXITED);
             }
+        }
+
+        /**
+         * The terminal's last line when the driver learned only after the start that the program could not run: the
+         * same refusal the open would have said, so a failure after the settle still reads as its reason.
+         *
+         * @return the line, empty when the program ran or the driver cannot be asked
+         */
+        private @NonNull String endingLine() {
+            IOException failed;
+            try {
+                failed = this.pty.failure();
+            } catch (IOException unasked) {
+                Blast.log("SHELL: the end of the shell on instance", this.instanceId, "could not be asked:",
+                    unasked.getMessage());
+                return "";
+            }
+            return failed == null ? "" : terminalLine(refusal(this.instance, failed));
         }
 
         /** @return false when the viewer is gone, so the session ends rather than spin on a socket nobody reads */

@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.server.instance.InstanceShell;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
+import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.auth.server.RecordGrants;
@@ -34,9 +35,10 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * UI, with a positive anchor beside every negative so none of them is vacuous.
  *
  * No daemon is needed: every refusal here fires before any driver call, which is the
- * point -- a gate that only holds once the daemon answers is not a gate. The half that
- * genuinely needs a container (the session itself, the uid it lands as, resize, teardown)
- * is {@code InstanceShellLiveTest}.
+ * point -- a gate that only holds once the daemon answers is not a gate; the one driver
+ * call (an Incus workspace past all three gates) meets a daemon that is not there. The half
+ * that genuinely needs a workload (the session itself, the uid it lands as, resize, teardown)
+ * is {@code InstanceShellLiveTest} for Docker and {@code IncusGuestAccessLiveTest} for Incus.
  *
  * AIDEV-NOTE: the capability walk under test is the PRINCIPAL-only one, because that is
  * what a WebSocket handshake has. Driving it through
@@ -52,7 +54,7 @@ class InstanceShellGateTest extends HohenheimTestBase {
     /** A docker_container: a real Docker workload that runs as ROOT in its container. */
     private static int rootWorkloadId;
 
-    /** A workspace on an Incus host: a non-root uid, on a runtime with no shell lane. */
+    /** A workspace on an Incus host: a non-root uid, on a runtime whose shell is an interactive exec. */
     private static int incusWorkspaceId;
 
     private static UUID shellUserId;
@@ -141,8 +143,8 @@ class InstanceShellGateTest extends HohenheimTestBase {
     }
 
     /**
-     * GATE 2, the uid: a workload running as root in its container is refused BY NAME, and
-     * the tab says so instead of offering a terminal that would never open.
+     * GATE 2, the uid: a workload running as root in its container is refused BY NAME to a shell delegate, and the
+     * tab says so instead of offering a terminal that would never open; whoever may exec there passes it.
      */
     @Test
     void aRootRunningWorkloadIsRefusedByNameAndSaysSoOnItsTab() throws Exception {
@@ -172,37 +174,50 @@ class InstanceShellGateTest extends HohenheimTestBase {
                 + " that gate is the entire security argument for this feature (got: "
                 + refused + ")")
             .isEqualTo("shell_requires_nonroot_workload");
+
+        // 4. The holder of exec (the operator) passes the uid gate on the same workload: exec already runs anything as
+        //    root there. A docker_container has no streaming lane, so it is the DRIVER gate that answers now.
+        assertThat(httpGet("/admin/instances/" + rootWorkloadId + "/page/shell", sessionToken).body())
+            .as("step 4: the exec holder's tab no longer says root closes the shell")
+            .doesNotContain("data-shell-runs-as-root")
+            .contains("data-shell-unsupported");
+        assertThat(keyOf(catchThrowable(() -> new InstanceShell().open(rootWorkloadId,
+                TenantConduits.operatorPrincipal(), 80, 24, text -> { }, () -> { }))))
+            .as("step 4: and the funnel refuses it at the driver gate, by name")
+            .isEqualTo("shell_unsupported_runtime");
     }
 
     /**
-     * GATE 3, the driver: a runtime with no pseudo-terminal lane says so as a named state,
-     * exactly as the Files tab does, instead of failing mid-handshake.
+     * GATE 3, the driver: an Incus workspace has a pseudo-terminal lane (an interactive exec), so its tab offers the
+     * terminal once it runs, and the funnel passes every gate to the driver, whose daemon is unreachable here
+     * (IncusGuestAccessLiveTest is the session itself on a real daemon).
      */
     @Test
-    void anIncusWorkspaceStatesTheRuntimeHasNoShellLaneYet() throws Exception {
+    void anIncusWorkspaceOffersItsShellOnceItRuns() throws Exception {
+        // 1. Not running yet: the tab says so, never that the runtime has no shell.
         HttpResponse<String> page = httpGet(
             "/manage/instances/" + incusWorkspaceId + "/page/shell", shellSession);
         assertThat(page.statusCode()).as("step 1: the tab renders for a shell delegate")
             .isEqualTo(200);
+        assertThat(page.body()).as("step 1: a stopped Incus workspace states it does not run")
+            .contains("data-shell-not-running")
+            .doesNotContain("data-shell-unsupported");
 
-        // 2. The declared asymmetry is a NAMED state, never a red error alert.
-        assertThat(page.body())
-            .withFailMessage("step 2: an Incus workspace does not state that its runtime"
-                + " has no shell lane yet")
-            .contains("data-shell-unsupported");
-        assertThat(page.body())
-            .withFailMessage("step 2: and renders the refusal as a destructive alert")
-            .doesNotContain("<pl-alert variant=\"destructive\"");
-
-        // 3. And the funnel refuses it by that same name -- the workspace's uid is
-        //    non-root, so this is the DRIVER gate answering and not gate 2 again.
+        // 2. Running: the terminal is drawn.
         markRunning(incusWorkspaceId);
+        assertThat(httpGet("/manage/instances/" + incusWorkspaceId + "/page/shell", shellSession).body())
+            .as("step 2: a running Incus workspace offers its terminal")
+            .contains("data-shell-available");
+
+        // 3. The funnel passes all three gates: the refusal is the driver's own failure to open (its host has no
+        //    daemon to reach), never a gate's key (instance_not_permitted, shell_requires_nonroot_workload,
+        //    shell_unsupported_runtime).
         Throwable refused = catchThrowable(() -> new InstanceShell().open(
             incusWorkspaceId, shellPrincipal, 80, 24, text -> { }, () -> { }));
         assertThat(keyOf(refused))
-            .withFailMessage("step 3: an Incus workload's shell was not refused by name"
-                + " (got: " + refused + ")")
-            .isEqualTo("shell_unsupported_runtime");
+            .withFailMessage("step 3: an Incus workspace's shell was refused by a gate, not by its driver (got: "
+                + refused + ")")
+            .isEqualTo("shell_failed");
     }
 
     /**
@@ -293,7 +308,7 @@ class InstanceShellGateTest extends HohenheimTestBase {
         return row.get(InstanceModel.ID);
     }
 
-    /** A workspace on an Incus host: a NON-root uid, on the runtime with no shell lane. */
+    /** A workspace on an Incus host: a NON-root uid, on a host whose daemon does not answer. */
     private static int incusWorkspace(String name) {
         Model servers = Models.get(HostModel.class);
         Row host = servers.createEmptyRow();

@@ -4,7 +4,9 @@ import be.elevenways.hohenheim.server.util.Http11;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.io.Closeable;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -121,4 +123,35 @@ public interface IncusTransport {
 
     /** Human identity of the peer for failure text, e.g. {@code https://10.0.0.9:8443}. */
     @NonNull String describe();
+
+    /** One connection switched to another protocol: its two directions, closed together. */
+    interface RawStream extends Closeable {
+
+        @NonNull InputStream in();
+
+        @NonNull OutputStream out();
+
+        /** Idempotent; a blocked read unblocks with end-of-stream or an IOException. */
+        @Override
+        void close();
+    }
+
+    /**
+     * What an upgrade request came back with: the switched stream, or the daemon's refusal (its status and
+     * envelope, for {@code IncusClient} to police).
+     */
+    record Upgrade(@Nullable RawStream stream, Http11.@Nullable Raw refusal) {}
+
+    /**
+     * Switch one connection to {@code protocol} ({@code Upgrade: sftp}): the lane Incus's own file transfer speaks.
+     *
+     * AIDEV-NOTE: the default FAILS CLOSED, as {@link #exchange(String, String, String, Map, long)} does for headers:
+     * a transport that cannot hand over its raw connection says so rather than pretending to speak the protocol.
+     *
+     * @throws IOException when the daemon cannot be reached or the switch breaks mid-answer
+     */
+    default @NonNull Upgrade openUpgraded(@NonNull String pathAndQuery, @NonNull String protocol,
+                                          long connectTimeoutMs) throws IOException {
+        throw new IOException("Incus transport " + describe() + " cannot switch a connection to " + protocol);
+    }
 }
