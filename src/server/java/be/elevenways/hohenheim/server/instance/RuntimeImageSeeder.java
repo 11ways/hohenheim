@@ -1,7 +1,9 @@
 package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.model.RuntimeImageModel;
+import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.server.orm.seed.SeedContext;
 import be.elevenways.zenit.server.orm.seed.Seeder;
@@ -24,20 +26,16 @@ import org.checkerframework.checker.nullness.qual.NonNull;
  * nullable because an operator-authored row may legitimately have no Incus variant, and the
  * picker reads that null as "cannot run on an Incus host".
  *
- * @author Jelle De Loecker
+ * AIDEV-NOTE: a built-in is re-asserted under the row that IS it, the built-in row of its
+ * name, never under an id this class picks ({@link #builtin}). Built-ins and a server's own
+ * images share one id sequence, so an id picked here for a built-in added later is one some
+ * server's own image already holds, and a sync under it would rewrite that image and switch
+ * every app on it (Feeny, 2026-12-04: its own images held 9 to 13 when node-18 arrived).
+ *
+ * @author  Jelle De Loecker
  * @since  0.1.0
  */
 public final class RuntimeImageSeeder implements Seeder {
-
-    /** Stable seed ids: the primary keys these code-owned rows are re-asserted under. */
-    private static final int ID_NODE_22 = 1;
-    private static final int ID_JAVA_21 = 2;
-    private static final int ID_DEBIAN_13 = 3;
-    private static final int ID_STATIC = 4;
-    private static final int ID_NODE_16 = 5;
-    private static final int ID_NODE_12 = 6;
-    private static final int ID_NODE_10 = 7;
-    private static final int ID_JAVA_25 = 8;
 
     public RuntimeImageSeeder() {
     }
@@ -47,10 +45,26 @@ public final class RuntimeImageSeeder implements Seeder {
 
         RuntimeImageModel images = Models.get(RuntimeImageModel.class);
 
-        ctx.sync(images, ID_NODE_22, row -> image(row, "node-22",
+        // In the order they were added: an empty database numbers them as every server has them.
+        builtin(ctx, images, "node-22",
             "Node.js 22 on Debian, with npm, git and a login shell.",
             "code", "hohenheim/node-22:1", "images/node-22",
-            "npm start", 3000, "npm ci && npm run build --if-present"));
+            "npm start", 3000, "npm ci && npm run build --if-present");
+
+        builtin(ctx, images, "java-21",
+            "Temurin JDK 21 with Gradle and Maven homes inside the data directory.",
+            "flask", "hohenheim/java-21:1", "images/java-21",
+            "java -jar app.jar", 8080, "./gradlew --no-daemon build");
+
+        builtin(ctx, images, "debian-13",
+            "A plain Debian userland for a workspace that installs its own tools.",
+            "terminal", "hohenheim/debian-13:1", "images/debian-13",
+            null, null, null);
+
+        builtin(ctx, images, "static",
+            "Serves the files in the data directory over HTTP; nothing to install.",
+            "file-lines", "hohenheim/static:1", "images/static",
+            null, 8080, null);
 
         // AIDEV-NOTE: node-16, node-12 and node-10 exist for the Phoenix migration's Alchemy
         // apps, which run on EOL Node (16.13.2, 12.18.2/12.16.2 and 10.15.3 in production).
@@ -58,43 +72,79 @@ public final class RuntimeImageSeeder implements Seeder {
         // the app was pinned to but the major -- the only thing Alchemy's native modules care
         // about -- matches. node-12's and node-10's Dockerfiles carry the archive.debian.org
         // rewrite buster needs.
-        ctx.sync(images, ID_NODE_16, row -> image(row, "node-16",
+        builtin(ctx, images, "node-16",
             "Node.js 16 on Debian, for a legacy app that cannot run on a current release.",
             "code", "hohenheim/node-16:1", "images/node-16",
-            "npm start", 3000, "npm ci && npm run build --if-present"));
+            "npm start", 3000, "npm ci && npm run build --if-present");
 
-        ctx.sync(images, ID_NODE_12, row -> image(row, "node-12",
+        builtin(ctx, images, "node-12",
             "Node.js 12 on Debian buster, for a legacy app that cannot run on a current release.",
             "code", "hohenheim/node-12:1", "images/node-12",
-            "npm start", 3000, "npm ci && npm run build --if-present"));
+            "npm start", 3000, "npm ci && npm run build --if-present");
 
-        ctx.sync(images, ID_NODE_10, row -> image(row, "node-10",
+        builtin(ctx, images, "node-10",
             "Node.js 10 on Debian buster, the oldest runtime still offered.",
             "code", "hohenheim/node-10:1", "images/node-10",
-            "npm start", 3000, "npm ci && npm run build --if-present"));
-
-        ctx.sync(images, ID_JAVA_21, row -> image(row, "java-21",
-            "Temurin JDK 21 with Gradle and Maven homes inside the data directory.",
-            "flask", "hohenheim/java-21:1", "images/java-21",
-            "java -jar app.jar", 8080, "./gradlew --no-daemon build"));
+            "npm start", 3000, "npm ci && npm run build --if-present");
 
         // AIDEV-NOTE: java-25 exists because the Zenit chain targets Java 25 (its apps
         // declare sourceCompatibility VERSION_25), so a Zenit application cannot run on
         // java-21 at all. java-21 stays for workloads pinned to it.
-        ctx.sync(images, ID_JAVA_25, row -> image(row, "java-25",
+        builtin(ctx, images, "java-25",
             "Temurin JDK 25 with Gradle and Maven homes inside the data directory.",
             "flask", "hohenheim/java-25:1", "images/java-25",
-            "java -jar app.jar", 8080, "./gradlew --no-daemon build"));
+            "java -jar app.jar", 8080, "./gradlew --no-daemon build");
 
-        ctx.sync(images, ID_DEBIAN_13, row -> image(row, "debian-13",
-            "A plain Debian userland for a workspace that installs its own tools.",
-            "terminal", "hohenheim/debian-13:1", "images/debian-13",
-            null, null, null));
+        // AIDEV-NOTE: node-18, node-20 and node-24 exist for the Merlina migration's Alchemy
+        // sites (18.12, 20.8 to 20.19 and 24.13 in production), whose node_modules are copied
+        // and never reinstalled: their Dockerfiles carry the image, exiv2, X and GL libraries
+        // those modules shell out to or link. node-24-chrome adds a Chromium and Ghostscript
+        // for an app that prints its own PDFs (the old Arcana).
+        builtin(ctx, images, "node-18",
+            "Node.js 18 on Debian, with the image and graphics libraries a copied legacy site links.",
+            "code", "hohenheim/node-18:1", "images/node-18",
+            "npm start", 3000, "npm ci && npm run build --if-present");
 
-        ctx.sync(images, ID_STATIC, row -> image(row, "static",
-            "Serves the files in the data directory over HTTP; nothing to install.",
-            "file-lines", "hohenheim/static:1", "images/static",
-            null, 8080, null));
+        builtin(ctx, images, "node-20",
+            "Node.js 20 on Debian, with the image and graphics libraries a copied legacy site links.",
+            "code", "hohenheim/node-20:1", "images/node-20",
+            "npm start", 3000, "npm ci && npm run build --if-present");
+
+        builtin(ctx, images, "node-24",
+            "Node.js 24 on Debian, with the image and graphics libraries a copied legacy site links.",
+            "code", "hohenheim/node-24:1", "images/node-24",
+            "npm start", 3000, "npm ci && npm run build --if-present");
+
+        builtin(ctx, images, "node-24-chrome",
+            "Node.js 24 on Debian with Chromium and Ghostscript, for an app that prints its own PDFs.",
+            "code", "hohenheim/node-24-chrome:1", "images/node-24-chrome",
+            "npm start", 3000, "npm ci && npm run build --if-present");
+    }
+
+    /**
+     * Re-asserts one built-in under the built-in row of its name, or a new row when the server has none yet.
+     *
+     * AIDEV-NOTE: a built-in's name is code-owned (an edit reverts here, the panel refuses one), so the built-in row of
+     * a name is that built-in on every server, whatever id it got there. An image of the server's own that holds the
+     * name keeps it and its apps: the built-in is then not offered on that server, and the log says so.
+     */
+    private static void builtin(SeedContext ctx, RuntimeImageModel images, String name, String description,
+                                String icon, String dockerImage, String buildContext, String defaultCommand,
+                                Integer defaultPort, String defaultBuildCommand) {
+        Row held = images.find().withTrashed().noCache().where(RuntimeImageModel.NAME.eq(name)).first();
+        if (held != null && !Boolean.TRUE.equals(held.get(RuntimeImageModel.BUILTIN))) {
+            Blast.log("RUNTIME IMAGE: the built-in", name, "is not offered here: an image of this server's own"
+                + " holds its name");
+            return;
+        }
+        Integer id = held == null ? null : held.get(RuntimeImageModel.ID);
+        if (id == null) {
+            Row newest = images.find().withTrashed().noCache().orderBy(RuntimeImageModel.ID, SortOrder.DESC).first();
+            Integer last = newest == null ? null : newest.get(RuntimeImageModel.ID);
+            id = last == null ? 1 : last + 1;
+        }
+        ctx.sync(images, id, row -> image(row, name, description, icon, dockerImage, buildContext, defaultCommand,
+            defaultPort, defaultBuildCommand));
     }
 
     /** The Incus image store alias a converted runtime image is imported under. */

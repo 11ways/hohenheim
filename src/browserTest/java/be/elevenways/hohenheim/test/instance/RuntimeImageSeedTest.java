@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -135,5 +136,69 @@ class RuntimeImageSeedTest {
         Seeds.run(Datasources.getDefault(), new RuntimeImageSeeder());
         assertThat(images.findByName("node-22").get(RuntimeImageModel.DOCKER_IMAGE))
             .as("step 2: the built-in reverts").isEqualTo(original);
+    }
+
+    /**
+     * A built-in added by a later version lands beside a server's own images, never on one (Feeny, 2026-12-04: its own
+     * images held the ids a fixed-id seed of node-18 would have written).
+     */
+    @Test
+    void aBuiltInAddedLaterNeverTakesAnImageOfTheServersOwn() {
+
+        RuntimeImageModel images = Models.get(RuntimeImageModel.class);
+        Seeds.run(Datasources.getDefault(), new RuntimeImageSeeder());
+        List<Integer> own = new ArrayList<>();
+        try {
+            // 1. A server from before node-18 and node-20: neither built-in exists, and the operator made two images of
+            //    their own since, one of them under the name a later built-in takes.
+            images.delete(images.findByName("node-18"));
+            images.delete(images.findByName("node-20"));
+            own.add(ownImage(images, "node-18-jammy", "local/node-18-jammy:1"));
+            own.add(ownImage(images, "node-20", "local/node-20:1"));
+
+            // 2. The version that brings both built-ins boots.
+            Seeds.run(Datasources.getDefault(), new RuntimeImageSeeder());
+            Row first = images.findById(own.get(0));
+            Row second = images.findById(own.get(1));
+            Row builtin = images.findByName("node-18");
+            assertThat(List.of(first.get(RuntimeImageModel.NAME), first.get(RuntimeImageModel.DOCKER_IMAGE),
+                    first.get(RuntimeImageModel.BUILTIN)))
+                .as("step 2: THE ASSERTION, the server's own image is as the operator made it")
+                .containsExactly("node-18-jammy", "local/node-18-jammy:1", false);
+            assertThat(List.of(builtin.get(RuntimeImageModel.BUILTIN), builtin.get(RuntimeImageModel.DOCKER_IMAGE),
+                    own.contains(builtin.get(RuntimeImageModel.ID))))
+                .as("step 2: and the built-in is a row of its own beside it")
+                .containsExactly(true, "hohenheim/node-18:1", false);
+
+            // 3. The image that holds a built-in's name keeps it: that built-in is not offered on this server.
+            assertThat(List.of(second.get(RuntimeImageModel.DOCKER_IMAGE), second.get(RuntimeImageModel.BUILTIN),
+                    images.find().where(RuntimeImageModel.NAME.eq("node-20")).all().size()))
+                .as("step 3: THE ASSERTION, the operator's node-20 is the only one and is theirs")
+                .containsExactly("local/node-20:1", false, 1);
+
+            // 4. A second boot changes neither: the built-in is re-asserted under the row it got.
+            Seeds.run(Datasources.getDefault(), new RuntimeImageSeeder());
+            assertThat(List.of(images.findByName("node-18").get(RuntimeImageModel.ID),
+                    images.findById(own.get(0)).get(RuntimeImageModel.DOCKER_IMAGE)))
+                .as("step 4: the same rows after another boot")
+                .containsExactly(builtin.get(RuntimeImageModel.ID), "local/node-18-jammy:1");
+        } finally {
+            for (Integer id : own) {
+                Row row = images.findById(id);
+                if (row != null) {
+                    images.delete(row);
+                }
+            }
+            Seeds.run(Datasources.getDefault(), new RuntimeImageSeeder());
+        }
+    }
+
+    private static Integer ownImage(RuntimeImageModel images, String name, String dockerImage) {
+        Row row = images.createEmptyRow();
+        row.set(RuntimeImageModel.NAME, name);
+        row.set(RuntimeImageModel.DOCKER_IMAGE, dockerImage);
+        row.set(RuntimeImageModel.WORKDIR, "/home/site");
+        images.save(row);
+        return row.get(RuntimeImageModel.ID);
     }
 }

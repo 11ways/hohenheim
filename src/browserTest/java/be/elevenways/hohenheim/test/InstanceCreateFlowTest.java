@@ -107,10 +107,16 @@ class InstanceCreateFlowTest extends HohenheimTestBase {
 
         // 1. The kind is a CARD choice: every authorable kind, each with an icon and a
         //    one-sentence description; the generated kinds are simply not offered.
+        // AIDEV-NOTE: by NAME, never a count. The suite's fake kinds (FakeNativeDaemons, FakeDeviceDaemon) register
+        // into the one global kind registry of the shared JVM, so the number of cards depends on which classes ran
+        // before this one; the six product kinds and the absence of the generated ones do not.
         var cards = page.locator(
             "pl-choice-group[name='kind'] pl-choice-card[data-value^='hohenheim:']");
-        assertThat(cards.count()).as("step 1: the six authorable kinds are cards")
-            .isEqualTo(6);
+        List<String> productKinds = cards.all().stream().map(card -> card.getAttribute("data-value"))
+            .filter(value -> !value.startsWith("hohenheim:fake_")).toList();
+        assertThat(productKinds).as("step 1: the six authorable kinds are cards")
+            .containsExactlyInAnyOrder("hohenheim:application", "hohenheim:docker_container",
+                "hohenheim:static_site", "hohenheim:system_container", "hohenheim:vm", "hohenheim:workspace");
         String cardsText = cards.allTextContents().toString();
         assertThat(cardsText).as("step 1: every card explains itself")
             .contains("persistent dev box", "health-gated releases", "container image", "served as plain files");
