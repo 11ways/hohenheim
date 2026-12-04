@@ -12,6 +12,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -60,8 +61,57 @@ public final class IncusDefinitions {
         if (IncusInstanceRuntime.PROFILE_PRIVILEGED.equals(spec.hardening().name())) {
             config.put("security.privileged", "true");
         }
+        // Containers inside the guest (Docker): the daemon's own nesting switch, written only when declared, so a
+        // converge of a guest that no longer declares it takes it away (isManagedKey).
+        if (spec.nesting()) {
+            config.put(NESTING_KEY, "true");
+        }
         applyRunUser(spec, config);
         stampNetworkMode(spec, config);
+    }
+
+    /** The config key of the daemon's nesting switch. */
+    static final String NESTING_KEY = "security.nesting";
+
+    /** The NIC device key holding its hardware address. */
+    static final String HWADDR_KEY = "hwaddr";
+
+    /**
+     * Pin the declared hardware address on the main NIC's device; one without a declared address keeps what the
+     * daemon minted for it.
+     *
+     * AIDEV-NOTE: an undeclared address is left OFF the device, never copied from {@code volatile.eth0.hwaddr}: the
+     * daemon keeps that volatile key across every converge (they are never managed keys) and a device without
+     * {@code hwaddr} reads it, so the guest keeps its address. Measured on daystrom 2026-12-04: a device-pinned
+     * address leaves the volatile key empty, so clearing the setting lets the daemon mint a fresh one.
+     */
+    static void applyMacAddress(@NonNull InstanceSpec spec, @NonNull Map<String, Object> nic) {
+        if (spec.macAddress() != null) {
+            nic.put(HWADDR_KEY, spec.macAddress());
+        }
+    }
+
+    /** The memory ceiling's config key. */
+    static final String MEMORY_LIMIT_KEY = "limits.memory";
+
+    /** The whole-core cpu ceiling's config key. */
+    static final String CPU_LIMIT_KEY = "limits.cpu";
+
+    /** The fractional cpu ceiling's config key, a time quota per period. */
+    static final String CPU_ALLOWANCE_KEY = "limits.cpu.allowance";
+
+    /**
+     * The config keys {@link #applyLimits} writes, the memory and cpu ceilings and nothing else.
+     *
+     * AIDEV-NOTE: not {@link #isManagedKey}'s {@code limits.} prefix: that one says the whole namespace is the
+     * driver's (a converge drops a key the product does not declare), this one which keys an in-place update replaces.
+     */
+    static final List<String> CEILING_KEYS = List.of(MEMORY_LIMIT_KEY, CPU_LIMIT_KEY, CPU_ALLOWANCE_KEY);
+
+    /** Replace exactly the ceiling keys of {@code config} with {@code limits}; every other key stays as it is. */
+    static void applyCeilings(@NonNull ResourceLimits limits, @NonNull Map<String, Object> config) {
+        config.keySet().removeIf(CEILING_KEYS::contains);
+        applyLimits(limits, config);
     }
 
     /** Stamp the guest's declared network mode, which the kernel verifier reads off the daemon (MODE_KEY). */
@@ -106,22 +156,25 @@ public final class IncusDefinitions {
     static boolean isManagedKey(@NonNull String key) {
         return key.startsWith(USER_PREFIX) || key.startsWith("environment.")
             || key.startsWith("limits.") || key.startsWith("cloud-init.")
-            || key.equals("security.privileged") || key.equals("security.secureboot");
+            || key.equals("security.privileged") || key.equals("security.secureboot")
+            || key.equals(NESTING_KEY);
     }
 
     /** Map the operator's cgroup caps onto Incus's limits vocabulary. */
     static void applyLimits(@NonNull ResourceLimits limits, @NonNull Map<String, Object> config) {
         if (limits.memoryMb() != null && limits.memoryMb() > 0) {
-            config.put("limits.memory", limits.memoryMb() + "MiB");
+            config.put(MEMORY_LIMIT_KEY, limits.memoryMb() + "MiB");
         }
         if (limits.cpus() != null && limits.cpus() > 0) {
             double cpus = limits.cpus();
             if (cpus == Math.floor(cpus)) {
-                config.put("limits.cpu", String.valueOf((int) cpus));
+                config.put(CPU_LIMIT_KEY, String.valueOf((int) cpus));
             } else {
-                // Fractional cores have no core-count spelling; allowance is the
-                // incus-native equivalent of Docker's NanoCpus.
-                config.put("limits.cpu.allowance", Math.round(cpus * 100) + "%");
+                // Fractional cores have no core-count spelling; a time quota per period is the incus-native
+                // equivalent of Docker's NanoCpus. AIDEV-NOTE: never "<n>%": measured on daystrom 2026-12-04, a
+                // percentage is a CPU WEIGHT (cpu.weight 50 for "50%", cpu.max still "max"), a share under contention
+                // and no ceiling at all, while "150ms/100ms" writes cpu.max "150000 100000".
+                config.put(CPU_ALLOWANCE_KEY, Math.round(cpus * 100) + "ms/100ms");
             }
         }
     }

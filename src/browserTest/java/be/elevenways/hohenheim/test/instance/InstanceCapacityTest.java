@@ -322,8 +322,9 @@ class InstanceCapacityTest {
             Map<String, Object> before = InstanceModel.settingsOf(first);
             Map<String, Object> after = new LinkedHashMap<>(before);
             after.put(InstanceKindFields.MEMORY_RESERVED_MB, 125);
-            assertThat(InstanceResize.requiresRecreate(before, after, InstanceModel.STATUS_RUNNING))
-                .as("step 3: a new reservation leaves a running app running").isFalse();
+            assertThat(InstanceResize.applyOf(before, after, InstanceModel.STATUS_RUNNING,
+                    InstanceKinds.handlerOf(first)))
+                .as("step 3: a new reservation leaves a running app running").isEqualTo(InstanceResize.Apply.NONE);
             first.set(InstanceModel.SETTINGS, after);
             Models.get(InstanceModel.class).save(first);
             assertThat(InstanceCapacity.bookedMbOn(alpha)).as("step 3: 125 MB freed").isEqualTo(875);

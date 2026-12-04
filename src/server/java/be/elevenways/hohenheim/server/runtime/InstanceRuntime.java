@@ -45,4 +45,25 @@ public interface InstanceRuntime {
 
     /** Typed live status; never throws (see {@link ContainerState}). */
     @NonNull InstanceStatus status(@NonNull String handle);
+
+    /**
+     * Whether new memory and cpu ceilings reach a RUNNING workload in place, through {@link #updateCeilings}; false
+     * means the ceilings are stamped at create and only a workload made anew carries them (Docker's).
+     *
+     * AIDEV-NOTE: the fact the resize lane asks instead of naming a driver: InstanceResize used to recreate every
+     * live workload because a Docker cgroup ceiling has no update path, which was never true of an Incus container.
+     */
+    default boolean updatesCeilingsInPlace() {
+        return false;
+    }
+
+    /**
+     * Apply {@code spec}'s memory and cpu ceilings to its running workload without restarting it.
+     *
+     * @throws IOException when the daemon refuses or does not keep them, or this driver has no such path
+     */
+    default void updateCeilings(@NonNull InstanceSpec spec) throws IOException {
+        throw new IOException("This driver cannot change the ceilings of '" + spec.handle()
+            + "' while it runs; a workload made anew carries them.");
+    }
 }

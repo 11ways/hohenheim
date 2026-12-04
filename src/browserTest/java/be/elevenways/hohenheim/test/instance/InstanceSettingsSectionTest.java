@@ -193,10 +193,12 @@ class InstanceSettingsSectionTest {
             .as("the console shape, the Play page, the game package and how it stops have defaults, so they fold")
             .containsExactly("console_kind", "play_page", "game_package", "stop_command", "stop_grace_seconds");
 
-        // 2. A system container adds the privilege declaration to that visible run --
-        //    a security decision is never folded away.
+        // 2. A system container adds the privilege declaration and whether containers run inside it to that visible
+        //    run -- a security decision is never folded away. How it is attached to the network folds, as the VM's.
         assertThat(visibleRun(SystemContainerKind.SETTINGS_SCHEMA))
-            .containsExactly("image", "image_origin", "environment_variables", "privileged");
+            .containsExactly("image", "image_origin", "environment_variables", "privileged", "nesting");
+        assertThat(sectionMembers(SystemContainerKind.SETTINGS_SCHEMA, HohenheimFormSections.NETWORK))
+            .containsExactly("network_mode", "mac_address");
 
         // 3. A VM is SIZED when it is created, so the ceilings stay visible there and
         //    only the guest half folds -- the same fields, the opposite call, because
@@ -206,6 +208,8 @@ class InstanceSettingsSectionTest {
                 "network_limit_mbit", "image_origin");
         assertThat(sectionMembers(VmKind.SETTINGS_SCHEMA, HohenheimFormSections.GUEST))
             .containsExactly("cloud_init", "secure_boot", "guest_agent");
+        assertThat(sectionMembers(VmKind.SETTINGS_SCHEMA, HohenheimFormSections.NETWORK))
+            .containsExactly("network_mode", "mac_address");
 
         // 4. The generated kinds keep the machine-written handles in the form (a fold is
         //    never a payload filter) but out of the way.

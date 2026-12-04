@@ -1,6 +1,8 @@
 package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.instance.GuestMacAddress;
+import be.elevenways.hohenheim.instance.GuestNetworkMode;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.model.HostModel;
@@ -112,6 +114,31 @@ public final class SystemContainerKind implements InstanceKindHandler {
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("incus_privileged"))
             .help(HohenheimMicrocopy.HELP.of("incus_privileged")).build());
 
+    /**
+     * Containers inside this one (Docker, the Proxmox "nesting" feature), off by default.
+     *
+     * AIDEV-NOTE: the daemon's {@code security.nesting} alone. Measured on daystrom 2026-12-04 (Incus 7.3, an
+     * unprivileged debian/12 container, Docker 20.10): Docker ran hello-world WITH it and, on that host, also without
+     * it, because daystrom has no AppArmor (lsm capability,landlock,lockdown,yama,bpf); there the switch only adds
+     * the /dev/.lxc/proc and /dev/.lxc/sys mounts a nested Incus needs. On an AppArmor host it is what admits the
+     * mounts Docker makes. No {@code security.syscalls.intercept.*} key was needed for Docker, so none is managed.
+     * {@code /dev/fuse} and {@code /dev/net/tun} are in every container already (a fuse-overlayfs mount worked
+     * unprivileged), so no device is declared for them.
+     */
+    public static final BooleanField NESTING = SETTINGS_SCHEMA.addField(
+        BooleanField.builder("nesting").defaultValue(false)
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("nesting"))
+            .help(HohenheimMicrocopy.HELP.of("nesting")).build());
+
+    /**
+     * Hidden behind its host (the default) or on its host's local network, the Proxmox shape: the VM's field and gate
+     * ({@link GuestNetworkMode}, operator-only through TenantWrites), declared on this kind too.
+     */
+    public static final EnumField NETWORK_MODE = SETTINGS_SCHEMA.addField(GuestNetworkMode.field());
+
+    /** The main NIC's fixed hardware address, what a LAN router reserves an address by ({@link GuestMacAddress}). */
+    public static final StringField MAC_ADDRESS = SETTINGS_SCHEMA.addField(GuestMacAddress.field());
+
     // A pet box is decided by its image, where that image comes from, what it carries and
     // whether it is privileged; the four ceilings all have "unset means unbounded" and
     // fold under one header. AIDEV-NOTE: after the fields -- membership is validated eagerly.
@@ -120,6 +147,8 @@ public final class SystemContainerKind implements InstanceKindHandler {
             HohenheimFormSections.limitsNote(),
             List.of(MEMORY_RESERVED_MB.getName(), MEMORY_LIMIT_MB.getName(), CPU_LIMIT.getName(),
                 ROOT_DISK_GB.getName(), NETWORK_LIMIT_MBIT.getName())));
+        SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.NETWORK,
+            IncusSpecs.NIC_SETTINGS));
     }
 
     @Override
@@ -162,6 +191,12 @@ public final class SystemContainerKind implements InstanceKindHandler {
     @Override
     public boolean supportsDevices() { return true; }
 
+    /** Its main NIC and its nesting switch reach a running container only by a restart (measured, see NESTING). */
+    @Override
+    public @NonNull Object restartBound(@NonNull Map<String, Object> settings) {
+        return List.of(IncusSpecs.GuestNic.of(settings), RawValues.isOn(settings, NESTING));
+    }
+
     @Override
     public @NonNull InstanceRuntime runtimeFor(@NonNull String serverName) {
         // Incus system containers are the tenant tier: OPEN egress (the workload fetches
@@ -169,7 +204,7 @@ public final class SystemContainerKind implements InstanceKindHandler {
         // The server NAME travels so the driver can read the DAEMON HOST's kernel, not
         // the controller's -- kernel truth and daemon config are independent facts here.
         return new IncusInstanceRuntime(new HostService().incusClientFor(serverName),
-            Egress.OPEN, IncusWorkloadType.CONTAINER, serverName);
+            Egress.OPEN, IncusWorkloadType.CONTAINER, serverName, IncusSpecs.lanParentOf(serverName));
     }
 
     /**
@@ -185,6 +220,7 @@ public final class SystemContainerKind implements InstanceKindHandler {
                 privileged ? PRIVILEGED : UNPRIVILEGED)
             .env(EnvVars.toMap(settings.get(InstanceKindFields.ENVIRONMENT_VARIABLES)))
             .binds(InstanceVolumes.declaredMounts(instanceId))
+            .nesting(RawValues.isOn(settings, NESTING))
             .build();
     }
 
@@ -199,11 +235,15 @@ public final class SystemContainerKind implements InstanceKindHandler {
         return true;
     }
 
-    /** One that declares no folder places on any Incus host; one that declares one needs a quota-capable root. */
+    /**
+     * One that declares no folder places on any Incus host, one that declares one needs a quota-capable root, and one
+     * on the local network a host that can put it there ({@link IncusSpecs#requireLanPlaceable}).
+     */
     @Override
     public void requirePlaceableOn(@NonNull String serverName, @NonNull Map<String, Object> settings,
                                    boolean declaresVolumes) {
         InstanceKindHandler.requireFolderStorageWhenDeclared(serverName, this.getLabel(), declaresVolumes);
+        IncusSpecs.requireLanPlaceable(serverName, settings);
     }
 
     /** Materialize every declared folder, given to the host uid the container's root maps to, before its device. */

@@ -66,6 +66,8 @@ class SpecFeatureVocabularyDriftTest {
             case WORKDIR -> base().workdir("/srv");
             case RUN_USER -> base().runUser(200_009);
             case LOCAL_NETWORK -> base().networkMode(GuestNetworkMode.LOCAL_NETWORK);
+            case FIXED_MAC -> base().macAddress("bc:24:11:12:34:56");
+            case NESTING -> base().nesting(true);
         }).build();
     }
 

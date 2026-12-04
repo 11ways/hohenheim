@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.instance.GuestMacAddress;
 import be.elevenways.hohenheim.instance.GuestNetworkMode;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.HohenheimViolations;
@@ -19,6 +20,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.Map;
+import java.util.Objects;
 
 import static be.elevenways.hohenheim.RawValues.trimmed;
 
@@ -87,6 +89,7 @@ public final class InstanceDeclarations {
         collect(refused, () -> requireUsableRepository(row, stored));
         collect(refused, () -> requirePortsTheModePublishes(
             RawValues.map(row.afterWrite(InstanceModel.SETTINGS, stored))));
+        collect(refused, () -> requireOwnMacAddress(row, stored));
         if (stored != null) {
             // The form offers exactly InstanceKinds.kindChangesOf; this is the write's half of the same answer.
             collect(refused, () -> InstanceKinds.requireKindChange(stored,
@@ -134,6 +137,42 @@ public final class InstanceDeclarations {
         if (!GuestNetworkMode.of(settings).publishesPorts() && PublishedPort.declaredIn(settings)) {
             throw Violations.ofField(InstanceModel.SETTINGS.getName() + "." + PublishedPort.FIELD,
                 settings.get(PublishedPort.FIELD), HohenheimMicrocopy.VIOLATIONS.of("vm_lan_ports"));
+        }
+    }
+
+    /**
+     * A fixed MAC address a write moves must be one a network card can carry, and no other live machine of this
+     * controller may hold it: two guests with one address take each other's reservation on the LAN.
+     *
+     * AIDEV-NOTE: judged across every host of this controller, not one: a guest moves between hosts with its address,
+     * and the LAN that reserves it by MAC is usually one network for all of them. Only a write that moves the address
+     * or brings the guest back from the trash is judged, so a stored duplicate (from before this rule) never locks an
+     * unrelated edit. A trashed guest holds no address: its workload is destroyed and nothing purges trashed rows, so
+     * counting them would lock a destroyed guest's address forever; the restore is judged instead.
+     */
+    private static void requireOwnMacAddress(@NonNull Row row, @Nullable Row stored) {
+        Map<String, Object> settings = RawValues.map(row.afterWrite(InstanceModel.SETTINGS, stored));
+        String declared = GuestMacAddress.declaredIn(settings);
+        String before = stored == null ? null : GuestMacAddress.declaredIn(InstanceModel.settingsOf(stored));
+        boolean restored = stored != null && InstanceModel.SOFT_DELETE.isTrashed(stored)
+            && row.afterWrite(InstanceModel.DELETED_AT, stored) == null;
+        if (declared == null || declared.equals(before) && !restored) {
+            return;
+        }
+        String field = InstanceModel.SETTINGS.getName() + "." + GuestMacAddress.SETTING;
+        String address = GuestMacAddress.normalized(declared);
+        if (address == null) {
+            throw Violations.ofField(field, declared, HohenheimMicrocopy.VIOLATIONS.of("mac_address_invalid")
+                .withArg("value", declared));
+        }
+        Integer id = stored == null ? null : stored.get(InstanceModel.ID);
+        for (Row other : Models.get(InstanceModel.class).find().all()) {
+            if (!Objects.equals(other.get(InstanceModel.ID), id)
+                    && address.equals(GuestMacAddress.of(InstanceModel.settingsOf(other)))) {
+                throw Violations.ofField(field, declared, HohenheimMicrocopy.VIOLATIONS.of("mac_address_taken")
+                    .withArg("value", declared)
+                    .withArg("name", String.valueOf((Object) other.get(InstanceModel.NAME))));
+            }
         }
     }
 

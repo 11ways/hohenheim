@@ -113,7 +113,20 @@ public enum SpecFeature {
     LOCAL_NETWORK(
         spec -> spec.networkMode() != GuestNetworkMode.HIDDEN,
         spec -> "a guest on its host's local network",
-        "joining the host's local network through its lan_parent is an incus virtual-machine capability");
+        "joining the host's local network through its lan_parent is an incus capability"),
+
+    /** A fixed hardware address on the guest's main NIC, what a LAN router's address reservation keys on. */
+    FIXED_MAC(
+        spec -> spec.macAddress() != null,
+        spec -> "the fixed MAC address " + spec.macAddress(),
+        "a fixed guest MAC address is an incus capability, and a guest given another one loses the address its"
+            + " network reserved for it"),
+
+    /** Containers run inside the guest (Docker inside a system container). */
+    NESTING(
+        InstanceSpec::nesting,
+        spec -> "containers running inside the guest (nesting)",
+        "nesting is an incus system-container capability");
 
     private final @NonNull Predicate<InstanceSpec> requested;
     private final @NonNull Function<InstanceSpec, String> what;

@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.auth;
 
 import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.instance.GuestMacAddress;
 import be.elevenways.hohenheim.instance.GuestNetworkMode;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
@@ -1053,7 +1054,7 @@ public final class TenantWrites {
         // Trashed included, for the reason checkSiteWrite gives.
         Row stored = StoredRows.byId(model, idValue);
         if (stored == null) {
-            refuseOperatorNetworkMode(row);
+            refuseOperatorGuestSettings(row);
             return;
         }
 
@@ -1069,17 +1070,27 @@ public final class TenantWrites {
     }
 
     /**
-     * A tenant's create may not choose an operator-only network mode (a guest on the host's local network); an
-     * update cannot reach it either, since every settings member outside the image keys is frozen to a tenant.
+     * A tenant's create may not choose an operator-only network mode (a guest on the host's local network) nor a fixed
+     * MAC address (one names a guest on that network); an update cannot reach either, since every settings member
+     * outside the image keys is frozen to a tenant.
      *
-     * @throws Violations {@code vm_network_mode_operator} on {@code settings.network_mode}
+     * @throws Violations {@code vm_network_mode_operator} on {@code settings.network_mode} and
+     *         {@code mac_address_operator} on {@code settings.mac_address}, together
      */
-    private static void refuseOperatorNetworkMode(@NonNull Row row) {
+    private static void refuseOperatorGuestSettings(@NonNull Row row) {
         Map<String, Object> settings = RawValues.map(row.get(InstanceModel.SETTINGS.getName()));
+        Violations refused = new Violations();
         GuestNetworkMode mode = GuestNetworkMode.of(settings);
         if (mode.operatorOnly()) {
-            throw Violations.ofField(InstanceModel.SETTINGS.getName() + "." + GuestNetworkMode.SETTING,
-                mode.token(), HohenheimMicrocopy.VIOLATIONS.of("vm_network_mode_operator"));
+            refused.addAll(Violations.ofField(InstanceModel.SETTINGS.getName() + "." + GuestNetworkMode.SETTING,
+                mode.token(), HohenheimMicrocopy.VIOLATIONS.of("vm_network_mode_operator")));
+        }
+        if (GuestMacAddress.operatorOnly(settings)) {
+            refused.addAll(Violations.ofField(InstanceModel.SETTINGS.getName() + "." + GuestMacAddress.SETTING,
+                GuestMacAddress.declaredIn(settings), HohenheimMicrocopy.VIOLATIONS.of("mac_address_operator")));
+        }
+        if (!refused.isEmpty()) {
+            throw refused;
         }
     }
 

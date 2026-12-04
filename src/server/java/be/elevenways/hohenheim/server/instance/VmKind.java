@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.app.PutOnlineGroup;
 import be.elevenways.hohenheim.app.PutOnlineReach;
+import be.elevenways.hohenheim.instance.GuestMacAddress;
 import be.elevenways.hohenheim.instance.GuestNetworkMode;
 import be.elevenways.hohenheim.instance.ImageOrigin;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
@@ -16,7 +17,6 @@ import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.game.GamePackages;
-import be.elevenways.hohenheim.server.incus.IncusLanParent;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.IncusWorkloadType;
@@ -169,6 +169,9 @@ public final class VmKind implements InstanceKindHandler {
      */
     public static final EnumField NETWORK_MODE = SETTINGS_SCHEMA.addField(GuestNetworkMode.field());
 
+    /** The main NIC's fixed hardware address, operator-only like the mode ({@link GuestMacAddress}). */
+    public static final StringField MAC_ADDRESS = SETTINGS_SCHEMA.addField(GuestMacAddress.field());
+
     // A VM is SIZED when it is created, so memory, cores and disk stay visible -- this is
     // the one kind where the ceilings ARE the decision. What folds is the guest half:
     // a first-boot cloud-config nobody pastes while creating, and two image declarations
@@ -177,7 +180,7 @@ public final class VmKind implements InstanceKindHandler {
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.GUEST,
             List.of(CLOUD_INIT.getName(), SECURE_BOOT.getName(), GUEST_AGENT.getName())));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.NETWORK,
-            List.of(NETWORK_MODE.getName())));
+            IncusSpecs.NIC_SETTINGS));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.PORTS,
             List.of(PUBLISHED_PORTS.getName(), SRV_SERVICE.getName(), GAME_PACKAGE.getName())));
     }
@@ -232,6 +235,12 @@ public final class VmKind implements InstanceKindHandler {
         return List.of(PUBLISHED_PORTS.getName(), NETWORK_MODE.getName());
     }
 
+    /** A VM takes another network mode or MAC address by a restart, which replugs its main NIC while it is off. */
+    @Override
+    public @NonNull Object restartBound(@NonNull Map<String, Object> settings) {
+        return IncusSpecs.GuestNic.of(settings);
+    }
+
     /** IncusInstanceRuntime implements ImagePublishSupport (incus publish). */
     @Override
     public boolean supportsTemplateCapture() { return true; }
@@ -251,7 +260,7 @@ public final class VmKind implements InstanceKindHandler {
         // The server NAME travels so the driver can read the DAEMON HOST's kernel, not
         // the controller's -- kernel truth and daemon config are independent facts here.
         return new IncusInstanceRuntime(new HostService().incusClientFor(serverName),
-            Egress.OPEN, IncusWorkloadType.VIRTUAL_MACHINE, serverName, lanParentOf(serverName));
+            Egress.OPEN, IncusWorkloadType.VIRTUAL_MACHINE, serverName, IncusSpecs.lanParentOf(serverName));
     }
 
     @Override
@@ -268,7 +277,6 @@ public final class VmKind implements InstanceKindHandler {
             .secureBoot(secureBoot)
             .guestAgent(guestAgent)
             .publications(publicationsOf(settings))
-            .networkMode(GuestNetworkMode.of(settings))
             .binds(InstanceVolumes.declaredMounts(instanceId))
             .build();
     }
@@ -316,34 +324,15 @@ public final class VmKind implements InstanceKindHandler {
     }
 
     /**
-     * Refuse a host that cannot put a guest on its local network when the settings ask for it: one with no
-     * {@code lan_parent}, or one whose daemon does not admit it (IncusLanParent.admit, the rule the driver applies);
-     * and one without a quota-capable volume root for a guest that declares a folder.
+     * Refuse a host that cannot put a guest on its local network when the settings ask for it
+     * ({@link IncusSpecs#requireLanPlaceable}), and one without a quota-capable volume root for a guest that declares a
+     * folder.
      */
     @Override
     public void requirePlaceableOn(@NonNull String serverName, @NonNull Map<String, Object> settings,
                                    boolean declaresVolumes) {
         InstanceKindHandler.requireFolderStorageWhenDeclared(serverName, this.getLabel(), declaresVolumes);
-        if (GuestNetworkMode.of(settings).carriesIsolationAcl()) {
-            return;
-        }
-        String parent = lanParentOf(serverName);
-        if (parent == null) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("vm_lan_no_parent").withArg("name", serverName));
-        }
-        try {
-            IncusLanParent.admit(new HostService().incusClientFor(serverName), parent);
-        } catch (IOException | RuntimeException unusable) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("vm_lan_parent_unusable")
-                .withArg("name", serverName).withArg("parent", parent));
-        }
-    }
-
-    /** @return the host's declared LAN parent, or null when it declares none */
-    private static @Nullable String lanParentOf(@NonNull String serverName) {
-        Row server = Models.get(HostModel.class).findByName(serverName);
-        String parent = server == null ? null : server.get(HostModel.LAN_PARENT);
-        return parent == null || parent.isBlank() ? null : parent.trim();
+        IncusSpecs.requireLanPlaceable(serverName, settings);
     }
 
     /**

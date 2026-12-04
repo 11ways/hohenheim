@@ -8788,6 +8788,18 @@
     "text": "Alleen een beheerder kan een machine op het lokale netwerk zetten",
     "scope": "violations"
   },
+  "mac_address_operator": {
+    "text": "Alleen een beheerder kan een machine een vast MAC-adres geven",
+    "scope": "violations"
+  },
+  "mac_address_invalid": {
+    "text": "{$value} is geen MAC-adres dat een netwerkkaart kan dragen: schrijf zes paren hexadecimale cijfers gescheiden door dubbele punten, zoals BC:24:11:12:34:56, met een even eerste paar",
+    "scope": "violations"
+  },
+  "mac_address_taken": {
+    "text": "MAC-adres {$value} hoort al bij {$name}; twee machines delen er nooit een",
+    "scope": "violations"
+  },
   "database_container": [
     {
       "text": "Databasecontainer",
@@ -19835,7 +19847,27 @@
     },
     {
       "scope": "help",
-      "text": "Verborgen achter de host (het bereikt het internet, en van buiten de host bereiken alleen de gepubliceerde poorten het), of op het lokale netwerk zoals een Proxmox-VM: het krijgt een adres van dat netwerk en alles daarop bereikt de machine. Alleen op een host met een interface naar het lokale netwerk; via een fysieke uplink (macvlan) kan de machine de eigen host niet bereiken."
+      "text": "Verborgen achter de host (het bereikt het internet, en van buiten de host bereiken alleen de gepubliceerde poorten het), of op het lokale netwerk zoals een Proxmox-gast: het krijgt een adres van dat netwerk en alles daarop bereikt de machine. Alleen op een host met een interface naar het lokale netwerk; via een fysieke uplink (macvlan) kan de machine de eigen host niet bereiken. Wijzigt u dit terwijl de machine draait, dan herstart ze."
+    }
+  ],
+  "mac_address": [
+    {
+      "scope": "hohenheim_field",
+      "text": "MAC-adres"
+    },
+    {
+      "scope": "help",
+      "text": "Het vaste hardwareadres van de netwerkkaart, zoals BC:24:11:12:34:56. Behoudt u het adres dat een gast op Proxmox had, dan blijft de adresreservering op de router werken. Laat u het leeg, dan kiest de host er een en houdt dat vast. Wijzigt u het terwijl de machine draait, dan herstart ze."
+    }
+  ],
+  "nesting": [
+    {
+      "scope": "hohenheim_field",
+      "text": "Containers binnenin draaien (nesting)"
+    },
+    {
+      "scope": "help",
+      "text": "Laat deze container zelf containers draaien, zoals Docker, net als de nesting-functie van een Proxmox-container. Wijzigt u dit terwijl de container draait, dan herstart ze."
     }
   ],
   "network_reach": {

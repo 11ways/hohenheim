@@ -5,10 +5,23 @@ import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.zenit.cms.server.panel.PartsWrites;
 import be.elevenways.hohenheim.server.cms.InstanceParts;
+import be.elevenways.hohenheim.instance.GuestMacAddress;
+import be.elevenways.hohenheim.instance.GuestNetworkMode;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.server.docker.ContainerHardening;
+import be.elevenways.hohenheim.server.docker.OwnerLabels;
+import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.host.HostPreflight;
+import be.elevenways.hohenheim.server.incus.IncusClient;
+import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceResize;
+import be.elevenways.hohenheim.server.instance.InstanceResize.Apply;
+import be.elevenways.hohenheim.server.instance.SystemContainerKind;
+import be.elevenways.hohenheim.server.runtime.Egress;
+import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
+import be.elevenways.hohenheim.server.runtime.IncusWorkloadType;
+import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.protoblast.common.time.Now;
@@ -20,28 +33,33 @@ import be.elevenways.zenit.common.security.AccessContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * A resource-ceiling resize REACHES THE DAEMON: saving a new memory or CPU limit on a
- * running workload recreates its container, the way the database tier already did.
+ * A saved change REACHES THE LIVE WORKLOAD: a new memory or CPU limit is applied to a running one (made anew where
+ * its runtime stamps ceilings at create, in place where it updates them), and a setting its kind takes only by a
+ * restart (a system container's network mode, MAC address and nesting) restarts it.
  *
  * AIDEV-NOTE: the defect this pins was silent by construction. The save persisted the
  * setting and moved BOTH ledgers -- the host budget and the owner budget, through the
  * write hooks -- while {@code HostConfig.Memory} kept the old number until somebody
  * pressed Restart, so every surface said the resize had happened and only the cgroup
  * disagreed. Proven on production robbedoes 2026-09-01. The assertion that matters is
- * therefore never "the row saved": it is that the recreate was ASKED FOR, which is what
+ * therefore never "the row saved": it is that the apply was ASKED FOR, which is what
  * the seam below records.
  *
- * No daemon is contacted: the recreate lane is replaced, so what is under test is the
- * DECISION and its wiring, not Docker.
+ * No real daemon is contacted: the apply lane is replaced, so what is under test is the DECISION and its wiring, and
+ * the Incus in-place lane runs against the fake daemon; IncusGuestOptionsLiveTest proves it on real Incus.
  */
 class InstanceResizeTest {
 
@@ -50,12 +68,13 @@ class InstanceResizeTest {
 
     private static final String PREFIX = "resize-";
     private static final String DOCKER_KIND = "hohenheim:docker_container";
+    private static final String SYSTEM_KIND = "hohenheim:system_container";
+    private static final InstanceKindHandler SYSTEM_CONTAINER = new SystemContainerKind();
 
     private static SqlDatasource datasource;
 
-    private final List<Integer> recreated = new ArrayList<>();
+    private final List<String> applied = new ArrayList<>();
     private final List<Integer> instances = new ArrayList<>();
-    private int host;
 
     /** Its OWN database: a neighbour's live rows would move the budget this places against. */
     @BeforeAll
@@ -65,68 +84,132 @@ class InstanceResizeTest {
 
     @AfterEach
     void cleanUp() {
-        InstanceResize.resetRecreaterForTesting();
+        InstanceResize.resetApplierForTesting();
         Db.run(datasource, () -> {
             for (Integer id : this.instances) {
                 HardDeletes.byId(Models.get(InstanceModel.class), id);
             }
         });
         this.instances.clear();
-        this.recreated.clear();
+        this.applied.clear();
+    }
+
+    /** One row per save: what it asks of the workload its stored status and its kind's restart-bound reading say. */
+    static Stream<Arguments> saves() {
+        Map<String, Object> mac = with(limits(512, null), GuestMacAddress.SETTING, "bc:24:11:00:00:01");
+        return Stream.of(
+            Arguments.of("unchanged ceiling", limits(512, null), limits(512, null), InstanceModel.STATUS_RUNNING,
+                SYSTEM_CONTAINER, Apply.NONE),
+            Arguments.of("moved memory", limits(512, null), limits(1024, null), InstanceModel.STATUS_RUNNING,
+                SYSTEM_CONTAINER, Apply.CEILINGS),
+            Arguments.of("moved cpu", limits(512, null), limits(512, 1.5), InstanceModel.STATUS_RUNNING,
+                SYSTEM_CONTAINER, Apply.CEILINGS),
+            Arguments.of("moved memory, stopped", limits(512, null), limits(1024, null),
+                InstanceModel.STATUS_STOPPED, SYSTEM_CONTAINER, Apply.NONE),
+            Arguments.of("nesting on", limits(512, null), with(limits(512, null), "nesting", true),
+                InstanceModel.STATUS_RUNNING, SYSTEM_CONTAINER, Apply.RESTART),
+            Arguments.of("MAC and memory: the restart wins", limits(512, null),
+                with(limits(1024, null), GuestMacAddress.SETTING, "bc:24:11:00:00:01"),
+                InstanceModel.STATUS_RUNNING, SYSTEM_CONTAINER, Apply.RESTART),
+            Arguments.of("absent MAC echoed blank", limits(512, null),
+                with(limits(512, null), GuestMacAddress.SETTING, ""), InstanceModel.STATUS_RUNNING,
+                SYSTEM_CONTAINER, Apply.NONE),
+            Arguments.of("an absent key and its default are one value", limits(512, null),
+                with(with(limits(1024, null), GuestNetworkMode.SETTING, GuestNetworkMode.HIDDEN.token()),
+                    "nesting", false), InstanceModel.STATUS_RUNNING, SYSTEM_CONTAINER, Apply.CEILINGS),
+            Arguments.of("the same MAC in capitals and spaces", mac,
+                with(limits(512, null), GuestMacAddress.SETTING, " BC:24:11:00:00:01 "),
+                InstanceModel.STATUS_RUNNING, SYSTEM_CONTAINER, Apply.NONE),
+            Arguments.of("the same MAC with dashes", mac,
+                with(limits(512, null), GuestMacAddress.SETTING, "bc-24-11-00-00-01"),
+                InstanceModel.STATUS_RUNNING, SYSTEM_CONTAINER, Apply.NONE),
+            Arguments.of("nesting on, stopped", limits(512, null), with(limits(512, null), "nesting", true),
+                InstanceModel.STATUS_STOPPED, SYSTEM_CONTAINER, Apply.NONE),
+            Arguments.of("nesting on, a kind without restart-bound settings", limits(512, null),
+                with(limits(512, null), "nesting", true), InstanceModel.STATUS_RUNNING, null, Apply.NONE));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("saves")
+    void aSaveAsksOfTheLiveWorkloadOnlyWhatMoved(String save, Map<String, Object> before, Map<String, Object> after,
+                                                 String storedStatus, InstanceKindHandler kind, Apply expected) {
+        assertThat(InstanceResize.applyOf(before, after, storedStatus, kind)).as(save).isEqualTo(expected);
     }
 
     @Test
-    void aCeilingChangeOnALiveWorkloadRecreatesItAndOnlyThen() {
-        InstanceResize.setRecreaterForTesting(this.recreated::add);
+    void aSavedChangeReachesALiveWorkloadAndOnlyThen() throws Exception {
+        InstanceResize.setApplierForTesting((apply, id) -> this.applied.add(apply + " " + id));
         Db.run(datasource, () -> {
-            this.host = host();
+            int dockerHost = host("docker", HostModel.RUNTIME_DOCKER);
+            int incusHost = host("incus", HostModel.RUNTIME_INCUS);
 
-            // 1. THE DECISION, in isolation: only a moved ceiling on a LIVE workload can
-            //    need a recreate. An unchanged ceiling must not bounce a workload just
-            //    because the operator pressed Save -- a recreate drops every connection.
-            assertThat(InstanceResize.requiresRecreate(limits(512, null), limits(512, null),
-                    InstanceModel.STATUS_RUNNING))
-                .as("step 1: an unchanged ceiling is a no-op").isFalse();
-            assertThat(InstanceResize.requiresRecreate(limits(512, null), limits(1024, null),
-                    InstanceModel.STATUS_RUNNING))
-                .as("step 1: a moved memory ceiling needs the container back").isTrue();
-            assertThat(InstanceResize.requiresRecreate(limits(512, null), limits(512, 1.5),
-                    InstanceModel.STATUS_RUNNING))
-                .as("step 1: so does a moved CPU ceiling").isTrue();
-            assertThat(InstanceResize.requiresRecreate(limits(512, null), limits(1024, null),
-                    InstanceModel.STATUS_STOPPED))
-                .as("step 1: a stopped workload has no container carrying the old ceiling")
-                .isFalse();
+            // 1. The decision itself is the table above (aSaveAsksOfTheLiveWorkloadOnlyWhatMoved).
 
             // 2. THE WIRING, through the real admin surface: a running workload resized on
-            //    the form persists the new ceiling AND asks for the recreate.
-            int running = save(workload("running", 512, InstanceModel.STATUS_RUNNING));
-            update(running, 1024);
-            assertThat(this.recreated)
-                .as("step 2: the resize asked for exactly this workload's recreate")
-                .containsExactly(running);
+            //    the form persists the new ceiling AND asks for it to be applied.
+            int running = save(workload("running", DOCKER_KIND, dockerHost, limits(512, null),
+                InstanceModel.STATUS_RUNNING));
+            update(running, limits(1024, null));
+            assertThat(this.applied).as("step 2: the resize asked for exactly this workload's ceilings")
+                .containsExactly("CEILINGS " + running);
             assertThat(memoryOf(running))
                 .as("step 2: and the new ceiling really landed on the record").isEqualTo(1024);
 
             // 3. FALSIFICATION: a save that moves something OTHER than the ceilings must
-            //    not recreate anything. Without this the test would pass on a resource that
+            //    not apply anything. Without this the test would pass on a resource that
             //    redeployed on every save, which is the opposite defect.
-            this.recreated.clear();
+            this.applied.clear();
             Row renamed = Models.get(InstanceModel.class).findById(running);
             write(renamed, Map.of(InstanceModel.NAME.getName(), PREFIX + "running-renamed"));
-            assertThat(this.recreated)
-                .as("step 3: a rename is not a resize -- nothing was bounced").isEmpty();
+            assertThat(this.applied).as("step 3: a rename is not a resize -- nothing was bounced").isEmpty();
 
             // 4. A STOPPED workload's resize persists and stays stopped: the next start
             //    reads the stored settings anyway, so bringing it up would be a resize
             //    silently becoming a deploy.
-            int stopped = save(workload("stopped", 512, InstanceModel.STATUS_STOPPED));
-            update(stopped, 256);
-            assertThat(this.recreated)
-                .as("step 4: a stopped workload is not started by a resize").isEmpty();
+            int stopped = save(workload("stopped", DOCKER_KIND, dockerHost, limits(512, null),
+                InstanceModel.STATUS_STOPPED));
+            update(stopped, limits(256, null));
+            assertThat(this.applied).as("step 4: a stopped workload is not started by a resize").isEmpty();
             assertThat(memoryOf(stopped))
                 .as("step 4: but its new ceiling is stored for the next start").isEqualTo(256);
+
+            // 5. A running system container stored before its network settings existed (no keys at all), saved by
+            //    the form, which posts the defaults with a new ceiling: the ceilings alone are asked for. Turning
+            //    nesting on and fixing a MAC asks for the restart that converges both while it is off (the restart
+            //    itself is IncusGuestOptionsLiveTest step 4).
+            int container = save(workload("lxc", SYSTEM_KIND, incusHost, limits(512, null),
+                InstanceModel.STATUS_RUNNING));
+            update(container, with(with(with(limits(768, null), GuestNetworkMode.SETTING,
+                GuestNetworkMode.HIDDEN.token()), "nesting", false), GuestMacAddress.SETTING, ""));
+            Map<String, Object> carried = with(with(limits(1024, null), "nesting", true),
+                GuestMacAddress.SETTING, "BC:24:11:AA:00:05");
+            update(container, carried);
+            assertThat(this.applied).as("step 5: the defaults restart nothing; nesting and a MAC ask for a restart")
+                .containsExactly("CEILINGS " + container, "RESTART " + container);
         });
+
+        // 6. THE RUNTIME'S FACT: an Incus system container updates ceilings in place; a VM is not claimed (not
+        //    measured) and keeps the deploy lane.
+        FakeIncusTransport daemon = new FakeIncusTransport();
+        IncusInstanceRuntime lxc = new IncusInstanceRuntime(new IncusClient(daemon), Egress.OPEN,
+            IncusWorkloadType.CONTAINER, null, null);
+        assertThat(lxc.updatesCeilingsInPlace()).as("step 6: a system container").isTrue();
+        assertThat(new IncusInstanceRuntime(new IncusClient(daemon), Egress.OPEN,
+                IncusWorkloadType.VIRTUAL_MACHINE, null, null).updatesCeilingsInPlace())
+            .as("step 6: a virtual machine").isFalse();
+
+        // 7. The in-place lane writes the ceiling keys and nothing else: nesting and the NIC stay as they are, and a
+        //    fractional core count is a time quota (a percentage would only be a weight).
+        InstanceSpec before = containerSpec(new ResourceLimits(512, 1.0, null));
+        lxc.create(before);
+        Object nic = devicesOf(daemon, before.handle()).get("eth0");
+        lxc.updateCeilings(containerSpec(new ResourceLimits(1024, 1.5, null)));
+        Map<String, Object> config = configOf(daemon, before.handle());
+        assertThat(config).as("step 7: the new memory ceiling").containsEntry("limits.memory", "1024MiB")
+            .as("step 7: a hard quota of one and a half cores").containsEntry("limits.cpu.allowance", "150ms/100ms")
+            .as("step 7: the whole-core key is gone").doesNotContainKey("limits.cpu")
+            .as("step 7: nesting untouched").containsEntry("security.nesting", "true");
+        assertThat(devicesOf(daemon, before.handle()).get("eth0")).as("step 7: the NIC untouched").isEqualTo(nic);
     }
 
     // -- helpers --------------------------------------------------------------
@@ -143,28 +226,40 @@ class InstanceResizeTest {
         return settings;
     }
 
-    private int host() {
+    private static Map<String, Object> with(Map<String, Object> settings, String key, Object value) {
+        Map<String, Object> copy = new LinkedHashMap<>(settings);
+        copy.put(key, value);
+        return copy;
+    }
+
+    private static InstanceSpec containerSpec(ResourceLimits limits) {
+        return InstanceSpec.builder(PREFIX + "inplace", "debian/12", limits,
+                new ContainerHardening.Profile("fake", List.of()), OwnerLabels.of(InstanceModel.MODEL_ID, 4721))
+            .nesting(true).build();
+    }
+
+    private int host(String name, String runtime) {
         Row row = Models.get(HostModel.class).createEmptyRow();
-        row.set(HostModel.NAME, PREFIX + "host");
-        row.set(HostModel.RUNTIME, HostModel.RUNTIME_DOCKER);
+        row.set(HostModel.NAME, PREFIX + name);
+        row.set(HostModel.RUNTIME, runtime);
         row.set(HostModel.MODE, HostModel.MODE_LOCAL);
         row.set(HostModel.ADMISSION, HostModel.ADMISSION_ADMITTED);
         row.set(HostModel.POSTURE, HostModel.POSTURE_SHARED_CONTAINER);
         Models.get(HostModel.class).save(row);
         HostFixtures.acknowledgePosture(row);
-        HostPreflight.store(PREFIX + "host", new HostPreflight.Report(
+        HostPreflight.store(PREFIX + name, new HostPreflight.Report(
             List.of(new HostPreflight.Check("daemon", HostPreflight.STATUS_PASS, true, "ok")),
             Map.of(HostPreflight.MEM_TOTAL_FACT, 65536L * 1024 * 1024),
             true, Now.instant(), null));
         return row.get(HostModel.ID);
     }
 
-    private Row workload(String name, Integer memoryMb, String status) {
+    private Row workload(String name, String kind, int host, Map<String, Object> settings, String status) {
         Row row = Models.get(InstanceModel.class).createEmptyRow();
         row.set(InstanceModel.NAME, PREFIX + name);
-        row.set(InstanceModel.KIND, DOCKER_KIND);
-        row.set(InstanceModel.SETTINGS, limits(memoryMb, null));
-        row.set(InstanceModel.HOST_ID, this.host);
+        row.set(InstanceModel.KIND, kind);
+        row.set(InstanceModel.SETTINGS, settings);
+        row.set(InstanceModel.HOST_ID, host);
         row.set(InstanceModel.STATUS, status);
         return row;
     }
@@ -176,13 +271,13 @@ class InstanceResizeTest {
         return id;
     }
 
-    /** The resize as the admin form performs it: the stored row plus the submitted values. */
-    private void update(int instanceId, int memoryMb) {
+    /** The save as the admin form performs it: the stored row plus the submitted settings. */
+    private void update(int instanceId, Map<String, Object> settings) {
         write(Models.get(InstanceModel.class).findById(instanceId),
-            Map.of(InstanceModel.SETTINGS.getName(), limits(memoryMb, null)));
+            Map.of(InstanceModel.SETTINGS.getName(), settings));
     }
 
-    /** The admin entry's update, inside one transaction as the panel's write runs it, so the recreate waits for it. */
+    /** The admin entry's update, inside one transaction as the panel's write runs it, so the apply waits for it. */
     private static void write(Row existing, Map<String, Object> values) {
         Models.get(InstanceModel.class).getResolvedDatasource().withTransaction(transaction ->
             PartsWrites.updateRow(InstanceParts.admin(), existing, values, AccessContext.anonymous()));
@@ -193,5 +288,15 @@ class InstanceResizeTest {
         return row.get(InstanceModel.SETTINGS) instanceof Map<?, ?> settings
             && settings.get("memory_limit_mb") instanceof Number number
                 ? number.intValue() : null;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> devicesOf(FakeIncusTransport daemon, String handle) {
+        return (Map<String, Object>) daemon.instances.get(handle).get("devices");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> configOf(FakeIncusTransport daemon, String handle) {
+        return (Map<String, Object>) daemon.instances.get(handle).get("config");
     }
 }

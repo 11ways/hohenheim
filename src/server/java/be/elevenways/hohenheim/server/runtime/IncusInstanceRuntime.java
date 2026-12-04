@@ -178,7 +178,8 @@ public final class IncusInstanceRuntime
      */
     public static final Set<SpecFeature> FEATURES = Collections.unmodifiableSet(EnumSet.of(
         SpecFeature.CLOUD_INIT, SpecFeature.ROOT_DISK_SIZE, SpecFeature.BANDWIDTH_LIMIT,
-        SpecFeature.PREPARED_IMAGE, SpecFeature.INSTALL_MEDIA, SpecFeature.RUN_USER, SpecFeature.LOCAL_NETWORK));
+        SpecFeature.PREPARED_IMAGE, SpecFeature.INSTALL_MEDIA, SpecFeature.RUN_USER, SpecFeature.LOCAL_NETWORK,
+        SpecFeature.FIXED_MAC, SpecFeature.NESTING));
 
     @Override
     public @NonNull String create(@NonNull InstanceSpec spec) throws IOException {
@@ -191,6 +192,12 @@ public final class IncusInstanceRuntime
         // offered as a terminal, "ephemeral" tmpfs data landing on the pool, a health gate
         // nobody evaluates, a working-directory override): see SpecFeature.
         SpecFeature.requireSupported(spec, FEATURES, "incus");
+        // Nesting is the system container's switch; a VM runs whatever it likes under its own kernel and the daemon
+        // has no such key for it, so a VM spec asking for it is refused rather than silently dropped.
+        if (spec.nesting() && this.type != IncusWorkloadType.CONTAINER) {
+            throw new IOException("REFUSED to create '" + spec.handle() + "': nesting is a system container's"
+                + " setting, and a " + this.type.apiType() + " has no such switch.");
+        }
         // The shared isolation ACL, VERIFIED in the daemon, BEFORE any instance is created
         // on it -- an Incus host whose ACL support does not really enforce refuses here,
         // never at the point where a tenant container is already running unisolated.
@@ -305,6 +312,41 @@ public final class IncusInstanceRuntime
         this.devices.resizeRootDisk(spec, sizeGb);
     }
 
+    // -- ceilings ---------------------------------------------------------------
+
+    /**
+     * A system container takes new memory and cpu ceilings while it runs: measured on daystrom 2026-12-04, a
+     * {@code limits.memory} and {@code limits.cpu} change on a running container moved its cgroup at once with its
+     * process ids and uptime unchanged. A VM is not claimed: memory and cpu hotplug of a running VM were not measured,
+     * so it keeps the deploy lane.
+     */
+    @Override
+    public boolean updatesCeilingsInPlace() {
+        return this.type == IncusWorkloadType.CONTAINER;
+    }
+
+    /**
+     * Write exactly the ceiling keys of the running container, read them back and refuse when the daemon did not
+     * keep them; nothing else of its definition is touched, so no device is replugged and nothing restarts.
+     */
+    @Override
+    public void updateCeilings(@NonNull InstanceSpec spec) throws IOException {
+        this.incus.editInstance(spec.handle(), (config, devices) ->
+            IncusDefinitions.applyCeilings(spec.limits(), config));
+        Map<String, Object> wanted = new LinkedHashMap<>();
+        IncusDefinitions.applyLimits(spec.limits(), wanted);
+        Object config = this.incus.instance(spec.handle()).get("config");
+        Map<?, ?> held = config instanceof Map<?, ?> map ? map : Map.of();
+        for (String key : IncusDefinitions.CEILING_KEYS) {
+            Object want = wanted.get(key);
+            Object got = held.get(key);
+            if (want == null ? got != null : !String.valueOf(want).equals(String.valueOf(got))) {
+                throw new IOException("REFUSED to report new ceilings for '" + spec.handle() + "': the daemon"
+                    + " holds " + key + "=" + got + " where " + want + " was written.");
+            }
+        }
+    }
+
     /**
      * Isolation AND the declared bandwidth ceiling, read back from the same instance
      * document -- one GET, so the rate check costs nothing on top of the ACL check.
@@ -360,12 +402,15 @@ public final class IncusInstanceRuntime
     void applyNetworkDevices(@NonNull InstanceSpec spec, @NonNull Map<String, Object> devices) throws IOException {
         if (!spec.networkMode().carriesIsolationAcl()) {
             requireNothingPublished(spec);
-            devices.put(IncusNetworkPolicy.NIC, lan(spec).device(spec.networkLimitMbit()));
+            Map<String, Object> nic = lan(spec).device(spec.networkLimitMbit());
+            IncusDefinitions.applyMacAddress(spec, nic);
+            devices.put(IncusNetworkPolicy.NIC, nic);
             IncusPublishedPorts.apply(spec, null, devices);
             return;
         }
         String network = IncusDefinitions.managedNetworkName(this.incus);
         Map<String, Object> nic = this.policy.nicDevice(network, this.egress, spec.networkLimitMbit());
+        IncusDefinitions.applyMacAddress(spec, nic);
         String guest = spec.publications().isEmpty() ? null
             : IncusPublishedPorts.guestAddress(this.incus, network, spec.handle(), devices.get(IncusNetworkPolicy.NIC));
         if (guest != null) {
@@ -399,6 +444,9 @@ public final class IncusInstanceRuntime
             nic.putAll(IncusPublishedPorts.importedNic(spec.publications().isEmpty() ? null
                 : IncusPublishedPorts.guestAddress(this.incus, network, spec.handle(), null)));
         }
+        IncusDefinitions.applyMacAddress(spec, device);
+        // An address the export pinned and this spec does not declare is unset: the source may still hold it.
+        nic.put(IncusDefinitions.HWADDR_KEY, "");
         device.forEach((key, value) -> {
             if (!"type".equals(key)) {
                 nic.put(key, String.valueOf(value));
@@ -665,7 +713,7 @@ public final class IncusInstanceRuntime
     @Override
     public @NonNull StatsFeed openStats(@NonNull String handle) throws IOException {
         Map<String, Object> config = RawValues.mapOrNull(this.incus.instance(handle).get("expanded_config"));
-        Object limit = config == null ? null : config.get("limits.cpu");
+        Object limit = config == null ? null : config.get(IncusDefinitions.CPU_LIMIT_KEY);
         int cores;
         if (limit instanceof String text && text.matches("\\d+")) {
             cores = Integer.parseInt(text);

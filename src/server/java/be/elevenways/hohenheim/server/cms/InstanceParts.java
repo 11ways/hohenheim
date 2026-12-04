@@ -973,11 +973,11 @@ public final class InstanceParts {
     }
 
     /**
-     * THE resize: a save that moves {@code memory_limit_mb} or {@code cpu_limit} on a LIVE workload recreates its
-     * container, because a cgroup ceiling is stamped at create; {@link InstanceResize} owns the decision.
+     * THE resize: a save that moves {@code memory_limit_mb} or {@code cpu_limit}, or a setting its kind takes only by
+     * a restart, on a LIVE workload brings that change to it; {@link InstanceResize} owns the decision.
      *
      * AIDEV-NOTE: the submitted values are already applied to the row, so the BEFORE state is the stored row, read
-     * here inside the panel's write transaction; the recreate waits for that transaction's commit. A configuration
+     * here inside the panel's write transaction; the apply waits for that transaction's commit. A configuration
      * save never carries the operation-owned columns ({@code InstanceModel.prepareConfigurationSave}).
      *
      * @param stored the record as stored before this save, null when it is gone
@@ -986,8 +986,9 @@ public final class InstanceParts {
         Integer instanceId = save.row().get(InstanceModel.ID);
         InstanceModel.prepareConfigurationSave(save.row());
         if (instanceId != null && stored != null) {
-            InstanceResize.recreateAfterCommit(instanceId, InstanceResize.settingsOf(stored),
-                InstanceResize.settingsOf(save.row()), stored.get(InstanceModel.STATUS));
+            InstanceResize.applyAfterCommit(instanceId, stored.get(InstanceModel.KIND),
+                InstanceResize.settingsOf(stored), InstanceResize.settingsOf(save.row()),
+                stored.get(InstanceModel.STATUS));
         }
     }
 

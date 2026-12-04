@@ -8798,6 +8798,18 @@
     "text": "Only an operator can put a machine on the local network",
     "scope": "violations"
   },
+  "mac_address_operator": {
+    "text": "Only an operator can give a machine a fixed MAC address",
+    "scope": "violations"
+  },
+  "mac_address_invalid": {
+    "text": "{$value} is no MAC address a network card can carry: write six pairs of hexadecimal digits separated by colons, such as BC:24:11:12:34:56, whose first pair is even",
+    "scope": "violations"
+  },
+  "mac_address_taken": {
+    "text": "MAC address {$value} already belongs to {$name}; two machines never share one",
+    "scope": "violations"
+  },
   "database_engine_unknown": {
     "text": "Unknown database engine {$engine}",
     "scope": "violations"
@@ -19835,7 +19847,27 @@
     },
     {
       "scope": "help",
-      "text": "Hidden behind its host (it reaches the internet, and from outside its host only its published ports reach it), or on the local network like a Proxmox VM: it takes an address from that network and anything on it reaches the machine. Only on a host with a local network interface; through a physical uplink (macvlan) the machine cannot reach its own host."
+      "text": "Hidden behind its host (it reaches the internet, and from outside its host only its published ports reach it), or on the local network like a Proxmox guest: it takes an address from that network and anything on it reaches the machine. Only on a host with a local network interface; through a physical uplink (macvlan) the machine cannot reach its own host. Changing it on a running machine restarts it."
+    }
+  ],
+  "mac_address": [
+    {
+      "scope": "hohenheim_field",
+      "text": "MAC address"
+    },
+    {
+      "scope": "help",
+      "text": "The fixed hardware address of its network card, such as BC:24:11:12:34:56. Keep the address a guest had on Proxmox and the router's address reservation for it keeps working. Leave it empty and its host picks one and keeps it. Changing it on a running machine restarts it."
+    }
+  ],
+  "nesting": [
+    {
+      "scope": "hohenheim_field",
+      "text": "Run containers inside (nesting)"
+    },
+    {
+      "scope": "help",
+      "text": "Lets this container run containers of its own, such as Docker, like the nesting feature of a Proxmox container. Changing it on a running container restarts it."
     }
   ],
   "network_reach": {

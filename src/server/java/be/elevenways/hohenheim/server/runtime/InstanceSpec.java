@@ -102,6 +102,10 @@ import java.util.Map;
  * @param networkMode   how the guest's main NIC is attached: hidden behind its host's isolating bridge, or on the
  *                      host's local network through its admitted {@code lan_parent}; a driver without that mode
  *                      refuses it by name
+ * @param macAddress    the fixed hardware address of the guest's main NIC (lower case, colon separated), or null to
+ *                      let the daemon mint one and keep it; a driver that cannot pin one refuses it by name
+ * @param nesting       whether the guest may run containers of its own (Docker inside a system container); a driver
+ *                      or flavour that cannot nest refuses it by name
  */
 public record InstanceSpec(@NonNull String handle,
                            @NonNull String image,
@@ -126,7 +130,9 @@ public record InstanceSpec(@NonNull String handle,
                            boolean tty,
                            @Nullable String workdir,
                            @Nullable String home,
-                           @NonNull GuestNetworkMode networkMode) {
+                           @NonNull GuestNetworkMode networkMode,
+                           @Nullable String macAddress,
+                           boolean nesting) {
 
     /**
      * Every collection component is defensively copied, so a caller that keeps mutating the
@@ -219,6 +225,8 @@ public record InstanceSpec(@NonNull String handle,
         private @Nullable String workdir;
         private @Nullable String home;
         private @NonNull GuestNetworkMode networkMode = GuestNetworkMode.HIDDEN;
+        private @Nullable String macAddress;
+        private boolean nesting;
 
         private Builder(@NonNull String handle, @NonNull String image,
                         @NonNull ResourceLimits limits,
@@ -338,13 +346,25 @@ public record InstanceSpec(@NonNull String handle,
             return this;
         }
 
+        /** The fixed address of the main NIC, as GuestMacAddress spells it; null lets the daemon pick one. */
+        public @NonNull Builder macAddress(@Nullable String macAddress) {
+            this.macAddress = macAddress;
+            return this;
+        }
+
+        /** Whether the guest may run containers of its own. */
+        public @NonNull Builder nesting(boolean nesting) {
+            this.nesting = nesting;
+            return this;
+        }
+
         public @NonNull InstanceSpec build() {
             return new InstanceSpec(this.handle, this.image, this.command, this.env,
                 this.volumes, this.binds, this.publications, this.limits, this.hardening,
                 this.ownerLabels, this.cloudInitUserData, this.imageFingerprint,
                 this.imageOrigin, this.secureBoot, this.guestAgent, this.tmpfs,
                 this.healthCheck, this.rootDiskGb, this.networkLimitMbit, this.runUser,
-                this.tty, this.workdir, this.home, this.networkMode);
+                this.tty, this.workdir, this.home, this.networkMode, this.macAddress, this.nesting);
         }
     }
 
@@ -374,7 +394,8 @@ public record InstanceSpec(@NonNull String handle,
             this.binds, List.copyOf(claimed), this.limits, this.hardening,
             this.ownerLabels, this.cloudInitUserData, this.imageFingerprint, this.imageOrigin,
             this.secureBoot, this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
-            this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode);
+            this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
+            this.macAddress, this.nesting);
     }
 
     /** A copy carrying the record's pinned resolved image identity. */
@@ -383,7 +404,8 @@ public record InstanceSpec(@NonNull String handle,
             this.binds, this.publications, this.limits, this.hardening, this.ownerLabels,
             this.cloudInitUserData, fingerprint, this.imageOrigin, this.secureBoot,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
-            this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode);
+            this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
+            this.macAddress, this.nesting);
     }
 
     /** A copy made from this image instead: an image id the daemon holds, which a create never pulls. */
@@ -392,7 +414,8 @@ public record InstanceSpec(@NonNull String handle,
             this.binds, this.publications, this.limits, this.hardening, this.ownerLabels,
             this.cloudInitUserData, this.imageFingerprint, this.imageOrigin, this.secureBoot,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
-            this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode);
+            this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
+            this.macAddress, this.nesting);
     }
 
     /**
@@ -404,7 +427,8 @@ public record InstanceSpec(@NonNull String handle,
             this.binds, this.publications, this.limits, this.hardening, this.ownerLabels,
             this.cloudInitUserData, this.imageFingerprint, this.imageOrigin, this.secureBoot,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
-            this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode);
+            this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
+            this.macAddress, this.nesting);
     }
 
     /**
@@ -417,7 +441,8 @@ public record InstanceSpec(@NonNull String handle,
             this.binds, List.of(), this.limits, this.hardening, this.ownerLabels,
             this.cloudInitUserData, this.imageFingerprint, this.imageOrigin, this.secureBoot,
             this.guestAgent, this.tmpfs, null, this.rootDiskGb,
-            this.networkLimitMbit, this.runUser, false, this.workdir, this.home, this.networkMode);
+            this.networkLimitMbit, this.runUser, false, this.workdir, this.home, this.networkMode,
+            this.macAddress, this.nesting);
     }
 
     private static @NonNull List<PortPublication> listOf(@Nullable PortPublication one) {

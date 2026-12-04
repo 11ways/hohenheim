@@ -535,6 +535,18 @@ public interface InstanceKindHandler extends InstanceKindInfo {
     }
 
     /**
+     * What of {@code settings} a RUNNING workload of this kind takes only by a restart, as the kind reads it.
+     *
+     * AIDEV-NOTE: a save whose answer differs from the stored row's restarts a live workload ({@link InstanceResize}),
+     * so the setting never waits on a restart nobody knows is owed; their help says so. It is the setting's MEANING
+     * (an absent key and its default, a MAC in another case are one value), so a save that changes nothing about the
+     * guest never restarts it. Null: nothing of this kind's needs a restart.
+     */
+    default @Nullable Object restartBound(@NonNull Map<String, Object> settings) {
+        return null;
+    }
+
+    /**
      * Refuse a candidate host this kind's DEPLOY would refuse anyway, whatever arrives on it (a new workload or one
      * imported whole), before placement can choose it; what only building from an image needs is
      * {@link #requireImageOn}.

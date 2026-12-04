@@ -1701,6 +1701,33 @@ public final class InstanceService {
     }
 
     /**
+     * Bring a live workload's saved memory and cpu ceilings to its daemon: in place where its runtime updates them so
+     * ({@link InstanceRuntime#updatesCeilingsInPlace}), nothing restarting, else by a deploy that makes it anew.
+     *
+     * @throws Violations the deploy's refusal, or the daemon's refusal of the in-place update in its words
+     */
+    public void applyCeilings(int instanceId) {
+        operation(instanceId, () -> {
+            Resolved resolved = resolve(instanceId);
+            // Stopped between the save's commit and this apply: the next start converges the stored ceilings.
+            if (!InstanceResize.isLive(resolved.row().get(InstanceModel.STATUS))) {
+                return null;
+            }
+            if (!resolved.runtime().updatesCeilingsInPlace()) {
+                deploy(instanceId, DeployTrigger.SYSTEM);
+                return null;
+            }
+            HohenheimAccess.requireOperationCapability(instanceId, HohenheimCapabilities.POWER);
+            try {
+                resolved.runtime().updateCeilings(resolved.spec());
+            } catch (IOException refused) {
+                throw DeployFailure.refusal(resolved.row(), refused);
+            }
+            return null;
+        });
+    }
+
+    /**
      * {@link #restart} without the kind folds, for the source-deploying lane that IS one
      * of those folds -- see {@link #deployWorkload}.
      *

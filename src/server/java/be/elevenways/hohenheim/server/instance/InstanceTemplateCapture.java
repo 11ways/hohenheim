@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.HohenheimActivityAction;
+import be.elevenways.hohenheim.instance.GuestMacAddress;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.HohenheimViolations;
@@ -114,6 +115,8 @@ public final class InstanceTemplateCapture {
         }
         settings.put(InstanceKindFields.IMAGE, alias);
         settings.put(ImageOrigin.SETTING, ImageOrigin.PREPARED.key());
+        // An address names one guest on its LAN; every guest made from the template takes its own.
+        settings.remove(GuestMacAddress.SETTING);
         String host = HostModel.nameOf(resolved.serverId());
 
         InstanceTemplateModel templates = Models.get(InstanceTemplateModel.class);

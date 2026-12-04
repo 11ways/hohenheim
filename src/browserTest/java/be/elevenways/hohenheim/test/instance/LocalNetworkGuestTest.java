@@ -1,7 +1,9 @@
 package be.elevenways.hohenheim.test.instance;
 
+import be.elevenways.hohenheim.instance.GuestMacAddress;
 import be.elevenways.hohenheim.instance.GuestNetworkMode;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
@@ -48,9 +50,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
- * A virtual machine on its host's local network: eth0 joins the host's admitted {@code lan_parent} (macvlan beside a
- * physical uplink, bridged onto a bridge) with no ACL, every extra NIC stays isolated, the kernel verifier judges only
- * the isolated NICs, an import takes the destination's parent, and published ports are refused.
+ * A machine (a virtual machine or a system container) on its host's local network: eth0 joins the host's admitted
+ * {@code lan_parent} (macvlan beside a physical uplink, bridged onto a bridge) with no ACL and the fixed MAC address
+ * it declares, every extra NIC stays isolated, the kernel verifier judges only the isolated NICs, an import takes the
+ * destination's parent, published ports are refused, and only an operator chooses the mode or a MAC address, which
+ * no two machines share.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -140,6 +144,65 @@ class LocalNetworkGuestTest extends HohenheimTestBase {
             .doesNotContain("settings." + GuestNetworkMode.SETTING);
         assertThat(GuestNetworkMode.of(modeless)).as("step 5: a missing mode reads as HIDDEN")
             .isEqualTo(GuestNetworkMode.HIDDEN);
+
+        // 6. A tenant's create of a system container with a fixed MAC address is refused by name, as the mode is.
+        Throwable tenantMac = catchThrowable(() -> TenantConduits.as(tenant, () -> {
+            Row row = instances.createEmptyRow();
+            row.set(InstanceModel.NAME, PREFIX + "tenant-mac");
+            row.set(InstanceModel.KIND, "hohenheim:system_container");
+            row.set(InstanceModel.SETTINGS, containerSettings("BC:24:11:5A:00:01"));
+            instances.save(row);
+        }));
+        assertThat(violationKeys(tenantMac)).as("step 6: only an operator fixes a MAC address")
+            .contains("settings." + GuestMacAddress.SETTING + "=mac_address_operator");
+
+        // 7. An operator's system container on the local network with Proxmox's MAC is written; a multicast address
+        //    and a malformed one are refused by name, and the same address on a second machine (in another case)
+        //    is refused naming the first.
+        TenantConduits.as(admin, () -> {
+            Row row = instances.createEmptyRow();
+            row.set(InstanceModel.NAME, PREFIX + "lxc-mac");
+            row.set(InstanceModel.KIND, "hohenheim:system_container");
+            row.set(InstanceModel.SETTINGS, containerSettings("BC:24:11:5A:00:01"));
+            instances.save(row);
+        });
+        assertThat(GuestMacAddress.of(InstanceModel.settingsOf(instances.find()
+                .where(InstanceModel.NAME.eq(PREFIX + "lxc-mac")).first())))
+            .as("step 7: the address as the driver writes it").isEqualTo("bc:24:11:5a:00:01");
+        for (String[] refusal : new String[][] {{"01:00:5e:00:00:01", "mac_address_invalid"},
+                {"bc:24:11:5a:00", "mac_address_invalid"}, {"00:00:00:00:00:00", "mac_address_invalid"},
+                {"bc:24:11:5a:00:０２", "mac_address_invalid"},
+                {"bc:24:11:5a:00:01", "mac_address_taken"}}) {
+            Throwable refused = catchThrowable(() -> TenantConduits.as(admin, () -> {
+                Row row = instances.createEmptyRow();
+                row.set(InstanceModel.NAME, PREFIX + "lxc-mac-second");
+                row.set(InstanceModel.KIND, "hohenheim:system_container");
+                row.set(InstanceModel.SETTINGS, containerSettings(refusal[0]));
+                instances.save(row);
+            }));
+            assertThat(violationKeys(refused)).as("step 7: %s is refused", refusal[0])
+                .contains("settings." + GuestMacAddress.SETTING + "=" + refusal[1]);
+        }
+        assertThat(instances.find().where(InstanceModel.NAME.eq(PREFIX + "lxc-mac-second")).count())
+            .as("step 7: no refused machine persisted").isZero();
+
+        // 8. A trashed machine holds no address (its workload is gone), so another one may take it; bringing the
+        //    first back from the trash is then refused, so no two live machines ever share it.
+        Integer first = instances.find().where(InstanceModel.NAME.eq(PREFIX + "lxc-mac")).first()
+            .get(InstanceModel.ID);
+        TenantConduits.as(admin, () -> instances.delete(first));
+        TenantConduits.as(admin, () -> {
+            Row row = instances.createEmptyRow();
+            row.set(InstanceModel.NAME, PREFIX + "lxc-mac-heir");
+            row.set(InstanceModel.KIND, "hohenheim:system_container");
+            row.set(InstanceModel.SETTINGS, containerSettings("bc:24:11:5a:00:01"));
+            instances.save(row);
+        });
+        Throwable restored = catchThrowable(() -> TenantConduits.as(admin,
+            () -> InstanceModel.SOFT_DELETE.restore(StoredRows.byId(instances, first))));
+        assertThat(violationKeys(restored)).as("step 8: the restore would share the heir's address")
+            .contains("settings." + GuestMacAddress.SETTING + "=mac_address_taken");
+        assertThat(instances.findById(first)).as("step 8: the first stays in the trash").isNull();
     }
 
     @Test
@@ -233,6 +296,38 @@ class LocalNetworkGuestTest extends HohenheimTestBase {
         } finally {
             Files.deleteIfExists(exported);
         }
+
+        // 8. A system container on the local network with a fixed MAC: eth0 is the same LAN NIC plus that address,
+        //    and a converge keeps both; a hidden one's isolated eth0 carries its address too.
+        FakeIncusTransport lxcDaemon = daemonWith("ens18", "physical", false, "up");
+        IncusInstanceRuntime lxc = new IncusInstanceRuntime(new IncusClient(lxcDaemon), Egress.OPEN,
+            IncusWorkloadType.CONTAINER, null, "ens18");
+        InstanceSpec container = InstanceSpec.builder(PREFIX + "lxc", "debian/12", ResourceLimits.none(),
+                new ContainerHardening.Profile("fake", List.of()), OwnerLabels.of(InstanceModel.MODEL_ID, 4713))
+            .networkMode(GuestNetworkMode.LOCAL_NETWORK).macAddress("bc:24:11:5a:00:02").build();
+        lxc.create(container);
+        lxc.create(container);
+        assertThat(devicesOf(lxcDaemon, container.handle()).get(IncusNetworkPolicy.NIC))
+            .as("step 8: macvlan on the parent with the fixed address, after a converge too")
+            .isEqualTo(Map.of("type", "nic", "nictype", "macvlan", "parent", "ens18", "hwaddr", "bc:24:11:5a:00:02"));
+        InstanceSpec hiddenMac = InstanceSpec.builder(PREFIX + "lxc-hidden", "debian/12", ResourceLimits.none(),
+                new ContainerHardening.Profile("fake", List.of()), OwnerLabels.of(InstanceModel.MODEL_ID, 4714))
+            .macAddress("bc:24:11:5a:00:03").build();
+        lxc.create(hiddenMac);
+        Map<?, ?> hiddenNic = (Map<?, ?>) devicesOf(lxcDaemon, hiddenMac.handle()).get(IncusNetworkPolicy.NIC);
+        assertThat(hiddenNic.get("hwaddr")).as("step 8: a hidden guest keeps its fixed address")
+            .isEqualTo("bc:24:11:5a:00:03");
+        assertThat(hiddenNic.get(IncusNetworkPolicy.ACLS_KEY)).as("step 8: behind the isolation ACL")
+            .isEqualTo(IncusNetworkPolicy.aclName());
+
+        // 9. Without a declared address nothing pins eth0, and the address the daemon minted stays: a converge
+        //    rewrites eth0 wholesale but never touches the volatile key it reads its address from.
+        configOf(daemon, machine.handle()).put("volatile.eth0.hwaddr", "10:66:6a:00:00:09");
+        incus.create(machine);
+        Map<?, ?> unpinned = (Map<?, ?>) devicesOf(daemon, machine.handle()).get(IncusNetworkPolicy.NIC);
+        assertThat(unpinned.containsKey("hwaddr")).as("step 9: no address on the device").isFalse();
+        assertThat(configOf(daemon, machine.handle())).as("step 9: the minted address stays")
+            .containsEntry("volatile.eth0.hwaddr", "10:66:6a:00:00:09");
     }
 
     @Test
@@ -350,6 +445,14 @@ class LocalNetworkGuestTest extends HohenheimTestBase {
         if (ports) {
             settings.put(PublishedPort.FIELD, new LinkedHashMap<>(Map.of("game", "30001:25565/tcp")));
         }
+        return settings;
+    }
+
+    private static Map<String, Object> containerSettings(String mac) {
+        Map<String, Object> settings = new LinkedHashMap<>();
+        settings.put("image", "debian/12");
+        settings.put(GuestNetworkMode.SETTING, GuestNetworkMode.LOCAL_NETWORK.token());
+        settings.put(GuestMacAddress.SETTING, mac);
         return settings;
     }
 
