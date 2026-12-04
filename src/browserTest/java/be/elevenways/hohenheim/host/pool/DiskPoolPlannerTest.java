@@ -58,7 +58,13 @@ class DiskPoolPlannerTest {
             Arguments.of("4, 6, 8, 10, 12, 14", "0-4 x6, 4-6 x5, 6-8 x4", 26, 12, 32, 25948, 12000),
             Arguments.of("4, 4, 4, 4, 16", "0-4 x5", 12, 12, 16, 11958, 12000),
             Arguments.of("14 x6", "0-14 x6", 56, 0, 56, 55948, 0),
-            Arguments.of("14 x8", "0-14 x8", 84, 0, 56, 83928, 0));
+            Arguments.of("14 x8", "0-14 x8", 84, 0, 56, 83928, 0),
+            // Jelle's server (2026-12-04): four drives of 20 and three of 8, then two, three and four more of 20; his
+            // sum of all drives less the two largest (64, 84, 104, 124) is the planner's to the unit.
+            Arguments.of("20 x4, 8 x3", "0-8 x7, 8-20 x4", 64, 0, 80, 63938, 0),
+            Arguments.of("20 x5, 8 x3", "0-8 x8, 8-20 x5", 84, 0, 80, 83928, 0),
+            Arguments.of("20 x6, 8 x3", "0-8 x9, 8-20 x6", 104, 0, 80, 103918, 0),
+            Arguments.of("20 x7, 8 x3", "0-8 x10, 8-20 x7", 124, 0, 80, 123908, 0));
     }
 
     @ParameterizedTest(name = "{0}")
@@ -125,7 +131,11 @@ class DiskPoolPlannerTest {
             Arguments.of("any pool, add a drive smaller than one part", "refused", 0, 0, ""),
             Arguments.of("8 x6, 16 x2, a 16 fails: a 7 is refused, an 8 repairs", "0-8 x8", 48, 8, "repair 1-32"),
             Arguments.of("8 x6, 16 x2 (usable 48), add 16 then another 16", "0-8 x10, 8-16 x4", 80, 0,
-                "widen 1-32"));
+                "widen 1-32"),
+            Arguments.of("3, 4, 6, 8, 8, 8, the 3 fails: a 4 repairs it and gains nothing yet", "0-4 x6, 4-6 x4", 20, 6,
+                "repair 1-12"),
+            Arguments.of("3, 4, 6, 8, 8, 8, add an 8: every built part made wider", "0-3 x7, 3-4 x6, 4-6 x5, 6-8 x4",
+                29, 0, "widen 1-24"));
     }
 
     @ParameterizedTest(name = "{0}")
@@ -181,6 +191,16 @@ class DiskPoolPlannerTest {
                 List<Drive> nine = new ArrayList<>(drives);
                 nine.addAll(drives("n", "16"));
                 yield DiskPoolPlanner.add(first.after(), nine, 32, drives("m", "16"));
+            }
+            case "3, 4, " -> {
+                List<Drive> drives = drives("d", "3, 4, 6, 8, 8, 8");
+                Plan before = DiskPoolPlanner.plan(drives);
+                assertThat(slices(before)).as("before: the pool").isEqualTo("0-3 x6, 3-4 x5, 4-6 x4");
+                yield row.contains("fails")
+                    ? DiskPoolPlanner.replace(before, drives, before.parts().size(), "d1", new Drive("n1", size(4)),
+                        true, DiskPoolPlanner.PART_GIB * 1024)
+                    : DiskPoolPlanner.add(before, drives, before.parts().size(), drives("n", "8"),
+                        DiskPoolPlanner.PART_GIB * 1024);
             }
             default -> throw new IllegalArgumentException(row);
         };

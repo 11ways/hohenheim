@@ -49,6 +49,11 @@ final class HohenheimHostTools {
     private static final String REMOVE = "remove";
     private static final String RENAME = "rename";
     private static final String PREVIEW = "preview";
+    private static final String ACTION = "action";
+    private static final String MAKE = "make";
+    private static final String REPLACE = "replace";
+    private static final String TAKE_APART = "take_apart";
+    private static final String ADD = "add";
 
     private HohenheimHostTools() {
     }
@@ -98,15 +103,21 @@ final class HohenheimHostTools {
             .route(HostParts.RENAME_AREA, HohenheimMcpAnswers::said, REMOVE, "false", RENAME, "true")
             .route(HostParts.UNREGISTER_AREA, HohenheimMcpAnswers::said, REMOVE, "true", RENAME, "false")
             .build();
-        // A server's disk pools: a pool made from its drives and a name, or with preview true only judged and its plan
-        // answered, nothing touched (the plan screen's read); the server's read lists the pools and which drives a pool
-        // may erase.
+        // A server's disk pools: a pool made from its drives and a name, a drive of one replaced, or one taken apart
+        // (its name typed again under typed); with preview true a making or a replacement is only judged and
+        // its plan answered, nothing touched; the server's read lists the pools with their health and running work.
         McpHostTool poolSet = McpCodeTool.builder("server_pool_set", HohenheimTools.words("mcp_tool_host_pool_set"),
                 HohenheimTools.destroys())
             .code(HohenheimTools.words("mcp_code_host"))
+            .choice(ACTION, HohenheimTools.words("mcp_pool_action"), List.of(MAKE, REPLACE, ADD, TAKE_APART), MAKE)
             .flag(PREVIEW, HohenheimTools.words("mcp_pool_preview"))
-            .route(HostParts.PREVIEW_POOL, HohenheimMcpAnswers::said, PREVIEW, "true")
-            .route(HostParts.MAKE_POOL, null, PREVIEW, "false")
+            .route(HostParts.PREVIEW_POOL, HohenheimMcpAnswers::said, ACTION, MAKE, PREVIEW, "true")
+            .route(HostParts.MAKE_POOL, null, ACTION, MAKE, PREVIEW, "false")
+            .route(HostParts.PREVIEW_REPLACE_POOL_DRIVE, HohenheimMcpAnswers::said, ACTION, REPLACE, PREVIEW, "true")
+            .route(HostParts.REPLACE_POOL_DRIVE, null, ACTION, REPLACE, PREVIEW, "false")
+            .route(HostParts.TAKE_APART_POOL, null, ACTION, TAKE_APART, PREVIEW, "false")
+            .route(HostParts.PREVIEW_ADD_POOL_DRIVES, HohenheimMcpAnswers::said, ACTION, ADD, PREVIEW, "true")
+            .route(HostParts.ADD_POOL_DRIVES, null, ACTION, ADD, PREVIEW, "false")
             .build();
         McpHostTool leftovers = McpCodeTool.builder("server_leftover_cleanup",
                 HohenheimTools.words("mcp_tool_host_leftover_cleanup"), HohenheimTools.destroys())

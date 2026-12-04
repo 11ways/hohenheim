@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 /**
@@ -15,9 +16,9 @@ import java.util.TreeMap;
  * its arrays with their members by serial, the write journals, the volume group and the filesystem.
  *
  * AIDEV-NOTE: the shapes parsed are util-linux {@code lsblk -J -b} (2.33 and later print numbers as JSON numbers),
- * {@code mdadm --detail --export} (mdadm 4: {@code MD_DEVICE_dev_<node>_ROLE} and {@code _DEV}, the journal's role
- * {@code journal}), LVM's {@code --noheadings --units b --nosuffix} columns and {@code blkid -o export}; the drill
- * DiskPoolLiveTest reads them from Debian 13's tools.
+ * {@code mdadm --detail --export} for the array's level, md's own sysfs for its members ({@code
+ * MEMBER_<node>=<slot> <state flags>}, as pool-read prints them), LVM's {@code --noheadings --units b --nosuffix}
+ * columns and {@code blkid -o export}; the drill DiskPoolLiveTest reads them from Debian 13's tools.
  *
  * @param disks      every whole disk with a serial, by serial
  * @param arrays     the pool's arrays by part number
@@ -30,13 +31,17 @@ import java.util.TreeMap;
  * @param filesystem the type on the pool's volume, null for none or no volume
  * @param label      its label
  * @param mount      where it is mounted, null for nowhere
+ * @param foreign    every array or partition that carries one of the pool's array names under a UUID its records
+ *                   do not hold: {@code hoh-<pool>-p<part> (<uuid>) on <device>}
+ * @param filesystemMin the least size the mounted filesystem may shrink to (Btrfs's own answer), null when unmounted
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 public record PoolMachine(@NonNull Map<String, Disk> disks, @NonNull Map<Integer, Array> arrays,
                           @Nullable Long fastSize, @Nullable Long fastFree, @NonNull Map<String, Long> journals,
                           @Nullable Long groupSize, @Nullable Long groupFree, @NonNull List<String> segments,
-                          @Nullable String filesystem, @Nullable String label, @Nullable String mount) {
+                          @Nullable String filesystem, @Nullable String label, @Nullable String mount,
+                          @NonNull List<String> foreign, @Nullable Long filesystemMin) {
 
     /**
      * One whole disk.
@@ -55,15 +60,23 @@ public record PoolMachine(@NonNull Map<String, Disk> disks, @NonNull Map<Integer
      *
      * @param name     {@code hoh-<pool>-p<number>}
      * @param level    its RAID level ({@code raid6})
-     * @param members  the serials of its active members' disks, in role order
+     * @param members  the serials of its members' disks in slot order, a member being rebuilt included and the target
+     *                 of a copy not yet (it joins once the copy is done); one whose disk is gone keeps its kernel name
      * @param journal  whether it has a write journal
      * @param state    md's array state ({@code clean}, {@code active}, {@code read-auto})
-     * @param degraded how many members it misses
+     * @param degraded how many members md counts it short of (a member being rebuilt still counts)
      * @param sync     what md does on it ({@code idle}, {@code resync}), with its progress when it does something
+     * @param faulty   the serials (or kernel names) of the members md marked faulty and still lists
+     * @param pvSize   its size as a physical volume of LVM, null when it is none
+     * @param pvUsed   what of that the pool's volume uses, null when it is none
      */
     public record Array(@NonNull String name, @Nullable String level, @NonNull List<String> members, boolean journal,
-                        @Nullable String state, int degraded, @Nullable String sync) {
+                        @Nullable String state, int degraded, @Nullable String sync, @NonNull List<String> faulty,
+                        @Nullable Long pvSize, @Nullable Long pvUsed) {
     }
+
+    /** The prefix of the lines pool-read prints per member of an array: {@code MEMBER_<node>=<slot> <state>}. */
+    private static final String MEMBER = "MEMBER_";
 
     /** @return what the machine holds of the pool, as {@code output} prints it */
     public static @NonNull PoolMachine parse(@NonNull String output) {
@@ -103,9 +116,17 @@ public record PoolMachine(@NonNull Map<String, Disk> disks, @NonNull Map<Integer
                 mount = columns[0];
             }
         }
+        List<String> foreign = new ArrayList<>();
+        for (String line : text(parts, "foreign").split("\n")) {
+            String[] columns = line.trim().split("\\s+");
+            if (columns.length == 3 && columns[0].matches("\\d{1,3}")) {
+                foreign.add("p" + columns[0] + " (" + columns[1] + ") on " + columns[2]);
+            }
+        }
+        String fsMin = text(parts, "fsmin").trim();
         return new PoolMachine(disks, arrays, fast == null ? null : fast[0], fast == null ? null : fast[1], journals,
             group == null ? null : group[0], group == null ? null : group[1], List.copyOf(segments), fs.get("TYPE"),
-            fs.get("LABEL"), mount);
+            fs.get("LABEL"), mount, List.copyOf(foreign), fsMin.matches("\\d{1,19}") ? Long.parseLong(fsMin) : null);
     }
 
     /** @return whether the pool's filesystem is Btrfs and mounted */
@@ -178,20 +199,24 @@ public record PoolMachine(@NonNull Map<String, Disk> disks, @NonNull Map<Integer
 
     private static @NonNull Array array(@NonNull String name, @NonNull Map<String, String> values,
                                         @NonNull Map<String, String> serialOf) {
-        Map<Integer, String> byRole = new TreeMap<>();
+        Map<Integer, String> bySlot = new TreeMap<>();
+        List<String> faulty = new ArrayList<>();
         boolean journal = false;
         for (Map.Entry<String, String> entry : values.entrySet()) {
-            String key = entry.getKey();
-            if (!key.startsWith("MD_DEVICE_") || !key.endsWith("_ROLE")) {
+            if (!entry.getKey().startsWith(MEMBER)) {
                 continue;
             }
-            String role = entry.getValue();
-            String device = values.get(key.substring(0, key.length() - "_ROLE".length()) + "_DEV");
-            if ("journal".equals(role)) {
+            // AIDEV-NOTE: md's own sysfs, never mdadm's export: the export calls a faulty member and a journal
+            // "spare", gives a copy's target its source's role, and leaves out a member whose disk is gone.
+            String node = entry.getKey().substring(MEMBER.length());
+            String[] columns = entry.getValue().split(" ", 2);
+            Set<String> flags = Set.of(columns.length > 1 ? columns[1].split(",") : new String[0]);
+            if ("journal".equals(columns[0]) || flags.contains("journal")) {
                 journal = true;
-            } else if (role.matches("\\d{1,3}") && device != null) {
-                String node = device.substring(device.lastIndexOf('/') + 1);
-                byRole.put(Integer.parseInt(role), serialOf.getOrDefault(node, node));
+            } else if (flags.contains("faulty")) {
+                faulty.add(serialOf.getOrDefault(node, node));
+            } else if (columns[0].matches("\\d{1,3}") && !flags.contains("replacement")) {
+                bySlot.put(Integer.parseInt(columns[0]), serialOf.getOrDefault(node, node));
             }
         }
         String degraded = values.get("DEGRADED");
@@ -200,10 +225,14 @@ public record PoolMachine(@NonNull Map<String, Disk> disks, @NonNull Map<Integer
         String sync = action == null || action.isEmpty() || "idle".equals(action) ? null
             : completed == null || completed.isEmpty() || "none".equals(completed) ? action
                 : action + " " + completed;
-        return new Array(name, values.get("MD_LEVEL"), List.copyOf(byRole.values()),
+        return new Array(name, values.get("MD_LEVEL"), List.copyOf(bySlot.values()),
             journal || "journal".equals(values.get("CONSISTENCY")),
             values.get("ARRAY_STATE"), degraded != null && degraded.matches("\\d{1,3}") ? Integer.parseInt(degraded)
-                : 0, sync);
+                : 0, sync, List.copyOf(faulty), bytes(values.get("PV_SIZE")), bytes(values.get("PV_USED")));
+    }
+
+    private static @Nullable Long bytes(@Nullable String value) {
+        return value != null && value.matches("\\d{1,19}") ? Long.parseLong(value) : null;
     }
 
     /** @return the size and free bytes of the one group a {@code vgs} line names, null for none */

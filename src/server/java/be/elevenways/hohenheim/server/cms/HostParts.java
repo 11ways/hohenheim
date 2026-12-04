@@ -161,6 +161,21 @@ public final class HostParts {
     /** Makes a disk pool of a host's drives. */
     public static final Operation<Row, ?, Microcopy> MAKE_POOL = DiskPoolActions.MAKE;
 
+    /** Previews replacing a drive of a disk pool; nothing is touched. */
+    public static final Operation<Row, ?, Microcopy> PREVIEW_REPLACE_POOL_DRIVE = DiskPoolActions.PREVIEW_REPLACE;
+
+    /** Replaces a drive of a disk pool. */
+    public static final Operation<Row, ?, Microcopy> REPLACE_POOL_DRIVE = DiskPoolActions.REPLACE;
+
+    /** Takes a disk pool apart on request. */
+    public static final Operation<Row, ?, Microcopy> TAKE_APART_POOL = DiskPoolActions.TAKE_APART;
+
+    /** Previews adding drives to a disk pool; nothing is touched. */
+    public static final Operation<Row, ?, Microcopy> PREVIEW_ADD_POOL_DRIVES = DiskPoolActions.PREVIEW_ADD;
+
+    /** Adds drives to a disk pool and grows it over them. */
+    public static final Operation<Row, ?, Microcopy> ADD_POOL_DRIVES = DiskPoolActions.ADD;
+
     static {
         OperationHandlers.attach(DELETE)
             .availability(Availability.batch((servers, access) -> DeleteImpact.hostsInUse(servers))).handle(call -> {

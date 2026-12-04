@@ -94,7 +94,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("10 68ae7d53ba7ade8f5b0ffefc01bc99ae2c2997f5227a590aabdfadbd84d69162");
+            .isEqualTo("11 f213604d24cb7f1e84e87a0310ca64cc1c119a0e9bd450cde9fa7e95a6a5ac5f");
 
         // 7. The SMART read is one text: the helper's smart-health arm runs exactly the lines a root controller runs
         //    itself, so the two cannot drift apart (one waking sleeping drives, one dropping smartctl's status).
@@ -121,8 +121,9 @@ class PrivilegedHelperDriftTest {
             .contains("\nPOOL_FAST='@POOL_FAST@'\n");
         for (PrivilegedHelper.Verb verb : List.of(PrivilegedHelper.Verb.POOL_CLAIM, PrivilegedHelper.Verb.POOL_JOURNAL,
                 PrivilegedHelper.Verb.POOL_PART, PrivilegedHelper.Verb.POOL_VOLUME, PrivilegedHelper.Verb.POOL_READ)) {
-            assertThat(verb.since()).as("step 9: %s arrived with helper 10", verb.token()).isEqualTo(10);
-            assertThat(PrivilegedHelper.needed()).as("step 9: a server without a pool is not asked for helper 10")
+            assertThat(verb.since()).as("step 9: %s takes what it does now since helper 11", verb.token())
+                .isEqualTo(11);
+            assertThat(PrivilegedHelper.needed()).as("step 9: a server without a pool is not asked for helper 11")
                 .isLessThan(verb.since());
         }
     }

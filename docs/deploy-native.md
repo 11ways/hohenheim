@@ -261,6 +261,9 @@ guest (a database dump, a workspace's own git) are no server's programs.
 | `lvextend` | `lvm2` | pool | every server | making and keeping a disk pool |
 | `lvremove` | `lvm2` | pool | every server | making and keeping a disk pool |
 | `lvs` | `lvm2` | pool | every server | making and keeping a disk pool |
+| `pvmove` | `lvm2` | pool | every server | making and keeping a disk pool |
+| `vgreduce` | `lvm2` | pool | every server | making and keeping a disk pool |
+| `lvreduce` | `lvm2` | pool | every server | making and keeping a disk pool |
 
 "Installed" names the installer step: base on every run; docker with the instances, databases or stacks role;
 btrfs with a btrfs volume root, loop file or Incus pool; xfs with an XFS `--area`; incus with `--incus-pool`; pool

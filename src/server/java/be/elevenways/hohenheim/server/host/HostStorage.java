@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.host.StorageDevice.NotKnown;
 import be.elevenways.hohenheim.server.host.StorageHealthSource.Answer;
+import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -311,6 +312,8 @@ public final class HostStorage {
         String host = String.valueOf((Object) server.get(HostModel.NAME));
         Object id = server.get(HostModel.ID);
         Set<String> listed = new HashSet<>();
+        // A recorded disk pool alerts for its parts and the drives it loses itself, once (DiskPools.observeOne).
+        DiskPools.Spoken spoken = DiskPools.spokenFor((Integer) id);
         Map<String, StorageDevice> named = new HashMap<>();
         if (before != null) {
             for (StorageDevice device : before.devices()) {
@@ -324,7 +327,7 @@ public final class HostStorage {
                 // Named by its kernel name before this build: its latch moves to what it is, with no alert.
                 latches.rename(was.key(), device.key());
             }
-            if (device.judgedNow()) {
+            if (device.judgedNow() && !spoken.partOf(device)) {
                 judge(latches, host, id, device, was);
             }
         }
@@ -350,8 +353,10 @@ public final class HostStorage {
                 }
                 StorageDevice gone = named.get(subject);
                 Microcopy label = gone != null ? gone.label() : Microcopy.literal(subject);
-                latches.forget(subject, Alerts.about(HostModel.MODEL_ID, id + "/" + subject),
-                    () -> new HostAlerts.Alarm(source.vanished(),
+                // A drive of a disk pool, or a part of one, that goes: its pool's own alert names it, once.
+                boolean pooled = gone != null && (spoken.partOf(gone) || spoken.driveOf(gone));
+                latches.forget(subject, Alerts.about(HostModel.MODEL_ID, id + "/" + subject), pooled ? null
+                    : () -> new HostAlerts.Alarm(source.vanished(),
                         HohenheimMicrocopy.ALERT.of("storage_vanished_subject").withArg("device", label)
                             .withArg("host", host),
                         HohenheimMicrocopy.ALERT.of("storage_vanished_body").withArg("source", source.label())

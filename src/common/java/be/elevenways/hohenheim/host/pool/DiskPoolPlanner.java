@@ -256,13 +256,20 @@ public final class DiskPoolPlanner {
             List.copyOf(waiting));
     }
 
+    /** {@link #add(Plan, List, int, List, long)} with parts of {@link #PART_GIB}. */
+    public static @NonNull Change add(@NonNull Plan before, @NonNull List<Drive> drives, int built,
+                                      @NonNull List<Drive> added) {
+        return add(before, drives, built, added, PART_GIB * MIB_PER_GIB);
+    }
+
     /**
      * Adds drives to a pool: the plan a new pool of all its drives gets, and every built part made anew wider or cut.
      *
-     * @param built how many parts of {@code before} are built, from the first: a pool fills from the front
+     * @param built   how many parts of {@code before} are built, from the first: a pool fills from the front
+     * @param partMib the part height the pool was planned with
      */
     public static @NonNull Change add(@NonNull Plan before, @NonNull List<Drive> drives, int built,
-                                      @NonNull List<Drive> added) {
+                                      @NonNull List<Drive> added, long partMib) {
         // A pool always has parts; a refused plan has none, and every drive is measured against no part.
         long smallest = before.parts().isEmpty() ? 0 : Long.MAX_VALUE;
         for (Part part : before.parts()) {
@@ -276,7 +283,7 @@ public final class DiskPoolPlanner {
         }
         List<Drive> all = new ArrayList<>(drives);
         all.addAll(added);
-        Plan after = plan(all);
+        Plan after = plan(all, partMib);
         List<Work> work = new ArrayList<>();
         for (Part was : before.parts().subList(0, Math.min(built, before.parts().size()))) {
             Part now = matching(after, was.loMib(), was.hiMib());
@@ -288,12 +295,20 @@ public final class DiskPoolPlanner {
         return new Change(null, after, List.copyOf(work));
     }
 
+    /** {@link #replace(Plan, List, int, String, Drive, boolean, long)} with parts of {@link #PART_GIB}. */
+    public static @NonNull Change replace(@NonNull Plan before, @NonNull List<Drive> drives, int built,
+                                          @NonNull String old, @NonNull Drive with, boolean failed) {
+        return replace(before, drives, built, old, with, failed, PART_GIB * MIB_PER_GIB);
+    }
+
     /**
      * Replaces one drive of a pool by another: refused unless the new drive reaches the top of the highest planned
      * slice the old one was in; then each built part it was in is repaired (a failed drive) or copied (a healthy one).
+     *
+     * @param partMib the part height the pool was planned with
      */
     public static @NonNull Change replace(@NonNull Plan before, @NonNull List<Drive> drives, int built,
-                                          @NonNull String old, @NonNull Drive with, boolean failed) {
+                                          @NonNull String old, @NonNull Drive with, boolean failed, long partMib) {
         long needed = 0;
         for (Slice slice : before.planned()) {
             if (slice.members().contains(old)) {
@@ -308,7 +323,7 @@ public final class DiskPoolPlanner {
         for (Drive drive : drives) {
             all.add(drive.id().equals(old) ? with : drive);
         }
-        Plan after = plan(all);
+        Plan after = plan(all, partMib);
         List<Work> work = new ArrayList<>();
         for (Part was : before.parts().subList(0, Math.min(built, before.parts().size()))) {
             if (!was.members().contains(old)) {

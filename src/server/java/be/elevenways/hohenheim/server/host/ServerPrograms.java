@@ -141,18 +141,19 @@ public final class ServerPrograms {
         server("vgextend", "lvm2", InstallerStep.POOL), server("vgremove", "lvm2", InstallerStep.POOL),
         server("vgs", "lvm2", InstallerStep.POOL), server("lvcreate", "lvm2", InstallerStep.POOL),
         server("lvextend", "lvm2", InstallerStep.POOL), server("lvremove", "lvm2", InstallerStep.POOL),
-        server("lvs", "lvm2", InstallerStep.POOL));
+        server("lvs", "lvm2", InstallerStep.POOL), server("pvmove", "lvm2", InstallerStep.POOL),
+        server("vgreduce", "lvm2", InstallerStep.POOL), server("lvreduce", "lvm2", InstallerStep.POOL));
 
     static {
         // Debian's required packages: every Debian install has them, so no server is asked for them; declared for the
         // audit of what the helper and the heartbeat run (ServerProgramsDriftTest).
         for (String command : List.of("base64", "basename", "cat", "chmod", "chown", "cp", "cut", "dd", "df",
                 "dirname", "head", "ls", "mkdir", "mktemp", "mv", "readlink", "rm", "rmdir", "sleep", "sort", "stat",
-                "timeout", "tr", "wc")) {
+                "sync", "timeout", "tr", "wc")) {
             server(command, "coreutils", InstallerStep.DEBIAN);
         }
         for (String command : List.of("blkid", "findmnt", "flock", "lsblk", "mountpoint", "prlimit", "setpriv",
-                "setsid", "wipefs")) {
+                "setsid", "wipefs", "partx")) {
             server(command, "util-linux", InstallerStep.DEBIAN);
         }
         server("sh", "dash", InstallerStep.DEBIAN);

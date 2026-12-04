@@ -50,7 +50,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 10;
+    public static final int VERSION = 11;
 
     /**
      * The lowest helper version that keeps folders on more than one storage area: it confines each verb's path to the
@@ -211,22 +211,27 @@ public final class PrivilegedHelper {
         POOL_HEALTH("pool-health", 9, false, true),
 
         /**
-         * {@code <pool> <serial> <part>:<start MiB>:<size MiB>... | release}: wipe a disk root allowed a pool and cut
-         * it into the pool's partitions, or leave one cut so as it is; release gives it back empty (since 10).
+         * {@code <pool> <serial> <part>:<start MiB>:<size MiB>:<uuid>... | release}: wipe a disk root allowed a pool
+         * and cut it into the pool's partitions, or leave one cut so as it is; release gives it back empty (since 11:
+         * the UUID of each part's array, which no wipe touches).
          */
-        POOL_CLAIM("pool-claim", 10, false, true),
+        POOL_CLAIM("pool-claim", 11, false, true),
 
-        /** {@code <pool> make <part> <MiB> | remove <part>}: a part's write journal on the fast group (since 10). */
-        POOL_JOURNAL("pool-journal", 10, false, true),
+        /** {@code <pool> make <part> <MiB> | remove <part>}: a part's write journal on the fast group (since 11). */
+        POOL_JOURNAL("pool-journal", 11, false, true),
 
-        /** {@code <pool> make|remove <part> <serial>...}: a part as RAID 6 with its journal, made or assembled (10). */
-        POOL_PART("pool-part", 10, false, true),
+        /**
+         * {@code <pool> make|remove <part> <uuid> <serial>... | fail|add <part> <uuid> <serial> | swap <part> <uuid>
+         * <old> <new>}: a part as RAID 6 with its journal, known by its UUID: made, assembled, a member taken out, one
+         * added to be rebuilt, or one copied onto a new drive in service (since 11).
+         */
+        POOL_PART("pool-part", 11, false, true),
 
-        /** {@code <pool> make|extend <part> | remove}: the pool's volume, its Btrfs and its mount (since 10). */
-        POOL_VOLUME("pool-volume", 10, false, true),
+        /** {@code <pool> make|extend <part> <uuid> | remove <part>:<uuid>...}: the pool's volume, Btrfs, mount (11). */
+        POOL_VOLUME("pool-volume", 11, false, true),
 
-        /** {@code <pool>}: what the machine holds of the pool, each part after its marker line (since 10). */
-        POOL_READ("pool-read", 10, false, true);
+        /** {@code <pool> [<part>:<uuid>...]}: what the machine holds of the pool, foreign arrays apart (since 11). */
+        POOL_READ("pool-read", 11, false, true);
 
         private final String token;
         private final int since;

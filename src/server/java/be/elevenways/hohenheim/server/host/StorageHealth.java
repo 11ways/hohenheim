@@ -43,7 +43,13 @@ public enum StorageHealth implements HostAlerts.Judged {
     WATCH,
 
     /** A drive whose telling counters rose since they were first read, or whose latest self-test failed. */
-    REPLACE_SOON;
+    REPLACE_SOON,
+
+    /**
+     * Still serving with no redundancy left (a disk pool that misses two drives): one more failure loses data, so it
+     * alerts at error level although nothing has failed yet.
+     */
+    UNPROTECTED;
 
     /** @return the stored token */
     @Override
@@ -62,7 +68,7 @@ public enum StorageHealth implements HostAlerts.Judged {
         return switch (this) {
             case HEALTHY, NOT_KNOWN, WATCH -> null;
             case DEGRADED, REPLACE_SOON -> AttentionSeverity.WARNING;
-            case FAILING, FAULTED -> AttentionSeverity.ERROR;
+            case FAILING, FAULTED, UNPROTECTED -> AttentionSeverity.ERROR;
         };
     }
 

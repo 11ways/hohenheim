@@ -3,12 +3,15 @@ package be.elevenways.hohenheim.server.host.pool;
 import be.elevenways.hohenheim.model.DiskPoolJournalModel;
 import be.elevenways.hohenheim.model.DiskPoolModel;
 import be.elevenways.hohenheim.model.DiskPoolPartModel;
+import be.elevenways.hohenheim.model.HostAlertLatchModel;
 import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.host.HostDrives;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.HostStorage;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.ProgramUses;
+import be.elevenways.hohenheim.server.host.ServerProgram;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.TenantConduits;
@@ -19,6 +22,7 @@ import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.validation.Violation;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.RecordReadLines;
@@ -31,8 +35,13 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -41,12 +50,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * A disk pool judged, previewed, made and taken back on composed helper output: every refusal in its words before
- * anything is touched, the journal written before each step, and the decision a settle takes at every step boundary.
+ * A disk pool judged, previewed, made, failed, mended, replaced and taken apart on a composed machine: every refusal
+ * in its words before anything is touched, the journal written before each step, what a settle does at every step
+ * boundary, and what the pool says after each failure pattern.
  *
  * AIDEV-NOTE: the helper's output here is composed in the shapes DiskPoolLiveTest reads from Debian 13's lsblk, mdadm
- * and LVM; the commands themselves are proven only there, on a real kernel in a throwaway virtual machine. Each rule
- * is asserted once here, without a machine.
+ * and LVM, and the machine below keeps md's few rules that matter (a drive pulled stays listed until it is failed, a
+ * member added is rebuilt over a read or two, a copy leaves the old member faulty); the commands themselves are proven
+ * only there, on a real kernel in a throwaway virtual machine. Each rule is asserted once here, without a machine.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -66,6 +77,9 @@ class DiskPoolJourneyTest {
     /** One helper call: the verb and its arguments, then the journal's step when it ran. */
     private static final Pattern CALL = Pattern.compile("hohenheim-helper' (pool-[a-z]+)((?: '[^']*')*); else");
 
+    /** An array UUID as the helper takes it: each call names them as U, they are random. */
+    private static final Pattern UUID = Pattern.compile("[0-9a-f]{8}(?::[0-9a-f]{8}){3}");
+
     /** The good request: four drives of 2 GiB and one of 3 GiB holding a filesystem, named to be erased. */
     private static final DiskPools.Request TANK = new DiskPools.Request("tank", List.of("D1", "D2", "D3", "D4", "D5"),
         List.of("D5"));
@@ -73,8 +87,8 @@ class DiskPoolJourneyTest {
     /**
      * 1. The inventory says which drives a pool may erase, by serial or by the controller they hang off, and a drive's
      *    size reads as its label says it. 2. The preview is the plan in words. 3. A making its caller stops is taken
-     *    back, its journal written before each step. 4. A making whose server stops answering keeps its journal.
-     *    5. The next contact with a drive gone takes it back.
+     *    back, its journal written before each step, each array named by the UUID its part row holds. 4. A making
+     *    whose server stops answering keeps its journal. 5. The next contact with a drive gone takes it back.
      */
     @Test
     void aPoolIsJudgedMadeAndTakenBackByItsJournal() {
@@ -83,13 +97,13 @@ class DiskPoolJourneyTest {
             try {
                 // 1. Allowed by serial (D1 to D5) or by controller (D6, behind 0000:00:1f.2); D7 and the system disk
                 //    are not. Sizes read as a drive's label: the 8 TB drive is 8 TB, a 2 GiB disk 2.1 GB.
-                Map<String, Boolean> allowed = new java.util.TreeMap<>();
+                Map<String, Boolean> allowed = new TreeMap<>();
                 for (Row drive : Models.get(HostDriveModel.class).findByServerId(server.get(HostModel.ID))) {
                     allowed.put(drive.get(HostDriveModel.IDENTITY), drive.get(HostDriveModel.POOL_ALLOWED));
                 }
                 assertThat(allowed).as("step 1: allowed by serial or controller, never otherwise")
-                    .containsExactlyEntriesOf(new java.util.TreeMap<>(Map.of("D1", true, "D2", true, "D3", true,
-                        "D4", true, "D5", true, "D6", true, "D7", false, "SYS", false)));
+                    .containsExactlyEntriesOf(new TreeMap<>(Map.of("D1", true, "D2", true, "D3", true,
+                        "D4", true, "D5", true, "D6", true, "D7", false, "D8", false, "SYS", false)));
                 List<String> lines = readLines(server);
                 assertThat(lines).as("step 1: the read says it, the size as the label does")
                     .anySatisfy(line -> assertThat(line).startsWith("drive D6: ").contains(", 8 TB, ")
@@ -99,7 +113,7 @@ class DiskPoolJourneyTest {
                         .endsWith(". Not allowed for a disk pool"));
 
                 // 2. The preview: usable, protection, what waits and why, the fast drives' share.
-                Machine machine = new Machine(true);
+                Machine machine = new Machine();
                 assertThat(said(new DiskPools(SMALL).preview(server, TANK, machine))).as("step 2: the plan")
                     .isEqualTo("tank: 3.2 GB usable, two drives may fail (2.1 GB set aside for that). 1.1 GB on 1"
                         + " drive waits for 3 more drives of at least 2.1 GB. 4 parts are planned and 2 are built now;"
@@ -108,27 +122,27 @@ class DiskPoolJourneyTest {
                 assertThat(machine.calls).as("step 2: a preview only reads").containsExactly("pool-read tank @-");
 
                 // 3. Stopped once its parts are built: the journal names each step before it acts, and everything
-                //    is taken back, last made first; the pool's rows and its drives' role are gone.
+                //    is taken back, last made first, only the pool's own arrays by their UUIDs.
                 machine.calls.clear();
-                assertThatThrownBy(() -> new DiskPools(SMALL).make(server, TANK, machine, stopAfter(
-                    DiskPoolSteps.Stage.PARTS, () -> { })))
+                assertThatThrownBy(() -> new DiskPools(SMALL).make(server, TANK, machine, stopAfter("parts",
+                    () -> { })))
                     .isInstanceOf(Violations.class).satisfies(refused -> assertThat(said((Violations) refused))
                         .isEqualTo("tank could not be made (its caller asked it to stop); everything it had done was"
                             + " taken back"));
                 assertThat(machine.calls).as("step 3: the steps, each after its journal, then taken back")
                     .containsExactly("pool-read tank @-",
-                        "pool-claim tank D1 1:0:256 2:256:256 3:512:256 4:768:256 @claim",
-                        "pool-claim tank D2 1:0:256 2:256:256 3:512:256 4:768:256 @claim",
-                        "pool-claim tank D3 1:0:256 2:256:256 3:512:256 4:768:256 @claim",
-                        "pool-claim tank D4 1:0:256 2:256:256 3:512:256 4:768:256 @claim",
-                        "pool-claim tank D5 1:0:256 2:256:256 3:512:256 4:768:256 @claim",
-                        "pool-journal tank make 1 64 @part:1", "pool-part tank make 1 D1 D2 D3 D4 D5 @part:1",
-                        "pool-journal tank make 2 64 @part:2", "pool-part tank make 2 D1 D2 D3 D4 D5 @part:2",
-                        "pool-volume tank remove @part:2", "pool-read tank @part:2",
-                        "pool-part tank remove 4 @part:2", "pool-journal tank remove 4 @part:2",
-                        "pool-part tank remove 3 @part:2", "pool-journal tank remove 3 @part:2",
-                        "pool-part tank remove 2 @part:2", "pool-journal tank remove 2 @part:2",
-                        "pool-part tank remove 1 @part:2", "pool-journal tank remove 1 @part:2",
+                        "pool-claim tank D1 1:0:256:U 2:256:256:U 3:512:256:U 4:768:256:U @claim",
+                        "pool-claim tank D2 1:0:256:U 2:256:256:U 3:512:256:U 4:768:256:U @claim",
+                        "pool-claim tank D3 1:0:256:U 2:256:256:U 3:512:256:U 4:768:256:U @claim",
+                        "pool-claim tank D4 1:0:256:U 2:256:256:U 3:512:256:U 4:768:256:U @claim",
+                        "pool-claim tank D5 1:0:256:U 2:256:256:U 3:512:256:U 4:768:256:U @claim",
+                        "pool-journal tank make 1 64 @part:1", "pool-part tank make 1 U D1 D2 D3 D4 D5 @part:1",
+                        "pool-journal tank make 2 64 @part:2", "pool-part tank make 2 U D1 D2 D3 D4 D5 @part:2",
+                        "pool-volume tank remove 1:U 2:U 3:U 4:U @part:2", "pool-read tank 1:U 2:U 3:U 4:U @part:2",
+                        "pool-part tank remove 4 U D1 D2 D3 D4 D5 @part:2", "pool-journal tank remove 4 @part:2",
+                        "pool-part tank remove 3 U D1 D2 D3 D4 D5 @part:2", "pool-journal tank remove 3 @part:2",
+                        "pool-part tank remove 2 U D1 D2 D3 D4 D5 @part:2", "pool-journal tank remove 2 @part:2",
+                        "pool-part tank remove 1 U D1 D2 D3 D4 D5 @part:2", "pool-journal tank remove 1 @part:2",
                         "pool-claim tank D1 release @part:2", "pool-claim tank D2 release @part:2",
                         "pool-claim tank D3 release @part:2", "pool-claim tank D4 release @part:2",
                         "pool-claim tank D5 release @part:2");
@@ -139,7 +153,7 @@ class DiskPoolJourneyTest {
                         && drive.get(HostDriveModel.POOL_ROLE) == null);
 
                 // 4. The server stops answering once the parts are built (a power cut): the making says so and keeps
-                //    its journal at the step it was about to take, going forward.
+                //    its journal at the step it was about to take, going forward; every part has its UUID already.
                 machine.calls.clear();
                 assertThatThrownBy(() -> new DiskPools(SMALL).make(server, TANK, machine, stopAfter(null,
                     () -> machine.answering = false)))
@@ -152,21 +166,174 @@ class DiskPoolJourneyTest {
                 Row journal = Models.get(DiskPoolJournalModel.class).findByPoolId(pool.get(DiskPoolModel.ID));
                 assertThat(journal.get(DiskPoolJournalModel.STEP) + " " + journal.get(DiskPoolJournalModel.PHASE))
                     .as("step 4: the journal names the step it was about to take").isEqualTo("volume forward");
+                assertThat(String.valueOf((Object) journal.get(DiskPoolJournalModel.BEFORE)))
+                    .as("step 4: what the drives held, bounded to the plan's drives").contains("\"serial\":\"D5\"")
+                    .doesNotContain("SYS").hasSizeLessThan(2000);
                 assertThat(Models.get(DiskPoolPartModel.class).findByPoolId(pool.get(DiskPoolModel.ID)))
-                    .as("step 4: every planned part is recorded").hasSize(4);
+                    .as("step 4: every planned part is recorded with its array's UUID").hasSize(4)
+                    .allMatch(part -> UUID.matcher(String.valueOf((Object) part.get(DiskPoolPartModel.ARRAY_UUID)))
+                        .matches());
 
                 // 5. The next contact: D3 is gone, so the making cannot finish and is taken back without a person.
                 machine.answering = true;
+                machine.disks.remove("D3");
                 machine.calls.clear();
-                Machine without = new Machine(false);
-                List<Microcopy> settled = new DiskPools(SMALL).settle(server, without);
+                List<Microcopy> settled = new DiskPools(SMALL).settle(server, machine);
                 assertThat(settled).as("step 5: one pool settled").hasSize(1);
                 assertThat(said(settled.get(0))).as("step 5: taken back")
                     .isEqualTo("The interrupted making of tank on " + SERVER + " was taken back: its drives are empty");
-                assertThat(without.calls).as("step 5: D3 is passed over").contains("pool-claim tank D4 release @volume")
+                assertThat(machine.calls).as("step 5: D3 is passed over").contains("pool-claim tank D4 release @volume")
                     .doesNotContain("pool-claim tank D3 release @volume");
                 assertThat(Models.get(DiskPoolModel.class).findByServerId(server.get(HostModel.ID)))
                     .as("step 5: forgotten").isEmpty();
+            } finally {
+                HardDeletes.row(Models.get(HostModel.class), server);
+            }
+        });
+    }
+
+    /**
+     * 1. Made and read back: healthy, two drives may fail. 2. D1 pulled: still listed by md in an idle part until it is
+     *    failed there; the pool says which drive and what protection is left, ONE latch moves (degraded), ONE trouble.
+     * 3. D2 pulled too: unprotected, said at error level. 4. D2 comes back: put in again and rebuilt, said as such, not as
+     *    a replacement. 5. Replacements refused in words. 6. D1 replaced by the larger D6 with a power cut in the
+     *    rebuild of part 2: the settle finds the kernel still at work and says how far; the next one finishes it.
+     *    7. A planned swap of a working drive keeps every part's protection. 8. Taken apart only with its name typed.
+     */
+    @Test
+    void aPoolLosesDrivesIsMendedAndTakenApart() {
+        Db.run(APP.database(), () -> {
+            Row server = server();
+            try {
+                Machine machine = new Machine();
+                DiskPools pools = new DiskPools(SMALL);
+
+                // 1. Made: healthy, and the read line says so.
+                pools.make(server, TANK, machine, DiskPools.Progress.NONE);
+                Row pool = Models.get(DiskPoolModel.class).findNamed(server.get(HostModel.ID), "tank");
+                assertThat(health(pool)).as("step 1: healthy").isEqualTo("healthy Healthy: two drives may fail.");
+                assertThat(readLines(server)).as("step 1: the read")
+                    .anySatisfy(line -> assertThat(line).startsWith("pool tank: Mounted at /srv/pool/tank. Ready."
+                        + " Healthy: two drives may fail. "));
+
+                // 2. D1 pulled: md still lists it in both parts (nothing wrote there); observing fails it out of each
+                //    and says which drive and that one more may fail; one latch moves, one trouble is raised.
+                machine.pull("D1");
+                machine.calls.clear();
+                pools.observe(server, machine);
+                assertThat(machine.calls).as("step 2: D1 taken out of each part that still listed it")
+                    .contains("pool-part tank fail 1 U D1 @-", "pool-part tank fail 2 U D1 @-");
+                assertThat(health(pool)).as("step 2: one more may fail, naming D1")
+                    .isEqualTo("degraded Your data is safe; one more drive may fail. The drive D1 is missing; its bay"
+                        + " is not known.");
+                assertThat(latch(server)).as("step 2: one latch, moved to degraded").isEqualTo("degraded");
+                Map<Integer, Row> servers = Map.of((Integer) server.get(HostModel.ID), server);
+                assertThat(DiskPools.troubled(servers)).as("step 2: one trouble for the pool, not one per part")
+                    .hasSize(1);
+
+                // 3. D2 pulled too: no drive may fail now, an error.
+                machine.pull("D2");
+                pools.observe(server, machine);
+                assertThat(health(pool)).as("step 3: unprotected")
+                    .isEqualTo("unprotected No drive may fail now: do not pull any drive. The drive D1 is missing; its"
+                        + " bay is not known. The drive D2 is missing; its bay is not known.");
+                assertThat(latch(server)).as("step 3: the latch rose to error level").isEqualTo("unprotected");
+                assertThat(DiskPools.troubled(servers).get(0).severity().name()).as("step 3: an error")
+                    .isEqualTo("ERROR");
+
+                // 4. D2 only stalled and comes back: put in again in each part and rebuilt, said as such.
+                machine.plugBack("D2");
+                machine.calls.clear();
+                pools.observe(server, machine);
+                assertThat(machine.calls).as("step 4: D2 added back to each part")
+                    .contains("pool-part tank add 1 U D2 @-", "pool-part tank add 2 U D2 @-");
+                assertThat(health(pool)).as("step 4: D2 came back and is rebuilt")
+                    .startsWith("unprotected No drive may fail now: do not pull any drive. The drive D1 is missing;"
+                        + " its bay is not known. The drive D2 came back and is being rebuilt; it was not replaced.");
+                pools.observe(server, machine);
+                assertThat(health(pool)).as("step 4: rebuilt, D1 still missing").isEqualTo("degraded Your data is"
+                    + " safe; one more drive may fail. The drive D1 is missing; its bay is not known.");
+
+                // 5. Replacements refused in words before anything is touched.
+                machine.calls.clear();
+                assertThat(said(pools.preview(server, new DiskPools.Replacement("tank", "D1", "D7", List.of()),
+                    machine))).as("step 5: a drive not allowed").isEqualTo("The drive cannot be replaced in tank: The"
+                        + " drive D7 was not allowed for a disk pool when the server was installed (install-host.sh"
+                        + " --pool-drive).");
+                assertThat(said(pools.preview(server, new DiskPools.Replacement("tank", "D1", "D3", List.of()),
+                    machine))).as("step 5: a member").isEqualTo("The drive cannot be replaced in tank: The drive D3"
+                        + " belongs to a disk pool already.");
+                assertThat(said(pools.preview(server, new DiskPools.Replacement("tank", "D9", "D6", List.of()),
+                    machine))).as("step 5: no member").isEqualTo("The drive cannot be replaced in tank: The drive D9"
+                        + " is no member of tank.");
+                assertThat(machine.calls).as("step 5: only read").allMatch(call -> call.startsWith("pool-read "));
+
+                // 6. D1 replaced by D6 (8 TB): the plan, then a cut in the rebuild of part 2; the first settle finds
+                //    the kernel at work, the next one finishes; D6 is a member of every part, D1 of none.
+                DiskPools.Replacement replace = new DiskPools.Replacement("tank", "D1", "D6", List.of());
+                assertThat(said(pools.preview(server, replace, machine))).as("step 6: the plan")
+                    .startsWith("tank: D6 takes the place of D1, rebuilt part by part with the least protected first,"
+                        + " 2 parts. Afterwards 3.2 GB usable.");
+                machine.calls.clear();
+                machine.cutAt = "pool-part tank fail 2 ";
+                assertThatThrownBy(() -> pools.replace(server, replace, machine, DiskPools.Progress.NONE))
+                    .as("step 6: the power is cut in part 2").isInstanceOf(Violations.class)
+                    .satisfies(refused -> assertThat(said((Violations) refused)).isEqualTo("tank: " + SERVER
+                        + " stopped answering; the work goes on as soon as it answers again"));
+                assertThat(machine.calls).as("step 6: claimed, part 1 rebuilt, part 2 begun")
+                    .containsSubsequence("pool-claim tank D6 1:0:256:U 2:256:256:U 3:512:256:U 4:768:256:U @claim_drive",
+                        "pool-part tank fail 1 U D1 @rebuild:1", "pool-part tank add 1 U D6 @rebuild:1");
+                Row journal = Models.get(DiskPoolJournalModel.class).findByPoolId(pool.get(DiskPoolModel.ID));
+                assertThat(journal.get(DiskPoolJournalModel.STEP)).as("step 6: the journal waits at part 2")
+                    .isEqualTo("rebuild:2");
+                machine.answering = true;
+                machine.cutAt = null;
+                List<Microcopy> first = pools.settle(server, machine);
+                assertThat(said(first.get(0))).as("step 6: the kernel is at work").isEqualTo("Part 2: 50% done");
+                assertThat(readLines(server)).as("step 6: the read says the work and how far")
+                    .anySatisfy(line -> assertThat(line).contains("Replacing a drive: part 2 of 2"));
+                List<Microcopy> second = pools.settle(server, machine);
+                assertThat(said(second.get(0))).as("step 6: finished").isEqualTo("D6 took the place of D1 in tank");
+                assertThat(members(pool)).as("step 6: D6 in every part, D1 in none")
+                    .allMatch(members -> members.contains("D6") && !members.contains("D1"));
+                assertThat(health(pool)).as("step 6: healthy again").isEqualTo("healthy Healthy: two drives may"
+                    + " fail.");
+                assertThat(latch(server)).as("step 6: the latch cleared").isEqualTo("healthy");
+
+                // 7. A planned swap of D2 onto D7's allowed twin: every part keeps two drives of protection.
+                machine.allow("D8");
+                machine.calls.clear();
+                int[] leastDegraded = {0};
+                DiskPools.Progress watched = new DiskPools.Progress() {
+                    @Override
+                    public void stepDone(@NonNull String stage, @NonNull Microcopy words) {
+                    }
+
+                    @Override
+                    public boolean stopRequested() {
+                        for (Machine.Array array : machine.arrays.values()) {
+                            leastDegraded[0] = Math.max(leastDegraded[0], array.degraded());
+                        }
+                        return false;
+                    }
+                };
+                Microcopy swapped = pools.replace(server, new DiskPools.Replacement("tank", "D2", "D8", List.of()),
+                    machine, watched);
+                assertThat(said(swapped)).as("step 7: swapped").isEqualTo("D8 took the place of D2 in tank");
+                assertThat(machine.calls).as("step 7: copied in service, never failed")
+                    .contains("pool-part tank swap 1 U D2 D8 @swap:1").noneMatch(call -> call.contains(" fail "));
+                assertThat(leastDegraded[0]).as("step 7: no part ever missed a member").isZero();
+
+                // 8. Taken apart: the name typed again, then the drives given back empty.
+                assertThatThrownBy(() -> pools.takeApart(server, "tank", "tnak", machine)).as("step 8: mistyped")
+                    .isInstanceOf(Violations.class).satisfies(refused -> assertThat(said((Violations) refused))
+                        .isEqualTo("Type the pool's name, tank, under typed to take it apart"));
+                assertThat(said(pools.takeApart(server, "tank", "tank", machine))).as("step 8: taken apart")
+                    .isEqualTo("tank on " + SERVER + " is taken apart: its drives are empty and stay allowed for a"
+                        + " pool");
+                assertThat(Models.get(DiskPoolModel.class).findByServerId(server.get(HostModel.ID)))
+                    .as("step 8: forgotten").isEmpty();
+                assertThat(latch(server)).as("step 8: its latch forgotten").isNull();
             } finally {
                 HardDeletes.row(Models.get(HostModel.class), server);
             }
@@ -196,8 +363,14 @@ class DiskPoolJourneyTest {
                 null, "\"Tank\" is no pool name: a lowercase letter, then up to 15 lowercase letters or digits."),
             Arguments.of("a drive the server does not have", new DiskPools.Request("tank", List.of("D1", "D2", "D3",
                 "D4", "D5", "D9"), List.of("D5")), SMALL, null, SERVER + " has no drive with serial D9 now."),
+            Arguments.of("a foreign array of the same name", TANK, SMALL, "foreign", "An array or partition named for"
+                + " pool tank that no record of this Hohenheim holds is on the server (p1"
+                + " (0badc0de:0badc0de:0badc0de:0badc0de) on md127); choose another name or take that disk out."),
+            Arguments.of("a pool program missing", TANK, SMALL, "mdadm", "mdadm is not installed on " + SERVER
+                + ", so no disk pool can be made or changed there. Run the installer of this build on " + SERVER
+                + " again."),
             Arguments.of("a helper older than the pool", TANK, SMALL, PrivilegedHelper.TOO_OLD, "A disk pool needs the"
-                + " privileged helper of version 10 on this server; its page says how to bring it level."));
+                + " privileged helper of version 11 on this server; its page says how to bring it level."));
     }
 
     @ParameterizedTest(name = "{0}")
@@ -215,12 +388,19 @@ class DiskPoolJourneyTest {
                 used.set(DiskPoolModel.PART_MIB, 256L);
                 used.set(DiskPoolModel.JOURNAL_MIB, 64L);
                 Models.get(DiskPoolModel.class).save(used);
-                Machine machine = new Machine(true);
-                machine.refusing = helper;
+                Machine machine = new Machine();
+                if ("foreign".equals(helper)) {
+                    machine.foreign = "1 0badc0de:0badc0de:0badc0de:0badc0de md127";
+                } else if ("mdadm".equals(helper)) {
+                    machine.missing = "mdadm";
+                } else {
+                    machine.refusing = helper;
+                }
                 assertThat(said(new DiskPools(sizing).preview(server, request, machine))).as(row)
                     .isEqualTo(request.name() + " cannot be made: " + refusal);
                 assertThatThrownBy(() -> new DiskPools(sizing).make(server, request, machine, DiskPools.Progress.NONE))
-                    .as(row + ": the making refuses the same, touching nothing").isInstanceOf(Violations.class);
+                    .as(row + ": the making refuses the same, touching nothing")
+                    .isInstanceOfAny(Violations.class, DomainRefusal.class);
                 assertThat(machine.calls).as(row + ": only read").allMatch(call -> call.startsWith("pool-read "));
             } finally {
                 HardDeletes.row(Models.get(HostModel.class), server);
@@ -228,25 +408,173 @@ class DiskPoolJourneyTest {
         });
     }
 
-    /** Every step boundary of a making of two built parts: whether a settle finishes it or takes it back. */
-    static Stream<String> boundaries() {
-        return DiskPoolSteps.making(2).stream().map(DiskPoolSteps.Step::token);
+    /** Every step boundary of a making of two built parts. */
+    static Stream<String> makingBoundaries() {
+        return DiskPoolWorks.making(2).stream().map(DiskPoolSteps.Step::token);
     }
 
     @ParameterizedTest(name = "cut before {0}")
-    @MethodSource("boundaries")
+    @MethodSource("makingBoundaries")
     void aMakingCutAtABoundaryIsFinishedWhileItsDrivesAreThere(String reached) {
-        List<String> planned = List.of("D1", "D2", "D3", "D4", "D5");
+        Map<String, Object> plan = Map.of("drives", List.of(Map.of("serial", "D1"), Map.of("serial", "D2"),
+            Map.of("serial", "D3"), Map.of("serial", "D4"), Map.of("serial", "D5")));
         // 1. Every drive there: finished (by every step again, each asking the machine first).
-        assertThat(DiskPoolSteps.decide("forward", reached, planned, List.of("D5", "D4", "D3", "D2", "D1", "D6")))
+        assertThat(DiskPoolSteps.decide("forward", "make", reached, plan, List.of("D5", "D4", "D3", "D2", "D1", "D6")))
             .as("1: finished").isEqualTo(DiskPoolSteps.Decision.FINISH);
         // 2. A drive gone, a journal already taking back, or a step this build does not know: taken back.
-        assertThat(DiskPoolSteps.decide("forward", reached, planned, List.of("D1", "D2", "D4", "D5")))
+        assertThat(DiskPoolSteps.decide("forward", "make", reached, plan, List.of("D1", "D2", "D4", "D5")))
             .as("2: a drive gone").isEqualTo(DiskPoolSteps.Decision.TAKE_APART);
-        assertThat(DiskPoolSteps.decide("undo", reached, planned, planned)).as("2: taking back goes on")
+        assertThat(DiskPoolSteps.decide("undo", "make", reached, plan, List.of("D1"))).as("2: taking back goes on")
             .isEqualTo(DiskPoolSteps.Decision.TAKE_APART);
-        assertThat(DiskPoolSteps.decide("forward", reached + "x", planned, planned)).as("2: an unknown step")
-            .isEqualTo(DiskPoolSteps.Decision.TAKE_APART);
+        assertThat(DiskPoolSteps.decide("forward", "make", reached + "x", plan, List.of("D1")))
+            .as("2: an unknown step").isEqualTo(DiskPoolSteps.Decision.TAKE_APART);
+    }
+
+    /** Every step boundary of a replacement of a drive in two built parts, rebuilt and swapped. */
+    static Stream<String> replacingBoundaries() {
+        return Stream.concat(DiskPoolWorks.replacing(false, List.of(2, 1)).stream(),
+            DiskPoolWorks.replacing(true, List.of(1, 2)).stream()).map(DiskPoolSteps.Step::token).distinct();
+    }
+
+    @ParameterizedTest(name = "cut before {0}")
+    @MethodSource("replacingBoundaries")
+    void aReplacementCutAtABoundaryGoesOnWhileItsNewDriveIsThere(String reached) {
+        Map<String, Object> plan = Map.of("old", "D1", "with", "D6");
+        // 1. The new drive there: it goes on; never taken apart, whatever else is gone (the parts hold data).
+        assertThat(DiskPoolSteps.decide("forward", "replace", reached, plan, List.of("D6", "D2")))
+            .as("1: goes on").isEqualTo(DiskPoolSteps.Decision.FINISH);
+        // 2. The new drive gone: dropped where it stands; a step or work this build does not know: held for a person.
+        assertThat(DiskPoolSteps.decide("forward", "replace", reached, plan, List.of("D1", "D2")))
+            .as("2: its new drive gone").isEqualTo(DiskPoolSteps.Decision.DROP);
+        assertThat(DiskPoolSteps.decide("forward", "replace", reached + "x", plan, List.of("D6")))
+            .as("2: an unknown step").isEqualTo(DiskPoolSteps.Decision.HOLD);
+        assertThat(DiskPoolSteps.decide("forward", "grow" + reached.length(), reached, plan, List.of("D6")))
+            .as("2: an unknown work").isEqualTo(DiskPoolSteps.Decision.HOLD);
+    }
+
+    /**
+     * 1. A pool of five drives, two of its four parts built. 2. Adding a drive is refused in words when it is a
+     *    member already, when none is named. 3. The preview of adding D8: what the pool has now and once grown, the
+     *    parts built first and those moved. 4. The growth cut by power before part 2 moves: its journal names it.
+     *    5. The next contacts go on, a move LVM still makes said as how far it is, then finish: the new parts built
+     *    six wide first, then each built part moved aside before it is made anew over six (never stopped while LVM
+     *    uses it), the filesystem grown last. 6. With every part built, the next addition needs room for its first
+     *    move: the filesystem cannot give it, and the preview says how much is missing. 7. A pool with a part short
+     *    of a member does not grow.
+     */
+    @Test
+    void aPoolGrowsOntoAnAddedDrivePartByPart() {
+        Db.run(APP.database(), () -> {
+            Row server = server();
+            try {
+                Machine machine = new Machine();
+                DiskPools pools = new DiskPools(SMALL);
+                DiskPoolGrowth growth = new DiskPoolGrowth(pools);
+
+                // 1. Made: four parts planned, two built.
+                pools.make(server, TANK, machine, DiskPools.Progress.NONE);
+                Row pool = Models.get(DiskPoolModel.class).findNamed(server.get(HostModel.ID), "tank");
+                machine.allow("D8");
+                machine.allow("D7");
+
+                // 2. Refused in words, nothing touched.
+                assertThat(said(growth.preview(server, new DiskPools.Request("tank", List.of("D1"), List.of()),
+                    machine))).as("step 2: a member").isEqualTo("tank cannot grow: The drive D1 belongs to a disk"
+                        + " pool already.");
+                assertThat(said(growth.preview(server, new DiskPools.Request("tank", List.of(), List.of()),
+                    machine))).as("step 2: no drive").isEqualTo("tank cannot grow: Name at least one drive to add to"
+                        + " tank.");
+
+                // 3. The preview: now and once grown, the parts built first and those moved.
+                DiskPools.Request d8 = new DiskPools.Request("tank", List.of("D8"), List.of());
+                assertThat(said(growth.preview(server, d8, machine))).as("step 3: the plan")
+                    .startsWith("tank: D8 joins. Now 3.2 GB usable, 4.3 GB once grown; 2 parts are built at the new"
+                        + " width first, then 2 built parts are moved aside one at a time and made anew over more"
+                        + " drives, and the filesystem grows last.");
+
+                // 4. The power is cut before part 2 moves: the journal waits there.
+                machine.calls.clear();
+                machine.cutAt = "pool-volume tank move 2";
+                assertThatThrownBy(() -> growth.add(server, d8, machine, DiskPools.Progress.NONE))
+                    .as("step 4: cut").isInstanceOf(Violations.class)
+                    .satisfies(refused -> assertThat(said((Violations) refused)).contains(" stopped answering"));
+                assertThat(Models.get(DiskPoolJournalModel.class).findByPoolId(pool.get(DiskPoolModel.ID))
+                    .get(DiskPoolJournalModel.STEP)).as("step 4: the journal names the move").isEqualTo("move:2");
+
+                // 5. The next contacts: LVM still moving part 2 is said as how far; then it ends, grown.
+                machine.cutAt = null;
+                machine.answering = true;
+                assertThat(said(pools.settle(server, machine).get(0))).as("step 5: still moving")
+                    .isEqualTo("Part 2: 0% done");
+                assertThat(said(pools.settle(server, machine).get(0))).as("step 5: grown")
+                    .startsWith("tank grew onto D8: ");
+                List<String> order = new ArrayList<>();
+                for (String call : machine.calls) {
+                    if (call.matches("pool-(part|volume) tank (make|remove|move|join|shrink|extend) .*")) {
+                        order.add(call);
+                    }
+                }
+                assertThat(order).as("step 5: built first, each part moved before it is made anew, grown last")
+                    .startsWith("pool-part tank make 3 U D1 D2 D3 D4 D5 D8 @build:3",
+                        "pool-volume tank join 3 U @build:3", "pool-part tank make 4 U D1 D2 D3 D4 D5 D8 @build:4",
+                        "pool-volume tank join 4 U @build:4", "pool-volume tank move 1 U @move:1",
+                        "pool-volume tank move 1 U @move:1", "pool-part tank remove 1 U D1 D2 D3 D4 D5 @remake:1",
+                        "pool-part tank make 1 U D1 D2 D3 D4 D5 D8 @remake:1", "pool-volume tank join 1 U @remake:1")
+                    .endsWith("pool-part tank remove 2 U D1 D2 D3 D4 D5 @remake:2",
+                        "pool-part tank make 2 U D1 D2 D3 D4 D5 D8 @remake:2", "pool-volume tank join 2 U @remake:2",
+                        "pool-volume tank extend 4 U @grow:4");
+                assertThat(members(pool)).as("step 5: every part over six drives").allSatisfy(part ->
+                    assertThat(part).containsExactlyInAnyOrder("D1", "D2", "D3", "D4", "D5", "D8"));
+                assertThat(Models.get(DiskPoolJournalModel.class).findByPoolId(pool.get(DiskPoolModel.ID)))
+                    .as("step 5: no journal left").isNull();
+
+                // 6. Every part built: the next first move needs room the filesystem cannot give.
+                machine.fsMin = 4294967296L;
+                assertThat(said(growth.preview(server, new DiskPools.Request("tank", List.of("D7"), List.of()),
+                    machine))).as("step 6: short of room").startsWith("tank cannot grow: The first move needs ")
+                    .endsWith(" more free space in the filesystem of tank: free that much first.");
+
+                // 7. A part short of a member: no growth.
+                machine.fsMin = 0L;
+                machine.pull("D2");
+                pools.observe(server, machine);
+                assertThat(said(growth.preview(server, new DiskPools.Request("tank", List.of("D7"), List.of()),
+                    machine))).as("step 7: degraded").contains("Part 1 of tank must be whole and idle before the"
+                        + " pool grows.");
+            } finally {
+                HardDeletes.row(Models.get(HostModel.class), server);
+            }
+        });
+    }
+
+    /** @return the pool's health token and words, as recorded now */
+    private static @NonNull String health(@NonNull Row pool) {
+        Row now = Models.get(DiskPoolModel.class).findById(pool.get(DiskPoolModel.ID));
+        List<Row> parts = Models.get(DiskPoolPartModel.class).findByPoolId(pool.get(DiskPoolModel.ID));
+        Map<String, Row> drives = new LinkedHashMap<>();
+        for (Row drive : Models.get(HostDriveModel.class).findByServerId(now.get(DiskPoolModel.SERVER_ID))) {
+            drives.put(drive.get(HostDriveModel.IDENTITY), drive);
+        }
+        String token = now.get(DiskPoolModel.HEALTH);
+        return token + " " + said(DiskPools.healthWords(
+            be.elevenways.hohenheim.server.host.StorageHealth.ofToken(token), parts, drives));
+    }
+
+    /** @return each part's members as recorded now */
+    private static @NonNull List<List<String>> members(@NonNull Row pool) {
+        List<List<String>> members = new ArrayList<>();
+        for (Row part : Models.get(DiskPoolPartModel.class).findByPoolId(pool.get(DiskPoolModel.ID))) {
+            members.add(DiskPools.membersOf(part));
+        }
+        return members;
+    }
+
+    /** @return the pool's alert latch state, null when it has none */
+    private static String latch(@NonNull Row server) {
+        Row latch = Models.get(HostAlertLatchModel.class).find().noCache()
+            .where(HostAlertLatchModel.SERVER_ID.eq(server.get(HostModel.ID)))
+            .where(HostAlertLatchModel.SUBJECT.eq(DiskPools.LATCH + "tank")).first();
+        return latch == null ? null : latch.get(HostAlertLatchModel.JUDGED);
     }
 
     /** @return the journey's server, made anew with its drives as a sweep read them */
@@ -260,7 +588,7 @@ class DiskPoolJourneyTest {
         server.set(HostModel.NAME, SERVER);
         server.set(HostModel.MODE, HostModel.MODE_SSH);
         hosts.save(server);
-        List<HostDrives.Listed> listed = HostDrives.parse(INVENTORY, 0);
+        List<HostDrives.Listed> listed = HostDrives.parse(INVENTORY.formatted(""), 0);
         HostDrives.record(server, new HostStorage.Read(Map.of(), listed), Now.instant());
         return hosts.findByName(SERVER);
     }
@@ -268,7 +596,7 @@ class DiskPoolJourneyTest {
     /**
      * The helper's pool-drives of the journey's server (util-linux lsblk -J -b, the by-path links, the helper's own
      * POOL_* lines): four disks of 2 GiB, one of 3 GiB holding the ext4 filesystem films3, an 8 TB drive behind the
-     * allowed controller, one of 2 GiB nobody allowed and the system disk.
+     * allowed controller, one of 2 GiB nobody allowed, one of 2 GiB allowed later (D8) and the system disk.
      */
     private static final String INVENTORY = """
         @@lsblk
@@ -280,13 +608,14 @@ class DiskPoolJourneyTest {
           {"name": "sde", "type": "disk", "size": 3221225472, "serial": "D5", "fstype": "ext4", "label": "films3"},
           {"name": "sdf", "type": "disk", "size": 8001563222016, "serial": "D6", "rota": true},
           {"name": "sdg", "type": "disk", "size": 2147483648, "serial": "D7"},
+          {"name": "sdh", "type": "disk", "size": 2147483648, "serial": "D8"},
           {"name": "vda", "type": "disk", "size": 10737418240, "serial": "SYS", "children": [
             {"name": "vda1", "type": "part", "fstype": "ext4", "mountpoint": "/"}]}
         ]}
         @@paths
         pci-0000:00:1f.2-ata-1 /dev/sdf
         @@allowed
-        POOL_DRIVES=('D1' 'D2' 'D3' 'D4' 'D5')
+        POOL_DRIVES=('D1' 'D2' 'D3' 'D4' 'D5'%s)
         POOL_CONTROLLERS=('0000:00:1f.2')
         POOL_FAST='hoh_fast'
         """;
@@ -298,17 +627,21 @@ class DiskPoolJourneyTest {
         for (RecordReadLines.Line line : HostDrives.readLines(List.of(key), TenantConduits.operator()).get(key)) {
             said.add(line.name() + ": " + line.value());
         }
+        for (RecordReadLines.Line line : DiskPools.readLines(List.of(key), TenantConduits.operator())
+                .getOrDefault(key, List.of())) {
+            said.add(line.name() + ": " + line.value());
+        }
         return said;
     }
 
-    /** @return a progress whose stage {@code at} done runs {@code then} and asks to stop; null stage: after PARTS */
-    private static DiskPools.@NonNull Progress stopAfter(DiskPoolSteps.Stage at, @NonNull Runnable then) {
+    /** @return a progress whose stage {@code at} done runs {@code then} and asks to stop; null stage: only runs it */
+    private static DiskPools.@NonNull Progress stopAfter(String at, @NonNull Runnable then) {
         return new DiskPools.Progress() {
             private boolean stop;
 
             @Override
-            public void stepDone(DiskPoolSteps.@NonNull Stage stage, @NonNull Microcopy words) {
-                if (stage == DiskPoolSteps.Stage.PARTS) {
+            public void stepDone(@NonNull String stage, @NonNull Microcopy words) {
+                if (stage.equals("parts")) {
                     then.run();
                     this.stop = at != null;
                 }
@@ -333,16 +666,77 @@ class DiskPoolJourneyTest {
         return String.join(" ", said);
     }
 
-    /** The journey's server as its helper answers: what pool-read prints, every other arm done. */
+    /**
+     * The journey's server as its helper answers: what pool-read prints of the disks, arrays, journals and volume the
+     * arms made, with md's rules that matter here.
+     */
     private static final class Machine implements HostShell {
 
+        /** One array as md holds it. */
+        /** One array as md holds it, and as LVM uses it once it joined the pool's volume group. */
+        private static final class Array {
+            final String uuid;
+            final int width;
+            final List<String> members = new ArrayList<>();
+            final List<String> faulty = new ArrayList<>();
+            final Set<String> rebuilding = new LinkedHashSet<>();
+            String copying;
+            String copyingFrom;
+            int readsLeft;
+            boolean inGroup;
+            boolean moving;
+
+            Array(String uuid, List<String> members) {
+                this.uuid = uuid;
+                this.width = members.size();
+                this.members.addAll(members);
+            }
+
+            int degraded() {
+                return this.width - this.members.size() + this.rebuilding.size();
+            }
+        }
+
         private final List<String> calls = new ArrayList<>();
-        private final boolean withD3;
+        private final Map<String, String> disks = new LinkedHashMap<>();
+        private final Map<String, Set<String>> partitions = new LinkedHashMap<>();
+        private final Map<Integer, Array> arrays = new TreeMap<>();
+        private final Set<String> journals = new LinkedHashSet<>();
+        private final List<String> allowedLater = new ArrayList<>();
+        private boolean volume;
         private boolean answering = true;
         private String refusing;
+        private String foreign;
+        private String missing;
+        private String cutAt;
+        private Long fsMin = 0L;
+        private long volumeSize;
 
-        Machine(boolean withD3) {
-            this.withD3 = withD3;
+        Machine() {
+            String[][] all = {{"D1", "sda"}, {"D2", "sdb"}, {"D3", "sdc"}, {"D4", "sdd"}, {"D5", "sde"},
+                {"D6", "sdf"}, {"D7", "sdg"}, {"D8", "sdh"}, {"SYS", "vda"}};
+            for (String[] disk : all) {
+                this.disks.put(disk[0], disk[1]);
+                this.partitions.put(disk[0], new LinkedHashSet<>());
+            }
+        }
+
+        /** The drive is pulled: gone from the disks, still listed where md holds it, by its kernel name. */
+        void pull(String serial) {
+            String node = this.disks.remove(serial);
+            for (Array array : this.arrays.values()) {
+                array.members.replaceAll(member -> member.equals(serial) ? node + "1" : member);
+            }
+        }
+
+        /** The pulled drive is back, its partitions as they were. */
+        void plugBack(String serial) {
+            this.disks.put(serial, "sd" + (char) ('a' + Integer.parseInt(serial.substring(1)) - 1));
+        }
+
+        /** Root allows one more drive by serial (the installer run again). */
+        void allow(String serial) {
+            this.allowedLater.add(serial);
         }
 
         @Override
@@ -351,10 +745,30 @@ class DiskPoolJourneyTest {
                 return new Result(255, "ssh: connect to host: No route to host");
             }
             if (PrivilegedHelper.POOL_DRIVES_LINES.equals(script)) {
-                return new Result(0, INVENTORY);
+                StringBuilder later = new StringBuilder();
+                for (String serial : this.allowedLater) {
+                    later.append(" '").append(serial).append('\'');
+                }
+                return new Result(0, INVENTORY.formatted(later));
             }
             if ("true".equals(script)) {
                 return new Result(0, "");
+            }
+            if (script.startsWith("p=") && script.contains("df -B1")) {
+                // The space of the pool's filesystem, as a storage area's registration measures it.
+                return new Result(0, "1069547520 1069547520");
+            }
+            if (script.startsWith("p=")) {
+                // The pool's mount as a storage area's registration probes it: a Btrfs mount point.
+                return new Result(0, "/srv/pool/tank\nbtrfs\nrw,noatime\ntarget=/srv/pool/tank");
+            }
+            if (script.startsWith("PATH=")) {
+                StringBuilder answer = new StringBuilder();
+                for (ServerProgram program : ProgramUses.DISK_POOLS.programs()) {
+                    answer.append(program.command().equals(this.missing) ? "missing " : "present ")
+                        .append(program.command()).append('\n');
+                }
+                return new Result(0, answer.toString());
             }
             if (this.refusing != null) {
                 this.calls.add("pool-read refused @-");
@@ -362,29 +776,203 @@ class DiskPoolJourneyTest {
             }
             Matcher call = CALL.matcher(script);
             assertThat(call.find()).as("a pool arm through the helper: " + script).isTrue();
-            String args = call.group(2).replace("'", "");
+            List<String> args = new ArrayList<>(List.of(call.group(2).replace("'", "").trim().split(" ")));
             Row journal = Models.get(DiskPoolJournalModel.class).find().noCache().first();
-            this.calls.add(call.group(1) + args + " @" + (journal == null ? "-"
-                : journal.get(DiskPoolJournalModel.STEP)));
-            return call.group(1).equals("pool-read") ? new Result(0, read(this.withD3)) : new Result(0, "done");
-        }
-    }
-
-    /** @return pool-read of a server whose pool drives are empty, its fast group with 1020 MiB free */
-    private static @NonNull String read(boolean withD3) {
-        StringBuilder disks = new StringBuilder();
-        String[][] all = {{"sda", "D1", "2147483648"}, {"sdb", "D2", "2147483648"}, {"sdc", "D3", "2147483648"},
-            {"sdd", "D4", "2147483648"}, {"sde", "D5", "3221225472"}, {"sdf", "D6", "8001563222016"},
-            {"sdg", "D7", "2147483648"}, {"vda", "SYS", "10737418240"}};
-        for (String[] disk : all) {
-            if (!withD3 && disk[1].equals("D3")) {
-                continue;
+            String verb = call.group(1);
+            String said = verb + " " + UUID.matcher(String.join(" ", args)).replaceAll("U");
+            this.calls.add(said + " @" + (journal == null ? "-" : journal.get(DiskPoolJournalModel.STEP)));
+            if (this.cutAt != null && said.startsWith(this.cutAt)) {
+                this.answering = false;
+                return new Result(255, "ssh: connect to host: No route to host");
             }
-            disks.append(disks.isEmpty() ? "" : ",\n").append("{\"name\": \"").append(disk[0])
-                .append("\", \"type\": \"disk\", \"serial\": \"").append(disk[1]).append("\", \"size\": ")
-                .append(disk[2]).append('}');
+            return switch (verb) {
+                case "pool-read" -> new Result(0, this.read(args.subList(1, args.size())));
+                case "pool-claim" -> this.claim(args);
+                case "pool-journal" -> this.journal(args);
+                case "pool-part" -> this.part(args);
+                case "pool-volume" -> this.volume(args);
+                default -> new Result(64, "usage");
+            };
         }
-        return "@@disks\n{\"blockdevices\": [\n" + disks + "\n]}\n@@md\n@@fast\n  hoh_fast 1069547520 1069547520\n"
-            + "@@journals\n@@vg\n@@segments\n@@fs\n@@mount\n";
+
+        private Result claim(List<String> args) {
+            Set<String> labels = this.partitions.get(args.get(1));
+            labels.clear();
+            if (!"release".equals(args.get(2))) {
+                for (String spec : args.subList(2, args.size())) {
+                    labels.add("hoh-" + args.get(0) + "-p" + spec.split(":")[0]);
+                }
+            }
+            return new Result(0, "done");
+        }
+
+        private Result journal(List<String> args) {
+            if ("make".equals(args.get(1))) {
+                this.journals.add("hoh-" + args.get(0) + "-j" + args.get(2));
+            } else {
+                this.journals.remove("hoh-" + args.get(0) + "-j" + args.get(2));
+            }
+            return new Result(0, "done");
+        }
+
+        private Result part(List<String> args) {
+            int number = Integer.parseInt(args.get(2));
+            String uuid = args.get(3);
+            List<String> named = args.subList(4, args.size());
+            Array array = this.arrays.get(number);
+            switch (args.get(1)) {
+                case "make" -> this.arrays.putIfAbsent(number, new Array(uuid, named));
+                case "remove" -> {
+                    if (array != null && array.uuid.equals(uuid)) {
+                        this.arrays.remove(number);
+                    }
+                }
+                case "fail" -> {
+                    // The named drive leaves where it is listed; one that is gone leaves by its kernel name.
+                    array.members.removeIf(member -> member.equals(named.get(0)) || !this.disks.containsKey(member));
+                    array.faulty.clear();
+                }
+                case "add" -> {
+                    if (!array.members.contains(named.get(0))) {
+                        array.members.add(named.get(0));
+                        array.rebuilding.add(named.get(0));
+                        array.readsLeft = 1;
+                    }
+                }
+                case "swap" -> {
+                    String old = named.get(0);
+                    String with = named.get(1);
+                    if (array.faulty.contains(old)) {
+                        array.faulty.remove(old);
+                        return new Result(0, "swapped " + with);
+                    }
+                    if (array.members.contains(old) && array.copying == null) {
+                        array.copying = with;
+                        array.copyingFrom = old;
+                        array.readsLeft = 1;
+                    }
+                }
+                default -> {
+                    return new Result(64, "usage");
+                }
+            }
+            return new Result(0, "done");
+        }
+
+        private Result volume(List<String> args) {
+            String action = args.get(1);
+            if ("shrink".equals(action)) {
+                this.volumeSize = Long.parseLong(args.get(2));
+                return new Result(0, "shrunk " + args.get(2));
+            }
+            Array array = args.size() > 2 && args.get(2).matches("\\d+") ? this.arrays.get(
+                Integer.parseInt(args.get(2))) : null;
+            switch (action) {
+                case "remove" -> {
+                    this.volume = false;
+                    this.volumeSize = 0;
+                    this.arrays.values().forEach(each -> each.inGroup = false);
+                }
+                case "make", "extend", "join" -> {
+                    this.volume |= !"join".equals(action);
+                    Objects.requireNonNull(array, "part " + args.get(2) + " is not assembled").inGroup = true;
+                    if (!"join".equals(action)) {
+                        this.volumeSize = this.groupSize();
+                    }
+                }
+                case "move" -> {
+                    // LVM moves in the background: the first ask starts it, the next finds it done.
+                    if (array == null) {
+                        return new Result(77, "hohenheim-helper: refused: part " + args.get(2) + " is not assembled");
+                    }
+                    if (array.inGroup && !array.moving) {
+                        array.moving = true;
+                        return new Result(0, "moving 0.00");
+                    }
+                    array.inGroup = false;
+                    return new Result(0, "moved /dev/md" + args.get(2));
+                }
+                default -> {
+                }
+            }
+            return new Result(0, "done");
+        }
+
+        /** @return the volume group's size: each part in it as a physical volume of its data drives' 256 MiB */
+        private long groupSize() {
+            long size = 0;
+            for (Array array : this.arrays.values()) {
+                size += array.inGroup ? (array.width - 2) * 268435456L : 0;
+            }
+            return size;
+        }
+
+        /** @return pool-read's text for the pool's arrays named {@code specs}; others of its name are foreign */
+        private String read(List<String> specs) {
+            StringBuilder disks = new StringBuilder();
+            this.disks.forEach((serial, node) -> {
+                StringBuilder children = new StringBuilder();
+                for (String label : this.partitions.get(serial)) {
+                    children.append(children.isEmpty() ? "" : ", ").append("{\"name\": \"").append(node)
+                        .append(label.substring(label.lastIndexOf('p') + 1)).append("\", \"type\": \"part\",")
+                        .append(" \"partlabel\": \"").append(label).append("\"}");
+                }
+                disks.append(disks.isEmpty() ? "" : ",\n").append("{\"name\": \"").append(node)
+                    .append("\", \"type\": \"disk\", \"serial\": \"").append(serial).append("\", \"size\": ")
+                    .append(serial.equals("D5") ? "3221225472" : serial.equals("D6") ? "8001563222016"
+                        : serial.equals("SYS") ? "10737418240" : "2147483648")
+                    .append(children.isEmpty() ? "" : ", \"children\": [" + children + "]").append('}');
+            });
+            StringBuilder md = new StringBuilder();
+            this.arrays.forEach((number, array) -> {
+                if (!specs.contains(number + ":" + array.uuid)) {
+                    return;
+                }
+                String sync = "idle";
+                String done = "none";
+                if (array.readsLeft > 0) {
+                    array.readsLeft--;
+                    sync = "recover";
+                    done = "50 / 100";
+                } else {
+                    array.rebuilding.clear();
+                    if (array.copying != null) {
+                        // The copy is done: the new drive takes the old one's role, the old one is marked faulty.
+                        String from = array.copyingFrom;
+                        String to = array.copying;
+                        array.members.replaceAll(member -> member.equals(from) ? to : member);
+                        array.faulty.add(from);
+                        array.copying = null;
+                    }
+                }
+                md.append("@@array hoh-tank-p").append(number).append("\nMD_LEVEL=raid6\n");
+                int role = 0;
+                for (String member : array.members) {
+                    String node = this.disks.containsKey(member) ? this.disks.get(member) + number : member;
+                    md.append("MEMBER_").append(node).append('=').append(role++).append(" in_sync\n");
+                }
+                for (String member : array.faulty) {
+                    String node = this.disks.containsKey(member) ? this.disks.get(member) + number : member;
+                    md.append("MEMBER_").append(node).append("=none faulty\n");
+                }
+                if (array.inGroup) {
+                    long size = (array.width - 2) * 268435456L;
+                    md.append("PV_SIZE=").append(size).append("\nPV_USED=").append(size).append('\n');
+                }
+                md.append("ARRAY_STATE=clean\nDEGRADED=").append(array.degraded()).append("\nSYNC_ACTION=")
+                    .append(sync).append("\nSYNC_COMPLETED=").append(done).append("\nCONSISTENCY=journal\n");
+            });
+            StringBuilder journals = new StringBuilder();
+            for (String journal : this.journals) {
+                journals.append("  ").append(journal).append(" 67108864\n");
+            }
+            return "@@disks\n{\"blockdevices\": [\n" + disks + "\n]}\n@@md\n" + md + "@@foreign\n"
+                + (this.foreign == null ? "" : this.foreign + "\n") + "@@fast\n  hoh_fast 1069547520 1069547520\n"
+                + "@@journals\n" + journals + "@@vg\n" + (this.volume ? "  hoh_tank " + this.groupSize() + " "
+                    + (this.groupSize() - this.volumeSize) + "\n" : "")
+                + "@@segments\n@@fs\n" + (this.volume ? "TYPE=btrfs\nLABEL=tank\n" : "") + "@@mount\n"
+                + (this.volume ? "/srv/pool/tank /dev/mapper/hoh_tank-data btrfs\n" : "") + "@@fsmin\n"
+                + (this.volume ? this.fsMin + "\n" : "");
+        }
     }
 }

@@ -360,6 +360,7 @@ public final class StorageHealthSources {
      * AIDEV-NOTE: an array is named by its md name, the {@code /dev/md/<name>} link udev makes from its superblock
      * (readable without root, {@link #NAMED} lines), and its kernel name ({@code md127}, which may differ after a
      * boot) is only where it is now ({@link StorageDevice#node}); an array without such a link keeps its kernel name.
+     * A disk pool's parts ({@code hoh-...}) are read as any array; their pool speaks for them (DiskPools.Spoken).
      */
     static final class MdArrays extends PoolSource {
 

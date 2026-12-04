@@ -77,6 +77,13 @@ public class DiskPoolModel extends Model {
     /** When the machine last told its state. */
     public static final DateTimeField READ_AT = SCHEMA.addField(DateTimeField.builder().name("read_at").build());
 
+    /**
+     * How it stands as the machine last told it ({@code StorageHealth}'s token): healthy, degraded while a drive is
+     * missing, unprotected with two missing, faulted when a part stopped; null while it is being made.
+     */
+    public static final StringField HEALTH = SCHEMA.addField(StringField.builder().name("health").nullable(true)
+        .build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 

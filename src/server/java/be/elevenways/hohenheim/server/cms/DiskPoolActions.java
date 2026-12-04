@@ -2,7 +2,9 @@ package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.pool.DiskPoolGrowth;
 import be.elevenways.hohenheim.server.host.pool.DiskPoolSteps;
+import be.elevenways.hohenheim.server.host.pool.DiskPoolWorks;
 import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.edit.FormSpec;
@@ -24,12 +26,13 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * A server's disk pools as operations: the preview of a pool from ticked drives and a name, and its making (DiskPools
- * holds the mechanism; HostParts registers the server read's lines that list the pools).
+ * A server's disk pools as operations: the preview and the making of a pool from ticked drives and a name, the preview
+ * and the replacement of one of its drives, and taking a pool apart on request (DiskPools holds the mechanism;
+ * HostParts registers the server read's lines that list the pools with their health and running work).
  *
  * AIDEV-NOTE: no screen yet (board FO146 screens 2 to 8 come after the operations): the server's read lists the
- * pools and the drives allowed for one, and the server_pool_set tool previews and makes. The preview is the making's
- * own judgement asked with nothing touched, so the two never disagree.
+ * pools and the drives allowed for one, and the server_pool_set tool previews, makes, replaces and takes apart. A
+ * preview is its operation's own judgement asked with nothing touched, so the two never disagree.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -51,6 +54,21 @@ public final class DiskPoolActions {
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("disk_pool_confirm"))
         .help(HohenheimMicrocopy.HELP.of("disk_pool_confirm")).build();
 
+    /** The drive that leaves a pool, by serial; it may be gone already. */
+    static final StringField OLD = StringField.builder("old")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("disk_pool_old"))
+        .help(HohenheimMicrocopy.HELP.of("disk_pool_old")).required().build();
+
+    /** The drive that takes its place, by serial. */
+    static final StringField WITH = StringField.builder("with")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("disk_pool_with"))
+        .help(HohenheimMicrocopy.HELP.of("disk_pool_with")).required().build();
+
+    /** The pool's name typed again, as every destructive operation of Hohenheim asks it. */
+    static final StringField CONFIRM_NAME = StringField.builder("typed")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("disk_pool_confirm_name"))
+        .help(HohenheimMicrocopy.HELP.of("disk_pool_confirm_name")).required().build();
+
     /**
      * @param name    the pool's name
      * @param drives  its drives, by serial
@@ -65,10 +83,40 @@ public final class DiskPoolActions {
         }
     }
 
-    private static final FormSpec FORM = FormSpec.builder().add(NAME).add(DRIVES).add(CONFIRM).build();
+    /**
+     * @param name    the pool's name
+     * @param old     the drive that leaves it
+     * @param with    the drive that takes its place
+     * @param confirm the drives that hold something, named to be erased
+     */
+    public record ReplaceAsked(@Nullable String name, @Nullable String old, @Nullable String with,
+                               @Nullable String confirm) {
 
-    private static final OperationInput<Asked> INPUT = OperationInput.of(FORM, Asked.class,
+        /** @return the replacement this asks */
+        public DiskPools.@NonNull Replacement replacement() {
+            return new DiskPools.Replacement(Objects.toString(this.name, "").trim(),
+                Objects.toString(this.old, "").trim(), Objects.toString(this.with, "").trim(), serials(this.confirm));
+        }
+    }
+
+    /**
+     * @param name  the pool's name
+     * @param typed its name typed again
+     */
+    public record TakeApartAsked(@Nullable String name, @Nullable String typed) {
+    }
+
+    private static final OperationInput<Asked> INPUT = OperationInput.of(
+        FormSpec.builder().add(NAME).add(DRIVES).add(CONFIRM).build(), Asked.class,
         values -> new Asked(values.get(NAME), values.get(DRIVES), values.get(CONFIRM)));
+
+    private static final OperationInput<ReplaceAsked> REPLACE_INPUT = OperationInput.of(
+        FormSpec.builder().add(NAME).add(OLD).add(WITH).add(CONFIRM).build(), ReplaceAsked.class,
+        values -> new ReplaceAsked(values.get(NAME), values.get(OLD), values.get(WITH), values.get(CONFIRM)));
+
+    private static final OperationInput<TakeApartAsked> TAKE_APART_INPUT = OperationInput.of(
+        FormSpec.builder().add(NAME).add(CONFIRM_NAME).build(), TakeApartAsked.class,
+        values -> new TakeApartAsked(values.get(NAME), values.get(CONFIRM_NAME)));
 
     /** Previews a pool of a server's drives: its plan, or every reason it is refused; nothing is touched. */
     public static final Operation<Row, Asked, Microcopy> PREVIEW = StorageAreaActions.onServer("preview_disk_pool")
@@ -84,8 +132,54 @@ public final class DiskPoolActions {
         .facts(OperationFact.DESTRUCTIVE)
         .command(OperationCommand.perSubject().execution(CommandExecution
             .OUTSIDE_TRANSACTION))
-        .background(stages())
+        .background(stages(DiskPoolWorks.MAKE))
         .register();
+
+    /** Previews replacing a drive of a pool: how it runs and what the pool has afterwards; nothing is touched. */
+    public static final Operation<Row, ReplaceAsked, Microcopy> PREVIEW_REPLACE =
+        StorageAreaActions.onServer("preview_disk_pool_replace")
+            .input(REPLACE_INPUT)
+            .result(Microcopy.class)
+            .facts(OperationFact.READ_ONLY)
+            .register();
+
+    /** Replaces a drive of a pool, erasing the new one: each built part rebuilt onto it, the old drive released. */
+    public static final Operation<Row, ReplaceAsked, Microcopy> REPLACE =
+        StorageAreaActions.onServer("replace_disk_pool_drive")
+            .input(REPLACE_INPUT)
+            .result(Microcopy.class)
+            .facts(OperationFact.DESTRUCTIVE)
+            .command(OperationCommand.perSubject().execution(CommandExecution.OUTSIDE_TRANSACTION))
+            .background(stages(DiskPoolWorks.REPLACE))
+            .register();
+
+    /** Takes a pool apart on request, its name typed again: refused while anything uses it; its drives end empty. */
+    public static final Operation<Row, TakeApartAsked, Microcopy> TAKE_APART =
+        StorageAreaActions.onServer("take_apart_disk_pool")
+            .input(TAKE_APART_INPUT)
+            .result(Microcopy.class)
+            .facts(OperationFact.DESTRUCTIVE)
+            .command(OperationCommand.perSubject().execution(CommandExecution.OUTSIDE_TRANSACTION))
+            .background(stages(DiskPoolWorks.TAKE_APART))
+            .register();
+
+    /** Previews adding drives to a pool: what it gains now and once grown, and how it grows; nothing is touched. */
+    public static final Operation<Row, Asked, Microcopy> PREVIEW_ADD =
+        StorageAreaActions.onServer("preview_disk_pool_add")
+            .input(INPUT)
+            .result(Microcopy.class)
+            .facts(OperationFact.READ_ONLY)
+            .register();
+
+    /** Adds drives to a pool, erasing them, and grows the pool over them part by part. */
+    public static final Operation<Row, Asked, Microcopy> ADD =
+        StorageAreaActions.onServer("add_disk_pool_drives")
+            .input(INPUT)
+            .result(Microcopy.class)
+            .facts(OperationFact.DESTRUCTIVE)
+            .command(OperationCommand.perSubject().execution(CommandExecution.OUTSIDE_TRANSACTION))
+            .background(stages(DiskPoolWorks.ADD))
+            .register();
 
     static {
         OperationHandlers.attach(PREVIEW).handle(call -> new DiskPools().preview(call.subject(),
@@ -96,16 +190,41 @@ public final class DiskPoolActions {
             call.reportOutcome(made.words());
             return made.words();
         });
+        OperationHandlers.attach(PREVIEW_REPLACE).handle(call -> new DiskPools().preview(call.subject(),
+            Objects.requireNonNull(call.input()).replacement(), HostShell.forHost(call.subject())));
+        OperationHandlers.attach(REPLACE).handle(call -> {
+            Microcopy replaced = new DiskPools().replace(call.subject(),
+                Objects.requireNonNull(call.input()).replacement(), HostShell.forHost(call.subject()),
+                progressOf(call));
+            call.reportOutcome(replaced);
+            return replaced;
+        });
+        OperationHandlers.attach(TAKE_APART).handle(call -> {
+            TakeApartAsked asked = Objects.requireNonNull(call.input());
+            Microcopy taken = new DiskPools().takeApart(call.subject(), Objects.toString(asked.name(), "").trim(),
+                asked.typed() == null ? null : asked.typed().trim(), HostShell.forHost(call.subject()));
+            call.reportStepDone(taken);
+            call.reportOutcome(taken);
+            return taken;
+        });
+        OperationHandlers.attach(PREVIEW_ADD).handle(call -> new DiskPoolGrowth(new DiskPools()).preview(
+            call.subject(), Objects.requireNonNull(call.input()).request(), HostShell.forHost(call.subject())));
+        OperationHandlers.attach(ADD).handle(call -> {
+            Microcopy grown = new DiskPoolGrowth(new DiskPools()).add(call.subject(),
+                Objects.requireNonNull(call.input()).request(), HostShell.forHost(call.subject()), progressOf(call));
+            call.reportOutcome(grown);
+            return grown;
+        });
     }
 
     private DiskPoolActions() {
     }
 
-    /** @return a making's progress reported on its operation run, a stop asked there ending it */
-    public static DiskPools.@NonNull Progress progressOf(@NonNull OperationCall<Row, Asked> call) {
+    /** @return an operation's progress reported on its run, a stop asked there ending it */
+    public static DiskPools.@NonNull Progress progressOf(@NonNull OperationCall<Row, ?> call) {
         return new DiskPools.Progress() {
             @Override
-            public void stepDone(DiskPoolSteps.@NonNull Stage stage, @NonNull Microcopy words) {
+            public void stepDone(@NonNull String stage, @NonNull Microcopy words) {
                 call.reportStepDone(words);
             }
 
@@ -116,11 +235,11 @@ public final class DiskPoolActions {
         };
     }
 
-    /** @return the run's steps: one per stage of a making, in their order */
-    private static @NonNull OperationSteps stages() {
+    /** @return the run's steps: one per stage of the work, in their order */
+    private static @NonNull OperationSteps stages(DiskPoolSteps.@NonNull Work work) {
         List<OperationSteps.Step> steps = new ArrayList<>();
-        for (DiskPoolSteps.Stage stage : DiskPoolSteps.Stage.values()) {
-            steps.add(OperationSteps.step(stage.id(), HohenheimMicrocopy.DISK_POOL.of("pool_stage_" + stage.id())));
+        for (String stage : work.stages()) {
+            steps.add(OperationSteps.step(stage, HohenheimMicrocopy.DISK_POOL.of("pool_stage_" + stage)));
         }
         return OperationSteps.of(steps.toArray(OperationSteps.Step[]::new));
     }

@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.host.pool;
 
+import be.elevenways.hohenheim.AttentionSeverity;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
@@ -9,16 +10,27 @@ import be.elevenways.hohenheim.model.DiskPoolModel;
 import be.elevenways.hohenheim.model.DiskPoolPartModel;
 import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.host.HostAlerts;
 import be.elevenways.hohenheim.server.host.HostDrives;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.HostStorage;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.server.host.ProgramUses;
+import be.elevenways.hohenheim.server.host.ServerProgram;
+import be.elevenways.hohenheim.server.host.ServerProgramCheck;
+import be.elevenways.hohenheim.server.host.ServerPrograms;
+import be.elevenways.hohenheim.server.host.StorageDevice;
+import be.elevenways.hohenheim.server.host.StorageHealthSources;
+import be.elevenways.hohenheim.server.host.StorageHealth;
+import be.elevenways.hohenheim.server.notification.Alerts;
+import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.MessageResolver;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.value.Percent;
 import be.elevenways.zenit.cms.common.CmsMicrocopy;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -26,6 +38,7 @@ import be.elevenways.zenit.common.orm.lease.Lease;
 import be.elevenways.zenit.common.orm.lease.LeaseKeys;
 import be.elevenways.zenit.common.orm.lease.Leases;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violation;
 import be.elevenways.zenit.common.validation.Violations;
@@ -33,10 +46,13 @@ import be.elevenways.zenit.server.operation.RecordReadLines;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -44,24 +60,26 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * THE disk pools of a server (design 2.3): a pool judged and previewed before anything is touched, made as ordered,
- * re-entrant steps over the privileged helper's pool arms with its journal written before each step, finished or taken
- * apart after a restart or a power cut by that journal and the machine, and its state read back from the machine.
+ * THE disk pools of a server (design 2.3): a pool judged and previewed before anything is touched; made, a drive of it
+ * replaced or the pool taken apart as ordered, re-entrant steps over the privileged helper's pool arms with its
+ * journal written before each step; an interrupted operation finished, dropped or taken apart by that journal and the
+ * machine; and its state and health read back from the machine, a change of health alerted once.
  *
  * AIDEV-NOTE: the truth is the machine's: every step's arm asks it whether the step is done already, a settle decides
- * by DiskPoolSteps.decide over what the machine holds now, and a pool's state and its parts' are what pool-read last
- * said (observe), never what an operation assumed it made. One lease per pool: a making, a settle and a later change of
- * the same pool never interleave, here or on a rival controller. A making that fails while the server answers takes
- * itself apart at once; one whose server stops answering (a power cut) leaves its journal, and the storage sweep's
- * next contact settles it.
+ * by DiskPoolSteps.decide over what the machine holds now, and a pool's state, health and its parts' are what pool-read
+ * last said (observe), never what an operation assumed it made. The helper knows the pool's arrays by the UUIDs its
+ * part rows hold, written before an array is made, never by their name alone. One lease per pool: an operation, a
+ * settle and an observe of the same pool never interleave here or on a rival controller; the helper's own lock keeps
+ * two arms of one pool apart on the machine when a lease ran out.
  *
- * AIDEV-NOTE: seams for the next wave: the watcher builds part {@code n} with the same two steps a making runs
- * ({@code PART n}, then {@code EXTEND n}) through {@link #forward}; adding, replacing and growing are further journal
- * operations beside {@link Work#MAKE} with their own step lists; the stored parts carry every planned part, built or
- * not.
+ * AIDEV-NOTE: seams for the next wave: adding a drive and growing are further works (DiskPoolWorks) with their own
+ * step kinds (DiskPoolKinds); the watcher builds part {@code n} with the making's PART and EXTEND kinds; the stored
+ * parts carry every planned part, built or not, each with its array UUID.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -77,19 +95,27 @@ public final class DiskPools {
     /** Where a pool's filesystem is mounted: {@code /srv/pool/<name>}, as the helper's {@code POOL_MOUNTS} says. */
     public static final String MOUNTS = "/srv/pool";
 
+    /** What every array, volume group and journal of a pool is named with, as the helper names them. */
+    public static final String PREFIX = "hoh-";
+
     /**
      * What a pool may be called, as the helper's {@code pool_name} spells it: the {@code hoh-<name>-p<part>} of its
      * arrays and the {@code hoh_<name>} of its volume group stay unambiguous.
      */
     public static final String NAME_RULE = "^[a-z][a-z0-9]{0,15}$";
 
-    private static final Pattern NAME = Pattern.compile(NAME_RULE);
+    /** The latch subject of a pool's health is this, followed by its name ({@link HostAlerts}). */
+    public static final String LATCH = "disk_pool/";
+
+    static final Pattern NAME = Pattern.compile(NAME_RULE);
+
+    private static final Pattern SYNC_DONE = Pattern.compile("(\\d{1,19})\\s*/\\s*(\\d{1,19})");
 
     private static final LeaseKeys KEYS = LeaseKeys.declare(HohenheimIds.id("disk_pool"), "hohenheim_disk_pool_");
 
-    private static final long MIB = 1024L * 1024;
+    static final long MIB = 1024L * 1024;
 
-    private static final long GIB = 1024L * MIB;
+    static final long GIB = 1024L * MIB;
 
     /** How long one helper arm may take: a claim cuts a disk, a volume's making formats it. */
     private static final long ARM_SECONDS = 600;
@@ -146,18 +172,6 @@ public final class DiskPools {
         }
     }
 
-    /** What a journal's operation does. */
-    public enum Work {
-
-        /** A new pool made (design 2.3 A). */
-        MAKE;
-
-        /** @return the stored token */
-        public @NonNull String token() {
-            return this.name().toLowerCase(Locale.ROOT);
-        }
-    }
-
     /**
      * The sizes a pool is laid out with.
      *
@@ -177,13 +191,25 @@ public final class DiskPools {
     public record Request(@NonNull String name, @NonNull List<String> drives, @NonNull List<String> confirmed) {
     }
 
-    /** What a making reports between its steps, and whether its caller asked it to stop. */
+    /**
+     * A drive of a pool to be replaced.
+     *
+     * @param name      the pool's name
+     * @param old       the drive that goes, by serial; it may be gone already
+     * @param with      the drive that takes its place, by serial
+     * @param confirmed the drives that hold something which the caller names to have them erased
+     */
+    public record Replacement(@NonNull String name, @NonNull String old, @NonNull String with,
+                              @NonNull List<String> confirmed) {
+    }
+
+    /** What an operation reports between its steps, and whether its caller asked it to stop. */
     public interface Progress {
 
         /** A progress that reports nowhere and is never stopped: a settle's. */
         Progress NONE = new Progress() {
             @Override
-            public void stepDone(DiskPoolSteps.@NonNull Stage stage, @NonNull Microcopy words) {
+            public void stepDone(@NonNull String stage, @NonNull Microcopy words) {
             }
 
             @Override
@@ -193,9 +219,9 @@ public final class DiskPools {
         };
 
         /** One stage of the run is done, in words: called once per stage, in their order. */
-        void stepDone(DiskPoolSteps.@NonNull Stage stage, @NonNull Microcopy words);
+        void stepDone(@NonNull String stage, @NonNull Microcopy words);
 
-        /** @return whether the caller asked the making to stop; it is then taken apart */
+        /** @return whether the caller asked the operation to stop */
         boolean stopRequested();
     }
 
@@ -213,6 +239,26 @@ public final class DiskPools {
                          @NonNull List<Microcopy> refusals, int built, long journalBytes, @Nullable Long fastFree) {
 
         /** @return whether the pool is not made */
+        public boolean refused() {
+            return !this.refusals.isEmpty();
+        }
+    }
+
+    /**
+     * A replacement judged before anything is touched.
+     *
+     * @param refusals every reason it is refused, empty when it is made
+     * @param pool     the pool's row, null when there is no such pool
+     * @param after    the plan of the pool's drives afterwards, null when refused
+     * @param swap     whether the old drive serves on while it is copied (it is a member of every built part)
+     * @param order    the built parts it carries, the least protected first
+     * @param carries  every part it carries, built or not
+     */
+    public record Judgement(@NonNull List<Microcopy> refusals, @Nullable Row pool,
+                            DiskPoolPlanner.@Nullable Plan after, boolean swap, @NonNull List<Integer> order,
+                            @NonNull List<Integer> carries) {
+
+        /** @return whether the replacement is not made */
         public boolean refused() {
             return !this.refusals.isEmpty();
         }
@@ -265,12 +311,11 @@ public final class DiskPools {
                 }
             }
         }
-        Map<String, Row> rows = new LinkedHashMap<>();
-        for (Row drive : Models.get(HostDriveModel.class).findByServerId(serverId)) {
-            if (drive.get(HostDriveModel.SERIAL) instanceof String serial) {
-                rows.put(serial, drive);
-            }
+        if (machine != null && !machine.foreign().isEmpty()) {
+            refusals.add(words("pool_name_clash").withArg("name", name)
+                .withArg("found", String.join(", ", machine.foreign())));
         }
+        Map<String, Row> rows = driveRows(serverId);
         Set<String> seen = new LinkedHashSet<>();
         List<DiskPoolPlanner.Drive> drives = new ArrayList<>();
         for (String serial : request.drives()) {
@@ -278,19 +323,10 @@ public final class DiskPools {
                 refusals.add(words("pool_drive_twice").withArg("serial", serial));
                 continue;
             }
-            Row row = rows.get(serial);
-            PoolMachine.Disk disk = machine == null ? null : machine.disks().get(serial);
-            if (row == null || row.get(HostDriveModel.MISSING_SINCE) != null || machine != null && disk == null) {
-                refusals.add(words("pool_drive_unknown").withArg("serial", serial).withArg("server", nameOf(server)));
-                continue;
+            Long size = this.usableDrive(server, rows.get(serial), serial, machine, request.confirmed(), refusals);
+            if (size != null) {
+                drives.add(new DiskPoolPlanner.Drive(serial, size));
             }
-            if (!Boolean.TRUE.equals(row.get(HostDriveModel.POOL_ALLOWED))) {
-                refusals.add(words("pool_drive_not_allowed").withArg("serial", serial));
-            }
-            refusals.addAll(holdings(server, row, serial, request.confirmed()));
-            long size = disk != null ? disk.sizeBytes()
-                : Objects.requireNonNullElse(row.get(HostDriveModel.SIZE_BYTES), 0L);
-            drives.add(new DiskPoolPlanner.Drive(serial, size));
         }
         DiskPoolPlanner.Plan plan = DiskPoolPlanner.plan(drives, this.sizing.partMib());
         if (plan.refusal() != null) {
@@ -308,13 +344,39 @@ public final class DiskPools {
     }
 
     /**
+     * Judges one drive a pool is to take: known on the server and present, allowed at install, in no pool, and empty
+     * or named to be erased; each reason it may not is added to {@code refusals}.
+     *
+     * @return its size, null for a drive the server does not have
+     */
+    @Nullable Long usableDrive(@NonNull Row server, @Nullable Row row, @NonNull String serial,
+                               @Nullable PoolMachine machine, @NonNull List<String> confirmed,
+                               @NonNull List<Microcopy> refusals) {
+        PoolMachine.Disk disk = machine == null ? null : machine.disks().get(serial);
+        if (row == null || row.get(HostDriveModel.MISSING_SINCE) != null || machine != null && disk == null) {
+            refusals.add(words("pool_drive_unknown").withArg("serial", serial).withArg("server", nameOf(server)));
+            return null;
+        }
+        if (!Boolean.TRUE.equals(row.get(HostDriveModel.POOL_ALLOWED))) {
+            refusals.add(words("pool_drive_not_allowed").withArg("serial", serial));
+        }
+        refusals.addAll(holdings(server, row, serial, confirmed));
+        return disk != null ? disk.sizeBytes() : Objects.requireNonNullElse(row.get(HostDriveModel.SIZE_BYTES), 0L);
+    }
+
+    /**
      * Previews a pool: the request judged against the server's machine read now, nothing touched.
      *
      * @return what the plan screen and the tool say: the plan, or every reason it is refused
      */
     public @NonNull Microcopy preview(@NonNull Row server, @NonNull Request request, @NonNull HostShell shell) {
         refreshDrives(server, shell);
-        Read read = read(shell, NAME.matcher(request.name()).matches() ? request.name() : null);
+        ServerProgram lacking = missingProgram(shell);
+        if (lacking != null) {
+            return words("pool_preview_refused").withArg("name", request.name())
+                .withArg("refusals", programWords(server, lacking));
+        }
+        Read read = read(shell, NAME.matcher(request.name()).matches() ? request.name() : null, List.of());
         Judged judged = judge(server, request, read.machine(), read.refusal());
         return judged.refused() ? words("pool_preview_refused").withArg("name", request.name())
             .withArg("refusals", sentences(judged.refusals())) : previewWords(request.name(), judged);
@@ -326,13 +388,138 @@ public final class DiskPools {
         for (DiskPoolPlanner.Slice slice : judged.plan().planned()) {
             protection += slice.heightGib() * DiskPoolPlanner.PROTECTION;
         }
-        Microcopy waiting = judged.plan().waiting().isEmpty() ? words("pool_preview_nothing_waits")
-            : sentences(judged.plan().waiting());
         return words("pool_preview").withArg("name", name).withArg("usable", judged.plan().usableGib() * GIB)
-            .withArg("protection", protection * GIB).withArg("waiting", waiting)
+            .withArg("protection", protection * GIB).withArg("waiting", waitingWords(judged.plan()))
             .withArg("now", judged.journalBytes())
             .withArg("all", judged.plan().parts().size() * this.sizing.journalMib() * MIB)
             .withArg("parts", judged.plan().parts().size()).withArg("built", judged.built());
+    }
+
+    /**
+     * Judges a replacement from the pool's rows and what its machine holds now, touching nothing: the pool ready and
+     * free, the old drive one of its members, the new one allowed, present, in no pool, empty or named, and large
+     * enough for every part the old one carries (the planner's rule), no built part stopped.
+     *
+     * @param machine what pool-read said now, null when it could not be read
+     * @param helper  why it could not be read, in words
+     */
+    public @NonNull Judgement judge(@NonNull Row server, @NonNull Replacement asked, @Nullable PoolMachine machine,
+                                    @Nullable Microcopy helper) {
+        List<Microcopy> refusals = new ArrayList<>();
+        int serverId = server.get(HostModel.ID);
+        Row pool = NAME.matcher(asked.name()).matches()
+            ? Models.get(DiskPoolModel.class).findNamed(serverId, asked.name()) : null;
+        if (pool == null) {
+            refusals.add(words("pool_unknown").withArg("name", asked.name()).withArg("server", nameOf(server)));
+            return new Judgement(List.copyOf(refusals), null, null, false, List.of(), List.of());
+        }
+        if (machine == null) {
+            refusals.add(helper != null ? helper : words("pool_helper_unanswered").withArg("detail", "-"));
+        }
+        Row journal = Models.get(DiskPoolJournalModel.class).findByPoolId(pool.get(DiskPoolModel.ID));
+        if (journal != null) {
+            refusals.add(words("pool_busy").withArg("name", asked.name()));
+        } else if (State.ofToken(pool.get(DiskPoolModel.STATE)) != State.READY) {
+            refusals.add(words("pool_not_ready").withArg("name", asked.name())
+                .withArg("state", words("pool_state_" + Objects.toString(pool.get(DiskPoolModel.STATE), "unknown"))));
+        }
+        List<Row> parts = Models.get(DiskPoolPartModel.class).findByPoolId(pool.get(DiskPoolModel.ID));
+        List<Integer> carries = new ArrayList<>();
+        Set<String> members = new LinkedHashSet<>();
+        for (Row part : parts) {
+            members.addAll(membersOf(part));
+            if (membersOf(part).contains(asked.old())) {
+                carries.add(part.get(DiskPoolPartModel.NUMBER));
+            }
+        }
+        if (carries.isEmpty()) {
+            refusals.add(words("pool_drive_no_member").withArg("serial", asked.old()).withArg("name", asked.name()));
+        }
+        Map<String, Row> rows = driveRows(serverId);
+        Long size = null;
+        if (asked.with().equals(asked.old())) {
+            refusals.add(words("pool_drive_twice").withArg("serial", asked.with()));
+        } else if (members.contains(asked.with()) || rows.get(asked.with()) != null
+                && rows.get(asked.with()).get(HostDriveModel.POOL_ID) != null) {
+            refusals.add(words("pool_drive_in_pool").withArg("serial", asked.with()));
+        } else {
+            size = this.usableDrive(server, rows.get(asked.with()), asked.with(), machine, asked.confirmed(), refusals);
+        }
+        // The built parts it carries, the least protected first; one that has stopped refuses everything.
+        Map<Integer, Integer> missing = new HashMap<>();
+        boolean swap = machine != null && machine.disks().containsKey(asked.old());
+        List<Integer> order = new ArrayList<>();
+        for (Row part : parts) {
+            int number = part.get(DiskPoolPartModel.NUMBER);
+            if (!Boolean.TRUE.equals(part.get(DiskPoolPartModel.BUILT)) || !carries.contains(number)) {
+                continue;
+            }
+            PoolMachine.Array array = machine == null ? null : machine.arrays().get(number);
+            if (machine != null && (array == null || "inactive".equals(array.state()))) {
+                refusals.add(words("pool_part_stopped").withArg("number", number).withArg("name", asked.name()));
+                continue;
+            }
+            order.add(number);
+            if (array != null) {
+                missing.put(number, Math.max(array.degraded(), missingOf(part, array).size()));
+                swap &= array.members().contains(asked.old());
+            }
+        }
+        order.sort(Comparator.comparing((Integer number) -> -missing.getOrDefault(number, 0))
+            .thenComparing(number -> number));
+        DiskPoolPlanner.Plan after = null;
+        if (size != null && !carries.isEmpty()) {
+            List<DiskPoolPlanner.Drive> drives = new ArrayList<>();
+            for (String serial : members) {
+                PoolMachine.Disk disk = machine == null ? null : machine.disks().get(serial);
+                Row row = rows.get(serial);
+                drives.add(new DiskPoolPlanner.Drive(serial, disk != null ? disk.sizeBytes()
+                    : row == null ? 0L : Objects.requireNonNullElse(row.get(HostDriveModel.SIZE_BYTES), 0L)));
+            }
+            long partMib = pool.get(DiskPoolModel.PART_MIB);
+            DiskPoolPlanner.Change change = DiskPoolPlanner.replace(DiskPoolPlanner.plan(drives, partMib), drives,
+                order.size(), asked.old(), new DiskPoolPlanner.Drive(asked.with(), size), !swap, partMib);
+            if (change.refusal() != null) {
+                refusals.add(change.refusal());
+            }
+            after = change.after();
+        }
+        return new Judgement(List.copyOf(refusals), pool, after, swap, List.copyOf(order), List.copyOf(carries));
+    }
+
+    /**
+     * Previews a replacement: judged against the machine read now, nothing touched.
+     *
+     * @return how it runs and what the pool has afterwards, or every reason it is refused
+     */
+    public @NonNull Microcopy preview(@NonNull Row server, @NonNull Replacement asked, @NonNull HostShell shell) {
+        refreshDrives(server, shell);
+        ServerProgram lacking = missingProgram(shell);
+        if (lacking != null) {
+            return words("pool_replace_refused").withArg("name", asked.name())
+                .withArg("refusals", programWords(server, lacking));
+        }
+        Judgement judged = this.judgeNow(server, asked, shell);
+        if (judged.refused()) {
+            return words("pool_replace_refused").withArg("name", asked.name())
+                .withArg("refusals", sentences(judged.refusals()));
+        }
+        return words(judged.swap() ? "pool_replace_preview_swap" : "pool_replace_preview_rebuild")
+            .withArg("name", asked.name()).withArg("old", asked.old()).withArg("with", asked.with())
+            .withArg("parts", judged.order().size())
+            .withArg("usable", Objects.requireNonNull(judged.after()).usableGib() * GIB)
+            .withArg("waiting", waitingWords(judged.after()));
+    }
+
+    /** @return a replacement judged against what the machine holds of its pool now */
+    private @NonNull Judgement judgeNow(@NonNull Row server, @NonNull Replacement asked, @NonNull HostShell shell) {
+        Row pool = NAME.matcher(asked.name()).matches()
+            ? Models.get(DiskPoolModel.class).findNamed(server.get(HostModel.ID), asked.name()) : null;
+        if (pool == null) {
+            return this.judge(server, asked, null, null);
+        }
+        Read read = read(shell, asked.name(), arraysOf(partsOf(pool)));
+        return this.judge(server, asked, read.machine(), read.refusal());
     }
 
     // -- making ---------------------------------------------------------------------------------------------------
@@ -354,162 +541,224 @@ public final class DiskPools {
             throw Violations.ofForm(words("pool_busy").withArg("name", request.name()));
         }
         try {
+            requirePrograms(server, shell);
             refreshDrives(server, shell);
-            Read read = read(shell, request.name());
+            Read read = read(shell, request.name(), List.of());
             Judged judged = judge(server, request, read.machine(), read.refusal());
             if (judged.refused()) {
                 throw Violations.ofForm(sentences(judged.refusals()));
             }
+            PoolMachine machine = Objects.requireNonNull(read.machine());
             // The pool's rows and its journal in one transaction: a pool without its journal would read as made.
             Row[] written = Models.get(DiskPoolModel.class).getResolvedDatasource().inTransaction(() -> {
                 Row pool = record(server, request, judged);
                 Row journal = Models.get(DiskPoolJournalModel.class).createEmptyRow();
                 journal.set(DiskPoolJournalModel.POOL_ID, pool.get(DiskPoolModel.ID));
-                journal.set(DiskPoolJournalModel.OPERATION, Work.MAKE.token());
+                journal.set(DiskPoolJournalModel.OPERATION, DiskPoolWorks.MAKE.token());
                 journal.set(DiskPoolJournalModel.PHASE, DiskPoolSteps.Phase.FORWARD.token());
-                journal.set(DiskPoolJournalModel.STEP, DiskPoolSteps.making(judged.built()).get(0).token());
+                journal.set(DiskPoolJournalModel.STEP, DiskPoolWorks.making(judged.built()).get(0).token());
                 journal.set(DiskPoolJournalModel.PLAN, this.planText(request, judged));
-                journal.set(DiskPoolJournalModel.BEFORE, Objects.requireNonNull(read.output()));
+                journal.set(DiskPoolJournalModel.BEFORE, before(machine, request.drives()));
                 Models.get(DiskPoolJournalModel.class).save(journal);
                 return new Row[] {pool, journal};
             });
-            Row pool = written[0];
-            Row journal = written[1];
-            return this.forward(server, pool, journal, DiskPoolSteps.making(judged.built()), shell, progress);
+            DiskPoolRun run = new DiskPoolRun(this, server, written[0], written[1], shell, progress, true);
+            Microcopy words = this.forward(run, DiskPoolWorks.MAKE);
+            return new Made(Objects.requireNonNull(Models.get(DiskPoolModel.class)
+                .findById(written[0].get(DiskPoolModel.ID))), words);
         } finally {
             lease.release();
         }
     }
 
     /**
-     * Runs {@code steps} of a pool's journal in order, the journal written before each acts; a failure takes the pool
-     * apart when the server still answers, and leaves the journal for the next settle when it does not.
+     * Replaces a drive of a pool: judged first, every refusal said before anything is touched; then its journal
+     * written and its steps run, each recorded before it acts: the new drive cut, each built part rebuilt onto it (or
+     * copied while the old one serves), the least protected first, and the old drive released.
+     *
+     * @throws Violations every refusal, the pool being busy, a stop, or a failure; a replacement is never undone, and
+     *                    one that failed while its new drive is there goes on at the server's next contact
      */
-    @NonNull Made forward(@NonNull Row server, @NonNull Row pool, @NonNull Row journal,
-                          @NonNull List<DiskPoolSteps.Step> steps, @NonNull HostShell shell,
-                          @NonNull Progress progress) {
-        String name = pool.get(DiskPoolModel.NAME);
-        Planned planned = planned(journal);
-        try {
-            for (DiskPoolSteps.Step step : steps) {
-                if (progress.stopRequested()) {
-                    throw new IllegalStateException("its caller asked it to stop");
-                }
-                journal.set(DiskPoolJournalModel.STEP, step.token());
-                journal.set(DiskPoolJournalModel.ABOUT, about(name, step, planned));
-                Models.get(DiskPoolJournalModel.class).save(journal);
-                Microcopy done = this.run(server, pool, step, planned, shell);
-                if (DiskPoolSteps.closesStage(steps, step)) {
-                    progress.stepDone(step.kind().stage(), done);
-                }
-            }
-        } catch (RuntimeException failed) {
-            if (!answers(shell)) {
-                Blast.log("POOLS: the making of", name, "on", nameOf(server), "stopped at", journal.get(
-                    DiskPoolJournalModel.STEP), "while the server stopped answering; its journal settles it -",
-                    failed.getMessage());
-                throw Violations.ofForm(words("pool_failed_waiting").withArg("name", name)
-                    .withArg("server", nameOf(server)));
-            }
-            Blast.log("POOLS: the making of", name, "on", nameOf(server), "failed at", journal.get(
-                DiskPoolJournalModel.STEP), "; taking it apart -", failed.getMessage());
-            try {
-                this.takeApart(server, pool, journal, shell);
-            } catch (RuntimeException stuck) {
-                Blast.log("POOLS: could not take apart", name, "on", nameOf(server), "; its journal settles it -",
-                    stuck.getMessage());
-                throw Violations.ofForm(words("pool_failed_stuck").withArg("name", name)
-                    .withArg("server", nameOf(server)).withArg("error", Microcopy.literal(Objects.toString(
-                        failed.getMessage(), failed.getClass().getSimpleName()))));
-            }
-            throw Violations.ofForm(words("pool_failed_undone").withArg("name", name)
-                .withArg("error", failed instanceof Violations refused ? wordsOf(refused)
-                    : Microcopy.literal(Objects.toString(failed.getMessage(), failed.getClass().getSimpleName()))));
+    public @NonNull Microcopy replace(@NonNull Row server, @NonNull Replacement asked, @NonNull HostShell shell,
+                                      @NonNull Progress progress) {
+        if (!NAME.matcher(asked.name()).matches()) {
+            throw Violations.ofForm(words("pool_name_invalid").withArg("name", asked.name()));
         }
-        Models.get(DiskPoolJournalModel.class).delete(journal);
-        Row made = observeOne(server, Objects.requireNonNull(Models.get(DiskPoolModel.class)
-            .findById(pool.get(DiskPoolModel.ID))), shell);
-        Long built = made.get(DiskPoolModel.BUILT_BYTES);
-        return new Made(made, words("pool_made").withArg("name", name).withArg("server", nameOf(server))
-            .withArg("usable", built == null ? 0L : built).withArg("mount", made.get(DiskPoolModel.MOUNT_POINT)));
+        Lease lease = leases().acquireReentrant(keyOf(server, asked.name()), 0);
+        if (lease == null) {
+            throw Violations.ofForm(words("pool_busy").withArg("name", asked.name()));
+        }
+        try {
+            requirePrograms(server, shell);
+            refreshDrives(server, shell);
+            Judgement judged = this.judgeNow(server, asked, shell);
+            if (judged.refused()) {
+                throw Violations.ofForm(sentences(judged.refusals()));
+            }
+            Row pool = Objects.requireNonNull(judged.pool());
+            Map<String, Object> plan = new LinkedHashMap<>();
+            plan.put("old", asked.old());
+            plan.put("with", asked.with());
+            plan.put("swap", judged.swap());
+            plan.put("order", judged.order());
+            plan.put("carries", judged.carries());
+            plan.put("confirmed", asked.confirmed());
+            Row journal = Models.get(DiskPoolJournalModel.class).createEmptyRow();
+            journal.set(DiskPoolJournalModel.POOL_ID, pool.get(DiskPoolModel.ID));
+            journal.set(DiskPoolJournalModel.OPERATION, DiskPoolWorks.REPLACE.token());
+            journal.set(DiskPoolJournalModel.PHASE, DiskPoolSteps.Phase.FORWARD.token());
+            journal.set(DiskPoolJournalModel.STEP, DiskPoolKinds.CLAIM_DRIVE.token());
+            journal.set(DiskPoolJournalModel.PLAN, Zenit.DRY.toJson(plan));
+            journal.set(DiskPoolJournalModel.BEFORE, before(read(shell, asked.name(), List.of()).machine(),
+                List.of(asked.old(), asked.with())));
+            Models.get(DiskPoolJournalModel.class).save(journal);
+            return this.forward(new DiskPoolRun(this, server, pool, journal, shell, progress, true),
+                DiskPoolWorks.REPLACE);
+        } finally {
+            lease.release();
+        }
     }
 
-    /** Runs one step through the helper; every arm asks the machine first, so a repeated step changes nothing. */
-    private @NonNull Microcopy run(@NonNull Row server, @NonNull Row pool, DiskPoolSteps.@NonNull Step step,
-                                   @NonNull Planned planned, @NonNull HostShell shell) {
-        String name = pool.get(DiskPoolModel.NAME);
-        String mount = pool.get(DiskPoolModel.MOUNT_POINT);
-        switch (step.kind()) {
-            case CLAIM -> {
-                for (DiskPoolPlanner.Layout layout : planned.plan().layouts()) {
-                    List<String> args = new ArrayList<>(List.of(name, layout.drive()));
-                    for (DiskPoolPlanner.Part part : planned.plan().parts()) {
-                        if (layout.parts().contains(part.number())) {
-                            args.add(part.number() + ":" + part.loMib() + ":" + part.heightMib());
-                        }
-                    }
-                    arm(shell, PrivilegedHelper.Verb.POOL_CLAIM, args.toArray(String[]::new));
+    /**
+     * Runs a work's steps in order, the journal written before each acts. A making that fails while the server answers
+     * is taken apart; any other work keeps its journal for the next settle; a stop of a work that is never undone ends
+     * it where it stands.
+     *
+     * @return what the work says once done
+     * @throws Violations what stopped it, in words
+     */
+    @NonNull Microcopy forward(@NonNull DiskPoolRun run, DiskPoolSteps.@NonNull Work work) {
+        Row journal = run.journal();
+        String name = run.name();
+        List<DiskPoolSteps.Step> steps = work.steps(run);
+        try {
+            for (DiskPoolSteps.Step step : steps) {
+                if (run.progress().stopRequested()) {
+                    throw new DiskPoolRun.Stopped();
                 }
-                return words("pool_step_claimed").withArg("count", planned.plan().layouts().size())
-                    .withArg("parts", planned.plan().parts().size());
-            }
-            case PART -> {
-                DiskPoolPlanner.Part part = planned.plan().parts().get(step.part() - 1);
-                arm(shell, PrivilegedHelper.Verb.POOL_JOURNAL, name, "make", String.valueOf(part.number()),
-                    String.valueOf(planned.journalMib()));
-                List<String> args = new ArrayList<>(List.of(name, "make", String.valueOf(part.number())));
-                args.addAll(part.members());
-                arm(shell, PrivilegedHelper.Verb.POOL_PART, args.toArray(String[]::new));
-                return words("pool_step_part").withArg("number", part.number())
-                    .withArg("members", part.members().size());
-            }
-            case VOLUME -> {
-                arm(shell, PrivilegedHelper.Verb.POOL_VOLUME, name, "make", "1");
-                return words("pool_step_volume").withArg("mount", mount);
-            }
-            case EXTEND -> {
-                arm(shell, PrivilegedHelper.Verb.POOL_VOLUME, name, "extend", String.valueOf(step.part()));
-                return words("pool_step_extended").withArg("number", step.part());
-            }
-            case REGISTER -> {
-                StorageAreas.Area area = null;
-                for (StorageAreas.Area known : StorageAreas.of(server)) {
-                    if (known.root().equals(mount)) {
-                        area = known;
-                    }
+                journal.set(DiskPoolJournalModel.STEP, step.token());
+                journal.set(DiskPoolJournalModel.ABOUT, step.kind().about(run, step.part()));
+                Models.get(DiskPoolJournalModel.class).save(journal);
+                Microcopy done = step.kind().act(run, step.part());
+                if (DiskPoolSteps.closesStage(steps, step)) {
+                    run.progress().stepDone(step.kind().stage(), done);
                 }
-                if (area == null) {
-                    area = StorageAreas.register(server, name, mount, shell);
-                }
-                return words("pool_step_registered").withArg("area", area.words());
             }
+        } catch (DiskPoolRun.NotYet waiting) {
+            throw waiting;
+        } catch (RuntimeException failed) {
+            String reached = journal.get(DiskPoolJournalModel.STEP);
+            if (!answers(run.shell())) {
+                Blast.log("POOLS:", work.token(), "of", name, "on", run.serverName(), "stopped at", reached,
+                    "while the server stopped answering; its journal settles it -", failed.getMessage());
+                throw Violations.ofForm(words(work.undoneOnFailure() ? "pool_failed_waiting" : "pool_work_waiting")
+                    .withArg("name", name).withArg("server", run.serverName()));
+            }
+            if (!work.undoneOnFailure()) {
+                if (failed instanceof DiskPoolRun.Stopped) {
+                    Models.get(DiskPoolJournalModel.class).delete(journal);
+                    this.observeOne(run.server(), run.pool(), run.shell());
+                    throw Violations.ofForm(words("pool_work_stopped").withArg("name", name)
+                        .withArg("step", reached));
+                }
+                Blast.log("POOLS:", work.token(), "of", name, "on", run.serverName(), "failed at", reached,
+                    "; its journal goes on at the next contact -", failed.getMessage());
+                throw Violations.ofForm(words("pool_work_failed").withArg("name", name)
+                    .withArg("error", errorOf(failed)));
+            }
+            Blast.log("POOLS:", work.token(), "of", name, "on", run.serverName(), "failed at", reached,
+                "; taking it apart -", failed.getMessage());
+            try {
+                this.takeApart(run.server(), run.pool(), journal, run.shell(), work);
+            } catch (RuntimeException stuck) {
+                Blast.log("POOLS: could not take apart", name, "on", run.serverName(), "; its journal settles it -",
+                    stuck.getMessage());
+                throw Violations.ofForm(words("pool_failed_stuck").withArg("name", name)
+                    .withArg("server", run.serverName()).withArg("error", errorOf(failed)));
+            }
+            throw Violations.ofForm(words("pool_failed_undone").withArg("name", name).withArg("error", errorOf(failed)));
         }
-        throw new IllegalStateException("no step " + step);
+        Models.get(DiskPoolJournalModel.class).delete(journal);
+        this.observeOne(run.server(), Objects.requireNonNull(Models.get(DiskPoolModel.class)
+            .findById(run.pool().get(DiskPoolModel.ID))), run.shell());
+        return work.finished(run);
+    }
+
+    /**
+     * Takes a pool apart on request: refused unless the name is typed again and nothing uses its storage area (an
+     * app's folder, a kept thing in the trash, a move: the area's own rules say what); then everything it made is
+     * taken apart, its drives given back empty, and they stay allowed for a pool.
+     *
+     * @throws Violations every refusal, said before anything on the machine is touched
+     */
+    public @NonNull Microcopy takeApart(@NonNull Row server, @NonNull String name, @Nullable String typed,
+                                        @NonNull HostShell shell) {
+        Row pool = NAME.matcher(name).matches()
+            ? Models.get(DiskPoolModel.class).findNamed(server.get(HostModel.ID), name) : null;
+        if (pool == null) {
+            throw Violations.ofForm(words("pool_unknown").withArg("name", name).withArg("server", nameOf(server)));
+        }
+        if (!name.equals(typed)) {
+            throw Violations.ofForm(words("pool_confirm_name").withArg("name", name));
+        }
+        Lease lease = leases().acquireReentrant(keyOf(server, name), 0);
+        if (lease == null) {
+            throw Violations.ofForm(words("pool_busy").withArg("name", name));
+        }
+        try {
+            if (Models.get(DiskPoolJournalModel.class).findByPoolId(pool.get(DiskPoolModel.ID)) != null) {
+                throw Violations.ofForm(words("pool_busy").withArg("name", name));
+            }
+            requirePrograms(server, shell);
+            String mount = pool.get(DiskPoolModel.MOUNT_POINT);
+            for (StorageAreas.Area area : StorageAreas.of(server)) {
+                if (area.root().equals(mount)) {
+                    // Refused naming what uses it, before anything on the machine is touched.
+                    StorageAreas.unregister(server, mount);
+                }
+            }
+            try {
+                this.takeApart(server, pool, null, shell, DiskPoolWorks.TAKE_APART);
+            } catch (Violations refused) {
+                throw refused;
+            } catch (RuntimeException failed) {
+                // A refusal of the machine (the pool held open, so it stays mounted with its unit): said in its words;
+                // the journal going back stays and the next contact tries again.
+                Blast.log("POOLS: taking apart", name, "on", nameOf(server), "stopped -", failed.getMessage());
+                throw Violations.ofForm(words("pool_work_failed").withArg("name", name)
+                    .withArg("error", errorOf(failed)));
+            }
+            return words("pool_taken_apart").withArg("name", name).withArg("server", nameOf(server));
+        } finally {
+            lease.release();
+        }
     }
 
     /**
      * Takes apart what a pool's operation made, last made first, and forgets the pool: its area given up, its volume,
      * arrays and journals removed, and every drive it cut given back empty; a drive it never cut keeps what it holds.
-     * The layout is the pool's stored parts, every planned one, so it is the same however far the making came.
+     * The layout is the pool's stored parts, every planned one with its array UUID, so it is the same however far the
+     * making came, and only the pool's own arrays are touched.
      *
-     * AIDEV-NOTE: the seam "take a pool apart on request" of the next wave: called without a journal, it writes one
-     * going back first, so a power cut in its middle is settled the same way (the drill resets between rows by it).
-     *
-     * @param journal the operation's journal, null for a pool no operation works on
+     * @param journal the operation's journal, null for a pool no operation works on: one going back is written first,
+     *                so a power cut in its middle is settled the same way
+     * @param work    the work a journal written here names
      */
-    void takeApart(@NonNull Row server, @NonNull Row pool, @Nullable Row journal, @NonNull HostShell shell) {
+    void takeApart(@NonNull Row server, @NonNull Row pool, @Nullable Row journal, @NonNull HostShell shell,
+                   DiskPoolSteps.@NonNull Work work) {
         String name = pool.get(DiskPoolModel.NAME);
         String mount = pool.get(DiskPoolModel.MOUNT_POINT);
         Row undo = journal;
         if (undo == null) {
             undo = Models.get(DiskPoolJournalModel.class).createEmptyRow();
             undo.set(DiskPoolJournalModel.POOL_ID, pool.get(DiskPoolModel.ID));
-            undo.set(DiskPoolJournalModel.OPERATION, Work.MAKE.token());
-            undo.set(DiskPoolJournalModel.STEP, DiskPoolSteps.making(1).get(0).token());
+            undo.set(DiskPoolJournalModel.OPERATION, work.token());
+            undo.set(DiskPoolJournalModel.STEP, DiskPoolKinds.CLAIM.token());
             undo.set(DiskPoolJournalModel.PLAN, "{}");
         }
         undo.set(DiskPoolJournalModel.PHASE, DiskPoolSteps.Phase.UNDO.token());
-        undo.set(DiskPoolJournalModel.ABOUT, "take apart hoh_" + name + " and every hoh-" + name + "-p array");
+        undo.set(DiskPoolJournalModel.ABOUT, "take apart hoh_" + name + " and the arrays " + String.join(" ",
+            arraysOf(partsOf(pool))));
         Models.get(DiskPoolJournalModel.class).save(undo);
         pool.set(DiskPoolModel.STATE, State.TAKING_APART.token());
         Models.get(DiskPoolModel.class).save(pool);
@@ -518,24 +767,39 @@ public final class DiskPools {
                 StorageAreas.unregister(server, mount);
             }
         }
-        arm(shell, PrivilegedHelper.Verb.POOL_VOLUME, name, "remove");
-        PoolMachine machine = Objects.requireNonNull(read(shell, name).machine(), "the server stopped answering");
-        List<Row> parts = new ArrayList<>(Models.get(DiskPoolPartModel.class).findByPoolId(pool.get(DiskPoolModel.ID)));
+        List<Row> parts = new ArrayList<>(partsOf(pool));
+        List<String> volume = new ArrayList<>(List.of(name, "remove"));
+        volume.addAll(arraysOf(parts));
+        arm(shell, PrivilegedHelper.Verb.POOL_VOLUME, volume.toArray(String[]::new));
+        PoolMachine machine = Objects.requireNonNull(read(shell, name, arraysOf(parts)).machine(),
+            "the server stopped answering");
         Collections.reverse(parts);
         Set<String> drives = new LinkedHashSet<>();
         for (Row part : parts) {
             int number = part.get(DiskPoolPartModel.NUMBER);
-            List<String> args = new ArrayList<>(List.of(name, "remove", String.valueOf(number)));
+            List<String> args = new ArrayList<>(List.of(name, "remove", String.valueOf(number),
+                part.get(DiskPoolPartModel.ARRAY_UUID)));
             for (String serial : membersOf(part)) {
                 drives.add(serial);
                 PoolMachine.Disk disk = machine.disks().get(serial);
-                if (disk != null && disk.partitions().containsValue("hoh-" + name + "-p" + number)) {
+                if (disk != null && disk.partitions().containsValue(PREFIX + name + "-p" + number)) {
                     args.add(serial);
                 }
             }
             arm(shell, PrivilegedHelper.Verb.POOL_PART, args.toArray(String[]::new));
             if (machine.fastSize() != null) {
                 arm(shell, PrivilegedHelper.Verb.POOL_JOURNAL, name, "remove", String.valueOf(number));
+            }
+        }
+        // A drive that left the pool while it was gone (a replaced one plugged in again) still carries the pool's
+        // partitions under its own UUIDs: given back empty too. One with a partition of another array of the same
+        // name (foreign) is never touched.
+        for (PoolMachine.Disk disk : machine.disks().values()) {
+            boolean ours = disk.partitions().values().stream().anyMatch(label -> label.startsWith(PREFIX + name + "-p"));
+            boolean foreign = machine.foreign().stream()
+                .anyMatch(found -> disk.partitions().containsKey(found.substring(found.lastIndexOf(' ') + 1)));
+            if (ours && !foreign) {
+                drives.add(disk.serial());
             }
         }
         List<String> released = new ArrayList<>(drives);
@@ -546,22 +810,42 @@ public final class DiskPools {
             }
         }
         forget(pool);
+        HostAlerts.of(server).forget(LATCH + name, alertAbout(server, name), null);
         Blast.log("POOLS: took apart", name, "on", nameOf(server));
     }
 
-    /** @return a stored part's members, by serial */
-    private static @NonNull List<String> membersOf(@NonNull Row part) {
-        List<String> members = new ArrayList<>();
-        if (Zenit.DRY.parseJsonTree(part.get(DiskPoolPartModel.MEMBERS)) instanceof List<?> listed) {
-            for (Object serial : listed) {
-                members.add(String.valueOf(serial));
+    /** @return the first program a disk pool runs that the server lacks now, null when it has each (or is silent) */
+    static @Nullable ServerProgram missingProgram(@NonNull HostShell shell) {
+        List<ServerProgram> programs = ProgramUses.DISK_POOLS.programs();
+        Map<String, Boolean> asked = ServerProgramCheck.ask(shell, programs);
+        for (ServerProgram program : programs) {
+            if (Boolean.FALSE.equals(asked.get(program.command()))) {
+                return program;
             }
         }
-        return members;
+        return null;
+    }
+
+    /**
+     * Refuses pool work on a server that lacks one of the programs it runs, before anything is touched.
+     *
+     * @throws be.elevenways.zenit.common.refusal.DomainRefusal {@code HOST_PROGRAM_MISSING}, in the program home's
+     *         words
+     */
+    static void requirePrograms(@NonNull Row server, @NonNull HostShell shell) {
+        ServerProgram lacking = missingProgram(shell);
+        if (lacking != null) {
+            throw ServerPrograms.refusal(lacking, ServerPrograms.nameOf(server), words("pool_program_consequence"));
+        }
+    }
+
+    /** @return the words of pool work refused for a missing program */
+    static @NonNull Microcopy programWords(@NonNull Row server, @NonNull ServerProgram lacking) {
+        return ServerPrograms.missingWords(lacking, ServerPrograms.nameOf(server), words("pool_program_consequence"));
     }
 
     /** Records the server's drives as its helper's inventory reads them now, so a judgement stands on fresh facts. */
-    private static void refreshDrives(@NonNull Row server, @NonNull HostShell shell) {
+    static void refreshDrives(@NonNull Row server, @NonNull HostShell shell) {
         HostShell.Result result = shell.run(HostDrives.lines(shell));
         List<HostDrives.Listed> listed = HostDrives.parse(result.text(), result.exitCode());
         if (listed != null) {
@@ -573,12 +857,13 @@ public final class DiskPools {
 
     /**
      * Settles every pool of a server an operation left in its middle (a restart of Hohenheim or of the server, a power
-     * cut): by its journal and what the machine holds now, each is finished or taken apart; a pool another holder
-     * works on, or a server that does not answer, waits for the next call.
+     * cut): by its journal and what the machine holds now, each is finished, dropped, held or taken apart; a pool
+     * another holder works on, or a server that does not answer, waits for the next call. A step that waits on the
+     * kernel (a rebuild) is not waited for: its journal stays, saying how far it is.
      *
-     * AIDEV-NOTE: a making that is finished runs ALL its steps again, never only those from the journal's step on:
-     * every arm asks the machine first, so a done step changes nothing, and a part built before the cut may not have
-     * been assembled by the boot (its journal volume came after its members), which only its own step assembles again.
+     * AIDEV-NOTE: a work that is finished runs ALL its steps again, never only those from the journal's step on: every
+     * step asks the machine first, so a done step changes nothing, and a part built before the cut may not have been
+     * assembled by the boot (its journal volume came after its members), which only its own step assembles again.
      *
      * @return what each settled pool says
      */
@@ -596,26 +881,36 @@ public final class DiskPools {
                 continue;
             }
             try {
-                PoolMachine machine = read(shell, name).machine();
+                PoolMachine machine = read(shell, name, arraysOf(partsOf(pool))).machine();
                 if (machine == null) {
                     continue;
                 }
-                boolean forward = DiskPoolSteps.Phase.ofToken(journal.get(DiskPoolJournalModel.PHASE))
-                    == DiskPoolSteps.Phase.FORWARD;
-                Planned planned = forward ? planned(journal) : null;
+                String operation = journal.get(DiskPoolJournalModel.OPERATION);
                 DiskPoolSteps.Decision decision = DiskPoolSteps.decide(journal.get(DiskPoolJournalModel.PHASE),
-                    journal.get(DiskPoolJournalModel.STEP), planned == null ? List.of() : planned.serials(),
-                    machine.disks().keySet());
-                Blast.log("POOLS: settling the operation on", name, "on", nameOf(server), "at", journal.get(
-                    DiskPoolJournalModel.STEP), "->", decision);
-                if (decision == DiskPoolSteps.Decision.FINISH && planned != null) {
-                    settled.add(this.forward(server, pool, journal, DiskPoolSteps.making(planned.built()), shell,
-                        Progress.NONE).words());
-                } else {
-                    this.takeApart(server, pool, journal, shell);
-                    settled.add(words("pool_settled_taken_apart").withArg("name", name)
-                        .withArg("server", nameOf(server)));
+                    operation, journal.get(DiskPoolJournalModel.STEP), planOf(journal), machine.disks().keySet());
+                Blast.log("POOLS: settling", operation, "on", name, "on", nameOf(server), "at",
+                    journal.get(DiskPoolJournalModel.STEP), "->", decision);
+                DiskPoolSteps.Work work = DiskPoolWorks.ofToken(operation);
+                switch (decision) {
+                    case FINISH -> settled.add(this.forward(new DiskPoolRun(this, server, pool, journal, shell,
+                        Progress.NONE, false), Objects.requireNonNull(work)));
+                    case TAKE_APART -> {
+                        this.takeApart(server, pool, journal, shell, work != null ? work : DiskPoolWorks.MAKE);
+                        settled.add(words("pool_settled_taken_apart").withArg("name", name)
+                            .withArg("server", nameOf(server)));
+                    }
+                    case DROP -> {
+                        Models.get(DiskPoolJournalModel.class).delete(journal);
+                        this.observeOne(server, pool, shell);
+                        settled.add(words("pool_settled_dropped").withArg("name", name)
+                            .withArg("step", journal.get(DiskPoolJournalModel.STEP)));
+                    }
+                    case HOLD -> settled.add(words("pool_settled_held").withArg("name", name)
+                        .withArg("operation", Objects.toString(operation, "-"))
+                        .withArg("step", Objects.toString(journal.get(DiskPoolJournalModel.STEP), "-")));
                 }
+            } catch (DiskPoolRun.NotYet waiting) {
+                settled.add(waiting.words());
             } catch (Violations failed) {
                 settled.add(wordsOf(failed));
             } catch (RuntimeException stuck) {
@@ -623,8 +918,7 @@ public final class DiskPools {
                 // to be settled; its journal stays for the next contact.
                 Blast.log("POOLS: could not settle", name, "on", nameOf(server), "-", stuck.getMessage());
                 settled.add(words("pool_failed_stuck").withArg("name", name).withArg("server", nameOf(server))
-                    .withArg("error", Microcopy.literal(Objects.toString(stuck.getMessage(),
-                        stuck.getClass().getSimpleName()))));
+                    .withArg("error", errorOf(stuck)));
             } finally {
                 lease.release();
             }
@@ -634,19 +928,32 @@ public final class DiskPools {
 
     /**
      * What the storage sweep asks of a server on every contact: its interrupted pools settled, then every pool's
-     * state and its parts' read back from the machine; a server without pools is asked nothing.
+     * state, health and parts read back from the machine; a server without pools is asked nothing.
      */
     public static void observe(@NonNull Row server) {
         if (Models.get(DiskPoolModel.class).findByServerId(server.get(HostModel.ID)).isEmpty()) {
             return;
         }
-        HostShell shell = HostShell.forHost(server);
+        new DiskPools().observe(server, HostShell.forHost(server));
+    }
+
+    /** {@link #observe(Row)} through {@code shell}. */
+    void observe(@NonNull Row server, @NonNull HostShell shell) {
         try {
-            DiskPools pools = new DiskPools();
-            pools.settle(server, shell);
+            this.settle(server, shell);
             for (Row pool : Models.get(DiskPoolModel.class).findByServerId(server.get(HostModel.ID))) {
-                if (Models.get(DiskPoolJournalModel.class).findByPoolId(pool.get(DiskPoolModel.ID)) == null) {
-                    pools.observeOne(server, pool, shell);
+                if (Models.get(DiskPoolJournalModel.class).findByPoolId(pool.get(DiskPoolModel.ID)) != null
+                        || !leases().canAcquireHere()) {
+                    continue;
+                }
+                Lease lease = leases().acquireReentrant(keyOf(server, pool.get(DiskPoolModel.NAME)), 0);
+                if (lease == null) {
+                    continue;
+                }
+                try {
+                    this.observeOne(server, pool, shell);
+                } finally {
+                    lease.release();
                 }
             }
         } catch (RuntimeException unread) {
@@ -654,31 +961,264 @@ public final class DiskPools {
         }
     }
 
-    /** Reads one pool back from the machine and records what it holds: the pool's state and size, each part's. */
+    /**
+     * Reads one pool back from the machine and records what it holds: the pool's state, health and size, each part's.
+     * A member whose drive is gone is taken out of every part that still lists it (an idle part notices nothing by
+     * itself); a member whose drive came back is put in again and rebuilt, said as such, never as a replacement.
+     * The health's change is alerted once ({@link HostAlerts}).
+     *
+     * @return the pool as recorded now
+     */
     @NonNull Row observeOne(@NonNull Row server, @NonNull Row pool, @NonNull HostShell shell) {
-        PoolMachine machine = read(shell, pool.get(DiskPoolModel.NAME)).machine();
+        String name = pool.get(DiskPoolModel.NAME);
+        List<Row> parts = partsOf(pool);
+        PoolMachine machine = read(shell, name, arraysOf(parts)).machine();
         if (machine == null) {
             return pool;
         }
-        String name = pool.get(DiskPoolModel.NAME);
-        DiskPoolPartModel parts = Models.get(DiskPoolPartModel.class);
-        for (Row part : parts.findByPoolId(pool.get(DiskPoolModel.ID))) {
+        Map<Integer, List<String>> back = new HashMap<>();
+        boolean acted = false;
+        for (Row part : parts) {
             int number = part.get(DiskPoolPartModel.NUMBER);
             PoolMachine.Array array = machine.arrays().get(number);
-            String journal = "hoh-" + name + "-j" + number;
-            part.set(DiskPoolPartModel.BUILT, array != null);
-            part.set(DiskPoolPartModel.STATE, array == null ? null : array.degraded() > 0 ? "degraded"
-                : array.state());
+            if (array == null || "inactive".equals(array.state())) {
+                continue;
+            }
+            String uuid = part.get(DiskPoolPartModel.ARRAY_UUID);
+            List<String> came = new ArrayList<>(stateOf(part, "back"));
+            List<String> missing = missingOf(part, array);
+            if (!missing.isEmpty() && (!array.faulty().isEmpty()
+                    || !machine.disks().keySet().containsAll(array.members()))) {
+                // A member md marked faulty, or whose drive is gone while md still lists it, is taken out; the arm
+                // takes out every member md calls failed or detached, whichever missing serial names the part.
+                arm(shell, PrivilegedHelper.Verb.POOL_PART, name, "fail", String.valueOf(number), uuid,
+                    missing.get(0));
+                acted = true;
+            }
+            for (String serial : missing) {
+                PoolMachine.Disk disk = machine.disks().get(serial);
+                // Only a drive the last look found GONE and that is here again came back; one md threw out where it
+                // stands (errors) never left the machine, and only a person replaces it.
+                if (disk != null && stateOf(part, "gone").contains(serial) && !array.faulty().contains(serial)
+                        && disk.partitions().containsValue(PREFIX + name + "-p" + number)) {
+                    arm(shell, PrivilegedHelper.Verb.POOL_PART, name, "add", String.valueOf(number), uuid, serial);
+                    Blast.log("POOLS:", serial, "came back to part", number, "of", name, "on", nameOf(server),
+                        "and is rebuilt");
+                    came.add(serial);
+                    acted = true;
+                }
+            }
+            back.put(number, came);
+        }
+        if (acted) {
+            machine = Objects.requireNonNull(read(shell, name, arraysOf(parts)).machine(),
+                "the server stopped answering");
+        }
+        DiskPoolPartModel partModel = Models.get(DiskPoolPartModel.class);
+        for (Row part : parts) {
+            int number = part.get(DiskPoolPartModel.NUMBER);
+            PoolMachine.Array array = machine.arrays().get(number);
+            String journal = PREFIX + name + "-j" + number;
+            part.set(DiskPoolPartModel.BUILT, Boolean.TRUE.equals(part.get(DiskPoolPartModel.BUILT)) || array != null);
+            part.set(DiskPoolPartModel.STATE, array == null ? null : array.state());
             part.set(DiskPoolPartModel.SYNC, array == null ? null : array.sync());
             part.set(DiskPoolPartModel.JOURNAL_VOLUME, machine.journals().containsKey(journal) ? journal : null);
-            parts.save(part);
+            if (array == null) {
+                part.set(DiskPoolPartModel.MEMBER_STATE, null);
+            } else {
+                List<String> rebuilt = new ArrayList<>();
+                for (String serial : back.getOrDefault(number, List.of())) {
+                    if (array.sync() != null && array.members().contains(serial)) {
+                        rebuilt.add(serial);
+                    }
+                }
+                Map<String, Object> state = new LinkedHashMap<>();
+                state.put("missing", missingOf(part, array));
+                state.put("back", rebuilt);
+                List<String> gone = new ArrayList<>();
+                for (String serial : missingOf(part, array)) {
+                    if (!machine.disks().containsKey(serial)) {
+                        gone.add(serial);
+                    }
+                }
+                state.put("gone", gone);
+                state.put("degraded", array.degraded());
+                part.set(DiskPoolPartModel.MEMBER_STATE, Zenit.DRY.toJson(state));
+            }
+            partModel.save(part);
         }
+        StorageHealth health = healthOf(parts);
         pool.set(DiskPoolModel.STATE, (machine.mounted() && Objects.equals(machine.mount(),
             pool.get(DiskPoolModel.MOUNT_POINT)) ? State.READY : State.NOT_MOUNTED).token());
+        pool.set(DiskPoolModel.HEALTH, health.token());
         pool.set(DiskPoolModel.BUILT_BYTES, machine.groupSize());
         pool.set(DiskPoolModel.READ_AT, Now.instant());
         Models.get(DiskPoolModel.class).save(pool);
+        Microcopy said = healthWords(health, parts, driveRows(server.get(HostModel.ID)));
+        HostAlerts.of(server).judge(LATCH + name, health, StorageHealth::ofToken, alertAbout(server, name),
+            () -> new HostAlerts.Alarm(NotificationEvents.STORAGE_DEGRADED, words("pool_alert_subject")
+                .withArg("name", name).withArg("server", nameOf(server)).withArg("state", health.label()), said),
+            () -> new HostAlerts.Alarm(NotificationEvents.STORAGE_RECOVERED, words("pool_alert_recovered")
+                .withArg("name", name).withArg("server", nameOf(server)), said));
         return pool;
+    }
+
+    /**
+     * @return how a pool stands by its parts as last recorded: faulted when a built part does not run, else by the
+     *         fewest drives any built part may still lose: two healthy, one degraded, none unprotected
+     */
+    static @NonNull StorageHealth healthOf(@NonNull List<Row> parts) {
+        int lost = 0;
+        for (Row part : parts) {
+            if (!Boolean.TRUE.equals(part.get(DiskPoolPartModel.BUILT))) {
+                continue;
+            }
+            String state = part.get(DiskPoolPartModel.STATE);
+            if (state == null || "inactive".equals(state)) {
+                return StorageHealth.FAULTED;
+            }
+            lost = Math.max(lost, Math.max(stateOf(part, "missing").size(), degradedOf(part)));
+        }
+        return lost == 0 ? StorageHealth.HEALTHY : lost < DiskPoolPlanner.PROTECTION ? StorageHealth.DEGRADED
+            : StorageHealth.UNPROTECTED;
+    }
+
+    /**
+     * @return a pool's health in words: how many more drives may fail, and each drive that is missing by serial and
+     *         bay, each that came back and is rebuilt, the parts being rebuilt or stopped
+     */
+    static @NonNull Microcopy healthWords(@NonNull StorageHealth health, @NonNull List<Row> parts,
+                                          @NonNull Map<String, Row> drives) {
+        Set<String> missing = new LinkedHashSet<>();
+        Set<String> back = new LinkedHashSet<>();
+        int rebuilding = 0;
+        List<Integer> stopped = new ArrayList<>();
+        for (Row part : parts) {
+            if (!Boolean.TRUE.equals(part.get(DiskPoolPartModel.BUILT))) {
+                continue;
+            }
+            String state = part.get(DiskPoolPartModel.STATE);
+            if (state == null || "inactive".equals(state)) {
+                stopped.add(part.get(DiskPoolPartModel.NUMBER));
+                continue;
+            }
+            missing.addAll(stateOf(part, "missing"));
+            back.addAll(stateOf(part, "back"));
+            if (part.get(DiskPoolPartModel.SYNC) != null && degradedOf(part) > 0) {
+                rebuilding++;
+            }
+        }
+        List<Microcopy> why = new ArrayList<>();
+        for (String serial : missing) {
+            Row drive = drives.get(serial);
+            String slot = drive == null ? null : drive.get(HostDriveModel.BAY_SLOT);
+            String bay = slot != null ? slot : drive == null ? null : drive.get(HostDriveModel.BAY_PATH);
+            why.add(bay == null ? words("pool_drive_gone_unplaced").withArg("serial", serial)
+                : words("pool_drive_gone").withArg("serial", serial).withArg("bay", bay));
+        }
+        for (String serial : back) {
+            why.add(words("pool_drive_back").withArg("serial", serial));
+        }
+        if (rebuilding > 0) {
+            why.add(words("pool_parts_rebuilding").withArg("count", rebuilding));
+        }
+        return switch (health) {
+            case HEALTHY, NOT_KNOWN, WATCH, FAILING, REPLACE_SOON -> words("pool_health_healthy");
+            case DEGRADED -> words("pool_health_degraded").withArg("why", sentences(why));
+            case UNPROTECTED -> words("pool_health_unprotected").withArg("why", sentences(why));
+            case FAULTED -> words("pool_health_faulted").withArg("count", stopped.size())
+                .withArg("parts", String.join(", ", stopped.stream().map(String::valueOf).toList()))
+                .withArg("why", sentences(why));
+        };
+    }
+
+    /** @return a part's members its array lacks now, by serial: in the records, not active in the machine */
+    static @NonNull List<String> missingOf(@NonNull Row part, PoolMachine.@NonNull Array array) {
+        List<String> missing = new ArrayList<>();
+        for (String serial : membersOf(part)) {
+            if (!array.members().contains(serial)) {
+                missing.add(serial);
+            }
+        }
+        return missing;
+    }
+
+    /** @return the serials a part's recorded member state lists under {@code key} */
+    private static @NonNull List<String> stateOf(@NonNull Row part, @NonNull String key) {
+        List<String> listed = new ArrayList<>();
+        if (memberState(part).get(key) instanceof List<?> values) {
+            for (Object value : values) {
+                listed.add(String.valueOf(value));
+            }
+        }
+        return listed;
+    }
+
+    /** @return how many members md counts its part's array short of, as last recorded */
+    private static int degradedOf(@NonNull Row part) {
+        return memberState(part).get("degraded") instanceof Number number ? number.intValue() : 0;
+    }
+
+    /** @return a part's recorded member state, empty while it was never read built */
+    private static @NonNull Map<?, ?> memberState(@NonNull Row part) {
+        String stored = part.get(DiskPoolPartModel.MEMBER_STATE);
+        return stored != null && Zenit.DRY.parseJsonTree(stored) instanceof Map<?, ?> state ? state : Map.of();
+    }
+
+    /**
+     * @return null once a rebuild of {@code with} into part {@code number} is done (it is an active member and md
+     *         counts no slot short but those of {@code after} still missing), else how far it is
+     * @throws IllegalStateException when the part stopped or md threw the new drive out
+     */
+    static @Nullable Microcopy rebuildLeft(@NonNull PoolMachine machine, int number, @NonNull List<String> after,
+                                           @NonNull String with) {
+        PoolMachine.Array array = machine.arrays().get(number);
+        if (array == null || "inactive".equals(array.state())) {
+            throw new IllegalStateException("part " + number + " is not running");
+        }
+        if (array.faulty().contains(with)) {
+            throw new IllegalStateException(with + " failed while part " + number + " was rebuilt onto it");
+        }
+        long missing = after.stream().filter(serial -> !array.members().contains(serial)).count();
+        if (array.members().contains(with) && array.degraded() <= missing && array.sync() == null) {
+            return null;
+        }
+        return progressWords(number, array.sync());
+    }
+
+    /**
+     * @return null once the copy onto {@code with} in part {@code number} is done (no sync runs and it is an active
+     *         member), else how far it is
+     */
+    static @Nullable Microcopy copyLeft(@NonNull PoolMachine machine, int number, @NonNull String with) {
+        PoolMachine.Array array = machine.arrays().get(number);
+        if (array == null || "inactive".equals(array.state())) {
+            throw new IllegalStateException("part " + number + " is not running");
+        }
+        if (array.faulty().contains(with)) {
+            throw new IllegalStateException(with + " failed while part " + number + " was copied onto it");
+        }
+        return array.sync() == null && array.members().contains(with) ? null : progressWords(number, array.sync());
+    }
+
+    static @NonNull Microcopy progressWords(int number, @Nullable String sync) {
+        Double done = fraction(sync);
+        return done == null ? words("pool_step_waiting").withArg("number", number)
+            : words("pool_step_waiting_done").withArg("number", number)
+                .withArg("percent", Percent.share(Math.round(done * 1000), 1000, 0));
+    }
+
+    /** @return how far md's sync is, from its {@code done / total} sectors, null when it says none */
+    static @Nullable Double fraction(@Nullable String sync) {
+        if (sync == null) {
+            return null;
+        }
+        Matcher done = SYNC_DONE.matcher(sync);
+        if (!done.find()) {
+            return null;
+        }
+        long total = Long.parseLong(done.group(2));
+        return total == 0 ? null : (double) Long.parseLong(done.group(1)) / total;
     }
 
     // -- reading --------------------------------------------------------------------------------------------------
@@ -693,10 +1233,15 @@ public final class DiskPools {
     public record Read(@Nullable PoolMachine machine, @Nullable String output, @Nullable Microcopy refusal) {
     }
 
-    /** @param name the pool's name, null for one that has none yet a read can name (an invalid one) */
-    public static @NonNull Read read(@NonNull HostShell shell, @Nullable String name) {
+    /**
+     * @param name   the pool's name, null for one that has none yet a read can name (an invalid one)
+     * @param arrays the pool's own arrays as {@code <part>:<uuid>}; every other array of its name is foreign
+     */
+    public static @NonNull Read read(@NonNull HostShell shell, @Nullable String name, @NonNull List<String> arrays) {
+        List<String> args = new ArrayList<>(List.of(name == null ? PROBE : name));
+        args.addAll(arrays);
         HostShell.Result result = shell.run(PrivilegedHelper.pool(shell, PrivilegedHelper.Verb.POOL_READ,
-            name == null ? PROBE : name), ARM_SECONDS);
+            args.toArray(String[]::new)), ARM_SECONDS);
         if (!result.ok()) {
             String text = result.text();
             boolean old = text.contains(PrivilegedHelper.TOO_OLD) || text.contains(PrivilegedHelper.MISSING);
@@ -708,8 +1253,8 @@ public final class DiskPools {
     }
 
     /**
-     * The read lines of servers' pools: one per pool, where it is mounted, its state, built and planned size and its
-     * parts; two queries however many pools and parts there are.
+     * The read lines of servers' pools: one per pool, where it is mounted, its state and health, built and planned
+     * size, its parts and the work running on it with its progress; four queries however many pools and parts.
      */
     public static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
                                                                             @NonNull AccessContext access) {
@@ -734,22 +1279,35 @@ public final class DiskPools {
         }
         Map<Integer, List<Row>> partsOf = new LinkedHashMap<>();
         for (Row part : Models.get(DiskPoolPartModel.class).find().where(DiskPoolPartModel.POOL_ID.in(poolIds))
-                .orderBy(DiskPoolPartModel.NUMBER, be.elevenways.zenit.common.orm.query.SortOrder.ASC).all()) {
+                .orderBy(DiskPoolPartModel.NUMBER, SortOrder.ASC).all()) {
             partsOf.computeIfAbsent(part.get(DiskPoolPartModel.POOL_ID), unused -> new ArrayList<>()).add(part);
+        }
+        Map<Integer, Row> journals = new HashMap<>();
+        for (Row journal : Models.get(DiskPoolJournalModel.class).find().noCache()
+                .where(DiskPoolJournalModel.POOL_ID.in(poolIds)).all()) {
+            journals.put(journal.get(DiskPoolJournalModel.POOL_ID), journal);
+        }
+        Map<String, Row> drives = new HashMap<>();
+        for (Row drive : Models.get(HostDriveModel.class).find().where(HostDriveModel.SERVER_ID.in(ids)).all()) {
+            if (drive.get(HostDriveModel.SERIAL) instanceof String serial) {
+                drives.put(serial, drive);
+            }
         }
         LocaleChain locales = access.getLocales();
         MessageResolver resolver = access.getMessageResolver();
         for (Row pool : pools) {
+            int id = pool.get(DiskPoolModel.ID);
             lines.computeIfAbsent(String.valueOf((Object) pool.get(DiskPoolModel.SERVER_ID)),
                 unused -> new ArrayList<>()).add(new RecordReadLines.Line(READ_LINE + pool.get(DiskPoolModel.NAME),
-                    words(pool, partsOf.getOrDefault(pool.get(DiskPoolModel.ID), List.of())).resolve(locales,
+                    words(pool, partsOf.getOrDefault(id, List.of()), journals.get(id), drives).resolve(locales,
                         resolver)));
         }
         return lines;
     }
 
-    /** @return one pool as a read says it */
-    public static @NonNull Microcopy words(@NonNull Row pool, @NonNull List<Row> parts) {
+    /** @return one pool as a read says it: where, its state and health, its size, its parts and its running work */
+    public static @NonNull Microcopy words(@NonNull Row pool, @NonNull List<Row> parts, @Nullable Row journal,
+                                           @NonNull Map<String, Row> drives) {
         List<Microcopy> built = new ArrayList<>();
         int waiting = 0;
         for (Row part : parts) {
@@ -764,18 +1322,133 @@ public final class DiskPools {
             }
         }
         State state = State.ofToken(pool.get(DiskPoolModel.STATE));
+        String health = pool.get(DiskPoolModel.HEALTH);
         Long size = pool.get(DiskPoolModel.BUILT_BYTES);
         Long planned = pool.get(DiskPoolModel.PLANNED_BYTES);
-        return words("pool_read_line").withArg("mount", pool.get(DiskPoolModel.MOUNT_POINT))
+        Microcopy line = words(journal == null ? "pool_read_line" : "pool_read_line_work")
+            .withArg("mount", pool.get(DiskPoolModel.MOUNT_POINT))
             .withArg("state", words("pool_state_" + (state == null ? "unknown" : state.token())))
+            .withArg("health", health == null ? words("pool_health_unread")
+                : healthWords(StorageHealth.ofToken(health), parts, drives))
             .withArg("built", size == null ? 0L : size).withArg("planned", planned == null ? 0L : planned)
             .withArg("parts", built.isEmpty() ? words("pool_read_no_parts") : Microcopy.list(built))
             .withArg("waiting", waiting);
+        return journal == null ? line : line.withArg("work", workWords(journal, parts));
+    }
+
+    /**
+     * @return the work a journal runs in words, with how far it is: the step it reached of how many, and for a step
+     *         the kernel works on its share done and the time left at the rate measured since the step began
+     */
+    static @NonNull Microcopy workWords(@NonNull Row journal, @NonNull List<Row> parts) {
+        String operation = Objects.toString(journal.get(DiskPoolJournalModel.OPERATION), "-");
+        DiskPoolSteps.Step step = DiskPoolSteps.Step.ofToken(journal.get(DiskPoolJournalModel.STEP));
+        Map<?, ?> plan = planOf(journal);
+        List<String> order = new ArrayList<>();
+        if (plan.get("order") instanceof List<?> listed) {
+            for (Object part : listed) {
+                order.add(String.valueOf(part instanceof Number number ? number.longValue() : part));
+            }
+        }
+        if (step == null || step.part() == 0 || !order.contains(String.valueOf(step.part()))) {
+            return words("pool_read_work").withArg("operation", words("pool_work_" + operation))
+                .withArg("step", Objects.toString(journal.get(DiskPoolJournalModel.STEP), "-"));
+        }
+        Double done = null;
+        for (Row part : parts) {
+            if ((int) part.get(DiskPoolPartModel.NUMBER) == step.part()) {
+                done = fraction(part.get(DiskPoolPartModel.SYNC));
+            }
+        }
+        Microcopy at = words("pool_read_work_part").withArg("operation", words("pool_work_" + operation))
+            .withArg("at", order.indexOf(String.valueOf(step.part())) + 1).withArg("of", order.size());
+        Instant started = journal.get(DiskPoolJournalModel.UPDATED_AT);
+        if (done == null || done <= 0 || started == null) {
+            return at;
+        }
+        long spent = Math.max(1, Duration.between(started, Now.instant()).toSeconds());
+        return words("pool_read_work_left").withArg("work", at)
+            .withArg("percent", Percent.share(Math.round(done * 1000), 1000, 0))
+            .withArg("left", Duration.ofSeconds(Math.round(spent * (1 - done) / done)));
+    }
+
+    /**
+     * Every pool of every server whose health raises an attention item: the item's subject and words.
+     *
+     * @param server   the pool's server row
+     * @param name     the pool's name
+     * @param severity how serious it is
+     * @param words    its health in words
+     */
+    public record Trouble(@NonNull Row server, @NonNull String name, @NonNull AttentionSeverity severity,
+                          @NonNull Microcopy words) {
+    }
+
+    /** @return every pool in trouble, as last recorded: one query, then one per server that has one */
+    public static @NonNull List<Trouble> troubled(@NonNull Map<Integer, Row> servers) {
+        List<Trouble> troubled = new ArrayList<>();
+        for (Row pool : Models.get(DiskPoolModel.class).find().where(DiskPoolModel.HEALTH.isNotNull()).all()) {
+            StorageHealth health = StorageHealth.ofToken(pool.get(DiskPoolModel.HEALTH));
+            Row server = servers.get((Integer) pool.get(DiskPoolModel.SERVER_ID));
+            if (health.severity() == null || server == null) {
+                continue;
+            }
+            troubled.add(new Trouble(server, pool.get(DiskPoolModel.NAME), Objects.requireNonNull(health.severity()),
+                healthWords(health, partsOf(pool), driveRows(server.get(HostModel.ID)))));
+        }
+        return troubled;
+    }
+
+    /**
+     * What a server's recorded pools speak for in its storage reading: the arrays of their parts, which raise no alert
+     * or attention item of their own (the pool raises one), and the going of their drives.
+     *
+     * @param parts  the name prefixes of their parts' arrays, {@code hoh-<pool>-p}
+     * @param drives the identities of the drives they hold
+     */
+    public record Spoken(@NonNull Set<String> parts, @NonNull Set<String> drives) {
+
+        /** @return whether {@code device} is the array of a recorded pool's part */
+        public boolean partOf(@NonNull StorageDevice device) {
+            String name = device.name();
+            if (name == null || !device.source().equals(StorageHealthSources.MD.id())) {
+                return false;
+            }
+            for (String prefix : this.parts) {
+                if (name.startsWith(prefix)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /** @return whether {@code device} is a drive a recorded pool holds, as its SMART source names it */
+        public boolean driveOf(@NonNull StorageDevice device) {
+            return device.name() != null && device.source().equals(StorageHealthSources.SMART.id())
+                && this.drives.contains(device.name());
+        }
+    }
+
+    /** @return what the server's recorded pools speak for: one query, two when it has a pool */
+    public static @NonNull Spoken spokenFor(int serverId) {
+        Set<String> parts = new LinkedHashSet<>();
+        for (Row pool : Models.get(DiskPoolModel.class).findByServerId(serverId)) {
+            parts.add(PREFIX + pool.get(DiskPoolModel.NAME) + "-p");
+        }
+        if (parts.isEmpty()) {
+            return new Spoken(Set.of(), Set.of());
+        }
+        Set<String> drives = new LinkedHashSet<>();
+        for (Row drive : Models.get(HostDriveModel.class).find().where(HostDriveModel.SERVER_ID.eq(serverId))
+                .where(HostDriveModel.POOL_ID.isNotNull()).all()) {
+            drives.add(drive.get(HostDriveModel.IDENTITY));
+        }
+        return new Spoken(Set.copyOf(parts), Set.copyOf(drives));
     }
 
     // -- the pool's records ---------------------------------------------------------------------------------------
 
-    /** Writes a pool about to be made: its row, every planned part and its drives' role. */
+    /** Writes a pool about to be made: its row, every planned part with the UUID its array gets, its drives' role. */
     private @NonNull Row record(@NonNull Row server, @NonNull Request request, @NonNull Judged judged) {
         Instant now = Now.instant();
         DiskPoolModel pools = Models.get(DiskPoolModel.class);
@@ -803,12 +1476,20 @@ public final class DiskPools {
             row.set(DiskPoolPartModel.HI_MIB, part.hiMib());
             row.set(DiskPoolPartModel.MEMBERS, Zenit.DRY.toJson(part.members()));
             row.set(DiskPoolPartModel.BUILT, false);
+            row.set(DiskPoolPartModel.ARRAY_UUID, newArrayUuid());
             parts.save(row);
         }
         Models.get(HostDriveModel.class).find().where(HostDriveModel.SERVER_ID.eq(server.get(HostModel.ID)))
             .where(HostDriveModel.SERIAL.in(request.drives())).assign(HostDriveModel.POOL_ID, poolId)
             .assign(HostDriveModel.POOL_ROLE, Role.MEMBER.token()).updateAll();
         return pool;
+    }
+
+    /** @return a new array UUID in mdadm's spelling: four groups of eight lowercase hex digits */
+    static @NonNull String newArrayUuid() {
+        String hex = UUID.randomUUID().toString().replace("-", "");
+        return hex.substring(0, 8) + ":" + hex.substring(8, 16) + ":" + hex.substring(16, 24) + ":"
+            + hex.substring(24, 32);
     }
 
     /** Forgets a pool taken apart, in one transaction: its drives' role, its parts and journal with its row. */
@@ -825,8 +1506,8 @@ public final class DiskPools {
     }
 
     /**
-     * A journal's plan read back: the planner asked again with the drives and sizes it was written with, the one
-     * rule, so the layout a settle follows is the one the making followed.
+     * A making's plan read back: the planner asked again with the drives and sizes it was written with, the one rule,
+     * so the layout a settle follows is the one the making followed.
      *
      * @param plan       the layout
      * @param serials    the plan's drives
@@ -851,6 +1532,32 @@ public final class DiskPools {
         return Zenit.DRY.toJson(plan);
     }
 
+    /**
+     * @return what the named drives held before the operation's first command, bounded: per drive its kernel name,
+     *         size and its partitions' labels (at most 128 each), never the whole inventory
+     */
+    static @NonNull String before(@Nullable PoolMachine machine, @NonNull List<String> serials) {
+        List<Map<String, Object>> held = new ArrayList<>();
+        for (String serial : serials) {
+            PoolMachine.Disk disk = machine == null ? null : machine.disks().get(serial);
+            Map<String, Object> drive = new LinkedHashMap<>();
+            drive.put("serial", serial);
+            if (disk != null) {
+                drive.put("node", disk.node());
+                drive.put("size", disk.sizeBytes());
+                drive.put("partitions", disk.partitions().values().stream().sorted().limit(128).toList());
+            }
+            held.add(drive);
+        }
+        return Zenit.DRY.toJson(held);
+    }
+
+    /** @return a journal's plan, as JSON read back; empty for one that holds none */
+    static @NonNull Map<?, ?> planOf(@NonNull Row journal) {
+        Object parsed = Zenit.DRY.parseJsonTree(journal.get(DiskPoolJournalModel.PLAN));
+        return parsed instanceof Map<?, ?> plan ? plan : Map.of();
+    }
+
     /** @return what refused, as sentences */
     private static @NonNull Microcopy wordsOf(@NonNull Violations violations) {
         List<Microcopy> said = new ArrayList<>();
@@ -869,9 +1576,20 @@ public final class DiskPools {
         return CmsMicrocopy.sentences(said);
     }
 
+    /** @return why a plan's waiting space waits, or that nothing does */
+    static @NonNull Microcopy waitingWords(DiskPoolPlanner.@NonNull Plan plan) {
+        return plan.waiting().isEmpty() ? words("pool_preview_nothing_waits") : sentences(plan.waiting());
+    }
+
+    /** @return what failed, in words: a refusal's own, else its message */
+    private static @NonNull Microcopy errorOf(@NonNull RuntimeException failed) {
+        return failed instanceof Violations refused ? wordsOf(refused)
+            : Microcopy.literal(Objects.toString(failed.getMessage(), failed.getClass().getSimpleName()));
+    }
+
     static @NonNull Planned planned(@NonNull Row journal) {
-        Object parsed = Zenit.DRY.parseJsonTree(journal.get(DiskPoolJournalModel.PLAN));
-        if (!(parsed instanceof Map<?, ?> plan) || !(plan.get("drives") instanceof List<?> drives)) {
+        Map<?, ?> plan = planOf(journal);
+        if (!(plan.get("drives") instanceof List<?> drives)) {
             throw new IllegalStateException("the journal's plan cannot be read: " + journal.get(
                 DiskPoolJournalModel.PLAN));
         }
@@ -889,22 +1607,8 @@ public final class DiskPools {
             ((Number) plan.get("journal_mib")).longValue());
     }
 
-    /** @return what a step is about to change, in the helper's names */
-    private static @NonNull String about(@NonNull String name, DiskPoolSteps.@NonNull Step step,
-                                         @NonNull Planned planned) {
-        return switch (step.kind()) {
-            case CLAIM -> "erase and cut " + String.join(" ", planned.serials());
-            case PART -> "make hoh-" + name + "-j" + step.part() + " and hoh-" + name + "-p" + step.part() + " over "
-                + String.join(" ", planned.plan().parts().get(step.part() - 1).members());
-            case VOLUME -> "make hoh_" + name + "/data over hoh-" + name + "-p1, Btrfs on it, mounted at "
-                + mountOf(name);
-            case EXTEND -> "join hoh-" + name + "-p" + step.part() + " to hoh_" + name;
-            case REGISTER -> "register " + mountOf(name) + " as a storage area";
-        };
-    }
-
-    private static DiskPoolPlanner.@NonNull Slice sliceOf(DiskPoolPlanner.@NonNull Plan plan,
-                                                          DiskPoolPlanner.@NonNull Part part) {
+    static DiskPoolPlanner.@NonNull Slice sliceOf(DiskPoolPlanner.@NonNull Plan plan,
+                                                  DiskPoolPlanner.@NonNull Part part) {
         for (DiskPoolPlanner.Slice slice : plan.planned()) {
             if (slice.loGib() * 1024 <= part.loMib() && part.hiMib() <= slice.hiGib() * 1024) {
                 return slice;
@@ -934,9 +1638,50 @@ public final class DiskPools {
             : List.of(words("pool_drive_holds").withArg("serial", serial).withArg("holds", said));
     }
 
+    /** @return a server's drives by serial */
+    static @NonNull Map<String, Row> driveRows(int serverId) {
+        Map<String, Row> rows = new LinkedHashMap<>();
+        for (Row drive : Models.get(HostDriveModel.class).findByServerId(serverId)) {
+            if (drive.get(HostDriveModel.SERIAL) instanceof String serial) {
+                rows.put(serial, drive);
+            }
+        }
+        return rows;
+    }
+
+    /** @return a pool's parts in the volume's order */
+    static @NonNull List<Row> partsOf(@NonNull Row pool) {
+        return Models.get(DiskPoolPartModel.class).findByPoolId(pool.get(DiskPoolModel.ID));
+    }
+
+    /** @return a stored part's members, by serial */
+    static @NonNull List<String> membersOf(@NonNull Row part) {
+        List<String> members = new ArrayList<>();
+        if (Zenit.DRY.parseJsonTree(part.get(DiskPoolPartModel.MEMBERS)) instanceof List<?> listed) {
+            for (Object serial : listed) {
+                members.add(String.valueOf(serial));
+            }
+        }
+        return members;
+    }
+
+    /** @return a part as the helper names its array: {@code <part>:<uuid>} */
+    static @NonNull String arrayOf(@NonNull Row part) {
+        return part.get(DiskPoolPartModel.NUMBER) + ":" + part.get(DiskPoolPartModel.ARRAY_UUID);
+    }
+
+    /** @return every part's {@code <part>:<uuid>} */
+    static @NonNull List<String> arraysOf(@NonNull List<Row> parts) {
+        List<String> arrays = new ArrayList<>();
+        for (Row part : parts) {
+            arrays.add(arrayOf(part));
+        }
+        return arrays;
+    }
+
     /** Runs one pool arm on the server. */
-    private static @NonNull String arm(@NonNull HostShell shell, PrivilegedHelper.@NonNull Verb verb,
-                                       @NonNull String... args) {
+    static @NonNull String arm(@NonNull HostShell shell, PrivilegedHelper.@NonNull Verb verb,
+                               @NonNull String... args) {
         HostShell.Result result = shell.run(PrivilegedHelper.pool(shell, verb, args), ARM_SECONDS);
         if (!result.ok()) {
             throw new IllegalStateException(verb.token() + " " + String.join(" ", args) + ": " + result.text());
@@ -949,7 +1694,11 @@ public final class DiskPools {
         return shell.run("true").ok();
     }
 
-    private static @NonNull String keyOf(@NonNull Row server, @NonNull String name) {
+    private static @NonNull String alertAbout(@NonNull Row server, @NonNull String name) {
+        return Alerts.about(HostModel.MODEL_ID, server.get(HostModel.ID) + "/" + LATCH + name);
+    }
+
+    static @NonNull String keyOf(@NonNull Row server, @NonNull String name) {
         return KEYS.key(server.get(HostModel.ID) + "_" + name);
     }
 
@@ -958,15 +1707,15 @@ public final class DiskPools {
         return MOUNTS + "/" + name;
     }
 
-    private static @NonNull Leases leases() {
+    static @NonNull Leases leases() {
         return Leases.of(Models.get(DiskPoolModel.class).getResolvedDatasource());
     }
 
-    private static @NonNull String nameOf(@NonNull Row server) {
+    static @NonNull String nameOf(@NonNull Row server) {
         return String.valueOf((Object) server.get(HostModel.NAME));
     }
 
-    private static @NonNull Microcopy words(@NonNull String key) {
+    static @NonNull Microcopy words(@NonNull String key) {
         return HohenheimMicrocopy.DISK_POOL.of(key);
     }
 }

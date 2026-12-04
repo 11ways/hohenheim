@@ -48,6 +48,9 @@ import java.util.List;
  * whose landing made it (landed_with) until that landing ended, so a take-back removes only what it made.
  * The slow limit of an own address (lane px-checks, wave K6, 2026-12-04): site_domains.slow_millis, one nullable
  * column (none is 500 ms); down() drops it before the Git connection's columns.
+ * A disk pool lives (lane px-pool, wave N3, 2026-12-04): a pool's health (disk_pools.health) and per part the UUID its
+ * array is made with and what the last look found of its members (disk_pool_parts.array_uuid, member_state), three
+ * nullable columns added after the pool's tables were born; down() drops them before everything else.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -195,10 +198,23 @@ public final class M023_KeptDatabases extends HohenheimMigration {
         // The slow limit of an own address (lane px-checks, wave K6, 2026-12-04).
         builder.alterTable("site_domains", table -> table.addColumn("slow_millis", ColumnType.INTEGER,
             column -> column.nullable(true)));
+        // A disk pool lives: its health, each part's array UUID and its members' state (lane px-pool, wave N3).
+        builder.alterTable("disk_pools", table ->
+            table.addColumn("health", ColumnType.STRING, column -> column.nullable(true).maxLength(32)));
+        builder.alterTable("disk_pool_parts", table -> {
+            table.addColumn("array_uuid", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
+            table.addColumn("member_state", ColumnType.TEXT, column -> column.nullable(true));
+        });
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // A disk pool lives (lane px-pool, wave N3).
+        builder.alterTable("disk_pool_parts", table -> {
+            table.dropColumn("member_state");
+            table.dropColumn("array_uuid");
+        });
+        builder.alterTable("disk_pools", table -> table.dropColumn("health"));
         // The slow limit of an own address (lane px-checks, wave K6, 2026-12-04).
         builder.alterTable("site_domains", table -> table.dropColumn("slow_millis"));
         // A Git connection is one thing of the whole cluster (C1).

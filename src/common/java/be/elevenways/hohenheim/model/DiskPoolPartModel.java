@@ -80,6 +80,20 @@ public class DiskPoolPartModel extends Model {
     /** What md is doing on it ({@code resync 12.5%}), null when it is idle. */
     public static final StringField SYNC = SCHEMA.addField(StringField.builder().name("sync").nullable(true).build());
 
+    /**
+     * The UUID its array is made with, given before it is made: the helper knows the pool's arrays by it, never by
+     * their name alone, so a foreign disk carrying an array of the same name is never stopped or assembled as ours.
+     */
+    public static final StringField ARRAY_UUID = SCHEMA.addField(StringField.builder().name("array_uuid")
+        .nullable(true).build());
+
+    /**
+     * Its members as the machine last told them, a JSON object: {@code missing} the serials its array lacks now,
+     * {@code back} those that came back and are being rebuilt; null while it is not built.
+     */
+    public static final TextField MEMBER_STATE = SCHEMA.addField(TextField.builder().name("member_state")
+        .nullable(true).build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 

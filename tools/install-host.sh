@@ -1003,7 +1003,7 @@ MIN_OWNER_UID=100000
 MAX_OWNER_UID=4294967294
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=10
+HELPER_VERSION=11
 
 refuse() {
     printf 'hohenheim-helper: refused: %s\n' "$*" >&2
@@ -1026,11 +1026,13 @@ usage() {
     printf '       hohenheim-helper helper-roots\n' >&2
     printf '       hohenheim-helper pool-drives\n' >&2
     printf '       hohenheim-helper pool-health <serial> short|long\n' >&2
-    printf '       hohenheim-helper pool-claim <pool> <serial> <part>:<start MiB>:<size MiB>... | release\n' >&2
+    printf '       hohenheim-helper pool-claim <pool> <serial> <part>:<start MiB>:<size MiB>:<uuid>... | release\n' >&2
     printf '       hohenheim-helper pool-journal <pool> make <part> <MiB> | remove <part>\n' >&2
-    printf '       hohenheim-helper pool-part <pool> make|remove <part> <serial>...\n' >&2
-    printf '       hohenheim-helper pool-volume <pool> make|extend <part> | remove\n' >&2
-    printf '       hohenheim-helper pool-read <pool>\n' >&2
+    printf '       hohenheim-helper pool-part <pool> make|remove <part> <uuid> <serial>...\n' >&2
+    printf '       hohenheim-helper pool-part <pool> fail|add <part> <uuid> <serial>\n' >&2
+    printf '       hohenheim-helper pool-part <pool> swap <part> <uuid> <old serial> <new serial>\n' >&2
+    printf '       hohenheim-helper pool-volume <pool> make|extend <part> <uuid> | remove <part>:<uuid>...\n' >&2
+    printf '       hohenheim-helper pool-read <pool> [<part>:<uuid>...]\n' >&2
     exit 64
 }
 
@@ -1208,35 +1210,64 @@ pool_held() {
     [ -n "$(set +f; ls -A "/sys/class/block/$name/holders" 2>/dev/null)" ]
 }
 
-# Whether partition device $1 carries the superblock of the array hoh-$2-p$3, with or without its home host.
-pool_member_of() {
-    [ "$(mdadm --examine --export "$1" 2>/dev/null | grep -Ec "^MD_NAME=([^:]*:)?hoh-$2-p$3\$" || true)" != 0 ]
+# Refuses an array UUID that is not mdadm's spelling: four groups of eight lowercase hex digits.
+pool_uuid() {
+    local plain='^[0-9a-f]{8}(:[0-9a-f]{8}){3}$'
+    [[ "$1" =~ $plain ]] || refuse "'$1' is not an array UUID"
 }
 
-# Prints "<part> <device>" for every array the kernel holds whose members' superblocks name it hoh-$1-p<part>, active
-# or not, whatever /dev/md link the boot made for it: one the early boot assembled may carry no link of that name.
+# Sets SPEC_PART and SPEC_UUID from <part>:<uuid> $1, refusing anything else; a global, as below() sets BELOW.
+pool_spec() {
+    SPEC_PART="${1%%:*}"
+    SPEC_UUID="${1#*:}"
+    pool_number "$SPEC_PART"
+    pool_uuid "$SPEC_UUID"
+}
+
+# Prints the UUID of the array whose superblock block device $1 carries, nothing when it carries none.
+pool_superblock() {
+    mdadm --examine --export "$1" 2>/dev/null | sed -n 's/^MD_UUID=//p' || true
+}
+
+# Whether block device $1 carries the superblock of the array with UUID $2: the pool's records name each of its
+# arrays by the UUID they gave it, so a cloned or foreign disk with an array of the same name is never taken for ours.
+pool_member_of() {
+    [ "$(pool_superblock "$1")" = "$2" ]
+}
+
+# Takes pool $1's lock for the rest of this arm: one writing arm at a time per pool on this machine, whoever called
+# it, released by the kernel when the arm ends or dies (a lease that ran out in Hohenheim never lets a second one in).
+pool_lock() {
+    exec 9>"/run/hohenheim-pool-$1.lock" || refuse "the lock of pool $1 cannot be opened"
+    flock -n 9 || refuse "another pool arm works on pool $1 now"
+}
+
+# Prints "<part> <device> <uuid>" for every array the kernel holds whose members' superblocks name it hoh-$1-p<part>,
+# active or not, whatever /dev/md link the boot made for it: one the early boot assembled may carry no link of that
+# name. Its UUID says whether it is the pool's own; a caller never acts on one by its name alone.
 pool_arrays() {
-    local md slave name k
+    local md slave name k exported
     (set +f; for md in /sys/block/md*; do
         if [ ! -d "$md/md" ]; then continue; fi
         for slave in "$md"/slaves/*; do
             if [ ! -e "$slave" ]; then continue; fi
-            name="$(mdadm --examine --export "/dev/${slave##*/}" 2>/dev/null | sed -n 's/^MD_NAME=//p' || true)"
+            exported="$(mdadm --examine --export "/dev/${slave##*/}" 2>/dev/null || true)"
+            name="$(printf '%s\n' "$exported" | sed -n 's/^MD_NAME=//p')"
             name="${name##*:}"
             k="${name#"hoh-$1-p"}"
             if [ "$k" != "$name" ] && [[ "$k" =~ ^[1-9][0-9]{0,2}$ ]]; then
-                printf '%s /dev/%s\n' "$k" "${md##*/}"
+                printf '%s /dev/%s %s\n' "$k" "${md##*/}" "$(printf '%s\n' "$exported" | sed -n 's/^MD_UUID=//p')"
             fi
             break
         done
     done)
 }
 
-# Prints the device of part $2's array of pool $1 (pool_arrays), nothing when the kernel holds none.
+# Prints the device of pool $1's part $2 whose array has UUID $3 (pool_arrays), nothing when the kernel holds none.
 # AIDEV-NOTE: awk reads every line and never exits early: an early exit would end pool_arrays by SIGPIPE, which
 # pipefail and set -e turn into the helper's death.
 pool_array() {
-    pool_arrays "$1" | awk -v k="$2" '$1 == k && !found { print $2; found = 1 }'
+    pool_arrays "$1" | awk -v k="$2" -v u="$3" '$1 == k && $3 == u && !found { print $2; found = 1 }'
 }
 
 # Prints md's state of array device $1: clean, active, read-auto, inactive.
@@ -1244,18 +1275,38 @@ pool_array_state() {
     cat "/sys/block/${1##*/}/md/array_state" 2>/dev/null || true
 }
 
-# Erases what lies on each partition of DISK_NAME numbered in $2... that is not a member of pool $1's own array of
-# that number and that nothing holds: what a disk carried before its claim, never what the pool built on it.
+# Whether partition $2 (a kernel name) is a member of array device $1 now, rebuilding, spare or faulty included.
+pool_in_array() {
+    [ -n "$2" ] && [ -e "/sys/block/${1##*/}/md/dev-$2" ]
+}
+
+# Whether block device $1 carries LVM's physical volume label, read from the device itself.
+pool_is_pv() {
+    [ "$(blkid -p -o value -s TYPE "$1" 2>/dev/null || true)" = LVM2_member ]
+}
+
+# Erases what lies on each partition of DISK_NAME named <part>:<uuid> in $2... that does not carry the superblock of
+# pool $1's own array of that part and that nothing holds: what a disk carried before its claim, never what the pool
+# built on it.
 pool_wipe_foreign() {
-    local pool="$1" k p
+    local spec k u p
     shift
-    for k in "$@"; do
+    for spec in "$@"; do
+        k="${spec%%:*}"
+        u="${spec#*:}"
         p="$(pool_partition_name "$k")"
         [ -n "$p" ] || refuse "$DISK has no partition $k"
-        if ! pool_member_of "/dev/$p" "$pool" "$k" && ! pool_held "/dev/$p"; then
+        if ! pool_member_of "/dev/$p" "$u" && ! pool_held "/dev/$p"; then
             wipefs --all --quiet "/dev/$p"
         fi
     done
+}
+
+# Sets PART to the kernel name of partition $1 of DISK_NAME, refusing one that is missing or not labelled $2.
+pool_partition() {
+    PART="$(pool_partition_name "$1")"
+    [ -n "$PART" ] || refuse "$DISK has no partition $1"
+    [ "$(lsblk -dnr -o PARTLABEL "/dev/$PART")" = "$2" ] || refuse "partition $1 of $DISK is not $2"
 }
 
 # Whether the area's root is XFS with project quota: its folders are then plain folders with a project id each.
@@ -1748,12 +1799,14 @@ case "$verb" in
         ;;
     pool-claim)
         # Wipes a disk root allowed a pool and cuts it into the pool's partitions hoh-<pool>-p<part>, one sgdisk call
-        # for all of them; a disk already cut so is left as it is, what it carried before cleared, so a claim repeated
-        # after a restart never erases what the pool built. "release" gives such a disk back empty.
+        # for all of them; a disk already cut so is left as it is, what it carried before cleared (all but the
+        # superblock of each part's own array, known by its UUID), so a claim repeated after a restart never erases
+        # what the pool built. "release" gives such a disk back empty.
         [ $# -ge 3 ] || usage
         pool_name "$1"
         pool="$1"
         serial="$2"
+        pool_lock "$pool"
         pool_disk "$serial"
         shift 2
         if [ "$1" = release ] && [ $# -eq 1 ]; then
@@ -1786,22 +1839,50 @@ case "$verb" in
         numbers=()
         cut=()
         per_mib=$(( 1048576 / $(cat "/sys/block/$DISK_NAME/queue/logical_block_size") ))
-        spec_plain='^([1-9][0-9]{0,2}):([0-9]{1,9}):([1-9][0-9]{0,9})$'
+        spec_plain='^([1-9][0-9]{0,2}):([0-9]{1,9}):([1-9][0-9]{0,9}):([0-9a-f:]{35})$'
         for spec in "$@"; do
-            [[ "$spec" =~ $spec_plain ]] || refuse "'$spec' is not <part>:<start MiB>:<size MiB>"
+            [[ "$spec" =~ $spec_plain ]] || refuse "'$spec' is not <part>:<start MiB>:<size MiB>:<uuid>"
             k="${BASH_REMATCH[1]}"
             start="${BASH_REMATCH[2]}"
             size="${BASH_REMATCH[3]}"
+            u="${BASH_REMATCH[4]}"
             pool_number "$k"
-            numbers+=("$k")
+            pool_uuid "$u"
+            numbers+=("$k:$u")
             wanted="$wanted$k hoh-$pool-p$k $(( (start + 1) * 2048 )) $(( size * 2048 ))"$'\n'
             cut+=("--new=$k:$(( (start + 1) * per_mib )):$(( (start + 1 + size) * per_mib - 1 ))"
                 "--typecode=$k:fd00" "--change-name=$k:hoh-$pool-p$k")
         done
         wanted="$(printf '%s' "$wanted" | sort -n)"
-        if [ "$(pool_layout)" = "$wanted" ]; then
+        current="$(pool_layout)"
+        if [ "$current" = "$wanted" ]; then
             pool_wipe_foreign "$pool" "${numbers[@]}"
             printf 'already %s\n' "$serial"
+        elif [ -n "$current" ] && [ -z "$(printf '%s\n' "$current" | grep -vxF -f <(printf '%s\n' "$wanted") || true)" ]
+        then
+            # A disk the pool uses already, cut for the parts a growing pool gives it: only the partitions it lacks
+            # are added, online, each made known to the kernel alone (the table cannot be re-read while in use).
+            missing=()
+            fresh=()
+            for spec in "$@"; do
+                [[ "$spec" =~ $spec_plain ]]
+                k="${BASH_REMATCH[1]}"
+                start="${BASH_REMATCH[2]}"
+                size="${BASH_REMATCH[3]}"
+                if ! printf '%s\n' "$current" | grep -q "^$k "; then
+                    missing+=("--new=$k:$(( (start + 1) * per_mib )):$(( (start + 1 + size) * per_mib - 1 ))"
+                        "--typecode=$k:fd00" "--change-name=$k:hoh-$pool-p$k")
+                    fresh+=("$k")
+                fi
+            done
+            sgdisk "${missing[@]}" "$DISK" >/dev/null 2>&1 || true
+            for k in "${fresh[@]}"; do
+                partx -a --nr "$k" "$DISK" 2>/dev/null || true
+            done
+            udevadm settle
+            [ "$(pool_layout)" = "$wanted" ] || refuse "$DISK was not cut as asked"
+            pool_wipe_foreign "$pool" "${numbers[@]}"
+            printf 'extended %s\n' "$serial"
         else
             # A disk the kernel holds open (a mount, swap, an array or a volume over it) is never erased, nor one
             # carrying another pool's partitions.
@@ -1813,6 +1894,12 @@ case "$verb" in
                     hoh-*) [ "${label%-p*}" = "hoh-$pool" ] || refuse "$DISK carries a part of another pool ($label)" ;;
                 esac
                 ! pool_held "/dev/$(pool_partition_name "$k")" || refuse "partition $k of $DISK is in use"
+                # Nor one carrying an array of this pool, assembled or not: what the pool built is never cut anew.
+                u="$(pool_superblock "/dev/$(pool_partition_name "$k")")"
+                for spec in "${numbers[@]}"; do
+                    [ -z "$u" ] || [ "$u" != "${spec#*:}" ] \
+                        || refuse "partition $k of $DISK carries part ${spec%%:*} of pool $pool and is never cut anew"
+                done
             done <<< "$(pool_layout)"
             (set +f; for p in /sys/block/"$DISK_NAME"/*/partition; do
                 if [ -f "$p" ]; then d="${p%/partition}"; wipefs --all --quiet "/dev/${d##*/}"; fi
@@ -1837,6 +1924,7 @@ case "$verb" in
         pool_name "$1"
         pool_number "$3"
         [ -n "$POOL_FAST" ] || refuse "no fast volume group was named at install (--pool-fast)"
+        pool_lock "$1"
         lv="hoh-$1-j$3"
         dev="/dev/$POOL_FAST/$lv"
         case "$2" in
@@ -1868,71 +1956,168 @@ case "$verb" in
         esac
         ;;
     pool-part)
-        # One part as RAID 6 over partition <part> of each named disk, with its write journal and no bitmap: made, or
-        # assembled where its members carry its superblock, or left running; "remove" stops it and clears its
-        # superblocks (a member whose disk is gone is passed over).
-        [ $# -ge 3 ] || usage
+        # One part as RAID 6 over partition <part> of each named disk, with its write journal and no bitmap, known by
+        # the UUID the pool's records gave it before it was made: made, assembled where its members carry that UUID,
+        # or left running; "remove" stops it and clears its superblocks (a member whose disk is gone is passed over);
+        # "fail" takes a drive's member out (one whose disk is gone as md's "detached"); "add" puts a drive's partition
+        # in to be rebuilt; "swap" copies a working member onto a new drive's partition while it stays in service.
+        [ $# -ge 4 ] || usage
         pool_name "$1"
         pool_number "$3"
+        pool_uuid "$4"
         pool="$1"
         action="$2"
         k="$3"
-        shift 3
+        uuid="$4"
+        shift 4
+        pool_lock "$pool"
         name="hoh-$pool-p$k"
         journal="/dev/$POOL_FAST/hoh-$pool-j$k"
+        array="$(pool_array "$pool" "$k" "$uuid")"
         members=()
-        for serial in "$@"; do
-            pool_disk "$serial" absent-ok
-            if [ -z "$DISK" ]; then
-                [ "$action" = remove ] || refuse "no disk has serial $serial"
-                continue
-            fi
-            p="$(pool_partition_name "$k")"
-            [ -n "$p" ] || refuse "$DISK has no partition $k"
-            [ "$(lsblk -dnr -o PARTLABEL "/dev/$p")" = "$name" ] || refuse "partition $k of $DISK is not $name"
-            members+=("/dev/$p")
-        done
+        case "$action" in
+            make|remove)
+                for serial in "$@"; do
+                    pool_disk "$serial" absent-ok
+                    if [ -z "$DISK" ]; then
+                        [ "$action" = remove ] || refuse "no disk has serial $serial"
+                        continue
+                    fi
+                    pool_partition "$k" "$name"
+                    members+=("/dev/$PART")
+                done
+                ;;
+        esac
         case "$action" in
             make)
                 [ -n "$POOL_FAST" ] || refuse "no fast volume group was named at install (--pool-fast)"
                 [ "${#members[@]}" -ge 4 ] || refuse "a part needs at least four members"
-                array="$(pool_array "$pool" "$k")"
                 if [ -n "$array" ] && [ "$(pool_array_state "$array")" != inactive ]; then
                     printf 'already %s\n' "$name"
-                elif pool_member_of "${members[0]}" "$pool" "$k"; then
+                elif pool_member_of "${members[0]}" "$uuid"; then
                     # One the boot assembled only in part (its journal volume came after its members) is stopped and
                     # assembled whole; its data is not touched.
                     if [ -n "$array" ]; then
                         mdadm --stop "$array" >/dev/null 2>&1 || refuse "$array ($name) is in use"
                     fi
-                    mdadm --assemble "/dev/md/$name" "${members[@]}" "$journal" </dev/null >/dev/null 2>&1 \
-                        || refuse "mdadm could not assemble $name"
+                    mdadm --assemble "/dev/md/$name" --uuid="$uuid" "${members[@]}" "$journal" </dev/null \
+                        >/dev/null 2>&1 || refuse "mdadm could not assemble $name"
                     udevadm settle
                     printf 'assembled %s\n' "$name"
                 else
-                    [ -z "$array" ] || refuse "$array is $name while ${members[0]} is not its member"
                     for m in "${members[@]}" "$journal"; do
-                        ! mdadm --examine "$m" >/dev/null 2>&1 || refuse "$m carries an array's superblock"
+                        u="$(pool_superblock "$m")"
+                        [ -z "$u" ] || refuse "$m carries the superblock of another array ($u)"
                     done
-                    mdadm --create "/dev/md/$name" --name="$name" --level=6 --raid-devices="${#members[@]}" \
-                        --metadata=1.2 --write-journal "$journal" --run "${members[@]}" </dev/null >/dev/null 2>&1 \
-                        || refuse "mdadm could not make $name"
+                    mdadm --create "/dev/md/$name" --name="$name" --uuid="$uuid" --level=6 \
+                        --raid-devices="${#members[@]}" --metadata=1.2 --write-journal "$journal" --run \
+                        "${members[@]}" </dev/null >/dev/null 2>&1 || refuse "mdadm could not make $name"
                     udevadm settle
                     printf 'made %s\n' "$name"
                 fi
                 ;;
             remove)
-                array="$(pool_array "$pool" "$k")"
                 if [ -n "$array" ]; then
+                    # Never a part LVM still uses: its data is moved out first, and its label taken off.
+                    ! pool_is_pv "$array" || refuse "$name is still a physical volume of LVM"
                     mdadm --stop "$array" >/dev/null 2>&1 || refuse "$name is in use"
                     udevadm settle
                 fi
                 for m in ${members[@]+"${members[@]}"} "$journal"; do
-                    if [ -e "$m" ] && pool_member_of "$m" "$pool" "$k"; then
+                    if [ -e "$m" ] && pool_member_of "$m" "$uuid"; then
                         mdadm --zero-superblock "$m"
                     fi
                 done
                 printf 'removed %s\n' "$name"
+                ;;
+            fail)
+                [ $# -eq 1 ] || usage
+                [ -n "$array" ] || refuse "$name is not assembled"
+                md="${array##*/}"
+                pool_disk "$1" absent-ok
+                PART=""
+                if [ -n "$DISK" ]; then
+                    PART="$(pool_partition_name "$k")"
+                fi
+                if pool_in_array "$array" "$PART"; then
+                    if ! grep -q faulty "/sys/block/$md/md/dev-$PART/state"; then
+                        # A member taken out where two are missing already would stop the part.
+                        [ "$(cat "/sys/block/$md/md/degraded")" -lt 2 ] \
+                            || refuse "$name misses two members already: taking out $1 would stop it"
+                        mdadm "$array" --fail "/dev/$PART" >/dev/null 2>&1 || refuse "md refused to fail $1 in $name"
+                    fi
+                    mdadm "$array" --remove "/dev/$PART" >/dev/null 2>&1 || refuse "$1 could not leave $name"
+                    printf 'failed %s\n' "$1"
+                else
+                    # A drive that is gone: md takes out what is no longer connected, and what it marked faulty.
+                    mdadm "$array" --fail detached >/dev/null 2>&1 || true
+                    mdadm "$array" --remove detached >/dev/null 2>&1 || true
+                    mdadm "$array" --remove failed >/dev/null 2>&1 || true
+                    printf 'gone %s\n' "$1"
+                fi
+                ;;
+            add)
+                [ $# -eq 1 ] || usage
+                [ -n "$array" ] || refuse "$name is not assembled"
+                pool_disk "$1"
+                pool_partition "$k" "$name"
+                if pool_in_array "$array" "$PART"; then
+                    printf 'already %s\n' "$1"
+                else
+                    ! pool_held "/dev/$PART" || refuse "/dev/$PART is in use"
+                    u="$(pool_superblock "/dev/$PART")"
+                    if [ -n "$u" ]; then
+                        [ "$u" = "$uuid" ] || refuse "/dev/$PART carries the superblock of another array ($u)"
+                        # A member that dropped out and came back: without a bitmap (the write journal excludes one)
+                        # md cannot catch it up, so it rejoins as a new member and is rebuilt.
+                        mdadm --zero-superblock "/dev/$PART"
+                    fi
+                    mdadm "$array" --add "/dev/$PART" >/dev/null 2>&1 || refuse "mdadm could not add $1 to $name"
+                    printf 'added %s\n' "$1"
+                fi
+                ;;
+            swap)
+                [ $# -eq 2 ] || usage
+                [ -n "$array" ] || refuse "$name is not assembled"
+                md="${array##*/}"
+                pool_disk "$2"
+                pool_partition "$k" "$name"
+                new="$PART"
+                pool_disk "$1" absent-ok
+                old=""
+                if [ -n "$DISK" ]; then
+                    old="$(pool_partition_name "$k")"
+                fi
+                if ! pool_in_array "$array" "$old"; then
+                    pool_in_array "$array" "$new" \
+                        || refuse "$1 is no member of $name: a drive that is gone is replaced by a rebuild, not a swap"
+                    printf 'already %s\n' "$2"
+                elif grep -q faulty "/sys/block/$md/md/dev-$old/state"; then
+                    # The copy is done when the new drive serves in the old one's place; an old member md threw out
+                    # before the copy ended leaves the part to a rebuild, never to a swap.
+                    pool_in_array "$array" "$new" && ! grep -q faulty "/sys/block/$md/md/dev-$new/state" \
+                        || refuse "$1 failed before it was copied onto $2 in $name: replace it as a failed drive"
+                    # The copy is done: md marked the old member faulty, and it leaves the part.
+                    mdadm "$array" --remove "/dev/$old" >/dev/null 2>&1 || refuse "$1 could not leave $name"
+                    printf 'swapped %s\n' "$2"
+                elif pool_in_array "$array" "$new"; then
+                    if [ "$(cat "/sys/block/$md/md/sync_action")" = idle ]; then
+                        mdadm "$array" --replace "/dev/$old" --with "/dev/$new" >/dev/null 2>&1 \
+                            || refuse "mdadm could not start copying $1 onto $2 in $name"
+                    fi
+                    printf 'copying %s\n' "$2"
+                else
+                    ! pool_held "/dev/$new" || refuse "/dev/$new is in use"
+                    u="$(pool_superblock "/dev/$new")"
+                    [ -z "$u" ] || [ "$u" = "$uuid" ] || refuse "/dev/$new carries the superblock of another array ($u)"
+                    if [ -n "$u" ]; then
+                        mdadm --zero-superblock "/dev/$new"
+                    fi
+                    mdadm "$array" --add-spare "/dev/$new" >/dev/null 2>&1 || refuse "mdadm could not add $2 to $name"
+                    mdadm "$array" --replace "/dev/$old" --with "/dev/$new" >/dev/null 2>&1 \
+                        || refuse "mdadm could not start copying $1 onto $2 in $name"
+                    printf 'copying %s\n' "$2"
+                fi
                 ;;
             *) usage ;;
         esac
@@ -1940,20 +2125,24 @@ case "$verb" in
     pool-volume)
         # The pool's volume group hoh_<pool> over its parts, its one volume, the Btrfs filesystem on it (data single,
         # metadata dup) and its systemd mount unit at /srv/pool/<pool>; "extend" joins a part, "remove" takes them away.
+        # AIDEV-NOTE: the unit and its enable link are synced to disk before the arm answers: a power cut seconds
+        # after the step counted as done lost both from the page cache, and the next boot did not mount the pool.
         [ $# -ge 2 ] || usage
         pool_name "$1"
         pool="$1"
         action="$2"
         shift 2
+        pool_lock "$pool"
         vg="hoh_$pool"
         lv="/dev/$vg/data"
         mnt="$POOL_MOUNTS/$pool"
         unit="/etc/systemd/system/srv-pool-$pool.mount"
         case "$action" in
-            make|extend)
-                [ $# -eq 1 ] || usage
+            make|extend|join)
+                [ $# -eq 2 ] || usage
                 pool_number "$1"
-                md="$(pool_array "$pool" "$1")"
+                pool_uuid "$2"
+                md="$(pool_array "$pool" "$1" "$2")"
                 [ -n "$md" ] || refuse "part $1 of $pool is not assembled"
                 [ "$(pool_array_state "$md")" != inactive ] || refuse "part $1 of $pool ($md) is inactive"
                 pvs "$md" >/dev/null 2>&1 || pvcreate --yes "$md" >/dev/null
@@ -1976,6 +2165,7 @@ case "$verb" in
                 fi
                 mkdir -p "$mnt"
                 systemctl enable --now "srv-pool-$pool.mount" >/dev/null 2>&1
+                sync -f "$unit" "$POOL_MOUNTS"
                 mountpoint -q "$mnt" || refuse "$mnt could not be mounted"
                 printf 'mounted %s\n' "$mnt"
                 ;;
@@ -1990,22 +2180,101 @@ case "$verb" in
                 btrfs filesystem resize max "$mnt" >/dev/null
                 printf 'extended %s\n' "$md"
                 ;;
+            join)
+                # A part joins the volume group as free space: the volume grows only at the end of a growth.
+                if [ "$(pvs --noheadings -o vg_name "$md" | tr -d '[:space:]')" != "$vg" ]; then
+                    vgextend "$vg" "$md" >/dev/null
+                fi
+                printf 'joined %s\n' "$md"
+                ;;
+            move)
+                # A part's data moved by LVM onto the group's other parts in the background, then the part taken out
+                # of the group; asked again it says how far the move is ("moving <percent>") until "moved".
+                [ $# -eq 2 ] || usage
+                pool_number "$1"
+                pool_uuid "$2"
+                md="$(pool_array "$pool" "$1" "$2")"
+                [ -n "$md" ] || refuse "part $1 of $pool is not assembled"
+                # Whether the part is a physical volume is read from the device itself, never from a pvs that failed.
+                if pool_is_pv "$md"; then
+                    group="$(pvs --noheadings -o vg_name "$md" | tr -d '[:space:]')"
+                else
+                    group=""
+                fi
+                if [ "$group" != "$vg" ]; then
+                    [ -z "$group" ] || refuse "$md belongs to the volume group $group"
+                    if pool_is_pv "$md"; then
+                        pvremove --yes "$md" >/dev/null
+                    fi
+                    printf 'moved %s\n' "$md"
+                    exit 0
+                fi
+                moving="$(lvs -a --noheadings -o lv_name,copy_percent "$vg" 2>/dev/null \
+                    | awk '$1 ~ /pvmove/ && !found { print $2; found = 1 }' || true)"
+                if [ -n "$moving" ]; then
+                    # One cut by power or a restart goes on where it stood.
+                    pvmove -b >/dev/null 2>&1 || true
+                    printf 'moving %s\n' "$moving"
+                    exit 0
+                fi
+                if [ "$(pvs --noheadings --units b --nosuffix -o pv_used "$md" | tr -d '[:space:]')" != 0 ]; then
+                    pvmove -b "$md" >/dev/null 2>&1 || refuse "LVM could not start moving part $1 of $pool"
+                    printf 'moving 0.00\n'
+                    exit 0
+                fi
+                vgreduce "$vg" "$md" >/dev/null
+                pvremove --yes "$md" >/dev/null
+                printf 'moved %s\n' "$md"
+                ;;
+            shrink)
+                # The filesystem, then its volume, down to <bytes>: never the volume below its filesystem.
+                [ $# -eq 1 ] || usage
+                [[ "$1" =~ ^[1-9][0-9]{0,18}$ ]] || refuse "'$1' is not a size in bytes"
+                mountpoint -q "$mnt" || refuse "$mnt is not mounted"
+                target="$1"
+                size="$(lvs --noheadings --units b --nosuffix -o lv_size "$vg/data" | tr -d '[:space:]')"
+                [[ "$size" =~ ^[0-9]+$ ]] || refuse "the volume of $pool has no size LVM can read"
+                if [ "$size" -gt "$target" ]; then
+                    device="$(btrfs device usage -b "$mnt" | awk '/Device size:/ && !found { print $3; found = 1 }')"
+                    if [ "$device" -gt "$target" ]; then
+                        btrfs filesystem resize "$target" "$mnt" >/dev/null 2>&1 \
+                            || refuse "the filesystem of $pool cannot shrink to $target bytes"
+                    fi
+                    device="$(btrfs device usage -b "$mnt" | awk '/Device size:/ && !found { print $3; found = 1 }')"
+                    [ "$device" -le "$target" ] || refuse "the filesystem of $pool did not shrink to $target bytes"
+                    lvreduce --yes --force --size "${target}b" "$vg/data" >/dev/null
+                fi
+                printf 'shrunk %s\n' "$target"
+                ;;
             remove)
-                [ $# -eq 0 ] || usage
+                specs=()
+                for spec in "$@"; do
+                    pool_spec "$spec"
+                    specs+=("$spec")
+                done
+                # Unmounted first: a mount that stays (something holds the pool open) keeps its unit, refused in words.
                 if [ -f "$unit" ]; then
-                    systemctl disable --now "srv-pool-$pool.mount" >/dev/null 2>&1 || true
-                    rm -f -- "$unit"
-                    systemctl daemon-reload
+                    systemctl stop "srv-pool-$pool.mount" >/dev/null 2>&1 || true
                 fi
                 if mountpoint -q "$mnt"; then
-                    umount "$mnt"
+                    umount "$mnt" 2>/dev/null || refuse "$mnt is in use and stays mounted, with its mount unit"
+                fi
+                if [ -f "$unit" ]; then
+                    systemctl disable "srv-pool-$pool.mount" >/dev/null 2>&1 || true
+                    rm -f -- "$unit"
+                    systemctl daemon-reload
+                    sync -f /etc/systemd/system
                 fi
                 [ ! -d "$mnt" ] || rmdir -- "$mnt" 2>/dev/null || true
                 if vgs "$vg" >/dev/null 2>&1; then
                     vgremove --yes --force "$vg" >/dev/null
                 fi
-                pool_arrays "$pool" | while read -r k l; do
-                    if pvs "$l" >/dev/null 2>&1; then pvremove --yes "$l" >/dev/null; fi
+                # Only the pool's own arrays, by their UUIDs, lose their physical volume label.
+                for spec in ${specs[@]+"${specs[@]}"}; do
+                    md="$(pool_array "$pool" "${spec%%:*}" "${spec#*:}")"
+                    if [ -n "$md" ] && pvs "$md" >/dev/null 2>&1; then
+                        pvremove --yes "$md" >/dev/null
+                    fi
                 done
                 printf 'removed %s\n' "$vg"
                 ;;
@@ -2013,16 +2282,25 @@ case "$verb" in
         esac
         ;;
     pool-read)
-        # Read only: what the machine holds of one pool, each after its marker line: every disk, each array with its
-        # members, journal, state and sync, the fast group and the pool's journals, its volume group and segments, its
-        # filesystem and where it is mounted.
-        [ $# -eq 1 ] || usage
+        # Read only: what the machine holds of one pool, each after its marker line: every disk, each of the pool's
+        # own arrays (named <part>:<uuid> by the caller) with its members, journal, state and sync, every array or
+        # partition that carries a hoh-<pool>-p name under another UUID (foreign), the fast group and the pool's
+        # journals, its volume group and segments, its filesystem and where it is mounted.
+        [ $# -ge 1 ] || usage
         pool_name "$1"
         pool="$1"
+        shift
+        declare -A want=()
+        for spec in "$@"; do
+            pool_spec "$spec"
+            want["$SPEC_PART"]="$SPEC_UUID"
+        done
+        arrays="$(pool_arrays "$pool" | sort -n)"
         echo '@@disks'
         lsblk -J -b -o NAME,TYPE,SERIAL,SIZE,PARTLABEL,FSTYPE,LABEL,MOUNTPOINT
         echo '@@md'
-        pool_arrays "$pool" | sort -n | while read -r k l; do
+        while read -r k l u; do
+            if [ -z "$k" ] || [ "${want[$k]:-}" != "$u" ]; then continue; fi
             n="${l##*/}"
             echo "@@array hoh-$pool-p$k"
             mdadm --detail --export "$l" 2>/dev/null || true
@@ -2032,7 +2310,30 @@ case "$verb" in
                 "$(cat "/sys/block/$n/md/sync_action" 2>/dev/null || true)" \
                 "$(cat "/sys/block/$n/md/sync_completed" 2>/dev/null || true)" \
                 "$(cat "/sys/block/$n/md/consistency_policy" 2>/dev/null || true)"
-        done
+            # Each member as md holds it: its slot (a number, none, journal) and its state flags. mdadm's export says
+            # neither faulty nor which member is a copy's target, and drops a member whose disk is gone.
+            (set +f; for d in /sys/block/"$n"/md/dev-*; do
+                if [ -d "$d" ]; then
+                    printf 'MEMBER_%s=%s %s\n' "${d##*/dev-}" "$(cat "$d/slot" 2>/dev/null || echo none)" \
+                        "$(tr -d ' \n' < "$d/state" 2>/dev/null || true)"
+                fi
+            done)
+            pvs --noheadings --units b --nosuffix -o pv_size,pv_used "$l" 2>/dev/null \
+                | awk 'NF == 2 { print "PV_SIZE=" $1; print "PV_USED=" $2 }' || true
+        done <<< "$arrays"
+        echo '@@foreign'
+        while read -r k l u; do
+            if [ -n "$k" ] && [ "${want[$k]:-}" != "$u" ]; then printf '%s %s %s\n' "$k" "$u" "${l##*/}"; fi
+        done <<< "$arrays"
+        while read -r n label; do
+            case "$label" in
+                "hoh-$pool-p"*)
+                    k="${label#"hoh-$pool-p"}"
+                    u="$(pool_superblock "/dev/$n")"
+                    if [ -n "$u" ] && [ "${want[$k]:-}" != "$u" ]; then printf '%s %s %s\n' "$k" "$u" "$n"; fi
+                    ;;
+            esac
+        done <<< "$(lsblk -nr -o NAME,PARTLABEL)"
         echo '@@fast'
         if [ -n "$POOL_FAST" ]; then
             vgs --noheadings --units b --nosuffix -o vg_name,vg_size,vg_free "$POOL_FAST" 2>/dev/null || true
@@ -2051,6 +2352,10 @@ case "$verb" in
         blkid -o export "/dev/hoh_$pool/data" 2>/dev/null || true
         echo '@@mount'
         findmnt -n -r -o TARGET,SOURCE,FSTYPE "$POOL_MOUNTS/$pool" 2>/dev/null || true
+        echo '@@fsmin'
+        if mountpoint -q "$POOL_MOUNTS/$pool"; then
+            btrfs inspect-internal min-dev-size "$POOL_MOUNTS/$pool" 2>/dev/null | awk 'NF { print $1 }' || true
+        fi
         ;;
     *)
         usage

@@ -108,11 +108,13 @@ public final class HostAlerts {
         }
 
         /**
-         * Forgets one subject that is no longer there; the writer whose delete won sends {@code gone}.
+         * Forgets one subject that is no longer there; the writer whose delete won sends {@code gone}, when there is
+         * one to send.
          *
+         * @param gone the alert of its going, null for a subject another alert speaks for (a pool's drive)
          * @return whether this writer's delete won
          */
-        public boolean forget(@NonNull String subject, @NonNull String about, @NonNull Supplier<Alarm> gone) {
+        public boolean forget(@NonNull String subject, @NonNull String about, @Nullable Supplier<Alarm> gone) {
             Row stored = this.rows.remove(subject);
             if (stored == null) {
                 return false;
@@ -120,7 +122,7 @@ public final class HostAlerts {
             int won = Models.get(HostAlertLatchModel.class).find()
                 .where(HostAlertLatchModel.ID.eq(stored.get(HostAlertLatchModel.ID)))
                 .and(HostAlertLatchModel.JUDGED.eq(stored.get(HostAlertLatchModel.JUDGED))).delete();
-            if (won > 0) {
+            if (won > 0 && gone != null) {
                 send(about, gone.get());
             }
             return won > 0;

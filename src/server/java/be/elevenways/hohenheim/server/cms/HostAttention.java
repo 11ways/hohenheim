@@ -22,11 +22,13 @@ import be.elevenways.hohenheim.server.host.HostFact;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostStorage;
 import be.elevenways.hohenheim.server.host.StorageDevice;
+import be.elevenways.hohenheim.server.host.StorageHealthSources;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.ProgramUse;
 import be.elevenways.hohenheim.server.host.ServerProgram;
 import be.elevenways.hohenheim.server.host.ServerProgramCheck;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
+import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.protoblast.common.platform.PlatformSeam;
@@ -52,6 +54,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -293,20 +296,31 @@ public final class HostAttention {
     /**
      * Every host whose storage reading ({@link HostStorage}) holds a pool, array or drive worse than healthy: one item
      * per device, a warning for a degraded one, an error for a failing or faulted one, a held one with when it was
-     * read. A device nobody can judge (its tool missing) raises nothing; the host page names it.
+     * read. A device nobody can judge (its tool missing) raises nothing; the host page names it. A disk pool in
+     * trouble is one item of its own, its parts never one each.
      */
     public static void storageInTrouble(@NonNull List<AttentionItem> items) {
+        Map<Integer, Row> servers = new HashMap<>();
         for (Row server : Models.get(HostModel.class).find().all()) {
+            servers.put(server.get(HostModel.ID), server);
             HostStorage.Reading reading = HostStorage.storedOf(server);
             if (reading == null) {
                 continue;
             }
             int id = server.get(HostModel.ID);
             // A reading that grew old keeps its trouble, said with when it was read: it never makes trouble vanish.
+            DiskPools.Spoken spoken = null;
             for (StorageDevice device : reading.shown()) {
                 AttentionSeverity severity = device.state().severity();
                 if (severity == null) {
                     continue;
+                }
+                if (device.source().equals(StorageHealthSources.MD.id())) {
+                    // A part of a recorded disk pool: the pool raises its one item below.
+                    spoken = spoken != null ? spoken : DiskPools.spokenFor(id);
+                    if (spoken.partOf(device)) {
+                        continue;
+                    }
                 }
                 items.add(item(severity, "hard-drive",
                     HohenheimMicrocopy.ATTENTION_TITLE.of("storage_trouble").withArg("device", device.label())
@@ -315,6 +329,15 @@ public final class HostAttention {
                     CmsRoutes.open(ADMIN, HohenheimSlugs.HOSTS, id),
                     HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_host")));
             }
+        }
+        for (DiskPools.Trouble trouble : DiskPools.troubled(servers)) {
+            items.add(item(trouble.severity(), "hard-drive",
+                HohenheimMicrocopy.ATTENTION_TITLE.of("storage_trouble")
+                    .withArg("device", HohenheimMicrocopy.DISK_POOL.of("pool_label").withArg("name", trouble.name()))
+                    .withArg("name", trouble.server().get(HostModel.NAME)),
+                trouble.words(),
+                CmsRoutes.open(ADMIN, HohenheimSlugs.HOSTS, (int) trouble.server().get(HostModel.ID)),
+                HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_host")));
         }
     }
 
