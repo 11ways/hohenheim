@@ -48,6 +48,7 @@ final class HohenheimHostTools {
     private static final String INCUS = "incus";
     private static final String REMOVE = "remove";
     private static final String RENAME = "rename";
+    private static final String PREVIEW = "preview";
 
     private HohenheimHostTools() {
     }
@@ -96,6 +97,16 @@ final class HohenheimHostTools {
             .route(HostParts.REGISTER_AREA, HohenheimMcpAnswers::said, REMOVE, "false", RENAME, "false")
             .route(HostParts.RENAME_AREA, HohenheimMcpAnswers::said, REMOVE, "false", RENAME, "true")
             .route(HostParts.UNREGISTER_AREA, HohenheimMcpAnswers::said, REMOVE, "true", RENAME, "false")
+            .build();
+        // A server's disk pools: a pool made from its drives and a name, or with preview true only judged and its plan
+        // answered, nothing touched (the plan screen's read); the server's read lists the pools and which drives a pool
+        // may erase.
+        McpHostTool poolSet = McpCodeTool.builder("server_pool_set", HohenheimTools.words("mcp_tool_host_pool_set"),
+                HohenheimTools.destroys())
+            .code(HohenheimTools.words("mcp_code_host"))
+            .flag(PREVIEW, HohenheimTools.words("mcp_pool_preview"))
+            .route(HostParts.PREVIEW_POOL, HohenheimMcpAnswers::said, PREVIEW, "true")
+            .route(HostParts.MAKE_POOL, null, PREVIEW, "false")
             .build();
         McpHostTool leftovers = McpCodeTool.builder("server_leftover_cleanup",
                 HohenheimTools.words("mcp_tool_host_leftover_cleanup"), HohenheimTools.destroys())
@@ -172,8 +183,8 @@ final class HohenheimHostTools {
                 HohenheimTools.words("stack_service_thing"))
             .route(HostingRecordWrites.SERVICES.change(), HohenheimMcpAnswers::changed)
             .build();
-        return List.of(hostSet, admission, trust, keyReset, areaSet, leftovers, images, media, projectSet, personSet,
-            addressSet, lookSet, allowanceSet, environmentSet, stackSet, serviceSet, purge);
+        return List.of(hostSet, admission, trust, keyReset, areaSet, poolSet, leftovers, images, media, projectSet,
+            personSet, addressSet, lookSet, allowanceSet, environmentSet, stackSet, serviceSet, purge);
     }
 
     /** A purge is queued on the stack's worker; its history records it once it settled. */

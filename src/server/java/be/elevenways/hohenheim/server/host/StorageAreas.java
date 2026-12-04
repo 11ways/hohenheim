@@ -351,13 +351,15 @@ public final class StorageAreas {
     /**
      * Registers an existing mount point of a server as a storage area under a name, its kind detected there.
      *
+     * @param shell the server's shell, as its operation's handler took it ({@link HostShell#forHost})
      * @return the area
      * @throws Violations naming why, before anything is stored: a name that is missing, too long or another area's,
      *                    a root that is no plain absolute path, one that lies in or over another area, one that is no
      *                    mount point or whose kind cannot hold a folder with a size limit, or a privileged helper that
      *                    cannot keep folders there yet (with its command)
      */
-    public static @NonNull Area register(@NonNull Row server, @Nullable String name, @NonNull String root) {
+    public static @NonNull Area register(@NonNull Row server, @Nullable String name, @NonNull String root,
+                                         @NonNull HostShell shell) {
         String named = requireName(server, name, -1);
         String wanted = trimmed(root);
         String serverName = String.valueOf((Object) server.get(HostModel.NAME));
@@ -376,7 +378,6 @@ public final class StorageAreas {
                     .withArg("root", wanted).withArg("other", area.words()).withArg("server", serverName));
             }
         }
-        HostShell shell = HostShell.forHost(server);
         VolumeBackends.Detection detection = VolumeBackends.probeRoot(shell, wanted, true);
         if (!detection.backend().supportsQuota()) {
             // A filesystem no kind recognises has no kind to name: its own type is in the detail (R18 D5, "it is None").

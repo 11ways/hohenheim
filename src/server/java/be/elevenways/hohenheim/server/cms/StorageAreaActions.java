@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.activity.OperationSentences;
 import be.elevenways.hohenheim.instance.VolumeOperations;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -81,7 +82,8 @@ final class StorageAreaActions {
         OperationHandlers.attach(REGISTER).handle(call -> {
             Row server = call.subject();
             Named input = Objects.requireNonNull(call.input());
-            StorageAreas.Area area = StorageAreas.register(server, input.name(), Objects.requireNonNull(input.root()));
+            StorageAreas.Area area = StorageAreas.register(server, input.name(), Objects.requireNonNull(input.root()),
+                HostShell.forHost(server));
             // The helper's check names the areas from now on in the command that brings it level.
             PrivilegedHelperCheck.askAndStore(server);
             return HohenheimMicrocopy.STORAGE_AREA.of("registered").withArg("area", area.words())
@@ -107,12 +109,16 @@ final class StorageAreaActions {
     }
 
     private static Operation.@NonNull Builder<Row, Void, Void> declared(@NonNull String id) {
+        return onServer(id).command(CmsCommands.EXTERNAL);
+    }
+
+    /** @return an operation an operator runs on one server, worded by the id's own catalog keys */
+    static Operation.@NonNull Builder<Row, Void, Void> onServer(@NonNull String id) {
         return Operation.declare(HohenheimIds.id(id))
             .happened(OperationSentences.of(id))
             .label(HohenheimMicrocopy.HOHENHEIM.of(id))
             .description(HohenheimMicrocopy.HOHENHEIM.of(id + "_description"))
-            .one(SubjectType.record(HostModel.REF)).gate(HohenheimSources.OPERATOR)
-            .command(CmsCommands.EXTERNAL);
+            .one(SubjectType.record(HostModel.REF)).gate(HohenheimSources.OPERATOR);
     }
 
     private static @NonNull String serverName(@NonNull Row server) {

@@ -37,7 +37,11 @@ import java.util.List;
  * reading and gets its key in a data step. A linked master keeps the watched things, so their generation is born here
  * too. Its down() deletes the closed
  * rows and those of watched things first, so site_id can be required and unique again, then undoes the rest in
- * reverse.
+ * reverse. The disk pools of a server (lane px-pool, wave N2a, 2026-12-04): a drive row says whether root allowed a
+ * pool to erase it and its role in one (three nullable columns of server_drives); a server's pools (disk_pools,
+ * unique per server and name, gone with their server) and their parts (disk_pool_parts, gone with their pool), both
+ * shared kinds born here, and an operation's journal (disk_pool_journals, one per pool at most); down() undoes them
+ * first.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -122,10 +126,74 @@ public final class M023_KeptDatabases extends HohenheimMigration {
         builder.data("give every outage row the key of the open inside reading it is", "1",
             M023_KeptDatabases::keyOpenRows);
         StoredGenerations.birthStep(builder, WATCHED_THING);
+        // The disk pools of a server, their parts and an operation's journal (lane px-pool, wave N2a, 2026-12-04).
+        builder.alterTable("server_drives", table -> {
+            table.addColumn("pool_allowed", ColumnType.BOOLEAN, column -> column.nullable(true));
+            table.addColumn("pool_id", ColumnType.INTEGER, column -> column.nullable(true));
+            table.addColumn("pool_role", ColumnType.STRING, column -> column.nullable(true).maxLength(32));
+        });
+        builder.createTable("disk_pools", table -> {
+            table.id();
+            table.addColumn("server_id", ColumnType.INTEGER,
+                column -> column.nullable(false).references("servers", "id").onDelete(ForeignKeyAction.CASCADE));
+            table.addColumn("name", ColumnType.STRING, column -> column.nullable(false).maxLength(32));
+            table.addColumn("mount_point", ColumnType.STRING, column -> column.nullable(false).maxLength(255));
+            table.addColumn("state", ColumnType.STRING, column -> column.nullable(false).maxLength(32));
+            table.addColumn("planned_bytes", ColumnType.LONG, column -> column.nullable(true));
+            table.addColumn("built_bytes", ColumnType.LONG, column -> column.nullable(true));
+            table.addColumn("part_mib", ColumnType.LONG, column -> column.nullable(false));
+            table.addColumn("journal_mib", ColumnType.LONG, column -> column.nullable(false));
+            table.addColumn("read_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.timestamps();
+            table.unique("disk_pools_name", List.of("server_id", "name"));
+        });
+        builder.createTable("disk_pool_parts", table -> {
+            table.id();
+            table.addColumn("pool_id", ColumnType.INTEGER,
+                column -> column.nullable(false).references("disk_pools", "id").onDelete(ForeignKeyAction.CASCADE));
+            table.addColumn("number", ColumnType.INTEGER, column -> column.nullable(false));
+            table.addColumn("slice_lo_gib", ColumnType.LONG, column -> column.nullable(false));
+            table.addColumn("slice_hi_gib", ColumnType.LONG, column -> column.nullable(false));
+            table.addColumn("lo_mib", ColumnType.LONG, column -> column.nullable(false));
+            table.addColumn("hi_mib", ColumnType.LONG, column -> column.nullable(false));
+            table.addColumn("members", ColumnType.TEXT, column -> column.nullable(false));
+            table.addColumn("built", ColumnType.BOOLEAN, column -> column.nullable(false).defaultValue(false));
+            table.addColumn("journal_volume", ColumnType.STRING, column -> column.nullable(true).maxLength(128));
+            table.addColumn("state", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
+            table.addColumn("sync", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
+            table.timestamps();
+            table.unique("disk_pool_parts_number", List.of("pool_id", "number"));
+        });
+        builder.createTable("disk_pool_journals", table -> {
+            table.id();
+            table.addColumn("pool_id", ColumnType.INTEGER,
+                column -> column.nullable(false).references("disk_pools", "id").onDelete(ForeignKeyAction.CASCADE));
+            table.addColumn("operation", ColumnType.STRING, column -> column.nullable(false).maxLength(32));
+            table.addColumn("phase", ColumnType.STRING, column -> column.nullable(false).maxLength(16));
+            table.addColumn("step", ColumnType.STRING, column -> column.nullable(false).maxLength(64));
+            table.addColumn("about", ColumnType.TEXT, column -> column.nullable(true));
+            table.addColumn("plan", ColumnType.TEXT, column -> column.nullable(false));
+            table.addColumn("before", ColumnType.TEXT, column -> column.nullable(true));
+            table.timestamps();
+            table.unique("disk_pool_journals_pool", List.of("pool_id"));
+        });
+        StoredGenerations.birthStep(builder, "hohenheim:disk_pool");
+        StoredGenerations.birthStep(builder, "hohenheim:disk_pool_part");
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // The disk pools of a server, their parts and an operation's journal (lane px-pool, wave N2a, 2026-12-04).
+        StoredGenerations.unbirthStep(builder, "hohenheim:disk_pool_part");
+        StoredGenerations.unbirthStep(builder, "hohenheim:disk_pool");
+        builder.dropTable("disk_pool_journals");
+        builder.dropTable("disk_pool_parts");
+        builder.dropTable("disk_pools");
+        builder.alterTable("server_drives", table -> {
+            table.dropColumn("pool_role");
+            table.dropColumn("pool_id");
+            table.dropColumn("pool_allowed");
+        });
         // Checks from outside (2026-12-04, K4).
         StoredGenerations.unbirthStep(builder, WATCHED_THING);
         builder.data("drop the closed outage rows and those of watched things before site_id is unique again", "1",

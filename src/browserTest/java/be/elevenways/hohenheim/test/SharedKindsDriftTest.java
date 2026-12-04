@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.DevHandleModel;
 import be.elevenways.hohenheim.model.EnvironmentModel;
 import be.elevenways.hohenheim.model.FolderMoveModel;
+import be.elevenways.hohenheim.model.DiskPoolJournalModel;
 import be.elevenways.hohenheim.model.HostAlertLatchModel;
 import be.elevenways.hohenheim.model.InstallMediaFetchModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
@@ -96,6 +97,7 @@ class SharedKindsDriftTest {
         entry(CertificateModel.class, "produced: issued by ACME for this server's own names"),
         entry(InstallMediaFetchModel.class, "produced: a download of install media"),
         entry(FolderMoveModel.class, "produced: the journal of a folder's move between storage areas in flight"),
+        entry(DiskPoolJournalModel.class, "produced: the journal of a disk pool's operation in flight"),
         entry(InstanceLogModel.class, "produced: an app's log lines"),
         entry(PortAllocationModel.class, "produced: ports this server handed out"),
         entry(PreviewDeploymentModel.class, "produced: previews a push deploys"),
@@ -216,7 +218,7 @@ class SharedKindsDriftTest {
             "hohenheim:database_engine.root_password", "hohenheim:database.db_password",
             "hohenheim:instance_variable.secret_value", "hohenheim:git_provider.access_token");
         assertThat(problems).as("the split of shared and not shared kinds").isEmpty();
-        assertThat(shared).as("the shared kinds").hasSize(44);
+        assertThat(shared).as("the shared kinds").hasSize(48);
     }
 
     @Test

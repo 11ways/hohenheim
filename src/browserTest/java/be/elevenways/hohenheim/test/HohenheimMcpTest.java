@@ -55,6 +55,7 @@ import be.elevenways.zenit.common.data.RecordSourceRegistry;
 import be.elevenways.zenit.common.edit.FormEntry;
 import be.elevenways.zenit.common.operation.AssistantNoun;
 import be.elevenways.zenit.common.operation.Operation;
+import be.elevenways.zenit.common.operation.OperationFact;
 import be.elevenways.zenit.common.operation.OperationRunStatus;
 import be.elevenways.zenit.common.operation.OperationRunModel;
 import be.elevenways.zenit.common.operation.Operations;
@@ -344,7 +345,8 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
         }
         assertThat(names).as("step 2: every tool acting on a server is named after the server").containsExactlyInAnyOrder(
             "server_set", "server_admission_set", "server_trust", "server_client_key_reset", "server_leftover_cleanup",
-            "server_area_set", "server_media_set", "delete", "test");
+            "server_area_set", "server_pool_set", "server_media_set", "delete",
+            "test");
         assertThat(HostParts.DELETE.id().toString()).as("step 3: the stored operation id keeps its old spelling")
             .isEqualTo("hohenheim:delete_server");
     }
@@ -370,7 +372,8 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
         assertThat(McpCoverage.offered(server, TenantConduits.operator()).stream()
             .filter(tool -> tool.name().equals("dns_record_set")).findFirst().orElseThrow().annotations().idempotent())
             .as("dns_record_set is not marked idempotent").isFalse();
-        // Every writing tool takes request on every route it has (SPEC-RULES "Parameters"): a retry never acts twice.
+        // Every writing tool takes request on every route that writes (SPEC-RULES "Parameters"): a retry never acts
+        // twice. Only a route that reads may go without it, as a write's preview flag does (server_pool_set preview).
         Set<String> handNames = new HashSet<>();
         for (McpHostTool tool : Objects.requireNonNull(HohenheimMcpModule.declared()).tools()) {
             handNames.add(tool.name());
@@ -380,7 +383,10 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             if (!handNames.contains(tool.name()) || Boolean.TRUE.equals(tool.annotations().readOnly())) continue;
             Map<?, ?> request = (Map<?, ?>) ((Map<?, ?>) tool.inputSchema(TenantConduits.operator()).get("properties"))
                 .get("request");
-            if (request == null || String.valueOf(request.get("description")).contains("Only ")) {
+            boolean limited = request == null || String.valueOf(request.get("description")).contains("Only ");
+            boolean everyWriteReplays = request != null && tool.operations().stream()
+                .allMatch(operation -> operation.has(OperationFact.READ_ONLY) || operation.command() != null);
+            if (limited && !everyWriteReplays) {
                 withoutRequest.add(tool.name());
             }
         }

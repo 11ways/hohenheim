@@ -31,6 +31,9 @@ VOLUME_ROOT_GB=""
 VOLUME_ROOT_DIR=""
 VOLUME_ROOT_GIVEN="no"
 AREA_DIRS=()
+POOL_DRIVE_SERIALS=()
+POOL_CONTROLLER_ADDRS=()
+POOL_FAST_VG=""
 SFTP_ON="no"
 SFTP_SEEDED="no"
 SWAP_SIZE=""
@@ -106,6 +109,12 @@ Options:
                             go), or a btrfs or ZFS one, MOUNTED there before this script runs. The
                             helper confines volume work to the volume root and these; register
                             each in Hohenheim afterwards (tool server_area_set)
+  --pool-drive <serial>     a whole disk a disk pool may erase, by its serial, repeatable: the helper's
+                            pool arms refuse every other disk and any disk the kernel holds open
+  --pool-controller <pci>   every disk behind this disk controller (a PCI address, 0000:01:00.0) may be
+                            erased by a disk pool, repeatable
+  --pool-fast <group>       the LVM volume group on the fast mirrored drives a disk pool keeps its write
+                            journals on (made beforehand, never erased here)
   --volume-root-size <GB>   instead make the volume root a btrfs LOOP FILE of this size
                             on this host's own disk (at --volume-root): for trying
                             Hohenheim out, not for production
@@ -156,6 +165,9 @@ while [ $# -gt 0 ]; do
         --volume-root-size) VOLUME_ROOT_GB="${2:-}"; shift 2 ;;
         --volume-root) VOLUME_ROOT_DIR="${2:-}"; VOLUME_ROOT_GIVEN="yes"; shift 2 ;;
         --area) AREA_DIRS+=("${2:-}"); shift 2 ;;
+        --pool-drive) POOL_DRIVE_SERIALS+=("${2:-}"); shift 2 ;;
+        --pool-controller) POOL_CONTROLLER_ADDRS+=("${2:-}"); shift 2 ;;
+        --pool-fast) POOL_FAST_VG="${2:-}"; shift 2 ;;
         --incus-pool) INCUS_POOLS+=("${2:-}"); shift 2 ;;
         --sftp) SFTP_ON="yes"; shift ;;
         --swap) SWAP_SIZE="${2:-}"; shift 2 ;;
@@ -289,6 +301,19 @@ for root_dir in "$VOLUME_ROOT_DIR" ${AREA_DIRS[@]+"${AREA_DIRS[@]}"}; do
         *[!A-Za-z0-9._/-]*|*//*|*/|*/./*|*/../*) fail "'$root_dir' must be a plain absolute path ([A-Za-z0-9._/-])" ;;
     esac
 done
+# The pool facts are baked into the helper between single quotes too: plain words only, refused otherwise.
+for pool_serial in ${POOL_DRIVE_SERIALS[@]+"${POOL_DRIVE_SERIALS[@]}"}; do
+    case "$pool_serial" in
+        ''|*[!A-Za-z0-9._-]*) fail "--pool-drive '$pool_serial' is not a plain serial ([A-Za-z0-9._-])" ;;
+    esac
+done
+for pool_controller in ${POOL_CONTROLLER_ADDRS[@]+"${POOL_CONTROLLER_ADDRS[@]}"}; do
+    [[ "$pool_controller" =~ ^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$ ]] \
+        || fail "--pool-controller '$pool_controller' is not a PCI address like 0000:01:00.0"
+done
+case "$POOL_FAST_VG" in
+    *[!A-Za-z0-9_.-]*|-*) fail "--pool-fast '$POOL_FAST_VG' is not a plain volume group name" ;;
+esac
 
 # The filesystem a path lies on, as the mount table names it (ext4, btrfs, zfs): stat -f names a filesystem by its
 # magic number, which ext2, ext3 and ext4 share, so it said "ext2/ext3" of an ext4 root (R13 N1).
@@ -942,13 +967,20 @@ VOLUME_ROOT='@VOLUME_ROOT@'
 VOLUME_ROOT_FIRST="$VOLUME_ROOT"
 # The further storage areas (install-host.sh --area), each a mount point of its own.
 AREA_ROOTS=(@AREA_ROOTS@)
+# Disk pools (install-host.sh --pool-drive, --pool-controller, --pool-fast): the only whole disks a pool may ever
+# erase, by serial or by the controller they hang off, and the volume group its write journals live on.
+POOL_DRIVES=(@POOL_DRIVES@)
+POOL_CONTROLLERS=(@POOL_CONTROLLERS@)
+POOL_FAST='@POOL_FAST@'
+# Where a pool's filesystem is mounted: /srv/pool/<name>, which the volume verbs take as an area root while it is.
+POOL_MOUNTS=/srv/pool
 # Project ids this helper hands an XFS folder lie above this one, clear of /etc/projid's.
 FIRST_PROJECT_ID=99999
 MIN_OWNER_UID=100000
 MAX_OWNER_UID=4294967294
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=9
+HELPER_VERSION=10
 
 refuse() {
     printf 'hohenheim-helper: refused: %s\n' "$*" >&2
@@ -971,6 +1003,11 @@ usage() {
     printf '       hohenheim-helper helper-roots\n' >&2
     printf '       hohenheim-helper pool-drives\n' >&2
     printf '       hohenheim-helper pool-health <serial> short|long\n' >&2
+    printf '       hohenheim-helper pool-claim <pool> <serial> <part>:<start MiB>:<size MiB>... | release\n' >&2
+    printf '       hohenheim-helper pool-journal <pool> make <part> <MiB> | remove <part>\n' >&2
+    printf '       hohenheim-helper pool-part <pool> make|remove <part> <serial>...\n' >&2
+    printf '       hohenheim-helper pool-volume <pool> make|extend <part> | remove\n' >&2
+    printf '       hohenheim-helper pool-read <pool>\n' >&2
     exit 64
 }
 
@@ -1042,7 +1079,23 @@ volume() {
     esac
 }
 
-# Sets VOLUME_ROOT to the root of the storage area PATH lies below: a further area's, else the first one's.
+# Prints the mount point of every disk pool mounted now: /srv/pool/<name> over its own volume hoh_<name>/data.
+pool_roots() {
+    local target source name plain='^[a-z][a-z0-9]{0,15}$'
+    findmnt -rn -o TARGET,SOURCE 2>/dev/null | while read -r target source; do
+        case "$target" in
+            "$POOL_MOUNTS"/*) ;;
+            *) continue ;;
+        esac
+        name="${target#"$POOL_MOUNTS"/}"
+        if [[ "$name" =~ $plain ]] && [ "$source" = "/dev/mapper/hoh_$name-data" ]; then
+            printf '%s\n' "$target"
+        fi
+    done || true
+}
+
+# Sets VOLUME_ROOT to the root of the storage area PATH lies below: a further area's or a mounted pool's, else the
+# first one's.
 pick_root() {
     local candidate
     VOLUME_ROOT="$VOLUME_ROOT_FIRST"
@@ -1050,6 +1103,135 @@ pick_root() {
         case "$1" in
             "$candidate"/*) VOLUME_ROOT="$candidate"; return 0 ;;
         esac
+    done
+    while read -r candidate; do
+        case "$1" in
+            "$candidate"/*) [ -z "$candidate" ] || { VOLUME_ROOT="$candidate"; return 0; } ;;
+        esac
+    done <<< "$(pool_roots)"
+}
+
+# Refuses a pool name that is not Hohenheim's own: a lowercase letter, then up to 15 lowercase letters or digits.
+pool_name() {
+    local plain='^[a-z][a-z0-9]{0,15}$'
+    [[ "$1" =~ $plain ]] || refuse "'$1' is not a pool name"
+}
+
+# Refuses a part number outside 1..128.
+pool_number() {
+    local plain='^[1-9][0-9]{0,2}$'
+    if ! [[ "$1" =~ $plain ]] || [ "$1" -gt 128 ]; then
+        refuse "'$1' is not a part number"
+    fi
+}
+
+# Sets DISK and DISK_NAME to the one whole disk with serial $1, its serial read back, refusing a disk root did not
+# allow a pool at install. With a second argument "absent-ok", a serial no disk has sets both empty instead.
+pool_disk() {
+    local serial="$1" plain='^[A-Za-z0-9._-]{1,128}$' allowed="" n s c link
+    [[ "$serial" =~ $plain ]] || refuse "'$serial' is not a plain serial"
+    DISK=""
+    DISK_NAME=""
+    n="$(lsblk -dnr -o NAME,SERIAL,TYPE | awk -v s="$serial" '$2 == s && $3 == "disk" { k++; d = $1 } END { if (k == 1) print d }')"
+    if [ -z "$n" ] && [ "${2:-}" = absent-ok ]; then
+        return 0
+    fi
+    if [ -z "$n" ] || [ "$(lsblk -dnr -o SERIAL "/dev/$n")" != "$serial" ]; then
+        refuse "not exactly one whole disk has serial $serial"
+    fi
+    for s in ${POOL_DRIVES[@]+"${POOL_DRIVES[@]}"}; do
+        [ "$s" != "$serial" ] || allowed=yes
+    done
+    for c in ${POOL_CONTROLLERS[@]+"${POOL_CONTROLLERS[@]}"}; do
+        while read -r link; do
+            case "$link" in
+                ''|*-part*) continue ;;
+            esac
+            if [ "$(readlink -f "$link")" = "/dev/$n" ]; then
+                allowed=yes
+            fi
+        done <<< "$(set +f; for l in /dev/disk/by-path/pci-"$c"-*; do if [ -L "$l" ]; then printf '%s\n' "$l"; fi; done)"
+    done
+    [ "$allowed" = yes ] || refuse "the disk with serial $serial was not allowed a pool at install (--pool-drive)"
+    DISK="/dev/$n"
+    DISK_NAME="$n"
+}
+
+# Prints "<number> <label> <start> <size>" for every partition of DISK_NAME, sectors of 512 bytes, by number.
+pool_layout() {
+    (set +f; for p in /sys/block/"$DISK_NAME"/*/partition; do
+        if [ -f "$p" ]; then
+            d="${p%/partition}"
+            l="$(lsblk -dnr -o PARTLABEL "/dev/${d##*/}")"
+            printf '%s %s %s %s\n' "$(cat "$p")" "${l:--}" "$(cat "$d/start")" "$(cat "$d/size")"
+        fi
+    done) | sort -n
+}
+
+# Prints the kernel name of partition $1 of DISK_NAME, nothing when it has none.
+pool_partition_name() {
+    (set +f; for p in /sys/block/"$DISK_NAME"/*/partition; do
+        if [ -f "$p" ] && [ "$(cat "$p")" = "$1" ]; then
+            d="${p%/partition}"
+            printf '%s\n' "${d##*/}"
+        fi
+    done)
+}
+
+# Whether anything holds block device $1 open as its base: an array, a volume, a mapping.
+pool_held() {
+    local name
+    name="$(basename "$(readlink -f "$1")")"
+    [ -n "$(set +f; ls -A "/sys/class/block/$name/holders" 2>/dev/null)" ]
+}
+
+# Whether partition device $1 carries the superblock of the array hoh-$2-p$3, with or without its home host.
+pool_member_of() {
+    [ "$(mdadm --examine --export "$1" 2>/dev/null | grep -Ec "^MD_NAME=([^:]*:)?hoh-$2-p$3\$" || true)" != 0 ]
+}
+
+# Prints "<part> <device>" for every array the kernel holds whose members' superblocks name it hoh-$1-p<part>, active
+# or not, whatever /dev/md link the boot made for it: one the early boot assembled may carry no link of that name.
+pool_arrays() {
+    local md slave name k
+    (set +f; for md in /sys/block/md*; do
+        if [ ! -d "$md/md" ]; then continue; fi
+        for slave in "$md"/slaves/*; do
+            if [ ! -e "$slave" ]; then continue; fi
+            name="$(mdadm --examine --export "/dev/${slave##*/}" 2>/dev/null | sed -n 's/^MD_NAME=//p' || true)"
+            name="${name##*:}"
+            k="${name#"hoh-$1-p"}"
+            if [ "$k" != "$name" ] && [[ "$k" =~ ^[1-9][0-9]{0,2}$ ]]; then
+                printf '%s /dev/%s\n' "$k" "${md##*/}"
+            fi
+            break
+        done
+    done)
+}
+
+# Prints the device of part $2's array of pool $1 (pool_arrays), nothing when the kernel holds none.
+# AIDEV-NOTE: awk reads every line and never exits early: an early exit would end pool_arrays by SIGPIPE, which
+# pipefail and set -e turn into the helper's death.
+pool_array() {
+    pool_arrays "$1" | awk -v k="$2" '$1 == k && !found { print $2; found = 1 }'
+}
+
+# Prints md's state of array device $1: clean, active, read-auto, inactive.
+pool_array_state() {
+    cat "/sys/block/${1##*/}/md/array_state" 2>/dev/null || true
+}
+
+# Erases what lies on each partition of DISK_NAME numbered in $2... that is not a member of pool $1's own array of
+# that number and that nothing holds: what a disk carried before its claim, never what the pool built on it.
+pool_wipe_foreign() {
+    local pool="$1" k p
+    shift
+    for k in "$@"; do
+        p="$(pool_partition_name "$k")"
+        [ -n "$p" ] || refuse "$DISK has no partition $k"
+        if ! pool_member_of "/dev/$p" "$pool" "$k" && ! pool_held "/dev/$p"; then
+            wipefs --all --quiet "/dev/$p"
+        fi
     done
 }
 
@@ -1516,6 +1698,7 @@ case "$verb" in
     helper-roots)
         [ $# -eq 0 ] || usage
         printf '%s\n' "$VOLUME_ROOT_FIRST" ${AREA_ROOTS[@]+"${AREA_ROOTS[@]}"}
+        pool_roots
         ;;
     smart-health)
         # Read only: the SMART verdict of every whole disk, which smartctl gives root alone; a drive asleep is not
@@ -1530,7 +1713,7 @@ case "$verb" in
         # Read only: every whole disk with what is on it, the drive inventory of the storage sweep. The line below is
         # PrivilegedHelper.POOL_DRIVES_LINES, the very text a root controller runs itself (PrivilegedHelperDriftTest).
         [ $# -eq 0 ] || usage
-        echo '@@lsblk'; lsblk -J -b -o NAME,TYPE,SIZE,SERIAL,WWN,MODEL,ROTA,PHY-SEC,LOG-SEC,FSTYPE,LABEL,MOUNTPOINT; echo '@@paths'; ( set +f; for l in /dev/disk/by-path/*; do if [ -L "$l" ]; then printf '%s %s\n' "${l##*/}" "$(readlink -f "$l")"; fi; done ); echo '@@slots'; ( set +f; for d in /sys/class/enclosure/*/*/device/block/*; do if [ -e "$d" ]; then printf '%s\t%s\n' "${d##*/}" "$(basename "$(dirname "$(dirname "$(dirname "$d")")")")"; fi; done ); echo '@@md'; ( set +f; for l in /dev/md/*; do if [ -L "$l" ]; then printf '%s %s\n' "${l##*/}" "$(readlink -f "$l")"; fi; done ); echo '@@pvs'; if command -v pvs >/dev/null 2>&1; then pvs --noheadings -o pv_name,vg_name 2>/dev/null || true; fi
+        echo '@@lsblk'; lsblk -J -b -o NAME,TYPE,SIZE,SERIAL,WWN,MODEL,ROTA,PHY-SEC,LOG-SEC,FSTYPE,LABEL,MOUNTPOINT; echo '@@paths'; ( set +f; for l in /dev/disk/by-path/*; do if [ -L "$l" ]; then printf '%s %s\n' "${l##*/}" "$(readlink -f "$l")"; fi; done ); echo '@@slots'; ( set +f; for d in /sys/class/enclosure/*/*/device/block/*; do if [ -e "$d" ]; then printf '%s\t%s\n' "${d##*/}" "$(basename "$(dirname "$(dirname "$(dirname "$d")")")")"; fi; done ); echo '@@md'; ( set +f; for l in /dev/md/*; do if [ -L "$l" ]; then printf '%s %s\n' "${l##*/}" "$(readlink -f "$l")"; fi; done ); echo '@@pvs'; if command -v pvs >/dev/null 2>&1; then pvs --noheadings -o pv_name,vg_name 2>/dev/null || true; fi; echo '@@allowed'; grep -E '^POOL_(DRIVES|CONTROLLERS|FAST)=' /usr/local/libexec/hohenheim/hohenheim-helper 2>/dev/null || true
         ;;
     pool-health)
         # Starts the short or long SMART self-test of the one whole disk with that serial, read back first; a
@@ -1539,6 +1722,312 @@ case "$verb" in
         serial="$1"
         kind="$2"
         case "$kind" in short|long) ;; *) echo 'hohenheim-helper: refused: a self-test is short or long' >&2; exit 77 ;; esac; case "$serial" in ''|*[!A-Za-z0-9._-]*) echo 'hohenheim-helper: refused: not a plain serial' >&2; exit 77 ;; esac; d=$(lsblk -dnr -o NAME,SERIAL,TYPE | awk -v s="$serial" '$2 == s && $3 == "disk" { n++; d = $1 } END { if (n == 1) print d }'); if [ -z "$d" ] || [ "$(lsblk -dnr -o SERIAL "/dev/$d")" != "$serial" ]; then echo 'hohenheim-helper: refused: not exactly one whole disk has that serial' >&2; exit 77; fi; smartctl -t "$kind" "/dev/$d"
+        ;;
+    pool-claim)
+        # Wipes a disk root allowed a pool and cuts it into the pool's partitions hoh-<pool>-p<part>, one sgdisk call
+        # for all of them; a disk already cut so is left as it is, what it carried before cleared, so a claim repeated
+        # after a restart never erases what the pool built. "release" gives such a disk back empty.
+        [ $# -ge 3 ] || usage
+        pool_name "$1"
+        pool="$1"
+        serial="$2"
+        pool_disk "$serial"
+        shift 2
+        if [ "$1" = release ] && [ $# -eq 1 ]; then
+            # A disk the pool never cut keeps what it holds: only the pool's own partitions are given back.
+            if [ "$(pool_layout | grep -c " hoh-$pool-p[0-9]* " || true)" = 0 ]; then
+                printf 'untouched %s\n' "$serial"
+                exit 0
+            fi
+            [ -z "$(lsblk -nr -o MOUNTPOINT "$DISK" | tr -d '[:space:]')" ] || refuse "$DISK is mounted"
+            while read -r k label start size; do
+                [ -n "$k" ] || continue
+                case "$label" in
+                    "hoh-$pool-p$k") ;;
+                    *) refuse "partition $k of $DISK is not one of pool $pool's ($label)" ;;
+                esac
+                ! pool_held "/dev/$(pool_partition_name "$k")" || refuse "partition $k of $DISK is in use"
+            done <<< "$(pool_layout)"
+            (set +f; for p in /sys/block/"$DISK_NAME"/*/partition; do
+                if [ -f "$p" ]; then d="${p%/partition}"; wipefs --all --quiet "/dev/${d##*/}"; fi
+            done)
+            wipefs --all --quiet "$DISK"
+            sgdisk --zap-all "$DISK" >/dev/null
+            udevadm settle
+            printf 'released %s\n' "$serial"
+            exit 0
+        fi
+        # The layout as sysfs reports it (sectors of 512 bytes) to compare with, and the sgdisk arguments in the
+        # disk's own logical sectors to cut it with.
+        wanted=""
+        numbers=()
+        cut=()
+        per_mib=$(( 1048576 / $(cat "/sys/block/$DISK_NAME/queue/logical_block_size") ))
+        spec_plain='^([1-9][0-9]{0,2}):([0-9]{1,9}):([1-9][0-9]{0,9})$'
+        for spec in "$@"; do
+            [[ "$spec" =~ $spec_plain ]] || refuse "'$spec' is not <part>:<start MiB>:<size MiB>"
+            k="${BASH_REMATCH[1]}"
+            start="${BASH_REMATCH[2]}"
+            size="${BASH_REMATCH[3]}"
+            pool_number "$k"
+            numbers+=("$k")
+            wanted="$wanted$k hoh-$pool-p$k $(( (start + 1) * 2048 )) $(( size * 2048 ))"$'\n'
+            cut+=("--new=$k:$(( (start + 1) * per_mib )):$(( (start + 1 + size) * per_mib - 1 ))"
+                "--typecode=$k:fd00" "--change-name=$k:hoh-$pool-p$k")
+        done
+        wanted="$(printf '%s' "$wanted" | sort -n)"
+        if [ "$(pool_layout)" = "$wanted" ]; then
+            pool_wipe_foreign "$pool" "${numbers[@]}"
+            printf 'already %s\n' "$serial"
+        else
+            # A disk the kernel holds open (a mount, swap, an array or a volume over it) is never erased, nor one
+            # carrying another pool's partitions.
+            [ -z "$(lsblk -nr -o MOUNTPOINT "$DISK" | tr -d '[:space:]')" ] || refuse "$DISK is mounted"
+            ! pool_held "$DISK" || refuse "$DISK is in use"
+            while read -r k label start size; do
+                [ -n "$k" ] || continue
+                case "$label" in
+                    hoh-*) [ "${label%-p*}" = "hoh-$pool" ] || refuse "$DISK carries a part of another pool ($label)" ;;
+                esac
+                ! pool_held "/dev/$(pool_partition_name "$k")" || refuse "partition $k of $DISK is in use"
+            done <<< "$(pool_layout)"
+            (set +f; for p in /sys/block/"$DISK_NAME"/*/partition; do
+                if [ -f "$p" ]; then d="${p%/partition}"; wipefs --all --quiet "/dev/${d##*/}"; fi
+            done)
+            wipefs --all --quiet "$DISK"
+            sgdisk --zap-all "$DISK" >/dev/null
+            [ "${#cut[@]}" -gt 0 ] || refuse "no part was named"
+            sgdisk "${cut[@]}" "$DISK" >/dev/null
+            udevadm settle
+            [ "$(pool_layout)" = "$wanted" ] || refuse "$DISK was not cut as asked"
+            pool_wipe_foreign "$pool" "${numbers[@]}"
+            printf 'claimed %s\n' "$serial"
+        fi
+        # The drive gives up on a bad sector after 7 s; one that cannot is waited for 180 s (design 2.3 A3).
+        smartctl -l scterc,70,70 "$DISK" >/dev/null 2>&1 || echo 180 > "/sys/block/$DISK_NAME/device/timeout" \
+            2>/dev/null || true
+        ;;
+    pool-journal)
+        # The write journal of one part on the fast volume group, hoh-<pool>-j<part>: made and its start zeroed, or
+        # left alone once an array uses it; removed only while no array holds it.
+        [ $# -ge 3 ] || usage
+        pool_name "$1"
+        pool_number "$3"
+        [ -n "$POOL_FAST" ] || refuse "no fast volume group was named at install (--pool-fast)"
+        lv="hoh-$1-j$3"
+        dev="/dev/$POOL_FAST/$lv"
+        case "$2" in
+            make)
+                [ $# -eq 4 ] || usage
+                [[ "$4" =~ ^[1-9][0-9]{0,6}$ ]] || refuse "'$4' is not a size in MiB"
+                if lvs "$POOL_FAST/$lv" >/dev/null 2>&1; then
+                    if mdadm --examine "$dev" >/dev/null 2>&1 || pool_held "$dev"; then
+                        printf 'already %s\n' "$lv"
+                        exit 0
+                    fi
+                else
+                    lvcreate --yes --wipesignatures y --name "$lv" --size "${4}m" "$POOL_FAST" >/dev/null
+                fi
+                dd if=/dev/zero of="$dev" bs=1M count=1 oflag=direct status=none
+                printf 'made %s\n' "$lv"
+                ;;
+            remove)
+                [ $# -eq 3 ] || usage
+                if lvs "$POOL_FAST/$lv" >/dev/null 2>&1; then
+                    ! pool_held "$dev" || refuse "$lv is in use"
+                    lvremove --yes "$POOL_FAST/$lv" >/dev/null
+                    printf 'removed %s\n' "$lv"
+                else
+                    printf 'absent %s\n' "$lv"
+                fi
+                ;;
+            *) usage ;;
+        esac
+        ;;
+    pool-part)
+        # One part as RAID 6 over partition <part> of each named disk, with its write journal and no bitmap: made, or
+        # assembled where its members carry its superblock, or left running; "remove" stops it and clears its
+        # superblocks (a member whose disk is gone is passed over).
+        [ $# -ge 3 ] || usage
+        pool_name "$1"
+        pool_number "$3"
+        pool="$1"
+        action="$2"
+        k="$3"
+        shift 3
+        name="hoh-$pool-p$k"
+        journal="/dev/$POOL_FAST/hoh-$pool-j$k"
+        members=()
+        for serial in "$@"; do
+            pool_disk "$serial" absent-ok
+            if [ -z "$DISK" ]; then
+                [ "$action" = remove ] || refuse "no disk has serial $serial"
+                continue
+            fi
+            p="$(pool_partition_name "$k")"
+            [ -n "$p" ] || refuse "$DISK has no partition $k"
+            [ "$(lsblk -dnr -o PARTLABEL "/dev/$p")" = "$name" ] || refuse "partition $k of $DISK is not $name"
+            members+=("/dev/$p")
+        done
+        case "$action" in
+            make)
+                [ -n "$POOL_FAST" ] || refuse "no fast volume group was named at install (--pool-fast)"
+                [ "${#members[@]}" -ge 4 ] || refuse "a part needs at least four members"
+                array="$(pool_array "$pool" "$k")"
+                if [ -n "$array" ] && [ "$(pool_array_state "$array")" != inactive ]; then
+                    printf 'already %s\n' "$name"
+                elif pool_member_of "${members[0]}" "$pool" "$k"; then
+                    # One the boot assembled only in part (its journal volume came after its members) is stopped and
+                    # assembled whole; its data is not touched.
+                    if [ -n "$array" ]; then
+                        mdadm --stop "$array" >/dev/null 2>&1 || refuse "$array ($name) is in use"
+                    fi
+                    mdadm --assemble "/dev/md/$name" "${members[@]}" "$journal" </dev/null >/dev/null 2>&1 \
+                        || refuse "mdadm could not assemble $name"
+                    udevadm settle
+                    printf 'assembled %s\n' "$name"
+                else
+                    [ -z "$array" ] || refuse "$array is $name while ${members[0]} is not its member"
+                    for m in "${members[@]}" "$journal"; do
+                        ! mdadm --examine "$m" >/dev/null 2>&1 || refuse "$m carries an array's superblock"
+                    done
+                    mdadm --create "/dev/md/$name" --name="$name" --level=6 --raid-devices="${#members[@]}" \
+                        --metadata=1.2 --write-journal "$journal" --run "${members[@]}" </dev/null >/dev/null 2>&1 \
+                        || refuse "mdadm could not make $name"
+                    udevadm settle
+                    printf 'made %s\n' "$name"
+                fi
+                ;;
+            remove)
+                array="$(pool_array "$pool" "$k")"
+                if [ -n "$array" ]; then
+                    mdadm --stop "$array" >/dev/null 2>&1 || refuse "$name is in use"
+                    udevadm settle
+                fi
+                for m in ${members[@]+"${members[@]}"} "$journal"; do
+                    if [ -e "$m" ] && pool_member_of "$m" "$pool" "$k"; then
+                        mdadm --zero-superblock "$m"
+                    fi
+                done
+                printf 'removed %s\n' "$name"
+                ;;
+            *) usage ;;
+        esac
+        ;;
+    pool-volume)
+        # The pool's volume group hoh_<pool> over its parts, its one volume, the Btrfs filesystem on it (data single,
+        # metadata dup) and its systemd mount unit at /srv/pool/<pool>; "extend" joins a part, "remove" takes them away.
+        [ $# -ge 2 ] || usage
+        pool_name "$1"
+        pool="$1"
+        action="$2"
+        shift 2
+        vg="hoh_$pool"
+        lv="/dev/$vg/data"
+        mnt="$POOL_MOUNTS/$pool"
+        unit="/etc/systemd/system/srv-pool-$pool.mount"
+        case "$action" in
+            make|extend)
+                [ $# -eq 1 ] || usage
+                pool_number "$1"
+                md="$(pool_array "$pool" "$1")"
+                [ -n "$md" ] || refuse "part $1 of $pool is not assembled"
+                [ "$(pool_array_state "$md")" != inactive ] || refuse "part $1 of $pool ($md) is inactive"
+                pvs "$md" >/dev/null 2>&1 || pvcreate --yes "$md" >/dev/null
+                ;;
+        esac
+        case "$action" in
+            make)
+                vgs "$vg" >/dev/null 2>&1 || vgcreate "$vg" "$md" >/dev/null
+                lvs "$vg/data" >/dev/null 2>&1 || lvcreate --yes --name data --extents 100%FREE "$vg" >/dev/null
+                fs="$(blkid -o value -s TYPE "$lv" 2>/dev/null || true)"
+                case "$fs" in
+                    '') mkfs.btrfs -q --label "$pool" --data single --metadata dup "$lv" >/dev/null ;;
+                    btrfs) ;;
+                    *) refuse "$lv holds a $fs filesystem" ;;
+                esac
+                body="$(printf '[Unit]\nDescription=Hohenheim disk pool %s\n\n[Mount]\nWhat=%s\nWhere=%s\nType=btrfs\nOptions=noatime\n\n[Install]\nWantedBy=multi-user.target\n' "$pool" "$lv" "$mnt")"
+                if [ ! -f "$unit" ] || [ "$(cat "$unit")" != "$body" ]; then
+                    printf '%s\n' "$body" > "$unit"
+                    systemctl daemon-reload
+                fi
+                mkdir -p "$mnt"
+                systemctl enable --now "srv-pool-$pool.mount" >/dev/null 2>&1
+                mountpoint -q "$mnt" || refuse "$mnt could not be mounted"
+                printf 'mounted %s\n' "$mnt"
+                ;;
+            extend)
+                mountpoint -q "$mnt" || refuse "$mnt is not mounted"
+                if [ "$(pvs --noheadings -o vg_name "$md" | tr -d '[:space:]')" != "$vg" ]; then
+                    vgextend "$vg" "$md" >/dev/null
+                fi
+                if [ "$(vgs --noheadings -o vg_free_count "$vg" | tr -d '[:space:]')" != 0 ]; then
+                    lvextend --extents +100%FREE "$vg/data" >/dev/null
+                fi
+                btrfs filesystem resize max "$mnt" >/dev/null
+                printf 'extended %s\n' "$md"
+                ;;
+            remove)
+                [ $# -eq 0 ] || usage
+                if [ -f "$unit" ]; then
+                    systemctl disable --now "srv-pool-$pool.mount" >/dev/null 2>&1 || true
+                    rm -f -- "$unit"
+                    systemctl daemon-reload
+                fi
+                if mountpoint -q "$mnt"; then
+                    umount "$mnt"
+                fi
+                [ ! -d "$mnt" ] || rmdir -- "$mnt" 2>/dev/null || true
+                if vgs "$vg" >/dev/null 2>&1; then
+                    vgremove --yes --force "$vg" >/dev/null
+                fi
+                pool_arrays "$pool" | while read -r k l; do
+                    if pvs "$l" >/dev/null 2>&1; then pvremove --yes "$l" >/dev/null; fi
+                done
+                printf 'removed %s\n' "$vg"
+                ;;
+            *) usage ;;
+        esac
+        ;;
+    pool-read)
+        # Read only: what the machine holds of one pool, each after its marker line: every disk, each array with its
+        # members, journal, state and sync, the fast group and the pool's journals, its volume group and segments, its
+        # filesystem and where it is mounted.
+        [ $# -eq 1 ] || usage
+        pool_name "$1"
+        pool="$1"
+        echo '@@disks'
+        lsblk -J -b -o NAME,TYPE,SERIAL,SIZE,PARTLABEL,FSTYPE,LABEL,MOUNTPOINT
+        echo '@@md'
+        pool_arrays "$pool" | sort -n | while read -r k l; do
+            n="${l##*/}"
+            echo "@@array hoh-$pool-p$k"
+            mdadm --detail --export "$l" 2>/dev/null || true
+            printf 'ARRAY_STATE=%s\nDEGRADED=%s\nSYNC_ACTION=%s\nSYNC_COMPLETED=%s\nCONSISTENCY=%s\n' \
+                "$(pool_array_state "$l")" \
+                "$(cat "/sys/block/$n/md/degraded" 2>/dev/null || true)" \
+                "$(cat "/sys/block/$n/md/sync_action" 2>/dev/null || true)" \
+                "$(cat "/sys/block/$n/md/sync_completed" 2>/dev/null || true)" \
+                "$(cat "/sys/block/$n/md/consistency_policy" 2>/dev/null || true)"
+        done
+        echo '@@fast'
+        if [ -n "$POOL_FAST" ]; then
+            vgs --noheadings --units b --nosuffix -o vg_name,vg_size,vg_free "$POOL_FAST" 2>/dev/null || true
+        fi
+        echo '@@journals'
+        if [ -n "$POOL_FAST" ]; then
+            lvs --noheadings --units b --nosuffix -o lv_name,lv_size "$POOL_FAST" 2>/dev/null \
+                | awk -v p="hoh-$pool-j" 'index($1, p) == 1' || true
+        fi
+        echo '@@vg'
+        vgs --noheadings --units b --nosuffix -o vg_name,vg_size,vg_free "hoh_$pool" 2>/dev/null || true
+        echo '@@segments'
+        lvs --noheadings --segments --units b --nosuffix -o lv_name,seg_start,seg_size,devices "hoh_$pool" \
+            2>/dev/null || true
+        echo '@@fs'
+        blkid -o export "/dev/hoh_$pool/data" 2>/dev/null || true
+        echo '@@mount'
+        findmnt -n -r -o TARGET,SOURCE,FSTYPE "$POOL_MOUNTS/$pool" 2>/dev/null || true
         ;;
     *)
         usage
@@ -1554,6 +2043,18 @@ done
 HELPER_BODY="${HELPER_BODY//@VOLUME_ROOT@/$VOLUME_ROOT_DIR}"
 HELPER_BODY="${HELPER_BODY//@AREA_ROOTS@/${AREA_WORDS# }}
 "
+# The disks a pool may erase and the journals' volume group, each a single-quoted word, checked above.
+POOL_DRIVE_WORDS=""
+for pool_serial in ${POOL_DRIVE_SERIALS[@]+"${POOL_DRIVE_SERIALS[@]}"}; do
+    POOL_DRIVE_WORDS="$POOL_DRIVE_WORDS '$pool_serial'"
+done
+POOL_CONTROLLER_WORDS=""
+for pool_controller in ${POOL_CONTROLLER_ADDRS[@]+"${POOL_CONTROLLER_ADDRS[@]}"}; do
+    POOL_CONTROLLER_WORDS="$POOL_CONTROLLER_WORDS '$pool_controller'"
+done
+HELPER_BODY="${HELPER_BODY//@POOL_DRIVES@/${POOL_DRIVE_WORDS# }}"
+HELPER_BODY="${HELPER_BODY//@POOL_CONTROLLERS@/${POOL_CONTROLLER_WORDS# }}"
+HELPER_BODY="${HELPER_BODY//@POOL_FAST@/$POOL_FAST_VG}"
 
 if [ "$HELPER_ONLY" = "yes" ] || [ "$NEED_VOLUMES" = "yes" ] || [ "$NEED_NFT" = "yes" ]; then
     # Grant first, helper second: the controller switches to the helper the moment the

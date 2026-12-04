@@ -105,6 +105,19 @@ public class HostDriveModel extends Model {
     public static final DateTimeField LONG_TEST_AT = SCHEMA.addField(
         DateTimeField.builder().name("long_test_at").build());
 
+    /**
+     * Whether root allowed a disk pool to erase it at install ({@code install-host.sh --pool-drive} or
+     * {@code --pool-controller}), as the inventory read it from the helper; null when the inventory did not say.
+     */
+    public static final BooleanField POOL_ALLOWED = SCHEMA.addField(BooleanField.builder("pool_allowed").build());
+
+    /** The disk pool it belongs to, null for none. */
+    public static final IntegerField POOL_ID = SCHEMA.addField(IntegerField.builder().name("pool_id").build());
+
+    /** Its role in that pool ({@code DiskPools.Role}'s token), null for none. */
+    public static final StringField POOL_ROLE = SCHEMA.addField(StringField.builder().name("pool_role")
+        .nullable(true).build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 

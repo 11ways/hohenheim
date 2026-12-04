@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 
 import org.junit.jupiter.api.Test;
@@ -10,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
@@ -92,7 +94,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("9 973a85304fa3295f0221b3640ba8743f3fdd9836b7b4b84e806c2835b24baf09");
+            .isEqualTo("10 68ae7d53ba7ade8f5b0ffefc01bc99ae2c2997f5227a590aabdfadbd84d69162");
 
         // 7. The SMART read is one text: the helper's smart-health arm runs exactly the lines a root controller runs
         //    itself, so the two cannot drift apart (one waking sleeping drives, one dropping smartctl's status).
@@ -106,5 +108,22 @@ class PrivilegedHelperDriftTest {
         assertThat(body).as("step 8: the pool-health arm names its serial and kind, then runs POOL_HEALTH_LINES")
             .contains("\n    pool-health)\n").contains("\n        serial=\"$1\"\n        kind=\"$2\"\n        "
                 + PrivilegedHelper.POOL_HEALTH_LINES + "\n");
+
+        // 9. A disk pool's names and place are one rule on both sides: the helper refuses a pool name the controller
+        //    would not give, mounts pools where the controller registers them, and no pool verb has a root-shell text
+        //    of its own, so the disks root allowed at install bind every caller.
+        assertThat(body).as("step 9: the helper's pool name rule is DiskPools.NAME_RULE")
+            .contains("    local plain='" + DiskPools.NAME_RULE + "'\n")
+            .as("step 9: and pools are mounted below DiskPools.MOUNTS")
+            .contains("\nPOOL_MOUNTS=" + DiskPools.MOUNTS + "\n")
+            .as("step 9: the allowed disks are baked in by the installer")
+            .contains("\nPOOL_DRIVES=(@POOL_DRIVES@)\n").contains("\nPOOL_CONTROLLERS=(@POOL_CONTROLLERS@)\n")
+            .contains("\nPOOL_FAST='@POOL_FAST@'\n");
+        for (PrivilegedHelper.Verb verb : List.of(PrivilegedHelper.Verb.POOL_CLAIM, PrivilegedHelper.Verb.POOL_JOURNAL,
+                PrivilegedHelper.Verb.POOL_PART, PrivilegedHelper.Verb.POOL_VOLUME, PrivilegedHelper.Verb.POOL_READ)) {
+            assertThat(verb.since()).as("step 9: %s arrived with helper 10", verb.token()).isEqualTo(10);
+            assertThat(PrivilegedHelper.needed()).as("step 9: a server without a pool is not asked for helper 10")
+                .isLessThan(verb.since());
+        }
     }
 }

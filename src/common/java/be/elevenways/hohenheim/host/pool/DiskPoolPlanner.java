@@ -183,6 +183,14 @@ public final class DiskPoolPlanner {
 
     /** @return the layout a new pool of {@code drives} gets, or its refusal */
     public static @NonNull Plan plan(@NonNull List<Drive> drives) {
+        return plan(drives, PART_GIB * MIB_PER_GIB);
+    }
+
+    /**
+     * {@link #plan(List)} with parts of at most {@code partMib} in place of {@link #PART_GIB}: the one rule, at the
+     * part height a drill on small virtual disks scales it down to.
+     */
+    public static @NonNull Plan plan(@NonNull List<Drive> drives, long partMib) {
         if (drives.size() < LEAST_DRIVES) {
             return new Plan(HohenheimMicrocopy.DISK_POOL.of("pool_too_few_drives").withArg("count", drives.size())
                 .withArg("least", LEAST_DRIVES), List.of(), List.of(), List.of(), 0, 0, List.of());
@@ -212,7 +220,7 @@ public final class DiskPoolPlanner {
             slices.add(slice);
             if (planned) {
                 usable += slice.usableGib();
-                long count = (slice.heightGib() + PART_GIB - 1) / PART_GIB;
+                long count = (slice.heightGib() * MIB_PER_GIB + partMib - 1) / partMib;
                 long height = slice.heightGib() * MIB_PER_GIB / count;
                 for (long index = 0; index < count; index++) {
                     long start = lo * MIB_PER_GIB + index * height;

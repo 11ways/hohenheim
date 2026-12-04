@@ -334,9 +334,10 @@ public final class HostFixtures {
         return script.substring(start, script.indexOf("\nHELPER\n)\"", start));
     }
 
-    /** @return the helper as the installer writes it for a server whose only storage area is that root */
+    /** @return the helper as the installer writes it for a server whose only storage area is that root, and no pool */
     public static @NonNull String helperFor(@NonNull String volumeRoot) {
-        return helperText().replace("@VOLUME_ROOT@", volumeRoot).replace("@AREA_ROOTS@", "") + "\n";
+        return helperText().replace("@VOLUME_ROOT@", volumeRoot).replace("@AREA_ROOTS@", "")
+            .replace("@POOL_DRIVES@", "").replace("@POOL_CONTROLLERS@", "").replace("@POOL_FAST@", "") + "\n";
     }
 
     /**

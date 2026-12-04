@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.AttentionSeverity;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.protoblast.common.Blast;
@@ -224,6 +225,9 @@ public final class HostProbe {
         Models.get(HostModel.class).save(server);
         if (reads && storage != null) {
             HostDrives.record(server, storage, now);
+            // A pool an operation left in its middle is finished or taken apart now that the server answers again,
+            // and every pool's state is read back from the machine.
+            DiskPools.observe(server);
         }
         HostAlerts.Latches latches = HostAlerts.of(server);
         latches.judge(HostAlerts.REACH, Reach.ANSWERING, Reach::ofToken,

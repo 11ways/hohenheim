@@ -1,0 +1,243 @@
+package be.elevenways.hohenheim.server.host.pool;
+
+import be.elevenways.zenit.common.Zenit;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+
+/**
+ * What a server's machine holds of one disk pool, as the helper's {@code pool-read} printed it: its disks by serial,
+ * its arrays with their members by serial, the write journals, the volume group and the filesystem.
+ *
+ * AIDEV-NOTE: the shapes parsed are util-linux {@code lsblk -J -b} (2.33 and later print numbers as JSON numbers),
+ * {@code mdadm --detail --export} (mdadm 4: {@code MD_DEVICE_dev_<node>_ROLE} and {@code _DEV}, the journal's role
+ * {@code journal}), LVM's {@code --noheadings --units b --nosuffix} columns and {@code blkid -o export}; the drill
+ * DiskPoolLiveTest reads them from Debian 13's tools.
+ *
+ * @param disks      every whole disk with a serial, by serial
+ * @param arrays     the pool's arrays by part number
+ * @param fastSize   the size of the fast volume group, null when none was named or it is not there
+ * @param fastFree   what is free in it
+ * @param journals   the pool's journal volumes on it, by name, with their size
+ * @param groupSize  the size of the pool's volume group, null when there is none
+ * @param groupFree  what is free in it
+ * @param segments   the pool's volume's segments, one line each: volume, start, size, devices
+ * @param filesystem the type on the pool's volume, null for none or no volume
+ * @param label      its label
+ * @param mount      where it is mounted, null for nowhere
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+public record PoolMachine(@NonNull Map<String, Disk> disks, @NonNull Map<Integer, Array> arrays,
+                          @Nullable Long fastSize, @Nullable Long fastFree, @NonNull Map<String, Long> journals,
+                          @Nullable Long groupSize, @Nullable Long groupFree, @NonNull List<String> segments,
+                          @Nullable String filesystem, @Nullable String label, @Nullable String mount) {
+
+    /**
+     * One whole disk.
+     *
+     * @param serial     its serial
+     * @param node       where the kernel put it now
+     * @param sizeBytes  its size
+     * @param partitions its partitions' labels by kernel name
+     */
+    public record Disk(@NonNull String serial, @NonNull String node, long sizeBytes,
+                       @NonNull Map<String, String> partitions) {
+    }
+
+    /**
+     * One array of the pool.
+     *
+     * @param name     {@code hoh-<pool>-p<number>}
+     * @param level    its RAID level ({@code raid6})
+     * @param members  the serials of its active members' disks, in role order
+     * @param journal  whether it has a write journal
+     * @param state    md's array state ({@code clean}, {@code active}, {@code read-auto})
+     * @param degraded how many members it misses
+     * @param sync     what md does on it ({@code idle}, {@code resync}), with its progress when it does something
+     */
+    public record Array(@NonNull String name, @Nullable String level, @NonNull List<String> members, boolean journal,
+                        @Nullable String state, int degraded, @Nullable String sync) {
+    }
+
+    /** @return what the machine holds of the pool, as {@code output} prints it */
+    public static @NonNull PoolMachine parse(@NonNull String output) {
+        Map<String, StringBuilder> parts = new LinkedHashMap<>();
+        StringBuilder part = null;
+        for (String line : output.split("\n")) {
+            if (line.startsWith("@@") && !line.startsWith("@@array ") && !line.contains(" ")) {
+                part = parts.computeIfAbsent(line.substring(2).trim(), unused -> new StringBuilder());
+            } else if (part != null) {
+                part.append(line).append('\n');
+            }
+        }
+        Map<String, Disk> disks = new LinkedHashMap<>();
+        Map<String, String> serialOf = new LinkedHashMap<>();
+        disks(text(parts, "disks"), disks, serialOf);
+        Map<Integer, Array> arrays = arrays(text(parts, "md"), serialOf);
+        long[] fast = group(text(parts, "fast"));
+        long[] group = group(text(parts, "vg"));
+        Map<String, Long> journals = new TreeMap<>();
+        for (String line : text(parts, "journals").split("\n")) {
+            String[] columns = line.trim().split("\\s+");
+            if (columns.length == 2 && columns[1].matches("\\d{1,19}")) {
+                journals.put(columns[0], Long.parseLong(columns[1]));
+            }
+        }
+        List<String> segments = new ArrayList<>();
+        for (String line : text(parts, "segments").split("\n")) {
+            if (!line.isBlank()) {
+                segments.add(line.trim().replaceAll("\\s+", " "));
+            }
+        }
+        Map<String, String> fs = exported(text(parts, "fs"));
+        String mount = null;
+        for (String line : text(parts, "mount").split("\n")) {
+            String[] columns = line.trim().split(" ");
+            if (columns.length >= 1 && !columns[0].isEmpty()) {
+                mount = columns[0];
+            }
+        }
+        return new PoolMachine(disks, arrays, fast == null ? null : fast[0], fast == null ? null : fast[1], journals,
+            group == null ? null : group[0], group == null ? null : group[1], List.copyOf(segments), fs.get("TYPE"),
+            fs.get("LABEL"), mount);
+    }
+
+    /** @return whether the pool's filesystem is Btrfs and mounted */
+    public boolean mounted() {
+        return "btrfs".equals(this.filesystem) && this.mount != null;
+    }
+
+    private static void disks(@NonNull String json, @NonNull Map<String, Disk> disks,
+                              @NonNull Map<String, String> serialOf) {
+        Object document;
+        try {
+            document = json.isBlank() ? null : Zenit.DRY.parseJsonTree(json);
+        } catch (RuntimeException unreadable) {
+            return;
+        }
+        if (!(document instanceof Map<?, ?> tree) || !(tree.get("blockdevices") instanceof List<?> devices)) {
+            return;
+        }
+        for (Object entry : devices) {
+            if (!(entry instanceof Map<?, ?> disk) || !"disk".equals(string(disk.get("type")))) {
+                continue;
+            }
+            String serial = string(disk.get("serial"));
+            String node = string(disk.get("name"));
+            if (serial == null || node == null) {
+                continue;
+            }
+            Map<String, String> partitions = new LinkedHashMap<>();
+            if (disk.get("children") instanceof List<?> children) {
+                for (Object child : children) {
+                    if (child instanceof Map<?, ?> partition && "part".equals(string(partition.get("type")))
+                            && string(partition.get("name")) instanceof String name) {
+                        partitions.put(name, String.valueOf(partition.get("partlabel") == null ? ""
+                            : partition.get("partlabel")));
+                        serialOf.put(name, serial);
+                    }
+                }
+            }
+            Object size = disk.get("size");
+            disks.put(serial, new Disk(serial, node, size instanceof Number number ? number.longValue()
+                : size != null && String.valueOf(size).matches("\\d{1,19}") ? Long.parseLong(String.valueOf(size))
+                    : 0, Map.copyOf(partitions)));
+        }
+    }
+
+    private static @NonNull Map<Integer, Array> arrays(@NonNull String text, @NonNull Map<String, String> serialOf) {
+        Map<Integer, Array> arrays = new TreeMap<>();
+        String name = null;
+        Map<String, String> values = new LinkedHashMap<>();
+        for (String line : (text + "@@array\n").split("\n")) {
+            if (line.startsWith("@@array")) {
+                if (name != null) {
+                    Array array = array(name, values, serialOf);
+                    int at = name.lastIndexOf("-p");
+                    if (at > 0 && name.substring(at + 2).matches("\\d{1,3}")) {
+                        arrays.put(Integer.parseInt(name.substring(at + 2)), array);
+                    }
+                }
+                name = line.length() > "@@array ".length() ? line.substring("@@array ".length()).trim() : null;
+                values = new LinkedHashMap<>();
+            } else {
+                int equals = line.indexOf('=');
+                if (equals > 0) {
+                    values.put(line.substring(0, equals), line.substring(equals + 1).trim());
+                }
+            }
+        }
+        return arrays;
+    }
+
+    private static @NonNull Array array(@NonNull String name, @NonNull Map<String, String> values,
+                                        @NonNull Map<String, String> serialOf) {
+        Map<Integer, String> byRole = new TreeMap<>();
+        boolean journal = false;
+        for (Map.Entry<String, String> entry : values.entrySet()) {
+            String key = entry.getKey();
+            if (!key.startsWith("MD_DEVICE_") || !key.endsWith("_ROLE")) {
+                continue;
+            }
+            String role = entry.getValue();
+            String device = values.get(key.substring(0, key.length() - "_ROLE".length()) + "_DEV");
+            if ("journal".equals(role)) {
+                journal = true;
+            } else if (role.matches("\\d{1,3}") && device != null) {
+                String node = device.substring(device.lastIndexOf('/') + 1);
+                byRole.put(Integer.parseInt(role), serialOf.getOrDefault(node, node));
+            }
+        }
+        String degraded = values.get("DEGRADED");
+        String action = values.get("SYNC_ACTION");
+        String completed = values.get("SYNC_COMPLETED");
+        String sync = action == null || action.isEmpty() || "idle".equals(action) ? null
+            : completed == null || completed.isEmpty() || "none".equals(completed) ? action
+                : action + " " + completed;
+        return new Array(name, values.get("MD_LEVEL"), List.copyOf(byRole.values()),
+            journal || "journal".equals(values.get("CONSISTENCY")),
+            values.get("ARRAY_STATE"), degraded != null && degraded.matches("\\d{1,3}") ? Integer.parseInt(degraded)
+                : 0, sync);
+    }
+
+    /** @return the size and free bytes of the one group a {@code vgs} line names, null for none */
+    private static long @Nullable [] group(@NonNull String text) {
+        for (String line : text.split("\n")) {
+            String[] columns = line.trim().split("\\s+");
+            if (columns.length == 3 && columns[1].matches("\\d{1,19}") && columns[2].matches("\\d{1,19}")) {
+                return new long[] {Long.parseLong(columns[1]), Long.parseLong(columns[2])};
+            }
+        }
+        return null;
+    }
+
+    private static @NonNull Map<String, String> exported(@NonNull String text) {
+        Map<String, String> values = new LinkedHashMap<>();
+        for (String line : text.split("\n")) {
+            int equals = line.indexOf('=');
+            if (equals > 0) {
+                values.put(line.substring(0, equals).trim(), line.substring(equals + 1).trim());
+            }
+        }
+        return values;
+    }
+
+    private static @NonNull String text(@NonNull Map<String, StringBuilder> parts, @NonNull String name) {
+        StringBuilder part = parts.get(name);
+        return part == null ? "" : part.toString();
+    }
+
+    private static @Nullable String string(@Nullable Object value) {
+        if (value == null) {
+            return null;
+        }
+        String text = String.valueOf(value).trim();
+        return text.isEmpty() ? null : text;
+    }
+}

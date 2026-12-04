@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.server.host.HostDrives;
 import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.hohenheim.HohenheimSlugs;
@@ -153,6 +154,12 @@ public final class HostParts {
     /** Gives a storage area of a host another name. */
     public static final Operation<Row, ?, Microcopy> RENAME_AREA = StorageAreaActions.RENAME;
 
+    /** Previews a disk pool of a host's drives; nothing is touched. */
+    public static final Operation<Row, ?, Microcopy> PREVIEW_POOL = DiskPoolActions.PREVIEW;
+
+    /** Makes a disk pool of a host's drives. */
+    public static final Operation<Row, ?, Microcopy> MAKE_POOL = DiskPoolActions.MAKE;
+
     static {
         OperationHandlers.attach(DELETE)
             .availability(Availability.batch((servers, access) -> DeleteImpact.hostsInUse(servers))).handle(call -> {
@@ -163,8 +170,9 @@ public final class HostParts {
         });
         // A server's read says what its privileged helper does, asked again when its answer is stale (F37),
         // its storage areas: kind, what each offers, its room (StorageAreas), and on an Incus server its storage
-        // pools with their driver and room, read from the daemon now (IncusPools), and its drives as the storage sweep
-        // last read them (HostDrives). One registration per model.
+        // pools with their driver and room, read from the daemon now (IncusPools), its drives as the storage sweep
+        // last read them (HostDrives) and its disk pools as the machine last told them (DiskPools). One registration
+        // per model.
         RecordReadLines.register(HostModel.MODEL_ID, HostParts.class, (keys, access) -> {
             Map<String, List<RecordReadLines.Line>> lines = new LinkedHashMap<>(PrivilegedHelperCheck.readLines(keys,
                 access));
@@ -176,6 +184,7 @@ public final class HostParts {
             StorageAreas.readLines(keys, access).forEach((key, areas) -> lines.merge(key, areas, both));
             IncusPools.readLines(keys, access).forEach((key, pools) -> lines.merge(key, pools, both));
             HostDrives.readLines(keys, access).forEach((key, drives) -> lines.merge(key, drives, both));
+            DiskPools.readLines(keys, access).forEach((key, pools) -> lines.merge(key, pools, both));
             return lines;
         });
     }

@@ -67,7 +67,9 @@ class HohenheimToolSpecDriftTest extends HohenheimHttpTestBase {
         "project_allowance_set", "project_look_set", "project_person_set", "project_set", "protected_path_set",
         "proxy_backend_set", "quota_set", "read", "request_upload_path", "role_set", "roll_back", "run_read",
         "runtime_image_set", "schedule_run", "schedule_set", "server_admission_set", "server_area_set",
-        "server_client_key_reset", "server_leftover_cleanup", "server_media_set", "server_set", "server_trust",
+        "server_client_key_reset", "server_leftover_cleanup", "server_media_set",
+        "server_pool_set", "server_set",
+        "server_trust",
         "session_end",
         "settings_apps_set", "settings_backups_set", "settings_blocking_set", "settings_brand_set",
         "settings_dns_set", "settings_general_set", "settings_https_set", "settings_installation_set",
@@ -77,7 +79,7 @@ class HohenheimToolSpecDriftTest extends HohenheimHttpTestBase {
         "spam_service_test", "spam_word_set", "ssh_key_set", "stack_service_set", "stack_set",
         "stack_volumes_purge", "task_run_end", "task_run_pause", "template_database_set", "template_export",
         "template_import", "template_set", "template_variable_set", "template_volume_set", "test", "traffic_read",
-        "tv_link_end", "tv_link_set", "undo", "variable_set", "volume_move", "volume_set");
+        "tv_link_end", "tv_link_set", "undo", "variable_set", "volume_move", "volume_set", "watch_set");
 
     /** What a row renames: a tool, or a kind of the one list; any other value is the tool whose argument it renames. */
     private static final String TOOL = "tool";

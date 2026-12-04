@@ -1197,10 +1197,17 @@ class StorageHealthJourneyTest {
             .and(HostDriveModel.IDENTITY.eq(identity)).first();
     }
 
-    /** @return the statements {@code read} costs, counted by the table each reads first */
+    /**
+     * @return the statements {@code read} costs, counted by the table each reads first
+     *
+     * AIDEV-NOTE: only this thread is measured: a drive row saved just before is a write of a shared kind, whose
+     * nudge to the master asks for it on its own thread (ClusterNudge reads linked_servers) and once landed in the
+     * twelve-drive read.
+     */
     private static Map<String, Integer> roundTrips(Runnable read) {
         DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Datasources.getDefault());
-        try (DatasourceProbe.Armed ignored = probe.recordStatements()) {
+        try (DatasourceProbe.Armed ignored = probe.recordStatements();
+             DatasourceProbe.Armed only = probe.measuringOnlyThisThread()) {
             probe.reset();
             // As a request reads it: the conduit keeps what one request has read once (BuildDeployReadsJourneyTest).
             TenantConduits.as(null, read);

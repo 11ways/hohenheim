@@ -123,11 +123,13 @@ public final class HostDrives {
      * @param slot           its enclosure slot, null where the hardware has none
      * @param path           its {@code /dev/disk/by-path} name, null for none
      * @param holds          what it holds, empty for an empty drive
+     * @param allowed        whether root allowed a disk pool to erase it at install, null when the inventory did not
+     *                       say (a helper older than version 10, or none)
      */
     public record Listed(@NonNull String identity, @NonNull String node, @Nullable String serial, @Nullable String wwn,
                          @Nullable String model, @Nullable Long sizeBytes, @Nullable Integer logicalSector,
                          @Nullable Integer physicalSector, @Nullable Boolean rotational, @Nullable String slot,
-                         @Nullable String path, @NonNull List<Holding> holds) {
+                         @Nullable String path, @NonNull List<Holding> holds, @Nullable Boolean allowed) {
     }
 
     /**
@@ -153,6 +155,63 @@ public final class HostDrives {
             : new Holding(Holds.ARRAY, name, null, null);
     }
     private HostDrives() {
+    }
+
+    /**
+     * The disks root allowed a disk pool to erase at install, as the helper's own {@code POOL_DRIVES} and
+     * {@code POOL_CONTROLLERS} lines spell them ({@code POOL_DRIVES=('S1' 'S2')}).
+     *
+     * @param serials     the drives allowed by serial
+     * @param controllers the PCI addresses every drive behind which is allowed
+     * @param fast        the volume group the pools' write journals live on, null for none
+     */
+    public record Allowed(@NonNull List<String> serials, @NonNull List<String> controllers, @Nullable String fast) {
+
+        private static final Pattern WORD = Pattern.compile("'([^']*)'");
+
+        /** @return the allowed disks the lines name */
+        public static @NonNull Allowed parse(@NonNull String lines) {
+            List<String> serials = List.of();
+            List<String> controllers = List.of();
+            String fast = null;
+            for (String line : lines.split("\n")) {
+                String trimmed = line.trim();
+                if (trimmed.startsWith("POOL_DRIVES=")) {
+                    serials = words(trimmed);
+                } else if (trimmed.startsWith("POOL_CONTROLLERS=")) {
+                    controllers = words(trimmed);
+                } else if (trimmed.startsWith("POOL_FAST=")) {
+                    List<String> named = words(trimmed);
+                    fast = named.isEmpty() || named.get(0).isEmpty() ? null : named.get(0);
+                }
+            }
+            return new Allowed(serials, controllers, fast);
+        }
+
+        /**
+         * @param path the disk's {@code /dev/disk/by-path} name, null for none
+         * @return whether a pool may erase the disk: its serial is named, or it hangs off a named controller
+         */
+        public boolean allows(@Nullable String serial, @Nullable String path) {
+            if (serial != null && this.serials.contains(serial)) {
+                return true;
+            }
+            for (String controller : this.controllers) {
+                if (path != null && path.startsWith("pci-" + controller + "-")) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static @NonNull List<String> words(@NonNull String line) {
+            List<String> words = new ArrayList<>();
+            Matcher word = WORD.matcher(line);
+            while (word.find()) {
+                words.add(word.group(1));
+            }
+            return List.copyOf(words);
+        }
     }
 
     /** @return what a drive is known by: its serial, else {@code wwn:<wwn>}, else its kernel name */
@@ -209,6 +268,7 @@ public final class HostDrives {
                 groups.put(pv[0].substring("/dev/".length()), pv[1]);
             }
         }
+        Allowed allowed = parts.containsKey("allowed") ? Allowed.parse(text(parts.get("allowed"))) : null;
         List<Listed> listed = new ArrayList<>();
         for (Object entry : devices) {
             if (!(entry instanceof Map<?, ?> disk) || !"disk".equals(string(disk.get("type")))) {
@@ -243,7 +303,8 @@ public final class HostDrives {
             String model = string(disk.get("model"));
             listed.add(new Listed(identity(serial, wwn, node), node, serial, wwn, model,
                 number(disk.get("size")), integer(disk.get("log-sec")), integer(disk.get("phy-sec")),
-                bool(disk.get("rota")), slots.get(node), paths.get(node), List.copyOf(holds)));
+                bool(disk.get("rota")), slots.get(node), paths.get(node), List.copyOf(holds),
+                allowed == null ? null : allowed.allows(serial, paths.get(node))));
         }
         return listed;
     }
@@ -263,7 +324,7 @@ public final class HostDrives {
             for (StorageDevice device : Objects.requireNonNull(smart.devices())) {
                 if (device.name() != null && device.node() != null) {
                     listed.add(new Listed(device.name(), device.node(), null, null, null, null, null, null, null,
-                        null, null, List.of()));
+                        null, null, List.of(), null));
                 }
             }
         }
@@ -297,6 +358,7 @@ public final class HostDrives {
                 changed |= put(row, HostDriveModel.BAY_SLOT, drive.slot());
                 changed |= put(row, HostDriveModel.BAY_PATH, drive.path());
                 changed |= put(row, HostDriveModel.HOLDS, holdsText(drive.holds()));
+                changed |= put(row, HostDriveModel.POOL_ALLOWED, drive.allowed());
             }
             if (changed) {
                 drives.save(row);
@@ -466,7 +528,14 @@ public final class HostDrives {
             .withArg("model", Objects.toString(row.get(HostDriveModel.DRIVE_MODEL), "-"))
             .withArg("serial", Objects.toString(row.get(HostDriveModel.SERIAL), "-"))
             .withArg("holds", holds(server, row, areas)).withArg("health", health(drive))
-            .withArg("tests", tests(drive));
+            .withArg("tests", tests(drive)).withArg("pool", poolWords(row));
+    }
+
+    /** @return whether root allowed a disk pool to erase the drive, in words */
+    public static @NonNull Microcopy poolWords(@NonNull Row drive) {
+        Boolean allowed = drive.get(HostDriveModel.POOL_ALLOWED);
+        return HohenheimMicrocopy.STORAGE_HEALTH.of(allowed == null ? "drive_pool_unknown"
+            : allowed ? "drive_pool_allowed" : "drive_pool_not_allowed");
     }
 
     private static @NonNull Microcopy holdingWords(@NonNull Row server, @NonNull Holding holding,
@@ -574,7 +643,7 @@ public final class HostDrives {
     }
 
     /** @return the holdings a stored text names; one of a kind this build does not know is left out */
-    static @NonNull List<Holding> holdsOf(@NonNull String stored) {
+    public static @NonNull List<Holding> holdsOf(@NonNull String stored) {
         List<Holding> holds = new ArrayList<>();
         Object parsed;
         try {

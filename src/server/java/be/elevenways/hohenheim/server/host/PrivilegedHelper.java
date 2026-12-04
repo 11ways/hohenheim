@@ -50,7 +50,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 9;
+    public static final int VERSION = 10;
 
     /**
      * The lowest helper version that keeps folders on more than one storage area: it confines each verb's path to the
@@ -92,12 +92,14 @@ public final class PrivilegedHelper {
         + "$s\"; done; else echo '" + StorageHealthSources.MISSING + "smartctl'; fi";
 
     /**
-     * The lines the helper's {@code pool-drives} arm runs, the very text a root shell runs itself: every block device
-     * as {@code lsblk}'s JSON tree, the {@code /dev/disk/by-path} names, the enclosure slots, the {@code /dev/md} links
-     * and the volume group of every LVM physical volume, each part after its own marker line ({@code HostDrives}).
+     * The lines the helper's {@code pool-drives} arm runs, the very text a root shell runs itself: every block
+     * device as {@code lsblk}'s JSON tree, the {@code /dev/disk/by-path} names, the enclosure slots, the
+     * {@code /dev/md} links, the volume group of every LVM physical volume and the disks root allowed a pool at
+     * install (the helper's own {@code POOL_*} lines), each part after its own marker line ({@code HostDrives}).
      *
      * AIDEV-NOTE: read only. The helper runs with globbing off ({@code set -f}), so each glob runs in a subshell that
-     * turns it on, and a part that finds nothing prints nothing; {@code pvs} is the one part only root may read.
+     * turns it on, and a part that finds nothing prints nothing; {@code pvs} is the one part only root may read. The
+     * allowed disks are read from the helper's text, which a root shell and the helper itself both can.
      */
     public static final String POOL_DRIVES_LINES = "echo '@@lsblk'; lsblk -J -b -o"
         + " NAME,TYPE,SIZE,SERIAL,WWN,MODEL,ROTA,PHY-SEC,LOG-SEC,FSTYPE,LABEL,MOUNTPOINT;"
@@ -109,7 +111,8 @@ public final class PrivilegedHelper {
         + " echo '@@md'; ( set +f; for l in /dev/md/*; do if [ -L \"$l\" ]; then"
         + " printf '%s %s\\n' \"${l##*/}\" \"$(readlink -f \"$l\")\"; fi; done );"
         + " echo '@@pvs'; if command -v pvs >/dev/null 2>&1; then pvs --noheadings -o pv_name,vg_name 2>/dev/null"
-        + " || true; fi";
+        + " || true; fi; echo '@@allowed'; grep -E '^POOL_(DRIVES|CONTROLLERS|FAST)=' " + PATH + " 2>/dev/null"
+        + " || true";
 
     /**
      * The lines the helper's {@code pool-health} arm runs with {@code serial} and {@code kind} set, the very text a
@@ -205,7 +208,25 @@ public final class PrivilegedHelper {
          * {@code <serial> <short|long>}: start that drive's SMART self-test ({@link #POOL_HEALTH_LINES}). Asked by the
          * scheduled self-tests only, so a helper older than it leaves them not run and lacks nothing else (since 9).
          */
-        POOL_HEALTH("pool-health", 9, false, true);
+        POOL_HEALTH("pool-health", 9, false, true),
+
+        /**
+         * {@code <pool> <serial> <part>:<start MiB>:<size MiB>... | release}: wipe a disk root allowed a pool and cut
+         * it into the pool's partitions, or leave one cut so as it is; release gives it back empty (since 10).
+         */
+        POOL_CLAIM("pool-claim", 10, false, true),
+
+        /** {@code <pool> make <part> <MiB> | remove <part>}: a part's write journal on the fast group (since 10). */
+        POOL_JOURNAL("pool-journal", 10, false, true),
+
+        /** {@code <pool> make|remove <part> <serial>...}: a part as RAID 6 with its journal, made or assembled (10). */
+        POOL_PART("pool-part", 10, false, true),
+
+        /** {@code <pool> make|extend <part> | remove}: the pool's volume, its Btrfs and its mount (since 10). */
+        POOL_VOLUME("pool-volume", 10, false, true),
+
+        /** {@code <pool>}: what the machine holds of the pool, each part after its marker line (since 10). */
+        POOL_READ("pool-read", 10, false, true);
 
         private final String token;
         private final int since;
@@ -238,7 +259,10 @@ public final class PrivilegedHelper {
             return this.forAreas;
         }
 
-        /** @return whether only a read of the host's health asks this verb, which an older helper leaves unknown */
+        /**
+         * @return whether only a read of the host's health or a disk pool's operation asks this verb: an older helper
+         *         leaves the health unknown and a pool is refused in words, and no other work lacks it
+         */
         public boolean optional() {
             return this.optional;
         }
@@ -460,8 +484,26 @@ public final class PrivilegedHelper {
      */
     public static @NonNull String snippet(@NonNull Verb verb, int minimum, @NonNull String legacy,
                                           @NonNull String... args) {
-        int since = Math.max(verb.since(), minimum);
-        StringBuilder call = new StringBuilder("sudo -n ").append(HostShell.quote(PATH))
+        return guarded("sudo -n ", Math.max(verb.since(), minimum), verb, legacy, args);
+    }
+
+    /**
+     * The script that runs one disk pool verb on the server a shell reaches: always through its helper, with
+     * {@code sudo -n} unless the shell is root, refused in words where none is installed ({@link #MISSING}) or it is
+     * older than the verb ({@link #TOO_OLD}).
+     *
+     * AIDEV-NOTE: a pool's verbs have no root-shell text of their own, unlike the reads above: which disks a pool may
+     * erase is written into the helper alone at install, so a root controller runs the helper too and every refusal
+     * of a disk root did not allow holds whoever calls.
+     */
+    public static @NonNull String pool(@NonNull HostShell shell, @NonNull Verb verb, @NonNull String... args) {
+        return guarded(shell.sudo(), verb.since(), verb, "{ printf '%s\\n' " + HostShell.quote(MISSING)
+            + " >&2; false; }", args);
+    }
+
+    private static @NonNull String guarded(@NonNull String prefix, int since, @NonNull Verb verb,
+                                           @NonNull String legacy, @NonNull String... args) {
+        StringBuilder call = new StringBuilder(prefix).append(HostShell.quote(PATH))
             .append(' ').append(verb.token());
         for (String arg : args) {
             call.append(' ').append(HostShell.quote(arg));
