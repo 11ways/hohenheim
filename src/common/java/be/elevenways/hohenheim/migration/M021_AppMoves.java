@@ -7,10 +7,10 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import java.util.List;
 
 /**
- * The schema changes after M020_FirstAreaOfEveryServer, which is published.
+ * The schema changes after M020_FirstAreaOfEveryServer that the installs of origin 1b57ff542 applied on 2026-12-04.
  *
- * AIDEV-NOTE: OPEN until a deploy applies it; each lane adds its own block to up() and down(), kept separable, and
- * down() undoes the blocks in the reverse order. Databases move with their app (2026-12-04): a managed database
+ * AIDEV-NOTE: PUBLISHED and pinned since 2026-12-04, never edited again: a later schema change is a new migration.
+ * Databases move with their app (2026-12-04): a managed database
  * records the server a move with its app is landing it on and, for a shared database, the shared database server
  * there (managed_databases.move_server_id, move_engine_id), so the app move's one rollback and its boot settle find
  * what the move made on that server; two nullable columns, so nothing stored changes, and down() drops them. A

@@ -21,6 +21,7 @@ import be.elevenways.hohenheim.migration.M017_AppLinks;
 import be.elevenways.hohenheim.migration.M018_StorageAreas;
 import be.elevenways.hohenheim.migration.M019_SharedSnapshots;
 import be.elevenways.hohenheim.migration.M020_FirstAreaOfEveryServer;
+import be.elevenways.hohenheim.migration.M021_AppMoves;
 import be.elevenways.zenit.auth.server.migration.M001_AuthBaseline;
 import be.elevenways.zenit.common.orm.migration.M001_ZenitBaseline;
 import be.elevenways.zenit.common.orm.migration.M002_ZenitPostSquash;
@@ -360,7 +361,7 @@ class MigrationIntegrityTest {
             M010_GamePagesAndProjects::new, M011_SharedRowsRetakenWithoutSecrets::new, M012_ProjectDatabaseSwitch::new,
             M013_KeptRowsRetakenWithBases::new, M014_ContainerVolumesOnHostFolders::new, M015_FolderFirstFill::new,
             M016_SpamServiceAtAnAddress::new, M017_AppLinks::new, M018_StorageAreas::new, M019_SharedSnapshots::new,
-            M020_FirstAreaOfEveryServer::new);
+            M020_FirstAreaOfEveryServer::new, M021_AppMoves::new);
 
         // 1. Build the whole schema with no stream but core's and zenit-auth's baselines beside it.
         assertThat(new MigrationRunner(datasource, chain).migrate().isSuccess()).as("step 1: the schema builds")
@@ -371,6 +372,7 @@ class MigrationIntegrityTest {
         // 2. Rolling the chain back is refused up front at the baseline, and every table survives it, the published
         //    migrations' own included: no down() ran.
         assertThatThrownBy(() -> new MigrationRunner(datasource, chain).rollback(List.of(
+                MigrationKey.of(new M021_AppMoves()),
                 MigrationKey.of(new M020_FirstAreaOfEveryServer()), MigrationKey.of(new M019_SharedSnapshots()),
                 MigrationKey.of(new M018_StorageAreas()), MigrationKey.of(new M017_AppLinks()),
                 MigrationKey.of(new M016_SpamServiceAtAnAddress()),
@@ -406,8 +408,9 @@ class MigrationIntegrityTest {
             M010_GamePagesAndProjects::new, M011_SharedRowsRetakenWithoutSecrets::new, M012_ProjectDatabaseSwitch::new,
             M013_KeptRowsRetakenWithBases::new, M014_ContainerVolumesOnHostFolders::new, M015_FolderFirstFill::new,
             M016_SpamServiceAtAnAddress::new, M017_AppLinks::new, M018_StorageAreas::new, M019_SharedSnapshots::new,
-            M020_FirstAreaOfEveryServer::new);
-        List<MigrationKey> throughM004 = List.of(MigrationKey.of(new M020_FirstAreaOfEveryServer()),
+            M020_FirstAreaOfEveryServer::new, M021_AppMoves::new);
+        List<MigrationKey> throughM004 = List.of(MigrationKey.of(new M021_AppMoves()),
+            MigrationKey.of(new M020_FirstAreaOfEveryServer()),
             MigrationKey.of(new M019_SharedSnapshots()),
             MigrationKey.of(new M018_StorageAreas()),
             MigrationKey.of(new M017_AppLinks()),
@@ -451,8 +454,10 @@ class MigrationIntegrityTest {
         assertThat(columnsOf(datasource, sites)).as("step 1: the site itself gains no column")
             .containsExactlyElementsOf(siteColumns);
         assertThat(columnsOf(datasource, instances)).as("step 1: an instance gains the app its image comes from,"
-                + " and M010's description and card layout")
-            .contains("image_app_id", "description", "card_layout").hasSize(instanceColumns.size() + 3);
+                + " M010's description and card layout, and M021's five columns of a move between servers")
+            .contains("image_app_id", "description", "card_layout", "move_to", "move_to_name", "move_restart",
+                "move_from", "moved_from")
+            .hasSize(instanceColumns.size() + 8);
 
         // 2. The site stored before holds no outage: nothing to alert about.
         assertThat(scalar(datasource, "SELECT COUNT(*) AS c FROM site_outages"))
@@ -516,8 +521,8 @@ class MigrationIntegrityTest {
             .isNotEmpty()
             .allSatisfy(entry -> assertThat(entry).endsWith(" stream=" + HohenheimMigration.STREAM));
         assertThat(found)
-            .as("step 1: and the stream is the published baseline and its published successors through M020, then"
-                + " the open M021; a new one is appended here")
+            .as("step 1: and the stream is the published baseline and its published successors through M021; a new"
+                + " one, the open migration, is appended here")
             .containsExactly("M001_HohenheimBaseline stream=" + HohenheimMigration.STREAM,
                 "M002_AfterBaseline stream=" + HohenheimMigration.STREAM,
                 "M003_CertificateSigningRequests stream=" + HohenheimMigration.STREAM,
