@@ -17,18 +17,17 @@ import java.util.HashSet;
 import java.util.Set;
 
 /**
- * The schema and data changes after M019_SharedSnapshots, which is published, so every later need goes into this one
- * file.
+ * The changes after M019_SharedSnapshots that the installs of origin 86818211 applied on 2026-12-04.
  *
- * AIDEV-NOTE: OPEN until a deploy applies it; each lane of the round adds its own block to up() and down(), kept
- * separable, and down() undoes the blocks in the reverse order. First areas (2026-12-04): a server's first storage
+ * AIDEV-NOTE: PUBLISHED and pinned since 2026-12-04, never edited again: a later schema change is a new migration.
+ * First areas (2026-12-04): a server's first storage
  * area is made in the save that creates the server, by a hook that lived in a boot module (HohenheimWriteHooks) until
  * this day. The installer's offline --check-local-host (since 2026-11-30) stores the local server before any boot, so
  * a fresh install held a server without an area and refused every app (Merlina, 2026-12-03). The hook now lives in the
  * server's model; this block gives every server stored without a first area the row that hook writes: no root and
  * the unchecked kind until its first probe, under the planted default name. It writes nothing where every server has
  * one, so its down is declared a no-op: a rollback leaves the areas, which the servers need, and the replay adds
- * none. A lane adding a block whose down has steps takes that declaration away and leaves this block undone as it is.
+ * none.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
