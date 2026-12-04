@@ -38,6 +38,11 @@ public final class ReportsInCheck implements CheckKind {
     }
 
     @Override
+    public @NonNull Microcopy label() {
+        return HohenheimMicrocopy.OUTSIDE_CHECK.of("kind_reports_in");
+    }
+
+    @Override
     public boolean perFamily() {
         return false;
     }

@@ -283,6 +283,10 @@ public class SiteDomainModel extends Model {
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("exclude_from_letsencrypt"))
         .help(HohenheimMicrocopy.HELP.of("exclude_from_letsencrypt"))
         .build());
+    /** The answer time above which a check from outside counts an answer as slow, in milliseconds; none is 500. */
+    public static final IntegerField SLOW_MILLIS = SCHEMA.addField(IntegerField.builder().name("slow_millis")
+        .label(HohenheimMicrocopy.SITE_DOMAINS.of("address_slow_millis"))
+        .help(HohenheimMicrocopy.SITE_DOMAINS.of("address_slow_millis_help")).build());
     /**
      * The canonical route tuple this row claims while its site is LIVE, or null when it
      * claims nothing (disabled site, soft-deleted site, or a row that lost a heal pass).

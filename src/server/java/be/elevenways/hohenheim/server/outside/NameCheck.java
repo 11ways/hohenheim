@@ -1,6 +1,8 @@
 package be.elevenways.hohenheim.server.outside;
 
 import be.elevenways.hohenheim.server.dns.AuthoritativeAddresses;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -27,6 +29,11 @@ public final class NameCheck implements CheckKind {
     @Override
     public @NonNull String token() {
         return "name";
+    }
+
+    @Override
+    public @NonNull Microcopy label() {
+        return HohenheimMicrocopy.OUTSIDE_CHECK.of("kind_name");
     }
 
     @Override

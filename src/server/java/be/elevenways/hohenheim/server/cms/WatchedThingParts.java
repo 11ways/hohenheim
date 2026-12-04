@@ -7,11 +7,23 @@ import be.elevenways.hohenheim.activity.OperationSentences;
 import be.elevenways.hohenheim.model.WatchedThingModel;
 import be.elevenways.hohenheim.server.notification.SiteOutages;
 import be.elevenways.hohenheim.server.outside.CheckKinds;
+import be.elevenways.hohenheim.server.outside.CheckTargets;
 import be.elevenways.hohenheim.server.outside.ReportIns;
 import be.elevenways.hohenheim.server.outside.ReportsInCheck;
 import be.elevenways.hohenheim.server.outside.WebCheck;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.cms.common.action.ActionPlacement;
+import be.elevenways.zenit.cms.common.action.CmsActionResult;
+import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
+import be.elevenways.zenit.cms.common.action.PanelAction;
+import be.elevenways.zenit.cms.common.action.ActionStyle;
+import be.elevenways.zenit.cms.common.resource.ListScope;
+import be.elevenways.zenit.common.edit.FieldOption;
+import be.elevenways.zenit.common.edit.FormSection;
 import be.elevenways.zenit.common.edit.FormSpec;
+import be.elevenways.zenit.common.edit.Plain;
+import be.elevenways.zenit.common.edit.OptionSource;
+import be.elevenways.zenit.common.edit.Select;
 import be.elevenways.zenit.common.net.IpRanges;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationCommand;
@@ -27,6 +39,9 @@ import be.elevenways.zenit.server.net.FetchRequest;
 import be.elevenways.zenit.server.operation.OperationHandlers;
 import be.elevenways.zenit.server.operation.PatchBase;
 import be.elevenways.zenit.server.operation.RecordCodes;
+import be.elevenways.zenit.widget.common.WidgetInstance;
+import be.elevenways.zenit.widget.common.WidgetTree;
+import be.elevenways.zenit.widget.common.builtin.TextBlockWidget;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -41,8 +56,8 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * A watched thing's add, change and remove, the operations its tool ({@code watch_set}, {@code delete}) runs; no
- * screen yet.
+ * A watched thing's add, change and remove, the operations its tool ({@code watch_set}, {@code delete}) runs and the
+ * Addresses list's "Watch something elsewhere" places (board FO147 screen 5).
  *
  * AIDEV-NOTE: an administrator's surface, as the checks themselves are the installation's. Every rule of a thing is
  * judged here once, on the values it will hold after the call (a change is a patch over its stored values): its kind
@@ -64,12 +79,16 @@ public final class WatchedThingParts {
     /** The methods a web check asks with. */
     private static final List<String> METHODS = List.of("GET", "HEAD", "POST");
 
-    /** Every setting of a thing, in the order a form lists them. */
-    private static final List<Field<?, ?>> SETTINGS = List.of(WatchedThingModel.NAME, WatchedThingModel.KIND,
-        WatchedThingModel.ADDRESS, WatchedThingModel.PORT, WatchedThingModel.EXPECTED_STATUS, WatchedThingModel.WORD,
+    /** Every setting of a thing, in the order the watch form lists them (board FO147 screen 5). */
+    private static final List<Field<?, ?>> SETTINGS = List.of(WatchedThingModel.KIND, WatchedThingModel.ADDRESS,
+        WatchedThingModel.PORT, WatchedThingModel.EXPECTED_ADDRESS, WatchedThingModel.NAME,
+        WatchedThingModel.RHYTHM_MINUTES, WatchedThingModel.WORD, WatchedThingModel.EXPECTED_STATUS,
         WatchedThingModel.METHOD, WatchedThingModel.HEADER_NAME, WatchedThingModel.HEADER_VALUE,
-        WatchedThingModel.SLOW_MILLIS, WatchedThingModel.EXPECTED_ADDRESS, WatchedThingModel.RHYTHM_MINUTES,
-        WatchedThingModel.ENABLED);
+        WatchedThingModel.SLOW_MILLIS, WatchedThingModel.ENABLED);
+
+    /** The settings folded under "More": how a web address is asked, and whether it is asked at all. */
+    private static final List<Field<?, ?>> MORE = List.of(WatchedThingModel.METHOD, WatchedThingModel.HEADER_NAME,
+        WatchedThingModel.HEADER_VALUE, WatchedThingModel.SLOW_MILLIS, WatchedThingModel.ENABLED);
 
     private static final FormSpec FORM = form();
 
@@ -178,13 +197,104 @@ public final class WatchedThingParts {
     private WatchedThingParts() {
     }
 
-    /** @return the settings form: every field of a thing, none required (a change sends only some) */
+    /**
+     * The Addresses list's "Watch something elsewhere": the add's form in a dialog beside Add address (board FO147
+     * screens 1 and 5); the list then holds the thing among its rows.
+     */
+    static @NonNull PanelAction<Row> watchAction() {
+        return PanelAction.<Row, UUID>places(CREATE, ActionPlacement.HEADER,
+                (request, thing) -> CmsActionResult.refreshWithToast(
+                    HohenheimMicrocopy.OUTSIDE_CHECK.of("watch_started")))
+            .inlineInHeader(true)
+            .confirmation(ConfirmationSpec.builder().title(HohenheimMicrocopy.HOHENHEIM.of("create_watched_thing"))
+                .confirmLabel(HohenheimMicrocopy.OUTSIDE_CHECK.of("watch_confirm"))
+                .style(ActionStyle.PRIMARY).build())
+            .build();
+    }
+
+    /**
+     * The address each report-in thing the viewer just added calls, shown once below the Addresses list to the
+     * account that added it ({@link #claimWaiting}); nothing once it was shown.
+     *
+     * @param things the things the list holds; only a report-in thing's address waits for anyone
+     */
+    static @NonNull WidgetTree waitingReports(@NonNull List<Row> things, @NonNull ListScope scope) {
+        List<WidgetInstance> shown = new ArrayList<>();
+        for (Row thing : things) {
+            if (!CheckKinds.REPORTS_IN.token().equals(thing.get(WatchedThingModel.KIND))) {
+                continue;
+            }
+            String waiting = claimWaiting(thing.get(WatchedThingModel.ID), scope.accessContext());
+            if (waiting != null) {
+                shown.add(TextBlockWidget.of(HohenheimMicrocopy.OUTSIDE_CHECK.of("report_in_waiting")
+                    .withArg("name", CheckTargets.shownName(thing)).withArg("route", ReportIns.ROUTE)
+                    .withArg("token", waiting.substring(waiting.indexOf(": ") + 2))));
+            }
+        }
+        return shown.isEmpty() ? WidgetTree.empty() : new WidgetTree(shown);
+    }
+
+    /**
+     * @return the watch form: the kind as one choice of the registered kinds, each setting shown for the kinds that
+     *         read it, the word and the status side by side, how a web address is asked folded under "More"; none
+     *         required (a change sends only some)
+     */
     private static @NonNull FormSpec form() {
         FormSpec.Builder builder = FormSpec.builder();
         for (Field<?, ?> field : SETTINGS) {
-            builder.add(field);
+            builder.add(field == WatchedThingModel.KIND ? kindChoice()
+                : field == WatchedThingModel.METHOD ? methodChoice()
+                : field == WatchedThingModel.RHYTHM_MINUTES ? rhythmChoice()
+                : Plain.of(field));
         }
-        return builder.build();
+        String kind = WatchedThingModel.KIND.getInputName();
+        String web = CheckKinds.WEB.token();
+        builder.showWhen(WatchedThingModel.ADDRESS.getInputName(), kind, web, CheckKinds.PORT.token(),
+                CheckKinds.NAME.token(), CheckKinds.PING.token())
+            .showWhen(WatchedThingModel.PORT.getInputName(), kind, CheckKinds.PORT.token())
+            .showWhen(WatchedThingModel.EXPECTED_ADDRESS.getInputName(), kind, CheckKinds.NAME.token())
+            .showWhen(WatchedThingModel.RHYTHM_MINUTES.getInputName(), kind, CheckKinds.REPORTS_IN.token())
+            .showWhen(WatchedThingModel.WORD.getInputName(), kind, web)
+            .showWhen(WatchedThingModel.EXPECTED_STATUS.getInputName(), kind, web)
+            .row(WatchedThingModel.WORD.getInputName(), WatchedThingModel.EXPECTED_STATUS.getInputName());
+        for (Field<?, ?> field : MORE) {
+            if (field != WatchedThingModel.ENABLED) {
+                builder.showWhen(field.getInputName(), kind, web);
+            }
+        }
+        return builder.section(new FormSection("more", HohenheimMicrocopy.WATCHED_THING.of("more"), null, null, true,
+            MORE.stream().map(Field::getInputName).toList())).build();
+    }
+
+    /** @return the kind as one choice among the registered kinds, in their own words */
+    private static @NonNull Select<String> kindChoice() {
+        return Select.of(WatchedThingModel.KIND).options(OptionSource.supplied(() -> {
+                List<FieldOption<String>> options = new ArrayList<>();
+                for (String token : CheckKinds.tokens()) {
+                    options.add(FieldOption.of(token, Objects.requireNonNull(CheckKinds.get(token)).label()));
+                }
+                return options;
+            }))
+            .presentation(Select.Presentation.SEGMENTS).build();
+    }
+
+    /** @return the method as one choice of those a web check asks with; protocol words, never localized */
+    private static @NonNull Select<String> methodChoice() {
+        List<FieldOption<String>> options = new ArrayList<>();
+        for (String method : METHODS) {
+            options.add(FieldOption.of(method, Microcopy.literal(method)));
+        }
+        return Select.of(WatchedThingModel.METHOD).options(OptionSource.of(options)).build();
+    }
+
+    /** @return the rhythm as one choice of those a report-in thing may keep, each in words ("Every day") */
+    private static @NonNull Select<Integer> rhythmChoice() {
+        List<FieldOption<Integer>> options = new ArrayList<>();
+        for (int minutes : ReportsInCheck.RHYTHMS) {
+            options.add(FieldOption.of(minutes, HohenheimMicrocopy.WATCHED_THING.of("rhythm_option")
+                .withArg("minutes", minutes)));
+        }
+        return Select.of(WatchedThingModel.RHYTHM_MINUTES).options(OptionSource.of(options)).build();
     }
 
     /** @return a thing's stored settings by their input names */

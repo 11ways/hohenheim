@@ -1,8 +1,8 @@
 {% tag HhUptime {
     /* An address's Uptime tab (AddressUptimePage, UptimeView), from the top: who asks it since when, the last hour as
-       one row of marks per asking server with its first and last minute under it, the figures, the months table (a
-       whole 100% quiet), the answer time through the Traffic screen's own switch and chart, and the closed outages
-       with what happened in words. */
+       one row of marks per asking server with its first and last minute under it, the figures as plain figures (board
+       FO147), the months table (a whole 100% quiet), the answer time through the Traffic screen's own switch and
+       chart, and the closed outages with what happened in words. */
     public required view: UptimeView
 
     style {
@@ -33,6 +33,12 @@
             justify-content: space-between;
         }
 
+        .hh-uptime-figures {
+            display: flex;
+            flex-wrap: wrap;
+            gap: var(--pl-space-md) var(--pl-space-xl);
+        }
+
         h2 {
             margin: 0;
             font-size: var(--pl-font-size-lg);
@@ -54,12 +60,12 @@
             </div>
             {% /if %}
 
-            <pl-grid size="sm" balanced data-hh-uptime-figures>
+            <div class="hh-uptime-figures" data-hh-uptime-figures>
                 {% each view.figures as figure key figure.key %}
-                <pl-stat-card variant="figure" attr:data-hh-uptime-figure={% figure.key %} label={% figure.label %}
+                <pl-stat-card variant="plain" attr:data-hh-uptime-figure={% figure.key %} label={% figure.label %}
                               value={% figure.value %}></pl-stat-card>
                 {% /each %}
-            </pl-grid>
+            </div>
 
             {% if view.years %}
             <h2>{{ t("per_month", scope: "outside_check") }}</h2>

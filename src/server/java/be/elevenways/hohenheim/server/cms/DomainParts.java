@@ -12,6 +12,11 @@ import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.model.WatchedThingModel;
+import be.elevenways.hohenheim.HohenheimSources;
+import be.elevenways.hohenheim.server.outside.CheckTarget;
+import be.elevenways.hohenheim.server.outside.CheckTargets;
+import be.elevenways.zenit.common.routing.RouteScope;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.task.UpdateSystemIpAddresses;
@@ -73,12 +78,16 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.orm.query.KeyedRows;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.time.OfficeZone;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.server.operation.OperationHandlers;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -178,7 +187,8 @@ public final class DomainParts {
             .writes(ResourceMutations.rows().createAround(AddressWrites::created).update().delete().build())
             // Requesting a certificate stays installation administration (an issued certificate is authority over a
             // name), so only the admin twin offers it.
-            .actions(List.of(CertificateOperations.requestForDomainAction(), checkReachAction()))
+            .actions(List.of(WatchedThingParts.watchAction(), CertificateOperations.requestForDomainAction(),
+                checkReachAction()))
             .tabs(ResourceTabs.<Row>of(List.of(new AddressUptimePage())).withHistory().withContributions())
             .build();
     }
@@ -186,17 +196,57 @@ public final class DomainParts {
     /**
      * The operator's Addresses list's declaration of every linked server's addresses: their shared records as this
      * server keeps them, the app each serves named from the same server's kept sites and apps (linked nowhere here),
-     * and whether each points at its proxy and what HTTPS gives it as that server told (SiteStates).
+     * and whether each points at its proxy and what HTTPS gives it as that server told (SiteStates); and beside them
+     * the things this server watches elsewhere, "Elsewhere" where an app would stand (board FO147 screen 1).
      *
      * AIDEV-NOTE: a held address opens nothing yet and offers no action (Check again, Get a certificate): no cell
      * looks its name up here or reads this server's certificates for it; a silent server's say when it last answered.
      * A site's own Addresses tab lists that site's addresses alone, so it hides the Server column (SiteParts.DOMAINS).
+     * AIDEV-NOTE: a watched thing's three outside cells are read for every thing at once with the things themselves
+     * (watchedThings), so a page costs the same reads however many things there are; it opens nothing yet (a watched
+     * thing has no page of its own) and its HTTPS cell is empty.
      */
     static final HeldRecords<Row> HELD = ClusterLists.declareRows(HohenheimIds.id("site_domain"),
             access -> List.copyOf(ClusterLists.rows(Models.get(SiteDomainModel.class), SiteDomainModel.MODEL_ID)),
             "held_band_addresses", "list_address_count")
         .cells(DomainParts::heldCell)
+        .beside(new HeldRecords.Beside<>(access -> access.hasPermission(HohenheimSources.ADMIN_ACCESS),
+            DomainParts::watchedThings, row -> row.getModel() instanceof WatchedThingModel,
+            row -> CheckTarget.thingKey(row.get(WatchedThingModel.ID)), DomainParts::thingCell,
+            (row, request) -> null, WatchedThingModel.MODEL_ID))
         .build();
+
+    /** Request memo of the outside cells of every watched thing, read with the things themselves. */
+    private static final IdentifierKey<Function<Row, OutsideCells.Cells>> THING_CELLS =
+        IdentifierKey.of("hohenheim", "watched_thing_cells");
+
+    /** @return every thing this server watches elsewhere, their outside cells read at once for the request */
+    private static @NonNull List<Row> watchedThings(@NonNull AccessContext access) {
+        List<Row> things = Models.get(WatchedThingModel.class).find().all();
+        Function<Row, OutsideCells.Cells> cells = OutsideCells.of(things, access);
+        Conduit conduit = access.conduit();
+        if (conduit != null) {
+            conduit.memo(THING_CELLS, () -> cells);
+        }
+        return things;
+    }
+
+    /** @return a watched thing's cell in the Addresses list: its name, "Elsewhere", and what the checks say */
+    private static @Nullable Object thingCell(@NonNull Row thing, @NonNull ColumnSpec column) {
+        if (SiteDomainModel.HOSTNAME.getName().equals(column.name())) {
+            return CheckTargets.shownName(thing);
+        }
+        if (APP_COLUMN.equals(column.name())) {
+            Conduit conduit = RouteScope.currentConduit();
+            Microcopy elsewhere = HohenheimMicrocopy.OUTSIDE_CHECK.of("elsewhere");
+            return RecordLinksCell.of(new RecordLink(conduit != null ? elsewhere.resolve(conduit)
+                : elsewhere.resolve(CmsSupport.currentReader(), null), null));
+        }
+        Conduit conduit = RouteScope.currentConduit();
+        Function<Row, OutsideCells.Cells> cells = conduit == null ? null
+            : conduit.memo(THING_CELLS, () -> row -> OutsideCells.Cells.NONE);
+        return cells == null ? null : cells.apply(thing).of(column.name());
+    }
 
     /** @return a held address's cell, from its kept record and what its server told; null where nothing is known */
     private static @Nullable Object heldCell(@NonNull Row row, @NonNull ColumnSpec column) {
@@ -336,7 +386,10 @@ public final class DomainParts {
                 .label(FieldLabels.labelFor(SiteDomainModel.FORCE_SSL)).build());
         TableSpec<Row> table = columns.build();
         ResourceList.Builder<Row> list = ResourceList.rows(table)
-            .chrome(held == null ? ListChrome.MINIMAL : ListChrome.MINIMAL.withNoticeOverRows(true))
+            // The sentence above the rows stands alone under the tabs: Add address and Watch something elsewhere stand
+            // beside the cluster's name (board FO147 screen 1).
+            .chrome((held == null ? ListChrome.MINIMAL : ListChrome.MINIMAL.withNoticeOverRows(true))
+                .withVerbInHeader(true).withVerbInClusterHeading(true))
             .search(SiteDomainModel.HOSTNAME, SiteDomainModel.PATH)
             // What an empty list (a new site's Domains tab above all: it routes nothing yet) tells the reader to do.
             .emptyDescription(HohenheimMicrocopy.SITE_DOMAINS.of("empty_description"))
@@ -353,6 +406,9 @@ public final class DomainParts {
             list.held(held)
                 .notice(held::notice)
                 .lead(access -> OutsideCells.lead())
+                // The address a report-in thing the viewer just added calls, shown once under the rows.
+                .widgetsBelow(scope -> WatchedThingParts.waitingReports(held.records(scope.accessContext()).stream()
+                    .filter(held::isBeside).toList(), scope))
                 .toolNote(access -> held.counted(access, Models.get(SiteDomainModel.class).find()
                     .where(liveSiteScope()).count()));
         }
@@ -724,7 +780,8 @@ public final class DomainParts {
 
     /**
      * The line under an address's heading: the app it serves, whether the name points here and what HTTPS gives it,
-     * the same answers as its row in the Addresses list. None on the create form.
+     * the same answers as its row in the Addresses list, then how long its certificate stays valid. None on the create
+     * form.
      */
     private static @Nullable RecordLead lead(@NonNull Row domain, @NonNull AccessContext access) {
         Conduit conduit = access.conduit();
@@ -735,11 +792,23 @@ public final class DomainParts {
         String app = site == null ? "" : appName(site, access);
         StateLineCell reach = reachCell(domain, HostnameReach.LOOKUP_WAIT_MS);
         CertCoverage https = AppHealth.httpsOf(domain, SiteParts.tlsPassthrough(site), AppHealth.workingNames());
-        return new RecordLead(HohenheimMicrocopy.SITE_DOMAINS.of("address_lead")
-            .withArg("app", app)
+        LocalDate until = https.hasCertificate() ? certificateUntil(domain) : null;
+        ZoneId zone = OfficeZone.office();
+        Microcopy lead = until == null ? HohenheimMicrocopy.SITE_DOMAINS.of("address_lead")
+            : HohenheimMicrocopy.SITE_DOMAINS.of("address_lead_certificate").withArg("until", until)
+                .withArg("days", ChronoUnit.DAYS.between(LocalDate.ofInstant(Now.instant(), zone), until));
+        return new RecordLead(lead.withArg("app", app)
             .withArg("reach", reach.label().asString(conduit))
             .withArg("https", https.label().asString(conduit))
             .asString(conduit), null);
+    }
+
+    /** @return the last day the certificate serving the address is valid, null when none covers it or it ended */
+    private static @Nullable LocalDate certificateUntil(@NonNull Row domain) {
+        Row certificate = CertificateCoverage.coveringCertificate(domain.get(SiteDomainModel.HOSTNAME));
+        Instant expires = certificate == null ? null : certificate.get(CertificateModel.EXPIRES_ON);
+        return expires == null || !expires.isAfter(Now.instant()) ? null
+            : LocalDate.ofInstant(expires, OfficeZone.office());
     }
 
     /** Discovered local addresses (refreshed hourly by UpdateSystemIpAddresses); blank = all interfaces. */
@@ -770,6 +839,7 @@ public final class DomainParts {
             .add(Select.of(SiteDomainModel.LISTEN_ON)
                 .options(OptionSource.dynamic(ctx -> listenOnOptions()))
                 .build())
+            .add(SiteDomainModel.SLOW_MILLIS)
             .add(AddressWrites.HTTPS)
             .add(tlsSwitch(SiteDomainModel.FORCE_SSL, panelSlug))
             .add(RelationPick.of(SiteDomainModel.CERTIFICATE_ID, CertificateModel.MODEL_ID).build())
@@ -783,7 +853,8 @@ public final class DomainParts {
                 SiteDomainModel.MATCH_TYPE.getInputName(),
                 SiteDomainModel.PATH.getInputName(),
                 SiteDomainModel.STRIP_PATH.getInputName(),
-                SiteDomainModel.LISTEN_ON.getInputName())))
+                SiteDomainModel.LISTEN_ON.getInputName(),
+                SiteDomainModel.SLOW_MILLIS.getInputName())))
             .section(HohenheimFormSections.open(HohenheimFormSections.ADDRESS_HTTPS, List.of(
                 AddressWrites.HTTPS.getInputName(),
                 SiteDomainModel.FORCE_SSL.getInputName(),

@@ -34,6 +34,11 @@ public final class PortCheck implements CheckKind {
     }
 
     @Override
+    public @NonNull Microcopy label() {
+        return HohenheimMicrocopy.OUTSIDE_CHECK.of("kind_port");
+    }
+
+    @Override
     public boolean perFamily() {
         return true;
     }

@@ -1,7 +1,9 @@
 package be.elevenways.hohenheim.server.outside;
 
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.server.process.ProcessOutcome;
 import be.elevenways.protoblast.server.process.Subprocess;
 import be.elevenways.zenit.server.net.OutboundUrlGuard;
@@ -34,6 +36,11 @@ public final class PingCheck implements CheckKind {
     @Override
     public @NonNull String token() {
         return "ping";
+    }
+
+    @Override
+    public @NonNull Microcopy label() {
+        return HohenheimMicrocopy.OUTSIDE_CHECK.of("kind_ping");
     }
 
     @Override

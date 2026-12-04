@@ -30,6 +30,7 @@ import be.elevenways.zenit.cms.test.support.PlacedOperationMoves;
 import be.elevenways.zenit.cms.test.support.SurfaceBaselines;
 import be.elevenways.zenit.cms.test.support.SurfaceCase;
 import be.elevenways.zenit.cms.test.support.TwinCorrespondence;
+import be.elevenways.zenit.cms.test.support.SurfaceFact;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -162,6 +163,7 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
                     SiteWrites.RESTORE_MANY.id())
                 .synthesized(SITES, SynthesizedRowActions.PURGE, SiteWrites.PURGE.id(), SiteWrites.PURGE_MANY.id())
                 .synthesized(TEMPLATES, SynthesizedRowActions.DELETE, InstanceTemplateParts.DELETE.id()));
+        declareAdditions(stored);
 
         // 1. The admin entries for the operator, record-less and on each record; a tenant is refused the panel.
         for (String entry : List.of(SITES, DOMAINS, TEMPLATES)) {
@@ -245,6 +247,91 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
         if (!failures.isEmpty()) {
             throw new AssertionError(String.join("\n\n", failures));
         }
+    }
+
+    /** The domain list's check columns, in the order the Addresses list shows them (board FO147 screen 1). */
+    private static final List<String> OUTSIDE_COLUMNS = List.of("outside_recent", "outside_answer", "outside_share");
+
+    /** The settings other waves added to the system container, machine and workspace kinds, by variant. */
+    private static final Map<String, List<String>> KIND_SETTINGS = Map.of(
+        "hohenheim:system_container", List.of(
+            "nesting at=9 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options="
+                + " binding=",
+            "network_mode at=10 kind=zenitforms:form/select input=select required=false readonly=false"
+                + " options=hidden,local_network binding=searchable:false,clearable:false,presentation:DEFAULT",
+            "mac_address at=11 kind=zenitforms:control/string input=text required=false readonly=false options="
+                + " binding=",
+            "storage_pool at=12 kind=zenitforms:control/string input=text required=false readonly=false options="
+                + " binding="),
+        "hohenheim:vm", List.of(
+            "mac_address at=14 kind=zenitforms:control/string input=text required=false readonly=false options="
+                + " binding=",
+            "storage_pool at=15 kind=zenitforms:control/string input=text required=false readonly=false options="
+                + " binding=",
+            "legacy_bios at=16 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options="
+                + " binding="),
+        "hohenheim:workspace", List.of(
+            "storage_pool at=21 kind=zenitforms:control/string input=text required=false readonly=false options="
+                + " binding="));
+
+    /**
+     * Declares what the slice-three entries gained since the set was stored, each for what it is.
+     *
+     * AIDEV-NOTE: never a recapture: the Addresses list's three check columns, its Uptime tab and Watch something
+     * elsewhere (waves K5 to K7, board FO147), an own address's slow limit (K6), and the settings and the imported
+     * image origin the guest-option, pool and import waves gave the machine kinds' template forms. The test kind
+     * FakeDeviceDaemon.Kind once leaked into the kind choice here; it is package-private again, so no declaration
+     * covers it and a leak fails this test.
+     */
+    private static void declareAdditions(SurfaceBaselines stored) {
+        List<String> adminDomains = List.of(ADMIN + "." + DOMAINS + ".operator", ADMIN + "." + DOMAINS
+            + ".operator.domain", ADMIN + "." + DOMAINS + ".operator.prefill", ADMIN + "." + DOMAINS + ".operator.sel",
+            ADMIN + "." + DOMAINS + ".operator.trashed-parent");
+        List<String> manageDomains = List.of(MANAGE + "." + DOMAINS + ".tenant-one", MANAGE + "." + DOMAINS
+            + ".tenant-one.domain", MANAGE + "." + DOMAINS + ".tenant-one.prefill", MANAGE + "." + DOMAINS
+            + ".tenant-one.sel");
+        for (String domains : adminDomains) {
+            stored.addedTab(domains, SurfaceFact.parse("tab uptime at=0 landing=false view=false"))
+                .addedControl(domains, SurfaceFact.parse("control CREATE%20slow_millis at=6"
+                    + " kind=zenitforms:control/number input=number required=false readonly=false options= binding="));
+        }
+        stored.addedControl(ADMIN + "." + DOMAINS + ".operator.domain", SurfaceFact.parse("control EDIT%20slow_millis"
+            + " at=6 kind=zenitforms:control/number input=number required=false readonly=false options= binding="));
+        for (String domains : List.of(ADMIN + "." + DOMAINS + ".operator", ADMIN + "." + DOMAINS + ".operator.prefill",
+                ADMIN + "." + DOMAINS + ".operator.sel", ADMIN + "." + DOMAINS + ".operator.domain",
+                ADMIN + "." + DOMAINS + ".operator.trashed-parent")) {
+            stored.addedHeader(domains, SurfaceFact.parse("header hohenheim:create_watched_thing at=0 verb=invoke"
+                + " band=inline style=DEFAULT disabled= confirm=style:PRIMARY,title:create_watched_thing%252Cscope%3D"
+                + "hohenheim,body:,confirm:watch_confirm%252Cscope%3Doutside_check,cancel:cancel%252Cscope%3Dcms"
+                + "%25252Ctarget%3Daction,typed:,input:true target=/{panel}/{entry}/invoke/"
+                + "hohenheim.create_watched_thing"));
+        }
+        for (String domains : concat(adminDomains, manageDomains)) {
+            for (int at = 0; at < OUTSIDE_COLUMNS.size(); at++) {
+                stored.addedColumn(domains, SurfaceFact.parse("column " + OUTSIDE_COLUMNS.get(at) + " at=" + (6 + at)
+                    + " shown=true hidden=false sortable=false filterable=false copyable=false subtext="
+                    + " relation=false"));
+            }
+        }
+        String templates = ADMIN + "." + TEMPLATES + ".operator";
+        for (String form : List.of(templates, templates + ".approved", templates + ".unapproved",
+                templates + ".sel")) {
+            List<String> views = form.equals(templates) || form.endsWith(".sel") ? List.of("CREATE")
+                : List.of("CREATE", "EDIT");
+            for (String view : views) {
+                for (String kind : List.of("hohenheim:system_container", "hohenheim:vm")) {
+                    stored.addedOption(form, view + " settings[" + kind + "]/settings.image_origin", "imported");
+                }
+                KIND_SETTINGS.forEach((kind, settings) -> settings.forEach(setting -> stored.addedControl(form,
+                    SurfaceFact.parse("control " + view + "%20settings[" + kind + "]/settings." + setting))));
+            }
+        }
+    }
+
+    private static List<String> concat(List<String> first, List<String> second) {
+        List<String> both = new ArrayList<>(first);
+        both.addAll(second);
+        return both;
     }
 
     /**

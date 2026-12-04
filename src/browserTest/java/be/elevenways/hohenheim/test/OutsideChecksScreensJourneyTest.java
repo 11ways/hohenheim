@@ -1,22 +1,31 @@
 package be.elevenways.hohenheim.test;
 
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.SiteOutageModel;
+import be.elevenways.hohenheim.model.WatchedThingModel;
+import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
+import be.elevenways.hohenheim.server.notification.SiteOutages;
 import be.elevenways.hohenheim.server.outside.CheckFailure;
 import be.elevenways.hohenheim.server.outside.CheckFamily;
+import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.outside.CheckRounds;
 import be.elevenways.hohenheim.server.outside.CheckTarget;
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
+import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
+import be.elevenways.zenit.common.data.FacetUrlState;
 import be.elevenways.zenit.common.orm.datasource.Datasources;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.time.OfficeZone;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.zenit.traffic.common.TrafficHit;
 import be.elevenways.zenit.traffic.server.TrafficStore;
@@ -36,6 +45,8 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
+import java.net.URI;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -47,14 +58,16 @@ import static org.assertj.core.api.Assertions.assertThat;
  * AIDEV-NOTE: the asks store is the test's own (TrafficFixtures.countUnder), fed in time order while the clock stands
  * at the first day, then the clock is MOVED to 14-03-2027 15:20:30 office time (the board's moment) to read; the
  * sites are switched off, so no round of a running task asks their names. Every share is exact: a day counts ten
- * rounds, the last hour one a minute (board FO147: 11 answered, 23 not, 26 answered, the fiftieth minute slow).
- *
+ * rounds, the day before the last hour one an hour (so the Day graph draws a line across the day), the last hour one
+ * a minute (board FO147: 11 answered, 23 not, 26 answered, the fiftieth minute slow). The askers are this server
+ * (it leads) and "Aalst", a name no longer linked, so the rows stand in the cluster's order, not by name.
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 class OutsideChecksScreensJourneyTest extends HohenheimTestBase {
 
     private static final LocalDateTime FIRST = LocalDateTime.of(2026, 12, 20, 0, 0);
+    private static final LocalDateTime DAY = LocalDateTime.of(2027, 3, 13, 16, 30);
     private static final LocalDateTime HOUR = LocalDateTime.of(2027, 3, 14, 14, 21);
     private static final LocalDateTime END = LocalDateTime.of(2027, 3, 14, 15, 20, 30);
 
@@ -74,21 +87,25 @@ class OutsideChecksScreensJourneyTest extends HohenheimTestBase {
             Row six = domain(site, "six-" + tag + ".example.be");
             String filmsKey = key(films);
 
-            // The rounds: ten a day from 20-12-2026, one failed on 09-01 and two on 02-03; the last hour per minute,
-            // each asker's own row beside them (Kuifje failing twice more around 15:07); down's last ten minutes
-            // and six's last half hour answered nothing.
+            // The rounds: ten a day from 20-12-2026, one failed on 09-01 and two on 02-03; one an hour from 13-03 16:30
+            // through 14-03 13:30, all answered; the last hour per minute, each asker's own row beside them (Aalst
+            // failing twice more around 15:07); down's last ten minutes and six's last half hour answered nothing.
             for (LocalDate day = FIRST.toLocalDate(); day.isBefore(END.toLocalDate()); day = day.plusDays(1)) {
                 int failed = day.equals(LocalDate.of(2027, 1, 9)) ? 1 : day.equals(LocalDate.of(2027, 3, 2)) ? 2 : 0;
                 for (int i = 0; i < 10; i++) {
                     count(store, filmsKey, day.atTime(12, 0).plusSeconds(i), i < failed ? failure() : 200, 84);
                 }
             }
+            for (LocalDateTime at = DAY; at.isBefore(HOUR); at = at.plusHours(1)) {
+                count(store, filmsKey, at, 200, 90 + at.getHour());
+            }
+            String own = LinkedServers.ownName();
             for (int minute = 0; minute < 60; minute++) {
                 LocalDateTime at = HOUR.plusMinutes(minute).plusSeconds(5);
                 boolean fails = minute >= 11 && minute <= 33;
                 count(store, filmsKey, at, fails ? failure() : 200, minute == 50 ? 900 : 84);
-                count(store, filmsKey + CheckRounds.PER_ASKER + "Robbedoes", at, fails ? failure() : 200, 0);
-                count(store, filmsKey + CheckRounds.PER_ASKER + "Kuifje", at,
+                count(store, filmsKey + CheckRounds.PER_ASKER + own, at, fails ? failure() : 200, 0);
+                count(store, filmsKey + CheckRounds.PER_ASKER + "Aalst", at,
                     fails || minute == 46 || minute == 47 ? failure() : 200, 0);
                 if (minute >= 50) {
                     count(store, key(down), at, failure(), 0);
@@ -122,6 +139,13 @@ class OutsideChecksScreensJourneyTest extends HohenheimTestBase {
             page.setViewportSize(1500, 1000);
             navigateToAppAs(list, session);
             waitForHydration();
+            assertThat(page.locator("[data-cms-cluster-header] [data-cms-cluster-links] pl-button").allTextContents()
+                .stream().map(String::trim).toList()).as("step 2: Watch something elsewhere, then Add address, beside"
+                    + " the page's heading").containsExactly("Watch something elsewhere", "Add address");
+            assertThat(page.locator(".cms-list-page-header pl-page-header-actions").count())
+                .as("step 2: so the sentence under it stands alone").isZero();
+            assertThat(page.locator(".cms-list-page-header pl-page-header-lead").first().textContent())
+                .as("step 2: the sentence").contains("Nothing asks these addresses from outside");
             Locator filmsMarks = cell(films, "outside_recent").locator(".mark");
             assertThat(filmsMarks.count()).as("step 2: thirty marks").isEqualTo(30);
             assertThat(states(filmsMarks)).as("step 2: 14:51 to 15:20, the newest on the right").isEqualTo(
@@ -132,8 +156,8 @@ class OutsideChecksScreensJourneyTest extends HohenheimTestBase {
             assertThat(cell(films, "outside_answer").textContent().trim()).as("step 2: the answer time now")
                 .matches("8[34](\\.\\d)? ms");
             assertThat(cell(films, "outside_answer").locator("[data-failing]").count()).as("step 2: plain").isZero();
-            assertThat(cell(films, "outside_share").textContent().trim()).as("step 2: 335 of 360 answered")
-                .isEqualTo("93.05%");
+            assertThat(cell(films, "outside_share").textContent().trim()).as("step 2: 357 of 382 answered")
+                .isEqualTo("93.45%");
             assertThat(cell(down, "outside_answer").textContent().trim()).as("step 2: what is wrong since when")
                 .isEqualTo("No answer since 14:31");
             assertThat(cell(down, "outside_answer").locator("[data-failing]").count()).as("step 2: marked")
@@ -160,34 +184,58 @@ class OutsideChecksScreensJourneyTest extends HohenheimTestBase {
             assertThat(store.fileReads() - before).as("step 3: the same files for six (%d for one)", few)
                 .isEqualTo(few);
 
-            // 4. The address's Uptime tab: a row of marks per asking server (Kuifje's two more failures its own),
-            //    the figures exact, the months with a whole 100% quiet, the graph with Traffic's period switch, and
-            //    the closed outages in words.
+            // 4. The address's Uptime tab: its lead says how long its certificate stays valid; a row of marks per
+            //    asking server in the cluster's order, this server (which leads) first (Aalst's two more failures its
+            //    own), the figures exact and plain, the months with a whole 100% quiet, the graph with Traffic's period
+            //    switch drawing the whole day in the board's words, and the closed outages in words.
+            Row certificate = Models.get(CertificateModel.class).createEmptyRow();
+            certificate.set(CertificateModel.NICE_NAME, "films-" + tag);
+            certificate.set(CertificateModel.PROVIDER, CertificateModel.PROVIDER_LETSENCRYPT);
+            certificate.set(CertificateModel.STATUS, CertificateModel.STATUS_ACTIVE);
+            certificate.set(CertificateModel.KEY_HOLDER, CertificateModel.KEY_HOLDER_HOHENHEIM);
+            certificate.set(CertificateModel.DOMAIN_NAMES_TEXT, address(films));
+            certificate.set(CertificateModel.EXPIRES_ON, END.plusDays(65).atZone(zone()).toInstant());
+            Models.get(CertificateModel.class).save(certificate);
+            cleanUp.push(() -> HardDeletes.row(Models.get(CertificateModel.class), certificate));
             String uptime = CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.DOMAINS,
                 films.get(SiteDomainModel.ID), HohenheimSlugs.Tab.UPTIME).toUrl();
             navigateToAppAs(uptime, session);
             waitForHydration();
+            assertThat(page.content()).as("step 4: the certificate, quietly, in the lead")
+                .contains("The certificate is valid for another 65 days, until");
             assertThat(page.locator("[data-hh-uptime-asked]").textContent())
                 .as("step 4: who asks, since when").startsWith("Asked from outside every minute by");
-            assertThat(states(page.locator("[data-hh-uptime-asker='Robbedoes'] .mark"))).as("step 4: Robbedoes")
+            assertThat(page.locator("[data-hh-uptime-asker]").evaluateAll(
+                    "rows => rows.map(r => r.getAttribute('data-hh-uptime-asker'))"))
+                .as("step 4: the leading server first, then one no longer linked").isEqualTo(List.of(own, "Aalst"));
+            assertThat(states(page.locator("[data-hh-uptime-asker='" + own + "'] .mark"))).as("step 4: this server")
                 .isEqualTo(List.of(Map.entry("good", 11), Map.entry("failed", 23), Map.entry("good", 26)));
-            assertThat(states(page.locator("[data-hh-uptime-asker='Kuifje'] .mark"))).as("step 4: Kuifje disagrees")
+            assertThat(states(page.locator("[data-hh-uptime-asker='Aalst'] .mark"))).as("step 4: Aalst disagrees")
                 .isEqualTo(List.of(Map.entry("good", 11), Map.entry("failed", 23), Map.entry("good", 12),
                     Map.entry("failed", 2), Map.entry("good", 12)));
+            assertThat(page.locator("[data-hh-uptime-figures] pl-stat-card[variant='plain']").count())
+                .as("step 4: five plain figures, no tiles").isEqualTo(5);
             assertThat(figure("answer")).as("step 4: answers in").matches(".*8[34](\\.\\d)? ms.*");
-            assertThat(figure("day")).as("step 4: 37 of the last 60").contains("61.66%");
-            assertThat(figure("month")).as("step 4: 335 of 360").contains("93.05%");
-            assertThat(figure("since")).as("step 4: 874 of 900 since 20-12-2026").contains("97.11%");
-            assertThat(figure("slower")).as("step 4: one of 335 answers above 500 ms").contains("0.29%")
+            assertThat(figure("day")).as("step 4: 59 of the last 82").contains("71.95%");
+            assertThat(figure("month")).as("step 4: 357 of 382").contains("93.45%");
+            assertThat(figure("since")).as("step 4: 896 of 922 since 20-12-2026").contains("97.18%");
+            assertThat(figure("slower")).as("step 4: one of 357 answers above 500 ms").contains("0.28%")
                 .contains("500 ms");
             Locator year = page.locator("[data-hh-uptime-year='2027'] pl-table-cell");
             assertThat(List.of(year.nth(1).textContent().trim(), year.nth(2).textContent().trim(),
                 year.nth(3).textContent().trim(), year.nth(4).textContent().trim(), year.nth(13).textContent().trim()))
                 .as("step 4: January, February, March, April, the year")
-                .isEqualTo(List.of("99.67%", "100%", "86.84%", "", "96.66%"));
+                .isEqualTo(List.of("99.67%", "100%", "88.2%", "", "96.75%"));
             assertThat(page.locator("[data-hh-uptime-year='2026'] [data-hh-uptime-whole] .hh-uptime-muted")
                 .textContent()).as("step 4: last year whole, quiet").isEqualTo("100%");
             assertThat(page.locator("[data-hh-traffic-chart='times']").count()).as("step 4: the graph").isEqualTo(1);
+            String line = "[data-hh-traffic-chart='times'] g:not(.series-guide) > .series-line";
+            String usual = (String) page.locator(line).first().getAttribute("d");
+            assertThat(usual.split("[ML]").length - 1).as("step 4: the Day view draws each of its 24 hours: " + usual)
+                .isEqualTo(24);
+            assertThat(page.locator("[data-hh-traffic-chart='times']").textContent()).as("step 4: the board's words")
+                .contains("Usual answer").contains("Slowest 5 percent")
+                .contains("Per hour, as " + own + " measured it.");
             assertThat(page.locator("[data-hh-traffic-periods] pl-nav-item").count()).as("step 4: its switch")
                 .isEqualTo(4);
             Locator outages = page.locator("[data-hh-uptime-outage]");
@@ -197,6 +245,83 @@ class OutsideChecksScreensJourneyTest extends HohenheimTestBase {
             assertThat(outages.nth(1).textContent()).as("step 4: the inside reading's")
                 .contains("8m2s").contains("Films " + tag + " itself did not answer");
             page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/outside-checks-uptime.png"))
+                .setFullPage(true));
+
+            // 5. The address's own slow limit, set on its Address tab, is read when its pages are: above 1 s none
+            //    of the last 30 days' answers was slow, and the list's mark at 15:11 is a good one.
+            films.set(SiteDomainModel.SLOW_MILLIS, 1000);
+            Models.get(SiteDomainModel.class).save(films);
+            navigateToAppAs(uptime, session);
+            waitForHydration();
+            assertThat(figure("slower")).as("step 5: the address's own limit").contains("Slower than 1 s")
+                .contains(" 0%").doesNotContain("0.28%");
+            navigateToAppAs(list, session);
+            waitForHydration();
+            assertThat(states(cell(films, "outside_recent").locator(".mark"))).as("step 5: the list's marks follow it")
+                .isEqualTo(List.of(Map.entry("failed", 4), Map.entry("good", 26)));
+
+            // 6. Watched elsewhere (board FO147 screens 1 and 5): what the operator watches stands among the
+            //    addresses, "Elsewhere" where an app would stand, found by its name, its marks and answer time from
+            //    its own asks; a report-in thing's address to call is shown under the rows once, to the account that
+            //    added it, and never again.
+            // An open Addresses list redraws when a thing is added and would be the page shown the address: the
+            // browser leaves the list first.
+            navigateToAppAs(uptime, session);
+            waitForHydration();
+            McpHttpSession operator = McpCalls.presetSession(Objects.requireNonNull(
+                    McpHostServers.routed(HohenheimMcpModule.SERVER_NAME)), URI.create("http://localhost:" + APP.port()
+                    + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME), TenantConduits.operatorUser().get(UserModel.ID),
+                "Operator");
+            UUID nas = watched(cleanUp, operator.call("watch_set", Map.of("kind", "web", "name", "NAS " + tag,
+                "address", "https://nas-" + tag + ".example.be/", "word", "Synology")), "step 6: the NAS");
+            watched(cleanUp, operator.call("watch_set", Map.of("kind", "reports_in", "name", "Backup " + tag,
+                "rhythm_minutes", 1440)), "step 6: the backup");
+            // Switched off, as the sites are, so no running round asks them while the test counts their asks.
+            Models.get(WatchedThingModel.class).find().where(WatchedThingModel.NAME.in(List.of("NAS " + tag,
+                "Backup " + tag))).assign(WatchedThingModel.ENABLED, false).updateAll();
+            // The asks store only moves forward (a stamp in a closed minute counts in the open one), so the NAS's
+            // half hour is counted after everything above and the clock follows it.
+            LocalDateTime later = END.plusMinutes(30);
+            for (int minute = 0; minute < 30; minute++) {
+                count(store, CheckTarget.thingKey(nas), later.minusMinutes(29 - minute), 200, 412);
+            }
+            moveTo(later);
+            navigateToAppAs(list, session);
+            waitForHydration();
+            Locator thing = page.locator("pl-table-row[data-row-key='" + CheckTarget.thingKey(nas) + "']");
+            assertThat(thing.locator("pl-table-cell[data-column='hostname']").textContent()).as("step 6: its name")
+                .contains("NAS " + tag);
+            assertThat(thing.locator("pl-table-cell[data-column='app']").textContent().trim())
+                .as("step 6: Elsewhere").isEqualTo("Elsewhere");
+            assertThat(states(thing.locator("pl-table-cell[data-column='outside_recent'] .mark")))
+                .as("step 6: its own asks").isEqualTo(List.of(Map.entry("good", 30)));
+            assertThat(thing.locator("pl-table-cell[data-column='outside_answer']").textContent().trim())
+                .as("step 6: its answer time").matches("41[12](\\.\\d)? ms");
+            assertThat(page.content()).as("step 6: the backup's address, once")
+                .contains("Backup " + tag + " reports in when its job calls /api/report-in");
+            page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/outside-checks-elsewhere.png"))
+                .setFullPage(true));
+            // The search box's own term: a thing's name is no host name, so no rule on the address column words it.
+            navigateToAppAs("/admin/domains?" + FacetUrlState.TEXT_PARAM + "=NAS+" + tag, session);
+            waitForHydration();
+            page.waitForCondition(() -> cell(films, "outside_recent").count() == 0);
+            assertThat(page.locator("pl-table-row[data-row-key]").evaluateAll(
+                    "rows => rows.map(r => r.getAttribute('data-row-key'))"))
+                .as("step 6: found by its name alone").isEqualTo(List.of(CheckTarget.thingKey(nas)));
+            assertThat(page.content()).as("step 6: and the address is never shown again")
+                .doesNotContain("reports in when its job calls");
+
+            // 7. The form behind Watch something elsewhere offers the kinds in their words and says Watch it.
+            page.locator("[data-cms-cluster-header] [data-cms-cluster-links] pl-button")
+                .filter(new Locator.FilterOptions().setHasText("Watch something elsewhere")).click();
+            Locator dialog = page.locator("form[data-cms-action-input]:visible");
+            dialog.waitFor();
+            assertThat(dialog.innerText()).as("step 7: the kinds")
+                .contains("A web address").contains("A port").contains("A name").contains("Ping")
+                .contains("It reports in by itself");
+            assertThat(page.locator("pl-button:visible").filter(new Locator.FilterOptions().setHasText("Watch it"))
+                .count()).as("step 7: the button says what it does").isEqualTo(1);
+            page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/outside-checks-watch.png"))
                 .setFullPage(true));
         } finally {
             while (!cleanUp.isEmpty()) {
@@ -244,6 +369,18 @@ class OutsideChecksScreensJourneyTest extends HohenheimTestBase {
     private static void outage(Deque<Runnable> cleanUp, Outage outage) {
         Models.get(SiteOutageModel.class).save(outage.row());
         cleanUp.push(() -> HardDeletes.row(Models.get(SiteOutageModel.class), outage.row()));
+    }
+
+    /** @return the thing a watch_set answer named by its code, removed after the test */
+    private static UUID watched(Deque<Runnable> cleanUp, McpHttpSession.Answer added, String step) {
+        assertThat(added.error()).as("%s: %s", step, added.text()).isFalse();
+        UUID id = UUID.fromString(Objects.requireNonNull(RecordCodes.keyOfCode(WatchedThingModel.MODEL_ID,
+            McpCalls.codeIn(added.text(), "W")), step + ": its code names it"));
+        cleanUp.push(() -> {
+            SiteOutages.forgetThing(id);
+            HardDeletes.where(Models.get(WatchedThingModel.class), WatchedThingModel.ID.eq(id));
+        });
+        return id;
     }
 
     /** @return a switched-off site, so no running round asks its names */

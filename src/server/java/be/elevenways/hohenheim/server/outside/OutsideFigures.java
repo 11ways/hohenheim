@@ -21,6 +21,7 @@ import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -55,6 +56,11 @@ public final class OutsideFigures {
 
     /** The answer time above which an answer is slow, for a thing that names no limit of its own. */
     public static final Duration DEFAULT_SLOW = Duration.ofMillis(500);
+
+    /** @return the slow limit a stored value names: none, zero or below is {@link #DEFAULT_SLOW} */
+    public static @NonNull Duration slowLimit(@Nullable Integer millis) {
+        return millis == null || millis <= 0 ? DEFAULT_SLOW : Duration.ofMillis(millis);
+    }
 
     /** The days "since first watched" reaches back at most: the day grain's read bound. */
     static final int SINCE_DAYS = 400;
@@ -92,7 +98,8 @@ public final class OutsideFigures {
     /**
      * One address's or thing's Uptime figures.
      *
-     * @param askers       each asking server's last {@link #ASKER_MARKS} minutes, by its name, oldest first
+     * @param askers       each asking server's last {@link #ASKER_MARKS} minutes, by its name, oldest first, in the
+     *                     cluster's own order
      * @param from         the start of the first of those minutes
      * @param answerMillis the newest counted minute's answer time, null when it had no answer
      * @param day          the share of the last 24 hours, null when nothing was counted
@@ -153,11 +160,13 @@ public final class OutsideFigures {
     /**
      * Reads one address's or thing's Uptime figures.
      *
-     * @param key  its target key; its askers' sources are {@code key@asker}
-     * @param slow its slow limit
+     * @param key    its target key; its askers' sources are {@code key@asker}
+     * @param slow   its slow limit
+     * @param askers the asking servers in the cluster's own order (CheckRounds.askerNames); an asker counted but no
+     *               longer among them (a server unlinked within the hour) follows them, by name
      */
-    public static @NonNull Uptime uptime(@NonNull String key, @NonNull Duration slow, @NonNull Instant now,
-                                         @NonNull ZoneId zone) {
+    public static @NonNull Uptime uptime(@NonNull String key, @NonNull Duration slow, @NonNull List<String> askers,
+                                         @NonNull Instant now, @NonNull ZoneId zone) {
         Instant minute = now.truncatedTo(ChronoUnit.MINUTES);
         Instant from = minute.minus(Duration.ofMinutes(ASKER_MARKS - 1));
         TrafficStore store = HohenheimTraffic.store(HohenheimTraffic.Counted.ASKS);
@@ -168,14 +177,23 @@ public final class OutsideFigures {
         // Every source of the hour, read once: the per-asker sources are not known by name before.
         Map<String, NavigableMap<Instant, TrafficTotals>> hour = reader.collected(
             TrafficQuery.all(from, now, TrafficGranularity.MINUTE), false).periodsBySource();
-        Map<String, List<MarkState>> askers = new TreeMap<>();
+        Map<String, List<MarkState>> counted = new TreeMap<>(
+            String.CASE_INSENSITIVE_ORDER.thenComparing(Comparator.naturalOrder()));
         String prefix = key + CheckRounds.PER_ASKER;
         for (Map.Entry<String, NavigableMap<Instant, TrafficTotals>> source : hour.entrySet()) {
             if (source.getKey().startsWith(prefix)) {
-                askers.put(source.getKey().substring(prefix.length()), marks(source.getValue(), from, ASKER_MARKS,
+                counted.put(source.getKey().substring(prefix.length()), marks(source.getValue(), from, ASKER_MARKS,
                     slow));
             }
         }
+        Map<String, List<MarkState>> ordered = new LinkedHashMap<>();
+        for (String asker : askers) {
+            List<MarkState> marks = counted.remove(asker);
+            if (marks != null) {
+                ordered.put(asker, marks);
+            }
+        }
+        ordered.putAll(counted);
         NavigableMap<Instant, TrafficTotals> own = hour.get(key);
         Double answerMillis = own == null || own.isEmpty() ? null : answered(own.lastEntry().getValue());
         TrafficTotals day = reader.totals(TrafficQuery.of(key, now.minus(Duration.ofHours(24)), now,
@@ -202,7 +220,7 @@ public final class OutsideFigures {
                 years.add(read);
             }
         }
-        return new Uptime(askers, from, answerMillis, share(day), share(month),
+        return new Uptime(ordered, from, answerMillis, share(day), share(month),
             sinceCounted == 0 ? null : floored(sinceCounted - sinceFailed, sinceCounted),
             since.isEmpty() ? null : LocalDate.ofInstant(since.firstKey(), zone),
             slower, slow, years);

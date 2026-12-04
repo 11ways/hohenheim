@@ -17,6 +17,9 @@ public interface CheckKind {
     /** @return the token a watched thing names it by */
     @NonNull String token();
 
+    /** @return what the watch form calls it ("A web address") */
+    @NonNull Microcopy label();
+
     /** @return whether it is asked once per IP family the target has; false asks it once over none */
     boolean perFamily();
 

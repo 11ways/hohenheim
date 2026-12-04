@@ -158,16 +158,16 @@ public final class FakeDeviceDaemon {
      * browserTest autoload index and registered in every test JVM, so this fake leaked into every class's kind lists
      * and panel surfaces. Other packages reach it through {@link #KIND} and {@link #registerKind}.
      */
-    public static final class Kind implements InstanceKindHandler {
+    static final class Kind implements InstanceKindHandler {
 
         @Override public @NonNull NamedVolumes namedVolumes() { return NamedVolumes.NONE; }
 
-        public static final Identifier ID = Identifier.of("hohenheim", "fake_device_capable");
+        static final Identifier ID = Identifier.of("hohenheim", "fake_device_capable");
         static final Schema SETTINGS_SCHEMA = new Schema();
         static final StringField IMAGE = SETTINGS_SCHEMA.addField(
             StringField.builder().name("image").build());
 
-        public static void register() {
+        static void register() {
             if (InstanceKinds.getHandler(ID.toString()) == null) {
                 InstanceKinds.register(new Kind());
             }

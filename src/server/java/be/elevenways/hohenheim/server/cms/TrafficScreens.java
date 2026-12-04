@@ -256,16 +256,20 @@ final class TrafficScreens {
      * @param read  the source's span, read for the window {@code asked} names
      * @param base  the screen without a period, which the switch, Previous and Next extend
      * @param title the chart's title
+     * @param lead  the chart's sentence under its title, given the step it is drawn per
+     * @param words the caller's name of a series by its key (TrafficReader.MEDIAN_SERIES and SLOWEST_SERIES), null to
+     *              keep Traffic's own
      */
     static @NonNull TrafficView timesView(TrafficReader.@NonNull Collected read, @NonNull Asked asked,
                                           @NonNull BoundEndpoint<?> base, @NonNull Microcopy title,
+                                          @NonNull Function<String, Microcopy> lead,
+                                          @NonNull Function<String, @Nullable Microcopy> words,
                                           @NonNull AccessContext viewer) {
         TrafficQuery query = read.query();
         TrafficView.Chart times = new TrafficView.Chart("times", title,
-            HohenheimMicrocopy.TRAFFIC_SCREEN.of("chart_per_step_lead").withArg("step",
-                query.granularity().storageKey()), ChartType.LINE, false, false, true, ChartValueKind.TIMING,
+            lead.apply(query.granularity().storageKey()), ChartType.LINE, false, false, true, ChartValueKind.TIMING,
             series(read.series(TrafficMeasure.RESPONSE_TIME, viewer.locales(), viewer.messageResolver()),
-                key -> null));
+                key -> null, words));
         return new TrafficView(periods(base, asked), HohenheimMicrocopy.TRAFFIC_SCREEN.of("span")
             .withArg("from", query.from()).withArg("to", query.to()), at(base, asked.window(), query.from()),
             next(base, asked, query), List.of(), List.of(times), List.of(), List.of(), List.of(), null, null);
@@ -412,6 +416,13 @@ final class TrafficScreens {
      */
     private static @NonNull List<ChartSeries> series(@NonNull DataBuckets read,
                                                      @NonNull Function<String, @Nullable BadgeVariant> tones) {
+        return series(read, tones, key -> null);
+    }
+
+    /** @param words a caller's name of a series by its key, null to keep the read's own label */
+    private static @NonNull List<ChartSeries> series(@NonNull DataBuckets read,
+                                                     @NonNull Function<String, @Nullable BadgeVariant> tones,
+                                                     @NonNull Function<String, @Nullable Microcopy> words) {
         List<ChartSeries> series = new ArrayList<>();
         for (DataSeries each : read.series()) {
             List<ChartPoint> points = new ArrayList<>(each.buckets().size());
@@ -419,8 +430,9 @@ final class TrafficScreens {
                 points.add(new ChartPoint(bucket.label(), bucket.value()));
             }
             String key = each.key() != null ? each.key() : "";
-            ChartSeries drawn = new ChartSeries(key, Microcopy.literal(each.label() != null ? each.label() : key),
-                points);
+            Microcopy worded = words.apply(key);
+            ChartSeries drawn = new ChartSeries(key, worded != null ? worded
+                : Microcopy.literal(each.label() != null ? each.label() : key), points);
             BadgeVariant tone = tones.apply(key);
             if (tone != null) {
                 drawn.setColorSet(tone.token());

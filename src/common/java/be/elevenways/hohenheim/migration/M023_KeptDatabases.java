@@ -46,6 +46,8 @@ import java.util.List;
  * home of a copy, two nullable columns, so every stored connection stays its server's own, and down() drops them
  * first of all. A connection's home names the servers it handed a copy to (held_by), and a copy notes the arrival
  * whose landing made it (landed_with) until that landing ended, so a take-back removes only what it made.
+ * The slow limit of an own address (lane px-checks, wave K6, 2026-12-04): site_domains.slow_millis, one nullable
+ * column (none is 500 ms); down() drops it before the Git connection's columns.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -190,10 +192,15 @@ public final class M023_KeptDatabases extends HohenheimMigration {
             table.addColumn("held_by", ColumnType.JSON, column -> column.nullable(true));
             table.addColumn("landed_with", ColumnType.INTEGER, column -> column.nullable(true));
         });
+        // The slow limit of an own address (lane px-checks, wave K6, 2026-12-04).
+        builder.alterTable("site_domains", table -> table.addColumn("slow_millis", ColumnType.INTEGER,
+            column -> column.nullable(true)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // The slow limit of an own address (lane px-checks, wave K6, 2026-12-04).
+        builder.alterTable("site_domains", table -> table.dropColumn("slow_millis"));
         // A Git connection is one thing of the whole cluster (C1).
         builder.alterTable("git_providers", table -> {
             table.dropColumn("landed_with");

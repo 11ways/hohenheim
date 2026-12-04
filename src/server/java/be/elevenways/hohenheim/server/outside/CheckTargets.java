@@ -191,9 +191,16 @@ public final class CheckTargets {
             String name = app != null && appNames.get(app) != null ? appNames.get(app)
                 : Objects.requireNonNullElse(site.get(SiteModel.NAME), address);
             targets.add(new CheckTarget(CheckTarget.addressKey(address), CheckKinds.WEB.token(), name, url, null,
-                null, null, null, null, null, null, null, null, server, owned, site.get(SiteModel.ID), null, null));
+                null, null, null, null, null, null, null, slowMillis(domain), server, owned,
+                site.get(SiteModel.ID), null, null));
         }
         return targets;
+    }
+
+    /** @return an own address's slow limit in milliseconds, null for the default (none, zero or below) */
+    private static @Nullable Integer slowMillis(@NonNull Row domain) {
+        Integer millis = domain.get(SiteDomainModel.SLOW_MILLIS);
+        return millis == null || millis <= 0 ? null : millis;
     }
 
     /** @return a port target per public TCP port of every stream site among {@code sites}, named by its site */
@@ -224,6 +231,19 @@ public final class CheckTargets {
             }
         }
         return targets;
+    }
+
+    /**
+     * @return what a list calls a watched thing: its own name where a person gave it one, else the address it is told
+     *         by (CheckTarget.shownAddress); a thing of a kind this build does not know by its stored name or address
+     */
+    public static @NonNull String shownName(@NonNull Row thing) {
+        CheckTarget target = thing("", List.of(), thing, false);
+        if (target == null) {
+            return Objects.requireNonNullElse(thing.get(WatchedThingModel.NAME),
+                Objects.requireNonNullElse(thing.get(WatchedThingModel.ADDRESS), ""));
+        }
+        return target.named() ? target.name() : target.shownAddress();
     }
 
     /** @return the thing as a target, null for one of a kind this build does not know */

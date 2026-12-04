@@ -34,6 +34,7 @@ import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.time.OfficeZone;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.traffic.server.TrafficQuery;
+import be.elevenways.zenit.traffic.server.TrafficReader;
 import be.elevenways.zenit.traffic.server.TrafficStore;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -56,8 +57,8 @@ import java.util.Set;
  *
  * AIDEV-NOTE: every figure comes from the asks store's bucketed totals (OutsideFigures.uptime) and the graph from one
  * read of its span, never from loaded rows; the outages are the closed rows of site_outages, outside ones by the
- * address and the inside reading's by its site. An address's slow limit is the default until the Address tab holds
- * one (a seam of the next wave). Only an exact name is asked, so a pattern has no tab.
+ * address and the inside reading's by its site. An address's slow limit is its Address tab's (SiteDomainModel
+ * .SLOW_MILLIS), else the default. Only an exact name is asked, so a pattern has no tab.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -85,16 +86,20 @@ public final class AddressUptimePage implements RecordTab.Rendered<Row> {
             + Objects.requireNonNullElse(domain.get(SiteDomainModel.PATH), "");
         Instant now = Now.instant();
         ZoneId zone = OfficeZone.office();
-        Duration slow = OutsideFigures.DEFAULT_SLOW;
-        OutsideFigures.Uptime uptime = OutsideFigures.uptime(key, slow, now, zone);
+        Duration slow = slowOf(domain);
+        List<String> askers = CheckRounds.askerNames();
+        OutsideFigures.Uptime uptime = OutsideFigures.uptime(key, slow, askers, now, zone);
         TrafficStore store = HohenheimTraffic.store(HohenheimTraffic.Counted.ASKS);
+        Microcopy measured = SiteOutages.askersOf(askers);
         TrafficView graph = store == null ? null : TrafficScreens.timesView(store.reader().collected(
                 TrafficQuery.ending(Set.of(key), asked.window(), asked.until() == null ? now : asked.until(), zone),
                 false), asked,
             CmsRoutes.subpage(request.panelSlug(), HohenheimSlugs.DOMAINS, domain.get(SiteDomainModel.ID),
-                HohenheimSlugs.Tab.UPTIME), HohenheimMicrocopy.OUTSIDE_CHECK.of("answer_time_title"), viewer);
+                HohenheimSlugs.Tab.UPTIME), HohenheimMicrocopy.OUTSIDE_CHECK.of("answer_time_title"),
+            step -> HohenheimMicrocopy.OUTSIDE_CHECK.of("answer_time_lead").withArg("step", step)
+                .withArg("askers", measured),
+            AddressUptimePage::seriesWords, viewer);
         Row site = Models.get(SiteModel.class).findById(domain.get(SiteDomainModel.SITE_ID));
-        List<String> askers = CheckRounds.askerNames();
         Map<String, Object> vars = new HashMap<>();
         vars.put("title", HohenheimMicrocopy.OUTSIDE_CHECK.of("uptime_page_title").withArg("name", address)
             .asString(conduit));
@@ -109,6 +114,18 @@ public final class AddressUptimePage implements RecordTab.Rendered<Row> {
             figures(uptime), OfficeZone.reader(viewer).facts().shortMonths(), years(uptime), graph,
             outages(address, site, viewer)));
         return new RenderTemplateResult(HohenheimTemplateIds.RECORD_UPTIME, vars);
+    }
+
+    /** @return an own address's slow limit: its Address tab's, else the default */
+    static @NonNull Duration slowOf(@NonNull Row domain) {
+        return OutsideFigures.slowLimit(domain.get(SiteDomainModel.SLOW_MILLIS));
+    }
+
+    /** @return the graph's words for a series of the answer time, as the board names them; null for another */
+    private static @Nullable Microcopy seriesWords(@NonNull String key) {
+        return TrafficReader.MEDIAN_SERIES.equals(key) ? HohenheimMicrocopy.OUTSIDE_CHECK.of("series_usual")
+            : TrafficReader.SLOWEST_SERIES.equals(key) ? HohenheimMicrocopy.OUTSIDE_CHECK.of("series_slowest")
+            : null;
     }
 
     /** @return who asks it from outside every minute, and since when */

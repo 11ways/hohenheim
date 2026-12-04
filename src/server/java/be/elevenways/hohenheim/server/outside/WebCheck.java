@@ -1,6 +1,8 @@
 package be.elevenways.hohenheim.server.outside;
 
 import be.elevenways.protoblast.common.http.HttpMethod;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.server.net.BodySink;
 import be.elevenways.zenit.server.net.FetchFailure;
@@ -45,6 +47,11 @@ public final class WebCheck implements CheckKind {
     @Override
     public @NonNull String token() {
         return "web";
+    }
+
+    @Override
+    public @NonNull Microcopy label() {
+        return HohenheimMicrocopy.OUTSIDE_CHECK.of("kind_web");
     }
 
     @Override

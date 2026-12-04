@@ -58,7 +58,7 @@ public class WatchedThingModel extends Model {
 
     /** Which kind of ask it is: a member of CheckKinds, by its token. */
     public static final StringField KIND = SCHEMA.addField(StringField.builder().name("kind")
-        .label(HohenheimMicrocopy.WATCHED_THING.of("thing_kind")).help(HohenheimMicrocopy.WATCHED_THING.of("thing_kind_help"))
+        .label(HohenheimMicrocopy.WATCHED_THING.of("thing_what")).help(HohenheimMicrocopy.WATCHED_THING.of("thing_kind_help"))
         .build());
 
     /** What is asked: a web address for a web check, a host name or address for the others; none for a report. */
@@ -78,7 +78,7 @@ public class WatchedThingModel extends Model {
 
     /** A word that must be on the page a web check reads; none: any page. */
     public static final StringField WORD = SCHEMA.addField(StringField.builder().name("word")
-        .label(HohenheimMicrocopy.WATCHED_THING.of("thing_word")).help(HohenheimMicrocopy.WATCHED_THING.of("thing_word_help"))
+        .label(HohenheimMicrocopy.WATCHED_THING.of("thing_must_contain")).help(HohenheimMicrocopy.WATCHED_THING.of("thing_word_help"))
         .build());
 
     /** The method a web check asks with: GET, HEAD or POST; none is GET. */
@@ -108,7 +108,7 @@ public class WatchedThingModel extends Model {
 
     /** How often a report-in thing reports, in minutes: 5, 15, 60, 1440 or 10080. */
     public static final IntegerField RHYTHM_MINUTES = SCHEMA.addField(IntegerField.builder().name("rhythm_minutes")
-        .label(HohenheimMicrocopy.WATCHED_THING.of("rhythm_minutes"))
+        .label(HohenheimMicrocopy.WATCHED_THING.of("thing_reports_in"))
         .help(HohenheimMicrocopy.WATCHED_THING.of("rhythm_minutes_help")).build());
 
     /** The keyed digest of a report-in thing's token; looked up by every candidate key's digest. */

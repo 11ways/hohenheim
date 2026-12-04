@@ -403,7 +403,7 @@ table migration:be.elevenways.hohenheim@2026_12_04_000003
   op add_column:instances:restore_settled|string|null=true|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null
   op add_column:instances:restore_way_back|string|null=true|uniq=false|pk=false|auto=false|def=none|len=1024|prec=null,null
 table migration:be.elevenways.hohenheim@2026_12_04_000004
-  checksum ce54ace71b85ec798bfecf7664ea19ae71c02e37bd7886a9a96f4b3d877e35fa
+  checksum b38eafc16a6204e4ccbc13d105268704bfc94be67f854ed1d6e491b76fc8d0dc
   class be.elevenways.hohenheim.migration.M023_KeptDatabases
   name kept_databases
   op add_column:git_providers:held_by|json|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
@@ -414,6 +414,7 @@ table migration:be.elevenways.hohenheim@2026_12_04_000004
   op add_column:server_drives:pool_allowed|boolean|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:server_drives:pool_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:server_drives:pool_role|string|null=true|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null
+  op add_column:site_domains:slow_millis|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:site_outages:address|string|null=true|uniq=false|pk=false|auto=false|def=none|len=2048|prec=null,null
   op add_column:site_outages:asked_by|string|null=true|uniq=false|pk=false|auto=false|def=none|len=512|prec=null,null
   op add_column:site_outages:detail|string|null=true|uniq=false|pk=false|auto=false|def=none|len=512|prec=null,null

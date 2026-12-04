@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.OutsideCell;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteOutageModel;
+import be.elevenways.hohenheim.model.WatchedThingModel;
 import be.elevenways.hohenheim.server.notification.SiteOutages;
 import be.elevenways.hohenheim.server.outside.CheckAsker;
 import be.elevenways.hohenheim.server.outside.CheckFailure;
@@ -29,6 +30,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.function.Function;
 
 /**
@@ -73,29 +75,41 @@ final class OutsideCells {
     private OutsideCells() {
     }
 
-    /** @return the key an address is asked by, null for a pattern no round asks */
-    static @Nullable String keyOf(@NonNull Row domain) {
-        String host = domain.get(SiteDomainModel.HOSTNAME);
-        if (host == null || host.isBlank() || !AppHealth.exact(domain)) {
+    /** @return the key an address or a watched thing is asked by, null for a pattern no round asks */
+    static @Nullable String keyOf(@NonNull Row row) {
+        if (row.getModel() instanceof WatchedThingModel) {
+            UUID thing = row.get(WatchedThingModel.ID);
+            return thing == null ? null : CheckTarget.thingKey(thing);
+        }
+        String host = row.get(SiteDomainModel.HOSTNAME);
+        if (host == null || host.isBlank() || !AppHealth.exact(row)) {
             return null;
         }
-        return CheckTarget.addressKey(host + Objects.requireNonNullElse(domain.get(SiteDomainModel.PATH), ""));
+        return CheckTarget.addressKey(host + Objects.requireNonNullElse(row.get(SiteDomainModel.PATH), ""));
     }
 
-    /** @return the cells of a page of addresses, read once for all of them */
+    /** @return the answer time above which a row's answer is slow: its own limit, else the default */
+    static @NonNull Duration slowOf(@NonNull Row row) {
+        return row.getModel() instanceof WatchedThingModel
+            ? OutsideFigures.slowLimit(row.get(WatchedThingModel.SLOW_MILLIS)) : AddressUptimePage.slowOf(row);
+    }
+
+    /** @return the cells of a page of addresses or watched things, read once for all of them */
     static @NonNull Function<Row, Cells> of(@NonNull List<Row> domains, @NonNull AccessContext access) {
         List<String> keys = new ArrayList<>();
+        Map<String, Duration> slow = new HashMap<>();
         for (Row domain : domains) {
             String key = keyOf(domain);
             if (key != null) {
                 keys.add(key);
+                slow.put(key, slowOf(domain));
             }
         }
         if (keys.isEmpty()) {
             return domain -> Cells.NONE;
         }
-        Map<String, OutsideFigures.Row> rows = OutsideFigures.rows(keys, key -> OutsideFigures.DEFAULT_SLOW,
-            Now.instant());
+        Map<String, OutsideFigures.Row> rows = OutsideFigures.rows(keys,
+            key -> slow.getOrDefault(key, OutsideFigures.DEFAULT_SLOW), Now.instant());
         Map<String, Row> open = new HashMap<>();
         for (Row outage : Models.get(SiteOutageModel.class).find().noCache()
                 .where(SiteOutageModel.OPEN_KEY.in(keys)).all()) {
@@ -155,7 +169,13 @@ final class OutsideCells {
             return OutsideCell.words(unasked.shortWords(), true);
         }
         Double millis = row.answerMillis();
-        return millis == null ? null : OutsideCell.words(answerTime(millis), false);
+        if (millis != null) {
+            return OutsideCell.words(answerTime(millis), false);
+        }
+        // A thing that reports in answers in no time: its row says when it last reported.
+        Instant reported = outage == null ? null : outage.get(SiteOutageModel.REPORTED_AT);
+        return reported == null ? null : OutsideCell.words(HohenheimMicrocopy.OUTSIDE_CHECK.of("answer_reported")
+            .withArg("at", reported), false);
     }
 
     /** @return an answer time in the reader's words ("84 ms") */
