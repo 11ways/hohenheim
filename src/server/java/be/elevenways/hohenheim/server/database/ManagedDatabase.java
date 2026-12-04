@@ -29,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -516,12 +517,18 @@ public class ManagedDatabase {
          * record's user. MySQL has no object owner and Mongo's archive restore is
          * namespace-scoped, so both ignore it.
          *
+         * AIDEV-NOTE: a Mongo archive loads under the database name IT carries, so the one database it holds
+         * ({@code archived}, read by {@link #archivedDatabases}) is mapped onto this one. Restricted to this
+         * database's own name instead, an archive made of a database called anything else restored nothing and
+         * mongorestore still exited 0 (measured 2026-12-04): a dump made elsewhere could not be loaded at all.
+         *
          * @param ownerRole the role that must own what the restore creates, or null
+         * @param archived  the one database a binary archive holds, null when it names none; text dumps name none
          * @throws UnsupportedOperationException for redis, whose restore is an RDB swap
          * @throws IllegalArgumentException when the role fails {@link #isLogicalIdentifier}
          */
         public List<String> restoreFromStdinCommand(String user, String database, long bytes,
-                                                    @Nullable String ownerRole) {
+                                                    @Nullable String ownerRole, @Nullable String archived) {
             if (ownerRole != null && !isLogicalIdentifier(ownerRole)) {
                 throw new IllegalArgumentException("Not a restorable owner role: '" + ownerRole + "'");
             }
@@ -532,20 +539,36 @@ public class ManagedDatabase {
                 case POSTGRES -> "{ if [ -n \"$4\" ]; then printf 'SET ROLE \"%s\";\\n' \"$4\"; fi;"
                     + " head -c \"$1\"; } | psql -v ON_ERROR_STOP=1 --single-transaction -U \"$2\" -d \"$3\"";
                 case MYSQL -> "head -c \"$1\" | mysql -u \"$2\" \"$3\"";
-                // --drop replaces existing collections; the archive carries its own db name,
-                // and --nsInclude keeps a restore on a SHARED engine inside this one
-                // database whatever else an uploaded archive may carry. A bare --archive
-                // reads stdin. The password reaches mongorestore through a --config file
-                // in a private directory removed on exit or on a signal, never through its argv.
+                // --drop replaces existing collections. The archive carries its own db name ($5, this database's
+                // when the archive names none): --nsInclude keeps the load to that one database whatever else an
+                // uploaded archive may carry, and --nsFrom/--nsTo land it in THIS database, so a restore on a SHARED
+                // engine stays inside it. A bare --archive reads stdin. The password reaches mongorestore through a
+                // --config file in a private directory removed on exit or on a signal, never through its argv.
                 case MONGO -> "set -e; " + PRIVATE_DIRECTORY + " "
                     + MONGO_AUTH_FILE
+                    + " from=\"${5:-$3}\";"
                     + " head -c \"$1\" | mongorestore --config=\"$d/auth.yaml\" --username \"$2\""
-                    + " --authenticationDatabase admin --drop --nsInclude=\"$3.*\" --archive";
+                    + " --authenticationDatabase admin --drop --nsInclude=\"$from.*\""
+                    + " --nsFrom=\"$from.*\" --nsTo=\"$3.*\" --archive";
                 case REDIS -> throw new UnsupportedOperationException(
                     "redis restore goes through restoreFromFile (RDB swap + restart), not a client command");
             };
             return List.of("sh", "-c", body, "hohenheim-restore", Long.toString(bytes), user, database,
-                ownerRole == null ? "" : ownerRole);
+                ownerRole == null ? "" : ownerRole, archived == null ? "" : archived);
+        }
+
+        /**
+         * The databases a binary archive dump names, which a load into one database must map or refuse.
+         *
+         * @return their names in archive order; null for an engine whose dump names no database inside a binary
+         *         archive (a text dump's own switch is {@link #databaseSwitchIn}, an RDB holds no names)
+         * @throws MongoArchive.Unreadable when the file is no archive of this engine
+         */
+        public @Nullable Set<String> archivedDatabases(@NonNull Path dump) throws IOException {
+            return switch (this) {
+                case MONGO -> MongoArchive.databasesIn(dump);
+                case POSTGRES, MYSQL, REDIS -> null;
+            };
         }
 
         /** Env for {@link #restoreFromStdinCommand}: the password, never in argv of the exec. */
@@ -1672,7 +1695,7 @@ public class ManagedDatabase {
         }
         // Resolve the command first so an unsupported engine fails before any byte moves.
         List<String> command = engine.restoreFromStdinCommand(user, database, Files.size(source),
-            ownerRole);
+            ownerRole, soleArchivedDatabase(engine, handle, source));
         DockerClient.ExecResult result;
         try (InputStream in = Files.newInputStream(source)) {
             result = docker.execWithStdin(handle, command, engine.restoreEnv(password), in);
@@ -1681,6 +1704,23 @@ public class ManagedDatabase {
             throw new IOException("Database restore of '" + handle + "' failed (exit "
                 + result.exitCode() + "): " + result.stderr().trim());
         }
+    }
+
+    /**
+     * @return the one database the dump's archive holds, null when it names none
+     * @throws IOException when it holds several: a load into one database cannot honour them
+     */
+    private static @Nullable String soleArchivedDatabase(Engine engine, String handle, Path source)
+            throws IOException {
+        Set<String> archived = engine.archivedDatabases(source);
+        if (archived == null || archived.isEmpty()) {
+            return null;
+        }
+        if (archived.size() > 1) {
+            throw new IOException("Database restore of '" + handle + "' refused: the archive holds "
+                + archived.size() + " databases, a load into one database takes one");
+        }
+        return archived.iterator().next();
     }
 
     /** ASCII magic at the start of every RDB file ("REDIS" + 4-digit version). */

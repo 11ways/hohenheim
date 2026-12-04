@@ -581,6 +581,29 @@ class DatabaseDumpTargetTest {
                 .hasSize(dumpsBefore);
             assertThat(service.loaded()).as("step 3b: nothing loaded").hasSize(2);
 
+            // 3b2. A Mongo database takes a mongodump archive of ONE database: a file that is no archive, and an
+            //      archive of a whole server (real mongodump 100.20.1 output), are refused by name before the
+            //      pre-restore dump, and nothing is loaded.
+            Row mongoshop = DumpTargetFixture.databaseRow("mongoshop", DatabaseModel.ENGINE_MONGO);
+            assertThat(catchThrowable(() -> restoreUpload(service, "mongoshop", "CREATE TABLE x (y integer);\n")))
+                .as("step 3b2: an SQL text is no mongodump archive").isInstanceOfSatisfying(DomainRefusal.class,
+                    refusal -> {
+                        assertThat(refusal.is(HohenheimRefusalReason.DATABASE_DUMP_UNUSABLE)).isTrue();
+                        assertThat(((Microcopy) refusal.words().args().get("reason")).key())
+                            .isEqualTo("database_dump_not_mongodump");
+                    });
+            byte[] wholeServer = Files.readAllBytes(DumpTargetFixture.MONGO_ARCHIVES.resolve("whole-server.archive"));
+            assertThat(catchThrowable(() -> restoreUpload(service, "mongoshop", wholeServer)))
+                .as("step 3b2: an archive of four databases is a whole server").isInstanceOfSatisfying(
+                    DomainRefusal.class, refusal -> {
+                        assertThat(refusal.is(HohenheimRefusalReason.DATABASE_DUMP_WHOLE_SERVER)).isTrue();
+                        assertThat(refusal.words().key()).isEqualTo("database_dump_several_databases_detail");
+                        assertThat(String.valueOf(refusal.words().args().get("count"))).isEqualTo("4");
+                    });
+            assertThat(DatabaseBackups.stored(mongoshop.get(DatabaseModel.ID))).as("step 3b2: no pre-restore dump")
+                .isEmpty();
+            assertThat(service.loaded()).as("step 3b2: nothing loaded").hasSize(2);
+
             // 3c. An ephemeral database whose engine restores by restart is refused before its pre-restore dump.
             Row ephemeral = DumpTargetFixture.databaseRow("ephemeralredis", DatabaseModel.ENGINE_REDIS);
             Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.eq(ephemeral.get(DatabaseModel.ID)))
@@ -592,7 +615,8 @@ class DatabaseDumpTargetTest {
                 .isEmpty();
 
             // 4. A PostgreSQL load runs as one transaction, so its failure says the database is as it was.
-            assertThat(ManagedDatabase.Engine.POSTGRES.restoreFromStdinCommand("appuser", "appdb", 1, null).get(2))
+            assertThat(ManagedDatabase.Engine.POSTGRES.restoreFromStdinCommand("appuser", "appdb", 1, null, null)
+                    .get(2))
                 .as("step 4: one transaction").contains("--single-transaction");
             int pgDump = DatabaseBackups.backUp(service, "halfwaypg").get(DatabaseDumpModel.ID);
             assertThat(catchThrowable(() -> DatabaseRestores.restoreInPlace(service, pgDump)))
@@ -618,7 +642,8 @@ class DatabaseDumpTargetTest {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.BACKUP_RETENTION, previousRetention);
             Models.get(DatabaseDumpModel.class).find().delete();
             Models.get(DatabaseModel.class).find()
-                .where(DatabaseModel.NAME.in(List.of("lockshop", "halfwaypg", "halfwaymy", "ephemeralredis")))
+                .where(DatabaseModel.NAME.in(List.of("lockshop", "halfwaypg", "halfwaymy", "ephemeralredis",
+                    "mongoshop")))
                 .delete();
         }
     }
@@ -831,8 +856,12 @@ class DatabaseDumpTargetTest {
      * its own, which the restore removes with it.
      */
     private static Row restoreUpload(DatabaseService service, String name, String sql) throws IOException {
+        return restoreUpload(service, name, sql.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static Row restoreUpload(DatabaseService service, String name, byte[] content) throws IOException {
         Path staged = DatabaseBackups.stagingDirectory("upload-").resolve("upload.sql");
-        Files.writeString(staged, sql);
+        Files.write(staged, content);
         Row database = Objects.requireNonNull(Models.get(DatabaseModel.class).findByName(name), name);
         DatabaseRestores.OutsideDump dump = new DatabaseRestores.OutsideDump.Staged(staged);
         return DatabaseRestores.restoreOutsideInPlace(service, database, dump, () -> { });

@@ -101,6 +101,7 @@ class BinaryBackupTest {
 
         DatabaseService service = new DatabaseService(APP.renewDatabase());
         String name = "mongo" + System.nanoTime();
+        String elsewhere = "mongoelse" + System.nanoTime();
         Path dir = Files.createTempDirectory("hohenheim-mongo-bk");
         try {
             service.create(name, ManagedDatabase.Engine.MONGO, MONGO_IMAGE,
@@ -121,8 +122,32 @@ class BinaryBackupTest {
                 "--eval", "db.getSiblingDB('appdb').things.countDocuments({ x: 7 })"));
             assertThat(count.exitCode()).withFailMessage("count failed: %s", count.stderr()).isZero();
             assertThat(count.stdout().trim()).isEqualTo("1");   // document survived the round-trip
+
+            // An archive made ELSEWHERE, of a database with another name, loads into this one: mongorestore keeps the
+            // archive's own names unless they are mapped, and restricted to "appdb" it restored nothing and exited 0.
+            service.create(elsewhere, ManagedDatabase.Engine.MONGO, MONGO_IMAGE,
+                "appuser", "secret123", "sitedb", true);
+            mongo(docker, EngineHandles.of(elsewhere), "db.getSiblingDB('sitedb').pages.insertMany([{ n: 1 }, { n: 2 }])");
+            Path foreign = service.backupToFile(elsewhere, dir, "foreign");
+            service.restoreFromFile(name, foreign);
+
+            DockerClient.ExecResult landed = docker.exec(container, List.of(
+                "mongosh", "--username", "appuser", "--password", "secret123",
+                "--authenticationDatabase", "admin", "--quiet", "--eval",
+                "const here = db.getSiblingDB('appdb'); print([here.pages.countDocuments({}),"
+                    + " here.things.countDocuments({ x: 7 }),"
+                    + " db.getSiblingDB('sitedb').getCollectionNames().length].join(' '))"));
+            assertThat(landed.exitCode()).withFailMessage("count failed: %s", landed.stderr()).isZero();
+            assertThat(landed.stdout().trim())
+                .as("the foreign archive's two pages are in appdb, what appdb held stays, no sitedb was made here")
+                .isEqualTo("2 1 0");
         } finally {
             cleanup(service, name, dir);
+            try {
+                service.destroy(elsewhere, true);
+            } catch (IOException ignored) {
+                // best effort
+            }
         }
     }
 
@@ -132,6 +157,8 @@ class BinaryBackupTest {
             "Docker socket not present");
         DockerClient docker = new DockerClient();
         LiveLane.requireImage(docker, REDIS_IMAGE);
+        // A persistent database keeps its data in a Hohenheim folder, which a volume root without quotas refuses.
+        LiveLane.requireLocalVolumeRoot();
 
         DatabaseService service = new DatabaseService(APP.renewDatabase());
         String name = "redisrt" + System.nanoTime();

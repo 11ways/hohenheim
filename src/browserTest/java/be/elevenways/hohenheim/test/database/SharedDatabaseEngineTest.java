@@ -724,7 +724,7 @@ class SharedDatabaseEngineTest {
         ManagedDatabase.Engine mongo = ManagedDatabase.Engine.MONGO;
         Map<String, List<String>> scripts = Map.of(
             "hohenheim-rotate", mongo.rotateOwnCommand("appuser"),
-            "hohenheim-restore", mongo.restoreFromStdinCommand("appuser", "appdb", 0, null));
+            "hohenheim-restore", mongo.restoreFromStdinCommand("appuser", "appdb", 0, null, null));
         Map<String, List<String>> envs = Map.of(
             "hohenheim-rotate", mongo.rotateEnv(root, "New.password-0000000001"),
             "hohenheim-restore", mongo.restoreEnv(root));
@@ -981,8 +981,13 @@ class SharedDatabaseEngineTest {
                 "root-secret", "admin", 1, ResourceLimits.none(), true).loadInto(record))
             .as("step 7: mongo keeps root, its load confined to the one database")
             .isEqualTo(new EngineHost.Load("root", "root-secret", "shop_user"));
-        assertThat(String.join(" ", postgres.restoreFromStdinCommand("shop_user", "shop_db", 10, null)))
-            .as("step 7: and the owner's own load sets no role").contains("-U \"$2\"").endsWith("shop_user shop_db ");
+        assertThat(String.join(" ", postgres.restoreFromStdinCommand("shop_user", "shop_db", 10, null, null)))
+            .as("step 7: and the owner's own load sets no role").contains("-U \"$2\"").endsWith("shop_user shop_db  ");
+        assertThat(mongo.restoreFromStdinCommand("root", "shop_db", 10, null, "elsewhere"))
+            .as("step 7: a mongo archive's own database is mapped onto this one, the names as arguments")
+            .satisfies(command -> assertThat(command.get(2)).contains("--nsInclude=\"$from.*\"",
+                "--nsFrom=\"$from.*\"", "--nsTo=\"$3.*\"", "from=\"${5:-$3}\""))
+            .endsWith("root", "shop_db", "", "elsewhere");
     }
 
     // -- helpers ------------------------------------------------------------------

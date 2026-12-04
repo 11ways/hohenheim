@@ -40,6 +40,13 @@ public final class DumpTargetFixture implements AutoCloseable {
     /** The start of every scripted dump's SQL text; the dump's number and {@code ");\n"} follow it. */
     public static final String DUMP_SQL = "CREATE TABLE things (x integer);\nINSERT INTO things VALUES (";
 
+    /**
+     * Real mongodump 100.20.1 output (mongo:7, 2026-12-04): {@code one-database.archive} (srcdb, two collections), the
+     * same gzipped by mongodump, {@code whole-server.archive} (admin, second, srcdb, target) and
+     * {@code no-collections.archive}.
+     */
+    public static final Path MONGO_ARCHIVES = Path.of("src/browserTest/resources/mongo-archives");
+
     /** The rows a {@code bulky} database's dump inserts, about a megabyte of SQL text a real dump resembles. */
     public static final int BULKY_ROWS = 20_000;
 

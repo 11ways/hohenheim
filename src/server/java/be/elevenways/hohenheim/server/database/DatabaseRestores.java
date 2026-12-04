@@ -410,22 +410,38 @@ public final class DatabaseRestores {
     }
 
     /**
-     * Refuses a dump that creates or connects to a database of its own before anything is dumped or created.
+     * Refuses a dump that cannot go into ONE database before anything is dumped or created: a text dump creating or
+     * connecting to a database of its own, an archive that is not this engine's or holds several databases.
      *
-     * @throws DomainRefusal {@code database_dump_whole_server} quoting the statement
+     * @throws DomainRefusal {@code database_dump_whole_server} quoting the statement or counting the databases;
+     *                       {@code database_dump_unusable} for a file that is no archive of the engine
      */
     private static void requireOneDatabase(ManagedDatabase.@NonNull Engine engine, @NonNull String name,
                                            @NonNull Path plain) throws IOException {
         String statement = engine.databaseSwitchIn(plain);
-        if (statement == null) {
-            return;
+        if (statement != null) {
+            String quoted = statement.length() <= QUOTED_STATEMENT ? statement
+                : statement.substring(0, QUOTED_STATEMENT) + "...";
+            throw new DomainRefusal(HohenheimRefusalReason.DATABASE_DUMP_WHOLE_SERVER,
+                "the dump for " + name + " creates or connects to a database of its own: " + quoted,
+                HohenheimMicrocopy.VIOLATIONS.of("database_dump_whole_server_detail")
+                    .withArg("name", name).withArg("statement", quoted));
         }
-        String quoted = statement.length() <= QUOTED_STATEMENT ? statement
-            : statement.substring(0, QUOTED_STATEMENT) + "...";
-        throw new DomainRefusal(HohenheimRefusalReason.DATABASE_DUMP_WHOLE_SERVER,
-            "the dump for " + name + " creates or connects to a database of its own: " + quoted,
-            HohenheimMicrocopy.VIOLATIONS.of("database_dump_whole_server_detail")
-                .withArg("name", name).withArg("statement", quoted));
+        Set<String> archived;
+        try {
+            archived = engine.archivedDatabases(plain);
+        } catch (MongoArchive.Unreadable unreadable) {
+            throw new DomainRefusal(HohenheimRefusalReason.DATABASE_DUMP_UNUSABLE,
+                "the dump for " + name + " is " + unreadable.getMessage(),
+                HohenheimMicrocopy.VIOLATIONS.of("database_dump_unusable_detail")
+                    .withArg("reason", unreadable.words()));
+        }
+        if (archived != null && archived.size() > 1) {
+            throw new DomainRefusal(HohenheimRefusalReason.DATABASE_DUMP_WHOLE_SERVER,
+                "the dump for " + name + " holds " + archived.size() + " databases: " + archived,
+                HohenheimMicrocopy.VIOLATIONS.of("database_dump_several_databases_detail")
+                    .withArg("name", name).withArg("count", archived.size()));
+        }
     }
 
     /** The refusal of a failed in-place load, in words that say what the database holds now. */

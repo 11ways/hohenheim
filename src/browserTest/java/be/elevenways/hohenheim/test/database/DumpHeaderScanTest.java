@@ -9,17 +9,60 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * The header scan that refuses a dump creating or connecting to a database of its own reads only the header: it stops
- * at the first table or data, never mistakes a data row for a statement, and holds no unbounded line.
+ * What a dump says about the databases it holds is read from its head alone: the header scan that refuses a text dump
+ * creating or connecting to a database of its own stops at the first table or data, never mistakes a data row for a
+ * statement and holds no unbounded line; an archive's databases are read from its prelude.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 class DumpHeaderScanTest {
+
+    private static final ManagedDatabase.Engine MONGO = ManagedDatabase.Engine.MONGO;
+
+    private static final Path ARCHIVES = DumpTargetFixture.MONGO_ARCHIVES;
+
+    @Test
+    void anArchiveNamesTheDatabasesItHoldsInItsPrelude() throws IOException {
+        // 1. An archive of one database names it, whatever the database it is loaded into is called.
+        assertThat(MONGO.archivedDatabases(ARCHIVES.resolve("one-database.archive")))
+            .as("step 1: the one database").containsExactly("srcdb");
+
+        // 2. An archive of a whole server names every database, admin included, each once.
+        assertThat(MONGO.archivedDatabases(ARCHIVES.resolve("whole-server.archive")))
+            .as("step 2: every database of the server").containsExactlyInAnyOrder("admin", "second", "srcdb", "target");
+
+        // 3. A database without collections dumps an archive that names none.
+        assertThat(MONGO.archivedDatabases(ARCHIVES.resolve("no-collections.archive")))
+            .as("step 3: no collection, no name").isEmpty();
+
+        // 4. A gzip stream, a text dump, an archive cut inside its prelude and an empty file are no archive.
+        byte[] whole = Files.readAllBytes(ARCHIVES.resolve("one-database.archive"));
+        for (byte[] broken : List.of(Files.readAllBytes(ARCHIVES.resolve("one-database.archive.gz")),
+                "CREATE TABLE a (x integer);\n".getBytes(StandardCharsets.ISO_8859_1), Arrays.copyOf(whole, 150),
+                new byte[0])) {
+            Path file = Files.createTempFile("archive-scan", ".archive");
+            try {
+                Files.write(file, broken);
+                assertThatThrownBy(() -> MONGO.archivedDatabases(file))
+                    .as("step 4: %s bytes are no mongodump archive", broken.length)
+                    .isInstanceOf(IOException.class).hasMessageStartingWith("not a mongodump archive");
+            } finally {
+                Files.deleteIfExists(file);
+            }
+        }
+
+        // 5. The engines whose dumps are text or an RDB name no database in an archive.
+        assertThat(POSTGRES.archivedDatabases(ARCHIVES.resolve("one-database.archive")))
+            .as("step 5: not asked of a text dump").isNull();
+    }
+
 
     private static final ManagedDatabase.Engine POSTGRES = ManagedDatabase.Engine.POSTGRES;
     private static final ManagedDatabase.Engine MYSQL = ManagedDatabase.Engine.MYSQL;
