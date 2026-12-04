@@ -119,7 +119,7 @@ class IncusSharedObjectReleaseTest extends HohenheimHttpTestBase {
             // 2. The import of a definition carrying the extra NIC lands, the bridge ensured first.
             InstanceSpec copy = spec(PREFIX + "nic-copy");
             List<NativeSnapshotSupport.ImportedDevice> devices = runtime(destination)
-                .importBackup(copy, exported, Map.of(), true);
+                .importBackup(copy, exported, Map.of(), true, NativeSnapshotSupport.Made.UNNOTED);
             assertThat(destination.networkStore).as("step 2: the bridge exists on the destination")
                 .containsKey(IncusNetworkPolicy.extraNetwork());
             assertThat(destination.aclStore).as("step 2: and so does the isolation ACL")
@@ -132,7 +132,8 @@ class IncusSharedObjectReleaseTest extends HohenheimHttpTestBase {
             sourceRuntime.create(plain);
             Files.writeString(exported, Json.stringify(source.instances.get(plain.handle())));
             FakeIncusTransport bare = new FakeIncusTransport();
-            runtime(bare).importBackup(spec(PREFIX + "plain-copy"), exported, Map.of(), false);
+            runtime(bare).importBackup(spec(PREFIX + "plain-copy"), exported, Map.of(), false,
+                NativeSnapshotSupport.Made.UNNOTED);
             assertThat(bare.networkStore).as("step 3: no bridge where no extra NIC landed")
                 .doesNotContainKey(IncusNetworkPolicy.extraNetwork());
         } finally {

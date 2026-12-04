@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.IncusWorkloadType;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
+import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.server.runtime.PortPublication;
 import be.elevenways.hohenheim.server.util.Json;
@@ -88,7 +89,8 @@ class IncusPublishedPortsTest extends HohenheimTestBase {
             InstanceSpec copy = spec("ports-copy", 30001, 30002).withPreallocatedPorts(List.of(
                 new PortPublication(25565, "tcp", true, 30001, 31001),
                 new PortPublication(25565, "udp", true, 30002, 31002)));
-            runtime(destination).importBackup(copy, exported, Map.of(), false);
+            runtime(destination).importBackup(copy, exported, Map.of(), false,
+                NativeSnapshotSupport.Made.UNNOTED);
             Map<String, Object> landed = devicesOf(destination, copy.handle());
             assertThat(((Map<?, ?>) landed.get("eth0")).get("ipv4.address"))
                 .as("step 4: the copy is pinned in the destination's subnet").isEqualTo("10.77.0.254");
@@ -102,13 +104,15 @@ class IncusPublishedPortsTest extends HohenheimTestBase {
             //    source address cannot refuse the import either.
             FakeIncusTransport moved = new FakeIncusTransport();
             moved.bridgeAddress = "10.88.0.1/24";
-            runtime(moved).importBackup(machine, exported, Map.of(), false);
+            runtime(moved).importBackup(machine, exported, Map.of(), false,
+                NativeSnapshotSupport.Made.UNNOTED);
             assertThat(((Map<?, ?>) devicesOf(moved, machine.handle()).get("hohport-tcp-25565")).get("listen"))
                 .as("step 5: a migration keeps the declared port").isEqualTo("tcp:0.0.0.0:30001");
             FakeIncusTransport plain = new FakeIncusTransport();
             plain.bridgeAddress = "10.99.0.1/24";
             InstanceSpec unpublished = spec("ports-none");
-            runtime(plain).importBackup(unpublished, exported, Map.of(), false);
+            runtime(plain).importBackup(unpublished, exported, Map.of(), false,
+                NativeSnapshotSupport.Made.UNNOTED);
             Map<String, Object> bare = devicesOf(plain, unpublished.handle());
             assertThat(((Map<?, ?>) bare.get("eth0")).containsKey("ipv4.address")).as("step 5: no pin without ports")
                 .isFalse();

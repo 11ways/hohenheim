@@ -177,6 +177,24 @@ class GuestStoragePoolTest extends HohenheimHttpTestBase {
         daemon.instances.remove("pool-stranger");
         daemon.secondPoolVolumes.remove(heldVolume);
 
+        // 10c. Another takes the copy's name between its look and its request: the daemon answers "already exists"
+        //      at once, as Incus 7.3 does, so the copy made no instance, its note is withdrawn, and the take-back
+        //      removes the data disk the copy made and leaves the other's instance as it is.
+        Map<String, Object> racer = new LinkedHashMap<>(Map.of("name", "pool-raced", "config", Map.of()));
+        daemon.takesNextCreateName = racer;
+        Noted racedNotes = new Noted();
+        Map<String, Map<String, Object>> volumesBeforeRace = Map.copyOf(daemon.secondPoolVolumes);
+        Throwable raced = catchThrowable(() -> incus.copyFrom(spec("pool-vm", FakeIncusTransport.SECOND_POOL, 20),
+            spec("pool-raced", FakeIncusTransport.SECOND_POOL, 20), false, racedNotes));
+        incus.takeBack(racedNotes.workload, racedNotes.volumes);
+        assertThat(List.of(raced instanceof IncusClient.ApiException refused && refused.isAlreadyExists(),
+                String.valueOf(racedNotes.workload), racedNotes.volumes.size(),
+                daemon.instances.get("pool-raced") == racer, Map.copyOf(daemon.secondPoolVolumes).keySet()))
+            .as("step 10c: THE ASSERTION, refused as already existing, its note withdrawn, the racer untouched, the"
+                + " copy's disk gone (%s)", raced)
+            .containsExactly(true, "null", 1, true, volumesBeforeRace.keySet());
+        daemon.instances.remove("pool-raced");
+
         // 11. A snapshot restore the daemon refuses twice as busy with its own operation is asked again and taken;
         //     one still refused when its budget has passed is the refusal itself.
         daemon.busyRestores = 2;
@@ -312,6 +330,16 @@ class GuestStoragePoolTest extends HohenheimHttpTestBase {
         @Override
         public void volume(NativeSnapshotSupport.MadeVolume volume) {
             this.volumes.add(volume);
+        }
+
+        @Override
+        public void notWorkload(String handle) {
+            this.workload = null;
+        }
+
+        @Override
+        public void notVolume(NativeSnapshotSupport.MadeVolume volume) {
+            this.volumes.remove(volume);
         }
     }
 

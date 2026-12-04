@@ -20,6 +20,7 @@ import be.elevenways.hohenheim.server.runtime.FileStagingSupport;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.ImageIdentity;
 import be.elevenways.hohenheim.server.runtime.LinkNetworkSupport;
+import be.elevenways.hohenheim.server.runtime.LandingCreateSupport;
 import be.elevenways.hohenheim.server.runtime.InstallSupport;
 import be.elevenways.hohenheim.server.runtime.AppUpdateSupport;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
@@ -343,6 +344,12 @@ public final class FakeNativeDaemons {
 
     /** Consumed by the next {@code copyFrom}: run first with the copy's spec, before any name is looked at. */
     static final AtomicReference<Consumer<InstanceSpec>> BEFORE_COPY = new AtomicReference<>();
+
+    /**
+     * Consumed by the next landing of a restore to a new app ({@code importBackup}, {@code createLanding}): run first
+     * with its spec, before any name is looked at.
+     */
+    static final AtomicReference<Consumer<InstanceSpec>> BEFORE_LANDING = new AtomicReference<>();
 
     /** The pool every fake volume a copy makes is noted in: the fake daemon keeps volumes in one map. */
     static final String FAKE_POOL = "default";
@@ -726,16 +733,26 @@ public final class FakeNativeDaemons {
             return exported;
         }
 
+        /**
+         * As the Incus lane: a handle or a disk volume name something holds refuses the import and is left as it is;
+         * each volume and the workload is noted in {@code made} before it lands. {@link #BEFORE_LANDING} runs first.
+         */
         @Override
         public @NonNull List<ImportedDevice> importBackup(@NonNull InstanceSpec spec, @NonNull Path archive,
-                                                          @NonNull Map<String, Path> disks, boolean extraNics)
+                                                          @NonNull Map<String, Path> disks, boolean extraNics,
+                                                          @NonNull Made made)
                 throws IOException {
+            Consumer<InstanceSpec> before = BEFORE_LANDING.getAndSet(null);
+            if (before != null) {
+                before.accept(spec);
+            }
             Runnable during = DURING_IMPORT.getAndSet(null);
             if (during != null) {
                 during.run();
             }
             if (this.daemon.containsKey(spec.handle())) {
-                throw new IOException("already exists: " + spec.handle());
+                throw new IOException("Instance '" + spec.handle() + "' already exists at the server and was left as"
+                    + " it is");
             }
             if (extraNics) {
                 // The Incus lane's one ensure: the extra-NIC bridge exists before the definition naming it lands.
@@ -747,8 +764,9 @@ public final class FakeNativeDaemons {
             for (Map.Entry<String, Path> disk : disks.entrySet()) {
                 String name = diskVolumeOf(spec, disk.getKey());
                 if (this.volumes.containsKey(name)) {
-                    throw new IOException("volume already exists: " + name);
+                    throw new IOException("Volume '" + name + "' already exists and was left as it is");
                 }
+                made.volume(new MadeVolume(FAKE_POOL, name));
                 FakeVolume volume = new FakeVolume();
                 volume.ownerModel = owner.model();
                 volume.ownerId = owner.id();
@@ -766,6 +784,7 @@ public final class FakeNativeDaemons {
                 throw new IOException("Failed creating instance record: Invalid devices: Failed to load network"
                     + " \"hhx-fake\" for project \"default\": Network not found");
             }
+            made.workload(spec.handle());
             land(spec.handle(), workload);
             return devicesOf(workload);
         }
@@ -1386,7 +1405,7 @@ public final class FakeNativeDaemons {
      */
     static final class FakeVolumeSnapshotRuntime
             implements InstanceRuntime, VolumeSnapshotSupport, WorkloadAttribution,
-                       LinkNetworkSupport {
+                       LinkNetworkSupport, LandingCreateSupport {
 
         private final FakeNativeRuntime inner;
         private final Map<String, FakeVolume> volumes;
@@ -1441,6 +1460,39 @@ public final class FakeNativeDaemons {
                 });
             }
             return handle;
+        }
+
+        /**
+         * As the Docker driver: a handle or a named volume something holds refuses the landing and is left as it is;
+         * each volume and the workload is noted before the create makes them. {@link #BEFORE_LANDING} runs first.
+         */
+        @Override
+        public @NonNull String createLanding(@NonNull InstanceSpec spec, @NonNull Made made) throws IOException {
+            Consumer<InstanceSpec> before = BEFORE_LANDING.getAndSet(null);
+            if (before != null) {
+                before.accept(spec);
+            }
+            if (this.inner.daemon.containsKey(spec.handle())) {
+                throw new IOException("Container '" + spec.handle() + "' already exists at the server and was left"
+                    + " as it is");
+            }
+            for (String volume : spec.volumes().keySet()) {
+                if (this.volumes.containsKey(volume)) {
+                    throw new IOException("Volume '" + volume + "' already exists at the server and was left as it is");
+                }
+            }
+            spec.volumes().keySet().forEach(volume -> made.volume(new MadeVolume(null, volume)));
+            made.workload(spec.handle());
+            return create(spec);
+        }
+
+        /** As the Docker driver: the noted container, then the noted volumes; absent is success. */
+        @Override
+        public void takeBack(@Nullable String workload, @NonNull List<MadeVolume> volumes) {
+            if (workload != null) {
+                this.inner.destroy(workload);
+            }
+            volumes.forEach(volume -> this.volumes.remove(volume.name()));
         }
 
         @Override

@@ -789,13 +789,17 @@ public class InstanceModel extends Model {
         StringField.builder().name("moved_from").filterable(false).build());
 
     /**
-     * The way back an in-place restore of a whole guest keeps, from before its first step that changes the guest until
-     * it ended in this process; a record a restart finds holding it is put back (InstanceSnapshots).
+     * The way back an in-place restore of a whole guest or of named volumes keeps (a daemon-side snapshot's name or a
+     * controller folder), from before its first step that changes the app until it ended in this process; null for
+     * a restore of folders alone, whose way back is in {@link #RESTORE_MADE}.
      */
     public static final StringField RESTORE_WAY_BACK = SCHEMA.addField(
         StringField.builder().name("restore_way_back").filterable(false).build());
 
-    /** The status that restore hands the record back in, and whether it starts it again: how it ran before. */
+    /**
+     * The status that restore hands the record back in, and whether it starts it again: how it ran before. Set for
+     * every in-place restore's span: a record a restart finds holding it is put back or settled (InstanceSnapshots).
+     */
     public static final StringField RESTORE_SETTLED = SCHEMA.addField(
         StringField.builder().name("restore_settled").filterable(false).build());
     public static final BooleanField RESTORE_RESTART = SCHEMA.addField(BooleanField.builder("restore_restart")
@@ -825,6 +829,14 @@ public class InstanceModel extends Model {
      * removes exactly these and touches nothing else there (LandingJournal). Null for a landing that keeps no journal.
      */
     public static final TextField LANDING_MADE = SCHEMA.addField(TextField.builder().name("landing_made")
+        .filterable(false).build());
+
+    /**
+     * What that in-place restore keeps of the folders and named volumes it replaces beside its way back, one line
+     * each, written before the first of them changes: a restart puts them back from it with the machine
+     * (InstanceSnapshots, RecordJournal's format). Null outside one.
+     */
+    public static final TextField RESTORE_MADE = SCHEMA.addField(TextField.builder().name("restore_made")
         .filterable(false).build());
 
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at")
@@ -858,7 +870,8 @@ public class InstanceModel extends Model {
     public static final List<Field<?, ?>> OPERATION_OWNED = List.of(CLAIM_FENCE, STATUS, STATUS_OBSERVED_AT,
         WORKLOAD_KILLED_AT, INSTALL_STATE, INSTALL_ERROR, RUNTIME_ROLE, IMAGE_FINGERPRINT, MIGRATE_TARGET_ID,
         MIGRATE_RESERVED_MB, STOPPAGE_CAUSE, STOPPAGE_DETAIL, STOPPAGE_AT, RESTART_WITHHELD, STARTED_AT,
-        RESTORE_WAY_BACK, RESTORE_SETTLED, RESTORE_RESTART, RESTORE_BACKUP_ID, RESTORE_PUT_BACK, LANDING, LANDING_MADE);
+        RESTORE_WAY_BACK, RESTORE_SETTLED, RESTORE_RESTART, RESTORE_BACKUP_ID, RESTORE_PUT_BACK, LANDING, LANDING_MADE,
+        RESTORE_MADE);
 
     /**
      * The {@link #OPERATION_OWNED} columns a change records: every create carried their first values, and a

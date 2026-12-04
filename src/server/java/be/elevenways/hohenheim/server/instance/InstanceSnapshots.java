@@ -535,8 +535,8 @@ public final class InstanceSnapshots {
         replaceInPlace(instances, resolved, tars.isEmpty() ? null
                 : new NamedVolumes(instances, resolved, support, volumes, tars, credentials,
                     InstanceBackups.stagingRoot().resolve("restore-way-back-" + instanceId + "-" + UtcStamp.now())
-                        .toAbsolutePath(), backupBefore),
-            hostTars, hostSnapshots, wasRunning);
+                        .toAbsolutePath()),
+            hostTars, hostSnapshots, wasRunning, backupBefore);
     }
 
     /**
@@ -554,7 +554,7 @@ public final class InstanceSnapshots {
                                @NonNull Map<String, Path> disks, boolean extraNics,
                                @NonNull Map<String, Path> hostTars, boolean wasRunning, int backupBefore) {
         replaceInPlace(instances, resolved, new MachineContent(support, export, disks, extraNics,
-            "hib-restore-" + UtcStamp.now(), backupBefore), hostTars, Map.of(), wasRunning);
+            "hib-restore-" + UtcStamp.now()), hostTars, Map.of(), wasRunning, backupBefore);
     }
 
     /**
@@ -566,9 +566,6 @@ public final class InstanceSnapshots {
 
         /** @return the way back as the app records it: a daemon-side snapshot's name, or a folder of cold copies */
         @NonNull String wayBack();
-
-        /** @return the backup taken just before the restore, null for a snapshot's restore */
-        @Nullable Integer backupBefore();
 
         /** Keep the way back of what {@link #replace} changes; the app is stopped. */
         void keep(@NonNull InstanceSpec spec) throws IOException;
@@ -586,10 +583,10 @@ public final class InstanceSnapshots {
      * The volume lane's named volumes: their way back is a cold copy of each, read from the stopped container into a
      * folder of the controller's staging.
      *
-     * AIDEV-NOTE: a restart in the middle does not put these back by itself (R5, 2026-12-04): its copies may be cut
-     * off part-way, and nothing records whether the replace had begun, so a boot that put them back could write a
-     * torn copy over intact volumes. The boot instead holds the app in error in words naming this folder, which it
-     * keeps (settleInterruptedRestore), and so does a put back that failed in process: a person puts it back.
+     * AIDEV-NOTE: a restart in the middle puts them back by the restore's journal (G4, 2026-12-04; R5 held the app
+     * for a person instead): each copy is noted ("volume NAME FILE") once the whole keep is written, and each volume
+     * is noted as begun ("began NAME") before the replace touches it, so a boot puts back from whole copies only and
+     * only the volumes the replace may have changed (settleInterruptedRestore); a cut keep is never read.
      */
     private static final class NamedVolumes implements ReplacedContent {
         private final @NonNull InstanceService instances;
@@ -599,13 +596,12 @@ public final class InstanceSnapshots {
         private final @NonNull Map<String, Path> tars;
         private final @NonNull Map<Integer, Integer> credentials;
         private final @NonNull Path staging;
-        private final @Nullable Integer backupBefore;
         private final @NonNull Map<String, Path> kept = new LinkedHashMap<>();
 
         NamedVolumes(@NonNull InstanceService instances, @NonNull Resolved resolved,
                      @NonNull VolumeSnapshotSupport support, @NonNull Map<String, String> volumes,
                      @NonNull Map<String, Path> tars, @NonNull Map<Integer, Integer> credentials,
-                     @NonNull Path staging, @Nullable Integer backupBefore) {
+                     @NonNull Path staging) {
             this.instances = instances;
             this.resolved = resolved;
             this.support = support;
@@ -613,17 +609,11 @@ public final class InstanceSnapshots {
             this.tars = tars;
             this.credentials = credentials;
             this.staging = staging;
-            this.backupBefore = backupBefore;
         }
 
         @Override
         public @NonNull String wayBack() {
             return this.staging.toString();
-        }
-
-        @Override
-        public @Nullable Integer backupBefore() {
-            return this.backupBefore;
         }
 
         @Override
@@ -635,10 +625,16 @@ public final class InstanceSnapshots {
                     RestoreCapacity.roomIn(into))) {
                 this.kept.put(volume.name(), volume.file());
             }
+            int instanceId = this.resolved.row().get(InstanceModel.ID);
+            this.kept.forEach((name, file) -> RecordJournal.append(instanceId, InstanceModel.RESTORE_MADE, KEPT_VOLUME,
+                name, file.toAbsolutePath().toString()));
         }
 
         @Override
         public void replace(@NonNull InstanceSpec spec) throws IOException {
+            int instanceId = this.resolved.row().get(InstanceModel.ID);
+            this.tars.keySet().forEach(name -> RecordJournal.append(instanceId, InstanceModel.RESTORE_MADE, BEGAN,
+                name));
             replaceNamed(this.instances, this.resolved, this.support, spec, this.volumes, this.tars, this.credentials);
         }
 
@@ -662,8 +658,7 @@ public final class InstanceSnapshots {
      * #settleInterruptedRestore}).
      */
     private record MachineContent(@NonNull NativeSnapshotSupport support, @NonNull Path export,
-                                  @NonNull Map<String, Path> disks, boolean extraNics, @NonNull String wayBack,
-                                  @NonNull Integer backupBefore)
+                                  @NonNull Map<String, Path> disks, boolean extraNics, @NonNull String wayBack)
             implements ReplacedContent {
 
         @Override
@@ -698,17 +693,67 @@ public final class InstanceSnapshots {
         }
     }
 
+    /** A line of the restore's journal: a folder's rollback snapshot, "folder NAME SNAPSHOT". */
+    private static final String FOLDER = "folder";
+
+    /** A line of the restore's journal: a named volume's whole cold copy, "volume NAME FILE". */
+    private static final String KEPT_VOLUME = "volume";
+
+    /** A line of the restore's journal: the replace of a named volume began, "began NAME". */
+    private static final String BEGAN = "began";
+
+    /**
+     * What the restore's journal ({@link InstanceModel#RESTORE_MADE}) holds.
+     *
+     * @param folders each folder's rollback snapshot, by folder name
+     * @param began   the cold copy of each named volume whose replace began, by volume name
+     */
+    private record Journal(@NonNull Map<String, String> folders, @NonNull Map<String, Path> began) {
+
+        /** @throws IOException for a line it cannot read, or a begun volume without its whole copy */
+        static @NonNull Journal of(@NonNull Row row) throws IOException {
+            Map<String, String> folders = new LinkedHashMap<>();
+            Map<String, Path> kept = new LinkedHashMap<>();
+            Map<String, Path> began = new LinkedHashMap<>();
+            List<String> begun = new ArrayList<>();
+            for (RecordJournal.Line line : RecordJournal.lines(row.get(InstanceModel.RESTORE_MADE))) {
+                List<String> values = line.values(2);
+                if (FOLDER.equals(line.kind()) && values.size() == 2) {
+                    folders.put(values.get(0), values.get(1));
+                } else if (KEPT_VOLUME.equals(line.kind()) && values.size() == 2) {
+                    kept.put(values.get(0), Path.of(values.get(1)));
+                } else if (BEGAN.equals(line.kind()) && values.size() == 1) {
+                    begun.add(values.getFirst());
+                } else {
+                    throw new IOException("the record of its restore holds a line it cannot read: " + line);
+                }
+            }
+            for (String volume : begun) {
+                Path copy = kept.get(volume);
+                if (copy == null) {
+                    throw new IOException("the replace of named volume " + volume + " began with no whole copy kept");
+                }
+                began.put(volume, copy);
+            }
+            return new Journal(folders, began);
+        }
+    }
+
     /**
      * Records on the app what a restart in the middle of its in-place restore needs: the way back, that the app is
-     * handed back stopped, whether it is started again and the backup taken before.
+     * handed back stopped, whether it is started again, the backup taken before and an empty journal.
+     *
+     * @param wayBack the machine's or named volumes' way back, null for a restore of folders alone
      */
-    private static void beginRestore(int instanceId, @NonNull ReplacedContent content, boolean restart) {
+    private static void beginRestore(int instanceId, @Nullable String wayBack, @Nullable Integer backupBefore,
+                                     boolean restart) {
         Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
-            .assign(InstanceModel.RESTORE_WAY_BACK, content.wayBack())
+            .assign(InstanceModel.RESTORE_WAY_BACK, (Object) wayBack)
             .assign(InstanceModel.RESTORE_SETTLED, InstanceModel.STATUS_STOPPED)
             .assign(InstanceModel.RESTORE_RESTART, restart)
-            .assign(InstanceModel.RESTORE_BACKUP_ID, (Object) content.backupBefore())
+            .assign(InstanceModel.RESTORE_BACKUP_ID, (Object) backupBefore)
             .assign(InstanceModel.RESTORE_PUT_BACK, false)
+            .assign(InstanceModel.RESTORE_MADE, "")
             .updateAll();
     }
 
@@ -726,6 +771,7 @@ public final class InstanceSnapshots {
             .assign(InstanceModel.RESTORE_RESTART, false)
             .assign(InstanceModel.RESTORE_BACKUP_ID, (Object) null)
             .assign(InstanceModel.RESTORE_PUT_BACK, false)
+            .assign(InstanceModel.RESTORE_MADE, (Object) null)
             .updateAll();
     }
 
@@ -735,75 +781,103 @@ public final class InstanceSnapshots {
      * AIDEV-NOTE: English operator diagnostics stored as the error's detail, the Restored.notRestored rule: they name
      * daemon snapshots, controller folders and record codes.
      *
+     * @param wayBack  the machine's or named volumes' way back, null for a restore of folders alone
      * @param machine  whether the way back is a whole machine's daemon-side snapshot, else a folder of cold copies
      * @param folders  the host folders' rollback snapshots that are kept with it, by folder name
      */
-    private static @NonNull String wayBackWords(@NonNull String wayBack, boolean machine,
+    private static @NonNull String wayBackWords(@Nullable String wayBack, boolean machine,
                                                 @Nullable Integer backupBefore, @NonNull Map<String, String> folders) {
-        StringBuilder words = new StringBuilder(machine
-            ? "its way back is the snapshot " + wayBack + " of the machine and of each data disk, kept at its server"
-            : "its way back is the copy of its named volumes from before the restore, one tar per volume, in the"
-                + " folder " + wayBack + " of the controller, kept for a person to put back");
+        List<String> words = new ArrayList<>();
+        if (wayBack != null) {
+            words.add(machine
+                ? "its way back is the snapshot " + wayBack + " of the machine and of each data disk, kept at its server"
+                : "its way back is the copy of its named volumes from before the restore, one tar per volume, in the"
+                    + " folder " + wayBack + " of the controller, kept");
+        }
         if (!folders.isEmpty()) {
-            words.append("; its folders' way back is the rollback snapshot of each, kept: ").append(folders);
+            words.add("its folders' way back is the rollback snapshot of each, kept: " + folders);
         }
         if (backupBefore != null) {
-            words.append("; the backup taken just before the restore is ").append(RecordCodes.codeUnjudged(
+            words.add("the backup taken just before the restore is " + RecordCodes.codeUnjudged(
                 InstanceBackupModel.MODEL_ID, String.valueOf(backupBefore)));
         }
-        return words.toString();
+        return String.join("; ", words);
     }
 
     /**
      * Settles at boot the in-place restore an app records that must be put back: one a restart cut off before it
      * handed the app back, or whose put back failed or was cut off ({@link InstanceModel#RESTORE_PUT_BACK}).
      *
-     * A whole machine with its definition and every data disk returns to its way back, the stand-in and the way back
-     * are removed, the app is handed back as it ran and its history says the restore was undone. A put back that
-     * fails holds the app in error, in words naming the way back, which is kept, and leaves the restore recorded and
-     * marked, so nothing starts it ({@link InstanceOperationGuard#requireOperable}) and the next boot tries again.
-     * Named volumes are never put back by a boot ({@link NamedVolumes} says why): the app is held in error in words
-     * naming their copy, and the restore's record ends.
+     * In one pass its folders return to their rollback snapshots, a whole machine with its definition and every data
+     * disk to its way back, and the named volumes whose replace began to their whole copies; the way back and the
+     * stand-in are removed, the app is handed back as it ran and its history says the restore was undone. A put back
+     * that fails holds the app in error, in words naming every way back, which is kept, and leaves the restore
+     * recorded and marked, so nothing starts it ({@link InstanceOperationGuard#requireOperable}) and the next boot
+     * tries again.
      *
      * @return whether the app now stands as it was before the restore, running if it ran
      */
     static boolean settleInterruptedRestore(@NonNull InstanceService instances, @NonNull Resolved resolved) {
         Row row = resolved.row();
-        String wayBack = Objects.requireNonNull(row.get(InstanceModel.RESTORE_WAY_BACK));
+        String wayBack = row.get(InstanceModel.RESTORE_WAY_BACK);
         int instanceId = row.get(InstanceModel.ID);
         String name = String.valueOf((Object) row.get(InstanceModel.NAME));
         String settled = Objects.requireNonNullElse(row.get(InstanceModel.RESTORE_SETTLED),
             InstanceModel.STATUS_STOPPED);
         boolean restart = Boolean.TRUE.equals(row.get(InstanceModel.RESTORE_RESTART));
         Integer backupBefore = row.get(InstanceModel.RESTORE_BACKUP_ID);
-        InstanceSpec spec = resolved.spec();
-        if (!(resolved.runtime() instanceof NativeSnapshotSupport support)) {
-            InstanceOperationGuard.stampError(instances.leases(), instanceId, resolved.serverId(), name,
-                HohenheimActivityAction.WORKLOAD_RESTORE_STRANDED, wayBackWords(wayBack, false, backupBefore,
-                    Map.of()) + " - a restart of Hohenheim cut off the restore before it ended");
-            endRestore(instanceId);
-            Blast.log("SNAPSHOT: the interrupted restore of", name, "is held in error; its named volumes' way back is",
-                wayBack);
-            return false;
-        }
+        String serverName = HostModel.nameOf(resolved.serverId());
+        boolean machine = resolved.runtime() instanceof NativeSnapshotSupport;
+        Map<String, String> folders = Map.of();
         markPutBack(instanceId, true);
         try {
-            support.returnTo(spec, wayBack);
+            Journal journal = Journal.of(row);
+            folders = journal.folders();
+            InstanceVolumes.RollbackPoint.recorded(instanceId, serverName, folders).putBack();
+            if (wayBack != null && resolved.runtime() instanceof NativeSnapshotSupport support) {
+                support.returnTo(resolved.spec(), wayBack);
+            } else if (!journal.began().isEmpty()) {
+                putBackNamed(instances, instanceId, journal.began());
+            }
         } catch (IOException | RuntimeException notPutBack) {
             InstanceOperationGuard.stampError(instances.leases(), instanceId, resolved.serverId(), name,
-                HohenheimActivityAction.WORKLOAD_RESTORE_STRANDED, wayBackWords(wayBack, true, backupBefore, Map.of())
-                    + " - " + HohenheimViolations.reasonOf(notPutBack));
+                HohenheimActivityAction.WORKLOAD_RESTORE_STRANDED, wayBackWords(wayBack, machine, backupBefore,
+                    folders) + " - " + HohenheimViolations.reasonOf(notPutBack));
             Blast.log("SNAPSHOT: could not put back the interrupted restore of", name, "- way back", wayBack,
-                "kept, tried again at the next start -", notPutBack.getMessage());
+                folders, "kept, tried again at the next start -", notPutBack.getMessage());
             return false;
         }
-        forgetQuietly(support, spec, wayBack);
+        forgetRecorded(resolved, wayBack, folders);
         endRestore(instanceId);
         InstanceOperationGuard.stampSettled(instances.leases(), instanceId, resolved.serverId(), settled, name);
         History.event(Models.get(InstanceModel.class), instanceId,
             Change.fact(HohenheimActivityAction.RESTORE_UNDONE, Map.of()));
         Blast.log("SNAPSHOT: put back the interrupted restore of", name, "->", settled);
         return !restart || startAfterRestore(instances, resolved);
+    }
+
+    /** Puts the named volumes whose replace began back from their whole copies, the container made again for them. */
+    private static void putBackNamed(@NonNull InstanceService instances, int instanceId,
+                                     @NonNull Map<String, Path> began) throws IOException {
+        // Read BEFORE resolve derives the environment (InstanceDatabaseLinks.credentialGenerations says why).
+        Map<Integer, Integer> credentials = InstanceDatabaseLinks.credentialGenerations(instanceId);
+        Resolved current = instances.resolve(instanceId);
+        replaceNamed(instances, current, requireSupport(current), PortPublications.ensureClaimed(current, instanceId),
+            logicalVolumes(current), began, credentials);
+    }
+
+    /** Lets go of a restore's way back and its folders' rollback snapshots; a failure is logged, never thrown. */
+    private static void forgetRecorded(@NonNull Resolved resolved, @Nullable String wayBack,
+                                       @NonNull Map<String, String> folders) {
+        if (wayBack != null) {
+            if (resolved.runtime() instanceof NativeSnapshotSupport support) {
+                forgetQuietly(support, resolved.spec(), wayBack);
+            } else {
+                FileTrees.deleteQuietly(Path.of(wayBack));
+            }
+        }
+        InstanceVolumes.RollbackPoint.recorded(resolved.row().get(InstanceModel.ID),
+            HostModel.nameOf(resolved.serverId()), folders).close();
     }
 
     /**
@@ -816,13 +890,15 @@ public final class InstanceSnapshots {
      */
     static boolean endHandedBack(@NonNull InstanceService instances, @NonNull Resolved resolved) {
         Row row = resolved.row();
-        String wayBack = Objects.requireNonNull(row.get(InstanceModel.RESTORE_WAY_BACK));
         boolean restart = Boolean.TRUE.equals(row.get(InstanceModel.RESTORE_RESTART));
-        if (resolved.runtime() instanceof NativeSnapshotSupport support) {
-            forgetQuietly(support, resolved.spec(), wayBack);
-        } else {
-            FileTrees.deleteQuietly(Path.of(wayBack));
+        Map<String, String> folders = Map.of();
+        try {
+            folders = Journal.of(row).folders();
+        } catch (IOException unread) {
+            Blast.log("SNAPSHOT: the restore journal of", row.get(InstanceModel.NAME), "could not be read, its"
+                + " folders' rollback snapshots stay -", unread.getMessage());
         }
+        forgetRecorded(resolved, row.get(InstanceModel.RESTORE_WAY_BACK), folders);
         endRestore(row.get(InstanceModel.ID));
         return !restart || !InstanceModel.STATUS_STOPPED.equals(row.get(InstanceModel.STATUS))
             || startAfterRestore(instances, resolved);
@@ -874,12 +950,19 @@ public final class InstanceSnapshots {
      * naming them, nothing starts it, and a machine's record stays marked to put back, which the next boot tries
      * again (settleInterruptedRestore). The mark is set before every put back begins, so a restart in the middle of
      * one is that same case.
+     * AIDEV-NOTE: the folders' rollback snapshots are the restore's journal too (G4, 2026-12-04: a restart put the
+     * machine back and left the folders from the backup), written right after they are taken and before any folder
+     * is replaced, so a boot puts them back with the machine in one pass. A restart between a snapshot and its line
+     * leaves that snapshot unnamed at its host; nothing was replaced by then.
      *
-     * @param content what is replaced beside the folders, null for folders alone
+     * @param content      what is replaced beside the folders, null for folders alone
+     * @param backupBefore the backup taken of the app just before, named when its way back cannot be put back; null
+     *                     for a snapshot's restore
      */
     private static void replaceInPlace(@NonNull InstanceService instances, @NonNull Resolved resolved,
                                        @Nullable ReplacedContent content, @NonNull Map<String, Path> hostTars,
-                                       @NonNull Map<String, String> hostSnapshots, boolean wasRunning) {
+                                       @NonNull Map<String, String> hostSnapshots, boolean wasRunning,
+                                       @Nullable Integer backupBefore) {
         int instanceId = resolved.row().get(InstanceModel.ID);
         String serverName = HostModel.nameOf(resolved.serverId());
         Set<String> folders = new LinkedHashSet<>(hostTars.keySet());
@@ -895,9 +978,7 @@ public final class InstanceSnapshots {
             spec = claimed;
             // Recorded before the window stops anything: a restart from here on finds what to put back
             // (settleInterruptedRestore), or, once the app is handed back, that its restore stands (endHandedBack).
-            if (content != null) {
-                beginRestore(instanceId, content, wasRunning);
-            }
+            beginRestore(instanceId, content == null ? null : content.wayBack(), backupBefore, wasRunning);
             // Handed back stopped either way: a running app is started again below, a stopped one stays as it was. The
             // record's own status is no source for it, since the fresh backup's window may still be settling it
             // (a stopped app was once handed back "capturing", 2026-12-04), exactly as a capture hands back by the
@@ -908,6 +989,8 @@ public final class InstanceSnapshots {
                         InstanceModel.STATUS_STOPPED, false, InstanceMaintenanceWindow.Failure.HAND_BACK),
                     () -> {
                         point[0] = InstanceVolumes.RollbackPoint.take(instanceId, serverName, folders);
+                        point[0].snapshots().forEach((folder, snapshot) -> RecordJournal.append(instanceId,
+                            InstanceModel.RESTORE_MADE, FOLDER, folder, snapshot));
                         if (content != null) {
                             content.keep(claimed);
                         }
@@ -922,7 +1005,7 @@ public final class InstanceSnapshots {
             } catch (IOException | RuntimeException failed) {
                 if (replacing[0] && !putBack(resolved, claimed, point[0], content, failed)) {
                     stranded = true;
-                    throw held(instances, resolved, point[0], content, failed);
+                    throw held(instances, resolved, point[0], content, backupBefore, failed);
                 }
                 if (wasRunning) {
                     // The window's end may be what failed (its settled stamp): settled once more, so the start below
@@ -947,7 +1030,7 @@ public final class InstanceSnapshots {
                 } catch (RuntimeException notStarted) {
                     if (!putBack(resolved, claimed, point[0], content, notStarted)) {
                         stranded = true;
-                        throw held(instances, resolved, point[0], content, notStarted);
+                        throw held(instances, resolved, point[0], content, backupBefore, notStarted);
                     }
                     startAgain(instances, instanceId, notStarted);
                     throw HohenheimViolations.instanceRefusal("instance_restore_undone", resolved.row(), notStarted);
@@ -966,12 +1049,10 @@ public final class InstanceSnapshots {
                 if (point[0] != null) {
                     point[0].close();
                 }
-                if (content != null) {
-                    if (spec != null) {
-                        content.forget(spec);
-                    }
-                    endRestore(instanceId);
+                if (content != null && spec != null) {
+                    content.forget(spec);
                 }
+                endRestore(instanceId);
             }
         }
     }
@@ -1002,16 +1083,14 @@ public final class InstanceSnapshots {
                                    @NonNull Throwable failure) {
         int instanceId = resolved.row().get(InstanceModel.ID);
         try {
-            if (content != null) {
-                markPutBack(instanceId, true);
-            }
+            markPutBack(instanceId, true);
             if (point != null) {
                 point.putBack();
             }
             if (content != null) {
                 content.putBack(spec);
-                markPutBack(instanceId, false);
             }
+            markPutBack(instanceId, false);
             return true;
         } catch (IOException | RuntimeException notPutBack) {
             failure.addSuppressed(notPutBack);
@@ -1022,30 +1101,25 @@ public final class InstanceSnapshots {
     }
 
     /**
-     * Holds the app in error after its put back failed, in words naming its way back, which stays: a machine's record
-     * stays marked to put back, so nothing starts it and the next boot tries again; named volumes' restore record
-     * ends, their copy named for a person to put back ({@link NamedVolumes} says why).
+     * Holds the app in error after its put back failed, in words naming every way back, which stays with the
+     * restore's record, marked to put back, so nothing starts it and the next boot tries again.
      *
      * @return the refusal the restore answers with
      */
     private static @NonNull Violations held(@NonNull InstanceService instances, @NonNull Resolved resolved,
                                             InstanceVolumes.@Nullable RollbackPoint point,
-                                            @Nullable ReplacedContent content, @NonNull Throwable failed) {
+                                            @Nullable ReplacedContent content, @Nullable Integer backupBefore,
+                                            @NonNull Throwable failed) {
         int instanceId = resolved.row().get(InstanceModel.ID);
         Map<String, String> folders = point == null ? Map.of() : point.snapshots();
-        String words = content == null
-            ? "its folders' way back is the rollback snapshot of each, kept: " + folders
-            : wayBackWords(content.wayBack(), content instanceof MachineContent, content.backupBefore(), folders);
-        if (content instanceof NamedVolumes) {
-            endRestore(instanceId);
-        } else if (content != null) {
-            // Marked once more: a put back whose own mark failed must still be retried, never taken for one that
-            // handed the app back (endHandedBack would let go of the way back and start the app).
-            try {
-                markPutBack(instanceId, true);
-            } catch (RuntimeException unmarked) {
-                failed.addSuppressed(unmarked);
-            }
+        String words = wayBackWords(content == null ? null : content.wayBack(), content instanceof MachineContent,
+            backupBefore, folders);
+        // Marked once more: a put back whose own mark failed must still be retried, never taken for one that handed
+        // the app back (endHandedBack would let go of the way back and start the app).
+        try {
+            markPutBack(instanceId, true);
+        } catch (RuntimeException unmarked) {
+            failed.addSuppressed(unmarked);
         }
         try {
             InstanceOperationGuard.stampError(instances.leases(), instanceId, resolved.serverId(),

@@ -14,7 +14,8 @@ import org.checkerframework.checker.nullness.qual.NonNull;
  * (instances.restore_way_back, restore_settled, restore_restart, restore_backup_id, restore_put_back), and a new app
  * whether it is still landing and what a copy made at its server (instances.landing, landing_made), so a restart puts
  * the guest back or takes back exactly what the half-made app made; null and false outside one, so nothing stored
- * changes, and down() drops the seven.
+ * changes, and down() drops the seven. The folders and named volumes an in-place restore replaces beside the machine
+ * keep their way back in the same journal (instances.restore_made, 2026-12-04, G4), null outside one.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -39,10 +40,15 @@ public final class M022_GuestRestoreJournal extends HohenheimMigration {
             table.addColumn("landing", ColumnType.BOOLEAN, column -> column.nullable(true).defaultValue(false));
             table.addColumn("landing_made", ColumnType.TEXT, column -> column.nullable(true));
         });
+        // The folders and named volumes an in-place restore replaces keep their way back in its journal (G4).
+        builder.alterTable("instances", table -> table.addColumn("restore_made", ColumnType.TEXT,
+            column -> column.nullable(true)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // The folders and named volumes an in-place restore replaces keep their way back in its journal (G4).
+        builder.alterTable("instances", table -> table.dropColumn("restore_made"));
         // An in-place restore and a new app a restore or a copy makes survive a restart (2026-12-04).
         builder.alterTable("instances", table -> {
             table.dropColumn("landing_made");

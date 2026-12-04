@@ -124,6 +124,12 @@ public final class FakeIncusTransport implements IncusTransport {
     /** Makes the next custom volume copy fail after the daemon made its volume, as a copy cut off part-way leaves it. */
     public volatile boolean failNextVolumeCopy;
 
+    /**
+     * Consumed by the next instance create or copy: another takes its name just before the request lands, and the
+     * daemon answers as Incus 7.3 does (measured on Daystrom 2026-12-04), at once, error_code 500, making nothing.
+     */
+    public volatile Map<String, Object> takesNextCreateName;
+
     /** Every custom volume copy asked, as "pool: source -> target". */
     public final List<String> volumeCopies = new ArrayList<>();
 
@@ -276,6 +282,13 @@ public final class FakeIncusTransport implements IncusTransport {
                 if ("DELETE".equals(method)) {
                     return volumes.remove(name) == null ? notFound("Storage volume not found") : sync(Map.of());
                 }
+                if ("PUT".equals(method) && volumes.containsKey(name)) {
+                    // A volume's writable keys replaced, as a re-attribution of a copied volume writes them.
+                    Map<String, Object> volume = new LinkedHashMap<>(volumes.get(name));
+                    volume.putAll(parse(jsonBody));
+                    volumes.put(name, volume);
+                    return sync(Map.of());
+                }
             }
             if ("POST".equals(method) && below.equals("/volumes/custom")) {
                 Map<String, Object> body = new LinkedHashMap<>(parse(jsonBody));
@@ -342,6 +355,13 @@ public final class FakeIncusTransport implements IncusTransport {
             }
             Map<String, Object> body = parse(jsonBody);
             this.lastCreateBody = body;
+            Map<String, Object> raced = this.takesNextCreateName;
+            if (raced != null) {
+                this.takesNextCreateName = null;
+                String asked = String.valueOf(body.get("name"));
+                this.instances.put(asked, raced);
+                return error(500, "Instance \"" + asked + "\" already exists");
+            }
             Map<String, Object> stored = new LinkedHashMap<>(body);
             stored.put("architecture", "x86_64");
             stored.put("ephemeral", false);

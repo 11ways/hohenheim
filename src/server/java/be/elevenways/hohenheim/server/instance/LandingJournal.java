@@ -1,7 +1,11 @@
 package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.server.backup.BackupManifest;
 import be.elevenways.hohenheim.server.instance.InstanceService.Resolved;
+import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
+import be.elevenways.hohenheim.server.runtime.LandingCreateSupport;
+import be.elevenways.hohenheim.server.runtime.LandingSupport;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -10,17 +14,20 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 
 /**
- * What a landing copy made at its server, kept on its new record as it makes it ({@link InstanceModel#LANDING_MADE}),
- * so its take-back, in process and at boot, removes exactly that and never a workload or volume it found there.
+ * What a new app's landing (a copy, a restore to a new app) made at its server, kept on its new record as it makes it
+ * ({@link InstanceModel#LANDING_MADE}), so its take-back, in process and at boot, removes exactly that and never a
+ * workload or volume it found there.
  *
  * AIDEV-NOTE: a record whose journal is begun is taken back by it alone (InstanceService.destroy): the ordinary
- * destroy's walk over the handle and the device rows would remove a stranger that held a name before the copy (R2/R3,
- * 2026-12-04: a refused copy destroyed the instance at its handle, and failed at every boot on a foreign volume). One
- * line per object, "workload HANDLE" or "volume POOL NAME"; Incus names hold no spaces. A line of another shape fails
- * the take-back closed: nothing is removed and the record stays.
+ * destroy's walk over the handle and the device rows would remove a stranger that held a name before the landing
+ * (R2/R3, 2026-12-04: a refused copy destroyed the instance at its handle, and failed at every boot on a foreign
+ * volume; G2: a restore to a new app did the same). Lines in RecordJournal's format, "workload HANDLE",
+ * "volume POOL NAME", or "volume NAME" for a volume of no pool. A line of another shape fails the take-back closed:
+ * nothing is removed and the record stays. A move's arrival and an application's restore keep no journal: the first
+ * is another lane's subject; the second lands its releases through ApplicationReleases, whose destroy removes them by
+ * their own records.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -43,45 +50,72 @@ final class LandingJournal {
         return row.get(InstanceModel.LANDING_MADE) != null;
     }
 
+    /**
+     * @param payload the backup payload the landing restores ({@link BackupManifest#payload()})
+     * @return whether {@code runtime} lands that payload noting what it makes: a whole machine's import, or a volume
+     *         lane's create
+     */
+    static boolean lands(@NonNull InstanceRuntime runtime, @NonNull String payload) {
+        return BackupManifest.PAYLOAD_INSTANCE_EXPORT.equals(payload) ? runtime instanceof NativeSnapshotSupport
+            : runtime instanceof LandingCreateSupport;
+    }
+
     /** Ends the journal of a record that landed: from then on it is an ordinary app. */
     static void end(int instanceId) {
         Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
             .assign(InstanceModel.LANDING_MADE, (Object) null).updateAll();
     }
 
-    /** @return the notes a copy writes onto the record {@code instanceId}, each kept before it returns */
-    static NativeSnapshotSupport.@NonNull Made noting(int instanceId) {
-        return new NativeSnapshotSupport.Made() {
+    /** @return the notes a landing writes onto the record {@code row}, each kept before it returns */
+    static LandingSupport.@NonNull Made noting(@NonNull Row row) {
+        if (!journaled(row)) {
+            return LandingSupport.Made.UNNOTED;
+        }
+        int instanceId = row.get(InstanceModel.ID);
+        return new LandingSupport.Made() {
             @Override
             public void workload(@NonNull String handle) {
-                append(instanceId, WORKLOAD + " " + handle);
+                RecordJournal.append(instanceId, InstanceModel.LANDING_MADE, WORKLOAD, handle);
             }
 
             @Override
-            public void volume(NativeSnapshotSupport.@NonNull MadeVolume volume) {
-                append(instanceId, VOLUME + " " + volume.pool() + " " + volume.name());
+            public void volume(LandingSupport.@NonNull MadeVolume volume) {
+                RecordJournal.append(instanceId, InstanceModel.LANDING_MADE, VOLUME, words(volume));
+            }
+
+            @Override
+            public void notWorkload(@NonNull String handle) {
+                RecordJournal.withdraw(instanceId, InstanceModel.LANDING_MADE, WORKLOAD, handle);
+            }
+
+            @Override
+            public void notVolume(LandingSupport.@NonNull MadeVolume volume) {
+                RecordJournal.withdraw(instanceId, InstanceModel.LANDING_MADE, VOLUME, words(volume));
             }
         };
+    }
+
+    private static @NonNull String words(LandingSupport.@NonNull MadeVolume volume) {
+        return volume.pool() == null ? volume.name() : volume.pool() + " " + volume.name();
     }
 
     /**
      * Removes at the server exactly what the record's journal names.
      *
-     * @throws IOException when its server cannot copy machines any more, a line cannot be read, or the daemon refuses
+     * @throws IOException when its server cannot take a landing back any more, a line cannot be read, or the daemon
+     *                     refuses
      */
     static void takeBack(@NonNull Resolved resolved) throws IOException {
-        String journal = String.valueOf((Object) resolved.row().get(InstanceModel.LANDING_MADE));
+        String journal = resolved.row().get(InstanceModel.LANDING_MADE);
         String workload = null;
-        List<NativeSnapshotSupport.MadeVolume> volumes = new ArrayList<>();
-        for (String line : journal.split("\n")) {
-            if (line.isEmpty()) {
-                continue;
-            }
-            String[] parts = line.split(" ");
-            if (parts.length == 2 && WORKLOAD.equals(parts[0])) {
-                workload = parts[1];
-            } else if (parts.length == 3 && VOLUME.equals(parts[0])) {
-                volumes.add(new NativeSnapshotSupport.MadeVolume(parts[1], parts[2]));
+        List<LandingSupport.MadeVolume> volumes = new ArrayList<>();
+        for (RecordJournal.Line line : RecordJournal.lines(journal)) {
+            List<String> values = line.values(2);
+            if (WORKLOAD.equals(line.kind()) && values.size() == 1) {
+                workload = values.getFirst();
+            } else if (VOLUME.equals(line.kind()) && !values.isEmpty()) {
+                volumes.add(values.size() == 1 ? new LandingSupport.MadeVolume(null, values.getFirst())
+                    : new LandingSupport.MadeVolume(values.get(0), values.get(1)));
             } else {
                 throw new IOException("The record of what app " + resolved.row().get(InstanceModel.ID)
                     + " made holds a line it cannot read, so nothing was taken back: " + line);
@@ -90,17 +124,10 @@ final class LandingJournal {
         if (workload == null && volumes.isEmpty()) {
             return;
         }
-        if (!(resolved.runtime() instanceof NativeSnapshotSupport support)) {
-            throw new IOException("The server of app " + resolved.row().get(InstanceModel.ID) + " no longer copies"
-                + " machines, so what its copy made there was not taken back: " + journal);
+        if (!(resolved.runtime() instanceof LandingSupport support)) {
+            throw new IOException("The server of app " + resolved.row().get(InstanceModel.ID) + " no longer takes"
+                + " back what a landing made, so what it made there was not taken back: " + journal);
         }
         support.takeBack(workload, volumes);
-    }
-
-    private static void append(int instanceId, @NonNull String line) {
-        Row row = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(instanceId)).first();
-        String journal = row == null ? "" : Objects.requireNonNullElse(row.get(InstanceModel.LANDING_MADE), "");
-        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
-            .assign(InstanceModel.LANDING_MADE, journal.isEmpty() ? line : journal + "\n" + line).updateAll();
     }
 }

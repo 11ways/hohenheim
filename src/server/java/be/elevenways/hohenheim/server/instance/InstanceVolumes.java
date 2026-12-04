@@ -1064,6 +1064,18 @@ public final class InstanceVolumes {
         }
 
         /**
+         * The point a restore recorded ({@link #snapshots}), to put back or remove after a restart.
+         *
+         * @param snapshots folder name to the host path of its rollback snapshot
+         */
+        public static @NonNull RollbackPoint recorded(int ownerInstanceId, @NonNull String serverName,
+                                                      @NonNull Map<String, String> snapshots) {
+            RollbackPoint point = new RollbackPoint(ownerInstanceId, serverName);
+            point.snapshots.putAll(snapshots);
+            return point;
+        }
+
+        /**
          * Snapshots each named folder that exists as a declared volume of the owner.
          *
          * @throws Violations naming the folder the host could not snapshot; the ones before it are removed

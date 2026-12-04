@@ -56,6 +56,7 @@ import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.hohenheim.server.runtime.ImageIdentity;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
+import be.elevenways.hohenheim.server.runtime.LandingCreateSupport;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.hohenheim.server.runtime.VolumeSnapshotSupport;
 import be.elevenways.hohenheim.server.runtime.PortPublication;
@@ -1295,6 +1296,12 @@ public final class InstanceBackups {
         // The columns beside name, kind, settings and host are set before the save (copyRecord's AIDEV-NOTE says why).
         Row record = copyRecord(name, manifest.kind(), ports, serverId, runtimeImageId, templateId, profile,
             tenant == null ? null : tenant.environmentId(), sourceId, notRestored);
+        // A landing of its own takes itself back by what it notes it makes (LandingJournal), never by the ordinary
+        // destroy, which removes whatever holds its handle; a move's arrival and an application's restore keep none.
+        if (moved == null && !application && LandingJournal.lands(
+                InstanceService.runtimeFor(restoredKind, HostModel.nameOf(serverId)), manifest.payload())) {
+            LandingJournal.begin(record);
+        }
         String[] taken = {null};
         if (moved == null) {
             saveLanding(record);
@@ -1482,8 +1489,9 @@ public final class InstanceBackups {
     }
 
     /**
-     * Take back what a failed restore-to-new made, through the ordinary destroy: the workload, the volumes its device
-     * rows name and the record (its quota reservation with it).
+     * Take back what a failed restore-to-new or copy made: by its journal when it keeps one (LandingJournal), else
+     * through the ordinary destroy (the workload, the volumes its device rows name); its folders and its record (its
+     * quota reservation with it) either way.
      *
      * AIDEV-NOTE: decided in round r2p: a failed restore leaves nothing behind. The record it made never ran, so held
      * in error it only offered Restart over a workload that was never whole; the refusal the restore answers with is
@@ -1807,14 +1815,24 @@ public final class InstanceBackups {
             InstanceSpec spec = resolved.spec().withDataDisksGb(diskSizes).withPreallocatedPorts(
                 PortPublications.reserve(newId, resolved.serverId(), resolved.spec().publications()));
             InstanceDevices.recordImportedDevices(newId,
-                nativeSupport.importBackup(spec, export, disks, manifest.mayCarryExtraNics()));
+                nativeSupport.importBackup(spec, export, disks, manifest.mayCarryExtraNics(),
+                    LandingJournal.noting(resolved.row())));
         } else {
             VolumeSnapshotSupport support = InstanceSnapshots.requireSupport(resolved);
             Map<String, String> volumes = InstanceSnapshots.daemonRestoreTargets(resolved);
             // Its host ports claimed as a deploy claims them: the container it lands in publishes what it declares,
             // and the deploy that starts it reuses these claims.
             InstanceSpec spec = PortPublications.ensureClaimed(resolved, newId);
-            resolved.runtime().create(spec);
+            if (LandingJournal.journaled(resolved.row())) {
+                // A landing of its own creates only under names nothing holds, noting what it makes.
+                if (!(resolved.runtime() instanceof LandingCreateSupport landing)) {
+                    throw new IOException("The server of app " + newId + " no longer lands a new workload it can"
+                        + " take back");
+                }
+                landing.createLanding(spec, LandingJournal.noting(resolved.row()));
+            } else {
+                resolved.runtime().create(spec);
+            }
             InstanceDatabaseLinks.stampDeployed(credentials);
             Map<String, Path> tars = BackupArchive.extractVolumes(opened,
                 staging.resolve("volumes"));

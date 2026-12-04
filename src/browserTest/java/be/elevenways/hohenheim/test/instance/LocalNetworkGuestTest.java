@@ -18,6 +18,7 @@ import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.IncusWorkloadType;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
+import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.hohenheim.server.runtime.PortPublication;
 import be.elevenways.hohenheim.server.security.NftRunner;
 import be.elevenways.hohenheim.server.security.TenantNetworkRanges;
@@ -253,7 +254,8 @@ class LocalNetworkGuestTest extends HohenheimTestBase {
         try {
             FakeIncusTransport destination = daemonWith("eno1", "physical", false, "up");
             InstanceSpec copy = lanSpec(PREFIX + "copy", null);
-            runtime(destination, "eno1").importBackup(copy, exported, Map.of(), true);
+            runtime(destination, "eno1").importBackup(copy, exported, Map.of(), true,
+                NativeSnapshotSupport.Made.UNNOTED);
             assertThat(devicesOf(destination, copy.handle()).get(IncusNetworkPolicy.NIC))
                 .as("step 5: the copy's eth0 is macvlan on the destination's parent")
                 .isEqualTo(Map.of("type", "nic", "nictype", "macvlan", "parent", "eno1"));
@@ -270,7 +272,8 @@ class LocalNetworkGuestTest extends HohenheimTestBase {
             Files.writeString(exported, Json.stringify(hiddenSource.instances.get(hidden.handle())));
             FakeIncusTransport lanDestination = daemonWith("eno1", "physical", false, "up");
             InstanceSpec turned = lanSpec(PREFIX + "turned", null);
-            runtime(lanDestination, "eno1").importBackup(turned, exported, Map.of(), false);
+            runtime(lanDestination, "eno1").importBackup(turned, exported, Map.of(), false,
+                NativeSnapshotSupport.Made.UNNOTED);
             assertThat(devicesOf(lanDestination, turned.handle()).get(IncusNetworkPolicy.NIC))
                 .as("step 6: the hidden export lands as a LAN guest")
                 .isEqualTo(Map.of("type", "nic", "nictype", "macvlan", "parent", "eno1"));
@@ -283,7 +286,8 @@ class LocalNetworkGuestTest extends HohenheimTestBase {
             InstanceSpec rehidden = InstanceSpec.builder(PREFIX + "rehidden", "debian/12/cloud",
                     ResourceLimits.none(), new ContainerHardening.Profile("fake", List.of()),
                     OwnerLabels.of(InstanceModel.MODEL_ID, 4712)).build();
-            runtime(hiddenDestination, null).importBackup(rehidden, exported, Map.of(), true);
+            runtime(hiddenDestination, null).importBackup(rehidden, exported, Map.of(), true,
+                NativeSnapshotSupport.Made.UNNOTED);
             Map<?, ?> rehiddenNic = (Map<?, ?>) devicesOf(hiddenDestination, rehidden.handle())
                 .get(IncusNetworkPolicy.NIC);
             assertThat(rehiddenNic.keySet().stream().map(String::valueOf).toList())

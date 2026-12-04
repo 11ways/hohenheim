@@ -1017,9 +1017,10 @@ public final class IncusInstanceRuntime
 
     @Override
     public @NonNull List<ImportedDevice> importBackup(@NonNull InstanceSpec spec, @NonNull Path archive,
-                                                      @NonNull Map<String, Path> disks, boolean extraNics)
+                                                      @NonNull Map<String, Path> disks, boolean extraNics,
+                                                      @NonNull Made made)
             throws IOException {
-        return this.archive.importBackup(spec, archive, disks, extraNics);
+        return this.archive.importBackup(spec, archive, disks, extraNics, made);
     }
 
     @Override

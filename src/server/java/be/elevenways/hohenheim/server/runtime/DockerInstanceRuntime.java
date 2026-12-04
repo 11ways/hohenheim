@@ -77,7 +77,8 @@ public final class DockerInstanceRuntime
         implements InstanceRuntime, VolumeSnapshotSupport, WorkloadAttribution,
                    FileStagingSupport, InstallSupport, PreDeploySupport,
                    ConsoleStreamSupport, LinkNetworkSupport, InstanceFileSupport,
-                   StatsStreamSupport, ExecSupport, PtySupport, FolderFirstUseSupport, CreatedBindingSupport {
+                   StatsStreamSupport, ExecSupport, PtySupport, FolderFirstUseSupport, CreatedBindingSupport,
+                   LandingCreateSupport {
 
     private final @NonNull DockerClient docker;
     private final @NonNull WorkloadNetworkPolicy policy;
@@ -271,6 +272,64 @@ public final class DockerInstanceRuntime
         // die with the workload -- unlike a named volume, there is nothing in them to lose.
         if (this.posture == NetworkPosture.PRIVATE) {
             WorkloadNetworks.teardown(this.docker, this.policy, handle);
+        }
+    }
+
+    // -- LandingCreateSupport -------------------------------------------------
+
+    /**
+     * AIDEV-NOTE: never over a container this record's labels name either, which {@link #create} would replace: a
+     * new app's handle held at all is a stranger's. Docker mints a named volume a container mounts and silently reuses
+     * one that exists, so a volume another makes between this look and the create is reused and noted as made: the
+     * one window this lane cannot close. A container name taken in that window answers 409, made nothing, and its
+     * notes are withdrawn.
+     */
+    @Override
+    public @NonNull String createLanding(@NonNull InstanceSpec spec, @NonNull Made made) throws IOException {
+        if (claimOf(spec) != WorkloadClaim.ABSENT) {
+            throw new IOException("Container '" + spec.handle() + "' already exists at the server and was left as it"
+                + " is; a restore lands only as a new one");
+        }
+        List<MadeVolume> volumes = new ArrayList<>();
+        for (String volume : spec.volumes().keySet()) {
+            try {
+                this.docker.inspectVolume(volume);
+                throw new IOException("Volume '" + volume + "' already exists at the server and was left as it is;"
+                    + " a restore lands only on volumes it creates");
+            } catch (DockerClient.ApiException absent) {
+                if (!absent.isNotFound()) {
+                    throw absent;
+                }
+            }
+            volumes.add(new MadeVolume(null, volume));
+        }
+        volumes.forEach(made::volume);
+        made.workload(spec.handle());
+        try {
+            return create(spec);
+        } catch (DockerClient.ApiException refused) {
+            if (refused.status() == 409) {
+                made.notWorkload(spec.handle());
+                volumes.forEach(made::notVolume);
+            }
+            throw refused;
+        }
+    }
+
+    /** The workload first, as a destroy removes it: a volume in use is refused by the daemon. */
+    @Override
+    public void takeBack(@Nullable String workload, @NonNull List<MadeVolume> volumes) throws IOException {
+        if (workload != null) {
+            destroy(workload);
+        }
+        for (MadeVolume volume : volumes) {
+            try {
+                this.docker.removeVolume(volume.name(), false);
+            } catch (DockerClient.ApiException e) {
+                if (!e.isNotFound()) {
+                    throw e;
+                }
+            }
         }
     }
 

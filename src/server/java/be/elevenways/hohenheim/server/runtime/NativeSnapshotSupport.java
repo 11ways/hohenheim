@@ -24,7 +24,7 @@ import java.util.Map;
  * LXD/Incus/Proxmox nightly-snapshot semantic. That difference is this interface's
  * declared contract, not a per-call option.
  */
-public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentitySupport {
+public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentitySupport, LandingSupport {
 
     /**
      * Create the named daemon-side snapshot of the instance (running or stopped).
@@ -112,11 +112,14 @@ public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentit
      * @param extraNics whether the definition may carry an extra network interface: the controller's shared objects
      *                  it names (the extra-NIC bridge) are ensured on this daemon before the import, as attach and
      *                  deploy ensure them, because the daemon validates every device while it creates the instance
+     * @param made      notes each volume the import lands and the instance before it is asked for, as a copy's
+     *                  ({@link LandingSupport}); a handle or volume name something holds refuses the import first
      * @return the devices the imported definition carries that Hohenheim models as device rows, in definition order
      *         (empty for none): the export keeps them, so the new record's rows are written from this answer
      */
     @NonNull List<ImportedDevice> importBackup(@NonNull InstanceSpec spec, @NonNull Path archive,
-                                               @NonNull Map<String, Path> disks, boolean extraNics)
+                                               @NonNull Map<String, Path> disks, boolean extraNics,
+                                               @NonNull Made made)
         throws IOException;
 
     /**
@@ -161,10 +164,9 @@ public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentit
      * Copy the workload {@code source} runs, running or not, as a NEW stopped workload under {@code spec}: its
      * machine and data disks copied by the pool, attributed to {@code spec}, with its own MAC and address.
      *
-     * AIDEV-NOTE: the copy lands only under names nothing holds and notes each in {@code made} once it found the name
-     * free, BEFORE the request that makes it: a copy cut off at any point has noted everything it may have made, and
-     * nothing it found there before. It removes nothing itself when it fails; the caller takes back exactly what was
-     * noted ({@link #takeBack}), in process and at boot alike.
+     * AIDEV-NOTE: the copy lands only under names nothing holds and notes each in {@code made} as a landing does
+     * ({@link LandingSupport}). It removes nothing itself when it fails; the caller takes back exactly what was noted
+     * ({@link #takeBack}), in process and at boot alike.
      *
      * @param extraNics whether the source carries an extra network interface, whose shared bridge is ensured first
      * @return the devices the copy's definition carries that Hohenheim models as device rows, as {@link #importBackup}
@@ -173,24 +175,4 @@ public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentit
      */
     @NonNull List<ImportedDevice> copyFrom(@NonNull InstanceSpec source, @NonNull InstanceSpec spec, boolean extraNics,
                                            @NonNull Made made) throws IOException;
-
-    /**
-     * Remove the workload and the volumes a copy noted it made ({@link #copyFrom}), and nothing else; observed-absent
-     * is success.
-     *
-     * @param workload the workload's handle, null when the copy never asked for it
-     */
-    void takeBack(@Nullable String workload, @NonNull List<MadeVolume> volumes) throws IOException;
-
-    /** Notes what a copy makes at the daemon, each before the request that makes it. */
-    interface Made {
-
-        void workload(@NonNull String handle);
-
-        void volume(@NonNull MadeVolume volume);
-    }
-
-    /** A custom volume a copy made, in its pool. */
-    record MadeVolume(@NonNull String pool, @NonNull String name) {
-    }
 }

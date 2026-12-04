@@ -1400,7 +1400,7 @@ public final class InstanceService {
         InstanceService service = new InstanceService();
         service.finishInterruptedDestroys();
         List<Row> stuck = Models.get(InstanceModel.class).find()
-            .where(Criteria.or(interruptedStatuses(), InstanceModel.RESTORE_WAY_BACK.isNotNull(),
+            .where(Criteria.or(interruptedStatuses(), InstanceModel.RESTORE_SETTLED.isNotNull(),
                 InstanceModel.LANDING.eq(true)))
             .all();
         for (Row row : stuck) {
@@ -1531,7 +1531,7 @@ public final class InstanceService {
         }
         String status = row.get(InstanceModel.STATUS);
         boolean capturing = InstanceModel.STATUS_CAPTURING.equals(status);
-        boolean restoreRecorded = row.get(InstanceModel.RESTORE_WAY_BACK) != null;
+        boolean restoreRecorded = row.get(InstanceModel.RESTORE_SETTLED) != null;
         if (!capturing && !InstanceModel.STATUS_RESTORING.equals(status)) {
             if (!restoreRecorded) {
                 return true;   // settled by someone else meanwhile

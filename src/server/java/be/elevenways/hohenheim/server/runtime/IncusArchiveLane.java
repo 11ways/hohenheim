@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import static be.elevenways.hohenheim.server.runtime.IncusDefinitions.USER_PREFIX;
 
@@ -175,7 +176,8 @@ final class IncusArchiveLane {
     @NonNull List<NativeSnapshotSupport.ImportedDevice> importBackup(@NonNull InstanceSpec spec,
                                                                      @NonNull Path archive,
                                                                      @NonNull Map<String, Path> disks,
-                                                                     boolean extraNics)
+                                                                     boolean extraNics,
+                                                                     LandingSupport.@NonNull Made made)
             throws IOException {
         // AIDEV-NOTE: the controller's shared objects are ensured BEFORE the import, on THIS
         // daemon, through the runtime's one ensure. The archive carries the source's device
@@ -191,7 +193,7 @@ final class IncusArchiveLane {
         // UPDATE of a stale ACL retriggers every referencing NIC, and before the import the
         // clone that could carry a duplicate MAC does not exist yet.
         this.runtime.ensureSharedObjects(extraNics);
-        importWithDisks(spec, archive, disks);
+        importWithDisks(spec, archive, disks, made);
         // Re-identification is part of the import contract: the tarball carries the
         // SOURCE instance's user.* labels (until they are replaced the import is
         // attributed to the wrong record -- a crash inside the window leaves an
@@ -238,30 +240,37 @@ final class IncusArchiveLane {
     /**
      * Land each disk as a new volume of {@code spec}'s device-volume naming, attributed to {@code spec}, then import
      * the instance with those devices pointed at them and its host-directory devices at {@code spec}'s own
-     * directories; a failure takes back every volume this call landed.
-     *
+     * directories; each noted in {@code made} before it is asked for, and a failure takes back every volume this call
+     * landed.
      * AIDEV-NOTE: the volumes land FIRST because the daemon validates every device while it creates the imported
      * instance: a disk still naming the source's volume fails the import on a host without it ("Storage volume not
      * found"), and on the source's own host it would share the source's disk. A host-directory device is the same
      * hazard one level down: the export names the SOURCE record's directory, so it is re-pointed through the one
      * derivation create uses ({@link IncusDefinitions#bindDevices}); the caller has restored the directories.
      */
-    private void importWithDisks(@NonNull InstanceSpec spec, @NonNull Path archive, @NonNull Map<String, Path> disks)
-            throws IOException {
+    private void importWithDisks(@NonNull InstanceSpec spec, @NonNull Path archive, @NonNull Map<String, Path> disks,
+                                 LandingSupport.@NonNull Made made) throws IOException {
         // The pool and its room for the root disk and every data disk landing are judged before anything lands, as a
         // create's are.
         this.runtime.requirePlaceable(spec, disks.keySet());
         String pool = disks.isEmpty() ? null : IncusPools.poolFor(this.incus, spec.storagePool());
         List<String> landed = new ArrayList<>();
+        // An import lands only under names nothing holds: what held one before is no part of it, never noted.
+        if (IncusClient.found(() -> this.incus.instance(spec.handle()))) {
+            throw new IOException("Instance '" + spec.handle() + "' already exists at the server and was left as it"
+                + " is; a restore lands only as a new one");
+        }
         Map<String, Map<String, String>> repoint = new LinkedHashMap<>();
         try {
             for (Map.Entry<String, Path> disk : disks.entrySet()) {
                 String volume = IncusInstanceRuntime.volumeNameOf(spec, disk.getKey());
                 if (this.incus.customVolume(pool, volume) != null) {
                     throw new IOException("Volume '" + volume + "' already exists on pool '" + pool
-                        + "'; a restore lands a data disk only on a volume it creates");
+                        + "' and was left as it is; a restore lands a data disk only on a volume it creates");
                 }
-                this.incus.importVolumeBackup(pool, volume, disk.getValue());
+                LandingSupport.MadeVolume madeVolume = new LandingSupport.MadeVolume(pool, volume);
+                making(() -> made.volume(madeVolume), () -> made.notVolume(madeVolume),
+                    () -> this.incus.importVolumeBackup(pool, volume, disk.getValue()));
                 landed.add(volume);
                 attribute(spec, pool, volume);
                 repoint.put(disk.getKey(), Map.of("pool", pool, "source", volume));
@@ -275,7 +284,8 @@ final class IncusArchiveLane {
                     repoint.put(device, Map.of("source", source));
                 }
             });
-            this.incus.importInstance(archive, spec.handle(), repoint, spec.storagePool());
+            making(() -> made.workload(spec.handle()), () -> made.notWorkload(spec.handle()),
+                () -> this.incus.importInstance(archive, spec.handle(), repoint, spec.storagePool()));
         } catch (IOException | RuntimeException failed) {
             for (String volume : landed) {
                 try {
@@ -303,6 +313,23 @@ final class IncusArchiveLane {
             throw new IOException("Imported volume '" + volume + "' is gone from pool '" + pool + "'");
         }
         IncusDeviceLane.requireOwnedVolume(spec, volume, readBack);
+    }
+
+    /**
+     * Asks the daemon to make one object under a name found free, noted before the request; a request it refuses as
+     * already existing made nothing, so its note is withdrawn ({@link LandingSupport}).
+     */
+    private static void making(@NonNull Runnable note, @NonNull Runnable withdraw, IncusClient.@NonNull Call request)
+            throws IOException {
+        note.run();
+        try {
+            request.run();
+        } catch (IncusClient.ApiException refused) {
+            if (refused.isAlreadyExists()) {
+                withdraw.run();
+            }
+            throw refused;
+        }
     }
 
     /** The handle suffix of the stand-in an in-place restore lands its export as ({@link #replaceFromBackup}). */
@@ -385,7 +412,7 @@ final class IncusArchiveLane {
         InstanceSpec standIn = standInOf(spec);
         removeStandIn(spec);
         try {
-            importBackup(standIn, archive, disks, extraNics);
+            importBackup(standIn, archive, disks, extraNics, LandingSupport.Made.UNNOTED);
             this.incus.copyInstance(standIn.handle(), spec.handle(), true, Map.of(), Map.of());
             String standInPool = IncusPools.poolFor(this.incus, standIn.storagePool());
             for (String device : disks.keySet()) {
@@ -431,7 +458,7 @@ final class IncusArchiveLane {
      */
     @NonNull List<NativeSnapshotSupport.ImportedDevice> copyFrom(@NonNull InstanceSpec source,
                                                                  @NonNull InstanceSpec spec, boolean extraNics,
-                                                                 NativeSnapshotSupport.@NonNull Made made)
+                                                                 LandingSupport.@NonNull Made made)
             throws IOException {
         this.runtime.ensureSharedObjects(extraNics);
         Map<String, Object> original = this.incus.instance(source.handle());
@@ -452,8 +479,9 @@ final class IncusArchiveLane {
                 throw new IOException("Volume '" + volume + "' already exists on pool '" + disk.pool() + "' and was"
                     + " left as it is; a copy lands a data disk only on a volume it creates");
             }
-            made.volume(new NativeSnapshotSupport.MadeVolume(disk.pool(), volume));
-            this.incus.copyCustomVolume(disk.pool(), disk.pool(), disk.volume(), volume, false);
+            LandingSupport.MadeVolume madeVolume = new LandingSupport.MadeVolume(disk.pool(), volume);
+            making(() -> made.volume(madeVolume), () -> made.notVolume(madeVolume),
+                () -> this.incus.copyCustomVolume(disk.pool(), disk.pool(), disk.volume(), volume, false));
             attribute(spec, disk.pool(), volume);
             Map<String, Object> repointed = new LinkedHashMap<>(disk.definition());
             repointed.put("source", volume);
@@ -465,8 +493,8 @@ final class IncusArchiveLane {
         devices.putAll(IncusDefinitions.bindDevices(spec));
         Map<String, Object> config = new LinkedHashMap<>();
         spec.ownerLabels().forEach((key, value) -> config.put(USER_PREFIX + key, value));
-        made.workload(spec.handle());
-        this.incus.copyInstance(source.handle(), spec.handle(), false, config, devices);
+        making(() -> made.workload(spec.handle()), () -> made.notWorkload(spec.handle()),
+            () -> this.incus.copyInstance(source.handle(), spec.handle(), false, config, devices));
         // The source's proxies and folders ride along under their own names: rewritten as a converge writes them.
         this.incus.editInstance(spec.handle(), (current, definition) -> {
             IncusDefinitions.stampNetworkMode(spec, current);
@@ -481,10 +509,11 @@ final class IncusArchiveLane {
         return IncusDeviceLane.importedDevices(this.incus.instance(spec.handle()));
     }
 
-    /** Remove the custom volumes a copy made; observed-absent is success. */
-    void removeVolumes(@NonNull List<NativeSnapshotSupport.MadeVolume> volumes) throws IOException {
-        for (NativeSnapshotSupport.MadeVolume volume : volumes) {
-            IncusClient.removed(() -> this.incus.deleteCustomVolume(volume.pool(), volume.name()));
+    /** Remove the custom volumes a landing made; observed-absent is success. */
+    void removeVolumes(@NonNull List<LandingSupport.MadeVolume> volumes) throws IOException {
+        for (LandingSupport.MadeVolume volume : volumes) {
+            String pool = Objects.requireNonNull(volume.pool(), "an Incus volume lives in a pool");
+            IncusClient.removed(() -> this.incus.deleteCustomVolume(pool, volume.name()));
         }
     }
 

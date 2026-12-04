@@ -64,9 +64,15 @@ public class IncusClient {
         /**
          * The daemon refused a CREATE because the resource is already there -- the
          * lost half of a create/create race, not a failure of intent.
+         *
+         * AIDEV-NOTE: the status differs per object, measured on Incus 7.3 (Daystrom, 2026-12-04): an instance create
+         * or copy onto a taken name answers error_code 500 "Instance "X" already exists", a custom volume copy 409
+         * "Volume by that name already exists", the ACL and profile creates this was first written for 400; a failed
+         * operation reads as 500 too. The words are what all of them share.
          */
         public boolean isAlreadyExists() {
-            return this.status == 400 && String.valueOf(getMessage()).contains("already exists");
+            return (this.status == 400 || this.status == 409 || this.status == 500)
+                && String.valueOf(getMessage()).contains("already exists");
         }
 
         /**

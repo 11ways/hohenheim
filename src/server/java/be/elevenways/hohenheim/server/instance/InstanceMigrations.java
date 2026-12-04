@@ -19,6 +19,7 @@ import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.DeviceAttachSupport;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
+import be.elevenways.hohenheim.server.runtime.LandingSupport;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.hohenheim.server.runtime.VolumeSnapshotSupport;
 import be.elevenways.hohenheim.server.runtime.WorkloadAttribution;
@@ -961,7 +962,8 @@ public final class InstanceMigrations {
             InstanceSpec landing = this.toDefaultPool ? this.resolved.spec().withStoragePool(null)
                 : this.resolved.spec();
             this.target.importBackup(landing, this.export, this.disks,
-                !InstanceDevices.extraNicsOf(this.resolved.row().get(InstanceModel.ID)).isEmpty());
+                !InstanceDevices.extraNicsOf(this.resolved.row().get(InstanceModel.ID)).isEmpty(),
+                LandingSupport.Made.UNNOTED);
         }
     }
 

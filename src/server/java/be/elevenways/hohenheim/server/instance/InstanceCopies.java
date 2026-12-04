@@ -196,7 +196,7 @@ public final class InstanceCopies {
                     InstanceSpec spec = resolved.spec().withDataDisksGb(diskSizes).withPreallocatedPorts(
                         PortPublications.reserve(newId, resolved.serverId(), resolved.spec().publications()));
                     InstanceDevices.recordImportedDevices(newId, machine.copyFrom(source.spec(), spec, extraNics,
-                        LandingJournal.noting(newId)));
+                        LandingJournal.noting(resolved.row())));
                 });
         } catch (IOException error) {
             throw HohenheimViolations.instanceRefusal("instance_copy_failed", record, error);
