@@ -92,11 +92,19 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("8 9e40f20ceaaceb5b2b0003d7efa332d93c924602eca5628da47dc4919cffdb89");
+            .isEqualTo("9 973a85304fa3295f0221b3640ba8743f3fdd9836b7b4b84e806c2835b24baf09");
 
         // 7. The SMART read is one text: the helper's smart-health arm runs exactly the lines a root controller runs
         //    itself, so the two cannot drift apart (one waking sleeping drives, one dropping smartctl's status).
         assertThat(body).as("step 7: the smart-health arm runs PrivilegedHelper.SMART_HEALTH_LINES, as one line")
             .contains("\n    smart-health)\n").contains("\n        " + PrivilegedHelper.SMART_HEALTH_LINES + "\n");
+
+        // 8. The drive inventory and the self-test start are one text each too: the pool-drives arm runs exactly
+        //    PrivilegedHelper.POOL_DRIVES_LINES, and the pool-health arm its two arguments, then POOL_HEALTH_LINES.
+        assertThat(body).as("step 8: the pool-drives arm runs PrivilegedHelper.POOL_DRIVES_LINES, as one line")
+            .contains("\n    pool-drives)\n").contains("\n        " + PrivilegedHelper.POOL_DRIVES_LINES + "\n");
+        assertThat(body).as("step 8: the pool-health arm names its serial and kind, then runs POOL_HEALTH_LINES")
+            .contains("\n    pool-health)\n").contains("\n        serial=\"$1\"\n        kind=\"$2\"\n        "
+                + PrivilegedHelper.POOL_HEALTH_LINES + "\n");
     }
 }

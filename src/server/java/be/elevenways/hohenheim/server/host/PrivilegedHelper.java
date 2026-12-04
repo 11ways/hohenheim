@@ -50,7 +50,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 8;
+    public static final int VERSION = 9;
 
     /**
      * The lowest helper version that keeps folders on more than one storage area: it confines each verb's path to the
@@ -75,20 +75,56 @@ public final class PrivilegedHelper {
 
     /**
      * The lines the helper's {@code smart-health} arm runs, the very text a root shell runs itself: smartctl asked with
-     * {@code -n standby}, so a drive asleep is not woken, and its exit status printed after each drive's answer. An
-     * NVMe drive is asked for its health log as JSON in the same one read ({@code -A -j}), after a marker line.
+     * {@code -n standby}, so a drive asleep is not woken, and its exit status printed after each drive's answer. Every
+     * drive is asked as JSON after a marker line in the same one read: an NVMe drive for its health log
+     * ({@code -A -j}), every other for its identity, attributes and self-test log ({@code -i -A -l selftest -j}).
      *
      * AIDEV-NOTE: ONE text in two places, the controller's root lane and the helper's arm in install-host.sh;
      * {@code PrivilegedHelperDriftTest} binds the arm to this constant. POSIX and {@code set -eu} safe, as the helper
      * runs under {@code set -euo pipefail}: a failing smartctl ends in its status line, never in the helper's exit.
-     * Every other drive is asked exactly as helper 7 asked it ({@code $a} is empty and splits into nothing).
+     * A helper 8 asks an ATA drive for its word alone, and that answer is judged by the word as before.
      */
     public static final String SMART_HEALTH_LINES = "if command -v smartctl >/dev/null 2>&1; then"
         + " lsblk -dn -o NAME,TYPE | while read -r n t; do [ \"$t\" = disk ] || continue;"
-        + " case \"$n\" in ''|*[!A-Za-z0-9_-]*) continue ;; esac; echo \"== $n\"; s=0; a='';"
-        + " case \"$n\" in nvme*) a='-A -j'; echo '" + StorageHealthSources.SmartDrives.PARTS + "' ;; esac;"
+        + " case \"$n\" in ''|*[!A-Za-z0-9_-]*) continue ;; esac; echo \"== $n\"; s=0; a='-i -A -l selftest -j';"
+        + " case \"$n\" in nvme*) a='-A -j' ;; esac; echo '" + StorageHealthSources.SmartDrives.PARTS + "';"
         + " smartctl -n standby -H $a \"/dev/$n\" 2>&1 || s=$?; echo \"" + StorageHealthSources.SmartDrives.EXIT
         + "$s\"; done; else echo '" + StorageHealthSources.MISSING + "smartctl'; fi";
+
+    /**
+     * The lines the helper's {@code pool-drives} arm runs, the very text a root shell runs itself: every block device
+     * as {@code lsblk}'s JSON tree, the {@code /dev/disk/by-path} names, the enclosure slots, the {@code /dev/md} links
+     * and the volume group of every LVM physical volume, each part after its own marker line ({@code HostDrives}).
+     *
+     * AIDEV-NOTE: read only. The helper runs with globbing off ({@code set -f}), so each glob runs in a subshell that
+     * turns it on, and a part that finds nothing prints nothing; {@code pvs} is the one part only root may read.
+     */
+    public static final String POOL_DRIVES_LINES = "echo '@@lsblk'; lsblk -J -b -o"
+        + " NAME,TYPE,SIZE,SERIAL,WWN,MODEL,ROTA,PHY-SEC,LOG-SEC,FSTYPE,LABEL,MOUNTPOINT;"
+        + " echo '@@paths'; ( set +f; for l in /dev/disk/by-path/*; do if [ -L \"$l\" ]; then"
+        + " printf '%s %s\\n' \"${l##*/}\" \"$(readlink -f \"$l\")\"; fi; done );"
+        + " echo '@@slots'; ( set +f; for d in /sys/class/enclosure/*/*/device/block/*; do if [ -e \"$d\" ]; then"
+        + " printf '%s\\t%s\\n' \"${d##*/}\" \"$(basename \"$(dirname \"$(dirname \"$(dirname \"$d\")\")\")\")\";"
+        + " fi; done );"
+        + " echo '@@md'; ( set +f; for l in /dev/md/*; do if [ -L \"$l\" ]; then"
+        + " printf '%s %s\\n' \"${l##*/}\" \"$(readlink -f \"$l\")\"; fi; done );"
+        + " echo '@@pvs'; if command -v pvs >/dev/null 2>&1; then pvs --noheadings -o pv_name,vg_name 2>/dev/null"
+        + " || true; fi";
+
+    /**
+     * The lines the helper's {@code pool-health} arm runs with {@code serial} and {@code kind} set, the very text a
+     * root shell runs after setting them: the one whole disk whose serial that is, read back before anything is asked
+     * of it, starts its short or long SMART self-test; a self-test never writes the drive's data. Two disks reporting
+     * one serial (some USB bridges) are refused: the helper never guesses which one is meant.
+     */
+    public static final String POOL_HEALTH_LINES = "case \"$kind\" in short|long) ;; *) echo 'hohenheim-helper:"
+        + " refused: a self-test is short or long' >&2; exit 77 ;; esac; case \"$serial\" in ''|*[!A-Za-z0-9._-]*)"
+        + " echo 'hohenheim-helper: refused: not a plain serial' >&2; exit 77 ;; esac;"
+        + " d=$(lsblk -dnr -o NAME,SERIAL,TYPE | awk -v s=\"$serial\""
+        + " '$2 == s && $3 == \"disk\" { n++; d = $1 } END { if (n == 1) print d }');"
+        + " if [ -z \"$d\" ] || [ \"$(lsblk -dnr -o SERIAL \"/dev/$d\")\" != \"$serial\" ]; then"
+        + " echo 'hohenheim-helper: refused: not exactly one whole disk has that serial' >&2; exit 77; fi;"
+        + " smartctl -t \"$kind\" \"/dev/$d\"";
 
     /** The helper's verbs; the token is the first argument it is called with. */
     public enum Verb {
@@ -154,9 +190,22 @@ public final class PrivilegedHelper {
          * health only: a helper older than it leaves the drives' health not known and lacks nothing an operation needs,
          * so it never counts towards {@link #needed} (since 7: version 6 woke sleeping drives and dropped the status).
          * Version 8 also asks an NVMe drive for its health log; a helper 7 is still asked, and its NVMe answers are
-         * judged by smartctl's word as before, until the server's page has its helper brought level.
+         * judged by smartctl's word as before, until the server's page has its helper brought level. Version 9 asks
+         * every other drive for its attributes and self-test log as JSON too; a helper 8's answers are judged as before.
          */
-        SMART_HEALTH("smart-health", 7, false, true);
+        SMART_HEALTH("smart-health", 7, false, true),
+
+        /**
+         * Print every whole disk of the host with what is on it ({@link #POOL_DRIVES_LINES}): the inventory of the
+         * storage sweep, a read only. A helper older than it leaves the inventory unread (since 9).
+         */
+        POOL_DRIVES("pool-drives", 9, false, true),
+
+        /**
+         * {@code <serial> <short|long>}: start that drive's SMART self-test ({@link #POOL_HEALTH_LINES}). Asked by the
+         * scheduled self-tests only, so a helper older than it leaves them not run and lacks nothing else (since 9).
+         */
+        POOL_HEALTH("pool-health", 9, false, true);
 
         private final String token;
         private final int since;

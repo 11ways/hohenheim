@@ -139,6 +139,10 @@ public final class HohenheimWidgets {
     /** The widgets a game package's cards may name; a card naming another is refused when the package is saved. */
     public static final Set<Identifier> GAME_CARDS = Set.of(GAME_PLAYERS.id(), GAME_FACTS.id());
 
+    /** A server's drives (board FO146 screen 1): bay, size, model, serial, what each holds and its health once. */
+    public static final DisplayWidget HOST_DRIVES = register("host_drives", HohenheimTemplateIds.WIDGET_HOST_DRIVES,
+        HohenheimMicrocopy.SERVER_OVERVIEW.of("drives_heading"), "hard-drive");
+
     private HohenheimWidgets() {
     }
 

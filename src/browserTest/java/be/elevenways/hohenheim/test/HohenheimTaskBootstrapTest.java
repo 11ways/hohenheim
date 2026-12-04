@@ -24,6 +24,7 @@ import be.elevenways.hohenheim.server.task.ProbeDnsSecondaries;
 import be.elevenways.hohenheim.server.task.ProbeLinkedServers;
 import be.elevenways.hohenheim.server.task.ReadAppDestinations;
 import be.elevenways.hohenheim.server.task.ReapIncusControllers;
+import be.elevenways.hohenheim.server.task.RunDriveSelfTests;
 import be.elevenways.hohenheim.server.task.ReclaimDockerImages;
 import be.elevenways.hohenheim.server.task.ReconcileDockerResources;
 import be.elevenways.hohenheim.server.task.ReconcileInstanceStatus;
@@ -112,6 +113,7 @@ class HohenheimTaskBootstrapTest {
         ReconcileInstanceStatus.class,
         RepairDatabaseLinks.class,
         RestartHungWorkloads.class,
+        RunDriveSelfTests.class,
         ResignDnssecZones.class,
         SecuritySweep.class,
         SuperviseProxyListeners.class,

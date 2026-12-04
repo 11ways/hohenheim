@@ -6,6 +6,8 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HostTrustLane;
 import be.elevenways.hohenheim.WorkloadTier;
 import be.elevenways.hohenheim.HohenheimWidgets;
+import be.elevenways.hohenheim.host.DriveView;
+import be.elevenways.hohenheim.host.DrivesView;
 import be.elevenways.hohenheim.host.HostCapacityView;
 import be.elevenways.hohenheim.host.HostFactView;
 import be.elevenways.hohenheim.host.HostPreflightReportView;
@@ -20,6 +22,9 @@ import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.host.DiskSpace;
 import be.elevenways.hohenheim.server.host.HostDisk;
+import be.elevenways.hohenheim.server.host.HostDrives;
+import be.elevenways.hohenheim.server.host.StorageHealth;
+import be.elevenways.hohenheim.server.host.StorageHealthSources;
 import be.elevenways.hohenheim.server.host.HostStorage;
 import be.elevenways.hohenheim.server.host.StorageDevice;
 import be.elevenways.hohenheim.server.host.HostFact;
@@ -217,7 +222,9 @@ public final class HostOverviewState {
             .withData(diskUsage(disk, locales, resolver)));
         // The health of its pools, arrays and drives reads under the disk, one row each; a tool the host lacks says so
         // on its row, never a silent "healthy". A reading too old to trust draws nothing, as the attention list does.
-        List<WidgetFact> storage = storageFacts(HostStorage.storedOf(server), locales, resolver);
+        // A server whose drives the sweep listed says a drive's health once, on its line in the drives band below.
+        List<Row> drives = Models.get(HostDriveModel.class).findByServerId(serverId);
+        List<WidgetFact> storage = storageFacts(HostStorage.storedOf(server), drives.isEmpty(), locales, resolver);
         if (!storage.isEmpty()) {
             capacityBand.add(FactListWidget.of(storage));
         }
@@ -225,6 +232,13 @@ public final class HostOverviewState {
             new WidgetInstance(SectionWidget.ID, Map.of(), new WidgetTree(capacityBand)),
             new WidgetInstance(HohenheimWidgets.HOST_WORKLOADS.id(), Map.of())
                 .withData(workloadsOf(panelSlug, serverId))), ColumnSplit.EVEN)))));
+
+        // Its drives, each known by what it is: health said once beside the heading, a mark only where one is not fine
+        // (board FO146 screen 1).
+        if (!drives.isEmpty()) {
+            bands.add(band(new WidgetTree(List.of(new WidgetInstance(HohenheimWidgets.HOST_DRIVES.id(), Map.of())
+                .withData(drivesView(server, drives, locales, resolver))))));
+        }
 
         List<TrustLaneView> lanes = trustLanes(server);
         if (!lanes.isEmpty()) {
@@ -528,15 +542,70 @@ public final class HostOverviewState {
     /** @return one row per stored device as it may be shown ({@link HostStorage.Reading#shown}), its state in words */
     static @NonNull List<WidgetFact> storageFacts(HostStorage.@Nullable Reading reading, @NonNull LocaleChain locales,
                                                   @Nullable MessageResolver resolver) {
+        return storageFacts(reading, true, locales, resolver);
+    }
+
+    /** @param withDrives whether the drives' own rows are among them: not where the drives band says them */
+    static @NonNull List<WidgetFact> storageFacts(HostStorage.@Nullable Reading reading, boolean withDrives,
+                                                  @NonNull LocaleChain locales, @Nullable MessageResolver resolver) {
         List<WidgetFact> facts = new ArrayList<>();
         if (reading == null) {
             return facts;
         }
         for (StorageDevice device : reading.shown()) {
+            if (!withDrives && device.source().equals(StorageHealthSources.SMART.id())) {
+                continue;
+            }
             facts.add(WidgetFact.of(device.label().resolve(locales, resolver),
                 device.words().resolve(locales, resolver)));
         }
         return facts;
+    }
+
+    /**
+     * A server's drives as its page draws them: present ones first, a mark, its reason and an open line only on one
+     * that is not fine; three queries however many drives (the server's reading is on its row).
+     */
+    static @NonNull DrivesView drivesView(@NonNull Row server, @NonNull List<Row> rows, @NonNull LocaleChain locales,
+                                          @Nullable MessageResolver resolver) {
+        List<StorageAreas.Area> areas = StorageAreas.of(server);
+        Reader reader = Reader.of(locales, resolver);
+        List<DriveView> views = new ArrayList<>();
+        int marked = 0;
+        int unknown = 0;
+        for (HostDrives.Shown drive : HostDrives.shown(server, HostStorage.storedOf(server), rows)) {
+            Row row = drive.row();
+            boolean missing = row.get(HostDriveModel.MISSING_SINCE) != null;
+            StorageHealth state = missing || drive.health() == null ? null : drive.health().state();
+            marked += drive.marked() ? 1 : 0;
+            unknown += !missing && (state == null || state == StorageHealth.NOT_KNOWN) ? 1 : 0;
+            Long size = row.get(HostDriveModel.SIZE_BYTES);
+            String serial = Objects.toString(row.get(HostDriveModel.SERIAL), "");
+            views.add(new DriveView(HostDrives.bay(row).resolve(locales, resolver),
+                size == null ? "" : Wording.bytes(reader, size, resolver),
+                Objects.toString(row.get(HostDriveModel.DRIVE_MODEL), ""), serial,
+                HostDrives.holds(server, row, areas).resolve(locales, resolver),
+                !drive.marked() ? null : missing ? HohenheimMicrocopy.STORAGE_HEALTH.of("drive_missing_mark")
+                    .resolve(locales, resolver) : Objects.requireNonNull(state).label().resolve(locales, resolver),
+                !drive.marked() ? null : missing || state == StorageHealth.FAILING || state == StorageHealth.FAULTED
+                    ? BadgeVariant.DESTRUCTIVE : BadgeVariant.WARNING,
+                drive.marked() ? HostDrives.health(drive).resolve(locales, resolver) : null,
+                HostDrives.tests(drive).resolve(locales, resolver),
+                HohenheimMicrocopy.SERVER_OVERVIEW.of("drives_tests_of").withArg("drive",
+                    serial.isEmpty() ? String.valueOf((Object) row.get(HostDriveModel.IDENTITY)) : serial)
+                    .resolve(locales, resolver),
+                drive.marked(), HostDrives.recedes(row, areas)));
+        }
+        Microcopy summary = marked == 0 ? HohenheimMicrocopy.SERVER_OVERVIEW.of("drives_all_healthy")
+            : HohenheimMicrocopy.SERVER_OVERVIEW.of("drives_all_but").withArg("count", marked);
+        if (unknown > 0) {
+            // A drive whose health is not known is no healthy one: said once, beside what is known of the rest.
+            summary = marked == 0 && unknown == views.size()
+                ? HohenheimMicrocopy.SERVER_OVERVIEW.of("drives_none_known")
+                : HohenheimMicrocopy.SERVER_OVERVIEW.of("drives_not_known").withArg("words", summary)
+                    .withArg("count", unknown);
+        }
+        return new DrivesView(summary.resolve(locales, resolver), views);
     }
 
     // -- workloads -----------------------------------------------------------------

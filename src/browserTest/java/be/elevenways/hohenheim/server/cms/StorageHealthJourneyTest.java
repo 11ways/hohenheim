@@ -2,11 +2,16 @@ package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.AttentionItem;
 import be.elevenways.hohenheim.HohenheimEndpoints;
+import be.elevenways.hohenheim.host.DriveView;
+import be.elevenways.hohenheim.host.DrivesView;
 import be.elevenways.hohenheim.model.HostAlertLatchModel;
+import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.NotificationChannelModel;
 import be.elevenways.hohenheim.server.host.DiskSpace;
+import be.elevenways.hohenheim.server.host.DriveSelfTests;
 import be.elevenways.hohenheim.server.host.HostAlerts;
+import be.elevenways.hohenheim.server.host.HostDrives;
 import be.elevenways.hohenheim.server.host.HostMemory;
 import be.elevenways.hohenheim.server.host.HostProbe;
 import be.elevenways.hohenheim.server.host.HostShell;
@@ -18,10 +23,14 @@ import be.elevenways.hohenheim.server.host.StorageHealthSource;
 import be.elevenways.hohenheim.server.host.StorageHealthSources;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.orm.datasource.Datasources;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.delivery.DeliveryChannel;
 import be.elevenways.zenit.delivery.envelope.MailEnvelope;
@@ -31,6 +40,8 @@ import be.elevenways.zenit.delivery.server.transport.TransportTypes;
 import be.elevenways.zenit.delivery.test.support.FakeTransport;
 import be.elevenways.zenit.notifications.server.NotificationDispatcher;
 import be.elevenways.zenit.notifications.server.Notifications;
+import be.elevenways.zenit.server.operation.RecordReadLines;
+import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.zenit.widget.common.data.WidgetFact;
 import org.junit.jupiter.api.BeforeAll;
@@ -41,9 +52,15 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.TreeMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -102,6 +119,25 @@ class StorageHealthJourneyTest {
         """;
 
     private static final String SDA_UNJUDGED = "disk sda\nmissing smartctl\n";
+
+    private static final String DRIVES = "drive-journey";
+
+    /** {@code /proc/mdstat} with one part of Hohenheim's pool tank and a mirror of its own (kernel md, md(4)). */
+    private static final String MD_TANK = """
+        Personalities : [raid1] [raid6] [raid5] [raid4]
+        md127 : active raid6 sdd1[3] sdg1[2] sdf1[1] sde1[0]
+              268300288 blocks super 1.2 level 6, 512k chunk, algorithm 2 [4/4] [UUUU]
+
+        md0 : active raid1 sdi1[1] sdh1[0]
+              1046528 blocks super 1.2 [2/2] [UU]
+
+        unused devices: <none>
+        """;
+
+    private static final Part MD_PART = new Part(StorageHealthSources.MD, MD_TANK + "@@md hoh-tank-p1 ../md127\n", 0);
+
+    private static final Part MD_PART_DEGRADED = new Part(StorageHealthSources.MD,
+        MD_TANK.replace("[4/4] [UUUU]", "[4/3] [UUU_]") + "@@md hoh-tank-p1 ../md127\n", 0);
 
     @BeforeAll
     static void boot() throws Exception {
@@ -462,7 +498,29 @@ class StorageHealthJourneyTest {
             Arguments.of("smart: with a helper too old every drive is not known", StorageHealthSources.SMART,
                 "disk sda\n" + PrivilegedHelper.TOO_OLD + "\n", 1, List.of("sda not_known helper")),
             Arguments.of("smart: a helper sudo refuses leaves every drive not known", StorageHealthSources.SMART,
-                "disk sda\nsudo: a password is required\n", 1, List.of("sda not_known denied")));
+                "disk sda\nsudo: a password is required\n", 1, List.of("sda not_known denied")),
+            Arguments.of("smart: a drive is named by its serial from lsblk's pairs (util-linux lsblk -P), else its WWN,"
+                    + " else its kernel name", StorageHealthSources.SMART, listing("sda=WD-AAA", "sdb=", "sdc=")
+                    .replace("NAME=\"sdb\" TYPE=\"disk\" SERIAL=\"\" WWN=\"\"",
+                        "NAME=\"sdb\" TYPE=\"disk\" SERIAL=\"\" WWN=\"0x50014ee2b1c2d3e4\"")
+                    + word("sda", true) + word("sdb", true) + word("sdc", false), 0,
+                List.of("WD-AAA healthy", "wwn:0x50014ee2b1c2d3e4 healthy", "sdc failing")),
+            Arguments.of("smart: an ATA drive by its counters (smartctl 7.4 -i -A -l selftest -j): counters standing"
+                    + " above zero are watch", StorageHealthSources.SMART,
+                listing("sdb=WD-CCC") + ata("sdb", 3, 0, null, null), 0, List.of("WD-CCC watch")),
+            Arguments.of("smart: an ATA drive whose newest long self-test failed is replace soon",
+                StorageHealthSources.SMART, listing("sdb=WD-CCC") + ata("sdb", 0, 0, false, null), 0,
+                List.of("WD-CCC replace_soon")),
+            Arguments.of("smart: an ATA drive clean, a short self-test passed and a long one running, is healthy",
+                StorageHealthSources.SMART, listing("sdb=WD-CCC") + ata("sdb", 0, 0, true, 90), 0,
+                List.of("WD-CCC healthy")),
+            Arguments.of("smart: an ATA drive whose own verdict failed is failing whatever its counters",
+                StorageHealthSources.SMART, listing("sdb=WD-CCC") + ata("sdb", 0, 0, null, null)
+                    .replace("\"passed\": true}", "\"passed\": false}").replace("@@exit 0", "@@exit 8"), 0,
+                List.of("WD-CCC failing")),
+            Arguments.of("md: an array is named by its /dev/md link, its kernel name only where it is",
+                StorageHealthSources.MD, MD_TANK + "@@md hoh-tank-p1 ../md127\n", 0,
+                List.of("hoh-tank-p1 healthy", "md0 healthy")));
     }
 
     @ParameterizedTest(name = "{0}")
@@ -752,6 +810,419 @@ class StorageHealthJourneyTest {
                 }
             }
         });
+    }
+
+    /**
+     * A server's drives known by what they are: a drive named by its kernel name before keeps its state and its latch
+     * under its serial, a renumbering moves nothing, a counter rising and a failed self-test alert once with their
+     * words, a self-test is started one drive at a time and never on a drive of a degraded pool, a drive vanishing and
+     * returning, the drive inventory on the page and in the tool's read, and their reads flat as drives grow.
+     */
+    @Test
+    void aDriveKeepsItsStateAndItsAlertsByWhatItIs() {
+        Db.run(APP.database(), () -> {
+            FakeTransport.install();
+            FakeTransport.reset();
+            Notifications.install(new NotificationDispatcher(Map.of(DeliveryChannel.MAIL,
+                List.of(TransportTypes.create("fake://ok", DsnOrigin.OPERATOR))), 1, true));
+            NotificationChannelModel channels = Models.get(NotificationChannelModel.class);
+            HostModel hosts = Models.get(HostModel.class);
+            Row channel = channels.createEmptyRow();
+            Row host = hosts.createEmptyRow();
+            try {
+                channel.set(NotificationChannelModel.NAME, "drive-mail");
+                channel.set(NotificationChannelModel.KIND, NotificationChannelModel.KIND_MAIL);
+                channel.set(NotificationChannelModel.ADDRESS, ADDRESS);
+                channel.set(NotificationChannelModel.LOCALE, "nl");
+                channels.save(channel);
+                host.set(HostModel.NAME, DRIVES);
+                host.set(HostModel.MODE, HostModel.MODE_SSH);
+                hosts.save(host);
+                int id = host.get(HostModel.ID);
+                String open = ". Open de server " + DRIVES + " in Hohenheim om al zijn opslag te zien.";
+
+                // 1. As the build before this one stored it: drive sda failing, named by its kernel name, latched.
+                Row stored = hosts.findById(id);
+                StorageDevice legacy = StorageDevice.judged(StorageHealthSources.SMART.id(), "sda",
+                    StorageHealth.FAILING, null, null);
+                HostStorage.record(stored, List.of(legacy), Now.instant());
+                hosts.save(stored);
+                HostAlerts.of(stored).judge(legacy.key(), StorageHealth.FAILING, StorageHealth::ofToken, "seed", null,
+                    null);
+                FakeTransport.reset();
+
+                // 2. The first reading names the drives by their serials: sda is WD-AAA, still failing. Its state and
+                //    its latch are carried to its serial: no mail, no "no longer reported" for sda.
+                sweep(DRIVES, null, smart(listing("sda=WD-AAA", "sdb=WD-BBB") + word("sda", false)
+                    + word("sdb", true)));
+                assertThat(mails()).as("step 2: carried, nothing mailed").isEmpty();
+                assertThat(latches(id)).as("step 2: the latches by serial, sda's moved")
+                    .containsExactly("WD-AAA=failing", "WD-BBB=healthy");
+                assertThat(rows(id)).as("step 2: the rows by serial")
+                    .containsExactly("Drive WD-AAA: Failing", "Drive WD-BBB: Healthy");
+
+                // 3. The controller renumbers them: each keeps its own state and latch, nothing is mailed.
+                sweep(DRIVES, null, smart(listing("sda=WD-BBB", "sdb=WD-AAA") + word("sda", true)
+                    + word("sdb", false)));
+                assertThat(mails()).as("step 3: a renumbering moves nothing").isEmpty();
+                assertThat(latches(id)).as("step 3: the same latches")
+                    .containsExactly("WD-AAA=failing", "WD-BBB=healthy");
+                assertThat(rows(id)).as("step 3: each drive where it is now, in its own state")
+                    .containsExactly("Drive WD-BBB: Healthy", "Drive WD-AAA: Failing");
+
+                // 4. Two drives judged by their counters, with the inventory: WD-DDD has 3 sectors waiting, which on
+                //    a first reading is Watch and alerts nobody; every drive's row says where it is and what it holds.
+                sweep(DRIVES, inventory(true), fourDrives(0, 3, null, null), MD_PART);
+                assertThat(mails()).as("step 4: Watch never alerts").isEmpty();
+                assertThat(rows(id).get(5)).as("step 4: Watch, in words")
+                    .startsWith("Drive WD-DDD: Watch. Sectors waiting to be reallocated: 3, unchanged since ");
+                assertThat(drives(id)).as("step 4: the drives as the sweep recorded them")
+                    .containsExactly("WD-BBB sda bay=SAS 2 holds=A filesystem called films1",
+                        "WD-AAA sdb bay=SATA 1 holds=" + DRIVES + " itself",
+                        "WD-CCC sdc bay=Slot 03 holds=Empty",
+                        "WD-DDD sdd bay=Not known holds=Part of pool tank");
+
+                // 5. Its waiting sectors rise from 3 to 41: Replace soon, one mail saying so; the next reading the
+                //    same sends nothing.
+                sweep(DRIVES, inventory(true), fourDrives(0, 41, null, null), MD_PART);
+                sweep(DRIVES, inventory(true), fourDrives(0, 41, null, null), MD_PART);
+                List<String> rose = mails();
+                assertThat(rose).as("step 5: one mail").hasSize(1);
+                assertThat(rose.get(0)).as("step 5: what rose, from what, to what")
+                    .startsWith(ADDRESS + " | Schijf WD-DDD op " + DRIVES + ": Binnenkort vervangen | Binnenkort"
+                        + " vervangen. Sectoren die wachten op verplaatsing stegen van 3 naar 41 sinds ")
+                    .endsWith(open);
+
+                // 6. A self-test is due: the long one first, on the first drive judged by its counters, through the
+                //    helper's pool-health with its serial; the drive's row says when.
+                FakeTransport.reset();
+                List<String> asked = new ArrayList<>();
+                HostShell helper = (script, timeoutSeconds) -> {
+                    asked.add(script);
+                    return new HostShell.Result(0, "");
+                };
+                Instant now = Now.instant().truncatedTo(ChronoUnit.SECONDS);
+                assertThat(DriveSelfTests.runDue(hosts.findById(id), helper, now)).as("step 6: the long test of CCC")
+                    .isEqualTo(new DriveSelfTests.Started("WD-CCC", DriveSelfTests.Kind.LONG));
+                assertThat(asked).as("step 6: the helper's pool-health lines, as a root shell runs them, by serial")
+                    .containsExactly("serial='WD-CCC'; kind=long; " + PrivilegedHelper.POOL_HEALTH_LINES);
+                assertThat(drive(id, "WD-CCC").get(HostDriveModel.LONG_TEST_AT)).as("step 6: when")
+                    .isEqualTo(now);
+
+                // 7. While it runs no other test starts on the server; then it fails at 62% of the drive: Replace
+                //    soon, one mail with where it failed.
+                sweep(DRIVES, inventory(true), fourDrives(0, 41, null, 90), MD_PART);
+                assertThat(DriveSelfTests.runDue(hosts.findById(id), helper, now)).as("step 7: one at a time")
+                    .isNull();
+                assertThat(rows(id).get(4)).as("step 7: running, still healthy").isEqualTo("Drive WD-CCC: Healthy");
+                sweep(DRIVES, inventory(true), fourDrives(0, 41, false, null), MD_PART);
+                assertThat(mails()).as("step 7: one mail, where it failed")
+                    .containsExactly(ADDRESS + " | Schijf WD-CCC op " + DRIVES + ": Binnenkort vervangen | Binnenkort"
+                        + " vervangen. De lange zelftest faalde bij 62%" + open);
+                assertThat(rows(id).get(4)).as("step 7: on its row")
+                    .isEqualTo("Drive WD-CCC: Replace soon. The long self-test failed at 62%");
+
+                // 8. The pool's part on WD-DDD degrades: its long test, due next, is not started; the short test of
+                //    WD-CCC is.
+                FakeTransport.reset();
+                sweep(DRIVES, inventory(true), fourDrives(0, 41, false, null), MD_PART_DEGRADED);
+                assertThat(DriveSelfTests.runDue(hosts.findById(id), helper, now)).as("step 8: DDD is left alone")
+                    .isEqualTo(new DriveSelfTests.Started("WD-CCC", DriveSelfTests.Kind.SHORT));
+                assertThat(mails()).as("step 8: the pool's part degraded, mailed as an array is")
+                    .singleElement().asString().contains(" hoh-tank-p1 op " + DRIVES + ": Aangetast | Aangetast");
+
+                // 9. WD-CCC vanishes: one mail and its row says since when; it returns, still with its failed test
+                //    in its log: one mail, and its row is there again with its self-test dates.
+                FakeTransport.reset();
+                sweep(DRIVES, inventory(false), smart(listing("sda=WD-BBB", "sdb=WD-AAA", "sdd=WD-DDD")
+                    + word("sda", true) + word("sdb", false) + ata("sdd", 41, 0, null, null)), MD_PART_DEGRADED);
+                assertThat(mails()).as("step 9: vanished, once").singleElement().asString()
+                    .startsWith(ADDRESS + " | Schijf WD-CCC op " + DRIVES + " wordt niet meer gemeld | ");
+                assertThat(drive(id, "WD-CCC").get(HostDriveModel.MISSING_SINCE)).as("step 9: missing since")
+                    .isNotNull();
+                FakeTransport.reset();
+                sweep(DRIVES, inventory(true), fourDrives(0, 41, false, null), MD_PART_DEGRADED);
+                assertThat(mails()).as("step 9: back, failing its test: one mail")
+                    .containsExactly(ADDRESS + " | Schijf WD-CCC op " + DRIVES + ": Binnenkort vervangen | Binnenkort"
+                        + " vervangen. De lange zelftest faalde bij 62%" + open);
+                assertThat(drive(id, "WD-CCC").get(HostDriveModel.MISSING_SINCE)).as("step 9: back")
+                    .isNull();
+                assertThat(drive(id, "WD-CCC").get(HostDriveModel.LONG_TEST_AT)).as("step 9: its dates kept")
+                    .isEqualTo(now);
+
+                // 10. The page: a mark, an open line and its reason only on a drive that is not fine, health said once
+                //     beside the heading; the server's own disk recedes.
+                DrivesView page = HostOverviewState.drivesView(hosts.findById(id),
+                    Models.get(HostDriveModel.class).findByServerId(id), ENGLISH, Zenit.getMessageResolver());
+                assertThat(page.summary()).as("step 10: health said once").isEqualTo("All healthy but 3");
+                List<String> lines = new ArrayList<>();
+                for (DriveView view : page.drives()) {
+                    lines.add(view.bay() + " | " + view.model() + " | " + view.serial() + " | " + view.holds() + " | "
+                        + view.mark() + " | open=" + view.open() + " | quiet=" + view.quiet());
+                }
+                assertThat(lines).as("step 10: one line per drive")
+                    .containsExactly("SATA 1 | Samsung SSD 870 EVO 500GB | WD-AAA | " + DRIVES + " itself | Failing"
+                            + " | open=true | quiet=true",
+                        "SAS 2 | WDC WD80EFZZ-68BTXN0 | WD-BBB | A filesystem called films1 | null | open=false"
+                            + " | quiet=false",
+                        "Slot 03 | WDC WD80EFZZ-68BTXN0 | WD-CCC | Empty | Replace soon | open=true | quiet=false",
+                        "Not known | ST16000NM001G-2KK103 | WD-DDD | Part of pool tank | Replace soon | open=true"
+                            + " | quiet=false");
+                assertThat(page.drives().get(2).reason()).as("step 10: the reason on the not-fine drive's line")
+                    .isEqualTo("Replace soon. The long self-test failed at 62%");
+                assertThat(page.drives().get(0).tests()).as("step 10: the self-test dates on a drive's own line")
+                    .isEqualTo("Last self-tests started by Hohenheim: short not yet, long not yet");
+
+                // 11. The tool's read of the server says every drive in a line of its own.
+                Map<String, List<RecordReadLines.Line>> read = HostDrives.readLines(List.of(String.valueOf(id)),
+                    TenantConduits.operator());
+                List<String> told = new ArrayList<>();
+                for (RecordReadLines.Line line : read.get(String.valueOf(id))) {
+                    told.add(line.name() + ": " + line.value());
+                }
+                assertThat(told).as("step 11: four drives").hasSize(4);
+                assertThat(told.get(3)).as("step 11: what, where, what it holds, its health")
+                    .startsWith("drive WD-DDD: Not known, ")
+                    .contains(", ST16000NM001G-2KK103, serial WD-DDD. Holds: Part of pool tank. Replace soon."
+                        + " Sectors waiting to be reallocated rose from 3 to 41 since ");
+
+                // 12. The page's and the tool's reads, and a steady sweep, cost the same with four drives as with
+                //     twelve: a steady sweep writes no drive.
+                Map<String, Integer> fewer = roundTrips(() -> HostDrives.readLines(List.of(String.valueOf(id)),
+                    TenantConduits.operator()));
+                Map<String, Integer> fewerPage = roundTrips(() -> HostOverviewState.drivesView(hosts.findById(id),
+                    Models.get(HostDriveModel.class).findByServerId(id), ENGLISH, Zenit.getMessageResolver()));
+                long steady = writesOfDrives(() -> sweep(DRIVES, inventory(true), fourDrives(0, 41, false, null),
+                    MD_PART));
+                for (int extra = 0; extra < 8; extra++) {
+                    Row more = Models.get(HostDriveModel.class).createEmptyRow();
+                    more.set(HostDriveModel.SERVER_ID, id);
+                    more.set(HostDriveModel.IDENTITY, "EXTRA-" + extra);
+                    more.set(HostDriveModel.SERIAL, "EXTRA-" + extra);
+                    more.set(HostDriveModel.HOLDS, "[]");
+                    Models.get(HostDriveModel.class).save(more);
+                }
+                assertThat(roundTrips(() -> HostDrives.readLines(List.of(String.valueOf(id)),
+                    TenantConduits.operator()))).as("step 12: the tool's read, flat").isEqualTo(fewer);
+                assertThat(roundTrips(() -> HostOverviewState.drivesView(hosts.findById(id),
+                    Models.get(HostDriveModel.class).findByServerId(id), ENGLISH, Zenit.getMessageResolver())))
+                    .as("step 12: the page's read, flat").isEqualTo(fewerPage);
+                assertThat(steady).as("step 12: a steady sweep writes no drive").isZero();
+            } finally {
+                Notifications.install(null);
+                FakeTransport.reset();
+                if (channel.get(NotificationChannelModel.ID) != null) {
+                    HardDeletes.row(channels, channel);
+                }
+                if (host.get(HostModel.ID) != null) {
+                    HardDeletes.row(hosts, host);
+                }
+            }
+        });
+    }
+
+    /**
+     * @return what the helper's pool-drives lines print for the journey's four drives, with WD-CCC or without it:
+     *         lsblk's JSON tree in the shape util-linux 2.42 prints (as read on a workstation, 2026-12-04: numbers and
+     *         booleans typed, every requested column present, null where empty; columns that judge nothing left out
+     *         here), the
+     *         by-path links, one enclosure slot, the {@code /dev/md} link and pvs' answer
+     */
+    private static String inventory(boolean withCcc) {
+        String ccc = !withCcc ? "" : """
+              {"name": "sdc", "type": "disk", "size": 8001563222016, "serial": "WD-CCC", "wwn": "0x50014ee2b1c2d3e5",
+               "model": "WDC WD80EFZZ-68BTXN0", "rota": true, "phy-sec": 4096, "log-sec": 512, "fstype": null,
+               "label": null, "mountpoint": null},
+            """;
+        return "@@lsblk\n" + """
+            {
+               "blockdevices": [
+                  {"name": "sda", "type": "disk", "size": 8001563222016, "serial": "WD-BBB", "wwn": null,
+                   "model": "WDC WD80EFZZ-68BTXN0", "rota": true, "phy-sec": 4096, "log-sec": 512, "fstype": null,
+                   "label": null, "mountpoint": null,
+                   "children": [
+                      {"name": "sda1", "type": "part", "size": 8001562173440, "fstype": "ext4", "label": "films1",
+                       "mountpoint": "/srv/films1"}
+                   ]},
+                  {"name": "sdb", "type": "disk", "size": 500107862016, "serial": "WD-AAA", "wwn": null,
+                   "model": "Samsung SSD 870 EVO 500GB", "rota": false, "phy-sec": 512, "log-sec": 512, "fstype": null,
+                   "label": null, "mountpoint": null,
+                   "children": [
+                      {"name": "sdb1", "type": "part", "size": 536870912, "fstype": "vfat", "label": null,
+                       "mountpoint": "/boot/efi"},
+                      {"name": "sdb2", "type": "part", "size": 499569942528, "fstype": "ext4", "label": null,
+                       "mountpoint": "/"}
+                   ]},
+            """ + ccc + """
+                  {"name": "sdd", "type": "disk", "size": 16000900661248, "serial": "WD-DDD", "wwn": null,
+                   "model": "ST16000NM001G-2KK103", "rota": true, "phy-sec": 4096, "log-sec": 512, "fstype": null,
+                   "label": null, "mountpoint": null,
+                   "children": [
+                      {"name": "sdd1", "type": "part", "size": 274877906944, "fstype": "linux_raid_member",
+                       "label": "gobelijn:hoh-tank-p1", "mountpoint": null,
+                       "children": [
+                          {"name": "md127", "type": "raid6", "size": 549755813888, "fstype": "LVM2_member",
+                           "label": null, "mountpoint": null}
+                       ]}
+                   ]},
+                  {"name": "zram0", "type": "disk", "size": 8589934592, "serial": null, "wwn": null, "model": null,
+                   "rota": false, "phy-sec": 4096, "log-sec": 4096, "fstype": null, "label": null,
+                   "mountpoint": "[SWAP]"}
+               ]
+            }
+            @@paths
+            pci-0000:00:17.0-ata-1 /dev/sdb
+            pci-0000:00:17.0-ata-1-part1 /dev/sdb1
+            pci-0000:03:00.0-sas-phy2-lun-0 /dev/sda
+            @@slots
+            """ + (withCcc ? "sdc\tSlot 03\n" : "") + """
+            @@md
+            hoh-tank-p1 /dev/md127
+            @@pvs
+              /dev/md127 hoh_tank
+            """;
+    }
+
+    /** @return what the SMART listing prints for drives given as "sda=SERIAL" ({@code lsblk -dnP}, util-linux) */
+    private static String listing(String... drives) {
+        StringBuilder listed = new StringBuilder();
+        for (String drive : drives) {
+            String[] parts = drive.split("=", 2);
+            listed.append("disk NAME=\"").append(parts[0]).append("\" TYPE=\"disk\" SERIAL=\"").append(parts[1])
+                .append("\" WWN=\"\"\n");
+        }
+        return listed.toString();
+    }
+
+    /** @return what a helper 8's SMART lines print for an ATA drive: its word and smartctl's exit status */
+    private static String word(String node, boolean passed) {
+        return "== " + node + "\nSMART overall-health self-assessment test result: " + (passed ? "PASSED" : "FAILED!")
+            + "\n@@exit " + (passed ? 0 : 8) + "\n";
+    }
+
+    /** @return the SMART answers of the journey's four drives: AAA and BBB by their word, CCC and DDD as JSON */
+    private static Part fourDrives(long pendingC, long pendingD, Boolean longPassedC, Integer runningC) {
+        return smart(listing("sda=WD-BBB", "sdb=WD-AAA", "sdc=WD-CCC", "sdd=WD-DDD") + word("sda", true)
+            + word("sdb", false) + ata("sdc", pendingC, 0, longPassedC, runningC)
+            + ata("sdd", pendingD, 0, null, null));
+    }
+
+    /**
+     * @return what the SMART lines of a helper 9 print for an ATA drive of 8 TB: the marker, smartctl 7.4's
+     *         {@code -H -i -A -l selftest -j} answer composed from the fields smartmontools ataprint.cpp writes (read
+     *         2026-12-04), and its exit status; a short self-test that passed, and a long one that passed, failed
+     *         at 62% of the drive's blocks, or none; a self-test running with {@code running}% left
+     */
+    private static String ata(String node, long pending, long reallocated, Boolean longPassed, Integer running) {
+        String longTest = longPassed == null ? "" : longPassed
+            ? "{\"type\": {\"value\": 2, \"string\": \"Extended offline\"}, \"status\": {\"value\": 0, \"string\":"
+                + " \"Completed without error\", \"passed\": true}, \"lifetime_hours\": 12001},"
+            : "{\"type\": {\"value\": 2, \"string\": \"Extended offline\"}, \"status\": {\"value\": 116, \"string\":"
+                + " \"Completed: read failure\", \"remaining_percent\": 40, \"passed\": false}, \"lifetime_hours\":"
+                + " 12001, \"lba\": 9689392965},";
+        String status = running == null ? "{\"value\": 0, \"string\": \"completed without error\", \"passed\": true}"
+            : "{\"value\": " + (0xf0 + running / 10) + ", \"string\": \"in progress, " + running + "% remaining\","
+                + " \"remaining_percent\": " + running + "}";
+        return "== " + node + "\n@@parts\n" + """
+            {
+              "json_format_version": [1, 0],
+              "smartctl": {"version": [7, 4], "exit_status": %d},
+              "device": {"name": "/dev/%s", "info_name": "/dev/%s [SAT]", "type": "sat", "protocol": "ATA"},
+              "model_name": "WDC WD80EFZZ-68BTXN0",
+              "user_capacity": {"blocks": 15628053168, "bytes": 8001563222016},
+              "smart_status": {"passed": true},
+              "ata_smart_data": {"self_test": {"status": %s}},
+              "ata_smart_attributes": {"revision": 16, "table": [
+                {"id": 5, "name": "Reallocated_Sector_Ct", "value": 100, "worst": 100, "thresh": 5,
+                  "raw": {"value": %d, "string": "%d"}},
+                {"id": 9, "name": "Power_On_Hours", "value": 98, "worst": 98, "thresh": 0,
+                  "raw": {"value": 12010, "string": "12010"}},
+                {"id": 187, "name": "Reported_Uncorrect", "value": 100, "worst": 100, "thresh": 0,
+                  "raw": {"value": 0, "string": "0"}},
+                {"id": 188, "name": "Command_Timeout", "value": 100, "worst": 100, "thresh": 0,
+                  "raw": {"value": 0, "string": "0"}},
+                {"id": 197, "name": "Current_Pending_Sector", "value": 100, "worst": 100, "thresh": 0,
+                  "raw": {"value": %d, "string": "%d"}},
+                {"id": 198, "name": "Offline_Uncorrectable", "value": 100, "worst": 100, "thresh": 0,
+                  "raw": {"value": 0, "string": "0"}}
+              ]},
+              "ata_smart_self_test_log": {"standard": {"revision": 1, "table": [
+                %s
+                {"type": {"value": 1, "string": "Short offline"}, "status": {"value": 0, "string":
+                  "Completed without error", "passed": true}, "lifetime_hours": 11990}
+              ], "count": 2}}
+            }
+            """.formatted(longPassed == Boolean.FALSE ? 64 : 0, node, node, status, reallocated, reallocated, pending,
+                pending, longTest) + "@@exit " + (longPassed == Boolean.FALSE ? 64 : 0) + "\n";
+    }
+
+    /** One sweep of a host: its storage read as {@code parts} print, and the drive inventory as given (null: none). */
+    private static void sweep(String name, String inventory, Part... parts) {
+        String printed = output(false, parts) + (inventory == null ? ""
+            : HostStorage.MARK + HostDrives.PART + "\n" + inventory + "\n" + HostStorage.STATUS + "0\n")
+            + HostStorage.MARK + HostStorage.END + "\n";
+        HostProbe.recordSuccess(name, null, ROOMY, null, HostStorage.read(shell(printed)));
+    }
+
+    /** @return the host's SMART latches, "serial=state", in subject order */
+    private static List<String> latches(int id) {
+        List<String> latched = new ArrayList<>();
+        String prefix = StorageHealthSources.SMART.id() + "/";
+        for (Row latch : Models.get(HostAlertLatchModel.class).find().noCache()
+                .where(HostAlertLatchModel.SERVER_ID.eq(id)).all()) {
+            String subject = latch.get(HostAlertLatchModel.SUBJECT);
+            if (subject.startsWith(prefix)) {
+                latched.add(subject.substring(prefix.length()) + "=" + latch.get(HostAlertLatchModel.JUDGED));
+            }
+        }
+        latched.sort(null);
+        return latched;
+    }
+
+    /** @return the host's drive rows as "identity node bay=... holds=...", where they are now */
+    private static List<String> drives(int id) {
+        Row server = Models.get(HostModel.class).findById(id);
+        List<String> drives = new ArrayList<>();
+        for (Row drive : Models.get(HostDriveModel.class).findByServerId(id)) {
+            drives.add(drive.get(HostDriveModel.IDENTITY) + " " + drive.get(HostDriveModel.NODE) + " bay="
+                + HostDrives.bay(drive).resolve(ENGLISH, Zenit.getMessageResolver()) + " holds="
+                + HostDrives.holds(server, drive, List.of()).resolve(ENGLISH, Zenit.getMessageResolver()));
+        }
+        drives.sort(Comparator.comparing((String line) -> line.split(" ")[1]));
+        return drives;
+    }
+
+    private static Row drive(int id, String identity) {
+        return Models.get(HostDriveModel.class).find().noCache().where(HostDriveModel.SERVER_ID.eq(id))
+            .and(HostDriveModel.IDENTITY.eq(identity)).first();
+    }
+
+    /** @return the statements {@code read} costs, counted by the table each reads first */
+    private static Map<String, Integer> roundTrips(Runnable read) {
+        DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Datasources.getDefault());
+        try (DatasourceProbe.Armed ignored = probe.recordStatements()) {
+            probe.reset();
+            // As a request reads it: the conduit keeps what one request has read once (BuildDeployReadsJourneyTest).
+            TenantConduits.as(null, read);
+            Map<String, Integer> tables = new TreeMap<>();
+            for (String sql : probe.preparedStatements()) {
+                Matcher table = Pattern.compile("(?i)\\bfrom\\s+\"?([a-z_]+)")
+                    .matcher(sql);
+                tables.merge(table.find() ? table.group(1) : sql.split(" ")[0], 1, Integer::sum);
+            }
+            return tables;
+        }
+    }
+
+    /** @return the statements {@code sweep} writes to the drives' table */
+    private static long writesOfDrives(Runnable sweep) {
+        DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Datasources.getDefault());
+        try (DatasourceProbe.Armed ignored = probe.recordStatements()) {
+            probe.reset();
+            sweep.run();
+            return probe.preparedStatements().stream().filter(sql -> sql.contains("server_drives")
+                && !sql.trim().toLowerCase(Locale.ROOT).startsWith("select")).count();
+        }
     }
 
     /** What one source's lines printed, and their exit status. */

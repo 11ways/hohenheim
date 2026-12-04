@@ -222,6 +222,9 @@ public final class HostProbe {
         }
         // A heartbeat is bookkeeping, never activity: HostModel captures none of the fields it writes.
         Models.get(HostModel.class).save(server);
+        if (reads && storage != null) {
+            HostDrives.record(server, storage, now);
+        }
         HostAlerts.Latches latches = HostAlerts.of(server);
         latches.judge(HostAlerts.REACH, Reach.ANSWERING, Reach::ofToken,
             Alerts.about(HostModel.MODEL_ID, server.get(HostModel.ID)), null, null);

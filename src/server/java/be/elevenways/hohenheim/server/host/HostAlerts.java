@@ -126,6 +126,25 @@ public final class HostAlerts {
             return won > 0;
         }
 
+        /**
+         * Moves one subject's latch to a new name, keeping the state it holds and sending nothing: a device once named
+         * where it was ({@code sda}) and now by what it is. Nothing moves when the new name is latched already.
+         */
+        public void rename(@NonNull String from, @NonNull String to) {
+            Row stored = this.rows.get(from);
+            if (stored == null || this.rows.containsKey(to)) {
+                return;
+            }
+            int won = Models.get(HostAlertLatchModel.class).find()
+                .where(HostAlertLatchModel.ID.eq(stored.get(HostAlertLatchModel.ID)))
+                .and(HostAlertLatchModel.SUBJECT.eq(from)).assign(HostAlertLatchModel.SUBJECT, to).updateAll();
+            this.rows.remove(from);
+            if (won > 0) {
+                stored.set(HostAlertLatchModel.SUBJECT, to);
+                this.rows.put(to, stored);
+            }
+        }
+
         /** @return whether this writer's conditional write moved the subject from {@code was} to {@code is} */
         private boolean moved(@NonNull String subject, @Nullable Row stored, @Nullable String was,
                               @NonNull String is) {

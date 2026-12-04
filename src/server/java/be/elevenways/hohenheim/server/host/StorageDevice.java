@@ -34,12 +34,17 @@ import java.util.Objects;
  * @param heldFrom   when the state it holds was read, null for a state this reading judged
  * @param log        the parts of an NVMe drive's health log it is judged by, null for a device judged otherwise; kept
  *                   while it is not read, so the media errors it was accepted at survive a drive asleep
+ * @param node       where the kernel put a drive at this reading ({@code sda}), null for a device named where it is;
+ *                   a drive's name is what it is (its serial), so a renumbered drive keeps its state and its latch
+ * @param smart      the counters and self-tests an ATA drive is judged by, null for a device judged otherwise; kept
+ *                   while it is not read, as {@code log} is
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 public record StorageDevice(@NonNull Identifier source, @Nullable String name, @NonNull StorageHealth state,
                             @Nullable Long errors, @Nullable Instant scrubbedAt, @Nullable NotKnown reason,
-                            @Nullable String tool, @Nullable Instant heldFrom, @Nullable HealthLog log) {
+                            @Nullable String tool, @Nullable Instant heldFrom, @Nullable HealthLog log,
+                            @Nullable String node, @Nullable DriveSmart smart) {
 
     /**
      * The parts of an NVMe drive's SMART/Health Information log (log page 2) it is judged by, never its overall word.
@@ -208,25 +213,38 @@ public record StorageDevice(@NonNull Identifier source, @Nullable String name, @
     public static @NonNull StorageDevice judged(@NonNull Identifier source, @Nullable String name,
                                                 @NonNull StorageHealth state, @Nullable Long errors,
                                                 @Nullable Instant scrubbedAt) {
-        return new StorageDevice(source, name, state, errors, scrubbedAt, null, null, null, null);
+        return new StorageDevice(source, name, state, errors, scrubbedAt, null, null, null, null, null, null);
     }
 
     /** @return an NVMe drive judged by the parts of its health log and its media error count */
     public static @NonNull StorageDevice ofLog(@NonNull Identifier source, @NonNull String name, long errors,
                                                @NonNull HealthLog log) {
-        return new StorageDevice(source, name, log.health(errors), errors, null, null, null, null, log);
+        return new StorageDevice(source, name, log.health(errors), errors, null, null, null, null, log, null, null);
+    }
+
+    /** @return an ATA drive judged by its counters and self-tests */
+    public static @NonNull StorageDevice ofSmart(@NonNull Identifier source, @NonNull String name,
+                                                 @NonNull DriveSmart smart) {
+        return new StorageDevice(source, name, smart.health(), null, null, null, null, null, null, null, smart);
     }
 
     /** @return a device whose health is not known, and why */
     public static @NonNull StorageDevice notKnown(@NonNull Identifier source, @Nullable String name,
                                                   @NonNull NotKnown reason, @Nullable String tool) {
-        return new StorageDevice(source, name, StorageHealth.NOT_KNOWN, null, null, reason, tool, null, null);
+        return new StorageDevice(source, name, StorageHealth.NOT_KNOWN, null, null, reason, tool, null, null, null,
+            null);
     }
 
     /** @return the source as a whole judged in {@code state} for {@code reason}: a pool source that went silent */
     public static @NonNull StorageDevice sourceWide(@NonNull Identifier source, @NonNull StorageHealth state,
                                                     @NonNull NotKnown reason) {
-        return new StorageDevice(source, null, state, null, null, reason, null, null, null);
+        return new StorageDevice(source, null, state, null, null, reason, null, null, null, null, null);
+    }
+
+    /** @return the same device as it stands at {@code node} now, null for one named where it is */
+    public @NonNull StorageDevice at(@Nullable String node) {
+        return new StorageDevice(this.source, this.name, this.state, this.errors, this.scrubbedAt, this.reason,
+            this.tool, this.heldFrom, this.log, node, this.smart);
     }
 
     /**
@@ -238,10 +256,10 @@ public record StorageDevice(@NonNull Identifier source, @Nullable String name, @
         Instant read = this.heldFrom != null ? this.heldFrom : readAt;
         if (this.state != StorageHealth.NOT_KNOWN && (this.state.severity() != null || why.keepsJudgement())) {
             return new StorageDevice(this.source, this.name, this.state, this.errors, this.scrubbedAt, why, whyTool,
-                read, this.log);
+                read, this.log, this.node, this.smart);
         }
         return new StorageDevice(this.source, this.name, StorageHealth.NOT_KNOWN, null, null, why, whyTool,
-            this.state == StorageHealth.NOT_KNOWN ? this.heldFrom : read, this.log);
+            this.state == StorageHealth.NOT_KNOWN ? this.heldFrom : read, this.log, this.node, this.smart);
     }
 
     /** @return whether this reading judged it now, so its state moves the alerts' latch */
@@ -286,6 +304,9 @@ public record StorageDevice(@NonNull Identifier source, @Nullable String name, @
         if (this.log != null) {
             words = this.log.said(words, this.errors);
         }
+        if (this.smart != null) {
+            words = this.smart.said(words);
+        }
         if (this.heldFrom != null) {
             return HohenheimMicrocopy.STORAGE_HEALTH.of("held").withArg("words", words).withArg("read", this.heldFrom)
                 .withArg("reason", this.reasonWords(this.reason != null ? this.reason : NotKnown.STALE));
@@ -311,6 +332,8 @@ public record StorageDevice(@NonNull Identifier source, @Nullable String name, @
         stored.put("tool", this.tool);
         stored.put("held_from", this.heldFrom != null ? this.heldFrom.toString() : null);
         stored.put("log", this.log != null ? this.log.toMap() : null);
+        stored.put("node", this.node);
+        stored.put("smart", this.smart != null ? this.smart.toMap() : null);
         return stored;
     }
 
@@ -327,7 +350,9 @@ public record StorageDevice(@NonNull Identifier source, @Nullable String name, @
             errors instanceof Number count ? count.longValue() : null, instantOf(stored.get("scrubbed_at")),
             NotKnown.ofToken(Objects.toString(stored.get("reason"), null)),
             stored.get("tool") != null ? String.valueOf(stored.get("tool")) : null,
-            instantOf(stored.get("held_from")), HealthLog.fromStored(stored.get("log")));
+            instantOf(stored.get("held_from")), HealthLog.fromStored(stored.get("log")),
+            stored.get("node") != null ? String.valueOf(stored.get("node")) : null,
+            DriveSmart.fromStored(stored.get("smart")));
     }
 
     private static @Nullable Instant instantOf(@Nullable Object raw) {

@@ -1,0 +1,340 @@
+package be.elevenways.hohenheim.host.pool;
+
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Objects;
+import java.util.TreeSet;
+
+/**
+ * THE layout rule of a disk pool with two drives of protection: drives in, the slices, their parts, every drive's
+ * partitions, the usable and waiting space and, for a change of a pool that exists, the ordered work it implies.
+ *
+ * AIDEV-NOTE: a pure rule (design 2.2), asked nothing of any machine, so it draws the plan screen's preview too. A
+ * drive's usable size is its size in whole GiB less one GiB (room for the partition table and a replacement of the
+ * same printed size that is a few MB smaller). A slice reached by fewer than four drives is WAITING: its space is on
+ * the drives and in no array, as Synology's SHR-2 leaves space above the fourth-largest drive unused. A planned slice
+ * is cut into equal parts of at most {@link #PART_GIB} GiB, each one array when it is needed; a change of a pool always
+ * answers with the plan a NEW pool of the same drives gets, and its work touches only the parts already built.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+public final class DiskPoolPlanner {
+
+    /** The height of a part: the one constant of the layout (a 32 TB drive stays within 128 partitions). */
+    public static final long PART_GIB = 256;
+
+    /** The fewest drives that reach a planned slice: two-drive protection is RAID 6, which needs four. */
+    public static final int LEAST_DRIVES = 4;
+
+    /** The drives one slice of protection sets aside. */
+    public static final int PROTECTION = 2;
+
+    private static final long MIB_PER_GIB = 1024;
+
+    private static final long BYTES_PER_GIB = 1024L * 1024 * 1024;
+
+    private static final long BYTES_PER_MIB = 1024L * 1024;
+
+    /**
+     * One drive the planner lays out.
+     *
+     * @param id        what the drive is known by (its serial), never where the kernel put it
+     * @param sizeBytes its size as the drive reports it
+     */
+    public record Drive(@NonNull String id, long sizeBytes) {
+
+        public Drive {
+            Objects.requireNonNull(id, "id cannot be null");
+        }
+
+        /** @return its usable size in whole GiB: its whole GiB less one, never below zero */
+        public long usableGib() {
+            return Math.max(0, this.sizeBytes / BYTES_PER_GIB - 1);
+        }
+    }
+
+    /**
+     * A range of every drive that reaches it, from one boundary to the next.
+     *
+     * @param loGib   where it starts on each drive
+     * @param hiGib   where it ends
+     * @param members the drives that reach it, by id
+     * @param planned whether enough drives reach it to protect it; else its space waits
+     */
+    public record Slice(long loGib, long hiGib, @NonNull List<String> members, boolean planned) {
+
+        /** @return its height on each drive */
+        public long heightGib() {
+            return this.hiGib - this.loGib;
+        }
+
+        /** @return what it gives the pool, in GiB: zero for a waiting slice */
+        public long usableGib() {
+            return this.planned ? this.heightGib() * (this.members.size() - PROTECTION) : 0;
+        }
+    }
+
+    /**
+     * One part of a planned slice: one array when it is built, one partition on each of its members.
+     *
+     * @param number  its number in the volume's order, from 1
+     * @param loMib   where it starts on each member
+     * @param hiMib   where it ends
+     * @param members its drives, by id
+     */
+    public record Part(int number, long loMib, long hiMib, @NonNull List<String> members) {
+
+        /** @return its height on each member */
+        public long heightMib() {
+            return this.hiMib - this.loMib;
+        }
+
+        /** @return what it gives the pool, in MiB */
+        public long usableMib() {
+            return this.heightMib() * (this.members.size() - PROTECTION);
+        }
+    }
+
+    /**
+     * What one drive holds in a plan.
+     *
+     * @param drive      the drive's id
+     * @param parts      the numbers of the parts it carries a partition of, in order
+     * @param waitingGib the space on it that is in no part
+     */
+    public record Layout(@NonNull String drive, @NonNull List<Integer> parts, long waitingGib) {
+    }
+
+    /**
+     * A plan of drives as a new pool, or why there is none.
+     *
+     * @param refusal    why no pool is made of these drives, null for a plan
+     * @param slices     every slice, planned and waiting, from the bottom of the drives up
+     * @param parts      every part of the planned slices, in the volume's order
+     * @param layouts    per drive, in the order given, what it holds
+     * @param usableGib  what the pool offers before its filesystem
+     * @param waitingGib the space on the drives no part uses yet
+     * @param waiting    each waiting slice's reason in words
+     */
+    public record Plan(@Nullable Microcopy refusal, @NonNull List<Slice> slices, @NonNull List<Part> parts,
+                       @NonNull List<Layout> layouts, long usableGib, long waitingGib,
+                       @NonNull List<Microcopy> waiting) {
+
+        /** @return whether these drives make a pool */
+        public boolean made() {
+            return this.refusal == null;
+        }
+
+        /** @return the slices that are built as RAID 6 */
+        public @NonNull List<Slice> planned() {
+            return this.slices.stream().filter(Slice::planned).toList();
+        }
+    }
+
+    /** What one step of a change does to a part that is built. */
+    public enum WorkKind {
+
+        /** A failed drive's place in the part is filled by its replacement; the part has less protection meanwhile. */
+        REPAIR,
+
+        /** A healthy drive's place is copied onto its larger replacement while the old one stays in service. */
+        COPY,
+
+        /** The part is moved aside and made anew over more drives, or cut where a new boundary runs through it. */
+        WIDEN
+    }
+
+    /**
+     * One step of a change, on one part that is built.
+     *
+     * @param kind    what is done to it
+     * @param part    the part's number before the change
+     * @param sizeMib the data the step moves at most: the part's height on one drive for a repair or copy, the part's
+     *                whole usable space for a widening
+     * @param members the drives the part has afterwards
+     */
+    public record Work(@NonNull WorkKind kind, int part, long sizeMib, @NonNull List<String> members) {
+    }
+
+    /**
+     * A change of a pool that exists.
+     *
+     * @param refusal why the change is not made, null when it is
+     * @param after   the plan a new pool of the drives afterwards gets; null when refused
+     * @param work    the steps on built parts, in the order they run
+     */
+    public record Change(@Nullable Microcopy refusal, @Nullable Plan after, @NonNull List<Work> work) {
+
+        static @NonNull Change refused(@NonNull Microcopy why) {
+            return new Change(why, null, List.of());
+        }
+    }
+
+    private DiskPoolPlanner() {
+    }
+
+    /** @return the layout a new pool of {@code drives} gets, or its refusal */
+    public static @NonNull Plan plan(@NonNull List<Drive> drives) {
+        if (drives.size() < LEAST_DRIVES) {
+            return new Plan(HohenheimMicrocopy.DISK_POOL.of("pool_too_few_drives").withArg("count", drives.size())
+                .withArg("least", LEAST_DRIVES), List.of(), List.of(), List.of(), 0, 0, List.of());
+        }
+        TreeSet<Long> bounds = new TreeSet<>();
+        for (Drive drive : drives) {
+            bounds.add(drive.usableGib());
+        }
+        List<Slice> slices = new ArrayList<>();
+        List<Part> parts = new ArrayList<>();
+        List<Microcopy> waiting = new ArrayList<>();
+        long lo = 0;
+        long usable = 0;
+        long waits = 0;
+        for (long hi : bounds) {
+            if (hi <= lo) {
+                continue;
+            }
+            List<String> members = new ArrayList<>();
+            for (Drive drive : drives) {
+                if (drive.usableGib() >= hi) {
+                    members.add(drive.id());
+                }
+            }
+            boolean planned = members.size() >= LEAST_DRIVES;
+            Slice slice = new Slice(lo, hi, List.copyOf(members), planned);
+            slices.add(slice);
+            if (planned) {
+                usable += slice.usableGib();
+                long count = (slice.heightGib() + PART_GIB - 1) / PART_GIB;
+                long height = slice.heightGib() * MIB_PER_GIB / count;
+                for (long index = 0; index < count; index++) {
+                    long start = lo * MIB_PER_GIB + index * height;
+                    parts.add(new Part(parts.size() + 1, start, start + height, slice.members()));
+                }
+            } else {
+                waits += slice.heightGib() * members.size();
+                waiting.add(HohenheimMicrocopy.DISK_POOL.of("pool_waiting_reason")
+                    .withArg("space", slice.heightGib() * members.size() * BYTES_PER_GIB)
+                    .withArg("drives", members.size())
+                    .withArg("more", LEAST_DRIVES - members.size())
+                    .withArg("size", hi * BYTES_PER_GIB));
+            }
+            lo = hi;
+        }
+        List<Layout> layouts = new ArrayList<>();
+        for (Drive drive : drives) {
+            List<Integer> on = new ArrayList<>();
+            for (Part part : parts) {
+                if (part.members().contains(drive.id())) {
+                    on.add(part.number());
+                }
+            }
+            long inParts = 0;
+            for (Slice slice : slices) {
+                if (slice.planned() && slice.members().contains(drive.id())) {
+                    inParts += slice.heightGib();
+                }
+            }
+            layouts.add(new Layout(drive.id(), List.copyOf(on), drive.usableGib() - inParts));
+        }
+        return new Plan(null, List.copyOf(slices), List.copyOf(parts), List.copyOf(layouts), usable, waits,
+            List.copyOf(waiting));
+    }
+
+    /**
+     * Adds drives to a pool: the plan a new pool of all its drives gets, and every built part made anew wider or cut.
+     *
+     * @param built how many parts of {@code before} are built, from the first: a pool fills from the front
+     */
+    public static @NonNull Change add(@NonNull Plan before, @NonNull List<Drive> drives, int built,
+                                      @NonNull List<Drive> added) {
+        // A pool always has parts; a refused plan has none, and every drive is measured against no part.
+        long smallest = before.parts().isEmpty() ? 0 : Long.MAX_VALUE;
+        for (Part part : before.parts()) {
+            smallest = Math.min(smallest, part.heightMib());
+        }
+        for (Drive drive : added) {
+            if (drive.usableGib() * MIB_PER_GIB < smallest) {
+                return Change.refused(HohenheimMicrocopy.DISK_POOL.of("pool_drive_below_part")
+                    .withArg("size", drive.sizeBytes()).withArg("part", smallest * BYTES_PER_MIB));
+            }
+        }
+        List<Drive> all = new ArrayList<>(drives);
+        all.addAll(added);
+        Plan after = plan(all);
+        List<Work> work = new ArrayList<>();
+        for (Part was : before.parts().subList(0, Math.min(built, before.parts().size()))) {
+            Part now = matching(after, was.loMib(), was.hiMib());
+            if (now == null || !new LinkedHashSet<>(now.members()).equals(new LinkedHashSet<>(was.members()))) {
+                work.add(new Work(WorkKind.WIDEN, was.number(), was.usableMib(),
+                    now != null ? now.members() : covering(after, was).members()));
+            }
+        }
+        return new Change(null, after, List.copyOf(work));
+    }
+
+    /**
+     * Replaces one drive of a pool by another: refused unless the new drive reaches the top of the highest planned
+     * slice the old one was in; then each built part it was in is repaired (a failed drive) or copied (a healthy one).
+     */
+    public static @NonNull Change replace(@NonNull Plan before, @NonNull List<Drive> drives, int built,
+                                          @NonNull String old, @NonNull Drive with, boolean failed) {
+        long needed = 0;
+        for (Slice slice : before.planned()) {
+            if (slice.members().contains(old)) {
+                needed = Math.max(needed, slice.hiGib());
+            }
+        }
+        if (with.usableGib() < needed) {
+            return Change.refused(HohenheimMicrocopy.DISK_POOL.of("pool_replacement_too_small")
+                .withArg("size", with.sizeBytes()).withArg("needed", (needed + 1) * BYTES_PER_GIB));
+        }
+        List<Drive> all = new ArrayList<>();
+        for (Drive drive : drives) {
+            all.add(drive.id().equals(old) ? with : drive);
+        }
+        Plan after = plan(all);
+        List<Work> work = new ArrayList<>();
+        for (Part was : before.parts().subList(0, Math.min(built, before.parts().size()))) {
+            if (!was.members().contains(old)) {
+                continue;
+            }
+            List<String> members = new ArrayList<>();
+            for (String member : was.members()) {
+                members.add(member.equals(old) ? with.id() : member);
+            }
+            work.add(new Work(failed ? WorkKind.REPAIR : WorkKind.COPY, was.number(), was.heightMib(),
+                List.copyOf(members)));
+        }
+        // Repairs run on the parts that hold data first, which the volume's order is.
+        work.sort(Comparator.comparingInt(Work::part));
+        return new Change(null, after, List.copyOf(work));
+    }
+
+    /** @return the part of {@code plan} over exactly that range, null for none */
+    private static @Nullable Part matching(@NonNull Plan plan, long loMib, long hiMib) {
+        for (Part part : plan.parts()) {
+            if (part.loMib() == loMib && part.hiMib() == hiMib) {
+                return part;
+            }
+        }
+        return null;
+    }
+
+    /** @return the part of {@code plan} where the old part starts: a part a new boundary cut is made anew there */
+    private static @NonNull Part covering(@NonNull Plan plan, @NonNull Part was) {
+        for (Part part : plan.parts()) {
+            if (part.loMib() <= was.loMib() && was.loMib() < part.hiMib()) {
+                return part;
+            }
+        }
+        throw new IllegalStateException("a built part lies where the new plan has none: " + was);
+    }
+}

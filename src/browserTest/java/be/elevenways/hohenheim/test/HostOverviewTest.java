@@ -2,11 +2,17 @@ package be.elevenways.hohenheim.test;
 
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.docker.DockerClient;
+import be.elevenways.hohenheim.server.host.DriveCounter;
+import be.elevenways.hohenheim.server.host.DriveSmart;
 import be.elevenways.hohenheim.server.host.HostPreflight;
+import be.elevenways.hohenheim.server.host.HostStorage;
+import be.elevenways.hohenheim.server.host.StorageDevice;
+import be.elevenways.hohenheim.server.host.StorageHealthSources;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.Zenit;
@@ -19,10 +25,14 @@ import be.elevenways.zenit.common.security.Accountability;
 import be.elevenways.zenit.common.security.AccountabilityOrigin;
 import be.elevenways.zenit.common.security.CallerChannel;
 import be.elevenways.zenit.common.security.Principal;
+import com.microsoft.playwright.Locator;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.Test;
 
 import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -394,6 +404,84 @@ class HostOverviewTest extends HohenheimTestBase {
         assertThat(list.body())
             .as("with a status dot")
             .contains("<pl-status-dot");
+    }
+
+    /**
+     * A server's drives on its page (board FO146 screen 1): their health said once beside the heading, a mark and its
+     * reason only on the drive that is not fine, whose own line stands open, and the healthy drive unmarked and shut.
+     */
+    @Test
+    void theDrivesSayTheirHealthOnceAndMarkOnlyTheOneThatIsNotFine() throws Exception {
+        int hostId = enrollHost("overview-drives");
+        try {
+            // 1. As a sweep stored them: a healthy 8 TB drive in slot 1, and one whose waiting sectors rose from 3 to
+            //    41 in slot 5, holding a filesystem.
+            Row server = Models.get(HostModel.class).findById(hostId);
+            Instant since = Instant.parse("2026-11-27T10:00:00Z");
+            DriveSmart clean = new DriveSmart(Map.of(DriveCounter.PENDING, 0L), Map.of(DriveCounter.PENDING, 0L),
+                since, new DriveSmart.SelfTest(true, 100), null, null);
+            DriveSmart rose = new DriveSmart(Map.of(DriveCounter.PENDING, 41L), Map.of(DriveCounter.PENDING, 3L),
+                since, null, null, null);
+            HostStorage.record(server, List.of(
+                StorageDevice.ofSmart(StorageHealthSources.SMART.id(), "VGH3K2PD", clean).at("sda"),
+                StorageDevice.ofSmart(StorageHealthSources.SMART.id(), "ZCT1A2B7", rose).at("sdb")), Now.instant());
+            Models.get(HostModel.class).save(server);
+            drive(hostId, "VGH3K2PD", "1", 8001563222016L, "WDC WD80EFZZ-68BTXN0", "[]");
+            drive(hostId, "ZCT1A2B7", "5", 8001563222016L, "ST8000VN004-3CP101",
+                "[{\"kind\": \"filesystem\", \"name\": \"films1\", \"type\": \"ext4\", \"mount\": \"/srv/films1\"}]");
+
+            // 2. The overview draws them under the server's storage, health said once.
+            navigateToApp("/admin/hosts/" + hostId + "/page/overview");
+            Locator card = page.locator(".hh-drives");
+            card.waitFor();
+            assertThat(card.locator("pl-card-description").textContent().trim()).as("step 2: health said once")
+                .isEqualTo("All healthy but one");
+            Locator lines = card.locator("pl-table-body pl-table-row:not([data-detail])");
+            assertThat(lines.count()).as("step 2: one line per drive").isEqualTo(2);
+            List<String> healthy = cells(lines.nth(0));
+            List<String> marked = cells(lines.nth(1));
+            assertThat(healthy.get(1)).as("step 2: its size in the size wording").endsWith(" TB");
+            assertThat(List.of(healthy.get(0), healthy.get(2), healthy.get(3), healthy.get(4), healthy.get(5),
+                healthy.get(6)))
+                .as("step 2: the healthy drive: bay, model, serial, what it holds, no mark")
+                .containsExactly("1", "WDC WD80EFZZ-68BTXN0", "VGH3K2PD", "Empty", "", "");
+            assertThat(List.of(marked.get(0), marked.get(2), marked.get(3), marked.get(4), marked.get(5),
+                marked.get(6)))
+                .as("step 2: the drive that is not fine, with its mark")
+                .containsExactly("5", "ST8000VN004-3CP101", "ZCT1A2B7", "A filesystem called films1",
+                    "Replace soon", "");
+
+            // 3. One mark, and only the marked drive's own line stands open, with its reason.
+            assertThat(card.locator("pl-badge").allTextContents().stream().map(String::trim).toList())
+                .as("step 3: one mark").containsExactly("Replace soon");
+            Locator open = card.locator("pl-table-detail-cell:visible");
+            assertThat(open.count()).as("step 3: one line open").isEqualTo(1);
+            assertThat(open.textContent().replaceAll("\\s+", " ")).as("step 3: its reason")
+                .contains("Replace soon. Sectors waiting to be reallocated rose from 3 to 41 since ");
+            Path out = Paths.get("build", "drives-screenshots");
+            Files.createDirectories(out);
+            card.screenshot(new Locator.ScreenshotOptions().setPath(out.resolve("server-drives.png")));
+        } finally {
+            Models.get(HostDriveModel.class).find().where(HostDriveModel.SERVER_ID.eq(hostId)).delete();
+        }
+    }
+
+    /** @return the texts of a table row's cells, each with its white space folded */
+    private static List<String> cells(Locator row) {
+        return row.locator("pl-table-cell").allTextContents().stream()
+            .map(text -> text.replaceAll("\\s+", " ").trim()).toList();
+    }
+
+    private static void drive(int hostId, String serial, String slot, long size, String model, String holds) {
+        Row drive = Models.get(HostDriveModel.class).createEmptyRow();
+        drive.set(HostDriveModel.SERVER_ID, hostId);
+        drive.set(HostDriveModel.IDENTITY, serial);
+        drive.set(HostDriveModel.SERIAL, serial);
+        drive.set(HostDriveModel.BAY_SLOT, slot);
+        drive.set(HostDriveModel.SIZE_BYTES, size);
+        drive.set(HostDriveModel.DRIVE_MODEL, model);
+        drive.set(HostDriveModel.HOLDS, holds);
+        Models.get(HostDriveModel.class).save(drive);
     }
 
     /** Enroll a never-probed remote host through the create form; each test owns its own. */

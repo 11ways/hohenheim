@@ -34,7 +34,16 @@ public enum StorageHealth implements HostAlerts.Judged {
     FAILING,
 
     /** No longer serving: the pool or array is unavailable. */
-    FAULTED;
+    FAULTED,
+
+    /**
+     * A drive whose telling counters stand above zero and have not risen since they were first read: said on its row,
+     * never alerted.
+     */
+    WATCH,
+
+    /** A drive whose telling counters rose since they were first read, or whose latest self-test failed. */
+    REPLACE_SOON;
 
     /** @return the stored token */
     @Override
@@ -51,8 +60,8 @@ public enum StorageHealth implements HostAlerts.Judged {
     @Override
     public @Nullable AttentionSeverity severity() {
         return switch (this) {
-            case HEALTHY, NOT_KNOWN -> null;
-            case DEGRADED -> AttentionSeverity.WARNING;
+            case HEALTHY, NOT_KNOWN, WATCH -> null;
+            case DEGRADED, REPLACE_SOON -> AttentionSeverity.WARNING;
             case FAILING, FAULTED -> AttentionSeverity.ERROR;
         };
     }

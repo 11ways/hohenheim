@@ -88,8 +88,9 @@ public final class HostStorage {
      * One read of every source.
      *
      * @param answers each registered source's answer, by its id
+     * @param drives  every whole disk the inventory read ({@link HostDrives}), null when it could not be read
      */
-    public record Read(@NonNull Map<Identifier, Answer> answers) {
+    public record Read(@NonNull Map<Identifier, Answer> answers, @Nullable List<HostDrives.Listed> drives) {
     }
 
     private HostStorage() {
@@ -112,21 +113,30 @@ public final class HostStorage {
         for (StorageHealthSource source : StorageHealthSources.REGISTRY) {
             sources.add(source);
         }
+        // The parts: every source's lines, then the drive inventory's, each run on its own in the background.
+        List<String> ids = new ArrayList<>();
+        List<String> lines = new ArrayList<>();
+        for (StorageHealthSource source : sources) {
+            ids.add(source.id().toString());
+            lines.add(source.lines(shell));
+        }
+        ids.add(HostDrives.PART);
+        lines.add(HostDrives.lines(shell));
         StringBuilder script = new StringBuilder("d=$(mktemp -d) || exit 1; ");
         StringBuilder answered = new StringBuilder();
-        for (int index = 0; index < sources.size(); index++) {
+        for (int index = 0; index < lines.size(); index++) {
             String part = "\"$d/" + index + "\"";
             String status = "\"$d/" + index + ".s\"";
             // Each source in the background, its stdio away from the shell's: one stuck in the kernel holds no pipe.
             script.append("( timeout -k 2 ").append(SOURCE_SECONDS).append(" sh -c ")
-                .append(HostShell.quote(sources.get(index).lines(shell))).append(" >").append(part)
+                .append(HostShell.quote(lines.get(index))).append(" >").append(part)
                 .append(" 2>&1; echo $? >").append(status).append(" ) </dev/null >/dev/null 2>&1 & ");
             answered.append(index == 0 ? "" : " && ").append("[ -e ").append(status).append(" ]");
         }
         script.append("w=0; while [ $w -lt ").append(WAIT_TICKS).append(" ] && ! { ").append(answered)
             .append("; }; do sleep 0.2; w=$((w+1)); done; ");
-        for (int index = 0; index < sources.size(); index++) {
-            script.append("echo ").append(HostShell.quote(MARK + sources.get(index).id())).append("; cat \"$d/")
+        for (int index = 0; index < lines.size(); index++) {
+            script.append("echo ").append(HostShell.quote(MARK + ids.get(index))).append("; cat \"$d/")
                 .append(index).append("\" 2>/dev/null; echo; echo \"").append(STATUS).append("$(cat \"$d/")
                 .append(index).append(".s\" 2>/dev/null || echo 124)\"; ");
         }
@@ -163,7 +173,10 @@ public final class HostStorage {
                 : TIMED_OUT.contains(status) ? Answer.unread(NotKnown.TIMEOUT, null)
                 : source.answer(printed.toString(), status));
         }
-        return new Read(answers);
+        StringBuilder drives = parts.get(HostDrives.PART);
+        Integer drivesStatus = statuses.get(HostDrives.PART);
+        return new Read(answers, drives == null || drivesStatus == null ? null
+            : HostDrives.parse(drives.toString(), drivesStatus));
     }
 
     /**
@@ -187,9 +200,9 @@ public final class HostStorage {
             Answer answer = read.answers().getOrDefault(source.id(), Answer.unread(NotKnown.UNREADABLE, null));
             if (answer.devices() != null) {
                 for (StorageDevice device : answer.devices()) {
-                    StorageDevice was = stored.get(device.key());
+                    StorageDevice was = before(stored, device);
                     devices.add(device.state() == StorageHealth.NOT_KNOWN && was != null && device.reason() != null
-                        ? was.keptFor(device.reason(), device.tool(), readAt)
+                        ? was.keptFor(device.reason(), device.tool(), readAt).at(device.node())
                         : device.state() == StorageHealth.NOT_KNOWN ? device : source.since(device, was));
                 }
                 continue;
@@ -209,6 +222,23 @@ public final class HostStorage {
             devices.addAll(kept);
         }
         return devices;
+    }
+
+    /**
+     * @return what was stored of a device read now: under its key, or, at the first reading that names it by what it
+     *         is, under the kernel name it stands at now, stored by a build that named it so (no {@code node})
+     *
+     * AIDEV-NOTE: this carries a drive's state, accepted counters and latch from its kernel name ({@code sda}) to its
+     * serial once, at the upgrade's first reading: a drive the controller renumbered across that very restart is
+     * carried to the drive that stands there now, which no reading can tell apart.
+     */
+    static @Nullable StorageDevice before(@NonNull Map<String, StorageDevice> stored, @NonNull StorageDevice device) {
+        StorageDevice was = stored.get(device.key());
+        if (was != null || device.node() == null || device.node().equals(device.name())) {
+            return was;
+        }
+        StorageDevice legacy = stored.get(device.source() + "/" + device.node());
+        return legacy != null && legacy.node() == null ? legacy : null;
     }
 
     /** Records a reading on the row, stamped {@code at}, without saving it. */
@@ -258,8 +288,13 @@ public final class HostStorage {
         }
         for (StorageDevice device : devices) {
             listed.add(device.key());
+            StorageDevice was = before(named, device);
+            if (was != null && !was.key().equals(device.key())) {
+                // Named by its kernel name before this build: its latch moves to what it is, with no alert.
+                latches.rename(was.key(), device.key());
+            }
             if (device.judgedNow()) {
-                judge(latches, host, id, device, named.get(device.key()));
+                judge(latches, host, id, device, was);
             }
         }
         for (StorageHealthSource source : StorageHealthSources.REGISTRY) {

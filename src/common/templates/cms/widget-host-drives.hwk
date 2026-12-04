@@ -1,0 +1,50 @@
+{# A server's drives (board FO146 screen 1): bay, size, model, serial and what each holds; their health said once
+   beside the heading; a mark and its reason only on a drive that is not fine, whose own line stands open; every
+   drive's line opens to its self-tests. #}
+{% declare widget: WidgetInstance %}
+{% declare data: DrivesView = null %}
+
+{% if data %}
+<pl-card class="widget hh-overview-card hh-drives">
+    <pl-card-header>
+        <pl-card-title>{{ t("drives_heading", scope: "server_overview") }}</pl-card-title>
+        <pl-card-description>{{ data.summary }}</pl-card-description>
+    </pl-card-header>
+    <pl-card-content>
+        <pl-table>
+            <pl-table-header><pl-table-row>
+                <pl-table-head columnWidth="fit">{{ t("drives_bay", scope: "server_overview") }}</pl-table-head>
+                <pl-table-head columnWidth="fit">{{ t("drives_size", scope: "server_overview") }}</pl-table-head>
+                <pl-table-head columnWidth="fit">{{ t("drives_model", scope: "server_overview") }}</pl-table-head>
+                <pl-table-head columnWidth="fit">{{ t("drives_serial", scope: "server_overview") }}</pl-table-head>
+                <pl-table-head columnWidth="fill">{{ t("drives_holds", scope: "server_overview") }}</pl-table-head>
+                <pl-table-head columnWidth="xl"></pl-table-head>
+                <pl-table-head columnWidth="fit"></pl-table-head>
+            </pl-table-row></pl-table-header>
+            {% each data.drives as drive %}
+            <pl-table-body fold={% true %} open={% drive.open %}>
+                <pl-table-row inactive={% drive.quiet %}>
+                    <pl-table-cell nowrap={% true %}>{{ drive.bay }}</pl-table-cell>
+                    <pl-table-cell nowrap={% true %}>{{ drive.size }}</pl-table-cell>
+                    <pl-table-cell nowrap={% true %}>{{ drive.model }}</pl-table-cell>
+                    <pl-table-cell nowrap={% true %}>{{ drive.serial }}</pl-table-cell>
+                    <pl-table-cell>{{ drive.holds }}</pl-table-cell>
+                    <pl-table-cell nowrap={% true %}>
+                        {% if drive.mark %}<pl-badge variant={% drive.variant %}>{{ drive.mark }}</pl-badge>{% /if %}
+                    </pl-table-cell>
+                    <pl-table-cell>
+                        <pl-table-fold-trigger variant="ghost" ariaLabel={% drive.testsLabel %}></pl-table-fold-trigger>
+                    </pl-table-cell>
+                </pl-table-row>
+                <pl-table-row data-detail>
+                    <pl-table-detail-cell>
+                        {% if drive.reason %}<p>{{ drive.reason }}</p>{% /if %}
+                        <p>{{ drive.tests }}</p>
+                    </pl-table-detail-cell>
+                </pl-table-row>
+            </pl-table-body>
+            {% /each %}
+        </pl-table>
+    </pl-card-content>
+</pl-card>
+{% /if %}
