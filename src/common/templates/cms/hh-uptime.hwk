@@ -1,0 +1,123 @@
+{% tag HhUptime {
+    /* An address's Uptime tab (AddressUptimePage, UptimeView), from the top: who asks it since when, the last hour as
+       one row of marks per asking server with its first and last minute under it, the figures, the months table (a
+       whole 100% quiet), the answer time through the Traffic screen's own switch and chart, and the closed outages
+       with what happened in words. */
+    public required view: UptimeView
+
+    style {
+        display: block;
+
+        .hh-uptime-stack {
+            display: flex;
+            flex-direction: column;
+            gap: var(--pl-space-lg);
+        }
+
+        .hh-uptime-askers {
+            display: grid;
+            grid-template-columns: auto auto;
+            gap: var(--pl-space-xs) var(--pl-space-md);
+            align-items: center;
+            align-self: flex-start;
+        }
+
+        .hh-uptime-muted {
+            color: var(--pl-color-text-muted);
+            font-size: var(--pl-font-size-sm);
+        }
+
+        .hh-uptime-scale {
+            grid-column: 2;
+            display: flex;
+            justify-content: space-between;
+        }
+
+        h2 {
+            margin: 0;
+            font-size: var(--pl-font-size-lg);
+        }
+    }
+
+    template {
+        <div class="hh-uptime-stack">
+            <p data-hh-uptime-asked>{{ view.asked }}</p>
+
+            {% if view.askers %}
+            <div class="hh-uptime-askers" data-hh-uptime-askers>
+                {% each view.askers as asker key asker.name %}
+                <span class="hh-uptime-muted">{{ asker.name }}</span>
+                <pl-mark-row size="lg" marks={% asker.marks %} label={% asker.reading %}
+                             attr:data-hh-uptime-asker={% asker.name %}></pl-mark-row>
+                {% /each %}
+                <div class="hh-uptime-scale hh-uptime-muted"><span>{{ view.scaleFrom }}</span><span>{{ view.scaleTo }}</span></div>
+            </div>
+            {% /if %}
+
+            <pl-grid size="sm" balanced data-hh-uptime-figures>
+                {% each view.figures as figure key figure.key %}
+                <pl-stat-card variant="figure" attr:data-hh-uptime-figure={% figure.key %} label={% figure.label %}
+                              value={% figure.value %}></pl-stat-card>
+                {% /each %}
+            </pl-grid>
+
+            {% if view.years %}
+            <h2>{{ t("per_month", scope: "outside_check") }}</h2>
+            <pl-table variant="card" textSize="small" density="snug" data-hh-uptime-months>
+                <pl-table-header><pl-table-row>
+                    <pl-table-head columnWidth="fit">{{ t("year_column", scope: "outside_check") }}</pl-table-head>
+                    {% each view.months as month %}
+                    <pl-table-head data-alignment="right">{{ month }}</pl-table-head>
+                    {% /each %}
+                    <pl-table-head data-alignment="right" nowrap>{{ t("whole_year", scope: "outside_check") }}</pl-table-head>
+                </pl-table-row></pl-table-header>
+                <pl-table-body>
+                    {% each view.years as year key year.year %}
+                    <pl-table-row attr:data-hh-uptime-year={% year.year %}>
+                        <pl-table-cell>{{ year.year }}</pl-table-cell>
+                        {% each year.months as month %}
+                        <pl-table-cell data-alignment="right">{% render share(month) %}</pl-table-cell>
+                        {% /each %}
+                        <pl-table-cell data-alignment="right" data-hh-uptime-whole>{% render share(year.whole) %}</pl-table-cell>
+                    </pl-table-row>
+                    {% /each %}
+                </pl-table-body>
+            </pl-table>
+            {% /if %}
+
+            {% if view.graph != null %}
+            <hh-traffic view={% view.graph %}></hh-traffic>
+            {% /if %}
+
+            <h2>{{ t("outages_heading", scope: "outside_check") }}</h2>
+            {% if view.outages %}
+            <pl-table variant="card" data-hh-uptime-outages>
+                <pl-table-header><pl-table-row>
+                    <pl-table-head columnWidth="fit">{{ t("outage_from", scope: "outside_check") }}</pl-table-head>
+                    <pl-table-head columnWidth="fit">{{ t("outage_until", scope: "outside_check") }}</pl-table-head>
+                    <pl-table-head columnWidth="fit">{{ t("outage_for", scope: "outside_check") }}</pl-table-head>
+                    <pl-table-head columnWidth="fill">{{ t("outage_what", scope: "outside_check") }}</pl-table-head>
+                </pl-table-row></pl-table-header>
+                <pl-table-body>
+                    {% each view.outages as outage %}
+                    <pl-table-row data-hh-uptime-outage>
+                        <pl-table-cell nowrap>{{ outage.from }}</pl-table-cell>
+                        <pl-table-cell nowrap>{{ outage.until }}</pl-table-cell>
+                        <pl-table-cell nowrap>{{ outage.lasted }}</pl-table-cell>
+                        <pl-table-cell>{{ outage.what }}</pl-table-cell>
+                    </pl-table-row>
+                    {% /each %}
+                </pl-table-body>
+            </pl-table>
+            {% else %}
+            <p class="hh-uptime-muted" data-hh-uptime-no-outage>{{ t("outages_none", scope: "outside_check") }}</p>
+            {% /if %}
+            <span class="hh-uptime-muted">{{ t("outages_kept", scope: "outside_check") }}</span>
+        </div>
+    }
+
+    /* One share of the months table: a whole 100% quiet, an empty month blank. */
+    snippet share(cell: UptimeView.Share) {
+        {% if cell.value != null %}<span attr:class={% cell.calm ? "hh-uptime-muted" : null %}>{{ cell.value }}</span>{% /if %}
+    }
+} %}

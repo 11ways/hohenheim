@@ -1,0 +1,10 @@
+{#- What the checks from outside say of an address in a list (OutsideCell): its recent marks, or its words (the answer
+    time, what is wrong since when in the destructive colour, the share of 30 days). Blank for a pattern. -#}
+{% declare value: OutsideCell %}
+{% if value != null %}
+{% if value.marks != null %}
+<pl-mark-row marks={% value.marks %} label={% value.reading %} data-hh-outside-marks></pl-mark-row>
+{% else %}
+<span class="hh-outside-words" attr:data-failing={% value.failing ? "" : null %}>{{ value.words }}</span>
+{% /if %}
+{% /if %}

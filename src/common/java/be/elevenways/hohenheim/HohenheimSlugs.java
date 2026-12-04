@@ -164,6 +164,8 @@ public final class HohenheimSlugs {
         public static final String STARTUP = "startup";
         public static final String STEPS = "steps";
         public static final String TRAFFIC = "traffic";
+        /** An address's checks from outside. */
+        public static final String UPTIME = "uptime";
         /** A project's "What it may use". */
         public static final String USE = "use";
         public static final String VARIABLES = "variables";

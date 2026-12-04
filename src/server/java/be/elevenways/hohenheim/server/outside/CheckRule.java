@@ -81,9 +81,10 @@ public final class CheckRule {
         /** @return the status the round of the target is counted under, null for a round not counted */
         public @Nullable Integer counted() {
             return switch (this.state) {
-                case ANSWERS -> this.fastest == null ? CheckFailure.ANSWERED : this.fastest.status();
+                case ANSWERS -> this.fastest == null ? CheckFailure.ANSWERED
+                    : CheckFailure.countedAnswer(this.fastest.status());
                 case FAMILY_FAILS, NOTHING_ANSWERS -> this.reason == null ? null : this.reason.status(this.family);
-                case UNDECIDED -> this.fastest == null ? null : this.fastest.status();
+                case UNDECIDED -> this.fastest == null ? null : CheckFailure.countedAnswer(this.fastest.status());
                 case UNASKED -> null;
             };
         }
@@ -262,6 +263,6 @@ public final class CheckRule {
                 }
             }
         }
-        return status != null ? status : fastest == null ? null : fastest.status();
+        return status != null ? status : fastest == null ? null : CheckFailure.countedAnswer(fastest.status());
     }
 }

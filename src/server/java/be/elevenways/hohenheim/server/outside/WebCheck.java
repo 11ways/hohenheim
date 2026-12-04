@@ -92,7 +92,7 @@ public final class WebCheck implements CheckKind {
             case FetchOutcome.Redirected redirected -> status = redirected.status();
             case FetchOutcome.Refused refused -> {
                 return OutboundUrlGuard.RefusalKind.of(refused.problem()) == OutboundUrlGuard.RefusalKind.POLICY
-                    ? CheckAnswer.NOT_ASKED : new CheckAnswer.Failed(CheckFailure.NO_NAME, null);
+                    ? CheckAnswer.REFUSED : new CheckAnswer.Failed(CheckFailure.NO_NAME, null);
             }
             case FetchOutcome.Failed failed -> {
                 return new CheckAnswer.Failed(failed.kind() == FetchFailure.TLS ? CheckFailure.CERTIFICATE

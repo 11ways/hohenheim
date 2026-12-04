@@ -37,10 +37,12 @@ import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.traffic.common.StatusClass;
 import be.elevenways.zenit.traffic.common.TrafficCopy;
+import be.elevenways.zenit.traffic.common.TrafficMeasure;
 import be.elevenways.zenit.traffic.common.TrafficTable;
 import be.elevenways.zenit.traffic.common.TrafficWindow;
 import be.elevenways.zenit.traffic.server.HitKeys;
 import be.elevenways.zenit.traffic.server.TrafficQuery;
+import be.elevenways.zenit.traffic.server.TrafficReader;
 import be.elevenways.zenit.traffic.server.TrafficTotals;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -198,14 +200,8 @@ final class TrafficScreens {
                                      TrafficReads.@NonNull Reach reach, @NonNull BoundEndpoint<?> base,
                                      @NonNull Links links, @NonNull AccessContext viewer, @Nullable Microcopy note) {
         TrafficQuery query = read.query();
-        List<NavTab> periods = new ArrayList<>();
-        for (TrafficWindow window : TrafficWindow.values()) {
-            periods.add(new NavTab(at(base, window, asked.until()), TrafficReads.periodLabel(window), "",
-                window == asked.window(), false));
-        }
-        Instant later = query.after().to();
-        String next = asked.until() == null ? null
-            : at(base, asked.window(), later.isBefore(Now.instant()) ? later : null);
+        List<NavTab> periods = periods(base, asked);
+        String next = next(base, asked, query);
         boolean zone = reach == TrafficReads.Reach.ZONE;
         List<TrafficView.Chart> charts = new ArrayList<>();
         List<TrafficView.Chart> paired = new ArrayList<>();
@@ -250,6 +246,47 @@ final class TrafficScreens {
         return new TrafficView(periods, HohenheimMicrocopy.TRAFFIC_SCREEN.of("span").withArg("from", query.from())
             .withArg("to", query.to()), at(base, asked.window(), query.from()), next,
             zone ? zoneFigures(read) : figures(read, reach), charts, paired, wide, tables, empty, note);
+    }
+
+    /**
+     * The answer-time graph of one source of another store (an address's Uptime tab): this screen's own period switch,
+     * span, Previous and Next over the usual answer and the slowest 5 percent per step, gaps where nothing answered;
+     * no figures and no tables.
+     *
+     * @param read  the source's span, read for the window {@code asked} names
+     * @param base  the screen without a period, which the switch, Previous and Next extend
+     * @param title the chart's title
+     */
+    static @NonNull TrafficView timesView(TrafficReader.@NonNull Collected read, @NonNull Asked asked,
+                                          @NonNull BoundEndpoint<?> base, @NonNull Microcopy title,
+                                          @NonNull AccessContext viewer) {
+        TrafficQuery query = read.query();
+        TrafficView.Chart times = new TrafficView.Chart("times", title,
+            HohenheimMicrocopy.TRAFFIC_SCREEN.of("chart_per_step_lead").withArg("step",
+                query.granularity().storageKey()), ChartType.LINE, false, false, true, ChartValueKind.TIMING,
+            series(read.series(TrafficMeasure.RESPONSE_TIME, viewer.locales(), viewer.messageResolver()),
+                key -> null));
+        return new TrafficView(periods(base, asked), HohenheimMicrocopy.TRAFFIC_SCREEN.of("span")
+            .withArg("from", query.from()).withArg("to", query.to()), at(base, asked.window(), query.from()),
+            next(base, asked, query), List.of(), List.of(times), List.of(), List.of(), List.of(), null, null);
+    }
+
+    /** @return the period switch: a link per window, the asked one active */
+    private static @NonNull List<NavTab> periods(@NonNull BoundEndpoint<?> base, @NonNull Asked asked) {
+        List<NavTab> periods = new ArrayList<>();
+        for (TrafficWindow window : TrafficWindow.values()) {
+            periods.add(new NavTab(at(base, window, asked.until()), TrafficReads.periodLabel(window), "",
+                window == asked.window(), false));
+        }
+        return periods;
+    }
+
+    /** @return the span after the one read, null when the read ends now */
+    private static @Nullable String next(@NonNull BoundEndpoint<?> base, @NonNull Asked asked,
+                                         @NonNull TrafficQuery query) {
+        Instant later = query.after().to();
+        return asked.until() == null ? null
+            : at(base, asked.window(), later.isBefore(Now.instant()) ? later : null);
     }
 
     /** @return whether a table is drawn across the screen above the paired ones, as the board draws Files fetched */

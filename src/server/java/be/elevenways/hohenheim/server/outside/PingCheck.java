@@ -53,7 +53,7 @@ public final class PingCheck implements CheckKind {
         OutboundUrlGuard.Verdict verdict = asker.guard(family, "ping")
             .check("ping://" + PortCheck.bracketed(target.address()), CheckAsker.CONNECT);
         if (verdict instanceof OutboundUrlGuard.Refused refused) {
-            return refused.kind() == OutboundUrlGuard.RefusalKind.POLICY ? CheckAnswer.NOT_ASKED
+            return refused.kind() == OutboundUrlGuard.RefusalKind.POLICY ? CheckAnswer.REFUSED
                 : new CheckAnswer.Failed(CheckFailure.NO_NAME, null);
         }
         InetAddress address = ((OutboundUrlGuard.Allowed) verdict).addresses().getFirst();

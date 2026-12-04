@@ -51,7 +51,8 @@ public record CheckTarget(@NonNull String key, @NonNull String kind, @NonNull St
 
     /**
      * @return the address it is told by in words: the host and path of a web address (no lone "/" after the host),
-     *         the host of the others, the server's first declared address and the port of a stream site's port
+     *         the host and port of a port, the host of the others, the server's first declared address and the port
+     *         of a stream site's port
      */
     public @NonNull String shownAddress() {
         if (this.address == null) {
@@ -59,8 +60,19 @@ public record CheckTarget(@NonNull String key, @NonNull String kind, @NonNull St
                 ? PortCheck.bracketed(this.ownerAddresses.getFirst()) + ":" + this.port : this.name;
         }
         int scheme = this.address.indexOf("://");
+        if (scheme < 0 && this.port != null) {
+            return PortCheck.bracketed(this.address) + ":" + this.port;
+        }
         String shown = scheme < 0 ? this.address : this.address.substring(scheme + 3);
         return shown.indexOf('/') == shown.length() - 1 ? shown.substring(0, shown.length() - 1) : shown;
+    }
+
+    /**
+     * @return whether a person gave it a name of its own (an app's, a site's, a thing's name), so words about it say
+     *         that name alone; false while it is called by its address or its kind
+     */
+    public boolean named() {
+        return !this.name.equals(this.address) && !this.name.equals(this.kind);
     }
 
     /** @return whether only the server that holds it asks it: what it needs is there alone (a secret, a network) */

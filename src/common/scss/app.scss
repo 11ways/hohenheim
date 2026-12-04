@@ -133,6 +133,12 @@
         gap: var(--pl-space-xs);
     }
 
+    // What the checks from outside say of an address in a list: a row that is not fine says so in the destructive
+    // ink; a healthy row's words stay plain, so its marks are its only colour.
+    .hh-outside-words[data-failing] {
+        color: var(--pl-color-destructive-strong);
+    }
+
     // A usage cell's bar takes a usable width in its column, wide enough for "1.2 GB of 1.2 GB booked" on one line;
     // the flex column would otherwise shrink it to nothing.
     .hh-usage {

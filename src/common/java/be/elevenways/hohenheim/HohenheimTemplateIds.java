@@ -48,6 +48,8 @@ public final class HohenheimTemplateIds {
     public static final Identifier SITE_DEV_SESSIONS = Identifier.of("hohenheim", "cms/site-dev-sessions");
     public static final Identifier SITE_ACCESS_LOG = Identifier.of("hohenheim", "cms/site-access-log");
     public static final Identifier RECORD_TRAFFIC = Identifier.of("hohenheim", "cms/record-traffic");
+    /** An address's Uptime tab: the checks from outside. */
+    public static final Identifier RECORD_UPTIME = Identifier.of("hohenheim", "cms/record-uptime");
     public static final Identifier PROTECTED_PATH_SIGNED_LINK = Identifier.of("hohenheim",
         "cms/protected-path-signed-link");
     public static final Identifier TRAFFIC_REPORT = Identifier.of("hohenheim", "cms/traffic-report");
@@ -106,6 +108,7 @@ public final class HohenheimTemplateIds {
     public static final Identifier CELL_GAME_PLAYER = Identifier.of("hohenheim", "cms/cell/game-player");
     public static final Identifier CELL_GAME_PLAYER_MENU = Identifier.of("hohenheim", "cms/cell/game-player-menu");
     public static final Identifier CELL_GAME_PLAYER_FACT = Identifier.of("hohenheim", "cms/cell/game-player-fact");
+    public static final Identifier CELL_OUTSIDE = Identifier.of("hohenheim", "cms/cell/outside");
 
     private HohenheimTemplateIds() {
     }

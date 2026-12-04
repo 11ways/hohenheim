@@ -61,6 +61,9 @@ public final class CheckRounds {
     /** The askers the last round found blind over every family they asked: each is itself the finding. */
     private static volatile @NonNull Set<String> blind = Set.of();
 
+    /** Why each target the last round could not ask at all was not asked, by key; none for one asked or nothing wrong. */
+    private static volatile @NonNull Map<String, CheckUnasked> unasked = Map.of();
+
     private CheckRounds() {
     }
 
@@ -76,6 +79,14 @@ public final class CheckRounds {
     /** @return the askers the last round found reaching nothing outside themselves */
     public static @NonNull Set<String> blindAskers() {
         return blind;
+    }
+
+    /**
+     * @return why the last round led here could not ask the target at all, null when it was asked or nothing is
+     *         wrong; a screen says it in its short words, as no mark and no outage would say nothing
+     */
+    public static @Nullable CheckUnasked unasked(@NonNull String key) {
+        return unasked.get(key);
     }
 
     /**
@@ -99,15 +110,8 @@ public final class CheckRounds {
      */
     public static @NonNull Round lead(@NonNull CheckAsker asker, @Nullable SiteDispatcher dispatcher) {
         List<CheckTarget> own = CheckTargets.here(asker.name());
-        Map<String, Row> managed = new LinkedHashMap<>();
         Map<String, String> names = new LinkedHashMap<>();
-        for (Row row : LinkedServers.all()) {
-            if (LinkedServers.roleOf(row) == LinkRole.MANAGES && !LinkedServers.stopsSending(row)) {
-                String key = ClusterRecords.peerKey(row);
-                managed.put(key, row);
-                names.put(key, String.valueOf((Object) row.get(LinkedServerModel.NAME)));
-            }
-        }
+        Map<String, Row> managed = managed(names);
         Map<String, List<CheckTarget>> peers = CheckTargets.ofPeers(names);
         List<CheckTarget> all = new ArrayList<>(own);
         peers.values().forEach(all::addAll);
@@ -115,6 +119,41 @@ public final class CheckRounds {
         sightings.add(ask(asker, all));
         sightings.addAll(remote(managed, names, all));
         return judged(asker, own, peers, managed, all, sightings, dispatcher);
+    }
+
+    /**
+     * The servers that ask in this server's rounds, as a screen names them: its master first where it has one (which
+     * leads them), itself, and the servers it manages that still send.
+     *
+     * @return their names, never empty
+     */
+    public static @NonNull List<String> askerNames() {
+        List<String> askers = new ArrayList<>();
+        Row master = LinkedServers.master();
+        if (master != null) {
+            askers.add(String.valueOf((Object) master.get(LinkedServerModel.NAME)));
+        }
+        askers.add(LinkedServers.ownName());
+        Map<String, String> names = new LinkedHashMap<>();
+        managed(names);
+        askers.addAll(names.values());
+        return askers;
+    }
+
+    /**
+     * @param names filled with each one's name by its key
+     * @return the servers this one manages that still send, by their key (their linked-server id)
+     */
+    private static @NonNull Map<String, Row> managed(@NonNull Map<String, String> names) {
+        Map<String, Row> managed = new LinkedHashMap<>();
+        for (Row row : LinkedServers.all()) {
+            if (LinkedServers.roleOf(row) == LinkRole.MANAGES && !LinkedServers.stopsSending(row)) {
+                String key = ClusterRecords.peerKey(row);
+                managed.put(key, row);
+                names.put(key, String.valueOf((Object) row.get(LinkedServerModel.NAME)));
+            }
+        }
+        return managed;
     }
 
     /**
@@ -136,9 +175,16 @@ public final class CheckRounds {
         }
         blind = Set.copyOf(blindNow);
         Map<String, CheckRule.Verdict> verdicts = new LinkedHashMap<>();
+        Map<String, CheckUnasked> unaskedNow = new LinkedHashMap<>();
         for (CheckTarget target : all) {
-            verdicts.put(target.key(), CheckRule.judge(target.key(), sightings, tallies));
+            CheckRule.Verdict verdict = CheckRule.judge(target.key(), sightings, tallies);
+            verdicts.put(target.key(), verdict);
+            CheckUnasked why = verdict.state() == CheckRule.State.UNASKED ? whyUnasked(target.key(), sightings) : null;
+            if (why != null) {
+                unaskedNow.put(target.key(), why);
+            }
         }
+        unasked = Map.copyOf(unaskedNow);
         SiteOutages.outside(own, verdictsOf(own, verdicts), dispatcher);
         for (Map.Entry<String, List<CheckTarget>> peer : peers.entrySet()) {
             Row server = managed.get(peer.getKey());
@@ -151,6 +197,19 @@ public final class CheckRounds {
         }
         count(all, verdicts, Now.instant());
         return new Round(sightings, verdicts);
+    }
+
+    /** @return the reason an asker gave for not asking the target, null when none gave one */
+    private static @Nullable CheckUnasked whyUnasked(@NonNull String key,
+                                                    @NonNull List<CheckRule.Sighting> sightings) {
+        for (CheckRule.Sighting sighting : sightings) {
+            for (CheckAnswer answer : sighting.answers().getOrDefault(key, Map.of()).values()) {
+                if (answer instanceof CheckAnswer.NotAsked notAsked && notAsked.why() != null) {
+                    return notAsked.why();
+                }
+            }
+        }
+        return null;
     }
 
     /**
@@ -279,7 +338,9 @@ public final class CheckRounds {
             if (status == null) {
                 continue;
             }
-            long micros = verdict.fastest() == null ? 0L : verdict.fastest().micros();
+            // A failed round counts no time: its answer time would be read as a slow answer that never counted.
+            long micros = verdict.fastest() == null || CheckFailure.ofStatus(status) != null ? 0L
+                : verdict.fastest().micros();
             HohenheimTraffic.count(HohenheimTraffic.Counted.ASKS, hit(target, target.key(), status, micros, "round",
                 now));
             for (Map.Entry<String, Integer> asker : verdict.perAsker().entrySet()) {

@@ -20,11 +20,14 @@ import be.elevenways.hohenheim.server.outside.CheckRounds;
 import be.elevenways.hohenheim.server.outside.CheckRule;
 import be.elevenways.hohenheim.server.outside.CheckTarget;
 import be.elevenways.hohenheim.server.outside.CheckTargets;
+import be.elevenways.hohenheim.server.outside.CheckUnasked;
 import be.elevenways.hohenheim.server.outside.CheckWire;
 import be.elevenways.hohenheim.server.outside.ReportIns;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.LocaleChain;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
@@ -32,6 +35,7 @@ import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.auth.server.GrantService;
+import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
@@ -344,8 +348,11 @@ class OutsideChecksJourneyTest {
             assertThat(CheckRule.judge(target.key(), lone, loneTallies).state())
                 .as("step 6: nor an outage: nothing else showed it could see out").isEqualTo(CheckRule.State.UNASKED);
 
-            // 7. It answers again: two answering rounds close the outage, one "again" with how long.
+            // 7. It answers again: two answering rounds close the outage, one "again" with how long. It ended when it
+            //    was first seen answering, never at the round that confirmed it.
+            Instant firstAnswer = Now.instant();
             round(target, both(answered), both(answered), gobelijn);
+            Instant firstAnswered = Now.instant();
             assertThat(sent(NotificationEvents.SITE_RECOVERED)).as("step 7: one round is not enough")
                 .isEqualTo(againBefore);
             later(Duration.ofMinutes(1));
@@ -355,6 +362,8 @@ class OutsideChecksJourneyTest {
                 .where(SiteOutageModel.ADDRESS.eq("films.example.be"))
                 .where(SiteOutageModel.ENDED_AT.isNotNull()).first();
             assertThat(closed).as("step 7: the outage is kept, closed").isNotNull();
+            assertThat((Instant) closed.get(SiteOutageModel.ENDED_AT)).as("step 7: ended at the first answer")
+                .isBetween(firstAnswer.minusSeconds(1), firstAnswered.plusSeconds(1));
             assertThat((String) closed.get(SiteOutageModel.REASON)).as("step 7: with its reason")
                 .isEqualTo("points_elsewhere");
             assertThat((String) closed.get(SiteOutageModel.ASKED_BY)).as("step 7: and who asked")
@@ -382,6 +391,20 @@ class OutsideChecksJourneyTest {
             round(target, both(noAnswer), both(noAnswer), gobelijn);
             assertThat(sent(NotificationEvents.SITE_DOWN)).as("step 9: the rise, once").isEqualTo(downBefore + 4);
         });
+
+            // 10. A port with a name of its own is called by that name alone, its port in the text; without one it
+            //     is its address and port.
+            CheckTarget mail = other("port", "mail.example.be", 25, null);
+            assertThat(words(CheckKinds.PORT.down(mail, null))).as("step 10: an unnamed port")
+                .isEqualTo("mail.example.be port 25 stopped answering");
+            CheckTarget throwaway = new CheckTarget("thing:" + UUID.randomUUID(), "port", "Throwaway port",
+                "mail.example.be", 9, null, null, null, null, null, null, null, null, "Robbedoes", List.of(), null,
+                null, null);
+            assertThat(words(CheckKinds.PORT.down(throwaway, null))).as("step 10: a named port")
+                .isEqualTo("Throwaway port stopped answering");
+            assertThat(words(CheckKinds.PORT.again(throwaway))).as("step 10: and again")
+                .isEqualTo("Throwaway port answers again");
+            assertThat(throwaway.shownAddress()).as("step 10: the port in the text").isEqualTo("mail.example.be:9");
     }
 
     /**
@@ -415,6 +438,8 @@ class OutsideChecksJourneyTest {
             McpHttpSession.Answer nasAdded = admin.call("watch_set", Map.of("kind", "web", "name", "NAS",
                 "address", "http://nas.example.be/"));
             UUID nas = watched(nasAdded, "step 0: the NAS");
+            UUID inside = watched(admin.call("watch_set", Map.of("kind", "port", "name", "Throwaway port",
+                "address", "10.0.0.5", "port", 9)), "step 0: a port at a private address");
             McpHttpSession.Answer backupAdded = admin.call("watch_set", Map.of("kind", "reports_in",
                 "name", "Nightly backup", "rhythm_minutes", 5));
             UUID backup = watched(backupAdded, "step 0: the backup");
@@ -434,6 +459,15 @@ class OutsideChecksJourneyTest {
                 .isEqualTo(CheckRule.State.ANSWERS);
             assertThat(round.verdicts().get(CheckTarget.thingKey(backup)).state())
                 .as("step 1: nothing is expected before the first report").isEqualTo(CheckRule.State.UNASKED);
+            // 1b. A thing the outbound guard refuses (a private address) is asked by no server, and says why.
+            assertThat(round.verdicts().get(CheckTarget.thingKey(inside)).state()).as("step 1b: never asked")
+                .isEqualTo(CheckRule.State.UNASKED);
+            assertThat(CheckRounds.unasked(CheckTarget.thingKey(inside))).as("step 1b: why")
+                .isEqualTo(CheckUnasked.NOT_PUBLIC);
+            assertThat(words(CheckUnasked.NOT_PUBLIC.shortWords())).as("step 1b: in its short words")
+                .isEqualTo("Cannot be asked from here: not a public address");
+            assertThat(CheckRounds.unasked(CheckTarget.thingKey(nas))).as("step 1b: an asked thing has no why")
+                .isNull();
 
             // 2. The round was counted: one hit for the NAS, one under its asker; a report-in thing before its first
             //    report counts nothing.
@@ -506,6 +540,10 @@ class OutsideChecksJourneyTest {
             .containsExactly(verdict);
         assertThat(CheckWire.verdictsOf(List.of(Map.of("key", "x", "state", "nothing_answers", "reason", "new"))))
             .as("step 3: unknown reason dropped").isEmpty();
+        // 4. A page that must answer 503 and does is counted as an answer, never in the class of failures.
+        CheckRule.Verdict asked503 = new CheckRule.Verdict(target.key(), CheckRule.State.ANSWERS, null, null, null,
+            List.of("Kuifje"), new CheckAnswer.Answered(503, 7), true, Map.of());
+        assertThat(asked503.counted()).as("step 4: counted as answered").isEqualTo(CheckFailure.ANSWERED);
     }
 
     // -- fixtures --------------------------------------------------------------
@@ -627,6 +665,10 @@ class OutsideChecksJourneyTest {
             .where(NotificationInboxModel.REPEAT_KEY.eq(event.token() + ":"
                 + Alerts.about(SiteOutageModel.MODEL_ID, target.key())))
             .first();
+    }
+
+    private static String words(Microcopy words) {
+        return words.resolve(LocaleChain.ofTags("en"), Zenit.getMessageResolver());
     }
 
     private static InetAddress literal(String address) {

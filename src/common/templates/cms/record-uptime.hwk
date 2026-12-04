@@ -1,0 +1,12 @@
+{#- An address's Uptime tab: the record head, then what the checks from outside say of it (hh-uptime). -#}
+{% declare title: String %}
+{% declare head: RecordHeadState = null %}
+{% declare view: UptimeView %}
+{% extend "zenitcms:shell" var:title=title %}
+
+{% block "main" %}
+<section class="cms-resource-list-page">
+    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    <hh-uptime view={% view %}></hh-uptime>
+</section>
+{% /block %}

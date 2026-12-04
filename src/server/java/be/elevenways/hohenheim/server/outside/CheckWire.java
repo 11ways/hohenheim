@@ -187,7 +187,8 @@ public final class CheckWire {
                 sent.put("reason", failed.reason().token());
                 sent.put("detail", failed.detail());
             }
-            case CheckAnswer.NotAsked notAsked -> sent.put("not_asked", true);
+            case CheckAnswer.NotAsked notAsked ->
+                sent.put("not_asked", notAsked.why() == null ? (Object) true : notAsked.why().token());
         }
         return sent;
     }
@@ -196,8 +197,9 @@ public final class CheckWire {
         if (!(value instanceof Map<?, ?> sent)) {
             return null;
         }
-        if (Boolean.TRUE.equals(sent.get("not_asked"))) {
-            return CheckAnswer.NOT_ASKED;
+        if (sent.get("not_asked") != null) {
+            CheckUnasked why = CheckUnasked.forToken(sent.get("not_asked"));
+            return why == null ? CheckAnswer.NOT_ASKED : new CheckAnswer.NotAsked(why);
         }
         Integer status = number(sent.get("status"));
         if (status != null) {

@@ -227,13 +227,17 @@ public final class SiteOutages {
      * Closes a told outage that ended and opens its key again, seen answering: the closed row is its history. A
      * report-in thing's last report moves to the new open row, so a silence right after it is noticed.
      *
+     * AIDEV-NOTE: an outage ends when it was first seen answering again ({@code endedAt}, the run's first answering
+     * round), never at the round that confirms it: the alert's duration, the Outages table and the figures all read
+     * that one moment.
+     *
      * @return whether this sweeper closed it; another one did when not
      */
-    private static boolean closed(@NonNull Row outage, @NonNull Instant now) {
+    private static boolean closed(@NonNull Row outage, @NonNull Instant endedAt, @NonNull Instant now) {
         String key = outage.get(SiteOutageModel.OPEN_KEY);
         // Only an open row closes: a second sweeper that read it open before the first closed it finds it ended.
-        if (key == null || asRead(outage).and(SiteOutageModel.ENDED_AT.isNull()).assign(SiteOutageModel.ENDED_AT, now)
-                .assign(SiteOutageModel.OPEN_KEY, null).updateAll() == 0) {
+        if (key == null || asRead(outage).and(SiteOutageModel.ENDED_AT.isNull())
+                .assign(SiteOutageModel.ENDED_AT, endedAt).assign(SiteOutageModel.OPEN_KEY, null).updateAll() == 0) {
             return false;
         }
         opened(key, outage.get(SiteOutageModel.SITE_ID), outage.get(SiteOutageModel.WATCHED_THING_ID),
@@ -248,7 +252,7 @@ public final class SiteOutages {
             asRead(outage).assign(SiteOutageModel.UP_SEEN_AT, now).updateAll();
             return;
         }
-        if (!closed(outage, now)) {
+        if (!closed(outage, upSeen, now)) {
             return;
         }
         // The app's verdict on its master's Apps list turned with it: tell the master once this commits, not at its
@@ -414,7 +418,8 @@ public final class SiteOutages {
                 } else if (downSince != null) {
                     // Guarded by the start it read: a second sweeper's older answer never clears a newer outage.
                     unalerted(outage).and(SiteOutageModel.DOWN_SINCE.asRead(outage))
-                        .assign(SiteOutageModel.DOWN_SINCE, null).assign(SiteOutageModel.FAMILY, null).updateAll();
+                        .assign(SiteOutageModel.DOWN_SINCE, null).assign(SiteOutageModel.FAMILY, null)
+                        .assign(SiteOutageModel.REASON, null).assign(SiteOutageModel.DETAIL, null).updateAll();
                 }
             }
             case FAMILY_FAILS, NOTHING_ANSWERS -> {
@@ -423,8 +428,11 @@ public final class SiteOutages {
                 }
                 String family = verdict.family() == null ? null : verdict.family().token();
                 if (downSince == null) {
+                    // The reason is kept from the first failing round, so a list says what is wrong before it is told.
                     unalerted(outage).and(SiteOutageModel.DOWN_SINCE.isNull()).assign(SiteOutageModel.DOWN_SINCE, now)
-                        .assign(SiteOutageModel.FAMILY, family).updateAll();
+                        .assign(SiteOutageModel.FAMILY, family)
+                        .assign(SiteOutageModel.REASON, verdict.reason() == null ? null : verdict.reason().token())
+                        .assign(SiteOutageModel.DETAIL, verdict.detail()).updateAll();
                 } else if (alerted != null) {
                     stillDown(target, outage, verdict, upSeen, downSince, now);
                 } else if (Duration.between(downSince, now).compareTo(Alerts.DOWN_AFTER) >= 0) {
@@ -492,7 +500,7 @@ public final class SiteOutages {
             asRead(outage).assign(SiteOutageModel.UP_SEEN_AT, now).updateAll();
             return;
         }
-        if (!closed(outage, now)) {
+        if (!closed(outage, upSeen, now)) {
             return;
         }
         Alerts.trySend(NotificationEvents.SITE_RECOVERED, aboutOutside(target), kindOf(target).again(target),
@@ -520,7 +528,7 @@ public final class SiteOutages {
     }
 
     /** @return the asking servers by name: "Kuifje", "Robbedoes and Kuifje", "Robbedoes, Kuifje and Gobelijn" */
-    private static @NonNull Microcopy askersOf(@NonNull List<String> askers) {
+    public static @NonNull Microcopy askersOf(@NonNull List<String> askers) {
         if (askers.size() < 2) {
             return HohenheimMicrocopy.OUTSIDE_CHECK.of("askers_one").withArg("first",
                 askers.isEmpty() ? "" : askers.getFirst());

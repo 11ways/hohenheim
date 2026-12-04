@@ -58,7 +58,7 @@ public class SiteOutageModel extends Model {
     /** The one family that fails (CheckFamily token) while only it does; null while every family fails or none. */
     public static final StringField FAMILY = SCHEMA.addField(StringField.builder().name("family").build());
 
-    /** Why it was not answered when the outage was told (CheckFailure token); null for the inside reading. */
+    /** Why it is not answered (CheckFailure token), from its first failing round on; null for the inside reading. */
     public static final StringField REASON = SCHEMA.addField(StringField.builder().name("reason").build());
 
     /** The addresses the name pointed to, or the status answered, when it was told. */

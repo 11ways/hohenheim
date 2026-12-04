@@ -179,7 +179,7 @@ public final class DomainParts {
             // Requesting a certificate stays installation administration (an issued certificate is authority over a
             // name), so only the admin twin offers it.
             .actions(List.of(CertificateOperations.requestForDomainAction(), checkReachAction()))
-            .tabs(ResourceTabs.<Row>none().withHistory().withContributions())
+            .tabs(ResourceTabs.<Row>of(List.of(new AddressUptimePage())).withHistory().withContributions())
             .build();
     }
 
@@ -286,7 +286,7 @@ public final class DomainParts {
             .list(list(held))
             // The HTTPS cell of a page of addresses: their sites, the working names and the certificate rows are read
             // once for the page (its computed cell is the one-record read).
-            .reads(ResourceReads.rows().pageBatch(DomainParts::certificateCells))
+            .reads(ResourceReads.rows().pageBatch(DomainParts::pageCells))
             .authority(SiteParts.childAuthority(SiteDomainModel.SITE_ID));
     }
 
@@ -316,7 +316,17 @@ public final class DomainParts {
                 .renderer(HohenheimTemplateIds.CELL_STATE_LINE).build())
             .column(ColumnSpec.virtual(CERTIFICATE_COLUMN,
                     HohenheimMicrocopy.SITE_DOMAINS.of("https_column"))
-                .renderer(HohenheimTemplateIds.CELL_STATE_LINE).build());
+                .renderer(HohenheimTemplateIds.CELL_STATE_LINE).build())
+            // What the checks from outside say: the recent marks, the answer time and the share of 30 days.
+            .column(ColumnSpec.virtual(OutsideCells.RECENT_COLUMN,
+                    HohenheimMicrocopy.OUTSIDE_CHECK.of("column_recent"))
+                .renderer(HohenheimTemplateIds.CELL_OUTSIDE).build())
+            .column(ColumnSpec.virtual(OutsideCells.ANSWER_COLUMN,
+                    HohenheimMicrocopy.OUTSIDE_CHECK.of("column_answer"))
+                .renderer(HohenheimTemplateIds.CELL_OUTSIDE).alignment(ColumnSpec.Alignment.RIGHT).figure().build())
+            .column(ColumnSpec.virtual(OutsideCells.SHARE_COLUMN,
+                    HohenheimMicrocopy.OUTSIDE_CHECK.of("column_answered_share"))
+                .renderer(HohenheimTemplateIds.CELL_OUTSIDE).alignment(ColumnSpec.Alignment.RIGHT).figure().build());
         columns.column(ColumnSpec.fromField(SiteDomainModel.FORCE_SSL).filterable().hidden().build())
             .filter(FilterSpec.leaf(SiteDomainModel.HOSTNAME, CoreTypes.CONTAINS)
                 .label(FieldLabels.labelFor(SiteDomainModel.HOSTNAME)).build())
@@ -333,9 +343,16 @@ public final class DomainParts {
             .computed(Objects.requireNonNull(table.column(APP_COLUMN)), DomainParts::appCell)
             .computed(Objects.requireNonNull(table.column(REACH_COLUMN)), DomainParts::reachCell)
             .computed(Objects.requireNonNull(table.column(CERTIFICATE_COLUMN)), DomainParts::certificateCell);
+        for (String outside : List.of(OutsideCells.RECENT_COLUMN, OutsideCells.ANSWER_COLUMN,
+                OutsideCells.SHARE_COLUMN)) {
+            // The one-record read; a page reads every row's at once (pageCells).
+            list.computed(Objects.requireNonNull(table.column(outside)), (domain, request) ->
+                OutsideCells.of(List.of(domain), request.access()).apply(domain).of(outside));
+        }
         if (held != null) {
             list.held(held)
                 .notice(held::notice)
+                .lead(access -> OutsideCells.lead())
                 .toolNote(access -> held.counted(access, Models.get(SiteDomainModel.class).find()
                     .where(liveSiteScope()).count()));
         }
@@ -366,7 +383,7 @@ public final class DomainParts {
      * The app's name as this reader's Apps list says it ({@link AppDirectory#nameOf(Row, boolean)}): the workload's
      * where the reader reaches it, else the site's.
      */
-    private static @NonNull String appName(@NonNull Row site, @NonNull AccessContext access) {
+    static @NonNull String appName(@NonNull Row site, @NonNull AccessContext access) {
         Integer instanceId = site.get(SiteModel.INSTANCE_ID);
         return AppDirectory.nameOf(site, instanceId != null
             && HohenheimAccess.reachesRecord(access, InstanceModel.MODEL_ID, instanceId, HohenheimCapabilities.VIEW));
@@ -473,17 +490,18 @@ public final class DomainParts {
     }
 
     /**
-     * {@link #certificateCell(Row, PanelRequest)} for a page of addresses: their sites, the working names and the
-     * certificate rows are each read once for the page, never once per row.
+     * The cells of a page of addresses read once for the page, never once per row: {@link #certificateCell} (their
+     * sites, the working names and the certificate rows) and what the checks from outside say (OutsideCells).
      */
-    private static @NonNull CellMapper<Row> certificateCells(@NonNull List<Row> domains,
-                                                             @NonNull AccessContext access) {
+    private static @NonNull CellMapper<Row> pageCells(@NonNull List<Row> domains, @NonNull AccessContext access) {
         Conduit conduit = access.conduit();
         if (conduit == null) {
             return (domain, column) -> null;
         }
         Function<Row, @Nullable StateLineCell> cells = certificateCells(domains, access, CmsSupport.panelSlug(conduit));
-        return (domain, column) -> CERTIFICATE_COLUMN.equals(column.name()) ? cells.apply(domain) : null;
+        Function<Row, OutsideCells.Cells> outside = OutsideCells.of(domains, access);
+        return (domain, column) -> CERTIFICATE_COLUMN.equals(column.name()) ? cells.apply(domain)
+            : outside.apply(domain).of(column.name());
     }
 
     /**

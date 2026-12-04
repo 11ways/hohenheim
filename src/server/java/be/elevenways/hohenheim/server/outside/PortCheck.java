@@ -70,7 +70,7 @@ public final class PortCheck implements CheckKind {
         OutboundUrlGuard.Verdict verdict = asker.guard(family, "tcp")
             .check("tcp://" + bracketed(host) + ":" + port, CheckAsker.CONNECT);
         if (verdict instanceof OutboundUrlGuard.Refused refused) {
-            return refused.kind() == OutboundUrlGuard.RefusalKind.POLICY ? CheckAnswer.NOT_ASKED
+            return refused.kind() == OutboundUrlGuard.RefusalKind.POLICY ? CheckAnswer.REFUSED
                 : new CheckAnswer.Failed(CheckFailure.NO_NAME, null);
         }
         for (InetAddress address : ((OutboundUrlGuard.Allowed) verdict).addresses()) {
@@ -97,16 +97,20 @@ public final class PortCheck implements CheckKind {
         return null;
     }
 
+    /** A named port is called by its name alone ("Mail stopped answering"), the port standing in the text. */
     @Override
     public @NonNull Microcopy down(@NonNull CheckTarget target, @Nullable CheckFamily family) {
-        return HohenheimMicrocopy.OUTSIDE_CHECK.of("port_down_subject").withArg("name", target.name())
-            .withArg("port", String.valueOf(target.port()));
+        return target.named() ? HohenheimMicrocopy.OUTSIDE_CHECK.of("named_down_subject").withArg("name", target.name())
+            : HohenheimMicrocopy.OUTSIDE_CHECK.of("port_down_subject").withArg("name", target.name())
+                .withArg("port", String.valueOf(target.port()));
     }
 
     @Override
     public @NonNull Microcopy again(@NonNull CheckTarget target) {
-        return HohenheimMicrocopy.OUTSIDE_CHECK.of("port_again_subject").withArg("name", target.name())
-            .withArg("port", String.valueOf(target.port()));
+        return target.named()
+            ? HohenheimMicrocopy.OUTSIDE_CHECK.of("named_again_subject").withArg("name", target.name())
+            : HohenheimMicrocopy.OUTSIDE_CHECK.of("port_again_subject").withArg("name", target.name())
+                .withArg("port", String.valueOf(target.port()));
     }
 
     /** @return an IPv6 literal in brackets, anything else as it is */

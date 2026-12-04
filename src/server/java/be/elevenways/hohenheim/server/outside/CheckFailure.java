@@ -47,6 +47,14 @@ public enum CheckFailure {
     /** The status a kind that answers no web status counts an answer under. */
     public static final int ANSWERED = 200;
 
+    /**
+     * @return the status an answer is counted under: its own, or {@link #ANSWERED} for an answer of 500 or above that
+     *         was asked for (a page that must answer 503), so the server error class holds failures alone
+     */
+    public static int countedAnswer(int status) {
+        return status < 500 ? status : ANSWERED;
+    }
+
     private final int digit;
 
     CheckFailure(int digit) {
