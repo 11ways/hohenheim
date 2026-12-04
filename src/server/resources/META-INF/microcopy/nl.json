@@ -2229,6 +2229,14 @@
     {
       "text": "Webhook-push",
       "scope": "deploy_trigger"
+    },
+    {
+      "text": "Webhook",
+      "scope": "notification_kind"
+    },
+    {
+      "text": "Een JSON-bericht naar een URL: Slack, Discord of elke ontvanger die gewone JSON aanneemt.",
+      "scope": "notification_kind_description"
     }
   ],
   "webhook_description": {
@@ -21731,7 +21739,7 @@
   "mcp_tool_spam_service_test": {"text": "Vraagt de spamdienst die nu in gebruik is: hij antwoordt en aanvaardt de sleutel, weigert de sleutel, antwoordt niet, of is te oud. Er verandert niets. Geweigerd zolang er geen is ingesteld. Alleen voor beheerders.", "scope": "hohenheim"},
   "mcp_tool_spam_word_set": {"text": "Voegt een gescoord woord of zinsdeel van het woordenboek van de spamdienst toe, wijzigt of verwijdert het: een inzending die het bevat weegt zoveel punten richting spam. Een woord heet naar zichzelf en zijn word_language: hetzelfde paar opnieuw wijzigt het, remove neemt het weg. Alleen wat u stuurt wijzigt. De spamdienst moet draaien. Een gewijzigde score of een verwijderd woord wordt nergens bewaard. Alleen voor beheerders. Antwoordt of het woord toegevoegd, gewijzigd of verwijderd werd.", "scope": "hohenheim"},
   "mcp_tool_spam_reputation_read": {"text": "Verklaart de reputatie van een IP-adres zoals deze Hohenheim die weegt voor automatische bans: de IP-datasets die het kennen (hosting, VPN, Tor en dergelijke, die nooit meetellen voor een ban), het aantal negatieve en positieve beveiligingsgebeurtenissen per categorie, de gewogen score per categorie en de nettoscore tegenover de bandrempel. De spamdienst moet draaien. Het wijzigt niets; bannen doet ban_set. Alleen voor beheerders.", "scope": "hohenheim"},
-  "mcp_tool_notification_channel_set": {"text": "Maakt of wijzigt een meldingskanaal (NC2): een webhook (Slack, Discord of algemene JSON) waar deze Hohenheim zijn meldingen naartoe stuurt, en welke meldingen het krijgt. Een kanaal zonder gebeurtenissen krijgt elke gebeurtenis, ook die een latere versie toevoegt. Elke melding komt ook in de inbox van elke beheerder. De URL gaat er eenmaal in en wordt nooit meer getoond. Stuur een testmelding met test code=NC2; na delete stoppen zijn meldingen stil. Alleen voor beheerders. Antwoordt de code.", "scope": "hohenheim"},
+  "mcp_tool_notification_channel_set": {"text": "Maakt of wijzigt een meldingskanaal (NC2): een webhook (Slack, Discord of algemene JSON) waar deze Hohenheim zijn meldingen naartoe stuurt, of een e-mailadres waarnaar hij ze mailt in een taal die u kiest (kind=mail, address, locale), en welke meldingen het krijgt. Een kanaal zonder gebeurtenissen krijgt elke gebeurtenis, ook die een latere versie toevoegt. Elke melding komt ook in de inbox van elke beheerder. Een webhook-URL gaat er eenmaal in en wordt nooit meer getoond. Stuur een testmelding met test code=NC2; na delete stoppen zijn meldingen stil. Alleen voor beheerders. Antwoordt de code.", "scope": "hohenheim"},
   "mcp_code_notification_channel_set": {"text": "De code van het kanaal (NC2); laat weg om er een te maken.", "scope": "hohenheim"},
   "notification_channel_thing": {"text": "een meldingskanaal", "scope": "hohenheim"},
   "mcp_tool_delivery_retry": {"text": "Verstuurt een mislukte meldingsbezorging opnieuw: ze wordt met een nieuw aantal pogingen in de wachtrij gezet en meteen eenmaal geprobeerd. Alleen een bezorging die definitief mislukte kan opnieuw; mislukte staan in list kind=delivery. Het vraagt het recht om het bezorglogboek te beheren. Antwoordt of deze poging haar afleverde; zo niet, dan blijft de achtergrondronde proberen tot haar pogingen op zijn.", "scope": "hohenheim"},
@@ -23030,5 +23038,239 @@
   "deploy_failed_import_room": {
     "text": "de server had geen ruimte meer in zijn opslagpool terwijl hij de machine uit het geimporteerde bestand maakte. Er bleef niets van achter op de server",
     "scope": "violations"
+  },
+  "health_healthy": {
+    "text": "Gezond",
+    "scope": "storage_health"
+  },
+  "health_not_known": {
+    "text": "Niet bekend",
+    "scope": "storage_health"
+  },
+  "health_degraded": {
+    "text": "Aangetast",
+    "scope": "storage_health"
+  },
+  "health_failing": {
+    "text": "Faalt",
+    "scope": "storage_health"
+  },
+  "health_faulted": {
+    "text": "Defect",
+    "scope": "storage_health"
+  },
+  "device": {
+    "text": "{$source} {$name}",
+    "scope": "storage_health"
+  },
+  "row": {
+    "text": "{$state}",
+    "scope": "storage_health"
+  },
+  "row_errors": {
+    "text": ".match {$errors :integer}\none {{{$state}, 1 fout geteld}}\n* {{{$state}, {$errors :integer} fouten geteld}}",
+    "scope": "storage_health"
+  },
+  "row_scrub": {
+    "text": "{$state}, laatst gecontroleerd op {$scrubbed :date}",
+    "scope": "storage_health"
+  },
+  "row_errors_scrub": {
+    "text": ".match {$errors :integer}\none {{{$state}, 1 fout geteld, laatst gecontroleerd op {$scrubbed :date}}}\n* {{{$state}, {$errors :integer} fouten geteld, laatst gecontroleerd op {$scrubbed :date}}}",
+    "scope": "storage_health"
+  },
+  "not_known": {
+    "text": "Niet bekend: {$reason}",
+    "scope": "storage_health"
+  },
+  "reason_tool_missing": {
+    "text": "{$tool} is niet geinstalleerd op deze server",
+    "scope": "storage_health"
+  },
+  "reason_helper": {
+    "text": "de bevoorrechte helper op deze server ontbreekt of is te oud om het te lezen",
+    "scope": "storage_health"
+  },
+  "reason_no_verdict": {
+    "text": "de schijf gaf geen oordeel over zijn gezondheid",
+    "scope": "storage_health"
+  },
+  "reason_unreported": {
+    "text": "de kernel meldt er geen foutentellers voor",
+    "scope": "storage_health"
+  },
+  "source_zfs_pool": {
+    "text": "ZFS-pool",
+    "scope": "storage_health"
+  },
+  "source_btrfs_filesystem": {
+    "text": "Btrfs-bestandssysteem",
+    "scope": "storage_health"
+  },
+  "source_md_array": {
+    "text": "RAID-array",
+    "scope": "storage_health"
+  },
+  "source_smart_drive": {
+    "text": "Schijf",
+    "scope": "storage_health"
+  },
+  "storage_degraded": {
+    "text": "Een pool of array aangetast of defect",
+    "scope": "notification_event"
+  },
+  "storage_recovered": {
+    "text": "Een pool of array weer gezond",
+    "scope": "notification_event"
+  },
+  "drive_failing": {
+    "text": "Een schijf die faalt",
+    "scope": "notification_event"
+  },
+  "drive_recovered": {
+    "text": "Een schijf weer gezond",
+    "scope": "notification_event"
+  },
+  "disk_full": {
+    "text": "De schijf van een server bijna vol",
+    "scope": "notification_event"
+  },
+  "disk_room": {
+    "text": "De schijf van een server weer ruim",
+    "scope": "notification_event"
+  },
+  "storage_trouble_subject": {
+    "text": "{$device} op {$host}: {$state}",
+    "scope": "alert"
+  },
+  "storage_recovered_subject": {
+    "text": "{$device} op {$host} is weer gezond",
+    "scope": "alert"
+  },
+  "storage_change_body": {
+    "text": "{$words}. Open de server {$host} in Hohenheim om al zijn opslag te zien.",
+    "scope": "alert"
+  },
+  "disk_full_subject": {
+    "text": "De schijf van {$host} is voor {$percent :percent} vol",
+    "scope": "alert"
+  },
+  "disk_room_subject": {
+    "text": "De schijf van {$host} heeft weer ruimte",
+    "scope": "alert"
+  },
+  "disk_room_body": {
+    "text": "{$percent :percent} in gebruik, {$free :bytes} vrij van {$total :bytes}.",
+    "scope": "alert"
+  },
+  "storage_trouble": {
+    "text": "{$device} op {$name} vraagt aandacht",
+    "scope": "attention_title"
+  },
+  "mail": [
+    {
+      "text": "E-mail",
+      "scope": "notification_kind"
+    },
+    {
+      "text": "Een e-mail naar een adres, in de taal die u kiest. Hij vertrekt via de e-mailinstellingen van deze server.",
+      "scope": "notification_kind_description"
+    }
+  ],
+  "channel_kind": {
+    "text": "Verstuurt via",
+    "scope": "hohenheim_field"
+  },
+  "channel_address": {
+    "text": "E-mailadres",
+    "scope": "hohenheim_field"
+  },
+  "channel_locale": {
+    "text": "Taal",
+    "scope": "hohenheim_field"
+  },
+  "notification_channel_kind": {
+    "text": "Hoe dit kanaal zijn meldingen verstuurt: een webhook of een e-mail.",
+    "scope": "help"
+  },
+  "notification_channel_address": {
+    "text": "Het adres waarnaar de meldingen gemaild worden.",
+    "scope": "help"
+  },
+  "notification_channel_locale": {
+    "text": "De taal waarin de meldingen geschreven zijn. Leeg betekent de standaardtaal van de site.",
+    "scope": "help"
+  },
+  "notification_locale": {
+    "text": "{$locale} is geen van de talen van deze site",
+    "scope": "violations"
+  },
+  "notification_kind_unknown": {
+    "text": "{$kind} is geen manier waarop een kanaal kan versturen: kies een webhook of een e-mail",
+    "scope": "violations"
+  },
+  "held": {
+    "text": "{$words}, zoals laatst gelezen op {$read :datetime}; nu niet gelezen: {$reason}",
+    "scope": "storage_health"
+  },
+  "judged_because": {
+    "text": "{$words}: {$reason}",
+    "scope": "storage_health"
+  },
+  "not_known_since": {
+    "text": "Niet bekend: {$reason}; laatst gelezen op {$read :datetime}",
+    "scope": "storage_health"
+  },
+  "reason_timeout": {
+    "text": "het antwoordde niet binnen {$seconds :integer} seconden",
+    "scope": "storage_health"
+  },
+  "reason_unreadable": {
+    "text": "het hulpmiddel gaf iets wat Hohenheim niet kan lezen, of eindigde met een fout",
+    "scope": "storage_health"
+  },
+  "reason_denied": {
+    "text": "het hulpmiddel kreeg geen toestemming om het te lezen",
+    "scope": "storage_health"
+  },
+  "reason_asleep": {
+    "text": "de schijf slaapt en wordt er niet voor gewekt",
+    "scope": "storage_health"
+  },
+  "reason_no_open": {
+    "text": "de schijf kon niet worden geopend",
+    "scope": "storage_health"
+  },
+  "reason_not_run": {
+    "text": "smartctl kan deze schijf niets vragen, zoals een schijf achter een USB-brug die het niet kent",
+    "scope": "storage_health"
+  },
+  "reason_stale": {
+    "text": "geen nieuwere meting",
+    "scope": "storage_health"
+  },
+  "storage_vanished": {
+    "text": "Een pool, array of bestandssysteem niet meer gemeld",
+    "scope": "notification_event"
+  },
+  "drive_vanished": {
+    "text": "Een schijf niet meer gemeld",
+    "scope": "notification_event"
+  },
+  "storage_vanished_subject": {
+    "text": "{$device} op {$host} wordt niet meer gemeld",
+    "scope": "alert"
+  },
+  "storage_vanished_body": {
+    "text": "De uitlezing van {$source} op {$host} antwoordde zonder: het werd ontkoppeld, verwijderd of uitgetrokken, of is niet meer aangekoppeld. Open de server {$host} in Hohenheim om al zijn opslag te zien.",
+    "scope": "alert"
+  },
+  "storage_answers_subject": {
+    "text": "{$source} op {$host} antwoordt weer",
+    "scope": "alert"
+  },
+  "storage_answers_body": {
+    "text": "{$source} op {$host} beantwoordt zijn uitlezingen weer; de toestand van elk apparaat staat op de pagina van de server. Open de server {$host} in Hohenheim om al zijn opslag te zien.",
+    "scope": "alert"
   }
 }

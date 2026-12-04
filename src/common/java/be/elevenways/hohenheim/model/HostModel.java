@@ -659,6 +659,8 @@ public class HostModel extends Model {
             }
             InstanceModel.detachTrashed(InstanceModel.HOST_ID,
                 InstanceModel.HOST_ID.eq(serverId));
+            // Its alerts' last judged states go with it: nothing else reads them.
+            Models.get(HostAlertLatchModel.class).find().where(HostAlertLatchModel.SERVER_ID.eq(serverId)).delete();
         });
     }
 

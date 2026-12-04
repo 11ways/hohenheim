@@ -374,8 +374,12 @@ table migration:be.elevenways.hohenheim@2026_12_04_000001
   name first_area_of_every_server
   op data:every server stored without a first storage area gets one@1
 table migration:be.elevenways.hohenheim@2026_12_04_000002
-  checksum 8a909e544bd9879afd19aaff84382d1dbcd4e846868017081b01a3b8bb7e9368
+  checksum fc97af5643774a0f1548592d39e0c4da944c20e9ed3a79526815a5fac1870bd5
   class be.elevenways.hohenheim.migration.M021_AppMoves
   name app_moves
   op add_column:managed_databases:move_engine_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:managed_databases:move_server_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:notification_channels:address|string|null=true|uniq=false|pk=false|auto=false|def=none|len=320|prec=null,null
+  op add_column:notification_channels:locale|string|null=true|uniq=false|pk=false|auto=false|def=none|len=35|prec=null,null
+  op add_index:server_alert_latches:server_alert_latches_server_subject_unique(server_id,subject):unique
+  op create_table:server_alert_latches[id|integer|null=false|uniq=true|pk=true|auto=true|def=none|len=null|prec=null,null,server_id|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,subject|string|null=false|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null,judged|string|null=false|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null,created_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,updated_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null]

@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.model.HostMode;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.host.DiskSpace;
 import be.elevenways.hohenheim.server.host.HostDisk;
+import be.elevenways.hohenheim.server.host.HostStorage;
 import be.elevenways.hohenheim.server.host.HostKeys;
 import be.elevenways.hohenheim.server.host.HostProbe;
 import be.elevenways.hohenheim.server.incus.IncusClient;
@@ -94,7 +95,8 @@ public class HostService extends DatasourceScoped {
         HostProbe.Outcome outcome = HostModel.isIncus(row) ? probeIncus(row) : probe(row);
         if (outcome.reachable()) {
             DiskSpace disk = HostDisk.measure(name);
-            exec(() -> HostProbe.recordSuccess(name, outcome.info(), disk));
+            HostStorage.Read storage = HostStorage.read(name);
+            exec(() -> HostProbe.recordSuccess(name, outcome.info(), disk, null, storage));
         } else {
             exec(() -> HostProbe.recordFailure(name, outcome));
         }

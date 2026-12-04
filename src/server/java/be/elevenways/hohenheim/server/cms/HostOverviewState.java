@@ -20,6 +20,8 @@ import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.host.DiskSpace;
 import be.elevenways.hohenheim.server.host.HostDisk;
+import be.elevenways.hohenheim.server.host.HostStorage;
+import be.elevenways.hohenheim.server.host.StorageDevice;
 import be.elevenways.hohenheim.server.host.HostFact;
 import be.elevenways.hohenheim.server.host.HostKeys;
 import be.elevenways.hohenheim.server.host.HostPins;
@@ -213,6 +215,12 @@ public final class HostOverviewState {
         capacityBand.add(new WidgetInstance(UsageBarWidget.ID,
                 Map.of("label", HohenheimWidgetCopy.localized(HohenheimMicrocopy.SERVER_OVERVIEW.of("disk_capacity"))))
             .withData(diskUsage(disk, locales, resolver)));
+        // The health of its pools, arrays and drives reads under the disk, one row each; a tool the host lacks says so
+        // on its row, never a silent "healthy". A reading too old to trust draws nothing, as the attention list does.
+        List<WidgetFact> storage = storageFacts(HostStorage.storedOf(server), locales, resolver);
+        if (!storage.isEmpty()) {
+            capacityBand.add(FactListWidget.of(storage));
+        }
         bands.add(band(new WidgetTree(List.of(AdminDashboard.columns(List.of(
             new WidgetInstance(SectionWidget.ID, Map.of(), new WidgetTree(capacityBand)),
             new WidgetInstance(HohenheimWidgets.HOST_WORKLOADS.id(), Map.of())
@@ -430,7 +438,8 @@ public final class HostOverviewState {
         }
         for (Map.Entry<?, ?> entry : capabilities.entrySet()) {
             String key = String.valueOf(entry.getKey());
-            if (HostPreflight.CHECKS_KEY.equals(key) || HostPreflight.FACTS_AT_KEY.equals(key)) {
+            if (HostPreflight.CHECKS_KEY.equals(key) || HostPreflight.FACTS_AT_KEY.equals(key)
+                    || HostStorage.KEY.equals(key)) {
                 continue;
             }
             Instant measuredAt = HostPreflight.factMeasuredAt(server, key);
@@ -513,6 +522,20 @@ public final class HostOverviewState {
                 .resolve(locales, resolver)));
         facts.add(WidgetFact.of(HohenheimMicrocopy.SERVER_OVERVIEW.of("maximums").resolve(locales, resolver),
             Wording.bytes(Reader.of(locales, resolver), ByteUnit.MEGABYTE.bytes(capacity.maximumsMb()), resolver)));
+        return facts;
+    }
+
+    /** @return one row per stored device as it may be shown ({@link HostStorage.Reading#shown}), its state in words */
+    static @NonNull List<WidgetFact> storageFacts(HostStorage.@Nullable Reading reading, @NonNull LocaleChain locales,
+                                                  @Nullable MessageResolver resolver) {
+        List<WidgetFact> facts = new ArrayList<>();
+        if (reading == null) {
+            return facts;
+        }
+        for (StorageDevice device : reading.shown()) {
+            facts.add(WidgetFact.of(device.label().resolve(locales, resolver),
+                device.words().resolve(locales, resolver)));
+        }
         return facts;
     }
 

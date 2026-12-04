@@ -75,7 +75,23 @@ public enum NotificationEvents {
     /** ClusterRecords raises this ONCE per link, when a managed server's database was restored to an earlier state. */
     LINKED_SERVER_RESTORED("linked_server_restored"),
     /** SiteFiles raises this when a site deleted for good could not have all its files removed from its storage. */
-    SITE_FILES_LEFTOVER("site_files_leftover");
+    SITE_FILES_LEFTOVER("site_files_leftover"),
+    /** HostStorage raises this ONCE when a host's pool, array or filesystem becomes degraded or faulted. */
+    STORAGE_DEGRADED("storage_degraded"),
+    /** HostStorage raises this when a pool, array or filesystem it alerted about is healthy again. */
+    STORAGE_RECOVERED("storage_recovered"),
+    /** HostStorage raises this ONCE when a drive's SMART self-assessment says it is failing. */
+    DRIVE_FAILING("drive_failing"),
+    /** HostStorage raises this when a drive it alerted about passes its self-assessment again. */
+    DRIVE_RECOVERED("drive_recovered"),
+    /** HostDisk raises this ONCE when a host's disk passes a fill threshold ({@code DiskFill}). */
+    DISK_FULL("disk_full"),
+    /** HostDisk raises this when a disk it alerted about is back below the thresholds. */
+    DISK_ROOM("disk_room"),
+    /** HostStorage raises this ONCE when a ZFS, btrfs or md source answers without a pool, array or filesystem it had. */
+    STORAGE_VANISHED("storage_vanished"),
+    /** HostStorage raises this ONCE when the disk listing answers without a drive it had. */
+    DRIVE_VANISHED("drive_vanished");
 
     /** Every declared event token, in declaration order; DERIVED, never hand-listed. */
     public static final List<String> ALL =

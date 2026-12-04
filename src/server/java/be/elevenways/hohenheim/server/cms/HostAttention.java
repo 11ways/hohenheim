@@ -20,6 +20,8 @@ import be.elevenways.hohenheim.server.host.DiskSpace;
 import be.elevenways.hohenheim.server.host.HostDisk;
 import be.elevenways.hohenheim.server.host.HostFact;
 import be.elevenways.hohenheim.server.host.HostPreflight;
+import be.elevenways.hohenheim.server.host.HostStorage;
+import be.elevenways.hohenheim.server.host.StorageDevice;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
@@ -210,7 +212,7 @@ public final class HostAttention {
             if (severity != null) {
                 items.add(item(severity, "hard-drive",
                     HohenheimMicrocopy.ATTENTION_TITLE.of("controller_disk").withArg("path", path.toString()),
-                    diskDetail(space)));
+                    space.fillWords()));
             }
         }
         if (!hosts) {
@@ -230,9 +232,37 @@ public final class HostAttention {
             int id = server.get(HostModel.ID);
             items.add(item(severity, "hard-drive",
                 HohenheimMicrocopy.ATTENTION_TITLE.of("host_disk").withArg("name", server.get(HostModel.NAME)),
-                diskDetail(reading.space()),
+                reading.space().fillWords(),
                 CmsRoutes.open(ADMIN, HohenheimSlugs.HOSTS, id),
                 HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_host")));
+        }
+    }
+
+    /**
+     * Every host whose storage reading ({@link HostStorage}) holds a pool, array or drive worse than healthy: one item
+     * per device, a warning for a degraded one, an error for a failing or faulted one, a held one with when it was
+     * read. A device nobody can judge (its tool missing) raises nothing; the host page names it.
+     */
+    public static void storageInTrouble(@NonNull List<AttentionItem> items) {
+        for (Row server : Models.get(HostModel.class).find().all()) {
+            HostStorage.Reading reading = HostStorage.storedOf(server);
+            if (reading == null) {
+                continue;
+            }
+            int id = server.get(HostModel.ID);
+            // A reading that grew old keeps its trouble, said with when it was read: it never makes trouble vanish.
+            for (StorageDevice device : reading.shown()) {
+                AttentionSeverity severity = device.state().severity();
+                if (severity == null) {
+                    continue;
+                }
+                items.add(item(severity, "hard-drive",
+                    HohenheimMicrocopy.ATTENTION_TITLE.of("storage_trouble").withArg("device", device.label())
+                        .withArg("name", server.get(HostModel.NAME)),
+                    device.words(),
+                    CmsRoutes.open(ADMIN, HohenheimSlugs.HOSTS, id),
+                    HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_host")));
+            }
         }
     }
 
@@ -258,11 +288,6 @@ public final class HostAttention {
         } catch (IOException unreadable) {
             return null;
         }
-    }
-
-    private static @NonNull Microcopy diskDetail(@NonNull DiskSpace space) {
-        return HohenheimMicrocopy.ATTENTION_DETAIL.of("disk_filling").withArg("percent", space.percentUsed())
-            .withArg("free", space.freeBytes()).withArg("total", space.totalBytes());
     }
 
     /**

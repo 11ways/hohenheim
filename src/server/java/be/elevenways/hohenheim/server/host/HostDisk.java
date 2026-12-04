@@ -10,6 +10,9 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.server.notification.Alerts;
+import be.elevenways.hohenheim.server.notification.NotificationEvents;
 
 import java.io.IOException;
 import java.time.Instant;
@@ -77,6 +80,25 @@ public final class HostDisk {
         Instant measuredAt = HostPreflight.factMeasuredAt(server, HostFact.DISK_TOTAL.token());
         return new Reading(new DiskSpace(stored[0], stored[1]), measuredAt,
             HostPreflight.measuredRecently(measuredAt));
+    }
+
+    /**
+     * Moves the disk's latch to its {@link DiskFill} now: passing into a fuller one with a severity alerts, and so does
+     * being roomy again after one ({@link HostAlerts}).
+     *
+     * AIDEV-NOTE: on the transition only: a disk sitting at 90% raises one alert when it crosses the threshold, not one
+     * per sweep; crossing into critical is a second, worse state and alerts again.
+     */
+    public static void alertFill(HostAlerts.@NonNull Latches latches, @NonNull Row server, @NonNull DiskSpace after) {
+        String name = String.valueOf((Object) server.get(HostModel.NAME));
+        latches.judge(HostAlerts.DISK, after.fill(), DiskFill::ofToken,
+            Alerts.about(HostModel.MODEL_ID, server.get(HostModel.ID)),
+            () -> new HostAlerts.Alarm(NotificationEvents.DISK_FULL, HohenheimMicrocopy.ALERT.of("disk_full_subject")
+                .withArg("host", name).withArg("percent", after.percentUsed()), after.fillWords()),
+            () -> new HostAlerts.Alarm(NotificationEvents.DISK_ROOM, HohenheimMicrocopy.ALERT.of("disk_room_subject")
+                .withArg("host", name).withArg("percent", after.percentUsed()),
+                HohenheimMicrocopy.ALERT.of("disk_room_body").withArg("percent", after.percentUsed())
+                    .withArg("free", after.freeBytes()).withArg("total", after.totalBytes())));
     }
 
     /** The space of the pool the default profile's root disk lives on ({@link IncusDefinitions#managedPoolName}). */

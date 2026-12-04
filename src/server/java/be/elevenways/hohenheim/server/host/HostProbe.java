@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.host;
 
+import be.elevenways.hohenheim.AttentionSeverity;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.HostModel;
@@ -19,6 +20,8 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Instant;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -178,6 +181,19 @@ public final class HostProbe {
      */
     public static void recordSuccess(@NonNull String serverName, @Nullable Map<String, Object> info,
                                      @Nullable DiskSpace disk, @Nullable Integer freeNetworks) {
+        recordSuccess(serverName, info, disk, freeNetworks, null);
+    }
+
+    /**
+     * {@link #recordSuccess(String, Map, DiskSpace, Integer)} with the host's storage health read on the same contact
+     * ({@link HostStorage}); a disk that passes the full threshold, and a pool, array or drive that enters or leaves
+     * trouble or is no longer listed, alerts once, after the reading is saved ({@link HostAlerts}).
+     *
+     * @param storage every storage source's answer as the caller read it, outside any transaction; null records none
+     */
+    public static void recordSuccess(@NonNull String serverName, @Nullable Map<String, Object> info,
+                                     @Nullable DiskSpace disk, @Nullable Integer freeNetworks,
+                                     HostStorage.@Nullable Read storage) {
         Row server = Models.get(HostModel.class).findByName(serverName);
         if (server == null) {
             return;
@@ -187,7 +203,10 @@ public final class HostProbe {
         server.set(HostModel.LAST_ERROR_KIND, null);
         server.set(HostModel.LAST_ERROR, null);
         // A quarantined host's answer proves nothing about which machine answered (its pin decides): no reading.
-        if (server.get(HostModel.QUARANTINED_AT) == null) {
+        boolean reads = server.get(HostModel.QUARANTINED_AT) == null;
+        HostStorage.Reading storageBefore = reads && storage != null ? HostStorage.storedOf(server) : null;
+        List<StorageDevice> devices = reads && storage != null ? HostStorage.merged(storageBefore, storage) : null;
+        if (reads) {
             if (info != null) {
                 HostPreflight.recordMemoryReading(server, info, now);
             }
@@ -197,9 +216,49 @@ public final class HostProbe {
             if (freeNetworks != null) {
                 HostPreflight.recordReadings(server, Map.of(HostFact.NETWORKS_FREE, freeNetworks), now);
             }
+            if (devices != null) {
+                HostStorage.record(server, devices, now);
+            }
         }
         // A heartbeat is bookkeeping, never activity: HostModel captures none of the fields it writes.
         Models.get(HostModel.class).save(server);
+        HostAlerts.Latches latches = HostAlerts.of(server);
+        latches.judge(HostAlerts.REACH, Reach.ANSWERING, Reach::ofToken,
+            Alerts.about(HostModel.MODEL_ID, server.get(HostModel.ID)), null, null);
+        if (reads && disk != null) {
+            HostDisk.alertFill(latches, server, disk);
+        }
+        if (devices != null) {
+            HostStorage.alertChanges(latches, server, storage, storageBefore, devices);
+        }
+    }
+
+    /** Whether a host answers, as its alerts' latch stores it ({@link HostAlerts#REACH}). */
+    private enum Reach implements HostAlerts.Judged {
+
+        /** It answered its last probe. */
+        ANSWERING,
+
+        /** Its last probe failed. */
+        UNREACHABLE;
+
+        @Override
+        public @NonNull String token() {
+            return this.name().toLowerCase(Locale.ROOT);
+        }
+
+        @Override
+        public @Nullable AttentionSeverity severity() {
+            return switch (this) {
+                case ANSWERING -> null;
+                case UNREACHABLE -> AttentionSeverity.ERROR;
+            };
+        }
+
+        /** @return the member a stored token names; a token this build does not know fails closed as unreachable */
+        static @NonNull Reach ofToken(@NonNull String token) {
+            return ANSWERING.token().equals(token) ? ANSWERING : UNREACHABLE;
+        }
     }
 
     /**
@@ -211,14 +270,14 @@ public final class HostProbe {
      * and hourly, so alerting on every failure would turn one dead host into a channel full
      * of identical messages an operator learns to ignore. Before this, a host that stopped
      * answering raised nothing at all: the failure landed in a column
-     * ({@code last_error_kind}) whose only reader was an admin list nobody had open.
+     * ({@code last_error_kind}) whose only reader was an admin list nobody had open. The
+     * transition is the {@link HostAlerts#REACH} latch's, so two sweeps failing at once alert once.
      */
     public static void recordFailure(@NonNull String serverName, @NonNull Outcome outcome) {
         Row server = Models.get(HostModel.class).findByName(serverName);
         if (server == null || outcome.kind() == null) {
             return;
         }
-        String previous = server.get(HostModel.LAST_ERROR_KIND);
         server.set(HostModel.LAST_ERROR_KIND, outcome.kind().token);
         server.set(HostModel.LAST_ERROR, outcome.detail());
         boolean quarantines = outcome.kind() == FailureKind.HOST_KEY_CHANGED
@@ -236,13 +295,12 @@ public final class HostProbe {
         } else {
             Models.get(HostModel.class).save(server);
         }
-        if (previous == null || previous.isBlank()) {
-            Alerts.trySend(NotificationEvents.HOST_UNREACHABLE,
-                Alerts.about(HostModel.MODEL_ID, server.get(HostModel.ID)),
+        HostAlerts.of(server).judge(HostAlerts.REACH, Reach.UNREACHABLE, Reach::ofToken,
+            Alerts.about(HostModel.MODEL_ID, server.get(HostModel.ID)),
+            () -> new HostAlerts.Alarm(NotificationEvents.HOST_UNREACHABLE,
                 HohenheimMicrocopy.ALERT.of("host_unreachable_subject").withArg("name", serverName),
                 HohenheimMicrocopy.ALERT.of("host_unreachable_body").withArg("failure", outcome.kind().label())
-                    .withArg("detail", outcome.detail() != null ? outcome.detail() : "-"));
-        }
+                    .withArg("detail", outcome.detail() != null ? outcome.detail() : "-")), null);
     }
 
     /**

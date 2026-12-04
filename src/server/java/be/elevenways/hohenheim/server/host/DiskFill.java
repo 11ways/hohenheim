@@ -5,13 +5,15 @@ import be.elevenways.protoblast.common.value.Percent;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.Locale;
+
 /**
  * How full a disk is, as the attention items judge it: THE one home of the thresholds every disk warning uses.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
-public enum DiskFill {
+public enum DiskFill implements HostAlerts.Judged {
 
     /** Below {@link #HIGH_FRACTION}: nothing to say. */
     ROOMY,
@@ -42,7 +44,24 @@ public enum DiskFill {
         return Percent.of(totalBytes <= 0 ? 0 : Math.round(100.0 * usedBytes / totalBytes));
     }
 
+    /** @return the stored token */
+    @Override
+    public @NonNull String token() {
+        return this.name().toLowerCase(Locale.ROOT);
+    }
+
+    /** @return the member a stored token names; a token this build does not know fails closed as critical */
+    public static @NonNull DiskFill ofToken(@NonNull String token) {
+        for (DiskFill fill : values()) {
+            if (fill.token().equals(token)) {
+                return fill;
+            }
+        }
+        return CRITICAL;
+    }
+
     /** @return the severity an attention item about this disk raises, null when it raises none */
+    @Override
     public @Nullable AttentionSeverity severity() {
         return switch (this) {
             case ROOMY -> null;

@@ -45,9 +45,20 @@ public final class HostMemory {
     private HostMemory() {
     }
 
-    /** @return whether the host's shell runs on that host itself, so its kernel can be read */
+    /**
+     * Whether the host's shell runs on that host itself, so its kernel can be read: one with an ssh lane, and one in
+     * local mode whose daemon is this machine's (its socket, or the controller's own row, {@link
+     * HostModel#LOCAL_HOST_NAME}, whatever its Incus address).
+     *
+     * AIDEV-NOTE: an Incus host addressed over https stores the mode {@code local} too (the mode is the docker
+     * transport), yet without an ssh lane its shell is the controller's own: that would read the controller's kernel as
+     * another machine's. The controller's own row is this machine by definition (HostService routes it to the local
+     * shell and socket), so its Incus over https is read locally; another row naming this machine's address over https
+     * is not recognised as this machine and stays unmeasured until it gets an ssh lane.
+     */
     public static boolean measurable(@NonNull Row server) {
-        return HostMode.LOCAL.declaredBy(server) || HostModel.hasSshLane(server);
+        return HostModel.hasSshLane(server) || HostMode.LOCAL.declaredBy(server)
+            && (!HostModel.isIncusHttps(server) || HostModel.LOCAL_HOST_NAME.equals(server.get(HostModel.NAME)));
     }
 
     /** @return the host's memory read now over {@code shell}, null when it would not answer */

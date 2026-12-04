@@ -50,7 +50,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 5;
+    public static final int VERSION = 7;
 
     /**
      * The lowest helper version that keeps folders on more than one storage area: it confines each verb's path to the
@@ -72,6 +72,20 @@ public final class PrivilegedHelper {
     /** What a shell prints, to stderr, for an operation that needs the helper on a server where none is installed. */
     public static final String MISSING = "No privileged helper is installed on this server, and this operation needs"
         + " one; nothing was changed. The server's page says how to install it.";
+
+    /**
+     * The lines the helper's {@code smart-health} arm runs, the very text a root shell runs itself: smartctl asked with
+     * {@code -n standby}, so a drive asleep is not woken, and its exit status printed after each drive's answer.
+     *
+     * AIDEV-NOTE: ONE text in two places, the controller's root lane and the helper's arm in install-host.sh;
+     * {@code PrivilegedHelperDriftTest} binds the arm to this constant. POSIX and {@code set -eu} safe, as the helper
+     * runs under {@code set -euo pipefail}: a failing smartctl ends in its status line, never in the helper's exit.
+     */
+    public static final String SMART_HEALTH_LINES = "if command -v smartctl >/dev/null 2>&1; then"
+        + " lsblk -dn -o NAME,TYPE | while read -r n t; do [ \"$t\" = disk ] || continue;"
+        + " case \"$n\" in ''|*[!A-Za-z0-9_-]*) continue ;; esac; echo \"== $n\"; s=0;"
+        + " smartctl -n standby -H \"/dev/$n\" 2>&1 || s=$?; echo \"" + StorageHealthSources.SmartDrives.EXIT + "$s\";"
+        + " done; else echo '" + StorageHealthSources.MISSING + "smartctl'; fi";
 
     /** The helper's verbs; the token is the first argument it is called with. */
     public enum Verb {
@@ -129,20 +143,31 @@ public final class PrivilegedHelper {
          * Print every root the helper confines its volume verbs to, one per line: the first area's, then each area's.
          * Asked only of a server keeping folders on further areas.
          */
-        HELPER_ROOTS("helper-roots", AREAS_SINCE, true);
+        HELPER_ROOTS("helper-roots", AREAS_SINCE, true, false),
+
+        /**
+         * Print the SMART verdict of every whole disk, each after a {@code == <disk>} line and followed by smartctl's exit
+         * status, never waking a drive asleep ({@link #SMART_HEALTH_LINES}), or {@code missing smartctl}. A read of
+         * health only: a helper older than it leaves the drives' health not known and lacks nothing an operation needs,
+         * so it never counts towards {@link #needed} (since 7: version 6 woke sleeping drives and dropped the status).
+         */
+        SMART_HEALTH("smart-health", 7, false, true);
 
         private final String token;
         private final int since;
         private final boolean forAreas;
 
+        private final boolean optional;
+
         Verb(@NonNull String token, int since) {
-            this(token, since, false);
+            this(token, since, false, false);
         }
 
-        Verb(@NonNull String token, int since, boolean forAreas) {
+        Verb(@NonNull String token, int since, boolean forAreas, boolean optional) {
             this.token = token;
             this.since = since;
             this.forAreas = forAreas;
+            this.optional = optional;
         }
 
         public @NonNull String token() {
@@ -158,17 +183,22 @@ public final class PrivilegedHelper {
         public boolean forAreas() {
             return this.forAreas;
         }
+
+        /** @return whether only a read of the host's health asks this verb, which an older helper leaves unknown */
+        public boolean optional() {
+            return this.optional;
+        }
     }
 
     /**
      * The lowest helper version that does every verb this controller calls of a server with one storage area: the
-     * highest {@link Verb#since} of the verbs not {@link Verb#forAreas}. A helper at it lacks nothing there, though
+     * highest {@link Verb#since} of the verbs neither {@link Verb#forAreas} nor {@link Verb#optional}. A helper at it
      * {@link #VERSION} may be newer (a version raised only to drop a verb no longer used, or for further areas).
      */
     public static int needed() {
         int needed = 1;
         for (Verb verb : Verb.values()) {
-            if (!verb.forAreas()) {
+            if (!verb.forAreas() && !verb.optional()) {
                 needed = Math.max(needed, verb.since());
             }
         }

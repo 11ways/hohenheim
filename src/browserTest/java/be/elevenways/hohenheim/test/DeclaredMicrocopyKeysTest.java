@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.instance.InstanceKindRegistry;
 import be.elevenways.hohenheim.instance.VariableTypeRegistry;
 import be.elevenways.hohenheim.server.cms.CmsSupport;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
+import be.elevenways.hohenheim.server.notification.NotificationChannelKinds;
 import be.elevenways.hohenheim.source.GitProviderKindRegistry;
 import be.elevenways.hohenheim.upstream.UpstreamKinds;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
@@ -117,9 +118,9 @@ class DeclaredMicrocopyKeysTest {
         TaskLabelCoverage.requireShipped(21, Path.of("src/server/java"), Path.of("src/common/java"));
 
         // 2. Every production kind's name and description ship in en and nl, for the instance, upstream, git provider,
-        //    template variable type and site auth provider families; both are keyed by the kind's id
-        //    path (WordedKind), so a new kind without words fails here, never as a raw key (or an English display name
-        //    in every language) on a kind picker. Touching InstanceKinds runs the kinds' autoload first.
+        //    template variable type, site auth provider and notification channel families; both are keyed by the
+        //    kind's id path (WordedKind), so a new kind without words fails here, never as a raw key (or an English
+        //    display name in every language) on a kind picker. Touching InstanceKinds runs the kinds' autoload first.
         ShippedCatalogs catalogs = new ShippedCatalogs();
         InstanceKinds.kindsWhere(kind -> true);
         List<WordedKind> kinds = new ArrayList<>();
@@ -128,6 +129,7 @@ class DeclaredMicrocopyKeysTest {
         GitProviderKindRegistry.registry().forEach(kinds::add);
         VariableTypeRegistry.registry().forEach(kinds::add);
         SiteAuthProviderTypeRegistry.registry().forEach(kinds::add);
+        NotificationChannelKinds.REGISTRY.forEach(kinds::add);
         kinds.removeIf(kind -> !kind.getClass().getName().startsWith("be.elevenways.hohenheim.server."));
         assertTrue(kinds.size() >= 24, () -> "step 2: the registries list the production kinds, found " + kinds);
         List<String> missing = new ArrayList<>();

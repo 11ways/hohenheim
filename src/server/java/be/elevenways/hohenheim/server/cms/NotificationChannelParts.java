@@ -13,7 +13,12 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimVerbs;
 import be.elevenways.hohenheim.model.NotificationChannelModel;
 import be.elevenways.hohenheim.server.notification.Alerts;
+import be.elevenways.hohenheim.server.notification.NotificationChannelKind;
+import be.elevenways.hohenheim.server.notification.NotificationChannelKinds;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
+import be.elevenways.protoblast.common.i18n.Locale;
+import be.elevenways.zenit.common.setting.ContentLocales;
+import be.elevenways.zenit.common.ui.Languages;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.typed.CoreTypes;
@@ -71,11 +76,11 @@ import java.util.Objects;
 import static be.elevenways.hohenheim.RawValues.trimmed;
 
 /**
- * The webhook notification channels' parts (Slack, Discord, generic JSON) and their test send.
+ * The notification channels' parts (a webhook to Slack, Discord or generic JSON, or an email) and their test send.
  *
- * AIDEV-NOTE: every row stores the kind "webhook": the before-save hook stamps it, as the legacy persist and update
- * did, and judges the url and the event vocabulary over the row the form applied, so a one-cell rename reads the
- * STORED url rather than refusing a field the operator never touched.
+ * AIDEV-NOTE: the before-save hook asks the row's kind ({@link NotificationChannelKinds}) to judge it, a row without
+ * one being a webhook as every channel made before mail was, and judges the event vocabulary, over the row the form
+ * applied, so a one-cell rename reads the STORED url rather than refusing a field the operator never touched.
  *
  * @author Jelle De Loecker
  * @since  0.9.0
@@ -96,12 +101,29 @@ public final class NotificationChannelParts {
         .options(OptionSource.of(eventOptions()))
         .build();
 
+    /**
+     * How the channel sends, offered from the kinds' registry; the form shows each kind's own fields only while it is
+     * chosen. Clearable, so an empty create names every missing field at once rather than stopping at coercion.
+     */
+    private static final FormEntry KIND_ENTRY = Select.of(NotificationChannelModel.KIND)
+        .options(OptionSource.supplied(NotificationChannelParts::kindOptions))
+        .clearable(true)
+        .build();
+
+    /** The language a mail channel writes in, offered from the installation's content locales. */
+    private static final FormEntry LOCALE_ENTRY = Select.of(NotificationChannelModel.LOCALE)
+        .options(OptionSource.supplied(NotificationChannelParts::localeOptions))
+        .clearable(true)
+        .build();
+
     /** A channel's create and change, through the channels list's own form and its before-save judgement. */
     public static final PanelRecordWrites WRITES = PanelRecordWrites.of("notification_channel",
             NotificationChannelModel.MODEL_ID, SUBJECT, NotificationChannelModel.ID, HohenheimSlugs.NOTIFICATIONS)
         .settings(List.of(NotificationChannelModel.NAME))
+        .setting(KIND_ENTRY, NotificationChannelModel.KIND)
         .byWord(NotificationChannelModel.FORMAT)
-        .settings(List.of(NotificationChannelModel.URL))
+        .settings(List.of(NotificationChannelModel.URL, NotificationChannelModel.ADDRESS))
+        .setting(LOCALE_ENTRY, NotificationChannelModel.LOCALE)
         .setting(EVENTS_ENTRY, NotificationChannelModel.EVENTS)
         .build();
 
@@ -206,6 +228,24 @@ public final class NotificationChannelParts {
             .map(event -> FieldOption.of(event.token(), event.label()))
             .toList();
     }
+
+    /** @return every registered channel kind as an option, under its own label and description */
+    private static @NonNull List<FieldOption<String>> kindOptions() {
+        List<FieldOption<String>> options = new ArrayList<>();
+        for (NotificationChannelKind kind : NotificationChannelKinds.REGISTRY) {
+            options.add(FieldOption.of(kind.token(), kind.getLabel()).withDescription(kind.getDescription()));
+        }
+        return options;
+    }
+
+    /** @return every content locale as an option, by its language's name */
+    private static @NonNull List<FieldOption<String>> localeOptions() {
+        List<FieldOption<String>> options = new ArrayList<>();
+        for (Locale locale : ContentLocales.get()) {
+            options.add(FieldOption.of(locale.tag(), Languages.name(locale.tag())));
+        }
+        return options;
+    }
     /** The grid opens on what each channel receives now: every event for a channel that stores none. */
     private static @NonNull Map<String, Object> currentRoutes() {
         Map<String, Object> routes = new LinkedHashMap<>();
@@ -245,31 +285,39 @@ public final class NotificationChannelParts {
 
     /** @return the admin notification channel resource */
     public static @NonNull PanelResource<Row> admin() {
-        // AIDEV-NOTE: an explicit spec. The derived one led with KIND, which every row stores as "webhook": a
-        // column of one repeated word. What an operator needs is WHAT each channel is subscribed to.
+        // AIDEV-NOTE: an explicit spec, the kind beside the name: what an operator needs is HOW each channel sends and
+        // WHAT it is subscribed to.
         TableSpec<Row> table = TableSpec.<Row>builder()
             .column(ColumnSpec.fromField(NotificationChannelModel.NAME).filterable().subtext(EVENTS_COLUMN).build())
             .column(ColumnSpec.virtual(EVENTS_COLUMN,
                 HohenheimMicrocopy.NOTIFICATION_CHANNEL.of("events")).hidden().build())
-            .column(ColumnSpec.fromField(NotificationChannelModel.FORMAT).filterable().build())
+            .column(ColumnSpec.fromField(NotificationChannelModel.KIND).filterable().build())
             .column(ColumnSpec.fromField(NotificationChannelModel.CREATED_AT).build())
             .filter(FilterSpec.leaf(NotificationChannelModel.NAME, CoreTypes.CONTAINS)
                 .label(FieldLabels.labelFor(NotificationChannelModel.NAME)).build())
-            .filter(FilterSpec.leaf(NotificationChannelModel.FORMAT, CoreTypes.EQUALS)
-                .label(FieldLabels.labelFor(NotificationChannelModel.FORMAT)).build())
+            .filter(FilterSpec.leaf(NotificationChannelModel.KIND, CoreTypes.EQUALS)
+                .label(FieldLabels.labelFor(NotificationChannelModel.KIND)).build())
             .build();
-        // AIDEV-NOTE: the format select is spelled out to keep it CLEARABLE although the field is required. A
-        // non-clearable select refuses a blank AT COERCION, which aborts the submit before validation, so an empty
-        // create form would name only the format. A blank option plus the Required validator names all three.
-        FormSpec form = FormSpec.builder()
+        // AIDEV-NOTE: the format select is spelled out to keep it CLEARABLE: a non-clearable select refuses a blank AT
+        // COERCION, which aborts the submit before validation, so an empty create form would name only the format. A
+        // kind's fields show only while it is chosen and its judgement on save requires them.
+        FormSpec.Builder spec = FormSpec.builder()
             .add(NotificationChannelModel.NAME)
+            .add(KIND_ENTRY)
             .add(Select.of(NotificationChannelModel.FORMAT)
                 .options(FieldFormEntryDefaults.enumOptionSource(NotificationChannelModel.FORMAT))
                 .clearable(true)
                 .build())
             .add(NotificationChannelModel.URL)
-            .add(EVENTS_ENTRY)
-            .build();
+            .add(NotificationChannelModel.ADDRESS)
+            .add(LOCALE_ENTRY)
+            .add(EVENTS_ENTRY);
+        for (NotificationChannelKind kind : NotificationChannelKinds.REGISTRY) {
+            for (var field : kind.settings()) {
+                spec.showWhen(field.getName(), NotificationChannelModel.KIND.getName(), kind.token());
+            }
+        }
+        FormSpec form = spec.build();
         return PanelResource.builder(HohenheimIds.id("notification_channel"), HohenheimSlugs.NOTIFICATIONS, SUBJECT)
             .label(HohenheimMicrocopy.NOTIFICATION_CHANNEL.of("plural"))
             .recordLabel(HohenheimMicrocopy.NOTIFICATION_CHANNEL.of("singular"))
@@ -352,17 +400,22 @@ public final class NotificationChannelParts {
         return label != null ? label : token;
     }
 
-    /** Stamps the webhook kind, then judges the url scheme and the event vocabulary of the row as it will be saved. */
+    /**
+     * Stamps the webhook kind on a row without one, has the row's kind judge it, then judges the event vocabulary of
+     * the row as it will be saved.
+     */
     private static void stampAndValidate(@NonNull RowSave save) {
         Row row = save.row();
-        row.set(NotificationChannelModel.KIND, NotificationChannelModel.KIND_WEBHOOK);
-        Object urlValue = row.get(NotificationChannelModel.URL);
-        String url = trimmed(urlValue);
-        // A BLANK url is the field's own Required validator to refuse; a format rule for an empty box only ever told
-        // the operator the wrong thing.
-        if (!url.isEmpty() && !(url.startsWith("http://") || url.startsWith("https://"))) {
-            throw Violations.ofField("url", null, HohenheimMicrocopy.VIOLATIONS.of("url_scheme"));
+        if (trimmed(row.get(NotificationChannelModel.KIND)).isEmpty()) {
+            row.set(NotificationChannelModel.KIND, NotificationChannelModel.KIND_WEBHOOK);
         }
+        NotificationChannelKind kind = NotificationChannelKinds.of(row);
+        if (kind == null) {
+            String token = row.get(NotificationChannelModel.KIND);
+            throw Violations.ofField(NotificationChannelModel.KIND.getName(), token,
+                HohenheimMicrocopy.VIOLATIONS.of("notification_kind_unknown").withArg("kind", token));
+        }
+        kind.judge(row);
         // Only if sent: a write that leaves the events alone carries no key for them.
         String events = NotificationChannelModel.EVENTS.getName();
         if (save.values().containsKey(events) && save.values().get(events) instanceof List<?> sent) {

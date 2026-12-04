@@ -69,8 +69,7 @@ final class HohenheimSpamNotificationTools {
                 HohenheimTools.words("mcp_tool_notification_channel_set"), HohenheimTools.writes())
             .code(HohenheimTools.words("mcp_code_notification_channel_set"))
             .creates(NotificationChannelParts.WRITES.create(), null, List.of(
-                NotificationChannelModel.NAME.getInputName(), NotificationChannelModel.FORMAT.getInputName(),
-                NotificationChannelModel.URL.getInputName()), HohenheimTools.words("notification_channel_thing"))
+                NotificationChannelModel.NAME.getInputName()), HohenheimTools.words("notification_channel_thing"))
             .route(NotificationChannelParts.WRITES.change(), HohenheimMcpAnswers::changed)
             .build();
         // The delivery log's own installation, the one the panel mounts (whichever asks first installs it).

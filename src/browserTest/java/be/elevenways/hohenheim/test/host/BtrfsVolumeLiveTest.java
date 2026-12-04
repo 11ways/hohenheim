@@ -7,18 +7,12 @@ import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
 import be.elevenways.hohenheim.test.live.LiveLane;
 import be.elevenways.zenit.common.validation.Violations;
-import be.elevenways.protoblast.server.process.ProcessOutcome;
-import be.elevenways.protoblast.server.process.Subprocess;
-import be.elevenways.protoblast.server.process.Termination;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
-import java.io.IOException;
-import java.time.Duration;
-import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -66,7 +60,7 @@ class BtrfsVolumeLiveTest {
 
     @BeforeAll
     static void setUp() {
-        shell = (script, timeoutSeconds) -> ssh(script);
+        shell = HostFixtures.plainSsh(HOST);
 
         HostShell.Result reachable = shell.run("echo ok");
         LiveLane.require(LiveLane.Need.REMOTE_HOST, reachable.ok(),
@@ -202,21 +196,5 @@ class BtrfsVolumeLiveTest {
 
     private static @NonNull String baseName() {
         return base.substring(base.lastIndexOf('/') + 1);
-    }
-
-    /** One ssh round trip; the same argv shape {@code HostShell} builds for an ssh host. */
-    private static HostShell.@NonNull Result ssh(@NonNull String script) {
-        List<String> argv = List.of("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-            "-o", "StrictHostKeyChecking=accept-new", HOST, "sh", "-c",
-            HostShell.quote(script));
-        try {
-            ProcessOutcome outcome = Subprocess.of(argv).mergeStderr().timeout(Duration.ofSeconds(60)).runChecked();
-            if (outcome.termination() == Termination.TIMED_OUT) {
-                return new HostShell.Result(1, "the ssh command timed out");
-            }
-            return new HostShell.Result(outcome.exitCode(), outcome.stdout().text().trim());
-        } catch (IOException failed) {
-            return new HostShell.Result(1, String.valueOf(failed.getMessage()));
-        }
     }
 }

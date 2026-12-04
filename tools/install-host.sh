@@ -318,7 +318,7 @@ command -v systemctl >/dev/null 2>&1 || info "WARNING: no systemctl found; the u
 # refusal reads the same answers the steps act on.
 # Each base entry is package:command -- the COMMAND decides, because a package name can
 # be transitional (dnsutils became bind9-dnsutils) and would reinstall on every run.
-BASE_PACKAGES="curl:curl gnupg:gpg sqlite3:sqlite3 unzip:unzip nftables:nft sudo:sudo dnsutils:dig zstd:zstd"
+BASE_PACKAGES="curl:curl gnupg:gpg sqlite3:sqlite3 unzip:unzip nftables:nft sudo:sudo dnsutils:dig zstd:zstd smartmontools:smartctl"
 BASE_MISSING=""
 for entry in $BASE_PACKAGES; do
     pkg="${entry%%:*}"
@@ -592,7 +592,7 @@ MIN_OWNER_UID=100000
 MAX_OWNER_UID=4294967294
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=5
+HELPER_VERSION=7
 
 refuse() {
     printf 'hohenheim-helper: refused: %s\n' "$*" >&2
@@ -611,6 +611,7 @@ usage() {
     printf '       hohenheim-helper nft-apply < ruleset\n' >&2
     printf '       hohenheim-helper nft-list table inet <table> | chain inet <table> <chain> | table bridge incus\n' >&2
     printf '       hohenheim-helper helper-version\n' >&2
+    printf '       hohenheim-helper smart-health\n' >&2
     printf '       hohenheim-helper helper-roots\n' >&2
     exit 64
 }
@@ -1157,6 +1158,13 @@ case "$verb" in
     helper-roots)
         [ $# -eq 0 ] || usage
         printf '%s\n' "$VOLUME_ROOT_FIRST" ${AREA_ROOTS[@]+"${AREA_ROOTS[@]}"}
+        ;;
+    smart-health)
+        # Read only: the SMART verdict of every whole disk, which smartctl gives root alone; a drive asleep is not
+        # woken, and smartctl's exit status follows each answer. The line below is PrivilegedHelper.SMART_HEALTH_LINES,
+        # the very text a root controller runs itself (PrivilegedHelperDriftTest binds the two).
+        [ $# -eq 0 ] || usage
+        if command -v smartctl >/dev/null 2>&1; then lsblk -dn -o NAME,TYPE | while read -r n t; do [ "$t" = disk ] || continue; case "$n" in ''|*[!A-Za-z0-9_-]*) continue ;; esac; echo "== $n"; s=0; smartctl -n standby -H "/dev/$n" 2>&1 || s=$?; echo "@@exit $s"; done; else echo 'missing smartctl'; fi
         ;;
     *)
         usage

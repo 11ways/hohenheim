@@ -2229,6 +2229,14 @@
     {
       "text": "Webhook push",
       "scope": "deploy_trigger"
+    },
+    {
+      "text": "Webhook",
+      "scope": "notification_kind"
+    },
+    {
+      "text": "A JSON message posted to a URL: Slack, Discord or any receiver that takes generic JSON.",
+      "scope": "notification_kind_description"
     }
   ],
   "webhook_description": {
@@ -21731,7 +21739,7 @@
   "mcp_tool_spam_service_test": {"text": "Asks the spam service in use now: it answers and accepts the key, refuses the key, does not answer, or is too old. It changes nothing. Refused while none is set. Administrators only.", "scope": "hohenheim"},
   "mcp_tool_spam_word_set": {"text": "Adds, changes or removes a scored word or phrase of the spam service's dictionary: a submission containing it weighs that many points towards spam. A word is named by itself and its word_language: the same pair again changes it, remove takes it away. Only what you send changes. The spam service must be running. A changed score or a removed word is not kept anywhere. Administrators only. Answers whether the word was added, changed or removed.", "scope": "hohenheim"},
   "mcp_tool_spam_reputation_read": {"text": "Explains an IP address's reputation as this Hohenheim weighs it for automatic bans: the IP intelligence datasets that know it (hosting, VPN, Tor and the like, which never count towards a ban), its negative and positive security-event counts per category, the weighted score per category and the net score against the ban threshold. The spam service must be running. It changes nothing; banning is ban_set. Administrators only.", "scope": "hohenheim"},
-  "mcp_tool_notification_channel_set": {"text": "Creates or changes a notification channel (NC2): a webhook (Slack, Discord or generic JSON) this Hohenheim posts its alerts to, and which alerts it gets. A channel with no events gets every event, including ones a later version adds. Every alert also reaches every administrator's inbox. The URL goes in once and is never shown again. Send a test alert with test code=NC2; after delete its alerts silently stop. Administrators only. Answers the code.", "scope": "hohenheim"},
+  "mcp_tool_notification_channel_set": {"text": "Creates or changes a notification channel (NC2): a webhook (Slack, Discord or generic JSON) this Hohenheim posts its alerts to, or an email address it mails them to in a language you choose (kind=mail, address, locale), and which alerts it gets. A channel with no events gets every event, including ones a later version adds. Every alert also reaches every administrator's inbox. A webhook URL goes in once and is never shown again. Send a test alert with test code=NC2; after delete its alerts silently stop. Administrators only. Answers the code.", "scope": "hohenheim"},
   "mcp_code_notification_channel_set": {"text": "The channel's code (NC2); leave out to create one.", "scope": "hohenheim"},
   "notification_channel_thing": {"text": "a notification channel", "scope": "hohenheim"},
   "mcp_tool_delivery_retry": {"text": "Sends a failed notification delivery again: it is queued with a fresh attempt budget and tried once at once. Only a delivery that failed for good can be retried; failed ones are listed with list kind=delivery. It needs the right to manage the delivery log. Answers whether this attempt delivered it; when not, the background sweep keeps trying until its attempts run out.", "scope": "hohenheim"},
@@ -23030,5 +23038,239 @@
   "deploy_failed_import_room": {
     "text": "the server ran out of room in its storage pool while it made the machine from its imported file. Nothing of it was left on the server",
     "scope": "violations"
+  },
+  "health_healthy": {
+    "text": "Healthy",
+    "scope": "storage_health"
+  },
+  "health_not_known": {
+    "text": "Not known",
+    "scope": "storage_health"
+  },
+  "health_degraded": {
+    "text": "Degraded",
+    "scope": "storage_health"
+  },
+  "health_failing": {
+    "text": "Failing",
+    "scope": "storage_health"
+  },
+  "health_faulted": {
+    "text": "Faulted",
+    "scope": "storage_health"
+  },
+  "device": {
+    "text": "{$source} {$name}",
+    "scope": "storage_health"
+  },
+  "row": {
+    "text": "{$state}",
+    "scope": "storage_health"
+  },
+  "row_errors": {
+    "text": ".match {$errors :integer}\none {{{$state}, 1 error counted}}\n* {{{$state}, {$errors :integer} errors counted}}",
+    "scope": "storage_health"
+  },
+  "row_scrub": {
+    "text": "{$state}, last scrubbed {$scrubbed :date}",
+    "scope": "storage_health"
+  },
+  "row_errors_scrub": {
+    "text": ".match {$errors :integer}\none {{{$state}, 1 error counted, last scrubbed {$scrubbed :date}}}\n* {{{$state}, {$errors :integer} errors counted, last scrubbed {$scrubbed :date}}}",
+    "scope": "storage_health"
+  },
+  "not_known": {
+    "text": "Not known: {$reason}",
+    "scope": "storage_health"
+  },
+  "reason_tool_missing": {
+    "text": "{$tool} is not installed on this server",
+    "scope": "storage_health"
+  },
+  "reason_helper": {
+    "text": "the privileged helper on this server is missing or too old to read it",
+    "scope": "storage_health"
+  },
+  "reason_no_verdict": {
+    "text": "the drive gave no health verdict",
+    "scope": "storage_health"
+  },
+  "reason_unreported": {
+    "text": "the kernel reports no error counters for it",
+    "scope": "storage_health"
+  },
+  "source_zfs_pool": {
+    "text": "ZFS pool",
+    "scope": "storage_health"
+  },
+  "source_btrfs_filesystem": {
+    "text": "Btrfs filesystem",
+    "scope": "storage_health"
+  },
+  "source_md_array": {
+    "text": "RAID array",
+    "scope": "storage_health"
+  },
+  "source_smart_drive": {
+    "text": "Drive",
+    "scope": "storage_health"
+  },
+  "storage_degraded": {
+    "text": "A pool or array degraded or faulted",
+    "scope": "notification_event"
+  },
+  "storage_recovered": {
+    "text": "A pool or array healthy again",
+    "scope": "notification_event"
+  },
+  "drive_failing": {
+    "text": "A drive failing",
+    "scope": "notification_event"
+  },
+  "drive_recovered": {
+    "text": "A drive healthy again",
+    "scope": "notification_event"
+  },
+  "disk_full": {
+    "text": "A server's disk almost full",
+    "scope": "notification_event"
+  },
+  "disk_room": {
+    "text": "A server's disk roomy again",
+    "scope": "notification_event"
+  },
+  "storage_trouble_subject": {
+    "text": "{$device} on {$host}: {$state}",
+    "scope": "alert"
+  },
+  "storage_recovered_subject": {
+    "text": "{$device} on {$host} is healthy again",
+    "scope": "alert"
+  },
+  "storage_change_body": {
+    "text": "{$words}. Open the server {$host} in Hohenheim to see all its storage.",
+    "scope": "alert"
+  },
+  "disk_full_subject": {
+    "text": "The disk of {$host} is {$percent :percent} full",
+    "scope": "alert"
+  },
+  "disk_room_subject": {
+    "text": "The disk of {$host} has room again",
+    "scope": "alert"
+  },
+  "disk_room_body": {
+    "text": "{$percent :percent} in use, {$free :bytes} free of {$total :bytes}.",
+    "scope": "alert"
+  },
+  "storage_trouble": {
+    "text": "{$device} on {$name} needs attention",
+    "scope": "attention_title"
+  },
+  "mail": [
+    {
+      "text": "Email",
+      "scope": "notification_kind"
+    },
+    {
+      "text": "An email to one address, in the language you choose. It goes out through this server's mail settings.",
+      "scope": "notification_kind_description"
+    }
+  ],
+  "channel_kind": {
+    "text": "Sends by",
+    "scope": "hohenheim_field"
+  },
+  "channel_address": {
+    "text": "Email address",
+    "scope": "hohenheim_field"
+  },
+  "channel_locale": {
+    "text": "Language",
+    "scope": "hohenheim_field"
+  },
+  "notification_channel_kind": {
+    "text": "How this channel sends its alerts: a webhook or an email.",
+    "scope": "help"
+  },
+  "notification_channel_address": {
+    "text": "The address the alerts are mailed to.",
+    "scope": "help"
+  },
+  "notification_channel_locale": {
+    "text": "The language the alerts are written in. Empty means the site's default language.",
+    "scope": "help"
+  },
+  "notification_locale": {
+    "text": "{$locale} is not one of this site's languages",
+    "scope": "violations"
+  },
+  "notification_kind_unknown": {
+    "text": "{$kind} is not a way a channel can send: choose a webhook or an email",
+    "scope": "violations"
+  },
+  "held": {
+    "text": "{$words}, as last read {$read :datetime}; not read now: {$reason}",
+    "scope": "storage_health"
+  },
+  "judged_because": {
+    "text": "{$words}: {$reason}",
+    "scope": "storage_health"
+  },
+  "not_known_since": {
+    "text": "Not known: {$reason}; last read {$read :datetime}",
+    "scope": "storage_health"
+  },
+  "reason_timeout": {
+    "text": "it did not answer within {$seconds :integer} seconds",
+    "scope": "storage_health"
+  },
+  "reason_unreadable": {
+    "text": "its tool printed something Hohenheim cannot read, or ended with an error",
+    "scope": "storage_health"
+  },
+  "reason_denied": {
+    "text": "its tool was refused permission to read it",
+    "scope": "storage_health"
+  },
+  "reason_asleep": {
+    "text": "the drive is asleep and is not woken to be asked",
+    "scope": "storage_health"
+  },
+  "reason_no_open": {
+    "text": "the drive could not be opened",
+    "scope": "storage_health"
+  },
+  "reason_not_run": {
+    "text": "smartctl cannot ask this drive, such as one behind a USB bridge it does not know",
+    "scope": "storage_health"
+  },
+  "reason_stale": {
+    "text": "no newer reading",
+    "scope": "storage_health"
+  },
+  "storage_vanished": {
+    "text": "A pool, array or filesystem no longer reported",
+    "scope": "notification_event"
+  },
+  "drive_vanished": {
+    "text": "A drive no longer reported",
+    "scope": "notification_event"
+  },
+  "storage_vanished_subject": {
+    "text": "{$device} on {$host} is no longer reported",
+    "scope": "alert"
+  },
+  "storage_vanished_body": {
+    "text": "The {$source} read on {$host} answered without it: it was exported, removed or pulled, or is no longer mounted. Open the server {$host} in Hohenheim to see all its storage.",
+    "scope": "alert"
+  },
+  "storage_answers_subject": {
+    "text": "{$source} on {$host} answers again",
+    "scope": "alert"
+  },
+  "storage_answers_body": {
+    "text": "{$source} on {$host} answers its reads again; each device's own state is on the server's page. Open the server {$host} in Hohenheim to see all its storage.",
+    "scope": "alert"
   }
 }

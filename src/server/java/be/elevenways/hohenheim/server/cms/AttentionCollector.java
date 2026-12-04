@@ -270,6 +270,7 @@ public final class AttentionCollector {
             MemoryAttention.hostsShortOfMemory(items);
         }
         HostAttention.disksFillingUp(items, HohenheimRoles.hostWorkloadsEnabled());
+        HostAttention.storageInTrouble(items);
         HostAttention.helpersBehind(items);
         return items;
     }

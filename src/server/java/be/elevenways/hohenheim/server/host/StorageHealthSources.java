@@ -1,0 +1,530 @@
+package be.elevenways.hohenheim.server.host;
+
+import be.elevenways.hohenheim.HohenheimIds;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.server.host.StorageDevice.NotKnown;
+import be.elevenways.hohenheim.server.host.StorageHealthSource.Answer;
+import be.elevenways.hohenheim.server.notification.NotificationEvents;
+import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.protoblast.common.registry.Registry;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.time.DateTimeException;
+import java.time.Month;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * The registry of the storage a host's health is read for ({@link StorageHealthSource}), and the four Hohenheim reads
+ * itself: ZFS pools ({@code zpool status}), btrfs filesystems (the kernel's per-device error counters in sysfs), md
+ * arrays ({@code /proc/mdstat}) and the SMART verdict of every whole disk ({@code smartctl -H}, root only).
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+@BlastAutoLoad
+public final class StorageHealthSources {
+
+    public static final Registry<StorageHealthSource> REGISTRY =
+        Registry.autoLoaded(HohenheimIds.id("storage_health_source"));
+
+    /** What a source's lines print when the kernel side is there and its tool is not: {@code missing <tool>}. */
+    static final String MISSING = "missing ";
+
+    public static final StorageHealthSource ZFS = register(new ZfsPools());
+
+    public static final StorageHealthSource BTRFS = register(new BtrfsFilesystems());
+
+    public static final StorageHealthSource MD = register(new MdArrays());
+
+    public static final StorageHealthSource SMART = register(new SmartDrives());
+
+    private StorageHealthSources() {
+    }
+
+    private static @NonNull StorageHealthSource register(@NonNull StorageHealthSource source) {
+        REGISTRY.add(source.id(), StorageHealthSources.class, source);
+        return source;
+    }
+
+    /** @return the lines of {@code output}, each trimmed */
+    private static @NonNull List<String> linesOf(@NonNull String output) {
+        List<String> lines = new ArrayList<>();
+        for (String line : output.split("\n")) {
+            lines.add(line.trim());
+        }
+        return lines;
+    }
+
+    /** @return the tool a {@link #MISSING} line names, null when the output says no such thing */
+    private static @Nullable String missingTool(@NonNull String output) {
+        for (String line : linesOf(output)) {
+            if (line.startsWith(MISSING)) {
+                return line.substring(MISSING.length()).trim();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * @return why a source's lines read nothing usable before their output is parsed: its tool is missing, it was
+     *         refused permission, or its lines ended with an error; null when the output is worth parsing
+     */
+    private static @Nullable Answer unusable(@NonNull String output, int status) {
+        String tool = missingTool(output);
+        if (tool != null) {
+            return Answer.unread(NotKnown.TOOL_MISSING, tool);
+        }
+        if (output.contains("Permission denied") || output.contains("must be run as root")) {
+            return Answer.unread(NotKnown.DENIED, null);
+        }
+        return status == 0 ? null : Answer.unread(NotKnown.UNREADABLE, null);
+    }
+
+    /** A pool's devices, sources of the pool events. */
+    private abstract static class PoolSource implements StorageHealthSource {
+
+        private final Identifier id;
+
+        PoolSource(@NonNull String path) {
+            this.id = HohenheimIds.id(path);
+        }
+
+        @Override public @NonNull Identifier id() { return this.id; }
+
+        @Override
+        public @NonNull Microcopy label() {
+            return HohenheimMicrocopy.STORAGE_HEALTH.of("source_" + this.id.getPath());
+        }
+
+        @Override public @NonNull NotificationEvents troubled() { return NotificationEvents.STORAGE_DEGRADED; }
+
+        @Override public @NonNull NotificationEvents recovered() { return NotificationEvents.STORAGE_RECOVERED; }
+
+        @Override public @NonNull NotificationEvents vanished() { return NotificationEvents.STORAGE_VANISHED; }
+
+        /** A pool source that had pools and goes silent is degraded as a whole: a hung pool tool is a hung pool. */
+        @Override public @NonNull StorageHealth whenSilent() { return StorageHealth.DEGRADED; }
+    }
+
+    /**
+     * ZFS pools from {@code zpool status -p}, read in UTC so a scrub's end reads as one instant: the pool's state, every
+     * vdev's state and its read, write and checksum counters, its {@code errors:} line and the end of its last scrub.
+     *
+     * AIDEV-NOTE: an ONLINE pool is healthy only when every counter is zero, every member is ONLINE (a spare AVAIL or
+     * INUSE), its errors line says "No known data errors" (a "Permanent errors have been detected" pool has zero
+     * counters) and no resilver runs: during a resilver the pool lacks the redundancy it is rebuilding, so it reads
+     * degraded until the resilver ends. A state word this build does not know fails closed as degraded, and a block
+     * without a state is unreadable output, never a healthy pool.
+     * A scrub's own "with N errors" is not counted: the errors it left are the pool's data errors, counted already.
+     */
+    static final class ZfsPools extends PoolSource {
+
+        private static final Pattern SCRUB =
+            Pattern.compile("scrub repaired \\S+ in .+? with \\d+ errors on \\S+ +(\\S+) +(\\d{1,2}) "
+                + "(\\d{2}):(\\d{2}):(\\d{2}) (\\d{4})$");
+
+        private static final Pattern DATA_ERRORS = Pattern.compile("^errors:\\s*(\\d+) data errors");
+
+        private static final String NO_ERRORS = "errors: No known data errors";
+
+        /** The member states that are no trouble: in service, and a spare ready or in use. */
+        private static final Set<String> SOUND = Set.of("ONLINE", "AVAIL", "INUSE");
+
+        private static final Pattern STATE_WORD = Pattern.compile("[A-Z]{4,}");
+
+        ZfsPools() {
+            super("zfs_pool");
+        }
+
+        @Override
+        public @NonNull String lines(@NonNull HostShell shell) {
+            return "if [ -e /sys/module/zfs ]; then if command -v zpool >/dev/null 2>&1; then "
+                + "TZ=UTC LC_ALL=C zpool status -p; else echo '" + MISSING + "zpool'; fi; fi";
+        }
+
+        @Override
+        public @NonNull Answer answer(@NonNull String output, int status) {
+            Answer unusable = unusable(output, status);
+            if (unusable != null) {
+                return unusable;
+            }
+            List<Pool> pools = new ArrayList<>();
+            Pool pool = null;
+            for (String line : linesOf(output)) {
+                if (line.startsWith("pool:")) {
+                    pool = new Pool(line.substring("pool:".length()).trim());
+                    pools.add(pool);
+                } else if (pool != null) {
+                    pool.read(line);
+                }
+            }
+            if (pools.isEmpty() && !output.isBlank() && !output.contains("no pools available")) {
+                return Answer.unread(NotKnown.UNREADABLE, null);
+            }
+            List<StorageDevice> devices = new ArrayList<>();
+            for (Pool each : pools) {
+                if (each.state.isEmpty()) {
+                    return Answer.unread(NotKnown.UNREADABLE, null);
+                }
+                devices.add(each.device(this.id()));
+            }
+            return Answer.of(devices);
+        }
+
+        /** One pool's block of the status, as it is read. */
+        private static final class Pool {
+
+            private final String name;
+            private String state = "";
+            private long errors;
+            private @Nullable Instant scrubbed;
+            private boolean config;
+            private boolean resilvering;
+            private boolean memberInTrouble;
+            private boolean dataInTrouble;
+
+            Pool(@NonNull String name) {
+                this.name = name;
+            }
+
+            void read(@NonNull String line) {
+                if (line.startsWith("state:")) {
+                    this.state = line.substring("state:".length()).trim();
+                } else if (line.startsWith("scan:")) {
+                    this.resilvering = line.contains("resilver in progress");
+                    Matcher scrub = SCRUB.matcher(line);
+                    if (scrub.find()) {
+                        this.scrubbed = scrubEnd(scrub);
+                    }
+                } else if (line.startsWith("config:")) {
+                    this.config = true;
+                } else if (line.startsWith("errors:")) {
+                    this.config = false;
+                    this.dataInTrouble = !NO_ERRORS.equals(line);
+                    Matcher data = DATA_ERRORS.matcher(line);
+                    if (data.find()) {
+                        this.errors += Long.parseLong(data.group(1));
+                    }
+                } else if (this.config && !line.isEmpty()) {
+                    // NAME STATE READ WRITE CKSUM [note]: the header names the columns, a section (logs, spares) has
+                    // none, and a spare reads AVAIL or INUSE with no counters.
+                    String[] columns = line.split("\\s+");
+                    if (columns.length < 2 || "STATE".equals(columns[1])
+                            || !STATE_WORD.matcher(columns[1]).matches()) {
+                        return;
+                    }
+                    this.memberInTrouble |= !SOUND.contains(columns[1]);
+                    for (int column = 2; column < Math.min(5, columns.length); column++) {
+                        if (columns[column].matches("\\d{1,18}")) {
+                            this.errors += Long.parseLong(columns[column]);
+                        }
+                    }
+                }
+            }
+
+            @NonNull StorageDevice device(@NonNull Identifier source) {
+                StorageHealth health = switch (this.state) {
+                    case "ONLINE" -> this.errors > 0 || this.memberInTrouble || this.dataInTrouble || this.resilvering
+                        ? StorageHealth.DEGRADED : StorageHealth.HEALTHY;
+                    case "FAULTED", "UNAVAIL", "SUSPENDED" -> StorageHealth.FAULTED;
+                    default -> StorageHealth.DEGRADED;
+                };
+                return StorageDevice.judged(source, this.name, health, this.errors, this.scrubbed);
+            }
+        }
+
+        /**
+         * The instant a scrub ended, from the C locale's {@code ctime} text {@code zpool} prints in UTC
+         * ({@code Sun Nov 30 00:25:03 2025}): a machine stamp, its month an English abbreviation.
+         *
+         * @return the instant, null for a date this build cannot read
+         */
+        static @Nullable Instant scrubEnd(@NonNull Matcher scrub) {
+            String month = scrub.group(1).toUpperCase(Locale.ROOT);
+            for (Month candidate : Month.values()) {
+                if (month.length() == 3 && candidate.name().startsWith(month)) {
+                    try {
+                        return LocalDateTime.of(Integer.parseInt(scrub.group(6)), candidate,
+                            Integer.parseInt(scrub.group(2)), Integer.parseInt(scrub.group(3)),
+                            Integer.parseInt(scrub.group(4)), Integer.parseInt(scrub.group(5)))
+                            .toInstant(ZoneOffset.UTC);
+                    } catch (DateTimeException impossible) {
+                        return null;
+                    }
+                }
+            }
+            return null;
+        }
+    }
+
+    /**
+     * Every mounted btrfs filesystem, from the kernel's own per-device error counters
+     * ({@code /sys/fs/btrfs/<uuid>/devinfo/<id>/error_stats}, readable without root) and its missing devices.
+     *
+     * AIDEV-NOTE: the counters only grow until an operator resets them ({@code btrfs device stats -z}), so a
+     * filesystem stays degraded after one error until that reset: the counters are the kernel's whole memory of it. A
+     * line the read does not know is unreadable output, never a clean filesystem.
+     */
+    static final class BtrfsFilesystems extends PoolSource {
+
+        private static final Pattern COUNTER = Pattern.compile("^[a-z]+_errs (\\d+)$");
+
+        BtrfsFilesystems() {
+            super("btrfs_filesystem");
+        }
+
+        @Override
+        public @NonNull String lines(@NonNull HostShell shell) {
+            return "for f in /sys/fs/btrfs/*/devices; do [ -d \"$f\" ] || continue; d=${f%/devices}; "
+                + "echo \"fs ${d##*/} $(cat \"$d/label\" 2>/dev/null)\"; r=0; "
+                + "for i in \"$d\"/devinfo/*; do [ -r \"$i/error_stats\" ] || continue; r=1; "
+                + "echo \"dev ${i##*/} missing=$(cat \"$i/missing\" 2>/dev/null)\"; cat \"$i/error_stats\"; done; "
+                + "[ \"$r\" = 1 ] || echo unreported; done";
+        }
+
+        @Override
+        public @NonNull Answer answer(@NonNull String output, int status) {
+            Answer unusable = unusable(output, status);
+            if (unusable != null) {
+                return unusable;
+            }
+            List<StorageDevice> filesystems = new ArrayList<>();
+            String name = null;
+            long errors = 0;
+            boolean missing = false;
+            boolean unreported = false;
+            for (String line : linesOf(output)) {
+                if (line.isEmpty()) {
+                    continue;
+                }
+                if (line.startsWith("fs ")) {
+                    if (name != null) {
+                        filesystems.add(this.filesystem(name, errors, missing, unreported));
+                    }
+                    String[] parts = line.substring("fs ".length()).split(" ", 2);
+                    name = parts.length > 1 && !parts[1].isBlank() ? parts[1].trim() : parts[0];
+                    errors = 0;
+                    missing = false;
+                    unreported = false;
+                    continue;
+                }
+                Matcher counter = COUNTER.matcher(line);
+                if (name == null) {
+                    return Answer.unread(NotKnown.UNREADABLE, null);
+                } else if (line.startsWith("dev ")) {
+                    missing |= line.endsWith("missing=1");
+                } else if ("unreported".equals(line)) {
+                    unreported = true;
+                } else if (counter.find()) {
+                    errors += Long.parseLong(counter.group(1));
+                } else {
+                    return Answer.unread(NotKnown.UNREADABLE, null);
+                }
+            }
+            if (name != null) {
+                filesystems.add(this.filesystem(name, errors, missing, unreported));
+            }
+            return Answer.of(filesystems);
+        }
+
+        private @NonNull StorageDevice filesystem(@NonNull String name, long errors, boolean missing,
+                                                  boolean unreported) {
+            if (unreported) {
+                return StorageDevice.notKnown(this.id(), name, NotKnown.UNREPORTED, null);
+            }
+            return StorageDevice.judged(this.id(), name,
+                missing || errors > 0 ? StorageHealth.DEGRADED : StorageHealth.HEALTHY, errors, null);
+        }
+    }
+
+    /**
+     * Linux software RAID from {@code /proc/mdstat}: an inactive array is faulted, one with fewer working members than
+     * it has ({@code [2/1]}, which a recovery in progress shows too) or a failed member ({@code (F)}) is degraded.
+     */
+    static final class MdArrays extends PoolSource {
+
+        private static final Pattern ARRAY = Pattern.compile("^(md\\S*)\\s*:\\s*(\\S+)");
+
+        private static final Pattern MEMBERS = Pattern.compile("\\[(\\d+)/(\\d+)]");
+
+        MdArrays() {
+            super("md_array");
+        }
+
+        @Override
+        public @NonNull String lines(@NonNull HostShell shell) {
+            return "[ ! -e /proc/mdstat ] || cat /proc/mdstat";
+        }
+
+        @Override
+        public @NonNull Answer answer(@NonNull String output, int status) {
+            Answer unusable = unusable(output, status);
+            if (unusable != null) {
+                return unusable;
+            }
+            if (!output.isBlank() && !output.contains("Personalities :")) {
+                return Answer.unread(NotKnown.UNREADABLE, null);
+            }
+            Map<String, StorageHealth> arrays = new LinkedHashMap<>();
+            String current = null;
+            for (String line : linesOf(output)) {
+                Matcher array = ARRAY.matcher(line);
+                if (array.find()) {
+                    current = array.group(1);
+                    arrays.put(current, !"active".equals(array.group(2)) ? StorageHealth.FAULTED
+                        : line.contains("(F)") ? StorageHealth.DEGRADED : StorageHealth.HEALTHY);
+                    continue;
+                }
+                Matcher members = MEMBERS.matcher(line);
+                if (current != null && arrays.get(current) == StorageHealth.HEALTHY && members.find()
+                        && Integer.parseInt(members.group(2)) < Integer.parseInt(members.group(1))) {
+                    arrays.put(current, StorageHealth.DEGRADED);
+                }
+            }
+            List<StorageDevice> devices = new ArrayList<>();
+            arrays.forEach((name, health) -> devices.add(StorageDevice.judged(this.id(), name, health, null, null)));
+            return Answer.of(devices);
+        }
+    }
+
+    /**
+     * The SMART self-assessment of every whole disk {@code lsblk} lists, which only root may ask: a root shell runs
+     * the helper's own lines ({@link PrivilegedHelper#SMART_HEALTH_LINES}), an unprivileged controller calls the
+     * helper's {@code smart-health} verb.
+     *
+     * AIDEV-NOTE: a drive is judged by smartctl's EXIT STATUS as well as its text: bit 3 (the disk is failing) or bit 4
+     * (a pre-failure attribute at its threshold) is failing whatever the text says; bit 0 (smartctl could not ask it,
+     * such as an unknown USB bridge) and bit 1 (it could not be opened) are not known. A drive asleep is not woken
+     * ({@code -n standby}) and keeps the state it was last judged in. The disks are listed without root first, so a
+     * host whose helper is missing or too old still names each drive, as not known and why. A zram, ram, nbd or zd (a
+     * ZFS volume) device is no drive.
+     */
+    static final class SmartDrives implements StorageHealthSource {
+
+        private static final Identifier ID = HohenheimIds.id("smart_drive");
+
+        /** What the helper's lines print after each drive's answer: smartctl's exit status. */
+        static final String EXIT = "@@exit ";
+
+        private static final Pattern NOT_A_DRIVE = Pattern.compile("^(zram|ram|nbd|zd)\\d+$");
+
+        private static final Pattern ASLEEP = Pattern.compile("Device is in (STANDBY|SLEEP)( \\S+)? mode");
+
+        private static final int CANNOT_ASK = 1;
+
+        private static final int CANNOT_OPEN = 1 << 1;
+
+        private static final int FAILING = 1 << 3;
+
+        private static final int PREFAIL_AT_THRESHOLD = 1 << 4;
+
+        @Override public @NonNull Identifier id() { return ID; }
+
+        @Override
+        public @NonNull Microcopy label() {
+            return HohenheimMicrocopy.STORAGE_HEALTH.of("source_" + ID.getPath());
+        }
+
+        @Override public @NonNull NotificationEvents troubled() { return NotificationEvents.DRIVE_FAILING; }
+
+        @Override public @NonNull NotificationEvents recovered() { return NotificationEvents.DRIVE_RECOVERED; }
+
+        @Override public @NonNull NotificationEvents vanished() { return NotificationEvents.DRIVE_VANISHED; }
+
+        /** A smartctl that hangs judges no drive: each keeps what it was last judged in, as not read now. */
+        @Override public @Nullable StorageHealth whenSilent() { return null; }
+
+        @Override
+        public @NonNull String lines(@NonNull HostShell shell) {
+            String listing = "lsblk -dn -o NAME,TYPE 2>/dev/null | while read -r n t; do [ \"$t\" = disk ] "
+                + "&& echo \"disk $n\"; done; ";
+            if (shell.elevated()) {
+                return listing + PrivilegedHelper.SMART_HEALTH_LINES;
+            }
+            return listing + PrivilegedHelper.snippet(PrivilegedHelper.Verb.SMART_HEALTH,
+                "{ printf '%s\\n' " + HostShell.quote(PrivilegedHelper.MISSING) + " >&2; false; }");
+        }
+
+        @Override
+        public @NonNull Answer answer(@NonNull String output, int status) {
+            List<String> disks = new ArrayList<>();
+            Map<String, StringBuilder> answers = new LinkedHashMap<>();
+            StringBuilder section = null;
+            for (String line : linesOf(output)) {
+                if (line.startsWith("disk ")) {
+                    String disk = line.substring("disk ".length()).trim();
+                    if (!NOT_A_DRIVE.matcher(disk).matches()) {
+                        disks.add(disk);
+                    }
+                } else if (line.startsWith("== ")) {
+                    section = answers.computeIfAbsent(line.substring("== ".length()).trim(),
+                        name -> new StringBuilder());
+                } else if (section != null) {
+                    section.append(line).append('\n');
+                }
+            }
+            if (disks.isEmpty() && status != 0) {
+                return Answer.unread(NotKnown.UNREADABLE, null);
+            }
+            String tool = missingTool(output);
+            NotKnown all = output.contains(PrivilegedHelper.MISSING) || output.contains(PrivilegedHelper.TOO_OLD)
+                ? NotKnown.HELPER : output.contains("sudo: ") ? NotKnown.DENIED
+                : tool != null ? NotKnown.TOOL_MISSING : null;
+            List<StorageDevice> drives = new ArrayList<>();
+            for (String disk : disks) {
+                StringBuilder answer = answers.get(disk);
+                drives.add(all != null ? StorageDevice.notKnown(ID, disk, all, tool)
+                    : answer == null ? StorageDevice.notKnown(ID, disk, NotKnown.UNREADABLE, null)
+                    : verdict(disk, answer.toString()));
+            }
+            return Answer.of(drives);
+        }
+
+        /** @return the drive as its {@code smartctl -n standby -H} answer and exit status judge it */
+        private static @NonNull StorageDevice verdict(@NonNull String disk, @NonNull String answer) {
+            Integer exit = null;
+            String said = null;
+            for (String line : linesOf(answer)) {
+                int colon = line.indexOf(':');
+                if (line.startsWith(EXIT)) {
+                    String status = line.substring(EXIT.length()).trim();
+                    exit = status.matches("\\d{1,3}") ? Integer.valueOf(status) : null;
+                } else if (colon > 0 && (line.startsWith("SMART overall-health self-assessment test result")
+                        || line.startsWith("SMART Health Status"))) {
+                    said = line.substring(colon + 1).trim();
+                }
+            }
+            int bits = exit == null ? 0 : exit;
+            if (ASLEEP.matcher(answer).find()) {
+                return StorageDevice.notKnown(ID, disk, NotKnown.ASLEEP, null);
+            }
+            if ((bits & (FAILING | PREFAIL_AT_THRESHOLD)) != 0) {
+                return StorageDevice.judged(ID, disk, StorageHealth.FAILING, null, null);
+            }
+            if ((bits & CANNOT_ASK) != 0) {
+                return StorageDevice.notKnown(ID, disk, NotKnown.NOT_RUN, null);
+            }
+            if ((bits & CANNOT_OPEN) != 0) {
+                return StorageDevice.notKnown(ID, disk, NotKnown.NO_OPEN, null);
+            }
+            if (said == null) {
+                return StorageDevice.notKnown(ID, disk, NotKnown.NO_VERDICT, null);
+            }
+            return StorageDevice.judged(ID, disk, "PASSED".equals(said) || "OK".equals(said)
+                ? StorageHealth.HEALTHY : StorageHealth.FAILING, null, null);
+        }
+    }
+}

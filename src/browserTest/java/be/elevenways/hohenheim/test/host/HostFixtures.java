@@ -13,8 +13,12 @@ import be.elevenways.hohenheim.server.host.HostPostureAcknowledgement;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.IncusPreflight;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
+import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.protoblast.server.process.ProcessOutcome;
+import be.elevenways.protoblast.server.process.Subprocess;
+import be.elevenways.protoblast.server.process.Termination;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.Field;
@@ -29,6 +33,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -332,5 +337,26 @@ public final class HostFixtures {
     /** @return the helper as the installer writes it for a server whose only storage area is that root */
     public static @NonNull String helperFor(@NonNull String volumeRoot) {
         return helperText().replace("@VOLUME_ROOT@", volumeRoot).replace("@AREA_ROOTS@", "") + "\n";
+    }
+
+    /**
+     * A shell on {@code target} over plain ssh, the same argv shape {@link HostShell} builds for an ssh host, for a
+     * live test about what runs there rather than about enrolling it.
+     */
+    public static @NonNull HostShell plainSsh(@NonNull String target) {
+        return (script, timeoutSeconds) -> {
+            List<String> argv = List.of("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+                "-o", "StrictHostKeyChecking=accept-new", target, "sh", "-c", HostShell.quote(script));
+            try {
+                ProcessOutcome outcome = Subprocess.of(argv).mergeStderr().timeout(Duration.ofSeconds(60))
+                    .runChecked();
+                if (outcome.termination() == Termination.TIMED_OUT) {
+                    return new HostShell.Result(1, "the ssh command timed out");
+                }
+                return new HostShell.Result(outcome.exitCode(), outcome.stdout().text().trim());
+            } catch (IOException failed) {
+                return new HostShell.Result(1, String.valueOf(failed.getMessage()));
+            }
+        };
     }
 }

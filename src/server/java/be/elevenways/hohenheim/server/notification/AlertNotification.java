@@ -10,6 +10,7 @@ import be.elevenways.zenit.notifications.NotificationRecipient;
 import be.elevenways.zenit.delivery.DeliveryTexts;
 import be.elevenways.zenit.delivery.envelope.ChatEnvelope;
 import be.elevenways.zenit.delivery.envelope.InboxEnvelope;
+import be.elevenways.zenit.delivery.envelope.MailEnvelope;
 import be.elevenways.zenit.delivery.envelope.WebhookEnvelope;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -75,6 +76,9 @@ public final class AlertNotification extends Notification {
         if (recipient.routeFor(DeliveryChannel.WEBHOOK) != null) {
             return List.of(DeliveryChannel.WEBHOOK);
         }
+        if (recipient.routeFor(DeliveryChannel.MAIL) != null) {
+            return List.of(DeliveryChannel.MAIL);
+        }
         return List.of();
     }
 
@@ -90,6 +94,13 @@ public final class AlertNotification extends Notification {
     @Override
     public @Nullable ChatEnvelope toChat(@NonNull NotificationRecipient recipient) {
         return new ChatEnvelope().setTitle(this.subject).setBody(this.message);
+    }
+
+    /** The mail's subject is the alert's headline, its text what it means, both in the recipient's language. */
+    @Override
+    public @Nullable MailEnvelope toMail(@NonNull NotificationRecipient recipient) {
+        return new MailEnvelope().setSubject(this.subject)
+            .setTextBody(this.message != null ? this.message : this.subject);
     }
 
     @Override

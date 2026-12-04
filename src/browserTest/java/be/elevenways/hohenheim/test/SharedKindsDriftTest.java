@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.DevHandleModel;
 import be.elevenways.hohenheim.model.EnvironmentModel;
 import be.elevenways.hohenheim.model.FolderMoveModel;
+import be.elevenways.hohenheim.model.HostAlertLatchModel;
 import be.elevenways.hohenheim.model.InstallMediaFetchModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceLogModel;
@@ -102,6 +103,7 @@ class SharedKindsDriftTest {
         entry(ReleaseOperationModel.class, "produced: the release history"),
         entry(ReleasedRouteClaimModel.class, "produced: addresses released by this server's proxy"),
         entry(SiteOutageModel.class, "produced: the outage watch's own state"),
+        entry(HostAlertLatchModel.class, "produced: the last judged state each server alert compares with"),
         entry(SiteSessionModel.class, "produced: visitors' sessions"),
         entry(StackDeploymentModel.class, "produced: a stack's deploy history"),
         entry(WebhookDeliveryModel.class, "produced: deliveries of notifications"),

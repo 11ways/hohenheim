@@ -4,6 +4,8 @@ import be.elevenways.zenit.common.orm.datasource.ColumnType;
 import be.elevenways.zenit.common.orm.migration.MigrationBuilder;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
+import java.util.List;
+
 /**
  * The schema changes after M020_FirstAreaOfEveryServer, which is published.
  *
@@ -11,7 +13,11 @@ import org.checkerframework.checker.nullness.qual.NonNull;
  * down() undoes the blocks in the reverse order. Databases move with their app (2026-12-04): a managed database
  * records the server a move with its app is landing it on and, for a shared database, the shared database server
  * there (managed_databases.move_server_id, move_engine_id), so the app move's one rollback and its boot settle find
- * what the move made on that server; two nullable columns, so nothing stored changes, and down() drops them.
+ * what the move made on that server; two nullable columns, so nothing stored changes, and down() drops them. A
+ * notification channel can send by email, and a server's alerts fire once per state (2026-12-04): the address a mail
+ * channel writes to and the language it writes in (notification_channels.address, locale), two nullable columns every
+ * webhook channel leaves empty, and the last judged state of each thing a server's alerts watch
+ * (server_alert_latches, one row per server and subject), a new table down() drops.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -29,10 +35,29 @@ public final class M021_AppMoves extends HohenheimMigration {
             table.addColumn("move_server_id", ColumnType.INTEGER, column -> column.nullable(true));
             table.addColumn("move_engine_id", ColumnType.INTEGER, column -> column.nullable(true));
         });
+        // A notification channel sends by email, and a server's alerts fire once per state (2026-12-04).
+        builder.alterTable("notification_channels", table -> {
+            table.addColumn("address", ColumnType.STRING, column -> column.nullable(true).maxLength(320));
+            table.addColumn("locale", ColumnType.STRING, column -> column.nullable(true).maxLength(35));
+        });
+        builder.createTable("server_alert_latches", table -> {
+            table.id();
+            table.addColumn("server_id", ColumnType.INTEGER, column -> column.nullable(false));
+            table.addColumn("subject", ColumnType.STRING, column -> column.nullable(false).maxLength(255));
+            table.addColumn("judged", ColumnType.STRING, column -> column.nullable(false).maxLength(32));
+            table.timestamps();
+            table.unique("server_alert_latches_server_subject_unique", List.of("server_id", "subject"));
+        });
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // A notification channel sends by email, and a server's alerts fire once per state (2026-12-04).
+        builder.dropTable("server_alert_latches");
+        builder.alterTable("notification_channels", table -> {
+            table.dropColumn("locale");
+            table.dropColumn("address");
+        });
         // Databases move with their app (2026-12-04).
         builder.alterTable("managed_databases", table -> {
             table.dropColumn("move_engine_id");

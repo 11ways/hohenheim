@@ -180,7 +180,7 @@ public final class HostPreflight {
         if (report.daemonFailure() == null && report.check("daemon") != null) {
             DiskSpace disk = HostDisk.measure(serverName);
             if (disk != null) {
-                HostProbe.recordSuccess(serverName, null, disk);
+                HostProbe.recordSuccess(serverName, null, disk, null, HostStorage.read(serverName));
             }
         }
         return report;
@@ -873,11 +873,21 @@ public final class HostPreflight {
      */
     public static void recordReadings(@NonNull Row server, @NonNull Map<HostFact, Object> readings,
                                       @NonNull Instant at) {
+        Map<String, Object> keyed = new LinkedHashMap<>();
+        readings.forEach((fact, value) -> keyed.put(fact.token(), value));
+        recordKeyed(server, keyed, at);
+    }
+
+    /**
+     * {@link #recordReadings} under stored keys no {@link HostFact} declares: a reading with a reader of its own
+     * ({@code HostStorage}), which the host page's fact list leaves out.
+     */
+    public static void recordKeyed(@NonNull Row server, @NonNull Map<String, Object> readings, @NonNull Instant at) {
         Map<String, Object> capabilities = new LinkedHashMap<>(storedMap(server, null));
         Map<String, Object> factsAt = new LinkedHashMap<>(storedMap(server, FACTS_AT_KEY));
-        for (Map.Entry<HostFact, Object> reading : readings.entrySet()) {
-            capabilities.put(reading.getKey().token(), reading.getValue());
-            factsAt.put(reading.getKey().token(), at.toString());
+        for (Map.Entry<String, Object> reading : readings.entrySet()) {
+            capabilities.put(reading.getKey(), reading.getValue());
+            factsAt.put(reading.getKey(), at.toString());
         }
         capabilities.put(FACTS_AT_KEY, factsAt);
         server.set(HostModel.CAPABILITIES, capabilities);

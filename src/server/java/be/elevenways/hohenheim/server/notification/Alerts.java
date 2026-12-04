@@ -23,8 +23,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * Platform alerting on top of zenit-notifications: resolves the admin-managed
@@ -35,9 +33,6 @@ import java.util.regex.Pattern;
  * @since   0.2.0
  */
 public final class Alerts {
-
-    private static final Pattern DISCORD_WEBHOOK =
-        Pattern.compile("/api/webhooks/([^/]+)/([^/?#]+)");
 
     private Alerts() {
     }
@@ -173,7 +168,7 @@ public final class Alerts {
         NotificationRecipient recipient = recipientFor(row);
 
         if (recipient == null) {
-            return DeliveryOutcome.failed("Channel row has no usable url or format");
+            return DeliveryOutcome.failed("Channel row has no usable destination for its kind");
         }
         return Notifications.notifyNowWithReason(new AlertNotification("test", about(NotificationChannelModel.MODEL_ID,
                 row.get(NotificationChannelModel.ID)), Microcopy.literal(subject),
@@ -186,74 +181,22 @@ public final class Alerts {
     }
 
     /**
-     * Map a channel row onto a notification recipient: slack/discord URLs become
-     * DSN-shaped CHAT routes (each names its own transport), generic URLs
-     * become plain WEBHOOK routes delivered by the configured webhook chain.
+     * Map a channel row onto a notification recipient through its kind ({@link NotificationChannelKinds}).
      *
-     * @return null (with a slog) when the row's URL cannot be mapped
+     * @return null (with a slog) when the row's kind is unknown or the row cannot be sent to
      */
     public static @Nullable NotificationRecipient recipientFor(@NonNull Row row) {
-        String name = row.get(NotificationChannelModel.NAME);
-        String format = row.get(NotificationChannelModel.FORMAT);
-        String url = row.get(NotificationChannelModel.URL);
-
-        if (url == null || url.isBlank() || format == null) {
-            slogUnmappable(name, format, "missing url or format");
+        NotificationChannelKind kind = NotificationChannelKinds.of(row);
+        if (kind == null) {
+            slogUnmappable(row.get(NotificationChannelModel.NAME), row.get(NotificationChannelModel.KIND),
+                "unknown channel kind");
             return null;
         }
-
-        String route;
-        switch (format) {
-            case NotificationChannelModel.FORMAT_SLACK -> {
-                route = slackRoute(url);
-                if (route == null) {
-                    slogUnmappable(name, format, "not an https webhook URL");
-                    return null;
-                }
-                return new AdHocRecipient().route(DeliveryChannel.CHAT, route).setDisplayName(name);
-            }
-            case NotificationChannelModel.FORMAT_DISCORD -> {
-                route = discordRoute(url);
-                if (route == null) {
-                    slogUnmappable(name, format, "not a discord /api/webhooks/ID/TOKEN URL");
-                    return null;
-                }
-                return new AdHocRecipient().route(DeliveryChannel.CHAT, route).setDisplayName(name);
-            }
-            case NotificationChannelModel.FORMAT_GENERIC -> {
-                return AdHocRecipient.webhook(url).setDisplayName(name);
-            }
-            // AIDEV-NOTE: this arm used to be `default`, so ANY format outside the
-            // vocabulary -- a typo, a hand-edited row, a format added to the model without
-            // a branch here -- was silently POSTed as a generic JSON body to a receiver
-            // expecting something else, and the operator saw a queued alert either way.
-            // Fail closed and say which format was refused.
-            default -> {
-                slogUnmappable(name, format, "unknown channel format");
-                return null;
-            }
-        }
+        return kind.recipientFor(row);
     }
 
-    /** {@code https://hooks.slack.com/services/T/B/X} to {@code slack://hooks.slack.com/services/T/B/X}. */
-    static @Nullable String slackRoute(@NonNull String url) {
-        if (url.startsWith("https://")) {
-            return "slack://" + url.substring("https://".length());
-        }
-        return null;
-    }
-
-    /** {@code https://discord.com/api/webhooks/ID/TOKEN} to {@code discord://ID/TOKEN}. */
-    static @Nullable String discordRoute(@NonNull String url) {
-        Matcher matcher = DISCORD_WEBHOOK.matcher(url);
-
-        if (!matcher.find()) {
-            return null;
-        }
-        return "discord://" + matcher.group(1) + "/" + matcher.group(2);
-    }
-
-    private static void slogUnmappable(@Nullable String name, @Nullable String format, @NonNull String reason) {
+    /** Logs a channel row no recipient could be made of, and why. */
+    static void slogUnmappable(@Nullable String name, @Nullable String format, @NonNull String reason) {
         Blast.slog("hohenheim.notification.unmappable_channel", Map.of(
             "channel", name != null ? name : "(unnamed)",
             "format", format != null ? format : "(none)",

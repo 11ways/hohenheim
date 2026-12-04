@@ -1,5 +1,7 @@
 package be.elevenways.hohenheim.server.host;
 
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.value.Percent;
 import java.io.IOException;
 import java.nio.file.FileStore;
@@ -37,6 +39,12 @@ public record DiskSpace(long totalBytes, long freeBytes) {
     /** @return the share in use, rounded to a whole percent */
     public @NonNull Percent percentUsed() {
         return DiskFill.percentUsed(usedBytes(), this.totalBytes);
+    }
+
+    /** @return how full it is and how much is free, in the words the dashboard and a disk alert both use */
+    public @NonNull Microcopy fillWords() {
+        return HohenheimMicrocopy.ATTENTION_DETAIL.of("disk_filling").withArg("percent", percentUsed())
+            .withArg("free", this.freeBytes).withArg("total", this.totalBytes);
     }
 
     /** @return the filesystem holding {@code path}, or its nearest existing parent; null when none answers */
