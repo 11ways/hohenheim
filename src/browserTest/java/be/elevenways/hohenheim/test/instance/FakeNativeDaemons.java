@@ -862,7 +862,7 @@ public final class FakeNativeDaemons {
             }
         }
 
-        /** As the Incus lane: the machine with its definition, each disk its way back holds, the stand-in removed. */
+        /** As the Incus lane: the machine with its definition, each disk its way back holds; no stand-in by name. */
         @Override
         public void returnTo(@NonNull InstanceSpec spec, @NonNull String name) throws IOException {
             if (FAIL_RETURN.getAndSet(false)) {
@@ -882,7 +882,6 @@ public final class FakeNativeDaemons {
                     }
                 }
             }
-            removeStandIn(spec);
         }
 
         @Override
@@ -899,27 +898,43 @@ public final class FakeNativeDaemons {
         }
 
         /**
-         * As the Incus lane: the export lands as a stand-in, its root and definition are copied over the workload,
-         * each carried disk over the workload's, then the workload's own definition is put back and the stand-in
-         * goes. {@link #CUT_OFF_AFTER} stops it after the named step as a process death would, leaving all as it is.
+         * As the Incus lane: the export lands as a stand-in under names nothing holds, each noted in {@code made}
+         * before it is made, its root and definition are copied over the workload, each carried disk over the
+         * workload's, then the workload's own definition is put back and what was noted goes, its notes withdrawn.
+         * {@link #CUT_OFF_AFTER} stops it after the named step as a process death would, leaving all as it is.
          */
         @Override
         public void replaceFromBackup(@NonNull InstanceSpec spec, @NonNull Path archive,
-                                      @NonNull Map<String, Path> disks, boolean extraNics) throws IOException {
+                                      @NonNull Map<String, Path> disks, boolean extraNics, @NonNull Made made)
+                throws IOException {
             FakeWorkload workload = require(spec.handle());
             String cutOff = CUT_OFF_AFTER.getAndSet(null);
             String standIn = spec.handle() + STAND_IN;
+            if (this.daemon.containsKey(standIn)) {
+                throw new IOException("Instance '" + standIn + "' already exists at the server and was left as it is;"
+                    + " a restore lands only as a new one");
+            }
+            List<MadeVolume> standInVolumes = new ArrayList<>();
+            for (String device : disks.keySet()) {
+                if (this.volumes.containsKey(standIn + "-" + device)) {
+                    throw new IOException("Volume '" + standIn + "-" + device + "' already exists and was left as it"
+                        + " is; a restore lands a data disk only on a volume it creates");
+                }
+                standInVolumes.add(new MadeVolume(null, standIn + "-" + device));
+            }
             FakeWorkload exported = new FakeWorkload();
             readExport(archive, exported, Map.of());
             exported.ownerModel = workload.ownerModel;
             exported.ownerId = workload.ownerId;
             exported.definedFor = standIn;
-            this.daemon.put(standIn, exported);
             for (Map.Entry<String, Path> disk : disks.entrySet()) {
                 FakeVolume landed = new FakeVolume();
                 readVolume(disk.getValue(), landed);
+                made.volume(new MadeVolume(null, standIn + "-" + disk.getKey()));
                 this.volumes.put(standIn + "-" + disk.getKey(), landed);
             }
+            made.workload(standIn);
+            this.daemon.put(standIn, exported);
             workload.data.clear();
             workload.data.putAll(exported.data);
             workload.definedFor = standIn;
@@ -930,6 +945,8 @@ public final class FakeNativeDaemons {
             for (String device : disks.keySet()) {
                 FakeVolume volume = this.volumes.get(workload.disks.get(device));
                 if (volume == null) {
+                    // A failed replace removes what it noted, as the lane's does whatever happened.
+                    removeNoted(standIn, standInVolumes, made);
                     throw new IOException("no disk " + device + " on " + spec.handle());
                 }
                 volume.data.clear();
@@ -942,14 +959,15 @@ public final class FakeNativeDaemons {
             if ("definition".equals(cutOff)) {
                 return;
             }
-            removeStandIn(spec);
+            removeNoted(standIn, standInVolumes, made);
         }
 
-        /** Removes the stand-in of {@code spec}'s workload and the disk volumes it landed; absent is success. */
-        private void removeStandIn(@NonNull InstanceSpec spec) throws IOException {
-            String standIn = spec.handle() + STAND_IN;
-            this.daemon.remove(standIn);
-            require(spec.handle()).disks.keySet().forEach(device -> this.volumes.remove(standIn + "-" + device));
+        /** Removes the stand-in and its volumes a replace noted, then withdraws their notes. */
+        private void removeNoted(@NonNull String standIn, @NonNull List<MadeVolume> standInVolumes,
+                                 @NonNull Made made) {
+            takeBack(standIn, standInVolumes);
+            made.notWorkload(standIn);
+            standInVolumes.forEach(made::notVolume);
         }
 
         /**

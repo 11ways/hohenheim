@@ -1040,8 +1040,8 @@ public final class IncusInstanceRuntime
 
     @Override
     public void replaceFromBackup(@NonNull InstanceSpec spec, @NonNull Path archive, @NonNull Map<String, Path> disks,
-                                  boolean extraNics) throws IOException {
-        this.archive.replaceFromBackup(spec, archive, disks, extraNics);
+                                  boolean extraNics, @NonNull Made made) throws IOException {
+        this.archive.replaceFromBackup(spec, archive, disks, extraNics, made);
     }
 
     @Override

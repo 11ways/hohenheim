@@ -19,6 +19,7 @@ import be.elevenways.hohenheim.server.instance.InstanceService.Resolved;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
+import be.elevenways.hohenheim.server.runtime.LandingSupport;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.hohenheim.server.runtime.VolumeSnapshotSupport;
 import be.elevenways.hohenheim.instance.NamedVolumeSettings;
@@ -554,7 +555,8 @@ public final class InstanceSnapshots {
                                @NonNull Map<String, Path> disks, boolean extraNics,
                                @NonNull Map<String, Path> hostTars, boolean wasRunning, int backupBefore) {
         replaceInPlace(instances, resolved, new MachineContent(support, export, disks, extraNics,
-            "hib-restore-" + UtcStamp.now()), hostTars, Map.of(), wasRunning, backupBefore);
+            "hib-restore-" + UtcStamp.now(), resolved.row().get(InstanceModel.ID)), hostTars, Map.of(), wasRunning,
+            backupBefore);
     }
 
     /**
@@ -655,11 +657,12 @@ public final class InstanceSnapshots {
     /**
      * A whole machine and its data disks: their way back is a daemon-side snapshot of each, under one name, in their
      * own pools ({@link NativeSnapshotSupport#keepWayBack}), which a restart puts back ({@link
-     * #settleInterruptedRestore}).
+     * #settleInterruptedRestore}). The stand-in the replace lands the export as is noted in the restore's journal as
+     * it is made, and only what was noted is ever taken back.
      */
     private record MachineContent(@NonNull NativeSnapshotSupport support, @NonNull Path export,
-                                  @NonNull Map<String, Path> disks, boolean extraNics, @NonNull String wayBack)
-            implements ReplacedContent {
+                                  @NonNull Map<String, Path> disks, boolean extraNics, @NonNull String wayBack,
+                                  int instanceId) implements ReplacedContent {
 
         @Override
         public void keep(@NonNull InstanceSpec spec) throws IOException {
@@ -668,12 +671,18 @@ public final class InstanceSnapshots {
 
         @Override
         public void replace(@NonNull InstanceSpec spec) throws IOException {
-            this.support.replaceFromBackup(spec, this.export, this.disks, this.extraNics);
+            this.support.replaceFromBackup(spec, this.export, this.disks, this.extraNics,
+                LandingJournal.notingInto(this.instanceId, InstanceModel.RESTORE_MADE, STAND_IN, STAND_IN_VOLUME));
         }
 
         @Override
         public void putBack(@NonNull InstanceSpec spec) throws IOException {
             this.support.returnTo(spec, this.wayBack);
+            Row row = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(this.instanceId))
+                .first();
+            if (row != null) {
+                Journal.of(row).takeBackStandIn(this.support);
+            }
         }
 
         @Override
@@ -702,13 +711,22 @@ public final class InstanceSnapshots {
     /** A line of the restore's journal: the replace of a named volume began, "began NAME". */
     private static final String BEGAN = "began";
 
+    /** A line of the restore's journal: the stand-in a machine's replace made, "standin HANDLE". */
+    private static final String STAND_IN = "standin";
+
+    /** A line of the restore's journal: a volume of that stand-in, "standin_volume POOL NAME". */
+    private static final String STAND_IN_VOLUME = "standin_volume";
+
     /**
      * What the restore's journal ({@link InstanceModel#RESTORE_MADE}) holds.
      *
-     * @param folders each folder's rollback snapshot, by folder name
-     * @param began   the cold copy of each named volume whose replace began, by volume name
+     * @param folders        each folder's rollback snapshot, by folder name
+     * @param began          the cold copy of each named volume whose replace began, by volume name
+     * @param standIn        the stand-in a machine's replace made and did not remove, null for none
+     * @param standInVolumes the volumes that stand-in made and did not remove
      */
-    private record Journal(@NonNull Map<String, String> folders, @NonNull Map<String, Path> began) {
+    private record Journal(@NonNull Map<String, String> folders, @NonNull Map<String, Path> began,
+                           @Nullable String standIn, @NonNull List<LandingSupport.MadeVolume> standInVolumes) {
 
         /** @throws IOException for a line it cannot read, or a begun volume without its whole copy */
         static @NonNull Journal of(@NonNull Row row) throws IOException {
@@ -716,14 +734,22 @@ public final class InstanceSnapshots {
             Map<String, Path> kept = new LinkedHashMap<>();
             Map<String, Path> began = new LinkedHashMap<>();
             List<String> begun = new ArrayList<>();
+            String standIn = null;
+            List<LandingSupport.MadeVolume> standInVolumes = new ArrayList<>();
             for (RecordJournal.Line line : RecordJournal.lines(row.get(InstanceModel.RESTORE_MADE))) {
                 List<String> values = line.values(2);
+                LandingSupport.MadeVolume volume = STAND_IN_VOLUME.equals(line.kind())
+                    ? LandingJournal.volumeOf(values) : null;
                 if (FOLDER.equals(line.kind()) && values.size() == 2) {
                     folders.put(values.get(0), values.get(1));
                 } else if (KEPT_VOLUME.equals(line.kind()) && values.size() == 2) {
                     kept.put(values.get(0), Path.of(values.get(1)));
                 } else if (BEGAN.equals(line.kind()) && values.size() == 1) {
                     begun.add(values.getFirst());
+                } else if (STAND_IN.equals(line.kind()) && values.size() == 1) {
+                    standIn = values.getFirst();
+                } else if (volume != null) {
+                    standInVolumes.add(volume);
                 } else {
                     throw new IOException("the record of its restore holds a line it cannot read: " + line);
                 }
@@ -735,7 +761,14 @@ public final class InstanceSnapshots {
                 }
                 began.put(volume, copy);
             }
-            return new Journal(folders, began);
+            return new Journal(folders, began, standIn, standInVolumes);
+        }
+
+        /** Removes the stand-in and its volumes this journal names, and nothing else; none named is nothing to do. */
+        void takeBackStandIn(@NonNull LandingSupport support) throws IOException {
+            if (this.standIn != null || !this.standInVolumes.isEmpty()) {
+                support.takeBack(this.standIn, this.standInVolumes);
+            }
         }
     }
 
@@ -836,6 +869,7 @@ public final class InstanceSnapshots {
             InstanceVolumes.RollbackPoint.recorded(instanceId, serverName, folders).putBack();
             if (wayBack != null && resolved.runtime() instanceof NativeSnapshotSupport support) {
                 support.returnTo(resolved.spec(), wayBack);
+                journal.takeBackStandIn(support);
             } else if (!journal.began().isEmpty()) {
                 putBackNamed(instances, instanceId, journal.began());
             }
@@ -893,10 +927,14 @@ public final class InstanceSnapshots {
         boolean restart = Boolean.TRUE.equals(row.get(InstanceModel.RESTORE_RESTART));
         Map<String, String> folders = Map.of();
         try {
-            folders = Journal.of(row).folders();
+            Journal journal = Journal.of(row);
+            folders = journal.folders();
+            if (resolved.runtime() instanceof NativeSnapshotSupport support) {
+                journal.takeBackStandIn(support);
+            }
         } catch (IOException unread) {
-            Blast.log("SNAPSHOT: the restore journal of", row.get(InstanceModel.NAME), "could not be read, its"
-                + " folders' rollback snapshots stay -", unread.getMessage());
+            Blast.log("SNAPSHOT: the restore journal of", row.get(InstanceModel.NAME), "could not be read or its"
+                + " stand-in not taken back, its folders' rollback snapshots stay -", unread.getMessage());
         }
         forgetRecorded(resolved, row.get(InstanceModel.RESTORE_WAY_BACK), folders);
         endRestore(row.get(InstanceModel.ID));

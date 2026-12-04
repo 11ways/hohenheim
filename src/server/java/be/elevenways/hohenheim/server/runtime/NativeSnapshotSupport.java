@@ -140,8 +140,8 @@ public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentit
 
     /**
      * Put the STOPPED workload back as {@link #keepWayBack} kept it, its machine with its definition first, then each
-     * data disk, and remove a stand-in {@link #replaceFromBackup} left; a way back whose keeping was cut off is put
-     * back as far as it was kept, which is all a replace could have changed.
+     * data disk; a way back whose keeping was cut off is put back as far as it was kept, which is all a replace could
+     * have changed. A stand-in a cut-off replace noted is the caller's to take back by its notes ({@link #takeBack}).
      */
     void returnTo(@NonNull InstanceSpec spec, @NonNull String name) throws IOException;
 
@@ -153,12 +153,15 @@ public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentit
      * keeping the workload itself: its handle, its definition (MAC and address included) and its snapshots.
      *
      * AIDEV-NOTE: the export lands first as a stand-in beside the workload, which is then copied onto it at the
-     * daemon; the stand-in and its volumes are removed whatever happened. The caller keeps the way back first.
+     * daemon; the stand-in and its volumes are noted in {@code made} before each is asked for, as a landing's are
+     * ({@link LandingSupport}), and removed whatever happened, their notes withdrawn once gone. A name the stand-in
+     * would take that something not noted holds refuses the replace naming it, the holder left as it is. The caller
+     * keeps the way back first.
      *
      * @param disks the exported data disks by device name, each one the workload attaches
      */
     void replaceFromBackup(@NonNull InstanceSpec spec, @NonNull Path archive, @NonNull Map<String, Path> disks,
-                           boolean extraNics) throws IOException;
+                           boolean extraNics, @NonNull Made made) throws IOException;
 
     /**
      * Copy the workload {@code source} runs, running or not, as a NEW stopped workload under {@code spec}: its

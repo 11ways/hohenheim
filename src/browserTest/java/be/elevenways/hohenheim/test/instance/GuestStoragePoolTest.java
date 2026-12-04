@@ -207,6 +207,22 @@ class GuestStoragePoolTest extends HohenheimHttpTestBase {
         assertThat(busy).as("step 11: past its budget the busy refusal is the answer")
             .isInstanceOfSatisfying(IncusClient.ApiException.class, refused -> assertThat(refused.isBusy()).isTrue());
         assertThat(daemon.restoresTaken).as("step 11: and nothing more was restored").hasSize(1);
+
+        // 12. An in-place restore lands its export as a stand-in at "<handle>-restoring" only under names nothing
+        //     holds: an instance there it did not note is a stranger, which refuses the restore naming it before
+        //     anything is made, nothing is noted, and neither the replace nor putting the way back removes it.
+        Map<String, Object> strangerStandIn = new LinkedHashMap<>(daemon.instances.get("pool-vm"));
+        daemon.instances.put("pool-vm-restoring", strangerStandIn);
+        Noted standInNotes = new Noted();
+        Throwable replaced = catchThrowable(() -> incus.replaceFromBackup(spec("pool-vm",
+            FakeIncusTransport.SECOND_POOL, 20), Path.of("never-read.tar"), Map.of(), false, standInNotes));
+        incus.returnTo(spec("pool-vm", FakeIncusTransport.SECOND_POOL, 20), "never-kept");
+        assertThat(List.of(String.valueOf(replaced == null ? null : replaced.getMessage())
+                    .contains("'pool-vm-restoring' already exists"), String.valueOf(standInNotes.workload),
+                standInNotes.volumes.size(), daemon.instances.get("pool-vm-restoring") == strangerStandIn))
+            .as("step 12: THE ASSERTION, refused naming it, nothing noted, the stranger untouched (%s)", replaced)
+            .containsExactly(true, "null", 0, true);
+        daemon.instances.remove("pool-vm-restoring");
     }
 
     @Test

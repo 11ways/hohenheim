@@ -464,7 +464,8 @@ class IncusSnapshotBackupLiveTest {
                     exec(handle, "echo crash-v2 > /root/marker");
                     service.stop(id);
                     machine.keepWayBack(resolved.spec(), "hib-restore-crash");
-                    machine.replaceFromBackup(resolved.spec(), crashExport, Map.of(), false);
+                    machine.replaceFromBackup(resolved.spec(), crashExport, Map.of(), false,
+                        NativeSnapshotSupport.Made.UNNOTED);
                 } catch (IOException e) {
                     throw new RuntimeException(e);
                 } finally {

@@ -189,6 +189,12 @@ final class AppMoveReceiver {
         /** The step the landing is at, said to the source while it lands; null before it was ordered. */
         @Nullable Microcopy step;
 
+        /** Since when the landing is at its step, on this server's monotonic reading; null before it was ordered. */
+        Now.@Nullable Stopwatch stepSince;
+
+        /** How long the step is expected to take at most ({@link AppMoves#expectedFor}); null before it was ordered. */
+        @Nullable Duration stepExpected;
+
         /** What the landing ended with: its answer ({@code landed}) or {@code refusal}; null until it ended. */
         volatile @Nullable Map<String, Object> ended;
 
@@ -223,6 +229,10 @@ final class AppMoveReceiver {
             } else if (this.ended == null) {
                 state.put("state", "landing");
                 state.put("step", this.step == null ? null : StoredRefusalWords.line(this.step));
+                // How long it stands at its step, as a span, so the source reads it on its own clock.
+                state.put("step_for_ms", this.stepSince == null ? null
+                    : Duration.ofNanos(this.stepSince.elapsedNanos()).toMillis());
+                state.put("step_expected_ms", this.stepExpected == null ? null : this.stepExpected.toMillis());
             } else if (Boolean.TRUE.equals(this.ended.get("landed"))) {
                 state.putAll(this.ended);
                 state.put("state", "landed");
@@ -236,9 +246,11 @@ final class AppMoveReceiver {
             return state;
         }
 
-        /** Says the step the landing is at now. */
-        synchronized void at(@NonNull Microcopy step) {
+        /** Says the step the landing is at now, from now on, and how long it is expected to take at most. */
+        synchronized void at(@NonNull Microcopy step, @NonNull Duration expected) {
             this.step = step;
+            this.stepSince = Now.stopwatch();
+            this.stepExpected = expected;
         }
     }
 
@@ -469,7 +481,8 @@ final class AppMoveReceiver {
             }
             transfer.landing = true;
             transfer.at(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_landing_checking")
-                .withArg("server", LinkedServers.ownName()).withArg("size", transfer.size));
+                .withArg("server", LinkedServers.ownName()).withArg("size", transfer.size),
+                AppMoves.expectedFor(transfer.size));
         }
         String sha = text(body.map().get("sha256"));
         try {
@@ -507,7 +520,7 @@ final class AppMoveReceiver {
                 return;
             }
             transfer.at(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_landing_opening")
-                .withArg("server", LinkedServers.ownName()));
+                .withArg("server", LinkedServers.ownName()), AppMoves.expectedFor(transfer.size));
             AccessContext person = transfer.ticket.person;
             answer.putAll(ExecutionIdentity.supply(ExecutionIdentity.caller(person, CallerChannel.of(person)), () -> {
                 try {
@@ -637,11 +650,13 @@ final class AppMoveReceiver {
             // What a move away left of this very app here, read before the landing adopts its code again.
             Row leftover = leftoverOf(transfer.ticket.code);
             CarriedDatabases.Landing databases = new CarriedDatabases.Landing();
-            List<String> loaded = CarriedDatabases.listed(moved.get(CarriedDatabases.DATABASES)).stream()
-                .map(database -> String.valueOf(database.get("name"))).toList();
+            List<Map<String, Object>> carried = CarriedDatabases.listed(moved.get(CarriedDatabases.DATABASES));
+            List<String> loaded = carried.stream().map(database -> String.valueOf(database.get("name"))).toList();
             Microcopy restoring = HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_landing_restoring")
                 .withArg("server", LinkedServers.ownName()).withArg("name", opened.manifest().instanceName());
-            transfer.at(restoring);
+            // Its files are restored and it is started: the floor every landing is given beside its bytes.
+            Duration restoringExpected = AppMoves.patienceFor(transfer.size);
+            transfer.at(restoring, restoringExpected);
             InstanceBackups.Restored restored;
             try {
                 restored = new InstanceBackups().restoreMoved(opened, work, transfer.ticket.serverId,
@@ -651,7 +666,8 @@ final class AppMoveReceiver {
                         if (!loaded.isEmpty()) {
                             transfer.at(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_landing_databases")
                                 .withArg("server", LinkedServers.ownName()).withArg("count", loaded.size())
-                                .withArg("databases", String.join(", ", loaded)));
+                                .withArg("databases", String.join(", ", loaded)),
+                                AppMoves.expectedFor(CarriedDatabases.bytesOf(carried)));
                         }
                         try {
                             CarriedDatabases.land(moved, CarriedDatabases.inArchive(opened, work), appId,
@@ -659,7 +675,9 @@ final class AppMoveReceiver {
                         } catch (IOException failed) {
                             throw new UncheckedIOException(failed);
                         }
-                        transfer.at(restoring);
+                        if (!loaded.isEmpty()) {
+                            transfer.at(restoring, restoringExpected);
+                        }
                     }, appId -> {
                         Row app = Models.get(InstanceModel.class).findById(appId);
                         if (app == null || !InstanceModel.STATUS_RUNNING.equals(app.get(InstanceModel.STATUS))

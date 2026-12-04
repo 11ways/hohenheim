@@ -1442,11 +1442,32 @@ class AppMoveJourneyTest {
             } else {
                 String starting = MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE
                     .of("move_server_landing_restoring").withArg("server", "Robbedoes").withArg("name", name));
+                String since = starting + ", since ";
                 String shown = CommittedWrites.awaitValue(OperationRunModel.MODEL_ID, Duration.ofSeconds(30), () -> {
                     OperationRun now = OperationRuns.of(runId, TenantConduits.operator());
-                    return now != null && starting.equals(now.progressMessage()) ? now.progressMessage() : null;
+                    return now != null && now.progressMessage() != null && now.progressMessage().startsWith(since)
+                        ? now.progressMessage() : null;
                 });
-                assertThat(shown).as("step 2: the master's run shows the master's own step").isEqualTo(starting);
+                assertThat(shown).as("step 2: the master's run shows the master's own step and since when")
+                    .startsWith(since).doesNotContain("longer than expected");
+
+                // 2b. The step stands longer than the master expects of it (the master's clock moved past the floor
+                //     every landing is given): the run says so, and until when the move waits for it.
+                Duration offset = Now.offset();
+                try {
+                    Now.setOffset(offset.plus(AppMoves.LANDING_FLOOR).plusMinutes(1));
+                    String late = CommittedWrites.awaitValue(OperationRunModel.MODEL_ID, Duration.ofSeconds(30),
+                        () -> {
+                            OperationRun now = OperationRuns.of(runId, TenantConduits.operator());
+                            String message = now == null ? null : now.progressMessage();
+                            return message != null && message.contains("longer than expected") ? message : null;
+                        });
+                    assertThat(late).as("step 2b: the same step, since the same time, late, and until when it waits")
+                        .startsWith(shown).contains(": longer than expected. The move waits for it until ")
+                        .contains("Robbedoes is asked until it answers");
+                } finally {
+                    Now.setOffset(offset);
+                }
             }
         } finally {
             sinceTheEnd = Now.stopwatch();

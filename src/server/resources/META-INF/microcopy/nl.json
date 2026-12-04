@@ -23611,5 +23611,7 @@
   "header_value_help": {"text": "De waarde van die header, als geheim bewaard op alleen deze server.", "scope": "watched_thing"},
   "slow_millis_help": {"text": "De antwoordtijd waarboven een antwoord als traag telt, in milliseconden; leeg: 500.", "scope": "watched_thing"},
   "expected_address_help": {"text": "Het IP-adres dat de eigen naamservers van de naam moeten antwoorden; leeg: elk adres.", "scope": "watched_thing"},
-  "thing_enabled_help": {"text": "Of het elke minuut gevraagd wordt.", "scope": "watched_thing"}
+  "thing_enabled_help": {"text": "Of het elke minuut gevraagd wordt.", "scope": "watched_thing"},
+  "move_server_landing_since": {"text": "{$step}, sinds {$since :time}", "scope": "instance_migrate"},
+  "move_server_landing_late": {"text": "{$step}, sinds {$since :time}: dat duurt langer dan verwacht. De verhuizing wacht er tot {$until :time} op; daarna blijft de app gestopt en wordt {$server} gevraagd tot die antwoordt.", "scope": "instance_migrate"}
 }

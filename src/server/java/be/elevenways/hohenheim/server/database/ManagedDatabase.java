@@ -977,7 +977,8 @@ public class ManagedDatabase {
          * The command printing a CONTENT fingerprint of one database: equal output on two engines of the same kind
          * means the landed database holds exactly what the dump carried. Mongo's {@code dbHash} (per-collection md5 plus
          * the database md5), MySQL a sha256 of its rows as mysqldump prints them, Postgres a per-table row count plus an
-         * md5 over the ordered row texts, Redis the key count of every logical database ({@code INFO keyspace}).
+         * md5 over the ordered row texts, Redis a sha1 of every key with its type, expiry and value, per logical
+         * database, beside its key count.
          *
          * AIDEV-NOTE: every script fails when any of its stages fails and never prints nothing: a header line leads
          * the answer, so an empty database still prints one, and a stage that failed (a pipe's first client, a
@@ -998,9 +999,14 @@ public class ManagedDatabase {
          * servers of other settings printed equal rows in other words, and a server set to fewer float digits read
          * rows rounded below what pg_dump carries.
          *
-         * AIDEV-NOTE: Redis's is a COUNT, not a digest: keys per logical database, since DEBUG DIGEST is off by
-         * default since Redis 7 ({@code enable-debug-command no}). It runs with {@link #fingerprintEnv}, Redis having
-         * no logical databases and so no {@link #logicalEnv}.
+         * AIDEV-NOTE: Redis's digest is read through EVAL, a sha1 over each key's name, type, whether it expires and
+         * value as the read commands answer them (a set's and a hash's members sorted). Its own DEBUG DIGEST is no way:
+         * Redis 7 blocks DEBUG unless the server was started with {@code enable-debug-command} (default {@code no},
+         * immutable at runtime; redis.conf of 7.0), and an engine started before could not move until restarted. DUMP
+         * is no way either: its payload carries the in-memory encoding, which a load of the same RDB may choose
+         * otherwise. A key type the script does not read fails the fingerprint rather than leaving it out. The script
+         * reads every key of a database in one EVAL, which holds the engine for as long; the app is stopped by then.
+         * It runs with {@link #fingerprintEnv}, Redis having no logical databases and so no {@link #logicalEnv}.
          */
         public List<String> fingerprintCommand(String rootUser, String database) {
             return switch (this) {
@@ -1506,17 +1512,48 @@ public class ManagedDatabase {
             + " pg_roles WHERE rolname = '$3')\"";
 
         /**
-         * sh -c body; $1 port; REDISCLI_AUTH via env. A header line, then one "dbN keys=K" line per logical database
-         * holding keys.
-         *
-         * AIDEV-NOTE: redis-cli exits zero on an error reply (NOAUTH), so the one success is a reply carrying the
-         * keyspace section.
+         * The EVAL body digesting one logical database: per key, sorted, a sha1 of its name, type, an {@code x} when it
+         * expires and its value, each part length-prefixed; then a sha1 of those. Holds no single quote, as it is
+         * quoted for sh.
          */
-        static final String REDIS_FINGERPRINT_SCRIPT = "out=$(redis-cli -p \"$1\" --no-auth-warning INFO keyspace 2>&1)"
+        static final String REDIS_DIGEST_LUA = "local function e(s) return #s .. \":\" .. s end"
+            + " local function l(t) local o = {} for i = 1, #t do o[i] = e(t[i]) end return table.concat(o) end"
+            + " local keys = redis.call(\"KEYS\", \"*\") table.sort(keys) local sums = {}"
+            + " for i = 1, #keys do local k = keys[i] local t = redis.call(\"TYPE\", k).ok local v"
+            + " if t == \"string\" then v = e(redis.call(\"GET\", k))"
+            + " elseif t == \"list\" then v = l(redis.call(\"LRANGE\", k, 0, -1))"
+            + " elseif t == \"set\" then local m = redis.call(\"SMEMBERS\", k) table.sort(m) v = l(m)"
+            + " elseif t == \"zset\" then v = l(redis.call(\"ZRANGE\", k, 0, -1, \"WITHSCORES\"))"
+            + " elseif t == \"hash\" then local h = redis.call(\"HGETALL\", k) local f = {}"
+            + " for j = 1, #h, 2 do f[#f + 1] = e(h[j]) .. e(h[j + 1]) end table.sort(f) v = table.concat(f)"
+            + " elseif t == \"stream\" then local s = redis.call(\"XRANGE\", k, \"-\", \"+\") local o = {}"
+            + " for j = 1, #s do o[j] = e(s[j][1]) .. l(s[j][2]) end v = table.concat(o)"
+            + " else return redis.error_reply(\"ERR hohenheim: no fingerprint of key type \" .. t) end"
+            + " local x = \"-\" if redis.call(\"PTTL\", k) > 0 then x = \"x\" end"
+            + " sums[i] = redis.sha1hex(e(k) .. e(t) .. x .. v) end"
+            + " return redis.sha1hex(table.concat(sums))";
+
+        /**
+         * sh -c body; $1 port; REDISCLI_AUTH via env. A header line, then one "dbN keys=K sha1=H" line per logical
+         * database holding keys, H its digest ({@link #REDIS_DIGEST_LUA}).
+         *
+         * AIDEV-NOTE: redis-cli exits zero on an error reply (NOAUTH, a script error), so the one success is a reply
+         * carrying the keyspace section, and of each digest forty hex digits.
+         */
+        static final String REDIS_FINGERPRINT_SCRIPT = "lua='" + REDIS_DIGEST_LUA + "'\n"
+            + "out=$(redis-cli -p \"$1\" --no-auth-warning INFO keyspace 2>&1)"
             + " || { printf '%s\\n' \"$out\" >&2; exit 1; }\n"
             + "case \"$out\" in *'# Keyspace'*) ;; *) printf '%s\\n' \"$out\" >&2; exit 1 ;; esac\n"
             + "echo hohenheim-fingerprint\n"
-            + "printf '%s\\n' \"$out\" | tr -d '\\r' | sed -n 's/^\\(db[0-9]*\\):keys=\\([0-9]*\\),.*/\\1 keys=\\2/p'";
+            + "for db in $(printf '%s\\n' \"$out\" | tr -d '\\r'"
+            + " | sed -n 's/^db\\([0-9]*\\):keys=\\([0-9]*\\),.*/\\1:\\2/p'); do\n"
+            + "  sum=$(redis-cli -p \"$1\" -n \"${db%%:*}\" --no-auth-warning EVAL \"$lua\" 0 2>&1)"
+            + " || { printf '%s\\n' \"$sum\" >&2; exit 1; }\n"
+            + "  sum=$(printf '%s' \"$sum\" | tr -d '\\r\\n')\n"
+            + "  case \"$sum\" in *[!0-9a-f]*|'') printf '%s\\n' \"$sum\" >&2; exit 1 ;; esac\n"
+            + "  [ ${#sum} -eq 40 ] || { printf '%s\\n' \"$sum\" >&2; exit 1; }\n"
+            + "  echo \"db${db%%:*} keys=${db#*:} sha1=$sum\"\n"
+            + "done";
 
         /** sh -c body; $1 port, $2 root user, $3 database. Prints the database's data and index bytes. */
         static final String MONGO_SIZE_SCRIPT = mongoRootScript(

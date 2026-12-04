@@ -356,8 +356,8 @@ final class IncusArchiveLane {
 
     /**
      * Put the workload back as the way back kept it: its machine with its definition, then every data disk that way
-     * back holds, then the stand-in a replace left removed; what was never kept is left as it is.
-     *
+     * back holds; what was never kept is left as it is, and a stand-in a cut-off replace noted is taken back by its
+     * notes ({@link LandingSupport#takeBack}), never by its name.
      * AIDEV-NOTE: the way back is kept whole before a replace begins (keepWayBack, then replaceFromBackup), so a piece
      * of it that is missing means the keeping itself was cut off and nothing of the workload was replaced yet: without
      * the machine's snapshot nothing is restored, and a disk without one keeps what it holds, which is what it held.
@@ -378,7 +378,6 @@ final class IncusArchiveLane {
                 }
             }
         }
-        removeStandIn(spec);
     }
 
     void forgetWayBack(@NonNull InstanceSpec spec, @NonNull String name) throws IOException {
@@ -390,16 +389,19 @@ final class IncusArchiveLane {
 
     /**
      * Land the export as a stand-in beside the stopped workload on its pool, copy it onto the workload with its
-     * disks, and put the workload's own definition back.
+     * disks, and put the workload's own definition back; the stand-in and its volumes are noted in {@code made} before
+     * each is asked for and removed again whatever happened, their notes withdrawn once they are gone.
      *
      * AIDEV-NOTE: a refresh copy replaces the target's root AND its definition, the source's volatile MAC included
      * (measured on Incus 7.3: the start then fails on a MAC "already defined on another NIC"), so the definition read
      * before is put back whole, volatile keys included; the target keeps its own snapshots through the refresh, which
      * is what the way back kept before this stands on (IncusSnapshotBackupLiveTest step 12 is the proof, Incus 7.3,
-     * btrfs). A leftover stand-in of an earlier crash goes first.
+     * btrfs). The stand-in lands only under names nothing holds (importWithDisks): an instance or volume at its name
+     * that this replace did not note is a stranger, which refuses the replace naming it and is left as it is. A
+     * stand-in an earlier replace left is in that restore's journal and was taken back by it before this one began.
      */
     void replaceFromBackup(@NonNull InstanceSpec spec, @NonNull Path archive, @NonNull Map<String, Path> disks,
-                           boolean extraNics) throws IOException {
+                           boolean extraNics, LandingSupport.@NonNull Made made) throws IOException {
         Map<String, Object> before = this.incus.instance(spec.handle());
         Map<String, DataDisk> attached = new LinkedHashMap<>();
         dataDisks(before).forEach(disk -> attached.put(disk.device(), disk));
@@ -409,10 +411,11 @@ final class IncusArchiveLane {
                     + "' no longer attaches");
             }
         }
-        InstanceSpec standIn = standInOf(spec);
-        removeStandIn(spec);
+        InstanceSpec standIn = spec.asStandIn(spec.handle() + STAND_IN_SUFFIX);
+        StandInNotes notes = new StandInNotes(made);
+        Exception failed = null;
         try {
-            importBackup(standIn, archive, disks, extraNics, LandingSupport.Made.UNNOTED);
+            importBackup(standIn, archive, disks, extraNics, notes);
             this.incus.copyInstance(standIn.handle(), spec.handle(), true, Map.of(), Map.of());
             String standInPool = IncusPools.poolFor(this.incus, standIn.storagePool());
             for (String device : disks.keySet()) {
@@ -422,27 +425,66 @@ final class IncusArchiveLane {
                 attribute(spec, target.pool(), target.volume());
             }
             this.incus.putDefinition(spec.handle(), before);
+        } catch (IOException | RuntimeException thrown) {
+            failed = thrown;
+            throw thrown;
         } finally {
-            removeStandIn(spec);
+            try {
+                this.runtime.takeBack(notes.workload, notes.volumes);
+                notes.withdraw();
+            } catch (IOException | RuntimeException stuck) {
+                // Its notes stay in the restore's journal: the put back or the next boot takes it back by them.
+                if (failed == null) {
+                    throw stuck;
+                }
+                failed.addSuppressed(stuck);
+            }
         }
     }
 
-    /** The stand-in an in-place restore of {@code spec}'s workload lands its export as. */
-    private static @NonNull InstanceSpec standInOf(@NonNull InstanceSpec spec) {
-        return spec.asStandIn(spec.handle() + STAND_IN_SUFFIX);
-    }
+    /** What an in-place restore's stand-in made, noted in the restore's own notes as it is made. */
+    private static final class StandInNotes implements LandingSupport.Made {
 
-    /**
-     * Remove the stand-in of {@code spec}'s workload and the data disk volumes it may have landed, one per data disk
-     * the workload attaches, on the stand-in's pool; absent is success.
-     */
-    private void removeStandIn(@NonNull InstanceSpec spec) throws IOException {
-        InstanceSpec standIn = standInOf(spec);
-        IncusClient.removed(() -> this.incus.deleteInstance(standIn.handle()));
-        String pool = IncusPools.poolFor(this.incus, standIn.storagePool());
-        for (DataDisk disk : dataDisks(this.incus.instance(spec.handle()))) {
-            IncusClient.removed(() -> this.incus.deleteCustomVolume(pool,
-                IncusInstanceRuntime.volumeNameOf(standIn, disk.device())));
+        private final LandingSupport.@NonNull Made made;
+        private @Nullable String workload;
+        private final @NonNull List<LandingSupport.MadeVolume> volumes = new ArrayList<>();
+
+        private StandInNotes(LandingSupport.@NonNull Made made) {
+            this.made = made;
+        }
+
+        @Override
+        public void workload(@NonNull String handle) {
+            this.made.workload(handle);
+            this.workload = handle;
+        }
+
+        @Override
+        public void volume(LandingSupport.@NonNull MadeVolume volume) {
+            this.made.volume(volume);
+            this.volumes.add(volume);
+        }
+
+        @Override
+        public void notWorkload(@NonNull String handle) {
+            this.made.notWorkload(handle);
+            this.workload = null;
+        }
+
+        @Override
+        public void notVolume(LandingSupport.@NonNull MadeVolume volume) {
+            this.made.notVolume(volume);
+            this.volumes.remove(volume);
+        }
+
+        /** Withdraws every note once what it names is gone. */
+        void withdraw() {
+            if (this.workload != null) {
+                this.notWorkload(this.workload);
+            }
+            for (LandingSupport.MadeVolume volume : List.copyOf(this.volumes)) {
+                this.notVolume(volume);
+            }
         }
     }
 

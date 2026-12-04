@@ -42,6 +42,7 @@ import be.elevenways.hohenheim.instance.VariableKind;
 import be.elevenways.hohenheim.server.instance.InstanceCopies;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
+import be.elevenways.hohenheim.server.runtime.LandingSupport;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.zenit.server.task.record.RecordSchedules;
 import be.elevenways.protoblast.common.time.Now;
@@ -672,10 +673,11 @@ class InstanceBackupsTest {
                 int backupBefore = nativeBackup.get(InstanceBackupModel.ID);
                 String[] cuts = {"nothing", "way back", "root", "disk", "definition", "folder"};
                 for (String cut : cuts) {
+                    List<String> standIn = new ArrayList<>();
                     String wayBack = cutOffRestore(support, machineSpec, machine, hostVolumes, cut, cutExport,
-                        cutDisks);
+                        cutDisks, standIn);
                     String folderJournal = cutOffFolder(nativeId, volumeHostName, home, cut);
-                    leftByADeadRestore(nativeId, wayBack, backupBefore, folderJournal);
+                    leftByADeadRestore(nativeId, wayBack, backupBefore, journalOf(folderJournal, standIn));
                     int undone = RecordedChanges.withFact(Models.get(InstanceModel.class), nativeId,
                         HohenheimActivityAction.RESTORE_UNDONE).size();
                     InstanceService.recoverInterrupted();
@@ -706,10 +708,11 @@ class InstanceBackupsTest {
                 //     record, marked to put back, so nothing starts it; the next start of Hohenheim puts it back from
                 //     one moment and runs it.
                 for (String cut : cuts) {
+                    List<String> standIn = new ArrayList<>();
                     String refusedWayBack = cutOffRestore(support, machineSpec, machine, hostVolumes, cut, cutExport,
-                        cutDisks);
+                        cutDisks, standIn);
                     String folderJournal = cutOffFolder(nativeId, volumeHostName, home, cut);
-                    leftByADeadRestore(nativeId, refusedWayBack, backupBefore, folderJournal);
+                    leftByADeadRestore(nativeId, refusedWayBack, backupBefore, journalOf(folderJournal, standIn));
                     FakeNativeDaemons.FAIL_RETURN.set(true);
                     InstanceService.recoverInterrupted();
                     Row stranded = freshRow(nativeId);
@@ -721,12 +724,12 @@ class InstanceBackupsTest {
                             Boolean.TRUE.equals(stranded.get(InstanceModel.RESTORE_PUT_BACK)), machine.running,
                             violationKeys(started), folderSnapshotKept(storage, volumeHostName, folderJournal),
                             String.valueOf((Object) stranded.get(InstanceModel.RESTORE_MADE))))
-                        .as("step 6b (cut off after %s): in error for that cause, its way backs kept and recorded, held",
-                            cut)
+                        .as("step 6b (cut off after %s): in error for that cause, its way backs and the stand-in it"
+                            + " noted kept and recorded, held", cut)
                         .containsExactly(InstanceModel.STATUS_ERROR,
                             HohenheimActivityAction.WORKLOAD_RESTORE_STRANDED.id().getPath(), !"nothing".equals(cut),
                             refusedWayBack, true, false, "instance_restore_held ", !"nothing".equals(cut),
-                            folderJournal);
+                            journalOf(folderJournal, standIn));
                     assertThat(String.valueOf((Object) stranded.get(InstanceModel.STOPPAGE_DETAIL)))
                         .as("step 6b (cut off after %s): the words name the way backs and the backup taken before", cut)
                         .contains("its way back is the snapshot " + refusedWayBack)
@@ -745,11 +748,14 @@ class InstanceBackupsTest {
                             String.valueOf((Object) putBack.get(InstanceModel.RESTORE_WAY_BACK)),
                             Boolean.TRUE.equals(putBack.get(InstanceModel.RESTORE_PUT_BACK)),
                             read(home.resolve("notes.txt")),
-                            folderSnapshotKept(storage, volumeHostName, folderJournal)))
-                        .as("step 6b (cut off after %s): THE ASSERTION, the next boot put it back whole and ran it", cut)
+                            folderSnapshotKept(storage, volumeHostName, folderJournal),
+                            FakeNativeDaemons.daemonOf(volumeHost).containsKey(machineHandle + "-restoring"),
+                            hostVolumes.keySet().stream().anyMatch(name -> name.contains("-restoring"))))
+                        .as("step 6b (cut off after %s): THE ASSERTION, the next boot put it back whole, took back the"
+                            + " stand-in it noted and ran it", cut)
                         .containsExactly(InstanceModel.STATUS_RUNNING, true, Map.of("note", "before"),
                             List.of(Map.of("marker", "data1-before"), Map.of("marker", "data2-before")), false, "null",
-                            false, "home-before", false);
+                            false, "home-before", false, false, false);
                 }
                 // The folder served steps 6 and 6b; the steps after restore backups that carry none.
                 InstanceVolumes.forget(nativeId, "home");
@@ -798,7 +804,7 @@ class InstanceBackupsTest {
                 //     that start fails, the app's state and history say so.
                 for (boolean starts : new boolean[] {true, false}) {
                     String standing = cutOffRestore(support, machineSpec, machine, hostVolumes, "way back", cutExport,
-                        Map.of());
+                        Map.of(), new ArrayList<>());
                     machine.data.put("note", "restored");
                     leftHandedBack(nativeId, standing, backupBefore);
                     int failedStarts = RecordedChanges.withFact(Models.get(InstanceModel.class), nativeId,
@@ -1792,7 +1798,7 @@ class InstanceBackupsTest {
     private static String cutOffRestore(NativeSnapshotSupport support, InstanceSpec spec,
                                         FakeNativeDaemons.FakeWorkload machine,
                                         Map<String, FakeNativeDaemons.FakeVolume> volumes, String cut, Path export,
-                                        Map<String, Path> disks) {
+                                        Map<String, Path> disks, List<String> standIn) {
         machine.data.clear();
         machine.data.put("note", "before");
         for (String device : disks.keySet()) {
@@ -1809,7 +1815,7 @@ class InstanceBackupsTest {
             support.keepWayBack(spec, wayBack);
             if (!"way back".equals(cut)) {
                 FakeNativeDaemons.CUT_OFF_AFTER.set(cut);
-                support.replaceFromBackup(spec, export, disks, false);
+                support.replaceFromBackup(spec, export, disks, false, standInNotes(standIn));
             }
         } catch (IOException e) {
             throw new UncheckedIOException(e);
@@ -1825,6 +1831,44 @@ class InstanceBackupsTest {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    /**
+     * Notes a replace's stand-in into {@code lines} as the restore's journal keeps them ("standin HANDLE",
+     * "standin_volume NAME"), withdrawn once removed.
+     */
+    private static LandingSupport.Made standInNotes(List<String> lines) {
+        return new LandingSupport.Made() {
+            @Override
+            public void workload(String handle) {
+                lines.add("standin " + handle);
+            }
+
+            @Override
+            public void volume(LandingSupport.MadeVolume volume) {
+                lines.add("standin_volume " + volume.name());
+            }
+
+            @Override
+            public void notWorkload(String handle) {
+                lines.remove("standin " + handle);
+            }
+
+            @Override
+            public void notVolume(LandingSupport.MadeVolume volume) {
+                lines.remove("standin_volume " + volume.name());
+            }
+        };
+    }
+
+    /** @return the restore's journal: the folder's line, then what the stand-in left noted */
+    private static String journalOf(String folderJournal, List<String> standIn) {
+        List<String> lines = new ArrayList<>();
+        if (!folderJournal.isEmpty()) {
+            lines.add(folderJournal);
+        }
+        lines.addAll(standIn);
+        return String.join("\n", lines);
     }
 
     /**

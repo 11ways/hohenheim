@@ -180,6 +180,23 @@ class CarriedDatabasesLiveTest {
                 assertThat(bytes).as("step 2: at least the data put in").isGreaterThanOrEqualTo(DATA_BYTES);
                 assertThat(bytes).as("step 2: and within twice it plus the engine's own")
                     .isLessThanOrEqualTo(2 * DATA_BYTES + 16L * 1024 * 1024);
+                if (row == Measured.REDIS) {
+                    // 3. Redis is compared by its data, never its key count: a value changed in place (the same
+                    //    key, the same length) moves its fingerprint, and the value put back answers it again.
+                    String handle = service.handleOf(database, host);
+                    String before = service.fingerprint(host, handle, "sizedb");
+                    redis(handle, password, "SET", "k1", "y".repeat(1000));
+                    String changed = service.fingerprint(host, handle, "sizedb");
+                    redis(handle, password, "SET", "k1", "x".repeat(1000));
+                    String back = service.fingerprint(host, handle, "sizedb");
+                    System.out.println("=== REDIS: fingerprinted " + before.replace('\n', '|') + "; changed "
+                        + changed.replace('\n', '|'));
+                    assertThat(before).as("step 3: every key's digest beside the count")
+                        .matches("(?s)hohenheim-fingerprint\\ndb0 keys=" + ROWS + " sha1=[0-9a-f]{40}");
+                    assertThat(List.of(changed.equals(before), back.equals(before)))
+                        .as("step 3: a changed value moves it, the value put back answers it again")
+                        .containsExactly(false, true);
+                }
             } catch (Exception failed) {
                 throw new AssertionError(failed);
             } finally {
@@ -410,10 +427,16 @@ class CarriedDatabasesLiveTest {
                 .as("step 7: the landing over the leftover fails").hasMessageContaining("fingerprint");
             takenBack(back);
             CarriedDatabases.takeBack(overLeftover);
-            Row givenBack = Models.get(DatabaseModel.class).findByName(name);
-            assertThat(givenBack).as("step 7: the leftover's database is back under its name").isNotNull();
+            // The leftover is in the trash, so the database given back to it is in the trash with it.
+            Row givenBack = Models.get(DatabaseModel.class).find().withTrashed().noCache()
+                .where(DatabaseModel.NAME.eq(name)).first();
+            assertThat(List.of(givenBack != null, givenBack != null && DatabaseModel.SOFT_DELETE.isTrashed(givenBack)))
+                .as("step 7: the leftover's database is back under its name, in the trash with the leftover")
+                .containsExactly(true, true);
             int givenBackId = givenBack.get(DatabaseModel.ID);
-            String readBack = talk(row, handleOf(givenBackId), login, row.numbers);
+            // In the trash, it is reached by its own engine host, as nothing serves a trashed database to an app.
+            String readBack = talk(row, DatabaseInstances.handleOf(EngineHost.dedicated(givenBack)), login,
+                row.numbers);
             System.out.println("=== " + row + ": the leftover's database given back reads " + readBack);
             assertThat(List.of(readBack, String.valueOf((Object) Models.get(InstanceDatabaseModel.class).find()
                     .where(InstanceDatabaseModel.DATABASE_ID.eq(givenBackId)).first()
@@ -427,7 +450,8 @@ class CarriedDatabasesLiveTest {
             CarriedDatabases.Landing overAgain = new CarriedDatabases.Landing();
             CarriedDatabases.land(moved, fromArchive, again, HostModel.localHostId(), leftover,
                 folder.resolve("aside"), overAgain);
-            assertThat(List.of(String.valueOf(Models.get(DatabaseModel.class).findById(givenBackId) == null),
+            assertThat(List.of(String.valueOf(Models.get(DatabaseModel.class).find().withTrashed()
+                    .noCache().where(DatabaseModel.ID.eq(givenBackId)).first() == null),
                     talk(row, handleOf(overAgain.made().get(0)), login, row.numbers)))
                 .as("step 8: the leftover's copy gone, the arriving rows there").containsExactly("true", "1,2,3");
             takenBack(again);
@@ -566,6 +590,14 @@ class CarriedDatabasesLiveTest {
                 "for i = 1, " + ROWS + " do redis.call('SET', 'k' .. i, string.rep('x', 1000)) end return 'ok'", "0"),
                 List.of()));
         }
+    }
+
+    /** Runs one command on a Redis engine with its password, which must answer OK. */
+    private static void redis(String handle, String password, String... command) throws IOException {
+        List<String> argv = new ArrayList<>(List.of("redis-cli", "--no-auth-warning", "-a", password));
+        argv.addAll(List.of(command));
+        assertThat(ok(docker.exec(handle, argv, List.of()))).as("redis answered %s", List.of(command))
+            .isEqualTo("OK");
     }
 
     /** A mongosh conversation inside the engine over the URL shape the product gives an app. */

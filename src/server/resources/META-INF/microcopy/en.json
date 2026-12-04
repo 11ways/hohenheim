@@ -23611,5 +23611,7 @@
   "header_value_help": {"text": "That header's value, kept as a secret on this server alone.", "scope": "watched_thing"},
   "slow_millis_help": {"text": "The answer time above which an answer counts as slow, in milliseconds; empty: 500.", "scope": "watched_thing"},
   "expected_address_help": {"text": "The IP address the name's own nameservers must answer; empty: any address.", "scope": "watched_thing"},
-  "thing_enabled_help": {"text": "Whether it is asked every minute.", "scope": "watched_thing"}
+  "thing_enabled_help": {"text": "Whether it is asked every minute.", "scope": "watched_thing"},
+  "move_server_landing_since": {"text": "{$step}, since {$since :time}", "scope": "instance_migrate"},
+  "move_server_landing_late": {"text": "{$step}, since {$since :time}: longer than expected. The move waits for it until {$until :time}; after that the app stays stopped and {$server} is asked until it answers.", "scope": "instance_migrate"}
 }

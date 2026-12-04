@@ -8,8 +8,10 @@ import be.elevenways.hohenheim.server.runtime.LandingCreateSupport;
 import be.elevenways.hohenheim.server.runtime.LandingSupport;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.TextField;
 import be.elevenways.zenit.common.orm.model.Models;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -71,32 +73,51 @@ final class LandingJournal {
         if (!journaled(row)) {
             return LandingSupport.Made.UNNOTED;
         }
-        int instanceId = row.get(InstanceModel.ID);
+        return notingInto(row.get(InstanceModel.ID), InstanceModel.LANDING_MADE, WORKLOAD, VOLUME);
+    }
+
+    /**
+     * @param column       the record's journal the notes go into
+     * @param workloadKind the word a workload's line starts with there
+     * @param volumeKind   the word a volume's line starts with there, its values read back by {@link #volumeOf}
+     * @return notes of what is made at the daemon, written into the record's journal, each kept before it returns
+     */
+    static LandingSupport.@NonNull Made notingInto(int instanceId, @NonNull TextField column,
+                                                   @NonNull String workloadKind, @NonNull String volumeKind) {
         return new LandingSupport.Made() {
             @Override
             public void workload(@NonNull String handle) {
-                RecordJournal.append(instanceId, InstanceModel.LANDING_MADE, WORKLOAD, handle);
+                RecordJournal.append(instanceId, column, workloadKind, handle);
             }
 
             @Override
             public void volume(LandingSupport.@NonNull MadeVolume volume) {
-                RecordJournal.append(instanceId, InstanceModel.LANDING_MADE, VOLUME, words(volume));
+                RecordJournal.append(instanceId, column, volumeKind, words(volume));
             }
 
             @Override
             public void notWorkload(@NonNull String handle) {
-                RecordJournal.withdraw(instanceId, InstanceModel.LANDING_MADE, WORKLOAD, handle);
+                RecordJournal.withdraw(instanceId, column, workloadKind, handle);
             }
 
             @Override
             public void notVolume(LandingSupport.@NonNull MadeVolume volume) {
-                RecordJournal.withdraw(instanceId, InstanceModel.LANDING_MADE, VOLUME, words(volume));
+                RecordJournal.withdraw(instanceId, column, volumeKind, words(volume));
             }
         };
     }
 
     private static @NonNull String words(LandingSupport.@NonNull MadeVolume volume) {
         return volume.pool() == null ? volume.name() : volume.pool() + " " + volume.name();
+    }
+
+    /** @return the volume a line's values ({@code line.values(2)}) name, null for values of another shape */
+    static LandingSupport.@Nullable MadeVolume volumeOf(@NonNull List<String> values) {
+        return switch (values.size()) {
+            case 1 -> new LandingSupport.MadeVolume(null, values.getFirst());
+            case 2 -> new LandingSupport.MadeVolume(values.get(0), values.get(1));
+            default -> null;
+        };
     }
 
     /**
@@ -111,11 +132,11 @@ final class LandingJournal {
         List<LandingSupport.MadeVolume> volumes = new ArrayList<>();
         for (RecordJournal.Line line : RecordJournal.lines(journal)) {
             List<String> values = line.values(2);
+            LandingSupport.MadeVolume volume = VOLUME.equals(line.kind()) ? volumeOf(values) : null;
             if (WORKLOAD.equals(line.kind()) && values.size() == 1) {
                 workload = values.getFirst();
-            } else if (VOLUME.equals(line.kind()) && !values.isEmpty()) {
-                volumes.add(values.size() == 1 ? new LandingSupport.MadeVolume(null, values.getFirst())
-                    : new LandingSupport.MadeVolume(values.get(0), values.get(1)));
+            } else if (volume != null) {
+                volumes.add(volume);
             } else {
                 throw new IOException("The record of what app " + resolved.row().get(InstanceModel.ID)
                     + " made holds a line it cannot read, so nothing was taken back: " + line);

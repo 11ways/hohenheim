@@ -55,6 +55,7 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -85,8 +86,10 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * AIDEV-NOTE: no call to the other server lasts as long as the landing: {@code land} orders it and is answered at
  * once, then {@link Run#follow} asks how it stands ({@code landing}) every few seconds, showing the other server's
- * step on the run, for one patience derived from the bytes it loads ({@link #patienceFor}). Its end is acted on
- * within one ask of the other server knowing it; a patience that runs out leaves the move to the settle above.
+ * step on the run and since when, for one patience derived from the bytes it loads ({@link #patienceFor}). A step
+ * standing longer than that server expects of it ({@link #expectedFor}, told as a span so no two clocks are compared)
+ * says so and until when it is followed. Its end is acted on within one ask of the other server knowing it; a
+ * patience that runs out leaves the move to the settle above, which waits while the other server still lands it.
  *
  * AIDEV-NOTE: the app's claim is held for the whole move, so nothing else changes it meanwhile; the capture and the
  * stop take the same claim again, which it allows on its own thread (InstanceService.holdingClaim). The in-flight
@@ -132,7 +135,15 @@ public final class AppMoves {
 
     /** @return how long a landing of {@code bytes} (the archive and the databases it loads) is followed at most */
     static @NonNull Duration patienceFor(long bytes) {
-        return LANDING_FLOOR.plusSeconds(Math.max(0, bytes) / LANDING_BYTES_PER_SECOND);
+        return LANDING_FLOOR.plus(expectedFor(bytes));
+    }
+
+    /**
+     * How long a step of a landing that works through {@code bytes} (checks, opens or loads them) is expected to take
+     * at most: what its bytes add to {@link #patienceFor}; the step that also starts the app is given the floor too.
+     */
+    static @NonNull Duration expectedFor(long bytes) {
+        return Duration.ofSeconds(Math.max(0, bytes) / LANDING_BYTES_PER_SECOND);
     }
 
     /**
@@ -628,7 +639,11 @@ public final class AppMoves {
                                                     @NonNull String targetToken, @NonNull Duration patience) {
             String address = Objects.requireNonNull(this.address);
             String transfer = Objects.requireNonNull(this.transfer);
+            // The step the other server is at, since when (on this server's clock), and the line this run shows.
             String[] said = {null};
+            Instant[] since = {null};
+            String[] shown = {null};
+            Instant until = Now.instant().plus(patience);
             Map<String, Object> ended;
             try {
                 ended = Retry.of(ASKS, Integer.MAX_VALUE).within(patience)
@@ -645,9 +660,30 @@ public final class AppMoves {
                             Microcopy step = answered.body().get("step") instanceof String line
                                 ? StoredRefusalWords.read(line) : null;
                             String words = step == null ? null : CmsSupport.resolvedTextOrDefault(step);
-                            if (words != null && !words.equals(said[0])) {
-                                said[0] = words;
-                                this.call.progress().reportProgressMessage(words);
+                            if (words != null) {
+                                Long standing = answered.body().get("step_for_ms") instanceof Number number
+                                    ? number.longValue() : null;
+                                Long expected = answered.body().get("step_expected_ms") instanceof Number number
+                                    ? number.longValue() : null;
+                                if (!words.equals(said[0])) {
+                                    said[0] = words;
+                                    since[0] = standing == null ? Now.instant() : Now.instant().minusMillis(standing);
+                                }
+                                // A step standing longer than the other server expects of it, by more than the one
+                                // ask this run sees it at, says so, and until when this run waits for it; a server
+                                // of an earlier build tells no expectation.
+                                Microcopy line = standing != null && expected != null
+                                    && standing > expected + ASK_INTERVAL.toMillis()
+                                    ? HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_landing_late")
+                                        .withArg("step", step).withArg("since", since[0]).withArg("server", target)
+                                        .withArg("until", until)
+                                    : HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_landing_since")
+                                        .withArg("step", step).withArg("since", since[0]);
+                                String text = CmsSupport.resolvedTextOrDefault(line);
+                                if (!text.equals(shown[0])) {
+                                    shown[0] = text;
+                                    this.call.progress().reportProgressMessage(text);
+                                }
                             }
                             throw new StillLanding();
                         }
