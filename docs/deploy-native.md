@@ -85,7 +85,7 @@ What each step does, in order:
    name) it REFUSES before changing anything when it would have to install a
    package, naming them; a host that already has every package runs on with a
    warning. It never repoints apt at archive.debian.org for you.
-2. **Base packages** -- `curl gnupg sqlite3 unzip nftables sudo dnsutils` plus
+2. **Base packages** -- `curl gnupg sqlite3 unzip nftables sudo dnsutils zstd smartmontools git openssh-client` plus
    `ca-certificates`, decided per COMMAND (`dig`, not the transitional
    `dnsutils` package name, which would reinstall on every run).
 3. **Java 25** -- the build targets Java 25. An existing java >= 25 is used as

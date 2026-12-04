@@ -389,7 +389,7 @@ command -v systemctl >/dev/null 2>&1 || info "WARNING: no systemctl found; the u
 # refusal reads the same answers the steps act on.
 # Each base entry is package:command -- the COMMAND decides, because a package name can
 # be transitional (dnsutils became bind9-dnsutils) and would reinstall on every run.
-BASE_PACKAGES="curl:curl gnupg:gpg sqlite3:sqlite3 unzip:unzip nftables:nft sudo:sudo dnsutils:dig zstd:zstd smartmontools:smartctl"
+BASE_PACKAGES="curl:curl gnupg:gpg sqlite3:sqlite3 unzip:unzip nftables:nft sudo:sudo dnsutils:dig zstd:zstd smartmontools:smartctl git:git openssh-client:ssh"
 BASE_MISSING=""
 for entry in $BASE_PACKAGES; do
     pkg="${entry%%:*}"
