@@ -41,6 +41,7 @@ import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.util.BlastLog;
 import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.protoblast.testsupport.thread.ThreadWaits;
+import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
@@ -116,6 +117,7 @@ import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -1366,11 +1368,24 @@ class AppMoveJourneyTest {
     /** How a landing that outlasts any one request ends, each a row of the long landings table. */
     enum Ending {
         /** It lands. */
-        LANDS,
+        LANDS(false),
         /** The app does not start there. */
-        FAILS,
+        FAILS(false),
         /** Kuifje stops while the app lands there, and settles the move at its boot. */
-        SOURCE_RESTARTS
+        SOURCE_RESTARTS(false),
+        /** It hangs past Kuifje's patience: Kuifje has the master take it back, and the app runs on Kuifje again. */
+        HANGS(false),
+        /** It passes the step it ends landed from as the patience ends: the master refuses the take-back. */
+        LANDS_AS_PATIENCE_ENDS(true),
+        /** It hangs and Kuifje stops meanwhile: its boot settle has the master take it back past the patience. */
+        SOURCE_RESTARTS_WHILE_IT_HANGS(false);
+
+        /** Whether the landing is held past the step it ends landed from, else at the app's start. */
+        final boolean heldPast;
+
+        Ending(boolean heldPast) {
+            this.heldPast = heldPast;
+        }
     }
 
     /**
@@ -1379,11 +1394,17 @@ class AppMoveJourneyTest {
      * until the journey lets it go), and Kuifje follows it by short asks, its run showing the step the master is at.
      * Landed, the addresses point at the master within one ask of the landing's end, and the run never says it asks
      * again; failed, the app runs on Kuifje again within one ask; a Kuifje that stopped meanwhile settles it at its
-     * boot to the same end.
+     * boot to the same end. A landing that hangs past the patience Kuifje told with its order takes itself back: the
+     * master counts that patience on its own clock at Kuifje's next ask, takes the landing back at its next step and
+     * says so, and only then does the app run on Kuifje again, its code back with Kuifje; one that passed the step it
+     * ends landed from refuses the take-back and lands; a Kuifje that stopped meanwhile meets the same take-back at
+     * its boot settle's ask.
      *
      * AIDEV-NOTE: the forks talk to each other without a proxy in between, so the proxy's own request timeout
      * (RouteEntry.DEFAULT_REQUEST_TIMEOUT_MS) is never in this path: what this proves is that no call outlasts its
-     * ask; that the proxy then cuts nothing is for the rehearsal on two real servers.
+     * ask; that the proxy then cuts nothing is for the rehearsal on two real servers. Only the master's clock is
+     * moved: moving Kuifje's past the patience in one step outruns the leases its move's run holds (30 s), which then
+     * ends abandoned, so Kuifje's own order to take the landing back (AppMoves.Run.abandon) is not walked here.
      */
     @ParameterizedTest
     @EnumSource(Ending.class)
@@ -1398,11 +1419,11 @@ class AppMoveJourneyTest {
         settle(kuifje);
         CountDownLatch reached = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        FakeNativeDaemons.DURING_START.set(() -> {
+        Runnable hold = () -> {
             reached.countDown();
             try {
                 if (!release.await(2, TimeUnit.MINUTES)) {
-                    throw new IllegalStateException("the journey never let the start go");
+                    throw new IllegalStateException("the journey never let the landing go");
                 }
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
@@ -1411,113 +1432,193 @@ class AppMoveJourneyTest {
             if (ending == Ending.FAILS) {
                 throw new IllegalStateException("the daemon refused the start");
             }
-        });
+        };
+        if (ending.heldPast) {
+            AppMoveReceiver.checkpointPast = transfer -> hold.run();
+        } else {
+            FakeNativeDaemons.DURING_START.set(hold);
+        }
+        // Whether the master took the landing back, each time it was told to.
+        LinkedBlockingQueue<Boolean> takenBack = new LinkedBlockingQueue<>();
+        AppMoveReceiver.checkpointAbandon = takenBack::add;
+        Duration offset = Now.offset();
+        Duration pastThePatience = offset.plus(AppMoves.LANDING_FLOOR).plusMinutes(1);
+        UUID invocation = Uuids.v7();
+        boolean restarts = ending == Ending.SOURCE_RESTARTS || ending == Ending.SOURCE_RESTARTS_WHILE_IT_HANGS;
         Long runId;
         String[] recovered = {null};
         Thread recovering = null;
         Now.Stopwatch sinceTheEnd;
         try {
-            // 1. The move to the master is asked; its landing there reaches the app's start and holds.
-            if (ending == Ending.SOURCE_RESTARTS) {
-                assertThat(kuifje.ask("lose-land stopped")).isEqualTo("ok");
-            }
-            runId = moveAsked(appKey, "Robbedoes", TenantConduits.operator(), Uuids.v7());
-            assertThat(reached.await(90, TimeUnit.SECONDS)).as("step 1: the landing reached the start; Kuifje said:"
-                + "\n%s", moveLines()).isTrue();
-
-            // 2. Kuifje's land call ended long ago: the master answers that the app still lands. Kuifje follows it:
-            //    the master's run shows the step the master is at; a Kuifje that stopped boots and settles meanwhile.
-            assertThat(AppMoveReceiver.settled(code, tokenOf(KUIFJE)).get("state")).as("step 2: still landing")
-                .isEqualTo("landing");
-            if (ending == Ending.SOURCE_RESTARTS) {
-                assertThat(ended(runId).status()).as("step 2: its run ended as a stop leaves it")
-                    .isEqualTo(OperationRunStatus.REFUSED);
-                recovering = Thread.ofVirtual().start(() -> {
-                    try {
-                        recovered[0] = kuifje.ask("recover " + appKey);
-                    } catch (Exception failed) {
-                        recovered[0] = String.valueOf(failed);
-                    }
-                });
-            } else {
-                String starting = MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE
-                    .of("move_server_landing_restoring").withArg("server", "Robbedoes").withArg("name", name));
-                String since = starting + ", since ";
-                String shown = CommittedWrites.awaitValue(OperationRunModel.MODEL_ID, Duration.ofSeconds(30), () -> {
-                    OperationRun now = OperationRuns.of(runId, TenantConduits.operator());
-                    return now != null && now.progressMessage() != null && now.progressMessage().startsWith(since)
-                        ? now.progressMessage() : null;
-                });
-                assertThat(shown).as("step 2: the master's run shows the master's own step and since when")
-                    .startsWith(since).doesNotContain("longer than expected");
-
-                // 2b. The step stands longer than the master expects of it (the master's clock moved past the floor
-                //     every landing is given): the run says so, and until when the move waits for it.
-                Duration offset = Now.offset();
-                try {
-                    Now.setOffset(offset.plus(AppMoves.LANDING_FLOOR).plusMinutes(1));
-                    String late = CommittedWrites.awaitValue(OperationRunModel.MODEL_ID, Duration.ofSeconds(30),
-                        () -> {
-                            OperationRun now = OperationRuns.of(runId, TenantConduits.operator());
-                            String message = now == null ? null : now.progressMessage();
-                            return message != null && message.contains("longer than expected") ? message : null;
-                        });
-                    assertThat(late).as("step 2b: the same step, since the same time, late, and until when it waits")
-                        .startsWith(shown).contains(": longer than expected. The move waits for it until ")
-                        .contains("Robbedoes is asked until it answers");
-                } finally {
-                    Now.setOffset(offset);
+            try {
+                // 1. The move to the master is asked; its landing there reaches the app's start, or the step it ends
+                //    landed from, and holds.
+                if (restarts) {
+                    assertThat(kuifje.ask("lose-land stopped")).isEqualTo("ok");
                 }
+                runId = moveAsked(appKey, "Robbedoes", TenantConduits.operator(), invocation);
+                assertThat(reached.await(90, TimeUnit.SECONDS)).as("step 1: the landing holds; Kuifje said:"
+                    + "\n%s", moveLines()).isTrue();
+
+                // 2. Kuifje's land call ended long ago: the master answers that the app still lands. Kuifje follows
+                //    it, or its patience ends, or it stopped and boots, as the row says.
+                assertThat(AppMoveReceiver.settled(code, tokenOf(KUIFJE)).get("state")).as("step 2: still landing")
+                    .isEqualTo("landing");
+                switch (ending) {
+                    case SOURCE_RESTARTS, SOURCE_RESTARTS_WHILE_IT_HANGS -> {
+                        assertThat(ended(runId).status()).as("step 2: its run ended as a stop leaves it")
+                            .isEqualTo(OperationRunStatus.REFUSED);
+                        recovering = Thread.ofVirtual().start(() -> {
+                            try {
+                                recovered[0] = kuifje.ask("recover " + appKey);
+                            } catch (Exception failed) {
+                                recovered[0] = String.valueOf(failed);
+                            }
+                        });
+                        if (ending == Ending.SOURCE_RESTARTS_WHILE_IT_HANGS) {
+                            // 2b. The master's clock passes the patience Kuifje told with its order: the next ask of
+                            //     Kuifje's boot settle has the landing take itself back.
+                            Now.setOffset(pastThePatience);
+                            assertThat(takenBack.poll(60, TimeUnit.SECONDS))
+                                .as("step 2b: the settle's ask took the landing back; Kuifje said:\n%s", moveLines())
+                                .isTrue();
+                        }
+                    }
+                    case LANDS, FAILS -> {
+                        String starting = MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE
+                            .of("move_server_landing_restoring").withArg("server", "Robbedoes")
+                            .withArg("name", name));
+                        String since = starting + ", since ";
+                        String shown = CommittedWrites.awaitValue(OperationRunModel.MODEL_ID, Duration.ofSeconds(30),
+                            () -> {
+                                OperationRun now = OperationRuns.of(runId, TenantConduits.operator());
+                                return now != null && now.progressMessage() != null
+                                    && now.progressMessage().startsWith(since) ? now.progressMessage() : null;
+                            });
+                        assertThat(shown).as("step 2: the master's run shows the master's own step and since when")
+                            .startsWith(since).doesNotContain("longer than expected");
+                    }
+                    case HANGS, LANDS_AS_PATIENCE_ENDS -> {
+                        // 2. The master's clock passes the patience Kuifje told: at Kuifje's next ask the master
+                        //    takes back a landing held at the app's start, and refuses for one past its landing.
+                        Now.setOffset(pastThePatience);
+                        assertThat(takenBack.poll(60, TimeUnit.SECONDS))
+                            .as("step 2: whether the master takes it back; Kuifje said:\n%s", moveLines())
+                            .isEqualTo(ending == Ending.HANGS);
+                        if (ending == Ending.HANGS) {
+                            // 2b. The master's run says the landing is being taken back.
+                            String taking = MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE
+                                .of("move_server_abandoning").withArg("server", "Robbedoes").withArg("name", name));
+                            String said = CommittedWrites.awaitValue(OperationRunModel.MODEL_ID,
+                                Duration.ofSeconds(30), () -> {
+                                    OperationRun now = OperationRuns.of(runId, TenantConduits.operator());
+                                    return now != null && taking.equals(now.progressMessage()) ? taking : null;
+                                });
+                            assertThat(said).as("step 2b: the run says the landing is taken back").isEqualTo(taking);
+                        }
+                    }
+                    default -> throw new IllegalStateException("no ending " + ending);
+                }
+            } finally {
+                sinceTheEnd = Now.stopwatch();
+                release.countDown();
+                FakeNativeDaemons.DURING_START.set(null);
+                AppMoveReceiver.checkpointPast = transfer -> {
+                };
+            }
+
+            // 3. The landing ends as the row says, and the source acts on it within one ask.
+            Duration oneAsk = AppMoves.ASK_INTERVAL.plusSeconds(3);
+            switch (ending) {
+                case LANDS, LANDS_AS_PATIENCE_ENDS -> {
+                    Row repointed = CommittedWrites.awaitValue(DnsRecordModel.MODEL_ID, Duration.ofSeconds(30), () -> {
+                        Row now = Models.get(DnsRecordModel.class).find().noCache()
+                            .where(DnsRecordModel.ID.eq(record)).first();
+                        return now != null && MASTER_IP.equals(now.get(DnsRecordModel.VALUE)) ? now : null;
+                    });
+                    Duration took = Duration.ofNanos(sinceTheEnd.elapsedNanos());
+                    System.out.println("LANDING ENDED: the addresses were repointed " + took.toMillis()
+                        + " ms after the landing was let go");
+                    assertThat(repointed).as("step 3: the address points at the master").isNotNull();
+                    assertThat(took).as("step 3: within one ask of the landing's end").isLessThan(oneAsk);
+                    String run = after("run ", kuifje.ask("run " + runOf(runId)));
+                    assertThat(run).as("step 3: Kuifje's run").startsWith(OperationRunStatus.SUCCEEDED.name())
+                        .contains(MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_landed")
+                            .withArg("code", code).withArg("server", "Robbedoes")))
+                        .doesNotContain("asks Robbedoes again");
+                }
+                case FAILS -> {
+                    OperationRun refused = ended(runId);
+                    Duration took = Duration.ofNanos(sinceTheEnd.elapsedNanos());
+                    System.out.println("LANDING FAILED: the source's run ended " + took.toMillis()
+                        + " ms after the landing was let go");
+                    assertThat(refused.status()).as("step 3: refused").isEqualTo(OperationRunStatus.REFUSED);
+                    assertThat(took).as("step 3: within one ask of the landing's end").isLessThan(oneAsk);
+                    assertThat(kuifje.ask("started " + appKey)).as("step 3: it runs on Kuifje again")
+                        .startsWith("started " + InstanceModel.STATUS_RUNNING + " ");
+                    assertThat(place(ROBBEDOES).ask("left-of " + name + " " + hostname + " " + code))
+                        .as("step 3: nothing on the master").isEqualTo("nothing");
+                }
+                case HANGS -> {
+                    assertThat(ended(runId).status()).as("step 3: refused").isEqualTo(OperationRunStatus.REFUSED);
+                    String run = after("run ", kuifje.ask("run " + invocation));
+                    assertThat(run).as("step 3: Kuifje's run says the move took itself back, and the app runs there")
+                        .startsWith(OperationRunStatus.REFUSED.name())
+                        .contains(MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_restarted")
+                            .withArg("name", name)))
+                        .contains("Robbedoes did not land " + name + " within ")
+                        .contains(", so the move took itself back: nothing of it is left on Robbedoes.");
+                    assertThat(kuifje.ask("started " + appKey)).as("step 3: it runs on Kuifje again")
+                        .startsWith("started " + InstanceModel.STATUS_RUNNING + " ");
+                }
+                case SOURCE_RESTARTS -> {
+                    recovering.join(Duration.ofSeconds(60));
+                    assertThat(recovered[0]).as("step 3: its boot settled it; Kuifje said:\n%s", moveLines())
+                        .isEqualTo("recovered trashed");
+                    Row onMaster = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.NAME.eq(name))
+                        .first();
+                    assertThat(onMaster).as("step 3: on the master").isNotNull();
+                    assertThat((String) onMaster.get(InstanceModel.STATUS)).as("step 3: running there")
+                        .isEqualTo(InstanceModel.STATUS_RUNNING);
+                }
+                case SOURCE_RESTARTS_WHILE_IT_HANGS -> {
+                    recovering.join(Duration.ofSeconds(60));
+                    assertThat(recovered[0]).as("step 3: its boot settled it: here again; Kuifje said:\n%s",
+                        moveLines()).startsWith("recovered ").endsWith(" none");
+                    String started = Poll.value("the app running on Kuifje again", Duration.ofSeconds(30),
+                        Duration.ofMillis(250), () -> {
+                            String now = kuifjeSays("started " + appKey);
+                            return now.startsWith("started " + InstanceModel.STATUS_RUNNING + " ") ? now : null;
+                        });
+                    assertThat(started).as("step 3: it runs on Kuifje again").isNotNull();
+                }
+                default -> throw new IllegalStateException("no ending " + ending);
+            }
+
+            // 4. Taken back, nothing of the app is left on the master, its code is Kuifje's again and its address
+            //    still points at Kuifje.
+            if (ending == Ending.HANGS || ending == Ending.SOURCE_RESTARTS_WHILE_IT_HANGS) {
+                assertThat(place(ROBBEDOES).ask("left-of " + name + " " + hostname + " " + code))
+                    .as("step 4: nothing on the master").isEqualTo("nothing");
+                settle(kuifje);
+                assertThat(CodeHomes.peerOf(code)).as("step 4: the code lives on Kuifje").isEqualTo(peer);
+                assertThat((String) Models.get(DnsRecordModel.class).find().noCache()
+                    .where(DnsRecordModel.ID.eq(record)).first().get(DnsRecordModel.VALUE))
+                    .as("step 4: the address").isEqualTo(KUIFJE_IP);
             }
         } finally {
-            sinceTheEnd = Now.stopwatch();
-            release.countDown();
-            FakeNativeDaemons.DURING_START.set(null);
+            Now.setOffset(offset);
+            AppMoveReceiver.checkpointAbandon = taken -> {
+            };
         }
+    }
 
-        // 3. The landing ends as the row says, and the source acts on it within one ask.
-        Duration oneAsk = AppMoves.ASK_INTERVAL.plusSeconds(3);
-        switch (ending) {
-            case LANDS -> {
-                Row repointed = CommittedWrites.awaitValue(DnsRecordModel.MODEL_ID, Duration.ofSeconds(30), () -> {
-                    Row now = Models.get(DnsRecordModel.class).find().noCache().where(DnsRecordModel.ID.eq(record))
-                        .first();
-                    return now != null && MASTER_IP.equals(now.get(DnsRecordModel.VALUE)) ? now : null;
-                });
-                Duration took = Duration.ofNanos(sinceTheEnd.elapsedNanos());
-                System.out.println("LANDING ENDED: the addresses were repointed " + took.toMillis()
-                    + " ms after the landing was let go");
-                assertThat(repointed).as("step 3: the address points at the master").isNotNull();
-                assertThat(took).as("step 3: within one ask of the landing's end").isLessThan(oneAsk);
-                String run = after("run ", kuifje.ask("run " + runOf(runId)));
-                assertThat(run).as("step 3: Kuifje's run").startsWith(OperationRunStatus.SUCCEEDED.name())
-                    .contains(MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_landed")
-                        .withArg("code", code).withArg("server", "Robbedoes")))
-                    .doesNotContain("asks Robbedoes again");
-            }
-            case FAILS -> {
-                OperationRun refused = ended(runId);
-                Duration took = Duration.ofNanos(sinceTheEnd.elapsedNanos());
-                System.out.println("LANDING FAILED: the source's run ended " + took.toMillis()
-                    + " ms after the landing was let go");
-                assertThat(refused.status()).as("step 3: refused").isEqualTo(OperationRunStatus.REFUSED);
-                assertThat(took).as("step 3: within one ask of the landing's end").isLessThan(oneAsk);
-                assertThat(kuifje.ask("started " + appKey)).as("step 3: it runs on Kuifje again")
-                    .startsWith("started " + InstanceModel.STATUS_RUNNING + " ");
-                assertThat(place(ROBBEDOES).ask("left-of " + name + " " + hostname + " " + code))
-                    .as("step 3: nothing on the master").isEqualTo("nothing");
-            }
-            case SOURCE_RESTARTS -> {
-                recovering.join(Duration.ofSeconds(60));
-                assertThat(recovered[0]).as("step 3: its boot settled it; Kuifje said:\n%s", moveLines())
-                    .isEqualTo("recovered trashed");
-                Row onMaster = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.NAME.eq(name))
-                    .first();
-                assertThat(onMaster).as("step 3: on the master").isNotNull();
-                assertThat((String) onMaster.get(InstanceModel.STATUS)).as("step 3: running there")
-                    .isEqualTo(InstanceModel.STATUS_RUNNING);
-            }
-            default -> throw new IllegalStateException("no ending " + ending);
+    /** @return what Kuifje answers {@code command}, for a poll that cannot throw */
+    private static String kuifjeSays(String command) {
+        try {
+            return kuifje.ask(command);
+        } catch (Exception failed) {
+            throw new IllegalStateException(failed);
         }
     }
 

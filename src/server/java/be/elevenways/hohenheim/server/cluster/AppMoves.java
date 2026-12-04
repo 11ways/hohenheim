@@ -86,10 +86,14 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * AIDEV-NOTE: no call to the other server lasts as long as the landing: {@code land} orders it and is answered at
  * once, then {@link Run#follow} asks how it stands ({@code landing}) every few seconds, showing the other server's
- * step on the run and since when, for one patience derived from the bytes it loads ({@link #patienceFor}). A step
- * standing longer than that server expects of it ({@link #expectedFor}, told as a span so no two clocks are compared)
- * says so and until when it is followed. Its end is acted on within one ask of the other server knowing it; a
- * patience that runs out leaves the move to the settle above, which waits while the other server still lands it.
+ * step on the run and since when, for one patience derived from the bytes it loads ({@link #patienceFor}), told to
+ * that server with the order. A step standing longer than that server expects of it ({@link #expectedFor}, told as a
+ * span so no two clocks are compared) says so and when the move takes itself back. Its end is acted on within one ask
+ * of the other server knowing it. A patience that runs out tells that server to take the landing back
+ * ({@link Run#abandon}); only its word that nothing of the app is left there starts the app here again, as a failed
+ * landing does. No word keeps the app stopped here, said so, and leaves the move to the settle above; the other
+ * server takes the landing back by the same patience when the settle asks it (AppMoveReceiver.settled), so a source
+ * that restarted meanwhile ends the same way.
  *
  * AIDEV-NOTE: the app's claim is held for the whole move, so nothing else changes it meanwhile; the capture and the
  * stop take the same claim again, which it allows on its own thread (InstanceService.holdingClaim). The in-flight
@@ -117,6 +121,16 @@ public final class AppMoves {
 
     /** The slowest a landing is expected to restore and load its bytes, per second. */
     static final long LANDING_BYTES_PER_SECOND = 4L * 1024 * 1024;
+
+    /**
+     * How long a run follows a landing it told to take itself back before it leaves the end to the settle: taking back
+     * the workload, folders and databases a landing made is quick once the step that held it ended, and a step that
+     * stays held is the settle's to wait out, the app stopped here meanwhile.
+     */
+    static final Duration ABANDON_WAIT = Duration.ofMinutes(1);
+
+    /** The states a landing ends in, as the other server answers them. */
+    private static final Set<String> ENDS = Set.of("landed", "failed", "abandoned");
 
     /**
      * How often the server an app moves to is asked again while it makes ready what the app lands on (a runtime image
@@ -400,6 +414,9 @@ public final class AppMoves {
         private @Nullable String transfer;
         private @Nullable String address;
         private CarriedDatabases.Outgoing databases;
+        private @Nullable String stepSaid;
+        private @Nullable Instant stepSince;
+        private @Nullable String lineShown;
 
         private Run(OperationCall<Row, InstanceOperations.MoveToServerInput> call, InstanceService instances,
                     int appId, String server) {
@@ -591,9 +608,11 @@ public final class AppMoves {
                 this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_transferred")
                     .withArg("server", target).withArg("size", size));
                 String lose = LOSE_LAND_ANSWER.getAndSet(null);
+                Duration patience = patienceFor(Math.addExact(size, this.databases.bytes()));
                 LinkCalls.Answer answer = "unsent".equals(lose) ? null : LinkCalls.transfer(
                     Objects.requireNonNull(this.address), ClusterEndpoints.MOVE_LAND,
-                    Objects.requireNonNull(this.transfer), Map.of("sha256", SecureTokens.sha256Hex(archive)));
+                    Objects.requireNonNull(this.transfer), Map.of("sha256", SecureTokens.sha256Hex(archive),
+                        "patience_ms", patience.toMillis()));
                 if ("dropped".equals(lose) || "stopped".equals(lose)) {
                     answer = null;
                 }
@@ -613,8 +632,7 @@ public final class AppMoves {
                     return answered.body();
                 }
                 // Ordered, or its answer lost on the way: either way the landing is followed there.
-                return follow(name, target, targetToken,
-                    patienceFor(Math.addExact(size, this.databases.bytes())));
+                return follow(name, target, targetToken, patience);
             } catch (IOException | RuntimeException failed) {
                 if (this.leaving && failed instanceof Unsettled) {
                     throw (Unsettled) failed;
@@ -630,23 +648,63 @@ public final class AppMoves {
 
         /**
          * Follows the landing ordered there by short asks, its step shown on this run, until it ended or the
-         * patience ran out. Landed: its answer. Failed: refused in its words, what it made there taken back by it.
-         * Not heard of there (never ordered, or that server restarted since): settled as a lost answer is.
+         * patience ran out, which tells that server to take it back. Landed: its answer. Failed or taken back:
+         * refused in its words, what it made there taken back by it. Not heard of there (never ordered, or that
+         * server restarted since): settled as a lost answer is.
          *
-         * @throws Unsettled when the patience ran out while it still lands there: the settle follows it from here
+         * @throws Unsettled when no word came that nothing of the app is left there: the settle follows it from here
          */
         private @NonNull Map<String, Object> follow(@NonNull String name, @NonNull String target,
                                                     @NonNull String targetToken, @NonNull Duration patience) {
-            String address = Objects.requireNonNull(this.address);
-            String transfer = Objects.requireNonNull(this.transfer);
-            // The step the other server is at, since when (on this server's clock), and the line this run shows.
-            String[] said = {null};
-            Instant[] since = {null};
-            String[] shown = {null};
             Instant until = Now.instant().plus(patience);
             Map<String, Object> ended;
             try {
-                ended = Retry.of(ASKS, Integer.MAX_VALUE).within(patience)
+                ended = asks(name, target, patience, until);
+                if (ended == null) {
+                    ended = abandon(name, target, patience);
+                }
+            } catch (NotHeard unheard) {
+                return settleLost(name, target, targetToken);
+            } catch (Unsettled unsettled) {
+                throw unsettled;
+            } catch (RuntimeException unfollowed) {
+                // Never taken back from here while it may still land there: the settle follows it instead.
+                this.transfer = null;
+                Blast.log("MOVE: the landing of", name, "on", target, "was not followed to its end -",
+                    HohenheimViolations.reasonOf(unfollowed), "; it is settled from here");
+                SETTLES.get().scheduleAt(() -> settleNow(this.appId, 0), Now.instant().plus(ASK_INTERVAL));
+                throw new Unsettled(refused(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_land_unknown")
+                    .withArg("server", target).withArg("name", name)));
+            }
+            // The landing ran there: what it left there is its own to take back, never an abort's.
+            this.transfer = null;
+            Object state = ended.get("state");
+            if ("landed".equals(state)) {
+                return ended;
+            }
+            if ("abandoned".equals(state)) {
+                throw refused(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_landing_abandoned")
+                    .withArg("server", target).withArg("name", name).withArg("waited", patience));
+            }
+            throw refusedBy(ended);
+        }
+
+        /**
+         * Asks the other server how the landing stands every few seconds, its step shown on this run, until it ended
+         * or {@code within} ran out.
+         *
+         * @param until when the move takes itself back, said of a step standing longer than expected; null once it
+         *              was told to
+         * @return the landing's end as that server answers it, null when it still lands
+         * @throws NotHeard when that server knows no landing of this transfer, or ended it saying neither: the record
+         *                  says how it stands
+         */
+        private @Nullable Map<String, Object> asks(@NonNull String name, @NonNull String target,
+                                                   @NonNull Duration within, @Nullable Instant until) throws NotHeard {
+            String address = Objects.requireNonNull(this.address);
+            String transfer = Objects.requireNonNull(this.transfer);
+            try {
+                return Retry.of(ASKS, Integer.MAX_VALUE).within(within)
                     .judgedBy(failure -> failure instanceof StillLanding ? Retry.Verdict.AGAIN : Retry.Verdict.FINAL)
                     .<Map<String, Object>, Unanswered>run(() -> {
                         LinkCalls.Answer asked = LinkCalls.transfer(address, ClusterEndpoints.MOVE_LANDING, transfer,
@@ -657,60 +715,98 @@ public final class AppMoves {
                         }
                         Object state = answered.status() == 200 ? answered.body().get("state") : null;
                         if ("landing".equals(state)) {
-                            Microcopy step = answered.body().get("step") instanceof String line
-                                ? StoredRefusalWords.read(line) : null;
-                            String words = step == null ? null : CmsSupport.resolvedTextOrDefault(step);
-                            if (words != null) {
-                                Long standing = answered.body().get("step_for_ms") instanceof Number number
-                                    ? number.longValue() : null;
-                                Long expected = answered.body().get("step_expected_ms") instanceof Number number
-                                    ? number.longValue() : null;
-                                if (!words.equals(said[0])) {
-                                    said[0] = words;
-                                    since[0] = standing == null ? Now.instant() : Now.instant().minusMillis(standing);
-                                }
-                                // A step standing longer than the other server expects of it, by more than the one
-                                // ask this run sees it at, says so, and until when this run waits for it; a server
-                                // of an earlier build tells no expectation.
-                                Microcopy line = standing != null && expected != null
-                                    && standing > expected + ASK_INTERVAL.toMillis()
-                                    ? HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_landing_late")
-                                        .withArg("step", step).withArg("since", since[0]).withArg("server", target)
-                                        .withArg("until", until)
-                                    : HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_landing_since")
-                                        .withArg("step", step).withArg("since", since[0]);
-                                String text = CmsSupport.resolvedTextOrDefault(line);
-                                if (!text.equals(shown[0])) {
-                                    shown[0] = text;
-                                    this.call.progress().reportProgressMessage(text);
-                                }
-                            }
+                            show(name, target, answered.body(), until);
                             throw new StillLanding();
                         }
-                        if ("landed".equals(state) || "failed".equals(state)) {
+                        if (state instanceof String ending && ENDS.contains(ending)) {
                             return answered.body();
                         }
                         // Not heard of there, or an answer of no state: how it stands is the settle's to say.
                         throw new NotHeard();
                     });
-            } catch (StillLanding | RuntimeException outlasted) {
-                // Never taken back from here while it may still land there: the settle follows it instead.
-                this.transfer = null;
-                Blast.log("MOVE: the landing of", name, "on", target, "was not followed to its end within", patience,
-                    "-", outlasted instanceof StillLanding ? "it still lands" : HohenheimViolations.reasonOf(outlasted),
-                    "; it is settled from here");
-                SETTLES.get().scheduleAt(() -> settleNow(this.appId, 0), Now.instant().plus(ASK_INTERVAL));
-                throw new Unsettled(refused(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_land_unknown")
-                    .withArg("server", target).withArg("name", name)));
+            } catch (StillLanding stillLanding) {
+                return null;
             } catch (Unanswered unheard) {
-                return settleLost(name, target, targetToken);
+                throw new NotHeard();
             }
-            // The landing ran there: what it left there is its own to take back, never an abort's.
+        }
+
+        /**
+         * Shows on this run the step the landing is at and since when: a step standing longer than the other server
+         * expects of it, by more than the one ask this run sees it at, says so and when the move takes itself back; a
+         * server of an earlier build tells no expectation. A landing told to take itself back says that.
+         */
+        private void show(@NonNull String name, @NonNull String target, @NonNull Map<String, Object> answer,
+                          @Nullable Instant until) {
+            Microcopy line;
+            if (Boolean.TRUE.equals(answer.get("abandoning"))) {
+                line = HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_abandoning").withArg("server", target)
+                    .withArg("name", name);
+            } else {
+                Microcopy step = answer.get("step") instanceof String said ? StoredRefusalWords.read(said) : null;
+                String words = step == null ? null : CmsSupport.resolvedTextOrDefault(step);
+                if (words == null) {
+                    return;
+                }
+                Long standing = answer.get("step_for_ms") instanceof Number number ? number.longValue() : null;
+                Long expected = answer.get("step_expected_ms") instanceof Number number ? number.longValue() : null;
+                if (!words.equals(this.stepSaid)) {
+                    this.stepSaid = words;
+                    this.stepSince = standing == null ? Now.instant() : Now.instant().minusMillis(standing);
+                }
+                line = until != null && standing != null && expected != null
+                    && standing > expected + ASK_INTERVAL.toMillis()
+                    ? HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_landing_late").withArg("step", step)
+                        .withArg("since", this.stepSince).withArg("until", until)
+                    : HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_landing_since").withArg("step", step)
+                        .withArg("since", this.stepSince);
+            }
+            String text = CmsSupport.resolvedTextOrDefault(line);
+            if (!text.equals(this.lineShown)) {
+                this.lineShown = text;
+                this.call.progress().reportProgressMessage(text);
+            }
+        }
+
+        /**
+         * Tells the other server, its landing outlasting {@code waited}, to take it back, and follows that a while.
+         *
+         * AIDEV-NOTE: the app starts here again only on that server's word that nothing of it is left there
+         * ({@code abandoned}, or a failure it took back); no word, or no end of it within {@link #ABANDON_WAIT},
+         * keeps it stopped here: two copies of one app running is the one outcome worse than the downtime.
+         *
+         * @return the landing's end as that server answers it
+         * @throws Unsettled when that server did not answer, or did not end the landing yet: the settle follows it
+         * @throws NotHeard  when that server knows no landing of this transfer, or ended it saying neither
+         */
+        private @NonNull Map<String, Object> abandon(@NonNull String name, @NonNull String target,
+                                                     @NonNull Duration waited) throws NotHeard {
+            LinkCalls.Answer told = LinkCalls.transfer(Objects.requireNonNull(this.address),
+                ClusterEndpoints.MOVE_ABORT, Objects.requireNonNull(this.transfer), Map.of());
+            Map<String, Object> ended = null;
+            boolean taking = false;
+            if (told instanceof LinkCalls.Answered answered) {
+                Object state = answered.status() == 200 ? answered.body().get("state") : null;
+                if (state instanceof String ending && ENDS.contains(ending)) {
+                    return answered.body();
+                }
+                if (!"landing".equals(state)) {
+                    throw new NotHeard();
+                }
+                taking = Boolean.TRUE.equals(answered.body().get("abandoning"));
+                ended = asks(name, target, ABANDON_WAIT, null);
+            }
+            if (ended != null) {
+                return ended;
+            }
             this.transfer = null;
-            if (!"landed".equals(ended.get("state"))) {
-                throw refusedBy(ended);
-            }
-            return ended;
+            Blast.log("MOVE: the landing of", name, "on", target, "outlasted", waited, "-",
+                !(told instanceof LinkCalls.Answered) ? "the order to take it back was not answered"
+                : taking ? "it is being taken back" : "it still lands", "; the app stays stopped here");
+            SETTLES.get().scheduleAt(() -> settleNow(this.appId, 0), Now.instant().plus(ASK_INTERVAL));
+            throw new Unsettled(refused(HohenheimMicrocopy.INSTANCE_MIGRATE.of(told instanceof LinkCalls.Answered
+                    ? "move_server_abandon_pending" : "move_server_abandon_unanswered")
+                .withArg("server", target).withArg("name", name).withArg("waited", waited)));
         }
 
         /**

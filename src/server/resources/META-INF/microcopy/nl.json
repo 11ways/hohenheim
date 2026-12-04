@@ -23613,5 +23613,9 @@
   "expected_address_help": {"text": "Het IP-adres dat de eigen naamservers van de naam moeten antwoorden; leeg: elk adres.", "scope": "watched_thing"},
   "thing_enabled_help": {"text": "Of het elke minuut gevraagd wordt.", "scope": "watched_thing"},
   "move_server_landing_since": {"text": "{$step}, sinds {$since :time}", "scope": "instance_migrate"},
-  "move_server_landing_late": {"text": "{$step}, sinds {$since :time}: dat duurt langer dan verwacht. De verhuizing wacht er tot {$until :time} op; daarna blijft de app gestopt en wordt {$server} gevraagd tot die antwoordt.", "scope": "instance_migrate"}
+  "move_server_landing_late": {"text": "{$step}, sinds {$since :time}: dat duurt langer dan verwacht. De verhuizing neemt zichzelf terug om {$until :time}.", "scope": "instance_migrate"},
+  "move_server_abandoning": {"text": "{$server} neemt de aankomst van {$name} terug", "scope": "instance_migrate"},
+  "move_server_landing_abandoned": {"text": "{$server} liet {$name} niet aankomen binnen {$waited :duration style=hours precision=second}, dus nam de verhuizing zichzelf terug: er blijft niets van over op {$server}.", "scope": "instance_migrate"},
+  "move_server_abandon_unanswered": {"text": "{$server} liet {$name} niet aankomen binnen {$waited :duration style=hours precision=second} en antwoordde niet op de opdracht om de aankomst terug te nemen, dus blijft {$name} hier gestopt: een app mag nooit op twee servers draaien. Ze start hier vanzelf opnieuw zodra {$server} antwoordt dat er daar niets meer van over is; tot dan moet u naar {$server} kijken, want die moet deze server opnieuw antwoorden.", "scope": "instance_migrate"},
+  "move_server_abandon_pending": {"text": "{$server} liet {$name} niet aankomen binnen {$waited :duration style=hours precision=second} en kreeg de opdracht de aankomst terug te nemen, maar zei nog niet dat er daar niets meer van over is, dus blijft {$name} hier gestopt: een app mag nooit op twee servers draaien. Ze start hier vanzelf opnieuw zodra {$server} dat zegt; gebeurt dat niet, kijk dan op {$server} wat de aankomst tegenhoudt.", "scope": "instance_migrate"}
 }

@@ -23613,5 +23613,9 @@
   "expected_address_help": {"text": "The IP address the name's own nameservers must answer; empty: any address.", "scope": "watched_thing"},
   "thing_enabled_help": {"text": "Whether it is asked every minute.", "scope": "watched_thing"},
   "move_server_landing_since": {"text": "{$step}, since {$since :time}", "scope": "instance_migrate"},
-  "move_server_landing_late": {"text": "{$step}, since {$since :time}: longer than expected. The move waits for it until {$until :time}; after that the app stays stopped and {$server} is asked until it answers.", "scope": "instance_migrate"}
+  "move_server_landing_late": {"text": "{$step}, since {$since :time}: longer than expected. The move takes itself back at {$until :time}.", "scope": "instance_migrate"},
+  "move_server_abandoning": {"text": "{$server} takes the landing of {$name} back", "scope": "instance_migrate"},
+  "move_server_landing_abandoned": {"text": "{$server} did not land {$name} within {$waited :duration style=hours precision=second}, so the move took itself back: nothing of it is left on {$server}.", "scope": "instance_migrate"},
+  "move_server_abandon_unanswered": {"text": "{$server} did not land {$name} within {$waited :duration style=hours precision=second} and did not answer the order to take it back, so {$name} stays stopped here: one app must never run on two servers. It starts here again by itself once {$server} answers that nothing of it is left there; until then {$server} needs a look, because it must answer this server again.", "scope": "instance_migrate"},
+  "move_server_abandon_pending": {"text": "{$server} did not land {$name} within {$waited :duration style=hours precision=second} and was told to take it back, but did not say yet that nothing of it is left there, so {$name} stays stopped here: one app must never run on two servers. It starts here again by itself once {$server} says so; if it does not, look on {$server} at what holds the landing.", "scope": "instance_migrate"}
 }

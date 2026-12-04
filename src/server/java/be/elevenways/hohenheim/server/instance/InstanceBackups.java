@@ -1072,14 +1072,20 @@ public final class InstanceBackups {
      * Takes back a moved app's record whose landing never finished (a restart in between): as a failed landing takes
      * it back, its code given up, and given back to the leftover it was taken from ({@link #lenderOf}).
      *
+     * AIDEV-NOTE: a take-back that left something at the server keeps the record arriving, under its code, so the
+     * next settle asks it again and never answers that nothing of the app is here while something could start.
+     *
      * @return whether nothing of it stayed
      */
     public boolean abandonArrival(int instanceId) {
         RuntimeException unfinished = new IllegalStateException("the landing of a moved app never finished");
         String code = RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(instanceId));
         String lender = code == null ? null : lenderOf(instanceId);
-        MoveWork.run(instanceId, () -> abandonRestore(instanceId, unfinished));
-        endArrival(instanceId, code, lender, unfinished);
+        boolean[] takenBack = {false};
+        MoveWork.run(instanceId, () -> takenBack[0] = abandonRestore(instanceId, unfinished));
+        if (takenBack[0]) {
+            endArrival(instanceId, code, lender, unfinished);
+        }
         return unfinished.getSuppressed().length == 0;
     }
 
@@ -1344,8 +1350,9 @@ public final class InstanceBackups {
                 }
                 return restored;
             } catch (RuntimeException failed) {
-                abandonRestore(newId, failed);
-                if (moved != null) {
+                // What it made but could not take back keeps the arrival under its code, settled later
+                // (abandonArrival): it never says nothing of the app is here while something could start.
+                if (abandonRestore(newId, failed) && moved != null) {
                     endArrival(newId, moved.code(), taken[0], failed);
                 }
                 throw failed;
@@ -1500,8 +1507,10 @@ public final class InstanceBackups {
      * in error it only offered Restart over a workload that was never whole; the refusal the restore answers with is
      * what says what went wrong. Only when the destroy itself fails (an unreachable daemon) does the record stay, held
      * in error by that destroy, its failure attached to the restore's.
+     *
+     * @return whether all of it was taken back; false when the record stays, its failure added to {@code failure}
      */
-    void abandonRestore(int newId, @NonNull RuntimeException failure) {
+    boolean abandonRestore(int newId, @NonNull RuntimeException failure) {
         Row record = Models.get(InstanceModel.class).findById(newId);
         try {
             this.instances.destroy(newId);
@@ -1518,7 +1527,9 @@ public final class InstanceBackups {
             failure.addSuppressed(cleanupFailed);
             Blast.log("BACKUP: could not take back the record of a failed restore", newId, "-",
                 cleanupFailed.getMessage());
+            return false;
         }
+        return true;
     }
 
     /**

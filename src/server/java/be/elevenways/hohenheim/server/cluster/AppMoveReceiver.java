@@ -84,6 +84,14 @@ import java.util.function.Consumer;
  * its transfer, and keeps its end there for {@link #LIFE}; the source follows it by short asks ({@link #landing}).
  * A restart forgets the transfer: the source's next ask then hears nothing of it and settles from the record.
  *
+ * AIDEV-NOTE: a landing that hangs takes itself back. Its source tells at its order how long it waits ({@code
+ * patience_ms}, AppMoves.patienceFor) and, past it, tells it to ({@link #abort} on an ordered landing): the landing
+ * stops at its next step ({@link Transfer#at}, {@link Transfer#pass}), takes back what it made as a failure does, and
+ * says {@code abandoned} only once nothing of the app is left here that could start; a take-back that left something
+ * ends saying neither, and the record settles it. Every ask of how it stands judges the same patience on this
+ * server's own clock: its source's own asks ({@link #landing}) and, from a source that restarted meanwhile, its
+ * master's ({@link #settled}). Past the step that ends it landed, an abandon is refused: landed is landed.
+ *
  * AIDEV-NOTE: every transfer call names its ticket or transfer as the request's bearer, where a link call names its
  * link key: a server's panel is reached through its own proxy, which takes Hohenheim's own header family off every
  * request (proxy.OwnHeaders), so the credential is never one of that family. It is judged BEFORE a byte of the body
@@ -146,6 +154,14 @@ final class AppMoveReceiver {
     /** Test seam: told before the archive's checksum is judged. */
     static volatile Consumer<Path> checkpointReceived = file -> {
     };
+    /** Test seam: told whether a landing asked to take itself back does so (false: it ended, or passed its landing). */
+    static volatile Consumer<Boolean> checkpointAbandon = taken -> {
+    };
+
+    /** Test seam: told once a landing passed the step from which it ends landed. */
+    static volatile Consumer<Transfer> checkpointPast = transfer -> {
+    };
+
 
     private AppMoveReceiver() {
     }
@@ -200,6 +216,18 @@ final class AppMoveReceiver {
 
         /** When the landing ended, from which its end is kept for {@link #LIFE}. */
         volatile @Nullable Instant endedAt;
+        /** How long its source waits for the landing, as its order told it; null from a source of an earlier build. */
+        @Nullable Duration patience;
+
+        /** Since when the landing is ordered, on this server's monotonic reading; null before it was ordered. */
+        Now.@Nullable Stopwatch orderedSince;
+
+        /** Whether the landing was told to take itself back: it does so at its next step. */
+        boolean abandoning;
+
+        /** Whether the landing passed the step from which it ends landed: no abandon reaches it from then on. */
+        boolean past;
+
 
         private Transfer(Ticket ticket, String ticketText, MoveKeys.Derived keys, Path folder, long size) {
             this.ticket = ticket;
@@ -233,6 +261,11 @@ final class AppMoveReceiver {
                 state.put("step_for_ms", this.stepSince == null ? null
                     : Duration.ofNanos(this.stepSince.elapsedNanos()).toMillis());
                 state.put("step_expected_ms", this.stepExpected == null ? null : this.stepExpected.toMillis());
+                if (this.abandoning) {
+                    state.put("abandoning", true);
+                }
+            } else if (Boolean.TRUE.equals(this.ended.get("abandoned"))) {
+                state.put("state", "abandoned");
             } else if (Boolean.TRUE.equals(this.ended.get("landed"))) {
                 state.putAll(this.ended);
                 state.put("state", "landed");
@@ -246,11 +279,76 @@ final class AppMoveReceiver {
             return state;
         }
 
-        /** Says the step the landing is at now, from now on, and how long it is expected to take at most. */
+        /**
+         * Says the step the landing is at now, from now on, and how long it is expected to take at most.
+         *
+         * @throws Abandoned when the landing was told to take itself back: it ends here, taken back as a failure is
+         */
         synchronized void at(@NonNull Microcopy step, @NonNull Duration expected) {
+            if (this.abandoning) {
+                throw new Abandoned();
+            }
             this.step = step;
             this.stepSince = Now.stopwatch();
             this.stepExpected = expected;
+        }
+
+        /** Orders the landing now, its source waiting for it {@code patience} (null: not told). */
+        synchronized void ordered(@Nullable Duration patience) {
+            this.landing = true;
+            this.patience = patience;
+            this.orderedSince = Now.stopwatch();
+        }
+
+        /**
+         * Passes the step from which the landing ends landed: an abandon told from now on is refused.
+         *
+         * @throws Abandoned when it was told to take itself back before
+         */
+        synchronized void pass() {
+            if (this.abandoning) {
+                throw new Abandoned();
+            }
+            this.past = true;
+        }
+
+        /** @return whether it was told to take itself back */
+        synchronized boolean abandoned() {
+            return this.abandoning;
+        }
+
+        /** @return whether it still lands longer than its source said it waits for it, by this server's clock */
+        synchronized boolean outlasted() {
+            return this.landing && this.ended == null && this.patience != null
+                && this.orderedSince != null
+                && Duration.ofNanos(this.orderedSince.elapsedNanos()).compareTo(this.patience) > 0;
+        }
+
+        /**
+         * Tells a landing that still runs to take itself back at its next step, unless it passed its landing.
+         *
+         * @return how it stands now, as {@link #state} says it
+         */
+        @NonNull Map<String, Object> abandon() {
+            boolean taken;
+            Map<String, Object> state;
+            synchronized (this) {
+                if (this.landing && this.ended == null && !this.past) {
+                    this.abandoning = true;
+                }
+                taken = this.abandoning;
+                state = state();
+            }
+            checkpointAbandon.accept(taken);
+            return state;
+        }
+    }
+
+    /** A landing told to take itself back, ended at its next step: what it made is taken back as a failure's is. */
+    static final class Abandoned extends RuntimeException {
+
+        private Abandoned() {
+            super("the landing was told to take itself back", null, false, false);
         }
     }
 
@@ -472,6 +570,8 @@ final class AppMoveReceiver {
         if (body.refused() != null) {
             return body.refused();
         }
+        Duration patience = body.map().get("patience_ms") instanceof Number millis && millis.longValue() > 0
+            ? Duration.ofMillis(millis.longValue()) : null;
         synchronized (transfer) {
             if (transfer.landing) {
                 return refused(conduit, 409, "landing");
@@ -479,7 +579,7 @@ final class AppMoveReceiver {
             if (transfer.received != transfer.size) {
                 return refused(conduit, 409, "size");
             }
-            transfer.landing = true;
+            transfer.ordered(patience);
             transfer.at(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_landing_checking")
                 .withArg("server", LinkedServers.ownName()).withArg("size", transfer.size),
                 AppMoves.expectedFor(transfer.size));
@@ -502,6 +602,10 @@ final class AppMoveReceiver {
         Transfer transfer = transferOf(credential(conduit));
         if (transfer == null) {
             return refused(conduit, 401, "unknown");
+        }
+        // Past the patience its source told, it takes itself back, as that source orders it once it counted it.
+        if (transfer.outlasted()) {
+            transfer.abandon();
         }
         return new JsonResult<>(transfer.state());
     }
@@ -531,25 +635,43 @@ final class AppMoveReceiver {
             }));
         } catch (IOException | RuntimeException failed) {
             Blast.log("CLUSTER: a move's landing failed -", HohenheimViolations.reasonOf(failed));
-            answer.put("refusal", wordsLine(failed));
+            if (arrivalOf(transfer.ticket.code, transfer.ticket.source) != null) {
+                // What it made here was not all taken back: said neither failed nor abandoned, so its source never
+                // starts the app beside it; the record stays arriving and the settle takes it back (settled).
+                Blast.log("MOVE: the landing that failed here left its record; it is taken back when its source"
+                    + " settles the move");
+            } else if (transfer.abandoned()) {
+                answer.put("abandoned", true);
+            } else {
+                answer.put("refusal", wordsLine(failed));
+            }
         } finally {
             FileTrees.deleteQuietly(transfer.folder);
             transfer.end(answer);
-            Blast.log("MOVE: a landing here ended,", answer.containsKey("refusal") ? "not landed" : "landed");
+            Blast.log("MOVE: a landing here ended,", answer.containsKey("refusal") ? "not landed"
+                : Boolean.TRUE.equals(answer.get("abandoned")) ? "taken back as its source asked"
+                : answer.containsKey("landed") ? "landed" : "unsettled");
         }
     }
 
-    /** Throws away an open transfer and what it received; its credential alone says which, no body is read. */
+    /**
+     * Throws away an open transfer and what it received; told of a landing ordered here, has it take itself back
+     * ({@link Transfer#abandon}) and answers how it stands. Its credential alone says which, no body is read.
+     */
     static @NonNull ActionResult<Object> abort(@NonNull Conduit conduit) {
         Transfer transfer = transferOf(credential(conduit));
         if (transfer == null) {
             return refused(conduit, 401, "unknown");
         }
+        boolean ordered;
         synchronized (transfer) {
-            if (transfer.landing) {
-                return refused(conduit, 409, "landing");
+            ordered = transfer.landing;
+            if (!ordered) {
+                TRANSFERS.values().remove(transfer);
             }
-            TRANSFERS.values().remove(transfer);
+        }
+        if (ordered) {
+            return new JsonResult<>(transfer.abandon());
         }
         FileTrees.deleteQuietly(transfer.folder);
         return new JsonResult<>(Map.of("aborted", true));
@@ -570,6 +692,11 @@ final class AppMoveReceiver {
         for (Transfer transfer : List.copyOf(TRANSFERS.values())) {
             if (!transfer.ticket.code.equals(code) || !transfer.ticket.source.equals(source)) {
                 continue;
+            }
+            // Past the patience its source told, it takes itself back: a source that restarted meanwhile settles
+            // through here.
+            if (transfer.outlasted()) {
+                transfer.abandon();
             }
             synchronized (transfer) {
                 if (transfer.landing && transfer.ended == null) {
@@ -633,6 +760,14 @@ final class AppMoveReceiver {
         return removed;
     }
 
+    /** @return the record here of the app {@code code} still arriving from {@code source}, null for none */
+    private static @Nullable Row arrivalOf(@NonNull String code, @NonNull String source) {
+        String key = RecordCodes.keyOfCode(InstanceModel.MODEL_ID, code);
+        Row app = key == null ? null : Models.get(InstanceModel.class).find().noCache()
+            .where(InstanceModel.ID.eq(Integer.valueOf(key))).first();
+        return app != null && source.equals(app.get(InstanceModel.MOVE_FROM)) ? app : null;
+    }
+
     /** {@link #land}'s body, as the person the master spoke for. */
     private static @NonNull Map<String, Object> landHere(@NonNull Transfer transfer) throws IOException {
         Path work = transfer.folder.resolve("open");
@@ -687,6 +822,9 @@ final class AppMoveReceiver {
                         // Read before the landing's transaction, which must be the last thing here that can fail:
                         // once it committed the app has landed, and a failure after it would take a landed app back.
                         Map<String, Object> host = hostOf(transfer.ticket.serverId);
+                        // From here it ends landed: an abandon told before ends it now, one told after is refused.
+                        transfer.pass();
+                        checkpointPast.accept(transfer);
                         // Its sites and the end of its arrival in one transaction: from here on it has landed.
                         Models.get(InstanceModel.class).getResolvedDatasource().withTransaction(transaction -> {
                             answer.put("left_behind", MovedSites.land(sites, appId,
