@@ -220,6 +220,15 @@ final class LinkCalls {
         return send(request(baseUrl, ClusterEndpoints.MOVE_SETTLE, body, key), toolFetcher());
     }
 
+    /**
+     * @param key the key this server presents to the server it manages
+     * @return the answer of the managed server at {@code baseUrl} to its master's round of checks from outside: what
+     *         it saw, after asking every target at once; it waits a tool call's deadline, past the asks' own
+     */
+    static @NonNull Answer ask(@NonNull String baseUrl, @NonNull String key, @NonNull Map<String, Object> body) {
+        return send(request(baseUrl, ClusterEndpoints.ASK, body, key), toolFetcher());
+    }
+
     private static @NonNull Answer call(@NonNull String baseUrl, @NonNull Endpoint<?> endpoint,
                                         @NonNull Map<String, Object> body, @Nullable String key) {
         return send(request(baseUrl, endpoint, body, key), fetcher());

@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.server.cms.CertificateStates;
 import be.elevenways.hohenheim.server.cms.DatabaseEngineStates;
 import be.elevenways.hohenheim.server.cms.DatabaseStates;
 import be.elevenways.hohenheim.server.cms.SiteStates;
+import be.elevenways.hohenheim.server.outside.CheckRounds;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.typed.Tree;
 import be.elevenways.protoblast.common.typed.TypedFormatException;
@@ -154,6 +155,15 @@ public final class ClusterHandlers {
         });
         ClusterEndpoints.CODES.setHandler(ClusterHandlers::codes);
         ClusterEndpoints.CALL.setHandler(ClusterHandlers::call);
+        // The round of checks from outside asks here only for this server's master, as this server's own work.
+        ClusterEndpoints.ASK.setHandler(conduit -> asMaster(conduit, (master, caller) -> {
+            Map<String, Object> body = bodyOf(conduit);
+            if (body == null) {
+                return refusal(conduit, ZenitRefusalReason.BAD_REQUEST);
+            }
+            return new JsonResult<>(ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.OUTSIDE_CHECKS,
+                () -> CheckRounds.answer(body)));
+        }));
         ClusterEndpoints.RUN.setHandler(ClusterHandlers::run);
         ClusterEndpoints.FRAMES.setHandler(ClusterHandlers::frames);
         ClusterEndpoints.MOVE.setHandler(ClusterHandlers::move);

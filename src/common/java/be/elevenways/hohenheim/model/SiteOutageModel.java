@@ -8,6 +8,8 @@ import be.elevenways.zenit.common.orm.behaviour.HistoryBehaviour;
 import be.elevenways.zenit.common.orm.field.DateTimeField;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.IntegerField;
+import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.orm.field.UuidField;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.ModelRef;
 import be.elevenways.zenit.common.orm.model.Schema;
@@ -17,12 +19,16 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import java.util.Map;
 
 /**
- * What the outage watch of an app's site remembers between its sweeps (SiteOutages): one row per site it saw answering.
+ * What the outage watch remembers between its sweeps (SiteOutages): one OPEN row per thing it watches and saw
+ * answering, and one CLOSED row per outage that was told, kept a year as the history of outages.
  *
  * AIDEV-NOTE: its own table, never columns on the site: a whole-row site save would write stale values back over them
- * (a second alert), and a tenant's site save would be refused for writing columns frozen for tenants. No row means the
- * site was never seen answering, which never alerts; the watch deletes the row of a site it no longer reads, and a
- * site's hard delete takes its row with it (SiteModel's remove cascade).
+ * (a second alert), and a tenant's site save would be refused for writing columns frozen for tenants. No open row
+ * means the thing was never seen answering, which never alerts. An open row holds {@link #OPEN_KEY} (unique, so a
+ * second sweeper's first reading inserts nothing twice: "site:12" for the inside reading of a site, "address:" plus
+ * the address for an own address asked from outside, "thing:" plus the id for a watched thing); a told outage that
+ * ends is CLOSED ({@link #ENDED_AT} set, its open key null) and a fresh open row takes its place. A site's hard
+ * delete takes its rows with it (SiteModel's remove cascade); a watched thing's delete takes its own.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -37,8 +43,40 @@ public class SiteOutageModel extends Model {
 
     public static final IntegerField ID = SCHEMA.addField(IntegerField.builder().name("id").build());
 
-    /** The watched site; unique, so a second sweeper's first reading inserts nothing twice. */
+    /** The watched site; null for a watched thing. */
     public static final IntegerField SITE_ID = SCHEMA.addField(IntegerField.builder().name("site_id").build());
+
+    /** The key of the open row, unique among open rows; null once the row is closed. */
+    public static final StringField OPEN_KEY = SCHEMA.addField(StringField.builder().name("open_key").build());
+
+    /** The watched thing this row is about; null for a site's rows. */
+    public static final UuidField WATCHED_THING_ID = SCHEMA.addField(UuidField.builder("watched_thing_id").build());
+
+    /** The own address asked from outside ("films.example.be", a path after it); null for the inside reading. */
+    public static final StringField ADDRESS = SCHEMA.addField(StringField.builder().name("address").build());
+
+    /** The one family that fails (CheckFamily token) while only it does; null while every family fails or none. */
+    public static final StringField FAMILY = SCHEMA.addField(StringField.builder().name("family").build());
+
+    /** Why it was not answered when the outage was told (CheckFailure token); null for the inside reading. */
+    public static final StringField REASON = SCHEMA.addField(StringField.builder().name("reason").build());
+
+    /** The addresses the name pointed to, or the status answered, when it was told. */
+    public static final StringField DETAIL = SCHEMA.addField(StringField.builder().name("detail").build());
+
+    /** The servers that asked, by name, comma-separated, when it was told. */
+    public static final StringField ASKED_BY = SCHEMA.addField(StringField.builder().name("asked_by").build());
+
+    /** When a told outage ended: the row is history from then on. */
+    public static final DateTimeField ENDED_AT = SCHEMA.addField(DateTimeField.builder().name("ended_at").build());
+
+    /** When the one reminder of a long outage went out; the second once-only latch. */
+    public static final DateTimeField REMINDED_AT = SCHEMA.addField(
+        DateTimeField.builder().name("reminded_at").build());
+
+    /** When a report-in thing last reported in. */
+    public static final DateTimeField REPORTED_AT = SCHEMA.addField(
+        DateTimeField.builder().name("reported_at").build());
 
     /**
      * When the watch first read the site's app answering.

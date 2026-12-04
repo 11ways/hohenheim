@@ -4,8 +4,6 @@ import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.server.auth.BasicCredentials;
 import be.elevenways.hohenheim.server.dns.DnsZoneStore;
 import be.elevenways.hohenheim.server.dns.DynamicDnsService;
-import be.elevenways.zenit.common.conduit.Conduit;
-import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
  * Dynamic DNS: the public dyndns2 update endpoint (/nic/update). The update token
@@ -26,7 +24,10 @@ final class DynamicDnsHandlers {
     static void init() {
         DynamicDnsService service = new DynamicDnsService(DnsZoneStore.INSTANCE);
         HohenheimEndpoints.DYNDNS_UPDATE.setHandler(conduit -> {
-            String token = dyndnsToken(conduit);
+            // Deliberately NO ?token= fallback: a DNS-write credential must never ride the query string (access
+            // and proxy logs, Referer). See the class note above.
+            String token = BasicCredentials.markedToken(conduit.getRequestHeader("Authorization"),
+                DynamicDnsService.TOKEN_MARKER);
             String hostname = conduit.getQueryParam("hostname");
             String myip = conduit.getQueryParam("myip");
             String callerIp = conduit.getRemoteIp();
@@ -34,24 +35,5 @@ final class DynamicDnsHandlers {
             conduit.endWithContentType("text/plain", result.wire());
             return null;
         });
-    }
-
-    /** The update token from HTTP Basic auth (password preferred, username fallback); no query fallback. */
-    private static @Nullable String dyndnsToken(Conduit conduit) {
-        BasicCredentials.Presented presented =
-            BasicCredentials.parseAllowingBareUser(conduit.getRequestHeader("Authorization"));
-        if (presented != null) {
-            // dyndns2 puts the credential in the password; tolerate clients that send it as
-            // the username with an empty password.
-            if (presented.password().startsWith(DynamicDnsService.TOKEN_MARKER)) {
-                return presented.password();
-            }
-            if (presented.username().startsWith(DynamicDnsService.TOKEN_MARKER)) {
-                return presented.username();
-            }
-        }
-        // Deliberately NO ?token= fallback: a DNS-write credential must never ride the query
-        // string (access/proxy logs, Referer). See the class note above.
-        return null;
     }
 }

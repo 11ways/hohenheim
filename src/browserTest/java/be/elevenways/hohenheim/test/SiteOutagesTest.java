@@ -562,9 +562,10 @@ class SiteOutagesTest {
         return Models.get(SiteModel.class).find().withTrashed().noCache().where(SiteModel.ID.eq(siteId)).first();
     }
 
-    /** @return the site's outage row, null while the watch remembers nothing of it */
+    /** @return the site's open outage row (a told outage that ended is kept closed beside it), null for none */
     private static Row outage(int siteId) {
-        return Models.get(SiteOutageModel.class).find().noCache().where(SiteOutageModel.SITE_ID.eq(siteId)).first();
+        return Models.get(SiteOutageModel.class).find().noCache().where(SiteOutageModel.SITE_ID.eq(siteId))
+            .where(SiteOutageModel.OPEN_KEY.isNotNull()).first();
     }
 
     /** @return up_seen_at, down_since and down_alerted_at, in that order, all null without a row */

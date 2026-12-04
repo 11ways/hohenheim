@@ -121,6 +121,27 @@ public final class BasicCredentials {
         }
     }
 
+    /**
+     * The token an {@code Authorization: Basic} header presents, as dyndns2 clients and report-in jobs send one: the
+     * password, or a colon-less or password-less username, whichever starts with the marker.
+     *
+     * AIDEV-NOTE: a credential that only says who calls rides this header and never the URL: a path or query lands in
+     * access logs, proxy logs and the Referer of anything the answer links to.
+     *
+     * @param marker the prefix every token of the caller's kind starts with
+     * @return the token, null when the header presents none of that kind
+     */
+    public static @Nullable String markedToken(@Nullable String authHeader, @NonNull String marker) {
+        Presented presented = parseAllowingBareUser(authHeader);
+        if (presented == null) {
+            return null;
+        }
+        if (presented.password().startsWith(marker)) {
+            return presented.password();
+        }
+        return presented.username().startsWith(marker) ? presented.username() : null;
+    }
+
     /** A decoded basic-auth header. */
     public record Presented(@NonNull String username, @NonNull String password) {
     }

@@ -1,0 +1,71 @@
+package be.elevenways.hohenheim.server.outside;
+
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * One thing a round asks: an own address of an enabled site or a watched thing, with what counts as its answer.
+ *
+ * @param key             its key among every server's targets: its open outage key and its asks source
+ * @param kind            its CheckKinds token
+ * @param name            what a person calls it: its app's name, the thing's name, else its address
+ * @param address         a web address (an URL) for a web ask, a host for the others; null for a report
+ * @param headerValue     the one header's value, held only by the server that owns the thing; never sent
+ * @param owner           the name of the server that serves it or holds it
+ * @param ownerAddresses  that server's declared public addresses, to tell "points elsewhere"; empty when unknown
+ * @param siteId          the site an own address belongs to, on its own server; null for a watched thing
+ * @param thingId         the watched thing; null for an own address
+ * @param reportedAt      when a report-in thing last reported, read by the server that holds it; null elsewhere
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+public record CheckTarget(@NonNull String key, @NonNull String kind, @NonNull String name, @Nullable String address,
+                          @Nullable Integer port, @Nullable Integer expectedStatus, @Nullable String word,
+                          @Nullable String method, @Nullable String headerName, @Nullable String headerValue,
+                          @Nullable String expectedAddress, @Nullable Integer rhythmMinutes,
+                          @Nullable Integer slowMillis, @NonNull String owner, @NonNull List<String> ownerAddresses,
+                          @Nullable Integer siteId, @Nullable UUID thingId, @Nullable Instant reportedAt) {
+
+    public CheckTarget {
+        ownerAddresses = List.copyOf(ownerAddresses);
+    }
+
+    /** @return the key of an own address ("films.example.be" and its path) */
+    public static @NonNull String addressKey(@NonNull String address) {
+        return "address:" + address;
+    }
+
+    /** @return the key of a watched thing */
+    public static @NonNull String thingKey(@NonNull UUID thing) {
+        return "thing:" + thing;
+    }
+
+    /** @return the key of a stream site's public TCP port: a port is its server's, so the key names the server */
+    public static @NonNull String portKey(@NonNull String server, int port) {
+        return "port:" + server + ":" + port;
+    }
+
+    /**
+     * @return the address it is told by in words: the host and path of a web address (no lone "/" after the host),
+     *         the host of the others, the server's first declared address and the port of a stream site's port
+     */
+    public @NonNull String shownAddress() {
+        if (this.address == null) {
+            return this.port != null && !this.ownerAddresses.isEmpty()
+                ? PortCheck.bracketed(this.ownerAddresses.getFirst()) + ":" + this.port : this.name;
+        }
+        int scheme = this.address.indexOf("://");
+        String shown = scheme < 0 ? this.address : this.address.substring(scheme + 3);
+        return shown.indexOf('/') == shown.length() - 1 ? shown.substring(0, shown.length() - 1) : shown;
+    }
+
+    /** @return whether only the server that holds it asks it: what it needs is there alone (a secret, a network) */
+    public boolean askedByOwnerOnly() {
+        CheckKind checkKind = CheckKinds.get(this.kind);
+        return this.headerName != null || checkKind == null || checkKind.askedByOwnerOnly();
+    }
+}

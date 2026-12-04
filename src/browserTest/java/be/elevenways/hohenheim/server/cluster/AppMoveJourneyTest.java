@@ -137,6 +137,7 @@ import org.xbill.DNS.Type;
 import static be.elevenways.hohenheim.server.cluster.ClusterJourneys.after;
 import static be.elevenways.hohenheim.server.cluster.ClusterJourneys.awaitSyncs;
 import static be.elevenways.hohenheim.server.cluster.ClusterJourneys.closedPort;
+import static be.elevenways.hohenheim.server.cluster.ClusterJourneys.link;
 import static be.elevenways.hohenheim.server.cluster.ClusterJourneys.plant;
 import static be.elevenways.hohenheim.server.cluster.ClusterJourneys.settle;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -2403,14 +2404,6 @@ class AppMoveJourneyTest {
     private static Row linkNamed(String name) {
         return LinkedServers.all().stream().filter(row -> name.equals(row.get(LinkedServerModel.NAME))).findFirst()
             .orElseThrow();
-    }
-
-    /** Links the forked server to the master by a join code it offers, under {@code name} at https://{@code host}. */
-    private static void link(String name, String host, ForkedHohenheim fork) throws Exception {
-        String code = after("code ", fork.ask("offer"));
-        OperationPipeline.invoke(OperationRequest.of(LinkedServerParts.ADD, CmsPlacementSurface.ADMIN_ACTION)
-            .caller(TenantConduits.operator())
-            .form(Map.of("name", name, "address", "https://" + host, "join_code", code)));
     }
 
     /** @return the lines of the forked servers' output about moves, for a failed step to name what they said */

@@ -103,7 +103,7 @@ public final class HohenheimMcpModule implements ZenitModule {
         StackFileModel.MODEL_ID,
         RecordScheduleModel.MODEL_ID, RecordScheduleRunModel.MODEL_ID, SiteAuthProviderModel.MODEL_ID,
         SystemTaskHistoryModel.MODEL_ID, DeliveryModel.MODEL_ID, NotificationInboxModel.MODEL_ID,
-        ShareLinkModel.MODEL_ID);
+        ShareLinkModel.MODEL_ID, WatchedThingModel.MODEL_ID);
 
     @Override
     public @NonNull Set<String> initializesAfter() {
@@ -300,6 +300,10 @@ public final class HohenheimMcpModule implements ZenitModule {
             SystemTaskHistoryModel.PROGRESS_MESSAGE));
         // The TV page's links in force, which tv_link_set makes and tv_link_end ends by their codes; never an address.
         made.put(ShareLinkModel.MODEL_ID, TrafficTvLinks.listed());
+        // The things watched elsewhere, which watch_set makes and changes by their codes; never the header's value.
+        made.put(WatchedThingModel.MODEL_ID, RecordSource.of(WatchedThingModel.REF).project(WatchedThingModel.NAME,
+            WatchedThingModel.KIND, WatchedThingModel.ADDRESS, WatchedThingModel.PORT, WatchedThingModel.ENABLED)
+            .search(WatchedThingModel.NAME, WatchedThingModel.ADDRESS));
         made.forEach((model, builder) -> builder.permission(HohenheimSources.ADMIN_ACCESS));
         // The /manage Provisioning tab's own scope: an app's own variables, for whoever may view the app. A secret's
         // value is never projected (a source refuses it); its kind says it is one.

@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.server.task.CleanOrphanCertificates;
 import be.elevenways.hohenheim.server.task.MonitorStacks;
 import be.elevenways.hohenheim.server.task.PollGitSources;
 import be.elevenways.hohenheim.server.task.CheckDnsDelegations;
+import be.elevenways.hohenheim.server.task.CleanOldOutages;
 import be.elevenways.hohenheim.server.task.MirrorDnsPeers;
 import be.elevenways.hohenheim.server.task.ObserveInstanceDisk;
 import be.elevenways.hohenheim.server.task.ObserveInstanceMemory;
@@ -97,6 +98,7 @@ class HohenheimTaskBootstrapTest {
         CheckDnsDelegations.class,
         CheckForeignKeys.class,
         CleanOldInstanceLogs.class,
+        CleanOldOutages.class,
         CleanOrphanCertificates.class,
         MirrorDnsPeers.class,
         MonitorStacks.class,

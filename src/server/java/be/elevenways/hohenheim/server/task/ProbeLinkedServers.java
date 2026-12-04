@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.task;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.outside.CheckRounds;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.task.ScheduleDeclaration;
@@ -51,7 +52,10 @@ public class ProbeLinkedServers extends ScheduledTask {
 
     @Override
     public void executor(TaskContext ctx) {
-        if (LinkedServers.sweep() == 0) {
+        int asked = LinkedServers.sweep();
+        // The round of checks from outside rides the same minute: led here unless this server has a master.
+        int targets = CheckRounds.lead();
+        if (asked == 0 && targets == 0) {
             ctx.reportIdle();
         }
     }

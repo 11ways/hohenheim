@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.server.DataDirectory;
 import be.elevenways.hohenheim.traffic.ActivityModel;
 import be.elevenways.zenit.common.time.OfficeZone;
 import be.elevenways.zenit.traffic.common.TrafficHit;
+import be.elevenways.zenit.traffic.common.TrafficKeeping;
 import be.elevenways.zenit.traffic.server.TrafficLive;
 import be.elevenways.zenit.traffic.server.TrafficStore;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -16,9 +17,9 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
- * Hohenheim's three traffic stores: the proxy's, one source per site plus one for names nobody serves; the DNS
- * server's, one source per zone; the apps', one source per app, fed by its network counters (AppCounters); all under
- * the data path, on the office clock.
+ * Hohenheim's four traffic stores: the proxy's, one source per site plus one for names nobody serves; the DNS
+ * server's, one source per zone; the apps', one source per app, fed by its network counters (AppCounters); the
+ * checks from outside's (asks); all under the data path, on the office clock.
  *
  * AIDEV-NOTE: a store opens at its first hit or read, not at boot, so a role that never sees traffic keeps no files
  * and boot waits for nothing. Counting a hit takes no lock: the open store is read from one volatile slot and checked
@@ -51,14 +52,22 @@ public final class HohenheimTraffic {
 
     /** What a store counts; its key names the store's directory under {@code traffic/}. */
     public enum Counted {
-        WEB("web"),
-        DNS("dns"),
-        APPS("apps");
+        WEB("web", null),
+        DNS("dns", null),
+        APPS("apps", null),
+        /**
+         * The checks from outside (CheckRounds): one source per watched address or thing and one per asker of it,
+         * kept by their own rule so the months table always holds this year and the whole of the last.
+         */
+        ASKS("asks", new TrafficKeeping(2, 31, 25));
 
         private final @NonNull String directory;
+        private final @Nullable TrafficKeeping keeping;
 
-        Counted(@NonNull String directory) {
+        /** @param keeping its own keeping; null keeps what the Traffic setting says */
+        Counted(@NonNull String directory, @Nullable TrafficKeeping keeping) {
             this.directory = directory;
+            this.keeping = keeping;
         }
     }
 
@@ -103,9 +112,13 @@ public final class HohenheimTraffic {
             if (open != null) {
                 retire(open.store());
             }
-            TrafficStore store = TrafficStore.open(TrafficStore.Config.of(
+            TrafficStore.Config settings = TrafficStore.Config.of(
                 dataPath.resolve(Path.of("traffic", counted.directory)), OfficeZone.office(),
-                HohenheimSettings.Traffic.SETTINGS, QUEUE_CAPACITY, counted == Counted.WEB ? LIVE : null));
+                HohenheimSettings.Traffic.SETTINGS, QUEUE_CAPACITY, counted == Counted.WEB ? LIVE : null);
+            TrafficKeeping own = counted.keeping;
+            TrafficStore store = TrafficStore.open(own == null ? settings : new TrafficStore.Config(
+                settings.directory(), settings.zone(), () -> own, settings.flushInterval(), settings.queueCapacity(),
+                settings.live()));
             store.start();
             OPEN.set(counted.ordinal(), new Open(dataPath, store));
             return store;

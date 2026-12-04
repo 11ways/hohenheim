@@ -15,7 +15,16 @@ import be.elevenways.hohenheim.model.ControllerIdentityModel;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.EnvironmentModel;
+import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.SiteOutageModel;
+import be.elevenways.hohenheim.server.notification.Alerts;
+import be.elevenways.hohenheim.test.ApiSupport;
+import be.elevenways.zenit.auth.model.GrantSubjectType;
+import be.elevenways.zenit.auth.server.GrantService;
+import be.elevenways.zenit.notifications.server.NotificationDispatcher;
+import be.elevenways.zenit.notifications.server.NotificationInboxModel;
+import be.elevenways.zenit.notifications.server.Notifications;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceLinkModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -137,6 +146,7 @@ import java.util.Collections;
 import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.Objects;
@@ -337,6 +347,9 @@ final class ForkedHohenheim implements AutoCloseable {
         /** The other server's plain HTTP port. */
         private static int masterPort;
 
+        /** The port its own panel listens on, which an "outside-site" site forwards to. */
+        private static int panelPort;
+
         /** The fake runtime's host "moving-app" makes its apps on: Kuifje's own until "hosting" names another. */
         private static String movingHost = FAKE_HOST;
 
@@ -383,6 +396,7 @@ final class ForkedHohenheim implements AutoCloseable {
             relay.start(stub.serverContext(), masterSilent ? closedPort() : masterPort);
             ZenitHttpServer http = ServerZenitRuntime.createServer(0);
             http.start();
+            panelPort = http.getPort();
             ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.BOOT, () -> {
                 if (freshIdentity) {
                     Db.run(HohenheimDatabase.datasource(), () -> Models.get(ControllerIdentityModel.class).find()
@@ -1265,6 +1279,43 @@ final class ForkedHohenheim implements AutoCloseable {
                 case "codes-follow-up" -> {
                     ClusterCodes.ask();
                     yield "codes-follow-up " + ClusterCodes.awaitIdle(Duration.ofSeconds(30));
+                }
+                // "outside-ready IPV4": a server of the outside checks' journey: its host declares the public IPV4,
+                // an administrator reads its inbox, and its alerts are delivered inline.
+                case "outside-ready" -> {
+                    Row local = Objects.requireNonNull(Models.get(HostModel.class).findById(HostModel.localHostId()));
+                    local.set(HostModel.PUBLIC_IPV4, words[1]);
+                    Models.get(HostModel.class).save(local);
+                    UUID admin = ApiSupport.user("outside-admin@hohenheim.local", "Outside Admin");
+                    GrantService.createDirectGrant(GrantSubjectType.USER, admin, HohenheimSources.ADMIN_ACCESS.value(),
+                        true);
+                    Notifications.install(new NotificationDispatcher(Map.of(), 1, true));
+                    yield "ok";
+                }
+                // "outside-site NAME HOSTNAME": an enabled site at the exact address HOSTNAME whose proxy forwards to
+                // this server's own panel, routed at once: "outside-site <id>".
+                case "outside-site" -> {
+                    Row site = ProxyTestSupport.setupSite("hohenheim:address", words[1],
+                        "outside-" + words[1].toLowerCase(Locale.ROOT),
+                        Map.of("forward_host", "127.0.0.1", "forward_port", panelPort));
+                    ProxyTestSupport.addDomain(site, words[2], "exact", null, false);
+                    ServerMain.getProxyServer().reload();
+                    yield "outside-site " + site.get(SiteModel.ID);
+                }
+                // "resolve HOST IP PORT": HOST resolves to IP for this server's dials, which reach the loopback PORT.
+                case "resolve" -> {
+                    OutboundFixture.routeResolved(words[1], InetAddress.ofLiteral(words[2]),
+                        Integer.parseInt(words[3]));
+                    yield "ok";
+                }
+                // "outside-item EVENT KEY": "item <title>|<body>" of the administrator's inbox item of the event about
+                // the outside target KEY, in English; "item none" while none was told.
+                case "outside-item" -> {
+                    Row item = Models.get(NotificationInboxModel.class).find().noCache()
+                        .where(NotificationInboxModel.REPEAT_KEY.eq(words[1] + ":"
+                            + Alerts.about(SiteOutageModel.MODEL_ID, words[2]))).first();
+                    yield item == null ? "item none" : "item " + item.get(NotificationInboxModel.TITLE) + "|"
+                        + item.get(NotificationInboxModel.BODY);
                 }
                 default -> "unknown " + command;
             };

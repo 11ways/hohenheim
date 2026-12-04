@@ -146,6 +146,12 @@ public class HohenheimEndpoints {
             .keyBy(RateLimitPolicy.KeyBy.IP)
             .named("hh_dyndns");
 
+    // A job reports in a few times an hour at most; keyed per IP so nobody grinds tokens.
+    private static final RateLimitPolicy REPORT_IN_LIMIT =
+        RateLimitPolicy.of(30, Duration.ofMinutes(1))
+            .keyBy(RateLimitPolicy.KeyBy.IP)
+            .named("hh_report_in");
+
     // --- Tenant instance surface: a container start pulls images and burns host CPU,
     //     a backup/snapshot moves gigabytes, and a create provisions a workload. Every
     //     one of them is a resource-amplification lever in tenant hands, so each rides
@@ -1557,6 +1563,21 @@ public class HohenheimEndpoints {
             .addStatic("nic").addDelimiter().addStatic("update").build())
         .authenticatesItself()
         .rateLimit(DYNDNS_LIMIT)
+        .build();
+
+    /**
+     * A watched thing reports in by itself when its job is done: the token in HTTP Basic auth names it (ReportIns), as
+     * a dyndns2 client presents its token, never in the path or query; GET for a cron line or a router, POST for
+     * anything that only posts.
+     */
+    public static final Endpoint<Object> REPORT_IN = Endpoint.<Object>builder()
+        .identifier(HohenheimIds.id("report_in"))
+        .addRoute(EndpointRoute.builder().setMethod(HttpMethod.GET)
+            .addStatic("api").addDelimiter().addStatic("report-in").build())
+        .addRoute(EndpointRoute.builder().setMethod(HttpMethod.POST)
+            .addStatic("api").addDelimiter().addStatic("report-in").build())
+        .authenticatesItself()
+        .rateLimit(REPORT_IN_LIMIT)
         .build();
 
     // --- Health check ---

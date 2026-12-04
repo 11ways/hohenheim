@@ -1,8 +1,16 @@
 package be.elevenways.hohenheim.migration;
 
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.ColumnType;
 import be.elevenways.zenit.common.orm.generation.StoredGenerations;
 import be.elevenways.zenit.common.orm.migration.ForeignKeyAction;
+import be.elevenways.zenit.common.orm.datasource.Datasource;
+import be.elevenways.zenit.common.orm.datasource.Db;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.DateTimeField;
+import be.elevenways.zenit.common.orm.field.IntegerField;
+import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.orm.migration.FrozenModel;
 import be.elevenways.zenit.common.orm.migration.M001_ZenitBaseline;
 import be.elevenways.zenit.common.orm.migration.MigrationBuilder;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -21,11 +29,23 @@ import java.util.List;
  * shared kind of its
  * own whose generation is born here, which is why the migration runs outside one transaction after core's baseline
  * (StoredGenerations); a new table, so nothing stored changes, and down() unbirths the kind and drops the table.
+ * Checks from outside (2026-12-04, K4): the things a person watches that are no site (watched_things), and
+ * site_outages becomes the history of outages: a row per open watch (open_key, unique among open rows, null on a
+ * closed one) and one closed row per told outage (ended_at), with the family, reason, detail and askers it was told
+ * with, the reminder's once-only stamp and a report-in thing's last report; site_id turns nullable (a watched thing's
+ * rows name none) and loses its uniqueness (a site keeps its closed outages). Every existing row is an open inside
+ * reading and gets its key in a data step. A linked master keeps the watched things, so their generation is born here
+ * too. Its down() deletes the closed
+ * rows and those of watched things first, so site_id can be required and unique again, then undoes the rest in
+ * reverse.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
  */
 public final class M023_KeptDatabases extends HohenheimMigration {
+
+    /** The watched things' kind, as its model id stands when this migration was written. */
+    private static final String WATCHED_THING = "hohenheim:watched_thing";
 
     public M023_KeptDatabases() {
         // Not in one transaction and after core's baseline, as a shared kind's birth step asks (StoredGenerations).
@@ -62,14 +82,108 @@ public final class M023_KeptDatabases extends HohenheimMigration {
             table.unique("server_drives_identity", List.of("server_id", "identity"));
         });
         StoredGenerations.birthStep(builder, "hohenheim:server_drive");
+        // Checks from outside (2026-12-04, K4).
+        builder.createTable("watched_things", table -> {
+            table.addColumn("id", ColumnType.UUID, column -> column.primaryKey());
+            table.addColumn("name", ColumnType.STRING, column -> column.nullable(true).maxLength(100));
+            table.addColumn("kind", ColumnType.STRING, column -> column.nullable(false).maxLength(32));
+            table.addColumn("address", ColumnType.STRING, column -> column.nullable(true).maxLength(2048));
+            table.addColumn("port", ColumnType.INTEGER, column -> column.nullable(true));
+            table.addColumn("expected_status", ColumnType.INTEGER, column -> column.nullable(true));
+            table.addColumn("word", ColumnType.STRING, column -> column.nullable(true).maxLength(200));
+            table.addColumn("method", ColumnType.STRING, column -> column.nullable(true).maxLength(8));
+            table.addColumn("header_name", ColumnType.STRING, column -> column.nullable(true).maxLength(100));
+            table.addColumn("header_value", ColumnType.TEXT, column -> column.nullable(true));
+            table.addColumn("slow_millis", ColumnType.INTEGER, column -> column.nullable(true));
+            table.addColumn("expected_address", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
+            table.addColumn("rhythm_minutes", ColumnType.INTEGER, column -> column.nullable(true));
+            table.addColumn("report_digest", ColumnType.STRING, column -> column.nullable(true).maxLength(128));
+            table.addColumn("enabled", ColumnType.BOOLEAN, column -> column.nullable(false).defaultValue(true));
+            table.addColumn("created_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("updated_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.unique("watched_things_report_digest_unique", List.of("report_digest"));
+        });
+        builder.alterTable("site_outages", table -> {
+            table.dropIndex("site_outages_site_id_unique");
+            table.changeColumn("site_id", ColumnType.INTEGER, column -> column.nullable(true));
+            table.addColumn("open_key", ColumnType.STRING, column -> column.nullable(true).maxLength(2100));
+            table.addColumn("watched_thing_id", ColumnType.UUID, column -> column.nullable(true));
+            table.addColumn("address", ColumnType.STRING, column -> column.nullable(true).maxLength(2048));
+            table.addColumn("family", ColumnType.STRING, column -> column.nullable(true).maxLength(8));
+            table.addColumn("reason", ColumnType.STRING, column -> column.nullable(true).maxLength(32));
+            table.addColumn("detail", ColumnType.STRING, column -> column.nullable(true).maxLength(512));
+            table.addColumn("asked_by", ColumnType.STRING, column -> column.nullable(true).maxLength(512));
+            table.addColumn("ended_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("reminded_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("reported_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.unique("site_outages_open_key_unique", List.of("open_key"));
+            table.addIndex("site_outages_ended_at_index", List.of("ended_at"));
+        });
+        builder.data("give every outage row the key of the open inside reading it is", "1",
+            M023_KeptDatabases::keyOpenRows);
+        StoredGenerations.birthStep(builder, WATCHED_THING);
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // Checks from outside (2026-12-04, K4).
+        StoredGenerations.unbirthStep(builder, WATCHED_THING);
+        builder.data("drop the closed outage rows and those of watched things before site_id is unique again", "1",
+            M023_KeptDatabases::dropHistory);
+        builder.alterTable("site_outages", table -> {
+            table.dropIndex("site_outages_ended_at_index");
+            table.dropIndex("site_outages_open_key_unique");
+            table.dropColumn("reported_at");
+            table.dropColumn("reminded_at");
+            table.dropColumn("ended_at");
+            table.dropColumn("asked_by");
+            table.dropColumn("detail");
+            table.dropColumn("reason");
+            table.dropColumn("family");
+            table.dropColumn("address");
+            table.dropColumn("watched_thing_id");
+            table.dropColumn("open_key");
+            table.changeColumn("site_id", ColumnType.INTEGER, column -> column.nullable(false));
+            table.unique("site_outages_site_id_unique", List.of("site_id"));
+        });
+        builder.dropTable("watched_things");
         // The drives of a server (lane px-pool, 2026-12-04).
         StoredGenerations.unbirthStep(builder, "hohenheim:server_drive");
         builder.dropTable("server_drives");
         // A database kept with the app a move took out of service is in the trash with it (2026-12-04).
         builder.alterTable("managed_databases", table -> table.dropColumn("deleted_at"));
+    }
+
+    /** Each existing outage row is the open inside reading of its site: its key says so. */
+    private static void keyOpenRows(@NonNull Datasource datasource) {
+        Db.run(datasource, () -> {
+            IntegerField id = IntegerField.builder().name("id").build();
+            IntegerField siteId = IntegerField.builder().name("site_id").build();
+            StringField openKey = StringField.builder().name("open_key").build();
+            DateTimeField updatedAt = DateTimeField.builder().name("updated_at").build();
+            FrozenModel outages = new FrozenModel("site_outages", id, siteId, openKey, updatedAt);
+            for (Row row : outages.find().where(openKey.isNull()).all()) {
+                outages.find().where(id.eq(row.get(id))).assign(openKey, "site:" + row.get(siteId))
+                    .assign(updatedAt, Now.instant()).updateAll();
+            }
+        });
+    }
+
+    /** Leaves only open outage rows of sites, one per site, as M004's table held them. */
+    private static void dropHistory(@NonNull Datasource datasource) {
+        Db.run(datasource, () -> {
+            IntegerField id = IntegerField.builder().name("id").build();
+            IntegerField siteId = IntegerField.builder().name("site_id").build();
+            StringField openKey = StringField.builder().name("open_key").build();
+            FrozenModel outages = new FrozenModel("site_outages", id, siteId, openKey);
+            for (Row row : outages.find().all()) {
+                String key = row.get(openKey);
+                if (key != null && !key.startsWith("site:")) {
+                    outages.find().where(id.eq(row.get(id))).delete();
+                }
+            }
+            outages.find().where(siteId.isNull()).delete();
+            outages.find().where(openKey.isNull()).delete();
+        });
     }
 }

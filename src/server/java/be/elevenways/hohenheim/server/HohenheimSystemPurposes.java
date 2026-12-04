@@ -63,6 +63,10 @@ public final class HohenheimSystemPurposes {
      */
     public static final @NonNull SystemPurpose APP_MOVE_SETTLE = SystemPurpose.declare(
         HohenheimIds.id("app_move_settle"), HohenheimSources.ADMIN_ACCESS);
+    /** The checks from outside: a round's asks and the outages they move on, led here or asked by the master. */
+    public static final @NonNull SystemPurpose OUTSIDE_CHECKS = declare("outside_checks");
+    /** A watched thing reporting in at its route: its token was the gate. */
+    public static final @NonNull SystemPurpose REPORT_IN = declare("report_in");
 
     private HohenheimSystemPurposes() {
     }

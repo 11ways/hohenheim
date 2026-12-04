@@ -1185,6 +1185,10 @@ public class HohenheimSettings {
         /** Explicit operator opt-in for linked servers whose address is on a private network. */
         public static final Consumer ALLOW_PRIVATE_NETWORKS = PrivateNetworkOptIn.consumer(
             HohenheimIds.id("cluster_private_networks"), "hohenheim.cluster.allow_private_networks");
+
+        /** Explicit operator opt-in for watched things on a private network this host reaches (a NAS at home). */
+        public static final Consumer CHECKS_PRIVATE_NETWORKS = PrivateNetworkOptIn.consumer(
+            HohenheimIds.id("checks_private_networks"), "hohenheim.cluster.checks_private_networks");
     }
 
     // --- Per-owner consumption caps (the reservation ledger's policy side) ---

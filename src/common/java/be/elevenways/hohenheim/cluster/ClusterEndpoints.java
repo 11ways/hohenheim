@@ -195,6 +195,18 @@ public final class ClusterEndpoints {
      */
     public static final Endpoint<Object> MOVE_SETTLE = moveStep("settle");
 
+    /**
+     * A master has this server ask what it lists from outside and answers what it saw, or hands it the round's
+     * verdicts of its own addresses and things: only its master may.
+     */
+    public static final Endpoint<Object> ASK = Endpoint.<Object>builder()
+        .identifier(HohenheimIds.id("cluster_ask"))
+        .addRoute(EndpointRoute.builder().setMethod(HttpMethod.POST)
+            .addStatic("api").addDelimiter().addStatic("cluster").addDelimiter().addStatic("ask").build())
+        .authenticatesItself()
+        .rateLimit(LINK_LIMIT)
+        .build();
+
     private static Endpoint<Object> moveStep(String step) {
         return Endpoint.<Object>builder()
             .identifier(HohenheimIds.id("cluster_move_" + step))

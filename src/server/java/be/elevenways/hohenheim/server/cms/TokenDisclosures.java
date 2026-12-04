@@ -50,6 +50,9 @@ final class TokenDisclosures {
     /** A link the panel's Make a link made, on the same tab, once; keyed by the path's access list. */
     static final TokenDisclosures SIGNED_LINKS = new TokenDisclosures("hohenheim.signed_link");
 
+    /** A report-in thing's address, for its watch form; a new token replaces every unread one. */
+    static final TokenDisclosures REPORT_INS = new TokenDisclosures("hohenheim.report_in");
+
     private final @NonNull String place;
 
     private TokenDisclosures(@NonNull String place) {

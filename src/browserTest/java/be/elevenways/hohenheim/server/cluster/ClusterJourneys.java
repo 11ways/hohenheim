@@ -2,17 +2,21 @@ package be.elevenways.hohenheim.server.cluster;
 
 import be.elevenways.hohenheim.cluster.LinkRole;
 import be.elevenways.hohenheim.model.LinkedServerModel;
+import be.elevenways.hohenheim.server.cms.LinkedServerParts;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.test.TestSessions;
+import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.session.SessionToken;
 import be.elevenways.zenit.server.http.SessionCookies;
+import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.security.SecureTokens;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
@@ -23,6 +27,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -97,5 +102,13 @@ final class ClusterJourneys {
         try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             return socket.getLocalPort();
         }
+    }
+
+    /** Links the forked server to the master by a join code it offers, under {@code name} at https://{@code host}. */
+    static void link(@NonNull String name, @NonNull String host, @NonNull ForkedHohenheim fork) throws Exception {
+        String code = after("code ", fork.ask("offer"));
+        OperationPipeline.invoke(OperationRequest.of(LinkedServerParts.ADD, CmsPlacementSurface.ADMIN_ACTION)
+            .caller(TenantConduits.operator())
+            .form(Map.of("name", name, "address", "https://" + host, "join_code", code)));
     }
 }

@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.cluster.LinkFailure;
 import be.elevenways.hohenheim.cluster.LinkState;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.outside.CheckRounds;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -22,7 +23,8 @@ import static be.elevenways.hohenheim.server.cms.AttentionItems.item;
 /**
  * The linked servers' attention items: one per linked server that does not answer or refuses this server past the
  * outage grace (the moment its alert was sent), is another server than the one that joined, runs another version or
- * was restored to an earlier state.
+ * was restored to an earlier state; and one per asking server the last round of checks from outside found reaching
+ * nothing outside itself.
  *
  * AIDEV-NOTE: role-free like the link itself; it reads the state the probe and the sync stored and calls nobody.
  *
@@ -54,6 +56,23 @@ public final class ClusterAttention {
                     .withArg("since", Objects.requireNonNullElse(state == LinkState.NOT_ANSWERING
                         ? LinkState.silentSince(row) : row.get(LinkedServerModel.FAILING_SINCE), Instant.EPOCH)),
                 failure == null ? null : failure.label(),
+                CmsRoutes.list(ADMIN, HohenheimSlugs.SERVERS),
+                HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_linked_servers")));
+        }
+    }
+
+    /**
+     * Adds one item per asking server the last round of checks from outside heard nothing back from, over every
+     * family it asked: its asks count for nothing until it sees out again (CheckRounds).
+     *
+     * AIDEV-NOTE: the leader's own memory of its last round, so the item is on the server that leads (the master, or a
+     * server linked to nothing) and gone a minute after the asker sees out again, or after a restart until a round.
+     */
+    public static void blindAskers(@NonNull List<AttentionItem> items) {
+        for (String asker : CheckRounds.blindAskers()) {
+            items.add(item(AttentionSeverity.WARNING, "server",
+                HohenheimMicrocopy.ATTENTION_TITLE.of("outside_asker_blind").withArg("name", asker),
+                HohenheimMicrocopy.ATTENTION_DETAIL.of("outside_asker_blind"),
                 CmsRoutes.list(ADMIN, HohenheimSlugs.SERVERS),
                 HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_linked_servers")));
         }

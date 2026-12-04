@@ -7,6 +7,11 @@ import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.SiteOutageModel;
 import be.elevenways.hohenheim.server.application.ApplicationUpstreams;
 import be.elevenways.hohenheim.server.cms.AppStates;
+import be.elevenways.hohenheim.server.outside.CheckFamily;
+import be.elevenways.hohenheim.server.outside.CheckKind;
+import be.elevenways.hohenheim.server.outside.CheckKinds;
+import be.elevenways.hohenheim.server.outside.CheckRule;
+import be.elevenways.hohenheim.server.outside.CheckTarget;
 import be.elevenways.hohenheim.server.proxy.SiteDispatcher;
 import be.elevenways.hohenheim.server.sitetype.SiteAvailability;
 import be.elevenways.hohenheim.server.upstream.kinds.InstanceUpstreamKind;
@@ -29,6 +34,8 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
 
 /**
  * The outage watch of the sites apps serve: one "stopped answering" alert when an app that was seen answering has not
@@ -56,6 +63,14 @@ import java.util.Map;
  * and the address too when the app serves more than one site, so two sites of one app never read the same. Two
  * proxies over one database read their own dispatcher and may disagree; the latches keep each message single, out of
  * scope beyond that.
+ * AIDEV-NOTE: a SECOND reading feeds the same latch ({@link #outside}): what a round of checks from outside judged
+ * of an own address or a watched thing (CheckRule), one open row per address or thing beside the site's inside one,
+ * the same two events, and the outside alert only for the gap: an address whose app's inside reading is not UP is
+ * left to the inside reading, so an app that is down, stopped or deploying alerts once, as before. A told outage is
+ * CLOSED when it ends (ended_at, its open key given up) and a fresh open row takes its place, so site_outages is the
+ * history of outages; a long one reminds once, a day in (reminded_at), and a rise from one family failing to nothing
+ * answering alerts once more.
+ *
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -96,7 +111,8 @@ public final class SiteOutages {
             .where(SiteModel.ENABLED.eq(true))
             .all();
         Map<Integer, Row> outages = new LinkedHashMap<>();
-        for (Row outage : Models.get(SiteOutageModel.class).find().all()) {
+        for (Row outage : Models.get(SiteOutageModel.class).find().noCache()
+                .where(SiteOutageModel.OPEN_KEY.startsWith(INSIDE)).all()) {
             outages.put(outage.get(SiteOutageModel.SITE_ID), outage);
         }
         Map<Integer, Row> applications = SiteAvailability.applicationsOf(sites);
@@ -186,11 +202,43 @@ public final class SiteOutages {
 
     /** The first UP reading of a site: its row, inserted once whoever else read the same. */
     private static void seenAnswering(@NonNull Row site, @NonNull Instant now) {
+        opened(INSIDE + site.get(SiteModel.ID), site.get(SiteModel.ID), null, null, now, null);
+    }
+
+    /**
+     * Inserts the open row of a key, once whoever else read the same, seen answering at {@code upSeen}.
+     *
+     * @param reported when a report-in thing last reported, carried over from the row it follows; null for none
+     */
+    private static void opened(@NonNull String key, @Nullable Integer siteId, @Nullable UUID thing,
+                               @Nullable String address, @NonNull Instant upSeen, @Nullable Instant reported) {
         SiteOutageModel outages = Models.get(SiteOutageModel.class);
         Row outage = outages.createEmptyRow();
-        outage.set(SiteOutageModel.SITE_ID, site.get(SiteModel.ID));
-        outage.set(SiteOutageModel.UP_SEEN_AT, now);
-        outages.insertAllIfAbsent(List.of(outage), SiteOutageModel.SITE_ID);
+        outage.set(SiteOutageModel.OPEN_KEY, key);
+        outage.set(SiteOutageModel.SITE_ID, siteId);
+        outage.set(SiteOutageModel.WATCHED_THING_ID, thing);
+        outage.set(SiteOutageModel.ADDRESS, address);
+        outage.set(SiteOutageModel.UP_SEEN_AT, upSeen);
+        outage.set(SiteOutageModel.REPORTED_AT, reported);
+        outages.insertAllIfAbsent(List.of(outage), SiteOutageModel.OPEN_KEY);
+    }
+
+    /**
+     * Closes a told outage that ended and opens its key again, seen answering: the closed row is its history. A
+     * report-in thing's last report moves to the new open row, so a silence right after it is noticed.
+     *
+     * @return whether this sweeper closed it; another one did when not
+     */
+    private static boolean closed(@NonNull Row outage, @NonNull Instant now) {
+        String key = outage.get(SiteOutageModel.OPEN_KEY);
+        // Only an open row closes: a second sweeper that read it open before the first closed it finds it ended.
+        if (key == null || asRead(outage).and(SiteOutageModel.ENDED_AT.isNull()).assign(SiteOutageModel.ENDED_AT, now)
+                .assign(SiteOutageModel.OPEN_KEY, null).updateAll() == 0) {
+            return false;
+        }
+        opened(key, outage.get(SiteOutageModel.SITE_ID), outage.get(SiteOutageModel.WATCHED_THING_ID),
+            outage.get(SiteOutageModel.ADDRESS), now, outage.get(SiteOutageModel.REPORTED_AT));
+        return true;
     }
 
     /** An UP reading inside an alerted outage: the first one starts a run, the second in a row ends the outage. */
@@ -200,9 +248,7 @@ public final class SiteOutages {
             asRead(outage).assign(SiteOutageModel.UP_SEEN_AT, now).updateAll();
             return;
         }
-        int won = asRead(outage)
-            .assign(SiteOutageModel.DOWN_SINCE, null).assign(SiteOutageModel.DOWN_ALERTED_AT, null).updateAll();
-        if (won == 0) {
+        if (!closed(outage, now)) {
             return;
         }
         // The app's verdict on its master's Apps list turned with it: tell the master once this commits, not at its
@@ -291,5 +337,231 @@ public final class SiteOutages {
     private static @NonNull QueryBuilder<Row> asRead(@NonNull Row outage) {
         return write(outage).and(SiteOutageModel.UP_SEEN_AT.asRead(outage))
             .and(SiteOutageModel.DOWN_SINCE.asRead(outage)).and(SiteOutageModel.DOWN_ALERTED_AT.asRead(outage));
+    }
+
+    // --- The second reading: checks from outside ---
+
+    /** The prefix of the open key of a site's inside reading. */
+    private static final String INSIDE = "site:";
+
+    /** How long an outage lasts before its one reminder. */
+    public static final Duration REMIND_AFTER = Duration.ofDays(1);
+
+    /**
+     * Moves the outage of each of this server's own targets on by the round's verdict of it, in a fixed number of
+     * statements whatever their number (the open rows; the sites, apps and their readings for the gap rule), plus one
+     * write per target whose state turned.
+     *
+     * @param own        this server's own targets of the round
+     * @param verdicts   the round's verdicts; one of a target not among {@code own} is ignored
+     * @param dispatcher the running proxy's dispatcher, whose verdict an app site's inside reading takes
+     */
+    public static void outside(@NonNull List<CheckTarget> own, @NonNull List<CheckRule.Verdict> verdicts,
+                               @Nullable SiteDispatcher dispatcher) {
+        Instant now = Now.instant();
+        Map<String, CheckTarget> targets = new HashMap<>();
+        List<Integer> siteIds = new ArrayList<>();
+        for (CheckTarget target : own) {
+            targets.put(target.key(), target);
+            if (target.siteId() != null) {
+                siteIds.add(target.siteId());
+            }
+        }
+        Map<String, Row> open = new HashMap<>();
+        for (Row outage : Models.get(SiteOutageModel.class).find().noCache()
+                .where(SiteOutageModel.OPEN_KEY.isNotNull()).all()) {
+            open.put(outage.get(SiteOutageModel.OPEN_KEY), outage);
+        }
+        Map<Integer, SiteAvailability> inside = Map.of();
+        if (!siteIds.isEmpty()) {
+            List<Row> sites = Models.get(SiteModel.class).find().where(SiteModel.ID.in(siteIds)).all();
+            inside = SiteAvailability.of(sites, SiteAvailability.applicationsOf(sites), dispatcher);
+        }
+        for (CheckRule.Verdict verdict : verdicts) {
+            CheckTarget target = targets.get(verdict.key());
+            if (target == null) {
+                continue;
+            }
+            // The gap rule: an app that is not up inside is its inside reading's to tell, once.
+            SiteAvailability reading = target.siteId() == null ? null : inside.get(target.siteId());
+            if (reading != null && reading != SiteAvailability.UP) {
+                continue;
+            }
+            try {
+                outsideStep(target, open.get(target.key()), verdict, now);
+            } catch (RuntimeException failed) {
+                // One target must never end the round for the rest.
+                Blast.log("SITE OUTAGES: could not judge", target.key(), "-", failed.getMessage());
+            }
+        }
+    }
+
+    /** One target's move by its verdict and the open row it was read with (null: never seen answering). */
+    private static void outsideStep(@NonNull CheckTarget target, @Nullable Row outage,
+                                    CheckRule.@NonNull Verdict verdict, @NonNull Instant now) {
+        Instant upSeen = outage == null ? null : outage.get(SiteOutageModel.UP_SEEN_AT);
+        Instant downSince = outage == null ? null : outage.get(SiteOutageModel.DOWN_SINCE);
+        Instant alerted = outage == null ? null : outage.get(SiteOutageModel.DOWN_ALERTED_AT);
+        switch (verdict.state()) {
+            case UNASKED, UNDECIDED -> {
+            }
+            case ANSWERS -> {
+                if (outage == null) {
+                    opened(target.key(), target.siteId(), target.thingId(),
+                        target.siteId() == null ? null : target.shownAddress(), now, null);
+                } else if (alerted != null) {
+                    outsideAnswered(target, outage, upSeen, downSince, now);
+                } else if (downSince != null) {
+                    // Guarded by the start it read: a second sweeper's older answer never clears a newer outage.
+                    unalerted(outage).and(SiteOutageModel.DOWN_SINCE.asRead(outage))
+                        .assign(SiteOutageModel.DOWN_SINCE, null).assign(SiteOutageModel.FAMILY, null).updateAll();
+                }
+            }
+            case FAMILY_FAILS, NOTHING_ANSWERS -> {
+                if (outage == null || upSeen == null) {
+                    return;
+                }
+                String family = verdict.family() == null ? null : verdict.family().token();
+                if (downSince == null) {
+                    unalerted(outage).and(SiteOutageModel.DOWN_SINCE.isNull()).assign(SiteOutageModel.DOWN_SINCE, now)
+                        .assign(SiteOutageModel.FAMILY, family).updateAll();
+                } else if (alerted != null) {
+                    stillDown(target, outage, verdict, upSeen, downSince, now);
+                } else if (Duration.between(downSince, now).compareTo(Alerts.DOWN_AFTER) >= 0) {
+                    int won = asRead(outage).assign(SiteOutageModel.DOWN_ALERTED_AT, now)
+                        .assign(SiteOutageModel.FAMILY, family)
+                        .assign(SiteOutageModel.REASON, verdict.reason() == null ? null : verdict.reason().token())
+                        .assign(SiteOutageModel.DETAIL, verdict.detail())
+                        .assign(SiteOutageModel.ASKED_BY, String.join(", ", verdict.askers())).updateAll();
+                    if (won > 0) {
+                        Alerts.trySend(NotificationEvents.SITE_DOWN, aboutOutside(target),
+                            kindOf(target).down(target, verdict.family()), downBody(target, verdict, downSince));
+                    }
+                } else if (!Objects.equals(family, outage.get(SiteOutageModel.FAMILY))) {
+                    unalerted(outage).assign(SiteOutageModel.FAMILY, family).updateAll();
+                }
+            }
+        }
+    }
+
+    /**
+     * A failing round inside a told outage: it breaks a run of answers, a rise from one family to nothing answering
+     * is told once more, and a day in the one reminder goes out; one guarded statement for all of it.
+     */
+    private static void stillDown(@NonNull CheckTarget target, @NonNull Row outage, CheckRule.@NonNull Verdict verdict,
+                                  @NonNull Instant upSeen, @NonNull Instant downSince, @NonNull Instant now) {
+        boolean breaks = upSeen.isAfter(downSince);
+        boolean rises = outage.get(SiteOutageModel.FAMILY) != null && verdict.state() == CheckRule.State.NOTHING_ANSWERS;
+        boolean reminds = outage.get(SiteOutageModel.REMINDED_AT) == null
+            && Duration.between(downSince, now).compareTo(REMIND_AFTER) >= 0;
+        if (!breaks && !rises && !reminds) {
+            return;
+        }
+        QueryBuilder<Row> update = asRead(outage).and(SiteOutageModel.FAMILY.asRead(outage))
+            .and(SiteOutageModel.REMINDED_AT.asRead(outage));
+        if (breaks) {
+            update = update.assign(SiteOutageModel.UP_SEEN_AT, downSince);
+        }
+        if (rises) {
+            update = update.assign(SiteOutageModel.FAMILY, null)
+                .assign(SiteOutageModel.REASON, verdict.reason() == null ? null : verdict.reason().token())
+                .assign(SiteOutageModel.DETAIL, verdict.detail());
+        }
+        if (reminds) {
+            update = update.assign(SiteOutageModel.REMINDED_AT, now);
+        }
+        if (update.updateAll() == 0) {
+            return;
+        }
+        if (rises) {
+            Alerts.trySend(NotificationEvents.SITE_DOWN, aboutOutside(target), kindOf(target).down(target, null),
+                downBody(target, verdict, downSince));
+        }
+        if (reminds) {
+            Alerts.trySend(NotificationEvents.SITE_DOWN, aboutOutside(target), kindOf(target).still(target),
+                HohenheimMicrocopy.OUTSIDE_CHECK.of("still_body").withArg("count", verdict.askers().size())
+                    .withArg("askers", askersOf(verdict.askers())).withArg("address", target.shownAddress())
+                    .withArg("since", downSince));
+        }
+    }
+
+    /** An answering round inside a told outage: the first starts a run, the second in a row closes the outage. */
+    private static void outsideAnswered(@NonNull CheckTarget target, @NonNull Row outage, @Nullable Instant upSeen,
+                                        @Nullable Instant downSince, @NonNull Instant now) {
+        if (downSince == null || upSeen == null || !upSeen.isAfter(downSince)) {
+            asRead(outage).assign(SiteOutageModel.UP_SEEN_AT, now).updateAll();
+            return;
+        }
+        if (!closed(outage, now)) {
+            return;
+        }
+        Alerts.trySend(NotificationEvents.SITE_RECOVERED, aboutOutside(target), kindOf(target).again(target),
+            HohenheimMicrocopy.OUTSIDE_CHECK.of("again_body").withArg("duration", Duration.between(downSince, upSeen)));
+    }
+
+    /** @return the alert's text: who asked, since when, why, and what its own server saw of it */
+    private static @NonNull Microcopy downBody(@NonNull CheckTarget target, CheckRule.@NonNull Verdict verdict,
+                                              @NonNull Instant since) {
+        Microcopy reason = verdict.reason() == null ? HohenheimMicrocopy.OUTSIDE_CHECK.of("reason_unknown")
+            : verdict.reason().reason(verdict.detail(), target.owner());
+        boolean itself = verdict.itself() && target.siteId() != null;
+        CheckFamily family = verdict.family();
+        if (family == null) {
+            return HohenheimMicrocopy.OUTSIDE_CHECK.of(itself ? "down_body_itself" : "down_body")
+                .withArg("count", verdict.askers().size()).withArg("askers", askersOf(verdict.askers()))
+                .withArg("address", target.shownAddress()).withArg("since", since).withArg("reason", reason)
+                .withArg("server", target.owner()).withArg("name", target.name());
+        }
+        CheckFamily other = family == CheckFamily.IPV4 ? CheckFamily.IPV6 : CheckFamily.IPV4;
+        return HohenheimMicrocopy.OUTSIDE_CHECK.of("down_body_family").withArg("count", verdict.askers().size())
+            .withArg("askers", askersOf(verdict.askers())).withArg("address", target.shownAddress())
+            .withArg("family", family.label()).withArg("other", other.label()).withArg("since", since)
+            .withArg("reason", reason);
+    }
+
+    /** @return the asking servers by name: "Kuifje", "Robbedoes and Kuifje", "Robbedoes, Kuifje and Gobelijn" */
+    private static @NonNull Microcopy askersOf(@NonNull List<String> askers) {
+        if (askers.size() < 2) {
+            return HohenheimMicrocopy.OUTSIDE_CHECK.of("askers_one").withArg("first",
+                askers.isEmpty() ? "" : askers.getFirst());
+        }
+        return HohenheimMicrocopy.OUTSIDE_CHECK.of("askers_list")
+            .withArg("first", String.join(", ", askers.subList(0, askers.size() - 1)))
+            .withArg("last", askers.getLast());
+    }
+
+    private static @NonNull CheckKind kindOf(@NonNull CheckTarget target) {
+        CheckKind kind = CheckKinds.get(target.kind());
+        return kind == null ? CheckKinds.WEB : kind;
+    }
+
+    /** @return what an outside alert is about: the address or thing, never the site's inside reading */
+    private static @NonNull String aboutOutside(@NonNull CheckTarget target) {
+        return Alerts.about(SiteOutageModel.MODEL_ID, target.key());
+    }
+
+    /**
+     * Notes that a report-in thing reported in: its open row's last report, made at its first report (the first
+     * report is also the first answer).
+     */
+    public static void reported(@NonNull UUID thing) {
+        String key = CheckTarget.thingKey(thing);
+        Instant now = Now.instant();
+        int stamped = Models.get(SiteOutageModel.class).find().where(SiteOutageModel.OPEN_KEY.eq(key))
+            .assign(SiteOutageModel.REPORTED_AT, now).updateAll();
+        if (stamped == 0) {
+            SiteOutageModel outages = Models.get(SiteOutageModel.class);
+            Row outage = outages.createEmptyRow();
+            outage.set(SiteOutageModel.OPEN_KEY, key);
+            outage.set(SiteOutageModel.WATCHED_THING_ID, thing);
+            outage.set(SiteOutageModel.UP_SEEN_AT, now);
+            outage.set(SiteOutageModel.REPORTED_AT, now);
+            outages.insertAllIfAbsent(List.of(outage), SiteOutageModel.OPEN_KEY);
+        }
+    }
+
+    /** Forgets every row of a watched thing that is deleted: its open row and its history. */
+    public static void forgetThing(@NonNull UUID thing) {
+        Models.get(SiteOutageModel.class).find().where(SiteOutageModel.WATCHED_THING_ID.eq(thing)).delete();
     }
 }

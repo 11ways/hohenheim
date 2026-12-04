@@ -129,6 +129,7 @@ public final class AttentionCollector {
         }
         failedTasks(items);
         ClusterAttention.linkedServers(items);
+        ClusterAttention.blindAskers(items);
         controlPlaneBackupDestination(items);
         sftpServer(items);
         traffic(items);

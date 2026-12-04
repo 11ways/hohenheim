@@ -403,10 +403,28 @@ table migration:be.elevenways.hohenheim@2026_12_04_000003
   op add_column:instances:restore_settled|string|null=true|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null
   op add_column:instances:restore_way_back|string|null=true|uniq=false|pk=false|auto=false|def=none|len=1024|prec=null,null
 table migration:be.elevenways.hohenheim@2026_12_04_000004
-  checksum 324c711a267059002db42055135303e9ffca0f56e952b2f46eb40efe1616a396
+  checksum 5f6b3f288bc66a4d867b7a955a0e32cfbeffd05e5e07de771d82d775c799f636
   class be.elevenways.hohenheim.migration.M023_KeptDatabases
   name kept_databases
   op add_column:managed_databases:deleted_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:site_outages:address|string|null=true|uniq=false|pk=false|auto=false|def=none|len=2048|prec=null,null
+  op add_column:site_outages:asked_by|string|null=true|uniq=false|pk=false|auto=false|def=none|len=512|prec=null,null
+  op add_column:site_outages:detail|string|null=true|uniq=false|pk=false|auto=false|def=none|len=512|prec=null,null
+  op add_column:site_outages:ended_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:site_outages:family|string|null=true|uniq=false|pk=false|auto=false|def=none|len=8|prec=null,null
+  op add_column:site_outages:open_key|string|null=true|uniq=false|pk=false|auto=false|def=none|len=2100|prec=null,null
+  op add_column:site_outages:reason|string|null=true|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null
+  op add_column:site_outages:reminded_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:site_outages:reported_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:site_outages:watched_thing_id|uuid|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_index:server_drives:server_drives_identity(server_id,identity):unique
+  op add_index:site_outages:site_outages_ended_at_index(ended_at)
+  op add_index:site_outages:site_outages_open_key_unique(open_key):unique
+  op add_index:watched_things:watched_things_report_digest_unique(report_digest):unique
+  op change_column:site_outages:site_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op create_table:server_drives[id|integer|null=false|uniq=true|pk=true|auto=true|def=none|len=null|prec=null,null,server_id|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=servers.id:CASCADE:null,identity|string|null=false|uniq=false|pk=false|auto=false|def=none|len=191|prec=null,null,serial|string|null=true|uniq=false|pk=false|auto=false|def=none|len=128|prec=null,null,wwn|string|null=true|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null,model|string|null=true|uniq=false|pk=false|auto=false|def=none|len=128|prec=null,null,size_bytes|long|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,logical_sector|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,physical_sector|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,rotational|boolean|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,node|string|null=true|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null,bay_slot|string|null=true|uniq=false|pk=false|auto=false|def=none|len=128|prec=null,null,bay_path|string|null=true|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null,holds|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,missing_since|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,short_test_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,long_test_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,created_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,updated_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null]
+  op create_table:watched_things[id|uuid|null=false|uniq=true|pk=true|auto=false|def=none|len=null|prec=null,null,name|string|null=true|uniq=false|pk=false|auto=false|def=none|len=100|prec=null,null,kind|string|null=false|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null,address|string|null=true|uniq=false|pk=false|auto=false|def=none|len=2048|prec=null,null,port|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,expected_status|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,word|string|null=true|uniq=false|pk=false|auto=false|def=none|len=200|prec=null,null,method|string|null=true|uniq=false|pk=false|auto=false|def=none|len=8|prec=null,null,header_name|string|null=true|uniq=false|pk=false|auto=false|def=none|len=100|prec=null,null,header_value|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,slow_millis|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,expected_address|string|null=true|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null,rhythm_minutes|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,report_digest|string|null=true|uniq=false|pk=false|auto=false|def=none|len=128|prec=null,null,enabled|boolean|null=false|uniq=false|pk=false|auto=false|def=lit:true|len=null|prec=null,null,created_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,updated_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null]
   op data:birth hohenheim:server_drive generation@1
+  op data:birth hohenheim:watched_thing generation@1
+  op data:give every outage row the key of the open inside reading it is@1
+  op drop_index:site_outages:site_outages_site_id_unique

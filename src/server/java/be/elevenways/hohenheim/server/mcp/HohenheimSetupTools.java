@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.model.BuildHookModel;
 import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceQuotaModel;
+import be.elevenways.hohenheim.model.WatchedThingModel;
 import be.elevenways.hohenheim.server.cms.BuildHookParts;
 import be.elevenways.hohenheim.server.cms.GameProxyBackendParts;
 import be.elevenways.hohenheim.server.cms.CertificateOperations;
@@ -13,6 +14,7 @@ import be.elevenways.hohenheim.server.cms.DnsPeerParts;
 import be.elevenways.hohenheim.server.cms.GameDomainResource;
 import be.elevenways.hohenheim.server.cms.InstanceQuotaParts;
 import be.elevenways.hohenheim.server.cms.TemplateChildParts;
+import be.elevenways.hohenheim.server.cms.WatchedThingParts;
 import be.elevenways.zenit.ai.server.mcp.host.McpCodeTool;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostTool;
 import be.elevenways.zenit.ai.server.mcp.host.McpResponse;
@@ -128,8 +130,17 @@ final class HohenheimSetupTools {
             .route(DnsPeerParts.WRITES.change(), HohenheimMcpAnswers::changed, NEGOTIATE_KEY, "false")
             .route(DnsOperations.NEGOTIATE_KEY, HohenheimMcpAnswers::told, NEGOTIATE_KEY, "true")
             .build();
+        // A thing watched elsewhere (a web address, a port, a name, a ping, a report): its report-in address waits,
+        // shown once to the account behind the call, never in the answer.
+        McpHostTool watchSet = McpCodeTool.builder("watch_set", HohenheimTools.words("mcp_tool_watch_set"),
+                HohenheimTools.writes())
+            .code(HohenheimTools.words("mcp_code_watch_set"))
+            .creates(WatchedThingParts.CREATE, null, List.of(WatchedThingModel.KIND.getInputName()),
+                HohenheimTools.words("watched_thing_thing"))
+            .route(WatchedThingParts.CHANGE, HohenheimMcpAnswers::changed)
+            .build();
         return List.of(templateVariableSet, templateDatabaseSet, templateVolumeSet, gameAddressSet, proxyBackendSet,
-            buildHookSet, quotaSet, certificateSet, certificateSign, zoneImport, peerSet);
+            buildHookSet, quotaSet, certificateSet, certificateSign, zoneImport, peerSet, watchSet);
     }
 
     /** A hook made or given a new URL, by its code: the URL waits for the caller's account on its app's tab. */

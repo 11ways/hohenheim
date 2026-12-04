@@ -73,6 +73,7 @@ public final class HohenheimHandlers {
         DnsRecordApiHandlers.init();
         DnsPeerApiHandlers.init();
         DynamicDnsHandlers.init();
+        ReportInHandlers.init();
         ClusterHandlers.init();
         DatabaseHandlers.init();
         DatabasePower.init();

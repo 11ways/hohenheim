@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.model.ReleasedRouteClaimModel;
 import be.elevenways.hohenheim.model.SiteAuthProviderModel;
 import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.model.StackServiceModel;
+import be.elevenways.hohenheim.model.WatchedThingModel;
 import be.elevenways.zenit.common.data.RecordSource;
 import be.elevenways.zenit.common.data.RowScope;
 import be.elevenways.zenit.common.orm.model.Model;
@@ -64,6 +65,8 @@ public final class RoleGatedKindReads {
         operatorsRead(SiteAuthProviderModel.REF);
         operatorsRead(StackModel.REF);
         operatorsRead(StackServiceModel.REF);
+        // A thing watched elsewhere has no panel entry yet: operators read it, as its tools are theirs.
+        operatorsRead(WatchedThingModel.REF);
         // A zone is read where its records are: a tenant reaches the zones holding his names (TenantScopes.DNS_ZONES).
         scopeReads(DnsZoneModel.REF, TenantScopes.DNS_ZONES);
         scopeReads(BuildHookModel.REF, TenantScopes.BUILD_HOOKS);
