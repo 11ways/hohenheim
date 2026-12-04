@@ -5,18 +5,24 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.BootSettle;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.backup.BackupArchive;
+import be.elevenways.hohenheim.server.cms.SiteWrites;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
+import be.elevenways.hohenheim.server.instance.InstancePurges;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.typed.Tree;
+import be.elevenways.protoblast.common.typed.TypedFormatException;
 import be.elevenways.protoblast.diagnostic.FileTrees;
+import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
 import be.elevenways.zenit.common.conduit.Conduit;
@@ -30,6 +36,8 @@ import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.CallerChannel;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.peer.PeerCalls;
 import be.elevenways.zenit.server.security.SecureTokens;
@@ -58,7 +66,9 @@ import java.util.function.Consumer;
  *
  * AIDEV-NOTE: the ticket is the transfer's only credential, minted here and held in memory alone (as its digest): it
  * opens one transfer once, for the app and the source server it was minted for, within {@link #LIFE}, and only with
- * a proof made of the move's keys (MoveKeys), which the master that relayed the ticket never holds. The archive's
+ * a proof made of the move's keys (MoveKeys). The master relays the ticket and both public halves of the keys and
+ * stores none of them; it could read a move it relays only by keeping what it relays and the archive as well, and the
+ * archive never passes through it: it goes from the server the app leaves straight to this one. The archive's
  * exact size cannot be known at the mint (it is written under keys the ticket's answer completes), so the mint judges
  * the room for the folders the source measured, and the open declares the exact size under the proof; every part
  * and the landing are held to it. A restarted server forgets every ticket; what a landing left half done is told by
@@ -78,7 +88,7 @@ import java.util.function.Consumer;
  */
 final class AppMoveReceiver {
 
-    /** The surface the master carries a move's order and its addresses' repointing on. */
+    /** The surface the master carries a move's order on, as the person it speaks for. */
     static final Identifier SURFACE = HohenheimIds.id("app_move");
 
     /** How long a minted ticket waits for its transfer, and an open transfer for its landing. */
@@ -170,14 +180,10 @@ final class AppMoveReceiver {
         PeerCalls.serve(SURFACE, AppMoveReceiver.class, AppMoveReceiver::carried);
     }
 
-    /** The surface's answer: the receive check and ticket, or the repointing of addresses. */
+    /** The surface's answer: the receive check and ticket. */
     private static @Nullable Map<String, Object> carried(@NonNull Map<String, Object> body,
                                                          @NonNull AccessContext person) {
-        return switch (String.valueOf(body.get("op"))) {
-            case "receive" -> receive(body, person);
-            case "repoint" -> AppMoveRepoints.here(body, person);
-            default -> null;
-        };
+        return "receive".equals(body.get("op")) ? receive(body, person) : null;
     }
 
     /**
@@ -213,8 +219,10 @@ final class AppMoveReceiver {
         try {
             int serverId = ExecutionIdentity.supply(ExecutionIdentity.caller(person, CallerChannel.of(person)),
                 () -> {
-                    for (String hostname : MovedSites.strings(plan.get("hostnames"))) {
-                        AppMoveRepoints.requireAddressFree(hostname);
+                    Row leftover = leftoverOf(code);
+                    for (String hostname : Tree.stringList(plan, "hostnames", "receive")) {
+                        AppMoveRepoints.requireAddressFree(hostname,
+                            leftover == null ? null : leftover.get(InstanceModel.ID));
                     }
                     int chosen = InstanceBackups.requireMovable(kind, name, settings,
                         Boolean.TRUE.equals(plan.get("declares_volumes")), folderBytes, image);
@@ -433,7 +441,8 @@ final class AppMoveReceiver {
      * here is taken back and the answer is {@code none} (nothing of it stays) or {@code pending} (a take-back that
      * failed: ask again). Asking again changes nothing more.
      *
-     * AIDEV-NOTE: only what came from {@code source} is touched: the master names the source by the link that asked,
+     * AIDEV-NOTE: only what came from {@code source} is touched, and only {@code source} hears where the app landed
+     * (the record keeps it, {@link InstanceModel#MOVED_FROM}): the master names the source by the link that asked,
      * never by a body, so a server can settle its own moves alone. After a restart the open tickets and transfers are
      * gone, so the stored {@link InstanceModel#MOVE_FROM} is what tells an arrival that never finished.
      */
@@ -458,6 +467,9 @@ final class AppMoveReceiver {
             return Map.of("state", "none");
         }
         if (app.get(InstanceModel.MOVE_FROM) == null) {
+            if (!source.equals(app.get(InstanceModel.MOVED_FROM))) {
+                return Map.of("state", "none");
+            }
             Map<String, Object> landed = new LinkedHashMap<>();
             landed.put("state", "landed");
             landed.putAll(hostOf(app.get(InstanceModel.HOST_ID)));
@@ -504,7 +516,10 @@ final class AppMoveReceiver {
             Map<String, Object> sites = moved.get("sites") instanceof Map<?, ?> map ? (Map<String, Object>) map
                 : Map.of();
             Map<String, Object> answer = new LinkedHashMap<>();
-            new InstanceBackups().restoreMoved(opened, work, transfer.ticket.serverId, transfer.ticket.code,
+            // What a move away left of this very app here, read before the landing adopts its code again.
+            Row leftover = leftoverOf(transfer.ticket.code);
+            InstanceBackups.Restored restored = new InstanceBackups().restoreMoved(opened, work,
+                transfer.ticket.serverId, transfer.ticket.code,
                 transfer.ticket.source, appId -> {
                     Row app = Models.get(InstanceModel.class).findById(appId);
                     if (app == null || !InstanceModel.STATUS_RUNNING.equals(app.get(InstanceModel.STATUS))
@@ -513,7 +528,8 @@ final class AppMoveReceiver {
                     }
                     // Its sites and the end of its arrival in one transaction: from here on it has landed.
                     Models.get(InstanceModel.class).getResolvedDatasource().withTransaction(transaction -> {
-                        answer.put("left_behind", MovedSites.land(sites, appId));
+                        answer.put("left_behind", MovedSites.land(sites, appId,
+                            leftover == null ? null : leftover.get(InstanceModel.ID)));
                         Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
                             .assign(InstanceModel.MOVE_FROM, (Object) null).updateAll();
                     });
@@ -521,9 +537,59 @@ final class AppMoveReceiver {
                     answer.put("code", transfer.ticket.code);
                     answer.putAll(hostOf(transfer.ticket.serverId));
                 });
+            if (leftover != null) {
+                answer.put("replaced", replaceLeftover(leftover, transfer.ticket.person));
+            }
+            // The pool it landed on when this server lacks the one it had there (InstancePlacement.poolOnArrival).
+            if (restored.poolMoved() != null) {
+                answer.put("pool", StoredRefusalWords.line(restored.poolMoved()));
+            }
             return answer;
         } finally {
             Files.deleteIfExists(opened.zip());
+        }
+    }
+
+    /**
+     * @return the record a move away left of the app {@code code} in this server's trash, null for none: its code's
+     *         earlier spelling still names it until the app lands here again
+     */
+    static @Nullable Row leftoverOf(@NonNull String code) {
+        String key = RecordCodes.keyOfCode(InstanceModel.MODEL_ID, code);
+        if (key == null) {
+            return null;
+        }
+        Row row = Models.get(InstanceModel.class).find().withTrashed().noCache()
+            .where(InstanceModel.ID.eq(Integer.valueOf(key))).first();
+        return row != null && InstanceModel.SOFT_DELETE.isTrashed(row) && row.get(InstanceModel.MOVE_TO) != null
+            ? row : null;
+    }
+
+    /**
+     * Deletes for good what a move away left of the app that just landed here again: its trashed sites with their
+     * addresses, then the record with its folders and snapshots, its backups kept, as the trash's own delete for good.
+     *
+     * AIDEV-NOTE: only once the landing succeeded, so a landing that fails leaves the leftover as it was; as the
+     * person the move runs for, whose operator gate the trash's delete asks. A refused delete leaves it in the trash,
+     * said in the outcome, and never undoes the landing.
+     *
+     * @return whether the leftover is gone
+     */
+    private static boolean replaceLeftover(@NonNull Row leftover, @NonNull AccessContext person) {
+        int leftoverId = leftover.get(InstanceModel.ID);
+        try {
+            for (Row site : Models.get(SiteModel.class).find().withTrashed().noCache()
+                    .where(SiteModel.INSTANCE_ID.eq(leftoverId)).all()) {
+                OperationPipeline.invoke(OperationRequest.of(SiteWrites.PURGE, CmsPlacementSurface.ADMIN_ACTION)
+                    .caller(person).subjects(List.of(site))).value();
+            }
+            OperationPipeline.invoke(OperationRequest.of(InstancePurges.PURGE, CmsPlacementSurface.ADMIN_ACTION)
+                .caller(person).subjects(List.of(leftover))).value();
+            return true;
+        } catch (RuntimeException refused) {
+            Blast.log("MOVE: the leftover", leftover.get(InstanceModel.NAME), "stays in the trash -",
+                HohenheimViolations.reasonOf(refused));
+            return false;
         }
     }
 
@@ -601,9 +667,14 @@ final class AppMoveReceiver {
         }
     }
 
-    /** @return the failure's words as the wire carries them: unresolved, so the master's reader reads them */
+    /**
+     * @return the failure's words as the wire carries them: unresolved, so the master's reader reads them; a body
+     *         this build does not read is refused as one of another build
+     */
     static @NonNull String wordsLine(@NonNull Throwable failure) {
-        String line = StoredRefusalWords.store(failure);
+        String line = failure instanceof TypedFormatException
+            ? StoredRefusalWords.line(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_other_build"))
+            : StoredRefusalWords.store(failure);
         if (line != null) {
             return line;
         }

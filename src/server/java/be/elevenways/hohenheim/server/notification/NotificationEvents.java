@@ -60,6 +60,11 @@ public enum NotificationEvents {
      */
     FOLDER_MOVE_LEFTOVER("folder_move_leftover"),
     /**
+     * An app moved to another server of the cluster, and a person must still change where some of its addresses
+     * point: their zone is on no name server of the cluster, or their alias names a server the master has no name of.
+     */
+    APP_MOVE_ADDRESSES("app_move_addresses"),
+    /**
      * The control-plane database holds rows that violate its declared foreign keys
      * (HohenheimDatabase's boot check); writes touching them fail until repaired.
      */

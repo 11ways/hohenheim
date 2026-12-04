@@ -781,6 +781,13 @@ public class InstanceModel extends Model {
     public static final StringField MOVE_FROM = SCHEMA.addField(
         StringField.builder().name("move_from").filterable(false).build());
 
+    /**
+     * On the server an app moved to: the controller identity of the server it came from, kept after its landing, so
+     * this server tells how that move ended to that server alone.
+     */
+    public static final StringField MOVED_FROM = SCHEMA.addField(
+        StringField.builder().name("moved_from").filterable(false).build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at")
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("created_at")).build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());

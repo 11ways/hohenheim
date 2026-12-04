@@ -13,8 +13,15 @@ import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
+import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.cms.LinkedServerParts;
+import be.elevenways.hohenheim.server.dns.DnsNames;
+import be.elevenways.hohenheim.server.dns.DnsResponder;
+import be.elevenways.hohenheim.server.dns.DnsZoneStore;
+import be.elevenways.hohenheim.server.dns.DynamicDnsService;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.notification.Alerts;
+import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.DnsFixtures;
@@ -35,6 +42,7 @@ import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.auth.server.ApiKeyService;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationRunModel;
 import be.elevenways.zenit.common.operation.OperationRunStatus;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -43,8 +51,11 @@ import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.routing.Endpoint;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.security.CallerChannel;
 import be.elevenways.zenit.common.security.CredentialPresets;
+import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.notifications.server.NotificationInboxModel;
 import be.elevenways.zenit.server.operation.CarriedOperations;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
@@ -61,12 +72,15 @@ import be.elevenways.zenit.test.support.OutboundTlsStub;
 import be.elevenways.zenit.test.support.ServedApp;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
+import java.net.InetAddress;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -75,12 +89,22 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+import org.xbill.DNS.DClass;
+import org.xbill.DNS.Message;
+import org.xbill.DNS.Name;
+import org.xbill.DNS.Record;
+import org.xbill.DNS.Section;
+import org.xbill.DNS.Type;
 
 import static be.elevenways.hohenheim.server.cluster.ClusterJourneys.after;
 import static be.elevenways.hohenheim.server.cluster.ClusterJourneys.awaitSyncs;
@@ -96,8 +120,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  * certificate, keeping its code; a move that fails before the app runs there leaves the app as it was and nothing on
  * the server it was going to;
  * a landing whose answer was lost, or a source that stopped before it, ends with the app on exactly one server; the
- * master orders only the move it was asked, to the server it was asked; the ticket Robbedoes mints for a move opens
- * one transfer, of that app, from that server, within its life.
+ * master orders only the move it was asked, to the server it was asked; it repoints a moved name by the shape of its
+ * records on every settle that ends landed; while an app moves, every change of it, its site and its addresses is
+ * refused on both sides; the ticket Robbedoes mints for a move opens one transfer, of that app, from that server,
+ * within its life.
  *
  * AIDEV-NOTE: Kuifje reaches Robbedoes the way production does, an https call through its one pinned fetcher to the
  * master's host name (an OutboundFixture TLS stub in front of a TlsRelay to this JVM's plain port), and so does the
@@ -117,9 +143,14 @@ class AppMoveJourneyTest {
     /** The master's own host of the fake runtime, the moved apps land on, and its public address. */
     private static final String MASTER_FAKE_HOST = "robbedoes-fake-host";
     private static final String MASTER_IP = "198.51.100.20";
+    private static final String MASTER_V6 = "2001:db8::20";
 
     /** The public address of Kuifje's host of the fake runtime, and the uid its folders are given. */
     private static final String KUIFJE_IP = "192.0.2.10";
+    private static final String KUIFJE_V6 = "2001:db8::10";
+
+    /** An address of neither server a moved name's record may point at. */
+    private static final String ELSEWHERE_IP = "203.0.113.9";
     private static final int KUIFJE_UID = 4343;
 
     /** Haddock's host of the fake runtime, its public address and the uid its folders are given. */
@@ -191,8 +222,9 @@ class AppMoveJourneyTest {
             assertThat(place(server).ask("hosting " + server.host() + " " + server.ip() + " " + server.uid()))
                 .startsWith("hosting ");
         }
-        // Kuifje reaches Haddock at the address the master knows it by, as a public address is reached.
+        // Kuifje and Haddock reach each other at the address the master knows each by, as public addresses are.
         assertThat(kuifje.ask("route " + HADDOCK_HOST + " " + haddock.port())).isEqualTo("ok");
+        assertThat(haddock.ask("route " + CHILD_HOST + " " + kuifje.port())).isEqualTo("ok");
         link("Kuifje", CHILD_HOST, kuifje);
         link("Haddock", HADDOCK_HOST, haddock);
         awaitSyncs();
@@ -390,9 +422,18 @@ class AppMoveJourneyTest {
             .isEqualTo("untrash " + MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_moved_away")
                 .withArg("name", name).withArg("server", to.name())));
 
-        // 7. The record in the master's zone points at the target now.
+        // 7. The record in the master's zone points at the target now; the name the cluster holds no zone of reaches
+        //    the administrators' inbox, with where to point it.
         assertThat((String) Models.get(DnsRecordModel.class).find().noCache().where(DnsRecordModel.ID.eq(record))
             .first().get(DnsRecordModel.VALUE)).as("step 7: repointed").isEqualTo(to.ip());
+        Row told = CommittedWrites.awaitValue(NotificationInboxModel.MODEL_ID, Duration.ofSeconds(30),
+            () -> Models.get(NotificationInboxModel.class).find().noCache()
+                .where(NotificationInboxModel.REPEAT_KEY.eq(NotificationEvents.APP_MOVE_ADDRESSES.token() + ":"
+                    + Alerts.about(InstanceModel.MODEL_ID, code))).first());
+        assertThat(told).as("step 7: an inbox item about the move's addresses").isNotNull();
+        assertThat((String) told.get(NotificationInboxModel.BODY)).as("step 7: naming the name")
+            .contains(other + " is not on a name server of this cluster: point it to " + to.ip() + ".")
+            .doesNotContain(hosted);
 
         // 8. The master's record: the target holds the code, and the master keeps no record of it on the source.
         settleLinked();
@@ -406,6 +447,76 @@ class AppMoveJourneyTest {
         assertThat(source.ask("run " + runCode.group()))
             .as("step 9: the source's run, read through the trash").startsWith("run "
                 + OperationRunStatus.SUCCEEDED.name() + " | The app can move");
+
+        // 10. The target tells that the app landed to the server it came from alone: another server asking how a move
+        //     of that code to it stands hears there is none.
+        assertThat(target.ask("settled " + code + " " + tokenOf(from))).as("step 10: to %s", from.name())
+            .isEqualTo("settled landed");
+        Server another = List.of(ROBBEDOES, KUIFJE, HADDOCK).stream().filter(server -> server != from && server != to)
+            .findFirst().orElseThrow();
+        assertThat(target.ask("settled " + code + " " + tokenOf(another))).as("step 10: to %s", another.name())
+            .isEqualTo("settled none");
+    }
+
+    /**
+     * An app moves there, back, and there again: each server it comes back to holds what its earlier move away left
+     * in the trash, whose address is the app's own, and replaces it once the app landed. After every leg the app runs
+     * with its file and variables on the server it went to alone, which alone serves its address and holds no
+     * leftover, the server it left keeps exactly one in its trash, and the master's record points at it.
+     */
+    @Test
+    void anAppMovesThereAndBackAndThereAgain() throws Exception {
+        String name = "shop-round-trip";
+        MADE.add(name);
+        String hostname = name + "." + ZONE;
+        String[] made = after("app ", kuifje.ask("moving-app " + name + " " + KUIFJE_IP + " " + hostname))
+            .split(" ");
+        String code = made[1];
+        int record = DnsFixtures.record(zone, name, "A", KUIFJE_IP);
+        settleLinked();
+        McpHttpSession assistant = assistant();
+        List<Server> legs = List.of(KUIFJE, HADDOCK, KUIFJE, HADDOCK);
+        for (int leg = 1; leg < legs.size(); leg++) {
+            Server from = legs.get(leg - 1);
+            Server to = legs.get(leg);
+            String step = "leg " + leg + " (" + from.name() + " to " + to.name() + ")";
+            // N. The master's tool moves it; from the second leg on, the server it goes to replaced its leftover.
+            McpHttpSession.Answer moved = assistant.call("app_move", Map.of("code", code, "to", "hohenheim",
+                InstanceOperations.TARGET_SERVER.getName(), to.name()));
+            assertThat(moved.error()).as(step + ": " + moved.text()).isFalse();
+            Matcher runCode = RUN_CODE.matcher(moved.text());
+            assertThat(runCode.find()).as(step + ": a run").isTrue();
+            String run = McpCalls.followed(assistant, runCode.group(), step).text();
+            assertThat(run).as(step + ": the run, what the two servers said:\n%s", moveLines())
+                .contains("status: succeeded");
+            if (leg > 1) {
+                assertThat(run).as(step + ": its leftover replaced").contains("The copy " + to.name()
+                    + " kept in its trash from an earlier move away was deleted for good");
+            }
+            Place source = place(from);
+            Place target = place(to);
+            String landed = after("holds ", target.ask("holds " + name)).split(" ")[0];
+            assertThat(target.ask("volume-file " + landed + " " + MovingApps.FILE)).as(step + ": its file")
+                .isEqualTo("volume-file shop " + name);
+            assertThat(target.ask("variables " + landed)).as(step + ": its variables")
+                .isEqualTo("variables " + MovingApps.VARIABLE + "=token-of-" + name);
+            assertThat(target.ask("serves " + hostname)).as(step + ": served there")
+                .startsWith("serves " + name + "-site ");
+            assertThat(source.ask("serves " + hostname)).as(step + ": served no more where it was")
+                .startsWith("serves none");
+            for (Server elsewhere : List.of(ROBBEDOES, KUIFJE, HADDOCK)) {
+                if (elsewhere != to) {
+                    assertThat(place(elsewhere).ask("holds " + name)).as(step + ": no live record on %s",
+                        elsewhere.name()).isEqualTo("holds none");
+                }
+            }
+            assertThat(source.ask("leftovers " + name)).as(step + ": one leftover where it was")
+                .isEqualTo("leftovers 1");
+            assertThat(target.ask("leftovers " + name)).as(step + ": none where it runs").isEqualTo("leftovers 0");
+            assertThat((String) Models.get(DnsRecordModel.class).find().noCache().where(DnsRecordModel.ID.eq(record))
+                .first().get(DnsRecordModel.VALUE)).as(step + ": the master's record").isEqualTo(to.ip());
+            settleLinked();
+        }
     }
 
     /** How a move fails before the app runs on the other server, each a row of the failures table. */
@@ -550,7 +661,12 @@ class AppMoveJourneyTest {
          * The master landed the app, and Kuifje stopped before it heard so: its boot settles the move, and the master
          * repoints the addresses from its own order, no order of Kuifje's needed.
          */
-        SOURCE_STOPS_AFTER_LANDING("stopped", true, "move_server_land_unknown");
+        SOURCE_STOPS_AFTER_LANDING("stopped", true, "move_server_land_unknown"),
+        /**
+         * As SOURCE_STOPS_AFTER_LANDING, and the master restarted too, forgetting every order: the addresses are
+         * repointed from its own records all the same.
+         */
+        ORDERS_LOST("stopped", true, "move_server_land_unknown");
 
         final String lose;
         final boolean onMaster;
@@ -601,7 +717,10 @@ class AppMoveJourneyTest {
                     HohenheimMicrocopy.INSTANCE_MIGRATE.of(lost.refusedIn).withArg("name", name)
                         .withArg("server", "Robbedoes")));
             }
-            if (lost == Lost.SOURCE_STOPS_AFTER_LANDING) {
+            if (lost == Lost.SOURCE_STOPS_AFTER_LANDING || lost == Lost.ORDERS_LOST) {
+                if (lost == Lost.ORDERS_LOST) {
+                    AppMoveOrders.forgetAll();
+                }
                 assertThat(kuifje.ask("recover " + appKey))
                     .as(() -> "step 1: its boot settles the move; Kuifje said:\n" + kuifje.tail())
                     .isEqualTo("recovered trashed");
@@ -691,6 +810,264 @@ class AppMoveJourneyTest {
             .as("step 2: nothing on the master").isNull();
     }
 
+    /** A shape of the records of a moved name, each a row of the record-shapes table. */
+    enum Shape {
+        /** An address record of the old server only. */
+        A_ONLY(ZONE, List.of("A " + KUIFJE_IP), null, MASTER_HOST, List.of("A " + MASTER_IP), "repointed", null),
+        /** An IPv4 and an IPv6 record of the old server, the new one without IPv6: the IPv6 record goes. */
+        A_AND_AAAA_TO_V4_ONLY(ZONE, List.of("A " + KUIFJE_IP, "AAAA " + KUIFJE_V6), null, MASTER_HOST,
+            List.of("A " + MASTER_IP), "repointed removed", "move_server_aaaa_removed"),
+        /** No IPv6 record, the new server has IPv6: none is made. */
+        NO_AAAA_INVENTED(ZONE, List.of("A " + KUIFJE_IP), MASTER_V6, MASTER_HOST, List.of("A " + MASTER_IP),
+            "repointed", null),
+        /** An alias of the old server's name: now one of the new server's. */
+        CNAME_TO_SOURCE(ZONE, List.of("CNAME " + CHILD_HOST + "."), null, MASTER_HOST,
+            List.of("CNAME " + MASTER_HOST + "."), "aliased", null),
+        /** An alias of the old server's name, and the master knows no name of the new one: a person makes it one. */
+        CNAME_NO_TARGET_NAME(ZONE, List.of("CNAME " + CHILD_HOST + "."), null, null,
+            List.of("CNAME " + CHILD_HOST + "."), "alias_left", "move_server_make_alias"),
+        /** A name in a zone no server of the cluster holds: a person points it. */
+        OUTSIDE_ZONES(ELSEWHERE, List.of(), null, MASTER_HOST, List.of(), "outside", "move_server_point_elsewhere"),
+        /** A record of the name pointing at neither server: left alone. */
+        POINTS_ELSEWHERE(ZONE, List.of("A " + ELSEWHERE_IP), null, MASTER_HOST, List.of("A " + ELSEWHERE_IP),
+            "elsewhere", "move_server_left_elsewhere"),
+        /** The new server's public IPv4 address is not set: the A record is never removed, a person is told. */
+        A_TARGET_UNADDRESSED(ZONE, List.of("A " + KUIFJE_IP), null, MASTER_HOST, List.of("A " + KUIFJE_IP),
+            "unaddressed", "move_server_target_unaddressed", false),
+        /** Neither address of the new server is known: the old server's AAAA stays too, as nothing reaches it. */
+        AAAA_KEPT_WITHOUT_A(ZONE, List.of("A " + KUIFJE_IP, "AAAA " + KUIFJE_V6), null, MASTER_HOST,
+            List.of("A " + KUIFJE_IP, "AAAA " + KUIFJE_V6), "unaddressed", "move_server_target_unaddressed", false),
+        /** A dynamic DNS token keeps the record of the old server: its owner points it, left as it is and said. */
+        DYNAMIC_KEPT(ZONE, List.of("A " + KUIFJE_IP), null, MASTER_HOST, List.of("A " + KUIFJE_IP), "dynamic",
+            "move_server_dynamic_left", true, Held.DYNAMIC),
+        /** The zone's wildcard answers the name with the old server's IPv4: the name gets its own A record. */
+        WILDCARD_A(ZONE, List.of("A " + KUIFJE_IP), null, MASTER_HOST, List.of("A " + MASTER_IP), "own_record",
+            "move_server_own_record", true, Held.WILDCARD),
+        /** The wildcard answers both families with the old server, the new one has IPv6: both of its own. */
+        WILDCARD_BOTH(ZONE, List.of("A " + KUIFJE_IP, "AAAA " + KUIFJE_V6), MASTER_V6, MASTER_HOST,
+            List.of("A " + MASTER_IP, "AAAA " + MASTER_V6), "own_record", "move_server_own_record", true,
+            Held.WILDCARD),
+        /** The wildcard answers with another address: the name gets nothing of its own. */
+        WILDCARD_ELSEWHERE(ZONE, List.of("A " + ELSEWHERE_IP), null, MASTER_HOST, List.of(), "elsewhere",
+            "move_server_left_elsewhere", true, Held.WILDCARD),
+        /** The wildcard answers with the old server, the new one's IPv4 is not set: nothing made, a person told. */
+        WILDCARD_UNADDRESSED(ZONE, List.of("A " + KUIFJE_IP), null, MASTER_HOST, List.of(), "unaddressed",
+            "move_server_target_unaddressed", false, Held.WILDCARD);
+
+        /** How the zone holds the row's records before the move. */
+        enum Held {
+            /** As the name's own records. */
+            OWN,
+            /** As the name's own records, a dynamic DNS token keeping each. */
+            DYNAMIC,
+            /** As a wildcard answering the name, which has no record of its own. */
+            WILDCARD
+        }
+
+        final String zone;
+        final List<String> before;
+        final String toV6;
+        final String toHost;
+        final List<String> after;
+        final String changes;
+
+        /** The key of the words a move's outcome says for the name, null for none. */
+        final String words;
+
+        /** Whether the new server's public IPv4 address is known. */
+        final boolean addressed;
+
+        final Held held;
+
+        Shape(String zone, List<String> before, String toV6, String toHost, List<String> after, String changes,
+              String words) {
+            this(zone, before, toV6, toHost, after, changes, words, true, Held.OWN);
+        }
+
+        Shape(String zone, List<String> before, String toV6, String toHost, List<String> after, String changes,
+              String words, boolean addressed) {
+            this(zone, before, toV6, toHost, after, changes, words, addressed, Held.OWN);
+        }
+
+        Shape(String zone, List<String> before, String toV6, String toHost, List<String> after, String changes,
+              String words, boolean addressed, Held held) {
+            this.addressed = addressed;
+            this.held = held;
+            this.zone = zone;
+            this.before = before;
+            this.toV6 = toV6;
+            this.toHost = toHost;
+            this.after = after;
+            this.changes = changes;
+            this.words = words;
+        }
+    }
+
+    /**
+     * The master repoints a moved name by the shape of its records in the zones the cluster holds: an address of the
+     * old server points at the new one, an IPv6 record goes when the new server has no IPv6 and none is made when the
+     * old one had none, an alias of the old server becomes one of the new server when the master knows its name; a
+     * record pointing elsewhere or kept by a dynamic DNS token is left alone, an A record is never removed; a name
+     * only the zone's wildcard answered gets its own record, which the zone then answers for every type instead of
+     * the wildcard; what a person must still do is said in words; asked again, nothing changes.
+     */
+    @ParameterizedTest
+    @EnumSource(Shape.class)
+    void aMovedNameIsRepointedByTheShapeOfItsRecords(Shape shape) throws Exception {
+        String row = "shape-" + shape.name().toLowerCase().replace('_', '-');
+        boolean wildcard = shape.held == Shape.Held.WILDCARD;
+        String owner = wildcard ? "app." + row : row;
+        String name = owner + "." + shape.zone;
+        // 1. The master's zone holds the name's records as the row says.
+        for (String record : shape.before) {
+            String[] parts = record.split(" ");
+            int stored = DnsFixtures.record(zone, wildcard ? DnsNames.wildcardBelow(row) : owner, parts[0], parts[1]);
+            if (shape.held == Shape.Held.DYNAMIC) {
+                DynamicDnsService.mintFor(stored);
+            }
+        }
+        // The name server answers from what it loaded: the rows the fixture wrote, as a zone edit reloads it.
+        DnsZoneStore.INSTANCE.reload();
+        Map<String, Object> asked = new LinkedHashMap<>();
+        asked.put("names", List.of(name));
+        asked.put("from_v4", KUIFJE_IP);
+        asked.put("from_v6", KUIFJE_V6);
+        asked.put("from_host", CHILD_HOST);
+        asked.put("to_v4", shape.addressed ? MASTER_IP : null);
+        asked.put("to_v6", shape.toV6);
+        asked.put("to_host", shape.toHost);
+
+        // 2. The master repoints them: the records and what it reports of the name are as the row says.
+        Map<String, Set<AppMoveRepoints.AddressChange>> report = repointed(asked, name);
+        assertThat(recordsOf(owner)).as("step 2: the records").containsExactlyInAnyOrderElementsOf(shape.after);
+        if (wildcard) {
+            // The wildcard stays as it was; the zone answers the name from its own records alone, for every type.
+            assertThat(recordsOf(DnsNames.wildcardBelow(row))).as("step 2: the wildcard")
+                .containsExactlyInAnyOrderElementsOf(shape.before);
+            List<String> answering = shape.after.isEmpty() ? shape.before : shape.after;
+            for (int type : List.of(Type.A, Type.AAAA)) {
+                assertThat(answered(name, type)).as("step 2: the zone's %s answer", Type.string(type))
+                    .containsExactlyInAnyOrderElementsOf(answering.stream()
+                        .filter(record -> record.startsWith(Type.string(type) + " "))
+                        .map(record -> Type.string(type) + " " + address(record.split(" ")[1])).toList());
+            }
+        }
+        assertThat(report.get(name).stream().map(AppMoveRepoints.AddressChange::token).toList())
+            .as("step 2: what it reports").containsExactly(shape.changes.split(" "));
+
+        // 3. The move's outcome says what a person must still do for the name, in words; nothing for the rest.
+        List<String> words = AppMoveRepoints.lines(report, "Robbedoes", MASTER_IP, CHILD_HOST, false).stream()
+            .map(MovingApps::english).toList();
+        assertThat(words).as("step 3: the words").isEqualTo(shape.words == null ? List.of()
+            : List.of(MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of(shape.words).withArg("address", name)
+                .withArg("server", "Robbedoes").withArg("to", MASTER_IP).withArg("from", CHILD_HOST))));
+
+        // 4. Asked again, as every later settle asks it, nothing changes.
+        Map<String, Set<AppMoveRepoints.AddressChange>> again = repointed(asked, name);
+        assertThat(recordsOf(owner)).as("step 4: the records stay").containsExactlyInAnyOrderElementsOf(shape.after);
+        assertThat(again.get(name).stream().anyMatch(change -> change.repointed)).as("step 4: still repointed")
+            .isEqualTo(report.get(name).stream().anyMatch(change -> change.repointed));
+    }
+
+    /** What an operation is asked of an app in a move, each a verb of the busy table. */
+    enum Verb {
+        START, STOP, DEPLOY, BACKUP, DESTROY, DELETE_FOR_GOOD, MOVE, SITE_CHANGE, ADDRESS_ADD, ADDRESS_REMOVE,
+        ADDRESS_CERTIFICATE
+    }
+
+    /** Which side of a move the app is on, as its record stores it. */
+    enum Side {
+        /** The server it leaves: moving away, its destination stored. */
+        LEAVING,
+        /** The server it lands on: arriving, its source stored, until the landing clears it. */
+        ARRIVING
+    }
+
+    /** While an app moves, this is refused: a row per operation and side. */
+    enum Busy {
+        START_LEAVING(Verb.START, Side.LEAVING),
+        STOP_LEAVING(Verb.STOP, Side.LEAVING),
+        DEPLOY_LEAVING(Verb.DEPLOY, Side.LEAVING),
+        BACKUP_LEAVING(Verb.BACKUP, Side.LEAVING),
+        DESTROY_LEAVING(Verb.DESTROY, Side.LEAVING),
+        DELETE_FOR_GOOD_LEAVING(Verb.DELETE_FOR_GOOD, Side.LEAVING),
+        MOVE_LEAVING(Verb.MOVE, Side.LEAVING),
+        SITE_CHANGE_LEAVING(Verb.SITE_CHANGE, Side.LEAVING),
+        ADDRESS_ADD_LEAVING(Verb.ADDRESS_ADD, Side.LEAVING),
+        ADDRESS_REMOVE_LEAVING(Verb.ADDRESS_REMOVE, Side.LEAVING),
+        ADDRESS_CERTIFICATE_LEAVING(Verb.ADDRESS_CERTIFICATE, Side.LEAVING),
+        START_ARRIVING(Verb.START, Side.ARRIVING),
+        STOP_ARRIVING(Verb.STOP, Side.ARRIVING),
+        DEPLOY_ARRIVING(Verb.DEPLOY, Side.ARRIVING),
+        BACKUP_ARRIVING(Verb.BACKUP, Side.ARRIVING),
+        DESTROY_ARRIVING(Verb.DESTROY, Side.ARRIVING),
+        DELETE_FOR_GOOD_ARRIVING(Verb.DELETE_FOR_GOOD, Side.ARRIVING),
+        MOVE_ARRIVING(Verb.MOVE, Side.ARRIVING),
+        SITE_CHANGE_ARRIVING(Verb.SITE_CHANGE, Side.ARRIVING),
+        ADDRESS_ADD_ARRIVING(Verb.ADDRESS_ADD, Side.ARRIVING),
+        ADDRESS_REMOVE_ARRIVING(Verb.ADDRESS_REMOVE, Side.ARRIVING),
+        ADDRESS_CERTIFICATE_ARRIVING(Verb.ADDRESS_CERTIFICATE, Side.ARRIVING);
+
+        final Verb verb;
+        final Side side;
+
+        Busy(Verb verb, Side side) {
+            this.verb = verb;
+            this.side = side;
+        }
+    }
+
+    /**
+     * While an app moves, a person's operation on it, a change of its site and of its addresses are refused in words
+     * that say so, on the server it leaves and on the one it lands on alike: the app, its site and its addresses stay
+     * as the move carried them.
+     */
+    @ParameterizedTest
+    @EnumSource(Busy.class)
+    void whileAnAppMovesEveryChangeOfItIsRefused(Busy busy) throws Exception {
+        String name = "busy-" + busy.name().toLowerCase().replace('_', '-');
+        MADE.add(name);
+        String hostname = name + "." + ZONE;
+        String[] made = after("app ", place(ROBBEDOES).ask("moving-app " + name + " " + MASTER_IP + " " + hostname))
+            .split(" ");
+        String appKey = made[0];
+        int appId = Integer.parseInt(appKey);
+        Row site = Models.get(SiteModel.class).find().noCache().where(SiteModel.INSTANCE_ID.eq(appId)).first();
+        assertThat(site).as("its site").isNotNull();
+        int siteId = site.get(SiteModel.ID);
+
+        // 1. The app is in a move, as its record stores it on the side the row names; a start is asked of it stopped,
+        //    as a move leaves it.
+        if (busy.verb == Verb.START) {
+            instanceAsked(InstanceOperations.STOP, appKey);
+            assertThat((String) Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(appId))
+                .first().get(InstanceModel.STATUS)).as("step 1: stopped").isEqualTo(InstanceModel.STATUS_STOPPED);
+        }
+        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
+            .assign(busy.side == Side.LEAVING ? InstanceModel.MOVE_TO : InstanceModel.MOVE_FROM, tokenOf(KUIFJE))
+            .assign(InstanceModel.MOVE_TO_NAME, busy.side == Side.LEAVING ? "Kuifje" : (Object) null).updateAll();
+        Microcopy expected = busy.side == Side.LEAVING
+            ? HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_moving").withArg("name", name)
+                .withArg("server", "Kuifje")
+            : HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_arriving").withArg("name", name);
+        try {
+            // 2. Asked as an operator asks it, it is refused in those words.
+            assertThat(refusedWhileMoving(busy.verb, appKey, siteId, name)).as("step 2: refused in words")
+                .isEqualTo(MovingApps.english(expected));
+
+            // 3. The app, its site and its address are as they were.
+            assertThat(Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(appId)).first())
+                .as("step 3: the app is still here").isNotNull();
+            assertThat(Models.get(SiteDomainModel.class).find().noCache().where(SiteDomainModel.SITE_ID.eq(siteId))
+                .all().stream().map(domain -> (String) domain.get(SiteDomainModel.HOSTNAME)).toList())
+                .as("step 3: its address alone").containsExactly(hostname);
+        } finally {
+            Models.get(InstanceModel.class).find().withTrashed().where(InstanceModel.ID.eq(appId))
+                .assign(InstanceModel.MOVE_TO, (Object) null).assign(InstanceModel.MOVE_TO_NAME, (Object) null)
+                .assign(InstanceModel.MOVE_FROM, (Object) null).updateAll();
+        }
+    }
+
     /** What a move's order is asked, each a row of the orders table. */
     enum Asked {
         /** A carried call that writes but is no move: no order is made, so nothing can be asked under one. */
@@ -699,8 +1076,8 @@ class AppMoveJourneyTest {
         TICKET_OTHER_APP("move_server_order_other_app"),
         /** A ticket to another server than the one the order is for. */
         TICKET_OTHER_TARGET("move_server_order_other_server"),
-        /** A repointing that names an address of another site. */
-        REPOINT_OTHER_SITE("move_server_order_other_address");
+        /** A repointing: the master's own work on every settle that ends landed, never bought by an order. */
+        REPOINT_UNDER_ORDER("move_server_other_build");
 
         final String refusal;
 
@@ -711,8 +1088,8 @@ class AppMoveJourneyTest {
 
     /**
      * The master makes an order only for a carried move, bound to what it knows of it: the app's code, the server it
-     * leaves and the one it goes to, and the app's own addresses; a ticket or repointing asked under it for anything
-     * else is refused in words.
+     * leaves and the one it goes to, and the app's own addresses; a ticket asked under it for anything else, or any
+     * other step, is refused in words.
      */
     @ParameterizedTest
     @EnumSource(Asked.class)
@@ -748,7 +1125,6 @@ class AppMoveJourneyTest {
         assertThat(order.code()).as("step 1: for the app's code").isEqualTo(code);
         assertThat(order.target().name()).as("step 1: to Robbedoes").isEqualTo("Robbedoes");
         assertThat(order.names()).as("step 1: its addresses").containsExactly(hostname);
-        assertThat(order.fromV4()).as("step 1: from Kuifje's address").isEqualTo(KUIFJE_IP);
 
         // 2. Asked for anything else, it is refused in words.
         Map<String, Object> step = new LinkedHashMap<>();
@@ -763,10 +1139,10 @@ class AppMoveJourneyTest {
                 step.put("code", code);
                 step.put("server", "Kuifje");
             }
-            case REPOINT_OTHER_SITE -> {
+            case REPOINT_UNDER_ORDER -> {
                 order.ticketed().set(true);
                 step.put("op", "repoint");
-                step.put("names", List.of(hostname, "shop." + ZONE));
+                step.put("names", List.of(hostname));
             }
             default -> throw new IllegalStateException("an unknown row " + asked);
         }
@@ -860,6 +1236,104 @@ class AppMoveJourneyTest {
         }
     }
 
+    /** @return what the master repointed of the name, as a settle reports it */
+    private static Map<String, Set<AppMoveRepoints.AddressChange>> repointed(Map<String, Object> asked,
+                                                                                    String name) {
+        Map<String, Set<AppMoveRepoints.AddressChange>> changes = new LinkedHashMap<>();
+        changes.put(name, new LinkedHashSet<>());
+        AppMoveRepoints.merge(changes, ExecutionIdentity.supplyDetachedAsSystem(HohenheimSystemPurposes.APP_MOVE_SETTLE,
+            () -> AppMoveRepoints.here(asked)));
+        return AppMoveRepoints.read(Map.of("addresses", AppMoveRepoints.report(changes)));
+    }
+
+    /** @return what the master's name server answers for the name and type, each "TYPE VALUE" */
+    private static List<String> answered(String name, int type) throws Exception {
+        Message response = new DnsResponder(DnsZoneStore.INSTANCE).respond(Message.newQuery(
+            Record.newRecord(Name.fromString(name + "."), type, DClass.IN)));
+        return response == null ? List.of() : response.getSection(Section.ANSWER).stream()
+            .filter(record -> record.getType() == type)
+            .map(record -> Type.string(type) + " " + address(record.rdataToString())).toList();
+    }
+
+    /** @return the address in one spelling, whichever spelling it was given in */
+    private static String address(String given) {
+        try {
+            return InetAddress.getByName(given).getHostAddress();
+        } catch (UnknownHostException unreadable) {
+            throw new IllegalArgumentException(given, unreadable);
+        }
+    }
+
+    /** @return the records of the owner in the master's zone, each "TYPE VALUE" */
+    private static List<String> recordsOf(String owner) {
+        return Models.get(DnsRecordModel.class).find().noCache().where(DnsRecordModel.ZONE_ID.eq(zone))
+            .where(DnsRecordModel.NAME.eq(owner)).all().stream()
+            .map(record -> record.get(DnsRecordModel.TYPE) + " " + record.get(DnsRecordModel.VALUE)).toList();
+    }
+
+    /** @return the English words the operator was refused in, doing as the verb says to the app in a move */
+    private static String refusedWhileMoving(Verb verb, String appKey, int siteId, String name) throws Exception {
+        AccessContext operator = TenantConduits.operator();
+        return switch (verb) {
+            case START -> refusedIn(() -> instanceAsked(InstanceOperations.START, appKey));
+            case STOP -> refusedIn(() -> instanceAsked(InstanceOperations.STOP, appKey));
+            case DEPLOY -> refusedIn(() -> instanceAsked(InstanceOperations.DEPLOY, appKey));
+            case BACKUP -> refusedIn(() -> instanceAsked(InstanceOperations.BACKUP, appKey));
+            case DESTROY -> refusedIn(() -> instanceAsked(InstanceOperations.DELETE, appKey));
+            case DELETE_FOR_GOOD -> refusedIn(() -> instanceAsked(InstanceOperations.DESTROY_WITH_DATA, appKey));
+            case MOVE -> refusedIn(() -> OperationPipeline.invoke(OperationRequest.of(InstanceOperations.MOVE_TO_SERVER,
+                    CmsPlacementSurface.ADMIN_ACTION).caller(operator).subjectKeys(List.of(appKey))
+                .form(Map.of(InstanceOperations.TARGET_SERVER.getName(), "Haddock")).invocation(Uuids.v7())).run());
+            case SITE_CHANGE -> refusedAsPerson(() -> {
+                Row site = Models.get(SiteModel.class).findById(siteId);
+                site.set(SiteModel.NAME, name + "-renamed");
+                Models.get(SiteModel.class).save(site);
+            });
+            case ADDRESS_ADD -> refusedAsPerson(() -> {
+                Row domain = new Row();
+                domain.set(SiteDomainModel.SITE_ID, siteId);
+                domain.set(SiteDomainModel.HOSTNAME, "added-" + name + "." + ZONE);
+                Models.get(SiteDomainModel.class).save(domain);
+            });
+            case ADDRESS_REMOVE -> refusedAsPerson(() -> Models.get(SiteDomainModel.class).find()
+                .where(SiteDomainModel.SITE_ID.eq(siteId)).delete());
+            case ADDRESS_CERTIFICATE -> refusedAsPerson(() -> {
+                Row domain = Models.get(SiteDomainModel.class).find().noCache()
+                    .where(SiteDomainModel.SITE_ID.eq(siteId)).first();
+                domain.set(SiteDomainModel.CERTIFICATE_ID, null);
+                Models.get(SiteDomainModel.class).save(domain);
+            });
+        };
+    }
+
+    /** @return the run of an operation the operator asks of the master's own app */
+    private static Long instanceAsked(Operation<Row, ?, ?> operation, String appKey) {
+        return OperationPipeline.invoke(OperationRequest.of(operation, CmsPlacementSurface.ADMIN_ACTION)
+            .caller(TenantConduits.operator()).subjectKeys(List.of(appKey)).invocation(Uuids.v7())).run();
+    }
+
+    /** @return the English words a write the operator makes was refused in; "written" when it was not */
+    private static String refusedAsPerson(Runnable write) {
+        AccessContext operator = TenantConduits.operator();
+        try {
+            ExecutionIdentity.supply(ExecutionIdentity.caller(operator, CallerChannel.of(operator)), () -> {
+                write.run();
+                return null;
+            });
+            return "written";
+        } catch (Violations refused) {
+            return refused.isEmpty() ? "refused" : MovingApps.english(refused.all().getFirst().message());
+        } catch (DomainRefusal refused) {
+            return refused.words() == null ? "refused" : MovingApps.english(refused.words());
+        }
+    }
+
+    /** @return the server's controller identity, as the master's link knows it */
+    private static String tokenOf(Server server) {
+        return server == ROBBEDOES ? ControllerIdentity.token()
+            : String.valueOf((Object) linkNamed(server.name()).get(LinkedServerModel.REMOTE_TOKEN));
+    }
+
     /** @return the master's link to Kuifje */
     private static Row kuifjeLink() {
         return linkNamed("Kuifje");
@@ -880,6 +1354,14 @@ class AppMoveJourneyTest {
     }
 
     /** @return where the server answers the forks' commands: the master in this JVM, a linked server in its fork */
+    /** @return the lines of the forked servers' output about moves, for a failed step to name what they said */
+    private static String moveLines() {
+        return Stream.of(kuifje, haddock).flatMap(fork -> fork.tail().lines()
+            .filter(line -> line.contains("MOVE") || line.contains("CLUSTER") || line.contains("BACKUP")
+                || line.contains("xception")))
+            .collect(Collectors.joining("\n"));
+    }
+
     private static Place place(Server server) {
         if (server == ROBBEDOES) {
             return ForkedHohenheim.Child::answerHere;
@@ -917,7 +1399,10 @@ class AppMoveJourneyTest {
         } catch (DomainRefusal refused) {
             return refused.words() == null ? "refused" : MovingApps.english(refused.words());
         } catch (Violations refused) {
-            return "refused";
+            return refused.isEmpty() ? "refused" : MovingApps.english(refused.all().getFirst().message());
+        }
+        if (runId == null) {
+            return "done";
         }
         OperationRun ended = ended(runId);
         if (ended.status() != OperationRunStatus.REFUSED) {

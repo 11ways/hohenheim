@@ -21,7 +21,8 @@ import java.util.List;
  * Apps move between servers of the cluster (2026-12-04): the app moving away records the server it goes to
  * (instances.move_to, its name in move_to_name) and whether it ran (move_restart), the record it lands as the server
  * it came from until it landed (move_from), so a restart settles the move; null and false outside a move, so nothing
- * stored changes, and down() drops the four (a move in flight then settles as none).
+ * stored changes, and down() drops the four (a move in flight then settles as none). The record it lands as keeps the
+ * server it came from after it landed (moved_from), so this server says how that move ended to that server alone.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -58,6 +59,7 @@ public final class M021_AppMoves extends HohenheimMigration {
             table.addColumn("move_to_name", ColumnType.STRING, column -> column.nullable(true).maxLength(191));
             table.addColumn("move_restart", ColumnType.BOOLEAN, column -> column.nullable(true).defaultValue(false));
             table.addColumn("move_from", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
+            table.addColumn("moved_from", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
         });
     }
 
@@ -65,6 +67,7 @@ public final class M021_AppMoves extends HohenheimMigration {
     public void down(@NonNull MigrationBuilder builder) {
         // Apps move between servers of the cluster (2026-12-04).
         builder.alterTable("instances", table -> {
+            table.dropColumn("moved_from");
             table.dropColumn("move_from");
             table.dropColumn("move_restart");
             table.dropColumn("move_to_name");

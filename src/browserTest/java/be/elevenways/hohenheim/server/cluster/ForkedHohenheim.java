@@ -1058,6 +1058,8 @@ final class ForkedHohenheim implements AutoCloseable {
                     words.length > 4 ? List.of(words[4].split(",")) : List.of());
                 // "holds NAME": the live app of that name here (MovingApps.holds).
                 case "holds" -> MovingApps.holds(words[1]);
+                // "leftovers NAME": "leftovers <n>", the records of that name a move away left in the trash here.
+                case "leftovers" -> "leftovers " + MovingApps.leftovers(words[1]);
                 // "owner ID": "owner <uid>" the app's folder was given here.
                 case "owner" -> "owner " + MovingApps.ownerOf(Integer.parseInt(words[1]));
                 // "left-of NAME HOSTNAME": what of the app is here (MovingApps.leftOf).
@@ -1117,6 +1119,9 @@ final class ForkedHohenheim implements AutoCloseable {
                     AppMoves.LOSE_LAND_ANSWER.set(words[1]);
                     yield "ok";
                 }
+                // "settled CODE SOURCE": how this server answers the server of controller identity SOURCE asking how
+                // the move of the app CODE to it stands: "settled <state>".
+                case "settled" -> "settled " + AppMoveReceiver.settled(words[1], words[2]).get("state");
                 // "stranded ID TARGET NAME": the app as a stop between its transfer and its landing's answer leaves
                 // it (stopped, stored as moving to the server of controller identity TARGET named NAME), then the
                 // boot settle: "stranded <status> <move_to or none>" after it.

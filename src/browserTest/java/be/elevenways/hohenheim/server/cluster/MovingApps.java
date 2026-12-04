@@ -227,6 +227,13 @@ final class MovingApps {
             + (from == null ? "none" : from);
     }
 
+    /** @return how many records of that name a move away left in this server's trash */
+    static long leftovers(@NonNull String name) {
+        return Models.get(InstanceModel.class).find().noCache().withTrashed().where(InstanceModel.NAME.eq(name))
+            .all().stream().filter(app -> InstanceModel.SOFT_DELETE.isTrashed(app)
+                && app.get(InstanceModel.MOVE_TO) != null).count();
+    }
+
     /** @return the uid the app's folder was given on this JVM's host, "none" when it was given none */
     static @NonNull String ownerOf(int appId) {
         Row folder = InstanceVolumes.declaredFor(appId).getFirst();

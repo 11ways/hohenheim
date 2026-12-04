@@ -11,6 +11,8 @@ import be.elevenways.hohenheim.server.cms.DatabaseEngineStates;
 import be.elevenways.hohenheim.server.cms.DatabaseStates;
 import be.elevenways.hohenheim.server.cms.SiteStates;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.protoblast.common.typed.Tree;
+import be.elevenways.protoblast.common.typed.TypedFormatException;
 import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.conduit.Conduit;
@@ -159,15 +161,23 @@ public final class ClusterHandlers {
         ClusterEndpoints.MOVE_PART.setHandler(AppMoveReceiver::part);
         ClusterEndpoints.MOVE_LAND.setHandler(AppMoveReceiver::land);
         ClusterEndpoints.MOVE_ABORT.setHandler(AppMoveReceiver::abort);
-        // The master asks how a move to this server stands and has what never landed taken back (AppMoveReceiver).
+        // The master asks how a move to this server stands and has what never landed taken back (AppMoveReceiver), or
+        // has the addresses of an app that landed repointed in the zones this server is the primary of.
         ClusterEndpoints.MOVE_SETTLE.setHandler(conduit -> asMaster(conduit, (master, caller) -> {
             Map<String, Object> body = bodyOf(conduit);
-            String code = body == null || !(body.get("code") instanceof String text) ? null : text;
-            String source = body == null || !(body.get("source") instanceof String text) ? null : text;
-            if (code == null || source == null) {
+            try {
+                if (body != null && "repoint".equals(body.get("op"))) {
+                    return new JsonResult<>(ExecutionIdentity.supplyDetachedAsSystem(
+                        HohenheimSystemPurposes.APP_MOVE_SETTLE, () -> AppMoveRepoints.here(body)));
+                }
+                if (body == null) {
+                    return refusal(conduit, ZenitRefusalReason.BAD_REQUEST);
+                }
+                return new JsonResult<>(AppMoveReceiver.settled(Tree.requiredString(body, "code", "settle"),
+                    Tree.requiredString(body, "source", "settle")));
+            } catch (TypedFormatException unreadable) {
                 return refusal(conduit, ZenitRefusalReason.BAD_REQUEST);
             }
-            return new JsonResult<>(AppMoveReceiver.settled(code, source));
         }));
         ClusterEndpoints.JOIN.setHandler(ClusterHandlers::join);
         ClusterEndpoints.STATUS.setHandler(conduit -> {
@@ -373,7 +383,9 @@ public final class ClusterHandlers {
         AppMoveOrders.Order order = AppMoveOrders.of(body.get("order") instanceof String id ? id : null,
             String.valueOf((Object) row.get(LinkedServerModel.ID)));
         if ("settle".equals(body.get("op"))) {
-            return new JsonResult<>(AppMoveOrders.settle(row, body));
+            // The master's own work for the server that asked, whose person may be long gone: as the system.
+            return new JsonResult<>(ExecutionIdentity.supplyDetachedAsSystem(HohenheimSystemPurposes.APP_MOVE_SETTLE,
+                () -> AppMoveOrders.settle(row, body)));
         }
         if (order == null) {
             conduit.setResponseStatus(404);

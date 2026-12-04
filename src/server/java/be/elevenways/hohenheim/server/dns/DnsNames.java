@@ -64,6 +64,11 @@ public final class DnsNames {
         return owner;
     }
 
+    /** @return the relative owner of the wildcard directly below a relative owner, the apex's own one below it */
+    public static @NonNull String wildcardBelow(@NonNull String owner) {
+        return APEX.equals(owner) ? "*" : absolute(owner, "*");
+    }
+
     /** @return the fully qualified name (no trailing dot) for a relative owner in a zone */
     public static @NonNull String absolute(@NonNull String origin, @NonNull String owner) {
         if (APEX.equals(owner)) {

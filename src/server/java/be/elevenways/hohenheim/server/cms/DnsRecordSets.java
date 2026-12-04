@@ -501,6 +501,83 @@ public final class DnsRecordSets {
         });
     }
 
+    /**
+     * One value a moved app's name keeps or gets, with its switch as stored.
+     *
+     * @param replaces the stored value this one is written over, the row kept (its history, its dynamic DNS token);
+     *                 null for a value kept or new
+     */
+    public record MovedValue(@NonNull String value, boolean enabled, @Nullable String replaces) {
+    }
+
+    /**
+     * What one name and type of a zone holds once a moved app's addresses are repointed.
+     *
+     * @param ttl    the TTL of the name's records of that type, null for the zone's own
+     * @param values every value the name keeps of that type; none removes them
+     */
+    public record MovedSet(@NonNull String owner, @NonNull String type, @Nullable Integer ttl,
+                           @NonNull List<MovedValue> values) {
+    }
+
+    /**
+     * Writes a moved app's repointed names through the record writers, whole or not at all, so they are judged and
+     * recorded as a record set the panel or the record tool makes.
+     *
+     * @throws Violations in the record form's own words for a value or right refused
+     */
+    public static void applyMoved(@NonNull Row zone, @NonNull List<MovedSet> sets, @NonNull AccessContext caller) {
+        List<Map<String, Object>> entries = new ArrayList<>(sets.size());
+        for (MovedSet set : sets) {
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put(NAME, set.owner());
+            entry.put(TYPE, set.type());
+            if (set.values().isEmpty()) {
+                entry.put(REMOVE, true);
+            } else {
+                entry.put(TTL, set.ttl());
+                List<Map<String, Object>> values = new ArrayList<>(set.values().size());
+                for (MovedValue value : set.values()) {
+                    values.add(Map.of(VALUE, value.value(), ENABLED, value.enabled()));
+                }
+                entry.put(VALUES, values);
+            }
+            entries.add(entry);
+        }
+        DnsRecordParts parts = new DnsRecordParts();
+        Model model = parts.model();
+        int zoneId = zone.get(DnsZoneModel.ID);
+        model.getResolvedDatasource().inTransaction(() -> {
+            // A repointed value is the same row given its new value, as the record form's edit writes it; what the
+            // set then holds is judged whole (a value gone removed, a new one added) by the one writer.
+            boolean updated = false;
+            for (MovedSet set : sets) {
+                for (MovedValue value : set.values()) {
+                    if (value.replaces() == null) {
+                        continue;
+                    }
+                    Row row = model.find().where(DnsRecordModel.ZONE_ID.eq(zoneId))
+                        .where(DnsRecordModel.NAME.eq(set.owner())).where(DnsRecordModel.TYPE.eq(set.type()))
+                        .where(DnsRecordModel.VALUE.eq(value.replaces())).first();
+                    if (row == null) {
+                        continue;
+                    }
+                    Map<String, Object> values = DnsRowWrites.values(model, parts.formSpec(), row);
+                    values.put(DnsRecordModel.VALUE.getName(), value.value());
+                    DnsRecordEdits.validate(values, row, model);
+                    DnsRowWrites.update(model, parts.formSpec(), row, values, caller);
+                    updated = true;
+                }
+            }
+            boolean wrote = write(zone, entries, caller).outcomes().stream()
+                .anyMatch(outcome -> outcome.added() + outcome.changed() + outcome.removed() > 0);
+            if (updated && !wrote) {
+                DnsZoneStore.INSTANCE.bumpSerialAndReload(zoneId);
+            }
+            return null;
+        });
+    }
+
     /** @return whether a value asks a token be kept or made */
     private static boolean asksToken(@NonNull Map<?, ?> value) {
         Object dyndns = value.get(DYNDNS);

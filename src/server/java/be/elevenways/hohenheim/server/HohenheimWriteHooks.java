@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.StackFileModel;
 import be.elevenways.hohenheim.model.InstanceTemplateFileModel;
+import be.elevenways.hohenheim.server.instance.MoveWork;
 import be.elevenways.hohenheim.server.instance.TemplateDeclarationGuards;
 import be.elevenways.hohenheim.server.ports.SitePortClaims;
 import be.elevenways.hohenheim.server.devtunnel.DevNamespaces;
@@ -156,6 +157,9 @@ public final class HohenheimWriteHooks implements ZenitModule {
         // A site auth provider still gating a live site or named by an access rule refuses
         // to go: a dangling reference fails the whole site closed at the next route load.
         SiteAuthProviderGuards.install();
+        // The sites and addresses of an app in a move between servers refuse a person's change: what the move
+        // carried is what lands there.
+        MoveWork.install();
         // A storage a live site keeps its own files in refuses to go, and a site choosing a gone storage is refused.
         SiteStorageGuards.install();
         // A tenant-originated instance write may only run an APPROVED template's image;

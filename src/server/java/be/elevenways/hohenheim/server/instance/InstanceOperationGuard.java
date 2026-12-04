@@ -66,12 +66,8 @@ final class InstanceOperationGuard {
      */
     static void requireOperable(@NonNull Row row) {
         String status = row.get(InstanceModel.STATUS);
-        // An app moving to another server of the cluster, or moved there, says where, never only "migrating".
-        if (row.get(InstanceModel.MOVE_TO) != null) {
-            throw Violations.ofForm(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_moving")
-                .withArg("name", String.valueOf((Object) row.get(InstanceModel.NAME)))
-                .withArg("server", InstanceModel.movedToName(row)));
-        }
+        // An app moving to another server of the cluster, or arriving from one, says so, never only "migrating".
+        MoveWork.require(row);
         if (!InstanceModel.isOperable(row)) {
             throw Violations.ofForm(HohenheimViolations.instanceRefusalText("instance_busy", row, null)
                 .withArg("status", status));

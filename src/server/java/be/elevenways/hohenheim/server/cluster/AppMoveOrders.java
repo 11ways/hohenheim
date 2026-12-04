@@ -12,16 +12,20 @@ import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.mcp.HohenheimDataTools;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
+import be.elevenways.hohenheim.server.notification.Alerts;
+import be.elevenways.hohenheim.server.notification.NotificationEvents;
+import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.typed.Tree;
+import be.elevenways.protoblast.common.typed.TypedFormatException;
 import be.elevenways.zenit.ai.server.mcp.host.McpCarriedCalls;
 import be.elevenways.zenit.ai.server.mcp.host.McpCodeTool;
+import be.elevenways.zenit.cms.common.CmsMicrocopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.security.AccessContext;
-import be.elevenways.zenit.common.security.CallerChannel;
-import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.server.http.ExternalUrls;
 import be.elevenways.zenit.server.operation.CarriedOperations;
 import be.elevenways.zenit.server.operation.RecordCodes;
@@ -32,6 +36,7 @@ import be.elevenways.zenit.server.security.SecureTokens;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -45,28 +50,29 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Stream;
 
 /**
- * The master's word for a move between servers: the order it gives with the one carried call that moves an app, and
- * what it does at a managed server's asking under that order (the ticket of the server the app moves to, the
- * repointing of the moved addresses) or after it (how the move stands there).
+ * The master's word for a move between servers: the order it gives with the one carried call that moves an app, what
+ * it does at a managed server's asking under that order (the ticket of the server the app moves to), and how the move
+ * stands there once asked, the moved addresses repointed when it landed.
  *
  * AIDEV-NOTE: an order is made only for a carried call of the move operation itself ({@link #orderFor}), and binds
  * what the master knows: the app's code (its kept record of the asked app), the server the app leaves (the link the
  * call goes to), the server it moves to (as the master resolved the call's input), the app's site addresses (its kept
- * site records) and both servers' public addresses. A ticket is ordered only for exactly that code and target, and a
- * repointing touches only those addresses, from the source's address to the target's. From the source's own words
- * the master trusts only what it cannot know: the app's settings, folders and their measured size, runtime image and
- * half of the move's keys, each judged again by the target. Orders live in this process alone, each buys one ticket
- * and one repointing within {@link #LIFE}; a restarted master forgets them, and a move asked before fails at its
- * ticket, before the app stops.
+ * site records). A ticket is ordered only for exactly that code and target. From the source's own words the master
+ * trusts only what it cannot know: the app's settings, folders and their measured size, runtime image and half of
+ * the move's keys, each judged again by the target. Orders live in this process alone, each buys one ticket within
+ * {@link #LIFE}; a restarted master forgets them, and a move asked before fails at its ticket, before the app stops.
+ * The repointing needs no order ({@link #settle}): it is made from the master's own records of the app and both
+ * servers, and the target's word that the app landed.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 final class AppMoveOrders {
 
-    /** How long an order waits for its ticket and repointing. */
+    /** How long an order waits for its ticket. */
     static final Duration LIFE = Duration.ofMinutes(30);
 
     private static final Map<String, Order> ORDERS = new ConcurrentHashMap<>();
@@ -83,8 +89,18 @@ final class AppMoveOrders {
      */
     record Order(@NonNull String install, @NonNull AccessContext caller, @NonNull Instant until, @NonNull String code,
                  @NonNull String name, @NonNull String kind, @NonNull String source, @NonNull Target target,
-                 @NonNull Set<String> names, @Nullable String fromV4, @Nullable String fromV6,
-                 @NonNull Map<String, String> to, @NonNull AtomicBoolean ticketed, @NonNull AtomicBoolean repointed) {
+                 @NonNull Set<String> names, @NonNull AtomicBoolean ticketed) {
+    }
+
+    /**
+     * What the master knows of an app on the server it leaves, from its own records.
+     *
+     * @param names its site addresses, lowercased
+     * @param v4    the public IPv4 address of the host it runs on, null for none
+     * @param v6    that host's public IPv6 address, null for none
+     */
+    private record Known(@NonNull String name, @NonNull String kind, @NonNull Set<String> names, @Nullable String v4,
+                         @Nullable String v6) {
     }
 
     /**
@@ -112,14 +128,22 @@ final class AppMoveOrders {
         if (kept == null || kept.code() == null) {
             return new Ordered(null, HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_app_unknown"));
         }
-        String key = kept.key();
-        KeptRow app = PeerRecords.row(Models.get(InstanceModel.class), peer, kept);
         Target target = target(asked.target());
         String source = String.valueOf((Object) server.get(LinkedServerModel.REMOTE_TOKEN));
         Microcopy refused = targetRefusal(target, asked.target(), source);
         if (refused != null) {
             return new Ordered(null, refused);
         }
+        Known known = known(peer, kept);
+        String id = remember(new Order(String.valueOf((Object) server.get(LinkedServerModel.ID)),
+            call.caller().detach(), Now.instant().plus(LIFE), kept.code(), known.name(), known.kind(), source,
+            Objects.requireNonNull(target), known.names(), new AtomicBoolean()));
+        return new Ordered(id, null);
+    }
+
+    /** @return what the master keeps of the app {@code kept} on the server it knows as {@code peer} */
+    private static @NonNull Known known(@NonNull String peer, PeerRecords.@NonNull KeptRecord kept) {
+        KeptRow app = PeerRecords.row(Models.get(InstanceModel.class), peer, kept);
         Integer hostId = app.get(InstanceModel.HOST_ID);
         Row host = null;
         for (KeptRow row : PeerRecords.rowsOf(peer, Models.get(HostModel.class))) {
@@ -129,7 +153,7 @@ final class AppMoveOrders {
         }
         Set<Integer> sites = new HashSet<>();
         for (KeptRow site : PeerRecords.rowsOf(peer, Models.get(SiteModel.class))) {
-            if (Objects.equals(site.get(SiteModel.INSTANCE_ID), Integer.valueOf(key))
+            if (Objects.equals(site.get(SiteModel.INSTANCE_ID), Integer.valueOf(kept.key()))
                     && !SiteModel.SOFT_DELETE.isTrashed(site)) {
                 sites.add(site.get(SiteModel.ID));
             }
@@ -140,20 +164,29 @@ final class AppMoveOrders {
                 names.add(String.valueOf((Object) domain.get(SiteDomainModel.HOSTNAME)).toLowerCase(Locale.ROOT));
             }
         }
-        String id = remember(new Order(String.valueOf((Object) server.get(LinkedServerModel.ID)),
-            call.caller().detach(), Now.instant().plus(LIFE), kept.code(),
-            String.valueOf((Object) app.get(InstanceModel.NAME)), String.valueOf((Object) app.get(InstanceModel.KIND)),
-            source, Objects.requireNonNull(target), names, host == null ? null : host.get(HostModel.PUBLIC_IPV4),
-            host == null ? null : host.get(HostModel.PUBLIC_IPV6), new ConcurrentHashMap<>(), new AtomicBoolean(),
-            new AtomicBoolean()));
-        return new Ordered(id, null);
+        return new Known(String.valueOf((Object) app.get(InstanceModel.NAME)),
+            String.valueOf((Object) app.get(InstanceModel.KIND)), names,
+            host == null ? null : host.get(HostModel.PUBLIC_IPV4), host == null ? null : host.get(HostModel.PUBLIC_IPV6));
+    }
+
+    /** @return what this server stores of its own app {@code appId}, null for none */
+    private static @Nullable Known known(int appId) {
+        Row app = Models.get(InstanceModel.class).findById(appId);
+        if (app == null) {
+            return null;
+        }
+        Row host = Models.get(HostModel.class).findById(app.get(InstanceModel.HOST_ID));
+        return new Known(String.valueOf((Object) app.get(InstanceModel.NAME)),
+            String.valueOf((Object) app.get(InstanceModel.KIND)),
+            new LinkedHashSet<>(MovedSites.hostnames(MovedSites.carry(appId))),
+            host == null ? null : host.get(HostModel.PUBLIC_IPV4), host == null ? null : host.get(HostModel.PUBLIC_IPV6));
     }
 
     /** The order of a move of this server's own app, from what this server stores; its id is given to "". */
     static @NonNull Ordered own(int appId, @NonNull String named, @NonNull AccessContext caller) {
-        Row app = Models.get(InstanceModel.class).findById(appId);
+        Known known = known(appId);
         String code = RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(appId));
-        if (app == null || code == null) {
+        if (known == null || code == null) {
             return new Ordered(null, HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_app_unknown"));
         }
         Target target = target(named);
@@ -161,13 +194,9 @@ final class AppMoveOrders {
         if (refused != null) {
             return new Ordered(null, refused);
         }
-        Row host = Models.get(HostModel.class).findById(app.get(InstanceModel.HOST_ID));
-        Set<String> names = new LinkedHashSet<>(MovedSites.hostnames(MovedSites.carry(appId)));
-        String id = remember(new Order("", caller.detach(), Now.instant().plus(LIFE), code,
-            String.valueOf((Object) app.get(InstanceModel.NAME)), String.valueOf((Object) app.get(InstanceModel.KIND)),
-            ControllerIdentity.token(), Objects.requireNonNull(target), names,
-            host == null ? null : host.get(HostModel.PUBLIC_IPV4), host == null ? null : host.get(HostModel.PUBLIC_IPV6),
-            new ConcurrentHashMap<>(), new AtomicBoolean(), new AtomicBoolean()));
+        String id = remember(new Order("", caller.detach(), Now.instant().plus(LIFE), code, known.name(),
+            known.kind(), ControllerIdentity.token(), Objects.requireNonNull(target), known.names(),
+            new AtomicBoolean()));
         return new Ordered(id, null);
     }
 
@@ -190,18 +219,15 @@ final class AppMoveOrders {
     }
 
     /**
-     * Answers a step of a move under its order: the ticket once, then the repointing once.
+     * Answers a step of a move under its order: the ticket, once.
      *
      * @return the step's answer; {@code refusal} with the words for a step this order does not buy
      */
     static @NonNull Map<String, Object> asked(@NonNull Order order, @NonNull Map<String, Object> body) {
-        return switch (String.valueOf(body.get("op"))) {
-            case "ticket" -> order.ticketed().getAndSet(true) ? refusal("move_server_order_spent")
-                : ticket(order, body);
-            case "repoint" -> !order.ticketed().get() || order.repointed().getAndSet(true)
-                ? refusal("move_server_order_spent") : repoint(order, body);
-            default -> refusal("move_server_other_build");
-        };
+        if (!"ticket".equals(body.get("op"))) {
+            return refusal("move_server_other_build");
+        }
+        return order.ticketed().getAndSet(true) ? refusal("move_server_order_spent") : ticket(order, body);
     }
 
     /**
@@ -249,8 +275,6 @@ final class AppMoveOrders {
             }
         }
         if (!answer.containsKey("refusal")) {
-            putTo(order, "ipv4", answer.get("ipv4"));
-            putTo(order, "ipv6", answer.get("ipv6"));
             answer.put("address", target.address());
             answer.put("token", target.token());
         }
@@ -258,73 +282,37 @@ final class AppMoveOrders {
         return answer;
     }
 
-    private static void putTo(@NonNull Order order, @NonNull String family, @Nullable Object address) {
-        if (address instanceof String text && !text.isBlank()) {
-            order.to().put(family, text);
-        }
-    }
-
-    /**
-     * Repoints the moved addresses on this server and every server it manages, as the order's caller: only names
-     * the order holds, from the source's address to the target's as the master knows them.
-     *
-     * @return {@code repointed}: the names some server repointed; or {@code refusal} naming an address the order
-     *         does not hold
-     */
-    private static @NonNull Map<String, Object> repoint(@NonNull Order order, @NonNull Map<String, Object> body) {
-        List<String> names = new ArrayList<>();
-        for (String name : MovedSites.strings(body.get("names"))) {
-            String spelled = name.toLowerCase(Locale.ROOT);
-            if (!order.names().contains(spelled)) {
-                return refusal(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_order_other_address")
-                    .withArg("address", name));
-            }
-            names.add(spelled);
-        }
-        Map<String, Object> asked = new LinkedHashMap<>();
-        asked.put("op", "repoint");
-        asked.put("names", names);
-        asked.put("from_v4", order.fromV4());
-        asked.put("from_v6", order.fromV6());
-        asked.put("to_v4", order.to().get("ipv4"));
-        asked.put("to_v6", order.to().get("ipv6"));
-        AccessContext caller = order.caller();
-        Set<String> repointed = new LinkedHashSet<>(MovedSites.strings(AppMoveRepoints.here(asked, caller)
-            .get("repointed")));
-        for (Row server : LinkedServers.all()) {
-            if (LinkedServers.roleOf(server) != LinkRole.MANAGES || unavailable(server) != null) {
-                continue;
-            }
-            PeerCalls.Answer carried = ExecutionIdentity.supply(ExecutionIdentity.caller(caller,
-                CallerChannel.of(caller)), () -> PeerCalls.carry(String.valueOf((Object) server.get(
-                    LinkedServerModel.ID)), new PeerCalls.Call(AppMoveReceiver.SURFACE, asked, caller, true)));
-            if (carried instanceof PeerCalls.Answered answered) {
-                repointed.addAll(MovedSites.strings(answered.body().get("repointed")));
-            }
-        }
-        return Map.of("repointed", new ArrayList<>(repointed));
-    }
-
     /**
      * Answers a server this one manages asking how the move of its app {@code code} to {@code server} stands: the
-     * target asked, settling it there ({@link AppMoveReceiver#settled}). Needs no order: the source asks after a
-     * lost answer or a restart, when its order may be gone; it settles only its own app's move. Landed, the
-     * addresses the move's order still owes are repointed here ({@link #repointLeft}).
+     * target asked, settling it there ({@link AppMoveReceiver#settled}). Needs no order: the source asks once the
+     * app landed, after a lost answer or after a restart, when its order may be gone; it settles only its own app's
+     * move. Landed, the moved addresses are repointed on every server of the cluster ({@link #repoint}), each time.
      *
      * @param source the managed server asking, null for this server
-     * @return the target's {@code state} and, landed, its host and addresses and the names repointed; {@code
-     *         unanswered} when it could not be asked; or {@code refusal} for an app the source does not hold or a
-     *         server this master does not know
+     * @return the target's {@code state} and, landed, its host and addresses and what became of each moved address
+     *         ({@code addresses}); {@code unanswered} when it could not be asked; or {@code refusal} for an app the
+     *         source does not hold or a server this master does not know
      */
     static @NonNull Map<String, Object> settle(@Nullable Row source, @NonNull Map<String, Object> body) {
-        String code = body.get("code") instanceof String text ? text : null;
-        if (code == null) {
-            return refusal("move_server_app_unknown");
+        String code;
+        try {
+            code = Tree.requiredString(body, "code", "settle");
+        } catch (TypedFormatException unreadable) {
+            return refusal("move_server_other_build");
         }
         String sourceToken = source == null ? ControllerIdentity.token()
             : String.valueOf((Object) source.get(LinkedServerModel.REMOTE_TOKEN));
-        if (source != null && PeerRecords.byCodes(ClusterRecords.peerKey(source), List.of(code)).stream()
-                .noneMatch(kept -> kept.model().equals(InstanceModel.MODEL_ID))) {
+        Known known;
+        if (source == null) {
+            String key = RecordCodes.keyOfCode(InstanceModel.MODEL_ID, code);
+            known = key == null ? null : known(Integer.parseInt(key));
+        } else {
+            String peer = ClusterRecords.peerKey(source);
+            PeerRecords.KeptRecord kept = PeerRecords.byCodes(peer, List.of(code)).stream()
+                .filter(record -> record.model().equals(InstanceModel.MODEL_ID)).findFirst().orElse(null);
+            known = kept == null ? null : known(peer, kept);
+        }
+        if (known == null) {
             return refusal("move_server_app_unknown");
         }
         Target target = target(body.get("server"));
@@ -346,35 +334,90 @@ final class AppMoveOrders {
             }
             settled = answered.body();
         }
-        return "landed".equals(settled.get("state")) ? repointLeft(code, sourceToken, target, settled) : settled;
+        if (!"landed".equals(settled.get("state"))) {
+            return settled;
+        }
+        Map<String, Object> answer = new LinkedHashMap<>(settled);
+        String sourceAddress = source == null ? ExternalUrls.configuredBase() : source.get(LinkedServerModel.BASE_URL);
+        answer.put("addresses", repoint(code, known, sourceAddress, target, settled));
+        answer.put("from_host", hostOf(sourceAddress));
+        return answer;
     }
 
     /**
-     * Repoints the addresses of a landed move whose order this master still holds and has not repointed: the master
-     * ordered the move, so it repoints from its own order once the target says the app landed, whether or not the
-     * source asks again (a source stopped mid-move holds no order after its restart).
+     * Repoints the moved addresses of a landed move on this server and every server it manages, from what this master
+     * knows: the names and the old host's addresses from its own records, the new host's addresses from the target's
+     * word that the app landed there, and both servers' names from their links. A name a person must still change
+     * reaches the administrators as an alert, the same words the move's outcome says.
      *
-     * AIDEV-NOTE: an order lives in memory only ({@link #LIFE}): a master restarted since the move repoints nothing,
-     * and the source names the addresses to point by hand.
+     * AIDEV-NOTE: repeated on every settle that ends landed, so a master restarted since the move, or a source that
+     * settles after its own restart, still has the addresses repointed; a second repointing changes nothing.
      *
-     * @return the landed answer, with {@code repointed} when this repointed
+     * @return what became of each moved address, as {@link AppMoveRepoints#report} says it
      */
-    private static @NonNull Map<String, Object> repointLeft(@NonNull String code, @NonNull String source,
-                                                            @NonNull Target target,
-                                                            @NonNull Map<String, Object> landed) {
-        Map<String, Object> answer = new LinkedHashMap<>(landed);
-        for (Order order : ORDERS.values()) {
-            if (order.code().equals(code) && order.source().equals(source)
-                    && order.target().token().equals(target.token()) && order.ticketed().get()
-                    && !order.repointed().getAndSet(true)) {
-                putTo(order, "ipv4", landed.get("ipv4"));
-                putTo(order, "ipv6", landed.get("ipv6"));
-                answer.put("repointed", repoint(order, Map.of("names", List.copyOf(order.names())))
-                    .get("repointed"));
-                break;
+    private static @NonNull List<Map<String, Object>> repoint(@NonNull String code, @NonNull Known known,
+                                                              @Nullable String sourceAddress, @NonNull Target target,
+                                                              @NonNull Map<String, Object> landed) {
+        Map<String, Set<AppMoveRepoints.AddressChange>> changes = new LinkedHashMap<>();
+        for (String name : known.names()) {
+            changes.put(name, new LinkedHashSet<>());
+        }
+        if (changes.isEmpty()) {
+            return List.of();
+        }
+        Map<String, Object> asked = new LinkedHashMap<>();
+        asked.put("names", List.copyOf(known.names()));
+        asked.put("from_v4", known.v4());
+        asked.put("from_v6", known.v6());
+        asked.put("from_host", hostOf(sourceAddress));
+        asked.put("to_v4", landed.get("ipv4") instanceof String text && !text.isBlank() ? text : null);
+        asked.put("to_v6", landed.get("ipv6") instanceof String text && !text.isBlank() ? text : null);
+        asked.put("to_host", hostOf(target.address()));
+        // As whoever settles: the person whose move this master runs itself, or the system settling one it was asked.
+        AppMoveRepoints.merge(changes, AppMoveRepoints.here(asked));
+        for (Row server : LinkedServers.all()) {
+            if (LinkedServers.roleOf(server) != LinkRole.MANAGES || unavailable(server) != null) {
+                continue;
+            }
+            Map<String, Object> repoint = new LinkedHashMap<>(asked);
+            repoint.put("op", "repoint");
+            LinkCalls.Answer answer = LinkCalls.settleMove(server.get(LinkedServerModel.BASE_URL),
+                server.get(LinkedServerModel.LINK_KEY), repoint);
+            try {
+                if (answer instanceof LinkCalls.Answered answered && answered.status() == 200) {
+                    AppMoveRepoints.merge(changes, answered.body());
+                }
+            } catch (TypedFormatException unreadable) {
+                Blast.log("MOVE:", server.get(LinkedServerModel.NAME), "answered a repointing unreadably -",
+                    unreadable.getMessage());
             }
         }
-        return answer;
+        List<Map<String, Object>> report = AppMoveRepoints.report(changes);
+        Map<String, Set<AppMoveRepoints.AddressChange>> said = AppMoveRepoints.read(Map.of("addresses", report));
+        String to = String.join(" / ", Stream.of(asked.get("to_v4"), asked.get("to_v6")).filter(Objects::nonNull)
+            .map(String::valueOf).toList());
+        String from = String.valueOf(Objects.requireNonNullElse(asked.get("from_host"), known.name()));
+        List<Microcopy> lines = AppMoveRepoints.lines(said, target.name(), to.isEmpty() ? target.name() : to, from,
+            true);
+        if (!lines.isEmpty()) {
+            Alerts.trySend(NotificationEvents.APP_MOVE_ADDRESSES, Alerts.about(InstanceModel.MODEL_ID, code),
+                HohenheimMicrocopy.ALERT.of("app_move_addresses_subject").withArg("code", code)
+                    .withArg("server", target.name()), CmsMicrocopy.sentences(lines));
+        }
+        return report;
+    }
+
+    /** @return the host name of a server's address, null for none */
+    private static @Nullable String hostOf(@Nullable String address) {
+        if (address == null || address.isBlank()) {
+            return null;
+        }
+        try {
+            String host = URI.create(address.trim()).getHost();
+            return host == null ? null : host.toLowerCase(Locale.ROOT);
+        } catch (IllegalArgumentException unreadable) {
+            return null;
+        }
     }
 
     /**

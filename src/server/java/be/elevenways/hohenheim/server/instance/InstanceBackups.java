@@ -226,6 +226,10 @@ public final class InstanceBackups {
      * commit nothing here can reproduce. Backing up only its data volumes would be a new payload, not decided.
      */
     public static @Nullable Microcopy backupRefusal(@NonNull Row row) {
+        Microcopy moving = MoveWork.refusal(row);
+        if (moving != null) {
+            return moving;
+        }
         Microcopy source = sourceRefusal(row);
         if (source != null) {
             return source;
@@ -1039,15 +1043,22 @@ public final class InstanceBackups {
      */
     public boolean abandonArrival(int instanceId) {
         RuntimeException unfinished = new IllegalStateException("the landing of a moved app never finished");
-        abandonRestore(instanceId, unfinished);
-        forgetCode(instanceId);
+        MoveWork.run(instanceId, () -> abandonRestore(instanceId, unfinished));
+        forgetArrival(instanceId);
         return unfinished.getSuppressed().length == 0;
     }
 
-    /** Gives up the code a moved app's record held here: the app runs on the server it came from. */
-    private static void forgetCode(int instanceId) {
+    /**
+     * Gives up what a moved app's record that never landed held here: its code (the app runs on the server it came
+     * from) and its arrival marks, so the record in the trash is no arrival a boot would take back again, nor one
+     * that landed.
+     */
+    private static void forgetArrival(int instanceId) {
         Model instances = Models.get(InstanceModel.class);
         InstanceModel.CODE.forget(instances, instances.getResolvedDatasource(), List.of(String.valueOf(instanceId)));
+        instances.find().withTrashed().where(InstanceModel.ID.eq(instanceId))
+            .assign(InstanceModel.MOVE_FROM, (Object) null).assign(InstanceModel.MOVED_FROM, (Object) null)
+            .updateAll();
     }
 
     /**
@@ -1219,6 +1230,7 @@ public final class InstanceBackups {
             // The code it had there, adopted in the insert's own transaction: no reader here ever sees the record
             // under another code, and it never starts under one (RecordCodeBehaviour.Allocated.adopt).
             record.set(InstanceModel.MOVE_FROM, moved.source());
+            record.set(InstanceModel.MOVED_FROM, moved.source());
             Model instances = Models.get(InstanceModel.class);
             instances.getResolvedDatasource().withTransaction(transaction -> {
                 instances.save(record);
@@ -1227,23 +1239,27 @@ public final class InstanceBackups {
             });
         }
         int newId = record.get(InstanceModel.ID);
-        try {
-            // Before the variable and file writes, as the create funnel plants it: the creator owns the record
-            // from the moment it exists. An operator's restore plants nothing (RecordOwners.creationOwnerSubjects).
-            HohenheimAccess.grantCreatorManage(InstanceModel.MODEL_ID, newId, TenantWrites.acting());
-            Restored restored = landRestore(backupId, manifest, opened, staging, profile, application, record,
-                newId, notRestored, ports.moved(), arrival.told(), moved == null);
-            if (moved != null) {
-                moved.landed().landed(newId);
+        // A move's landing is the arrival's own work: its first start, its sites and its take-back pass the
+        // refusals of an arriving app (MoveWork).
+        return MoveWork.supply(newId, () -> {
+            try {
+                // Before the variable and file writes, as the create funnel plants it: the creator owns the record
+                // from the moment it exists. An operator's restore plants nothing (RecordOwners.creationOwnerSubjects).
+                HohenheimAccess.grantCreatorManage(InstanceModel.MODEL_ID, newId, TenantWrites.acting());
+                Restored restored = landRestore(backupId, manifest, opened, staging, profile, application, record,
+                    newId, notRestored, ports.moved(), arrival.told(), moved == null);
+                if (moved != null) {
+                    moved.landed().landed(newId);
+                }
+                return restored;
+            } catch (RuntimeException failed) {
+                abandonRestore(newId, failed);
+                if (moved != null) {
+                    forgetArrival(newId);
+                }
+                throw failed;
             }
-            return restored;
-        } catch (RuntimeException failed) {
-            abandonRestore(newId, failed);
-            if (moved != null) {
-                forgetCode(newId);
-            }
-            throw failed;
-        }
+        });
     }
 
     /**

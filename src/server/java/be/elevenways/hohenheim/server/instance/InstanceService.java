@@ -264,6 +264,8 @@ public final class InstanceService {
     public @NonNull InstanceStatus start(int instanceId, @NonNull DeployTrigger trigger) {
         return operation(instanceId, () -> {
             Row row = liveRow(instanceId);
+            // An app in a move starts only as that move's step (the landing's first start).
+            MoveWork.require(row);
             if (row == null || !WorkspaceBuilds.deploysSource(row)) {
                 return deployNow(instanceId, trigger, Bring.START);
             }
@@ -983,6 +985,8 @@ public final class InstanceService {
         Row stored = liveRow(instanceId);
         if (stored != null) {
             OwnedInstances.requireRemovable(stored);
+            // An app in a move is destroyed by that move alone: deleted here meanwhile, it could end on no server.
+            MoveWork.require(stored);
         }
         if (releaseManaged(instanceId)) {
             // Containers that take their image from this app would be left running nothing: refused by name, in the

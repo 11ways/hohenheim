@@ -19,12 +19,16 @@ import be.elevenways.hohenheim.server.instance.AppLinks;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.instance.MoveWork;
 import be.elevenways.hohenheim.server.instance.UnfinishedDestroys;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.protoblast.common.time.Backoff;
+import be.elevenways.protoblast.common.typed.Tree;
+import be.elevenways.protoblast.common.typed.TypedFormatException;
 import be.elevenways.protoblast.diagnostic.FileTrees;
+import be.elevenways.zenit.cms.common.CmsMicrocopy;
 import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Model;
@@ -54,6 +58,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -142,12 +147,20 @@ public final class AppMoves {
                 HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_required"));
         }
         int appId = call.subject().get(InstanceModel.ID);
+        // An app already moving away, or still arriving, is in a move of its own: this one is refused before it starts.
+        Microcopy busy = MoveWork.refusal(Models.get(InstanceModel.class).find().noCache()
+            .where(InstanceModel.ID.eq(appId)).first());
+        if (busy != null) {
+            throw refused(busy);
+        }
         InstanceService instances = new InstanceService();
         try {
-            instances.holdingClaim(appId, () -> {
+            // The move's own steps pass the refusals of an app in a move (MoveWork): that move is this one, the end
+            // its destroy writes once the claim is let go included.
+            MoveWork.run(appId, () -> instances.holdingClaim(appId, () -> {
                 new AppMoves.Run(call, instances, appId, server.trim()).move();
                 return null;
-            });
+            }));
         } catch (Unsettled unsettled) {
             throw unsettled.refusal;
         }
@@ -203,6 +216,28 @@ public final class AppMoves {
     }
 
     /**
+     * What became of each moved address, as the master's settle answered it.
+     *
+     * AIDEV-NOTE: an unreadable report (a master of another build) is "not repointed, a person points them", never a
+     * reason to keep the app here locked: the app runs there, so the retire goes on.
+     *
+     * @return null when the answer does not say or cannot be read: the master was not asked, did not answer, or
+     *         answered in a shape this build does not read
+     */
+    private static @Nullable Map<String, Set<AppMoveRepoints.AddressChange>> addressesOf(
+            @NonNull Map<String, Object> settled) {
+        if (!settled.containsKey("addresses")) {
+            return null;
+        }
+        try {
+            return AppMoveRepoints.read(settled);
+        } catch (TypedFormatException unreadable) {
+            Blast.log("MOVE: the master's report of the moved addresses was not read -", unreadable.getMessage());
+            return null;
+        }
+    }
+
+    /**
      * Settles the move the app {@code appId} was leaving on: as the system, when no operation holds the app; asked
      * again later while the other server cannot say.
      *
@@ -212,7 +247,8 @@ public final class AppMoves {
         boolean[] settled = {false};
         ExecutionIdentity.runDetachedAsSystem(HohenheimSystemPurposes.APP_MOVE_SETTLE, () -> {
             InstanceService instances = new InstanceService();
-            boolean ran = instances.settleWhenIdle(appId, () -> settled[0] = settleStranded(instances, appId));
+            boolean ran = MoveWork.supply(appId,
+                () -> instances.settleWhenIdle(appId, () -> settled[0] = settleStranded(instances, appId)));
             settled[0] = settled[0] || !ran && stillLeaving(appId) == null;
         });
         if (!settled[0]) {
@@ -241,16 +277,14 @@ public final class AppMoves {
         Settled settled = ask(code, String.valueOf((Object) app.get(InstanceModel.MOVE_TO)));
         try {
             if (settled.landed()) {
+                // The master repointed the addresses as it answered, from its own records (AppMoveOrders.settle).
+                Map<String, Set<AppMoveRepoints.AddressChange>> addresses = addressesOf(settled.answer());
                 List<String> moved = MovedSites.hostnames(MovedSites.carry(appId));
                 MovedSites.retire(appId, new LinkedHashSet<>(moved), null);
                 instances.destroy(appId, UnfinishedDestroys.Policy.REQUESTED);
                 forgetCode(appId);
-                List<String> repointed = MovedSites.strings(settled.answer().get("repointed"));
-                List<String> left = moved.stream().filter(hostname -> !repointed.contains(hostname)).toList();
-                Blast.log("MOVE:", name, "runs on", target, "now; it was taken out of service here.",
-                    repointed.isEmpty() ? "" : "Its master repointed " + String.join(", ", repointed) + ".",
-                    left.isEmpty() ? "" : "Point " + String.join(", ", left) + " at "
-                        + settled.answer().get("ipv4") + " " + settled.answer().get("ipv6"));
+                Blast.log("MOVE:", name, "runs on", target, "now; it was taken out of service here. Its addresses:",
+                    addresses == null ? "not repointed" : String.valueOf(addresses));
                 return true;
             }
             if (settled.gone()) {
@@ -366,7 +400,7 @@ public final class AppMoves {
             }
             this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_landed")
                 .withArg("code", this.code).withArg("server", target));
-            retire(target, landed, MovedSites.hostnames(sites));
+            retire(target, targetToken, landed, MovedSites.hostnames(sites));
         }
 
         /** Stops the app, captures and sends it, and lands it there; any failure before it landed takes it back. */
@@ -470,6 +504,9 @@ public final class AppMoves {
             LinkCalls.Answer opened = LinkCalls.transfer(address, ClusterEndpoints.MOVE_OPEN, ticket, open);
             if (!(opened instanceof LinkCalls.Answered answered) || answered.status() != 200
                     || text(answered.body().get("transfer")) == null) {
+                Blast.log("MOVE: the other server refused the transfer of", this.code, "-",
+                    opened instanceof LinkCalls.Answered said ? said.status() + " " + said.body().get("refusal")
+                        : String.valueOf(opened));
                 throw refused(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_transfer_refused"));
             }
             this.transfer = text(answered.body().get("transfer"));
@@ -497,26 +534,50 @@ public final class AppMoves {
                 LinkCalls.transfer(this.address, ClusterEndpoints.MOVE_ABORT, this.transfer, Map.of());
                 this.transfer = null;
             }
-            try {
-                if (this.leaving) {
+            if (this.leaving) {
+                try {
                     this.instances.clearMovingAway(this.appId, Objects.requireNonNullElse(this.statusBefore,
                         InstanceModel.STATUS_STOPPED));
                     this.leaving = false;
+                } catch (RuntimeException uncleared) {
+                    // Still stored as leaving: the stranded settle's backoff (and the boot's) asks again and, the
+                    // landing gone there, clears and restarts it as this would have.
+                    Blast.log("MOVE: could not mark", name, "as here again after a failed move -",
+                        HohenheimViolations.reasonOf(uncleared));
+                    SETTLES.get().scheduleAt(() -> settleNow(this.appId, 1), SETTLE_BACKOFF.nextAt(1));
+                    return;
                 }
-                if (this.stopped) {
+            }
+            if (this.stopped) {
+                try {
                     this.instances.start(this.appId, DeployTrigger.SYSTEM);
                     this.call.reportStepUndone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_restarted")
                         .withArg("name", name));
+                } catch (RuntimeException restart) {
+                    Blast.log("MOVE: could not start", name, "again after a failed move -",
+                        HohenheimViolations.reasonOf(restart));
                 }
-            } catch (RuntimeException restart) {
-                Blast.log("MOVE: could not start", name, "again after a failed move -",
-                    HohenheimViolations.reasonOf(restart));
             }
         }
 
-        /** Takes the app out of service here, then has its addresses repointed, and says what remains. */
-        private void retire(@NonNull String target, @NonNull Map<String, Object> landed,
+        /**
+         * Has the master settle the landed move, which repoints its addresses while it still knows them, then takes
+         * the app out of service here, and says what remains.
+         */
+        private void retire(@NonNull String target, @NonNull String targetToken, @NonNull Map<String, Object> landed,
                             @NonNull List<String> hostnames) {
+            // A master that settled a lost landing repointed already: its answer says what became of each address.
+            Map<String, Object> repointing = landed;
+            Map<String, Set<AppMoveRepoints.AddressChange>> addresses = addressesOf(landed);
+            if (addresses == null && !hostnames.isEmpty()) {
+                Settled settled = ask(this.code, targetToken);
+                repointing = settled.answer();
+                addresses = settled.landed() ? addressesOf(repointing) : null;
+                if (addresses == null) {
+                    Blast.log("MOVE: the addresses of", this.code, "were not repointed: the master answered",
+                        settled.state());
+                }
+            }
             List<Microcopy> outcome = new ArrayList<>();
             outcome.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_outcome").withArg("code", this.code)
                 .withArg("server", target).withArg("host", String.valueOf(landed.get("host"))));
@@ -541,49 +602,48 @@ public final class AppMoves {
                     .withArg("server", LinkedServers.ownName())
                     .withArg("reason", HohenheimViolations.reasonOf(failed)));
             }
-            for (String site : MovedSites.strings(landed.get("left_behind"))) {
-                outcome.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_site_gate_dropped")
-                    .withArg("site", String.valueOf(site)));
+            if (landed.get("replaced") instanceof Boolean replaced) {
+                outcome.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of(replaced ? "move_server_leftover_replaced"
+                    : "move_server_leftover_kept").withArg("server", target));
             }
-            // A master that settled a lost landing repointed already, from its own order: its answer says which.
-            List<String> repointed = landed.containsKey("repointed") ? MovedSites.strings(landed.get("repointed"))
-                : List.of();
-            if (!hostnames.isEmpty() && !landed.containsKey("repointed")) {
-                try {
-                    repointed = MovedSites.strings(askMaster("repoint", Map.of("names", hostnames))
-                        .get("repointed"));
-                } catch (RuntimeException unanswered) {
-                    Blast.log("MOVE: the addresses of", this.code, "were not repointed -",
-                        HohenheimViolations.reasonOf(unanswered));
+            Microcopy pool = landed.get("pool") instanceof String line ? StoredRefusalWords.read(line) : null;
+            if (pool != null) {
+                outcome.add(pool);
+            }
+            try {
+                for (String site : Tree.stringList(landed, "left_behind", "landed")) {
+                    outcome.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_site_gate_dropped")
+                        .withArg("site", site));
                 }
+            } catch (TypedFormatException unreadable) {
+                Blast.log("MOVE: the sites", this.code, "left behind were not read -", unreadable.getMessage());
             }
-            List<String> addresses = new ArrayList<>();
+            List<String> pointTo = new ArrayList<>();
             for (String family : List.of("ipv4", "ipv6")) {
                 if (text(landed.get(family)) != null) {
-                    addresses.add(String.valueOf(landed.get(family)));
+                    pointTo.add(String.valueOf(landed.get(family)));
                 }
             }
-            String pointTo = String.join(" / ", addresses);
+            String to = pointTo.isEmpty() ? target : String.join(" / ", pointTo);
+            Map<String, Set<AppMoveRepoints.AddressChange>> said = new LinkedHashMap<>();
             for (String hostname : hostnames) {
-                if (!repointed.contains(hostname)) {
-                    outcome.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_point_elsewhere")
-                        .withArg("address", hostname).withArg("to", pointTo.isEmpty() ? target : pointTo));
-                }
+                Set<AppMoveRepoints.AddressChange> changes = addresses == null ? null : addresses.get(hostname);
+                // A name the master did not answer for is one a person points: it reached no name server here.
+                said.put(hostname, changes == null || changes.isEmpty()
+                    ? Set.of(AppMoveRepoints.AddressChange.OUTSIDE) : changes);
             }
+            String from = text(repointing.get("from_host"));
+            outcome.addAll(AppMoveRepoints.lines(said, target, to,
+                Objects.requireNonNullElse(from, LinkedServers.ownName()), false));
+            long repointed = said.values().stream()
+                .filter(changes -> changes.stream().anyMatch(change -> change.repointed)).count();
             if (hostnames.isEmpty()) {
                 this.call.reportStepSkipped();
             } else {
                 this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_repointed")
-                    .withArg("count", repointed.size()).withArg("of", hostnames.size()));
+                    .withArg("count", repointed).withArg("of", hostnames.size()));
             }
-            List<Microcopy> spaced = new ArrayList<>();
-            for (Microcopy line : outcome) {
-                if (!spaced.isEmpty()) {
-                    spaced.add(Microcopy.literal(" "));
-                }
-                spaced.add(line);
-            }
-            this.call.reportOutcome(Microcopy.concat(spaced));
+            this.call.reportOutcome(CmsMicrocopy.sentences(outcome));
         }
 
         /** The refusals of an app that cannot move to another server now, each in the words a host move uses. */
