@@ -98,26 +98,30 @@ public final class RuntimeImageSeeder implements Seeder {
         // AIDEV-NOTE: node-18, node-20 and node-24 exist for the Merlina migration's Alchemy
         // sites (18.12, 20.8 to 20.19 and 24.13 in production), whose node_modules are copied
         // and never reinstalled: their Dockerfiles carry the image, exiv2, X and GL libraries
-        // those modules shell out to or link. node-24-chrome adds a Chromium and Ghostscript
+        // those modules shell out to or link. node-24-chrome adds a Chrome and Ghostscript
         // for an app that prints its own PDFs (the old Arcana).
+        // AIDEV-NOTE: tag :2 is these images on Ubuntu 22.04, the system those modules were
+        // compiled on (a canvas built there links libjpeg.so.8, which Debian does not ship). A
+        // host never rebuilds a tag it holds, so a changed Dockerfile is a new tag: an app
+        // takes the new image at its next deploy.
         builtin(ctx, images, "node-18",
-            "Node.js 18 on Debian, with the image and graphics libraries a copied legacy site links.",
-            "code", "hohenheim/node-18:1", "images/node-18",
+            "Node.js 18 on Ubuntu 22.04, with the image and graphics libraries a copied legacy site links.",
+            "code", "hohenheim/node-18:2", "images/node-18",
             "npm start", 3000, "npm ci && npm run build --if-present");
 
         builtin(ctx, images, "node-20",
-            "Node.js 20 on Debian, with the image and graphics libraries a copied legacy site links.",
-            "code", "hohenheim/node-20:1", "images/node-20",
+            "Node.js 20 on Ubuntu 22.04, with the image and graphics libraries a copied legacy site links.",
+            "code", "hohenheim/node-20:2", "images/node-20",
             "npm start", 3000, "npm ci && npm run build --if-present");
 
         builtin(ctx, images, "node-24",
-            "Node.js 24 on Debian, with the image and graphics libraries a copied legacy site links.",
-            "code", "hohenheim/node-24:1", "images/node-24",
+            "Node.js 24 on Ubuntu 22.04, with the image and graphics libraries a copied legacy site links.",
+            "code", "hohenheim/node-24:2", "images/node-24",
             "npm start", 3000, "npm ci && npm run build --if-present");
 
         builtin(ctx, images, "node-24-chrome",
-            "Node.js 24 on Debian with Chromium and Ghostscript, for an app that prints its own PDFs.",
-            "code", "hohenheim/node-24-chrome:1", "images/node-24-chrome",
+            "Node.js 24 on Ubuntu 22.04 with Chrome and Ghostscript, for an app that prints its own PDFs.",
+            "code", "hohenheim/node-24-chrome:2", "images/node-24-chrome",
             "npm start", 3000, "npm ci && npm run build --if-present");
     }
 

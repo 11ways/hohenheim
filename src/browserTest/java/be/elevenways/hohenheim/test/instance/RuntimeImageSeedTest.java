@@ -168,7 +168,7 @@ class RuntimeImageSeedTest {
             assertThat(List.of(builtin.get(RuntimeImageModel.BUILTIN), builtin.get(RuntimeImageModel.DOCKER_IMAGE),
                     own.contains(builtin.get(RuntimeImageModel.ID))))
                 .as("step 2: and the built-in is a row of its own beside it")
-                .containsExactly(true, "hohenheim/node-18:1", false);
+                .containsExactly(true, "hohenheim/node-18:2", false);
 
             // 3. The image that holds a built-in's name keeps it: that built-in is not offered on this server.
             assertThat(List.of(second.get(RuntimeImageModel.DOCKER_IMAGE), second.get(RuntimeImageModel.BUILTIN),
