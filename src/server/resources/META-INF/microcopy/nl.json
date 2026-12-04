@@ -23453,5 +23453,13 @@
   "workload_restore_stranded": [{"text": "Herstellen niet teruggezet", "scope": "hohenheim", "target": "history_fact"}, {"text": "Het herstellen van {$subject} kon niet teruggezet worden zoals het was, dus de weg terug blijft bewaard", "scope": "hohenheim", "target": "happened"}],
   "restored_in_place_unproven": {"text": "De back-up van {$at} is teruggezet; de app stond stil, dus nog niets heeft ze op de teruggezette gegevens gestart, en de back-up die net ervoor werd gemaakt, van {$before}, is de weg terug", "scope": "instance_backup"},
   "instance_restore_stranded": {"text": "Herstellen van {$name} mislukt, en de gegevens terugzetten zoals ze waren mislukte ook, dus de app wordt in fout gehouden met haar weg terug bewaard: {$reason}", "scope": "violations"},
-  "instance_restore_held": {"text": "{$name} wordt vastgehouden tot de gegevens van haar mislukte herstel teruggezet zijn zoals ze waren; Hohenheim probeert dat telkens het start, en de toestand van de app noemt haar weg terug", "scope": "violations"}
+  "instance_restore_held": {"text": "{$name} wordt vastgehouden tot de gegevens van haar mislukte herstel teruggezet zijn zoals ze waren; Hohenheim probeert dat telkens het start, en de toestand van de app noemt haar weg terug", "scope": "violations"},
+  "move_server_forwarding": {"text": "{$here} stuurt bezoekers van de verhuisde adressen door naar {$server} tot {$until :datetime}, zolang een oud DNS-antwoord hen nog hierheen kan sturen; daarna stopt het vanzelf.", "scope": "instance_migrate"},
+  "move_server_not_forwarded": {"text": "{$here} stuurt bezoekers van de verhuisde adressen niet door: het publieke adres van {$server} is niet ingesteld, dus een bezoeker wiens oude DNS-antwoord nog hierheen wijst, krijgt geen site tot dat antwoord verloopt.", "scope": "instance_migrate"},
+  "move_server_certificate_carried": {"text": "{$server} bedient {$addresses} meteen met een kopie van het certificaat {$certificate}, geldig tot {$until :datetime}, en vraagt er een eigen certificaat voor aan, dat de kopie vervangt; mislukt die aanvraag, dan noemt een melding de adressen die nog op de kopie staan.", "scope": "instance_migrate"},
+  "move_forward_line": {"text": "Stuurt door naar {$server} tot {$until :datetime}", "scope": "instance_migrate"},
+  "cert_renewal_failed_kept": {"text": "{$names} worden verder bediend met het certificaat dat ze hebben, geldig tot {$until :datetime}.", "scope": "alert"},
+  "app_unavailable_title": {"text": "Tijdelijk niet beschikbaar", "scope": "proxy_error"},
+  "app_unavailable_message": {"text": "Deze site draait nu niet. Probeer het zo meteen opnieuw.", "scope": "proxy_error"},
+  "move_server_address_in_trash": {"text": "{$address} wordt vastgehouden door de site {$site} in de prullenbak van {$server}, die niets bedient. Definitief verwijderen daar maakt het vrij; verhuis dan opnieuw.", "scope": "instance_migrate"}
 }

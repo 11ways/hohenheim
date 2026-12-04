@@ -376,7 +376,10 @@ final class AppMoveOrders {
         asked.put("to_v6", landed.get("ipv6") instanceof String text && !text.isBlank() ? text : null);
         asked.put("to_host", hostOf(target.address()));
         // As whoever settles: the person whose move this master runs itself, or the system settling one it was asked.
-        AppMoveRepoints.merge(changes, AppMoveRepoints.here(asked));
+        Map<String, Object> repointedHere = AppMoveRepoints.here(asked);
+        AppMoveRepoints.merge(changes, repointedHere);
+        Map<String, Integer> ttls = new LinkedHashMap<>();
+        AppMoveRepoints.mergeTtls(ttls, repointedHere);
         for (Row server : LinkedServers.all()) {
             if (LinkedServers.roleOf(server) != LinkRole.MANAGES || unavailable(server) != null) {
                 continue;
@@ -388,13 +391,14 @@ final class AppMoveOrders {
             try {
                 if (answer instanceof LinkCalls.Answered answered && answered.status() == 200) {
                     AppMoveRepoints.merge(changes, answered.body());
+                    AppMoveRepoints.mergeTtls(ttls, answered.body());
                 }
             } catch (TypedFormatException unreadable) {
                 Blast.log("MOVE:", server.get(LinkedServerModel.NAME), "answered a repointing unreadably -",
                     unreadable.getMessage());
             }
         }
-        List<Map<String, Object>> report = AppMoveRepoints.report(changes);
+        List<Map<String, Object>> report = AppMoveRepoints.report(changes, ttls);
         Map<String, Set<AppMoveRepoints.AddressChange>> said = AppMoveRepoints.read(Map.of("addresses", report));
         String to = String.join(" / ", Stream.of(asked.get("to_v4"), asked.get("to_v6")).filter(Objects::nonNull)
             .map(String::valueOf).toList());

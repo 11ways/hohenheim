@@ -104,9 +104,12 @@ final class RouteResolver {
             }
         }
         if (!regexMatches.isEmpty()) {
-            if (knownBy == null) knownBy = regexMatches.getFirst().entry();
             RouteMatch bestRegex = null;
             for (RouteMatch candidate : regexMatches) {
+                // A cached match is asked again: a route whose end passed since it was cached (RouteEntry.until)
+                // answers no more, as the exact and wildcard tiers above decide it per request.
+                if (!candidate.entry().acceptsListener(listenerIp)) continue;
+                if (knownBy == null) knownBy = candidate.entry();
                 if (!candidate.entry().matchesPath(requestPath)) continue;
                 if (bestRegex == null
                         || candidate.entry().pathLength() > bestRegex.entry().pathLength()) {

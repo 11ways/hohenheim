@@ -5,6 +5,8 @@ import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.protoblast.common.async.AsyncFailures;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.cms.common.CmsMicrocopy;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.protoblast.common.time.Backoff;
@@ -1323,6 +1325,23 @@ public class AcmeService {
             .where(CertificateModel.EXPIRES_ON.lte(cutoff))
             .all());
 
+        // A working certificate whose order was asked ahead of its renewal time: a moved app's copy of a certificate
+        // that stays on the server it left, which this server replaces with its own (cluster MovedSites.land).
+        Set<Object> listed = new HashSet<>();
+        for (Row cert : due) {
+            listed.add(cert.get(CertificateModel.ID));
+        }
+        for (Row cert : certModel.find()
+                .where(CertificateModel.PROVIDER.eq(CertificateModel.PROVIDER_LETSENCRYPT))
+                .where(CertificateModel.STATUS.eq(CertificateModel.STATUS_ACTIVE))
+                .where(CertificateModel.AUTO_RENEW.eq(true))
+                .where(CertificateModel.NEXT_ATTEMPT_AT.lte(now))
+                .all()) {
+            if (!listed.contains(cert.get(CertificateModel.ID))) {
+                due.add(cert);
+            }
+        }
+
         List<Row> errored = certModel.find()
             .where(CertificateModel.PROVIDER.eq(CertificateModel.PROVIDER_LETSENCRYPT))
             .where(CertificateModel.STATUS.eq(CertificateModel.STATUS_ERROR))
@@ -1411,10 +1430,19 @@ public class AcmeService {
     private static void notifyRenewalFailure(Row certRow, String niceName, String message) {
         Integer errorCount = certRow.get(CertificateModel.ERROR_COUNT);
         if (errorCount == null || errorCount != 1) return;
+        Microcopy body = HohenheimMicrocopy.ALERT.of("cert_renewal_failed_body")
+            .withArg("reason", message == null ? "-" : message);
+        Instant expiresOn = certRow.get(CertificateModel.EXPIRES_ON);
+        String names = certRow.get(CertificateModel.DOMAIN_NAMES_TEXT);
+        if (expiresOn != null && names != null && !names.isBlank()) {
+            // Which names keep the certificate they have, and until when: a moved app's copy among them.
+            body = CmsMicrocopy.sentences(List.of(body, HohenheimMicrocopy.ALERT.of("cert_renewal_failed_kept")
+                .withArg("names", names.replace(",", ", ")).withArg("until", expiresOn)));
+        }
         Alerts.trySend(NotificationEvents.CERT_RENEWAL_FAILED,
             Alerts.about(CertificateModel.MODEL_ID, certRow.get(CertificateModel.ID)),
             HohenheimMicrocopy.ALERT.of("cert_renewal_failed_subject").withArg("name", String.valueOf(niceName)),
-            HohenheimMicrocopy.ALERT.of("cert_renewal_failed_body").withArg("reason", message == null ? "-" : message));
+            body);
     }
 
     /** Reset error/backoff state after a successful issuance or renewal. */

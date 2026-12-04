@@ -71,6 +71,22 @@ public final class ErrorPages {
     }
 
     /**
+     * 503 for an app's site while nothing of the app serves: stopped, starting, or copied to another server while it
+     * moves there; the visitor's browser is told to try again shortly.
+     */
+    public static void sendAppUnavailable(HttpServerExchange exchange) {
+        LocaleChain locales = localesOf(exchange);
+        String hostname = exchange.getHostName();
+        String html = render(locales, "503", HohenheimMicrocopy.PROXY_ERROR.of("app_unavailable_title"),
+            HohenheimMicrocopy.PROXY_ERROR.of("app_unavailable_message"), hostname);
+
+        exchange.setStatusCode(503);
+        exchange.getResponseHeaders().put(Headers.RETRY_AFTER, "30");
+        exchange.getResponseHeaders().put(Headers.CONTENT_TYPE, "text/html; charset=UTF-8");
+        exchange.getResponseSender().send(html);
+    }
+
+    /**
      * 502 for an upstream the proxy could not reach. The cause is deliberately NOT a
      * parameter: it is an internal exception text (a backend address, a socket path) that an
      * anonymous visitor must never read, so the caller logs it and the page says only what

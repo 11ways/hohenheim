@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.application;
 
+import be.elevenways.hohenheim.server.proxy.ErrorPages;
 import be.elevenways.hohenheim.server.sitetype.ProbeableUpstream;
 import be.elevenways.hohenheim.server.sitetype.SiteHealth;
 import be.elevenways.hohenheim.server.sitetype.SiteRequestHandler;
@@ -8,7 +9,6 @@ import be.elevenways.hohenheim.server.sitetype.UpstreamTarget;
 import be.elevenways.hohenheim.server.sitetype.WebSocketUpgrades;
 import be.elevenways.protoblast.common.time.Now;
 import io.undertow.server.HttpServerExchange;
-import io.undertow.util.Headers;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -96,9 +96,9 @@ public final class InstanceUpstreamHandler implements SiteRequestHandler, Probea
         URI target = current();
 
         if (target == null) {
-            exchange.setStatusCode(503);
-            exchange.getResponseHeaders().put(Headers.CONTENT_TYPE, "text/plain");
-            exchange.getResponseSender().send("No release is serving this application");
+            // A stopped app's site, the moment a restart passes through, and an app copied to another server while it
+            // moves: the visitor is asked to come back, never sent a bare error.
+            ErrorPages.sendAppUnavailable(exchange);
             return;
         }
 

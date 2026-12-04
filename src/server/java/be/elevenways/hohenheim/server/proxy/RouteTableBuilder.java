@@ -20,6 +20,7 @@ import be.elevenways.hohenheim.server.sitetype.StreamProvider;
 import be.elevenways.hohenheim.server.sitetype.TlsPassthroughProvider;
 import be.elevenways.hohenheim.server.tls.CertificateCoverage;
 import be.elevenways.hohenheim.server.tls.CertificateStore;
+import be.elevenways.hohenheim.server.cluster.MoveForwards;
 import be.elevenways.hohenheim.server.upstream.UpstreamKindHandler;
 import be.elevenways.hohenheim.server.upstream.UpstreamKindHandlers;
 import be.elevenways.protoblast.common.Blast;
@@ -31,11 +32,13 @@ import be.elevenways.zenit.server.http.HostPattern;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -97,7 +100,8 @@ final class RouteTableBuilder {
     private record Inputs(List<Row> sites, Map<Integer, List<Row>> domainsBySite,
                           Map<Integer, Row> accessLists, Map<Integer, List<Row>> rulesByList,
                           Map<Integer, Row> authProviders, Map<Integer, List<Row>> protectedPathsBySite,
-                          Map<Integer, List<Row>> redirectsBySite, Set<String> certifiedNames) {
+                          Map<Integer, List<Row>> redirectsBySite, Set<String> certifiedNames,
+                          List<MoveForwards.Forward> forwards, Set<Integer> forwardingApps) {
 
         /**
          * @param certificates the proxy's store: the names it loaded are the working ones the global force waits for
@@ -148,8 +152,14 @@ final class RouteTableBuilder {
                     redirectsBySite.computeIfAbsent(redirectSiteId, ignored -> new ArrayList<>()).add(redirect);
                 }
             }
+            List<MoveForwards.Forward> forwards = MoveForwards.active();
+            Set<Integer> forwardingApps = new HashSet<>();
+            for (MoveForwards.Forward forward : forwards) {
+                forwardingApps.add(forward.appId());
+            }
             return new Inputs(sites, domainsBySite, accessLists, rulesByList, authProviders,
-                protectedPathsBySite, redirectsBySite, CertificateCoverage.workingNames(certificates));
+                protectedPathsBySite, redirectsBySite, CertificateCoverage.workingNames(certificates), forwards,
+                Set.copyOf(forwardingApps));
         }
     }
 
@@ -175,6 +185,10 @@ final class RouteTableBuilder {
         Inputs inputs = Inputs.load(this.certificates);
         for (Row site : inputs.sites()) {
             addSite(site, inputs);
+        }
+        // After every site: a name a site here took again is that site's, and the forward of it stays silent.
+        for (MoveForwards.Forward forward : inputs.forwards()) {
+            addForward(forward, inputs);
         }
 
         // Longest path first inside each hostname bucket, so selection can take the first match.
@@ -223,6 +237,11 @@ final class RouteTableBuilder {
         }
         // Neither is served over HTTP: passthrough routes by SNI, a stream listens on a port of its own (StreamRelays).
         if (typeHandler instanceof TlsPassthroughProvider || typeHandler instanceof StreamProvider) {
+            return;
+        }
+        // The sites of an app that moved away are answered by its forward (addForward), never by its stopped app here.
+        Integer instanceId = site.get(SiteModel.INSTANCE_ID);
+        if (instanceId != null && inputs.forwardingApps().contains(instanceId)) {
             return;
         }
 
@@ -290,10 +309,34 @@ final class RouteTableBuilder {
         for (Row domain : domains) {
             siteRouteAdded |= addDomain(domain, siteId, siteName, site.get(SiteModel.SLUG), requestHandler,
                 accessTree, pathGuards, redirects, settings, authGate, siteGate.providerName(),
-                inputs.certifiedNames());
+                inputs.certifiedNames(), null);
         }
         if (!siteRouteAdded) {
             releaseUnused(requestHandler, authGate, treeGates);
+        }
+    }
+
+    /**
+     * Routes the addresses of an app that moved to another server to that server until the forward's end: every name
+     * of its sites, trashed ones included, except a name a site here holds now.
+     */
+    private void addForward(MoveForwards.Forward forward, Inputs inputs) {
+        MovedAppForward handler = new MovedAppForward(forward.address());
+        this.ownedHandlers.add(handler);
+        boolean added = false;
+        for (Row site : forward.sites()) {
+            Map<String, Object> settings = RawValues.mapOrNull(site.get(SiteModel.SETTINGS));
+            for (Row domain : inputs.domainsBySite().getOrDefault(site.get(SiteModel.ID), List.of())) {
+                if (this.claimedRoutes.containsKey(RouteClaims.keyOf(domain))) {
+                    continue;
+                }
+                added |= addDomain(domain, site.get(SiteModel.ID), site.get(SiteModel.NAME), null, handler, null,
+                    List.of(), List.of(), settings != null ? settings : Map.of(), null, null, inputs.certifiedNames(),
+                    forward.until());
+            }
+        }
+        if (!added) {
+            releaseUnused(handler, null, List.of());
         }
     }
 
@@ -383,7 +426,7 @@ final class RouteTableBuilder {
                               List<RouteEntry.PathGuard> pathGuards, List<SiteRedirect> redirects,
                               Map<String, Object> settings,
                               @Nullable SiteAuthGate authGate, @Nullable String authProviderName,
-                              Set<String> certifiedNames) {
+                              Set<String> certifiedNames, @Nullable Instant until) {
         String hostname = domain.get(SiteDomainModel.HOSTNAME);
         String matchType = domain.get(SiteDomainModel.MATCH_TYPE);
         if (hostname == null || hostname.isEmpty()) {
@@ -408,7 +451,7 @@ final class RouteTableBuilder {
                 matchType))
             || CertificateCoverage.covers(certifiedNames, hostname);
         RouteEntry entry = new RouteEntry(domainHandler, siteName, domain, accessTree,
-            pathGuards, redirects, settings, authGate, authProviderName, globalForce);
+            pathGuards, redirects, settings, authGate, authProviderName, globalForce, until);
 
         // HostnamePatterns.effectiveKind is THE tier decision, shared with the write-time
         // overlap scan: a hostname carrying glob characters routes as a wildcard whatever

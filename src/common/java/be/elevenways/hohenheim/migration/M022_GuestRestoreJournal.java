@@ -16,6 +16,9 @@ import org.checkerframework.checker.nullness.qual.NonNull;
  * the guest back or takes back exactly what the half-made app made; null and false outside one, so nothing stored
  * changes, and down() drops the seven. The folders and named volumes an in-place restore replaces beside the machine
  * keep their way back in the same journal (instances.restore_made, 2026-12-04, G4), null outside one.
+ * A moved app's addresses are forwarded by the server it left (2026-12-04): the record a move away leaves in the
+ * trash keeps until when that server's proxy forwards them and the public address it forwards them to
+ * (instances.forward_until, forward_to), two nullable columns, so nothing stored changes, and down() drops them.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -43,10 +46,20 @@ public final class M022_GuestRestoreJournal extends HohenheimMigration {
         // The folders and named volumes an in-place restore replaces keep their way back in its journal (G4).
         builder.alterTable("instances", table -> table.addColumn("restore_made", ColumnType.TEXT,
             column -> column.nullable(true)));
+        // A moved app's addresses are forwarded by the server it left (2026-12-04).
+        builder.alterTable("instances", table -> {
+            table.addColumn("forward_until", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("forward_to", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
+        });
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // A moved app's addresses are forwarded by the server it left (2026-12-04).
+        builder.alterTable("instances", table -> {
+            table.dropColumn("forward_to");
+            table.dropColumn("forward_until");
+        });
         // The folders and named volumes an in-place restore replaces keep their way back in its journal (G4).
         builder.alterTable("instances", table -> table.dropColumn("restore_made"));
         // An in-place restore and a new app a restore or a copy makes survive a restart (2026-12-04).

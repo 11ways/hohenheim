@@ -23453,5 +23453,13 @@
   "workload_restore_stranded": [{"text": "Restore not put back", "scope": "hohenheim", "target": "history_fact"}, {"text": "The restore of {$subject} could not be put back as it was, so its way back is kept", "scope": "hohenheim", "target": "happened"}],
   "restored_in_place_unproven": {"text": "Restored the backup from {$at}; the app was stopped, so nothing has started it on the restored data yet, and the backup taken just before, from {$before}, is the way back", "scope": "instance_backup"},
   "instance_restore_stranded": {"text": "Restore of {$name} failed, and putting its data back as it was failed too, so it is held in error with its way back kept: {$reason}", "scope": "violations"},
-  "instance_restore_held": {"text": "{$name} is held until the data of its failed restore is put back as it was; Hohenheim tries that each time it starts, and the app's state names its way back", "scope": "violations"}
+  "instance_restore_held": {"text": "{$name} is held until the data of its failed restore is put back as it was; Hohenheim tries that each time it starts, and the app's state names its way back", "scope": "violations"},
+  "move_server_forwarding": {"text": "{$here} passes visitors of the moved addresses on to {$server} until {$until :datetime}, as long as an old DNS answer can still send them here; then it stops by itself.", "scope": "instance_migrate"},
+  "move_server_not_forwarded": {"text": "{$here} does not pass visitors of the moved addresses on: the public address of {$server} is not set, so a visitor whose old DNS answer still points here gets no site until that answer runs out.", "scope": "instance_migrate"},
+  "move_server_certificate_carried": {"text": "{$server} serves {$addresses} at once with a copy of the certificate {$certificate}, valid until {$until :datetime}, and orders its own certificate for them, which replaces the copy; if that order fails, an alert names the addresses still on the copy.", "scope": "instance_migrate"},
+  "move_forward_line": {"text": "Forwards to {$server} until {$until :datetime}", "scope": "instance_migrate"},
+  "cert_renewal_failed_kept": {"text": "{$names} keep being served with the certificate they have, valid until {$until :datetime}.", "scope": "alert"},
+  "app_unavailable_title": {"text": "Temporarily unavailable", "scope": "proxy_error"},
+  "app_unavailable_message": {"text": "This site is not running right now. Try again in a moment.", "scope": "proxy_error"},
+  "move_server_address_in_trash": {"text": "{$address} is held by the site {$site} in the trash of {$server}, which serves nothing. Delete for good there frees it; then move again.", "scope": "instance_migrate"}
 }

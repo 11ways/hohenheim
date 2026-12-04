@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.model.AccessListModel;
 import be.elevenways.hohenheim.model.AccessRuleModel;
 import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
+import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.ProtectedPathModel;
 import be.elevenways.hohenheim.model.SiteAuthProviderModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
@@ -14,6 +15,7 @@ import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.Datasource;
 import be.elevenways.zenit.common.orm.model.GlobalModelHooks;
 import be.elevenways.zenit.common.orm.model.Model;
+import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.Collections;
@@ -75,8 +77,16 @@ public final class ProxyReloadHooks {
         if (installed) {
             return;
         }
-        GlobalModelHooks.addAfterSaveHook(context ->
-            maybeReload(context.getModel(), context.getDatasource()));
+        // A save of an app's forward is routing too (InstanceModel.writesForward): only that write, never the app's
+        // heartbeat of status stamps the note above keeps out.
+        GlobalModelHooks.addAfterSaveHook(context -> {
+            if (InstanceModel.MODEL_ID.equals(context.getModel() == null ? null : context.getModel().getModelId())
+                    && InstanceModel.writesForward(context.getRow())) {
+                reloadAfterCommit(context.getModel(), context.getDatasource());
+            } else {
+                maybeReload(context.getModel(), context.getDatasource());
+            }
+        });
         GlobalModelHooks.addAfterRemoveHook(context ->
             maybeReload(context.getModel(), context.getDatasource()));
         installed = true;
@@ -86,6 +96,11 @@ public final class ProxyReloadHooks {
         if (model == null || !ROUTING_MODELS.contains(model.getModelId())) {
             return;
         }
+        reloadAfterCommit(model, datasource);
+    }
+
+    /** Rebuilds the routes once the write's transaction committed, or now outside one. */
+    private static void reloadAfterCommit(@NonNull Model model, @Nullable Datasource datasource) {
         if (ServerMain.getProxyServer() == null) {
             return;
         }

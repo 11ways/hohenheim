@@ -389,9 +389,11 @@ table migration:be.elevenways.hohenheim@2026_12_04_000002
   op add_index:server_alert_latches:server_alert_latches_server_subject_unique(server_id,subject):unique
   op create_table:server_alert_latches[id|integer|null=false|uniq=true|pk=true|auto=true|def=none|len=null|prec=null,null,server_id|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,subject|string|null=false|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null,judged|string|null=false|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null,created_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,updated_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null]
 table migration:be.elevenways.hohenheim@2026_12_04_000003
-  checksum 0a672fdd3b14836daff0157c31c004ad43066f026ca0f85911b244dc610910b9
+  checksum 2fc4f8dca1d5b73292baf1b19629676a69d6198ac449d93eb0889e49a7caf2e7
   class be.elevenways.hohenheim.migration.M022_GuestRestoreJournal
   name guest_restore_journal
+  op add_column:instances:forward_to|string|null=true|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null
+  op add_column:instances:forward_until|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:instances:landing_made|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:instances:landing|boolean|null=true|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null
   op add_column:instances:restore_backup_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null

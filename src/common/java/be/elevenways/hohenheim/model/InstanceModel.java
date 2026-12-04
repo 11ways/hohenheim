@@ -839,6 +839,20 @@ public class InstanceModel extends Model {
     public static final TextField RESTORE_MADE = SCHEMA.addField(TextField.builder().name("restore_made")
         .filterable(false).build());
 
+    /**
+     * On the server an app moved away from: until when the proxy here forwards the moved app's addresses to the server
+     * it runs on, kept on the record it left in the trash; null when it forwards nothing (cluster MoveForwards).
+     *
+     * AIDEV-NOTE: a forward is routing: a save that writes it rebuilds the proxy's routes (ProxyReloadHooks), and a
+     * moment past it routes nothing even before the scheduled end clears it (RouteEntry.acceptsListener).
+     */
+    public static final DateTimeField FORWARD_UNTIL = SCHEMA.addField(
+        DateTimeField.builder().name("forward_until").filterable(false).build());
+
+    /** The public address the forward in {@link #FORWARD_UNTIL} dials the server the app runs on at. */
+    public static final StringField FORWARD_TO = SCHEMA.addField(
+        StringField.builder().name("forward_to").filterable(false).build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at")
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("created_at")).build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
@@ -1103,6 +1117,11 @@ public class InstanceModel extends Model {
     public static @NonNull String movedToName(@NonNull Row row) {
         String name = row.get(MOVE_TO_NAME);
         return name != null ? name : String.valueOf((Object) row.get(MOVE_TO));
+    }
+
+    /** @return whether a save of the row writes its forward ({@link #FORWARD_UNTIL}, {@link #FORWARD_TO}) */
+    public static boolean writesForward(@Nullable Row row) {
+        return row != null && (row.isWritten(FORWARD_UNTIL) || row.isWritten(FORWARD_TO));
     }
 
     /** Every instance that is not soft-deleted, newest first. */

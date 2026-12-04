@@ -173,6 +173,7 @@ public final class AppMoves {
      */
     public static void recoverInterrupted() {
         AppMoveReceiver.recoverInterrupted();
+        MoveForwards.recover();
         DatabaseBackups.sweepLeftovers(InstanceBackups.stagingRoot(), "move-out-");
         for (Row leaving : Models.get(InstanceModel.class).find().noCache()
                 .where(InstanceModel.MOVE_TO.isNotNull()).all()) {
@@ -280,7 +281,10 @@ public final class AppMoves {
                 // The master repointed the addresses as it answered, from its own records (AppMoveOrders.settle).
                 Map<String, Set<AppMoveRepoints.AddressChange>> addresses = addressesOf(settled.answer());
                 List<String> moved = MovedSites.hostnames(MovedSites.carry(appId));
-                MovedSites.retire(appId, new LinkedHashSet<>(moved), null);
+                // Forwarded before its sites go, as the move itself does it (Run.retire).
+                boolean forwarding = MoveForwards.start(appId, settled.answer(), moved, addresses, settled.answer(),
+                    target).forwarding();
+                MovedSites.retire(appId, new LinkedHashSet<>(moved), null, forwarding);
                 CarriedDatabases.leaveBehind(app);
                 instances.destroy(appId, UnfinishedDestroys.Policy.REQUESTED);
                 forgetCode(appId);
@@ -438,7 +442,7 @@ public final class AppMoves {
             }
             this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_landed")
                 .withArg("code", this.code).withArg("server", target));
-            retire(target, targetToken, landed, MovedSites.hostnames(sites));
+            retire(target, targetToken, landed, sites);
         }
 
         /** Stops the app, captures and sends it, and lands it there; any failure before it landed takes it back. */
@@ -611,7 +615,8 @@ public final class AppMoves {
          * the app out of service here, and says what remains.
          */
         private void retire(@NonNull String target, @NonNull String targetToken, @NonNull Map<String, Object> landed,
-                            @NonNull List<String> hostnames) {
+                            @NonNull Map<String, Object> sites) {
+            List<String> hostnames = MovedSites.hostnames(sites);
             // A master that settled a lost landing repointed already: its answer says what became of each address.
             Map<String, Object> repointing = landed;
             Map<String, Set<AppMoveRepoints.AddressChange>> addresses = addressesOf(landed);
@@ -627,11 +632,16 @@ public final class AppMoves {
             List<Microcopy> outcome = new ArrayList<>();
             outcome.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_outcome").withArg("code", this.code)
                 .withArg("server", target).withArg("host", String.valueOf(landed.get("host"))));
+            // From here no visitor meets neither server: the forward answers the moved names before their sites go.
+            MoveForwards.Started forward = MoveForwards.start(this.appId, landed, hostnames, addresses, repointing,
+                target);
             try {
-                for (String kept : MovedSites.retire(this.appId, new LinkedHashSet<>(hostnames), this.access)) {
+                for (String kept : MovedSites.retire(this.appId, new LinkedHashSet<>(hostnames), this.access,
+                        forward.forwarding())) {
                     outcome.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_certificate_kept")
                         .withArg("certificate", kept));
                 }
+                outcome.addAll(MovedSites.carriedCopies(sites, target));
                 List<String> databasesKept = CarriedDatabases.leaveBehind(this.app);
                 this.instances.destroy(this.appId, UnfinishedDestroys.Policy.REQUESTED);
                 forgetCode(this.appId);
@@ -641,6 +651,9 @@ public final class AppMoves {
                     outcome.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_databases_kept")
                         .withArg("databases", String.join(", ", databasesKept))
                         .withArg("server", LinkedServers.ownName()));
+                }
+                if (forward.words() != null) {
+                    outcome.add(forward.words());
                 }
                 this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_retired")
                     .withArg("server", LinkedServers.ownName()));

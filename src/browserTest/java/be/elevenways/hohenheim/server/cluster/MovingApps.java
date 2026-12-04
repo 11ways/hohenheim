@@ -1,6 +1,9 @@
 package be.elevenways.hohenheim.server.cluster;
 
 import be.elevenways.hohenheim.model.CertificateModel;
+import be.elevenways.hohenheim.server.proxy.SiteDispatcher;
+import be.elevenways.hohenheim.server.tls.AcmeService;
+import be.elevenways.hohenheim.server.tls.UpstreamTrust;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -25,9 +28,11 @@ import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.operation.OperationRunModel;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.server.operation.OperationRun;
 import be.elevenways.zenit.server.operation.OperationRuns;
 import be.elevenways.zenit.server.operation.RecordCodes;
+import be.elevenways.zenit.common.orm.code.RecordCodeModel;
 import be.elevenways.zenit.server.security.SecureTokens;
 import be.elevenways.zenit.test.support.CommittedWrites;
 import be.elevenways.zenit.test.support.TestAccessContexts;
@@ -43,6 +48,7 @@ import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.StringWriter;
 import java.io.UncheckedIOException;
@@ -53,6 +59,8 @@ import java.nio.file.Path;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.SecureRandom;
+import java.security.cert.CertificateException;
+import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.security.spec.ECGenParameterSpec;
 import java.time.Duration;
@@ -235,6 +243,91 @@ final class MovingApps {
         return Models.get(InstanceModel.class).find().noCache().withTrashed().where(InstanceModel.NAME.eq(name))
             .all().stream().filter(app -> InstanceModel.SOFT_DELETE.isTrashed(app)
                 && app.get(InstanceModel.MOVE_TO) != null).count();
+    }
+
+    /**
+     * @return "forwards", the server the record a move away left here of the app {@code name} forwards its addresses
+     *         to and the seconds until its forward ends; "forwards none" when nothing of it forwards
+     */
+    static @NonNull String forwards(@NonNull String name) {
+        for (Row left : Models.get(InstanceModel.class).find().noCache().withTrashed()
+                .where(InstanceModel.NAME.eq(name)).where(InstanceModel.MOVE_TO.isNotNull()).all()) {
+            Instant until = left.get(InstanceModel.FORWARD_UNTIL);
+            if (until != null && until.isAfter(Now.instant())) {
+                return "forwards " + InstanceModel.movedToName(left) + " "
+                    + Duration.between(Now.instant(), until).toSeconds();
+            }
+        }
+        return "forwards none";
+    }
+
+    /** @return whether no record a move away left here of the app {@code name} holds a forward, nor its end */
+    static boolean forwardCleared(@NonNull String name) {
+        return Models.get(InstanceModel.class).find().noCache().withTrashed().where(InstanceModel.NAME.eq(name))
+            .where(InstanceModel.MOVE_TO.isNotNull()).all().stream()
+            .allMatch(left -> left.get(InstanceModel.FORWARD_UNTIL) == null
+                && left.get(InstanceModel.FORWARD_TO) == null);
+    }
+
+    /**
+     * @return "address-holders", then each site holding the address here as "name:live" or "name:trashed",
+     *         comma-separated; "none" for none
+     */
+    static @NonNull String addressHolders(@NonNull String hostname) {
+        List<Integer> sites = Models.get(SiteDomainModel.class).find().noCache()
+            .where(SiteDomainModel.HOSTNAME.eq(hostname)).all().stream()
+            .map(domain -> (Integer) domain.get(SiteDomainModel.SITE_ID)).toList();
+        List<String> holders = sites.isEmpty() ? List.of() : Models.get(SiteModel.class).find().noCache()
+            .withTrashed().where(SiteModel.ID.in(sites)).orderBy(SiteModel.ID, SortOrder.ASC).all().stream()
+            .map(site -> site.get(SiteModel.NAME) + ":"
+                + (SiteModel.SOFT_DELETE.isTrashed(site) ? "trashed" : "live"))
+            .toList();
+        return "address-holders " + (holders.isEmpty() ? "none" : String.join(",", holders));
+    }
+
+    /** @return whether the certificate of that name is among those this server's renewal orders now */
+    static boolean certDue(@NonNull String niceName) {
+        Row certificate = Models.get(CertificateModel.class).find().noCache()
+            .where(CertificateModel.NICE_NAME.eq(niceName)).first();
+        return certificate != null && AcmeService.findRenewalCandidates(Models.get(CertificateModel.class),
+            Now.instant()).stream().anyMatch(due -> Objects.equals(due.get(CertificateModel.ID),
+                certificate.get(CertificateModel.ID)));
+    }
+
+    /** Makes this proxy's TLS dials trust the certificate of that name, as their one authority. */
+    static void trust(@NonNull String niceName) {
+        Row certificate = Objects.requireNonNull(Models.get(CertificateModel.class).find().noCache()
+            .where(CertificateModel.NICE_NAME.eq(niceName)).first(), "a certificate of that name");
+        try {
+            X509Certificate anchor = (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(
+                new ByteArrayInputStream(String.valueOf((Object) certificate.get(CertificateModel.CERTIFICATE_PEM))
+                    .getBytes(StandardCharsets.US_ASCII)));
+            SiteDispatcher.overrideTrustedUpstreamSslContextForTests(UpstreamTrust.contextTrusting(anchor));
+        } catch (CertificateException unreadable) {
+            throw new IllegalStateException("the certificate was not read", unreadable);
+        }
+    }
+
+    /**
+     * @return "cert-codes", then every certificate here as "id:nice name:names:auto renew", then every code row of the
+     *         certificate kind as "key/code/current or retired at": what a failed step about a moved certificate's
+     *         code says of each server
+     */
+    static @NonNull String certificateCodes() {
+        List<String> said = new ArrayList<>();
+        for (Row certificate : Models.get(CertificateModel.class).find().noCache().all()) {
+            said.add(certificate.get(CertificateModel.ID) + ":" + certificate.get(CertificateModel.NICE_NAME) + ":"
+                + certificate.get(CertificateModel.DOMAIN_NAMES_TEXT) + ":"
+                + certificate.get(CertificateModel.AUTO_RENEW));
+        }
+        said.add("|");
+        for (Row code : new RecordCodeModel(Models.get(CertificateModel.class).getResolvedDatasource()).find()
+                .noCache().where(RecordCodeModel.MODEL.eq(CertificateModel.MODEL_ID.toString())).all()) {
+            Object retired = code.get(RecordCodeModel.RETIRED_AT);
+            said.add(code.get(RecordCodeModel.RECORD_KEY) + "/" + code.get(RecordCodeModel.CODE) + "/"
+                + (retired == null ? "current" : retired));
+        }
+        return "cert-codes " + String.join(" ", said);
     }
 
     /**

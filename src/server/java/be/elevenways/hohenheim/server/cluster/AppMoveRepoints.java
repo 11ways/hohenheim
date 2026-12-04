@@ -116,7 +116,8 @@ final class AppMoveRepoints {
 
     /**
      * Refuses an address this server already routes: the move would land a second claim on it. The addresses of what
-     * a move away left of this very app in the trash here are its own, never a claim against it coming back.
+     * a move away left of this very app in the trash here are its own, never a claim against it coming back; one of a
+     * site in the trash here serves nothing, and the refusal says where it is and how it is freed.
      *
      * @param leftoverId the record a move away left of the app here, null for none
      * @throws Violations naming the address
@@ -131,10 +132,19 @@ final class AppMoveRepoints {
         }
         for (Row domain : Models.get(SiteDomainModel.class).find().noCache()
                 .where(SiteDomainModel.HOSTNAME.eq(hostname)).all()) {
-            if (!own.contains(domain.get(SiteDomainModel.SITE_ID))) {
-                throw Violations.ofForm(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_address_taken")
-                    .withArg("address", hostname));
+            Object siteId = domain.get(SiteDomainModel.SITE_ID);
+            if (own.contains(siteId)) {
+                continue;
             }
+            Row site = siteId == null ? null : Models.get(SiteModel.class).find().withTrashed().noCache()
+                .where(SiteModel.ID.eq((Integer) siteId)).first();
+            if (site != null && SiteModel.SOFT_DELETE.isTrashed(site)) {
+                throw Violations.ofForm(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_address_in_trash")
+                    .withArg("address", hostname).withArg("site", String.valueOf((Object) site.get(SiteModel.NAME)))
+                    .withArg("server", LinkedServers.ownName()));
+            }
+            throw Violations.ofForm(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_address_taken")
+                .withArg("address", hostname));
         }
     }
 
@@ -149,7 +159,8 @@ final class AppMoveRepoints {
      *
      * @param body {@code names}; {@code from_v4}, {@code from_v6} and {@code from_host} of the server the app left;
      *             {@code to_v4}, {@code to_v6} and {@code to_host} of the one it runs on
-     * @return {@code names}: each name whose zone this server is the primary of, with its {@code changes}
+     * @return {@code names}: each name whose zone this server is the primary of, with its {@code changes} and the
+     *         {@code ttl} in seconds of its address records, as long as a resolver may keep its old answer
      * @throws TypedFormatException for a body this build does not read
      */
     static @NonNull Map<String, Object> here(@NonNull Map<String, Object> body) {
@@ -243,9 +254,67 @@ final class AppMoveRepoints {
             Map<String, Object> reported = new LinkedHashMap<>();
             reported.put("name", name);
             reported.put("changes", List.copyOf(changes));
+            Integer ttl = cachedFor(records, zone, name, own);
+            if (ttl != null) {
+                reported.put("ttl", ttl);
+            }
             held.add(reported);
         }
         return Map.of("names", held);
+    }
+
+    /** @return the longest time in seconds a resolver keeps an address answer of the name, null when none answers */
+    private static @Nullable Integer cachedFor(@NonNull DnsRecordModel records, @NonNull Row zone, @NonNull String name,
+                                              @NonNull List<Row> own) {
+        Integer longest = null;
+        for (Row record : own.isEmpty() ? wildcardOf(records, zone, name) : own) {
+            String type = record.get(DnsRecordModel.TYPE);
+            if (DnsRecordModel.TYPE_A.equals(type) || DnsRecordModel.TYPE_AAAA.equals(type)
+                    || DnsRecordModel.TYPE_CNAME.equals(type)) {
+                Integer stored = record.get(DnsRecordModel.TTL);
+                int ttl = stored != null ? stored : DnsZoneModel.defaultTtlOf(zone);
+                longest = longest == null ? ttl : Math.max(longest, ttl);
+            }
+        }
+        return longest;
+    }
+
+    /**
+     * Adds the address TTL one server reported of each name to what the cluster knows, the longest kept.
+     *
+     * @throws TypedFormatException for a report this build does not read
+     */
+    static void mergeTtls(@NonNull Map<String, Integer> into, @NonNull Map<String, Object> reported) {
+        readTtls(into, Tree.optionalList(reported, "names", "repointed"), "repointed.names");
+    }
+
+    /**
+     * Reads a settle's report of how long each moved name's old address answer may be kept; a master of an older
+     * build reports none.
+     *
+     * @return the TTL in seconds by name, for the names whose records were reported with one
+     * @throws TypedFormatException for a report this build does not read
+     */
+    static @NonNull Map<String, Integer> ttls(@NonNull Map<String, Object> settled) {
+        Map<String, Integer> ttls = new LinkedHashMap<>();
+        readTtls(ttls, Tree.optionalList(settled, "addresses", "settled"), "settled.addresses");
+        return ttls;
+    }
+
+    private static void readTtls(@NonNull Map<String, Integer> into, @NonNull List<Object> names,
+                                 @NonNull String listPath) {
+        for (int index = 0; index < names.size(); index++) {
+            String path = Tree.index(listPath, index);
+            Map<String, Object> entry = Tree.map(names.get(index), path);
+            Object ttl = entry.get("ttl");
+            if (ttl == null) {
+                continue;
+            }
+            if (!(ttl instanceof Number seconds)) {
+                throw new TypedFormatException(Tree.child(path, "ttl"), "a TTL that is no number");
+            }
+            into.merge(Tree.requiredString(entry, "name", path), seconds.intValue(), Math::max);
+        }
     }
 
     /**
@@ -270,12 +339,24 @@ final class AppMoveRepoints {
 
     /** @return the cluster's report of each name, as a settle answers it: a name no server holds is outside */
     static @NonNull List<Map<String, Object>> report(@NonNull Map<String, Set<AddressChange>> changes) {
+        return report(changes, Map.of());
+    }
+
+    /**
+     * @param ttls the address TTL in seconds of the names whose records a server of the cluster holds
+     * @return the cluster's report of each name, as a settle answers it: a name no server holds is outside
+     */
+    static @NonNull List<Map<String, Object>> report(@NonNull Map<String, Set<AddressChange>> changes,
+                                                     @NonNull Map<String, Integer> ttls) {
         List<Map<String, Object>> report = new ArrayList<>();
         for (Map.Entry<String, Set<AddressChange>> entry : changes.entrySet()) {
             Set<AddressChange> said = entry.getValue().isEmpty() ? Set.of(AddressChange.OUTSIDE) : entry.getValue();
             Map<String, Object> name = new LinkedHashMap<>();
             name.put("name", entry.getKey());
             name.put("changes", said.stream().map(AddressChange::token).toList());
+            if (ttls.get(entry.getKey()) != null) {
+                name.put("ttl", ttls.get(entry.getKey()));
+            }
             report.add(name);
         }
         return report;

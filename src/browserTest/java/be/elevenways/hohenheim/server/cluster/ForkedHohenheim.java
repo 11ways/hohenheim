@@ -44,6 +44,9 @@ import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceStats;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.tls.CertificateCoverage;
+import be.elevenways.hohenheim.server.proxy.ProxyReloadHooks;
+import be.elevenways.hohenheim.server.proxy.ProxyServer;
+import be.elevenways.hohenheim.test.ProxyTestSupport;
 import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -134,8 +137,9 @@ import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.UUID;
+import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -1207,6 +1211,52 @@ final class ForkedHohenheim implements AutoCloseable {
                     link.set(InstanceDatabaseModel.ENV_PREFIX, "DB");
                     Models.get(InstanceDatabaseModel.class).save(link);
                     yield "ok";
+                }
+                // "proxy HTTPS_PORT": this server's proxy runs, HTTP on a free port and HTTPS on HTTPS_PORT once it
+                // holds a certificate, its routes rebuilt after every routing write as ServerMain's proxy has them:
+                // "proxy <http port>".
+                case "proxy" -> {
+                    Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.HTTPS_PORT, Integer.parseInt(words[1]));
+                    ProxyServer proxy = ProxyTestSupport.startProxy();
+                    ServerMain.adoptProxyServer(proxy);
+                    ProxyReloadHooks.install();
+                    yield "proxy " + ProxyTestSupport.httpPort(proxy);
+                }
+                // "route-address IP PORT": this server's dials of the public address IP reach the loopback PORT.
+                case "route-address" -> {
+                    OutboundFixture.route(words[1], Integer.parseInt(words[2]));
+                    yield "ok";
+                }
+                // "trust NAME": this proxy's TLS dials trust the certificate of that name as their authority.
+                case "trust" -> {
+                    MovingApps.trust(words[1]);
+                    yield "ok";
+                }
+                // "offer-challenge TOKEN HOST": this proxy answers TOKEN's HTTP-01 challenge for HOST with
+                // "answer-TOKEN".
+                case "offer-challenge" -> {
+                    ServerMain.getProxyServer().getAcmeService().offerHttpChallenge(words[1], "answer-" + words[1],
+                        Set.of(words[2]));
+                    yield "ok";
+                }
+                // "forwards NAME": what a move away left here of the app forwards (MovingApps.forwards).
+                case "forwards" -> MovingApps.forwards(words[1]);
+                // "forward-ended NAME": "forward-ended <true|false>", whether within ten seconds no record a move away
+                // left here of the app holds a forward any more, its end included.
+                case "forward-ended" -> "forward-ended " + waited(() -> MovingApps.forwardCleared(words[1]));
+                // "address-holders HOSTNAME": "address-holders" and each site holding the address here, as
+                // "<name>:<live|trashed>", comma-separated; "none" for none.
+                case "address-holders" -> MovingApps.addressHolders(words[1]);
+                // "cert-due NAME": "cert-due <true|false>", whether the certificate of that name is due for its order.
+                case "cert-due" -> "cert-due " + MovingApps.certDue(words[1]);
+                // "cert-codes": every certificate here and every code row of the certificate kind
+                // (MovingApps.certificateCodes).
+                case "cert-codes" -> MovingApps.certificateCodes();
+                // "codes-follow-up": the minute check's renumbering of the codes a join left (ClusterCodes.ask) ran
+                // here to its end: "codes-follow-up <whether it ended within thirty seconds>".
+                case "codes-follow-up" -> {
+                    ClusterCodes.ask();
+                    yield "codes-follow-up " + ClusterCodes.awaitIdle(Duration.ofSeconds(30));
                 }
                 default -> "unknown " + command;
             };

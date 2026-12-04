@@ -5,8 +5,10 @@ import be.elevenways.hohenheim.server.auth.SiteAuthGate;
 import be.elevenways.hohenheim.server.proxy.auth.CredentialOwner;
 import be.elevenways.hohenheim.server.sitetype.SiteRequestHandler;
 import be.elevenways.hohenheim.server.upstream.kinds.UpstreamSettings;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Row;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -69,6 +71,9 @@ final class RouteEntry {
     /** What the route tells browsers: which websites may read its answers, how long its files may be kept. */
     final SharingAnswers sharing;
 
+    /** When this route stops answering, null for never: the end of a moved app's forward (MovedAppForward). */
+    final @Nullable Instant until;
+
     /** One guarded prefix and the tree it enforces. */
     record PathGuard(String path, AccessRuleTree tree) {
 
@@ -81,6 +86,16 @@ final class RouteEntry {
                @Nullable AccessRuleTree accessTree, List<PathGuard> pathGuards, List<SiteRedirect> redirects,
                Map<String, Object> siteSettings, @Nullable SiteAuthGate authGate,
                @Nullable String authProviderName, boolean globalForce) {
+        this(handler, siteName, domain, accessTree, pathGuards, redirects, siteSettings, authGate, authProviderName,
+            globalForce, null);
+    }
+
+    /** @param until when the route stops answering, null for never */
+    RouteEntry(SiteRequestHandler handler, String siteName, Row domain,
+               @Nullable AccessRuleTree accessTree, List<PathGuard> pathGuards, List<SiteRedirect> redirects,
+               Map<String, Object> siteSettings, @Nullable SiteAuthGate authGate,
+               @Nullable String authProviderName, boolean globalForce, @Nullable Instant until) {
+        this.until = until;
         this.handler = handler;
         Integer domainSiteId = domain != null ? domain.get(SiteDomainModel.SITE_ID) : null;
         this.siteId = domainSiteId != null ? domainSiteId : handler.getSiteId();
@@ -164,8 +179,15 @@ final class RouteEntry {
         return path == null ? 0 : path.length();
     }
 
+    /**
+     * Whether the route answers a request on this listener now.
+     *
+     * AIDEV-NOTE: a route with an end ({@link #until}) stops answering the moment it passes, so the name falls to
+     * what an unknown name answers without waiting for the reload its end schedules.
+     */
     boolean acceptsListener(String listenerIp) {
-        return ListenerAddressMatcher.matches(listenOnAddresses, listenerIp);
+        return (this.until == null || Now.instant().isBefore(this.until))
+            && ListenerAddressMatcher.matches(listenOnAddresses, listenerIp);
     }
 
     /**

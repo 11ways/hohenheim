@@ -28,6 +28,7 @@ import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.cluster.AppMoves;
+import be.elevenways.hohenheim.server.cluster.MoveForwards;
 import be.elevenways.hohenheim.server.cms.DeleteImpact;
 import be.elevenways.hohenheim.server.cms.DatabasePower;
 import be.elevenways.hohenheim.server.cms.WorkloadErrors;
@@ -383,6 +384,9 @@ public final class InstanceOperationHandlers {
                     }
                 }
             }
+            // What a move away left here says until when it forwards the app's addresses, and to which server.
+            MoveForwards.lines(keys, access).forEach((key, line) ->
+                lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
             return lines;
         });
         OperationHandlers.attach(InstanceVariableOperations.SET_VARIABLE).source(SUBJECTS)

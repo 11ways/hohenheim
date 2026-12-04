@@ -9,6 +9,8 @@ import be.elevenways.hohenheim.server.cms.SiteOperationHandlers;
 import be.elevenways.hohenheim.server.cms.SiteWrites;
 import be.elevenways.hohenheim.server.instance.MoveWork;
 import be.elevenways.hohenheim.server.tls.CertificateCoverage;
+import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.typed.Tree;
 import be.elevenways.protoblast.common.typed.TypedFormatException;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
@@ -150,6 +152,32 @@ final class MovedSites {
     }
 
     /**
+     * What a move's outcome says of each certificate the carry copies for names that stay here too: the other server
+     * serves the moved names with the copy until its own certificate replaces it ({@link #land}).
+     *
+     * @param server the name of the server the app moved to
+     * @throws TypedFormatException for a carry this build does not read
+     */
+    static @NonNull List<Microcopy> carriedCopies(@NonNull Map<String, Object> carried, @NonNull String server) {
+        Set<String> moved = new LinkedHashSet<>(hostnames(carried));
+        List<Microcopy> lines = new ArrayList<>();
+        for (Map<String, Object> wire : wires(carried, "certificates")) {
+            if (Boolean.TRUE.equals(wire.get("@moves"))
+                    || !(wire.get(CertificateModel.EXPIRES_ON.getName()) instanceof String expires)) {
+                continue;
+            }
+            String names = String.valueOf(wire.get(CertificateModel.DOMAIN_NAMES_TEXT.getName()));
+            List<String> copied = List.of(names.split(",")).stream().map(name -> name.trim().toLowerCase(Locale.ROOT))
+                .filter(moved::contains).toList();
+            lines.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_certificate_carried")
+                .withArg("server", server).withArg("addresses", String.join(", ", copied))
+                .withArg("certificate", String.valueOf(wire.get(CertificateModel.NICE_NAME.getName())))
+                .withArg("until", Instant.parse(expires)));
+        }
+        return lines;
+    }
+
+    /**
      * Stores what {@link #carry} carried for the app {@code appId} landed here, each record keeping its code where it
      * leaves the other server; the caller's transaction takes all of it back on a failure.
      *
@@ -163,6 +191,8 @@ final class MovedSites {
         Set<String> moved = new HashSet<>(hostnames(carried));
         Set<Integer> leftSites = new HashSet<>();
         if (leftoverId != null) {
+            // A move back ends the forward the move away left here, before anything of the app lands again.
+            MoveForwards.end(leftoverId);
             // AIDEV-NOTE: a slug is unique among trashed sites too; the leftover is deleted for good once the landing
             // succeeded (AppMoveReceiver.replaceLeftover), and a landing that fails rolls this back with the rest.
             for (Row left : Models.get(SiteModel.class).find().withTrashed().noCache()
@@ -181,8 +211,10 @@ final class MovedSites {
             if (Boolean.TRUE.equals(wire.get("@moves"))) {
                 adopt(CERTIFICATES, row.get(CertificateModel.ID), wire, here, held -> false);
             } else {
-                // A copy of a certificate that stays there too: its renewal here orders only the names served here.
+                // A copy of a certificate that stays there too: it serves the moved names at once, and its renewal,
+                // due now and ordered by this server as its own, orders only them; issued, it replaces the copy.
                 narrow(row, CertificateCoverage.namesOf(row).stream().filter(moved::contains).toList());
+                orderOwn(row);
             }
         }
         Map<Object, Integer> sites = new HashMap<>();
@@ -220,12 +252,19 @@ final class MovedSites {
      * without an account ANONYMOUS), so the scoped read of the delete would refuse it; the settle runs the delete's
      * own body instead.
      *
+     * AIDEV-NOTE: while the addresses are forwarded (MoveForwards), a certificate naming only moved addresses stays,
+     * renewing nothing: the forward answers TLS with it. Deleting it at once refused visitors whose DNS still sent
+     * them here (a handshake without a certificate for the name, and no HTTPS at all where it was the last one). The
+     * forward's end deletes it ({@link #retireCertificates}).
+     *
      * @param moved the addresses that moved, lowercased
      * @param caller the person whose move this is; null for the settle the system runs
+     * @param forwarding whether the addresses are forwarded to the server the app runs on now
      * @return the certificates kept here because they name other addresses too, by name
      * @throws RuntimeException when a delete was refused; what was done before stays done
      */
-    static @NonNull List<String> retire(int appId, @NonNull Set<String> moved, @Nullable AccessContext caller) {
+    static @NonNull List<String> retire(int appId, @NonNull Set<String> moved, @Nullable AccessContext caller,
+                                        boolean forwarding) {
         for (Row site : Models.get(SiteModel.class).find().where(SiteModel.INSTANCE_ID.eq(appId)).all()) {
             List<String> domains = new ArrayList<>();
             for (Row domain : Models.get(SiteDomainModel.class).find()
@@ -242,6 +281,19 @@ final class MovedSites {
             forget(SiteDomainModel.CODE, Models.get(SiteDomainModel.class), domains);
             forget(SiteModel.CODE, Models.get(SiteModel.class), List.of(siteKey));
         }
+        return certificates(moved, forwarding);
+    }
+
+    /** Deletes each certificate naming only moved addresses and takes the moved names off the others, at once. */
+    static void retireCertificates(@NonNull Set<String> moved) {
+        certificates(moved, false);
+    }
+
+    /**
+     * @param keep whether a certificate naming only moved addresses stays, renewing nothing, its code given up
+     * @return the certificates naming other addresses too, by name
+     */
+    private static @NonNull List<String> certificates(@NonNull Set<String> moved, boolean keep) {
         List<String> kept = new ArrayList<>();
         if (moved.isEmpty()) {
             return kept;
@@ -252,7 +304,12 @@ final class MovedSites {
                 continue;
             }
             if (moved.containsAll(names)) {
-                Models.get(CertificateModel.class).delete(certificate);
+                if (keep) {
+                    certificate.set(CertificateModel.AUTO_RENEW, false);
+                    Models.get(CertificateModel.class).save(certificate);
+                } else {
+                    Models.get(CertificateModel.class).delete(certificate);
+                }
                 forget(CertificateModel.CODE, Models.get(CertificateModel.class),
                     List.of(String.valueOf((Object) certificate.get(CertificateModel.ID))));
             } else {
@@ -266,6 +323,17 @@ final class MovedSites {
     /** Stores {@code names} as the certificate's names, the ones its renewal orders. */
     private static void narrow(@NonNull Row certificate, @NonNull List<String> names) {
         certificate.set(CertificateModel.DOMAIN_NAMES_TEXT, String.join(",", names));
+        Models.get(CertificateModel.class).save(certificate);
+    }
+
+    /**
+     * Has this server order its own certificate for the names the row serves, by the renewal it holds due now
+     * (AcmeService.findRenewalCandidates), as its own unattended order: the requester is a person of the other server.
+     */
+    private static void orderOwn(@NonNull Row certificate) {
+        certificate.set(CertificateModel.REQUESTED_BY_USER_ID, null);
+        certificate.set(CertificateModel.REQUESTED_BY_KIND, null);
+        certificate.set(CertificateModel.NEXT_ATTEMPT_AT, Now.instant());
         Models.get(CertificateModel.class).save(certificate);
     }
 
