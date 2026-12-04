@@ -106,7 +106,9 @@ public final class BuildSandbox {
         /** The wall-clock quota bound; the sandbox killed it. */
         TIMED_OUT,
         /** The disk quota bound; the sandbox killed it. */
-        DISK_EXCEEDED
+        DISK_EXCEEDED,
+        /** The memory quota bound; the kernel killed it, as the daemon's {@code OOMKilled} says. */
+        MEMORY_EXCEEDED
     }
 
     /**
@@ -242,6 +244,11 @@ public final class BuildSandbox {
             if (!running) {
                 int exitCode = state instanceof Map<?, ?> s && s.get("ExitCode") instanceof Number code
                     ? code.intValue() : -1;
+                if (state instanceof Map<?, ?> s && Boolean.TRUE.equals(s.get("OOMKilled"))) {
+                    log.line("[hohenheim] build was killed for memory under its " + quota.memoryMb()
+                        + " MiB memory quota (exit " + exitCode + ")");
+                    return new Supervision(Ending.MEMORY_EXCEEDED, exitCode, peakDisk);
+                }
                 return new Supervision(Ending.EXITED, exitCode, peakDisk);
             }
 

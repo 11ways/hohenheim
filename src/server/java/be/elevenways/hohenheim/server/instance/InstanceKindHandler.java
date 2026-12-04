@@ -600,4 +600,20 @@ public interface InstanceKindHandler extends InstanceKindInfo {
      */
     default void requireImageOn(@NonNull String serverName, @NonNull Map<String, Object> settings) {
     }
+
+    /**
+     * What a new workload of these settings is made from that the host {@code serverName} does not hold yet (its
+     * runtime image built, its image pulled), as the work its first deploy there would do; null when it holds it all.
+     *
+     * AIDEV-NOTE: asked where a workload arrives whole before anything depends on it (a move's target asks it while the
+     * app still runs where it is, the restore's create before it makes the workload), and answered by the same check
+     * and build or pull the deploy makes, never a second one.
+     *
+     * @param runtimeImage the runtime image the record runs inside, null for none
+     * @throws Violations when the host can hold no such workload at all (no variant of its runtime image for it)
+     */
+    default @Nullable HostPreparation missingImageOn(@NonNull String serverName, @NonNull Map<String, Object> settings,
+                                                     @Nullable Row runtimeImage) {
+        return null;
+    }
 }

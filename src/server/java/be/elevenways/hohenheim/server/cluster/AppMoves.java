@@ -25,6 +25,7 @@ import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.protoblast.common.time.Backoff;
+import be.elevenways.protoblast.common.time.Pace;
 import be.elevenways.protoblast.common.typed.Tree;
 import be.elevenways.protoblast.common.typed.TypedFormatException;
 import be.elevenways.protoblast.diagnostic.FileTrees;
@@ -93,6 +94,12 @@ public final class AppMoves {
 
     private static final Backoff SETTLE_BACKOFF =
         Backoff.exponential(Duration.ofSeconds(15), 2, Duration.ofMinutes(15));
+
+    /**
+     * How often the server an app moves to is asked again while it makes ready what the app lands on (a runtime image
+     * built there takes minutes); the move's order bounds how long, and each ask is a short call.
+     */
+    static final Duration PREPARING_ASK_EVERY = Duration.ofSeconds(2);
 
     /**
      * Test seam: the next landing's answer lost, {@code "unsent"} before it was asked, {@code "dropped"} after, or
@@ -407,8 +414,13 @@ public final class AppMoves {
                     .withArg("size", this.databases.bytes()));
             }
 
-            // -- the master orders the other server, which checks the app may land there and mints its ticket -----
+            // -- the master orders the other server, which checks the app may land there, makes ready there what the
+            //    app lands on and it does not hold yet while the app still runs here, and mints its ticket ---------
             Map<String, Object> ticket = askMaster("ticket", plan);
+            while (text(ticket.get("preparing")) != null) {
+                awaitPreparing(String.valueOf(ticket.get("server")), text(ticket.get("preparing")));
+                ticket = askMaster("ticket", plan);
+            }
             String ticketText = text(ticket.get("ticket"));
             this.address = text(ticket.get("address"));
             String target = String.valueOf(ticket.get("server"));
@@ -421,6 +433,15 @@ public final class AppMoves {
             // Before anything stops: addresses the master cannot point there without the target's IPv4 are said now.
             List<Microcopy> ordered = new ArrayList<>(List.of(HohenheimMicrocopy.INSTANCE_MIGRATE
                 .of("move_server_ordered").withArg("server", target).withArg("host", String.valueOf(ticket.get("host")))));
+            if (ticket.get("prepared") instanceof List<?> prepared) {
+                for (Object line : prepared) {
+                    Microcopy done = line instanceof String text ? StoredRefusalWords.read(text) : null;
+                    if (done != null) {
+                        ordered.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_prepared")
+                            .withArg("server", target).withArg("done", done));
+                    }
+                }
+            }
             if (!MovedSites.hostnames(sites).isEmpty() && text(ticket.get("ipv4")) == null) {
                 ordered.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_target_unaddressed_warning")
                     .withArg("server", target));
@@ -443,6 +464,37 @@ public final class AppMoves {
             this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_landed")
                 .withArg("code", this.code).withArg("server", target));
             retire(target, targetToken, landed, sites);
+        }
+
+        /**
+         * Waits one ask's interval while the other server makes ready what the app lands on, the app running here, its
+         * step saying what it makes.
+         *
+         * AIDEV-NOTE: a run's live progress line is plain text (OperationCall), so it is the words in the installation's
+         * default content locale, as a stored reason is (HohenheimViolations.textOf); the step's line once done is the
+         * words themselves, read in each viewer's language.
+         *
+         * @param doing what the other server makes now, as its answer's words line
+         * @throws DomainRefusal when the run was asked to stop meanwhile, or its thread to end
+         */
+        private void awaitPreparing(@NonNull String target, @Nullable String doing) {
+            Microcopy words = StoredRefusalWords.read(doing);
+            if (words != null) {
+                this.call.progress().reportProgressMessage(HohenheimViolations.textOf(
+                    HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_preparing").withArg("server", target)
+                        .withArg("doing", words)));
+            }
+            try {
+                Pace.sleep(PREPARING_ASK_EVERY, this.call::stopRequested);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw refused(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_prepare_stopped")
+                    .withArg("server", target));
+            }
+            if (this.call.stopRequested()) {
+                throw refused(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_prepare_stopped")
+                    .withArg("server", target));
+            }
         }
 
         /** Stops the app, captures and sends it, and lands it there; any failure before it landed takes it back. */

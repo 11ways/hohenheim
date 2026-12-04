@@ -110,11 +110,12 @@ public final class SandboxedBuilds {
             if (!outcome.succeeded()) {
                 String status = switch (outcome.ending()) {
                     case TIMED_OUT -> BuildOperationModel.LIFECYCLE.stored(OperationStatus.TIMED_OUT);
-                    case DISK_EXCEEDED -> BuildOperationModel.LIFECYCLE.stored(OperationStatus.QUOTA_EXCEEDED);
+                    case DISK_EXCEEDED, MEMORY_EXCEEDED ->
+                        BuildOperationModel.LIFECYCLE.stored(OperationStatus.QUOTA_EXCEEDED);
                     case EXITED -> BuildOperationModel.LIFECYCLE.stored(OperationStatus.FAILED);
                 };
                 return finish(buildId, request, status, null, outcome.exitCode(),
-                    reasonOf(outcome), log, outcome.peakDiskBytes(), 0, startedAt);
+                    reasonOf(outcome, quota), log, outcome.peakDiskBytes(), 0, startedAt);
             }
             BuildArtifacts.Artifact loaded = BuildArtifacts.load(this.docker, artifact,
                 request.tag(), outcome.artifactBytes());
@@ -229,11 +230,13 @@ public final class SandboxedBuilds {
         return new Result(buildId, succeeded, imageId, request.tag(), status, safeReason);
     }
 
-    private static @Nullable String reasonOf(BuildSandbox.@NonNull Outcome outcome) {
+    private static @Nullable String reasonOf(BuildSandbox.@NonNull Outcome outcome, @NonNull BuildQuota quota) {
         return switch (outcome.ending()) {
             case TIMED_OUT -> "The build exceeded its wall-clock quota and was killed";
             case DISK_EXCEEDED -> "The build exceeded its disk quota (peak "
                 + outcome.peakDiskBytes() + " bytes) and was killed";
+            case MEMORY_EXCEEDED -> "The build ran out of memory under its " + quota.memoryMb()
+                + " MiB memory quota and was killed";
             case EXITED -> outcome.exitCode() == 0
                 ? "The build exited 0 but produced no readable artifact"
                 : "The build exited " + outcome.exitCode();

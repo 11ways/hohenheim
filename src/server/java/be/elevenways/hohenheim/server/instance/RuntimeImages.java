@@ -131,36 +131,105 @@ public final class RuntimeImages {
     public static void ensurePresent(@NonNull Row image, @NonNull String serverName,
                                      @NonNull String runtime) {
 
-        if (HostModel.RUNTIME_INCUS.equals(runtime)) {
-            ensureIncusImage(image, serverName);
-        } else {
-            ensureDockerImage(image, serverName);
+        HostPreparation missing = missingOn(image, serverName, runtime);
+
+        if (missing != null) {
+            missing.make();
         }
+    }
+
+    /**
+     * This runtime image's build on a host that does not hold it yet: the check {@link #ensurePresent} makes (one
+     * inspect on Docker, one {@code incus image info} on Incus) and the build it runs.
+     *
+     * @return the build, null when the host holds the image
+     * @throws Violations {@code runtime_image_no_variant} when the image has no variant for the host's runtime
+     */
+    public static @Nullable HostPreparation missingOn(@NonNull Row image, @NonNull String serverName,
+                                                      @NonNull String runtime) {
+
+        return HostModel.RUNTIME_INCUS.equals(runtime)
+            ? missingIncusImage(image, serverName)
+            : missingDockerImage(image, serverName);
+    }
+
+    /** @return the build of this runtime image on the host {@code serverName} through {@code build}, with its words */
+    public static @NonNull HostPreparation building(@NonNull Row image, @NonNull String serverName,
+                                                    @NonNull Runnable build) {
+
+        String name = String.valueOf((Object) image.get(RuntimeImageModel.NAME));
+
+        return new HostPreparation(
+            HohenheimMicrocopy.INSTANCE.of("host_prepare_building_runtime_image").withArg("image", name)
+                .withArg("host", serverName),
+            HohenheimMicrocopy.INSTANCE.of("host_prepare_built_runtime_image").withArg("image", name)
+                .withArg("host", serverName),
+            build);
+    }
+
+    /**
+     * The quota this runtime image builds under on a host: the build settings', with at least the memory a built-in
+     * declares its build needs ({@link RuntimeImageSeeder#buildMemoryMbOf}), judged by the host's memory capacity
+     * check before anything starts.
+     *
+     * AIDEV-NOTE: a build given less than it needs is killed for memory minutes in (node-24-chrome under the default
+     * 2048 MiB, live 2026-12-04); a host that cannot give the figure refuses it here, in words naming it.
+     *
+     * @throws Violations {@code runtime_image_build_failed} with the host's capacity refusal as its reason
+     */
+    public static @NonNull BuildQuota buildQuota(@NonNull Row image, @NonNull String serverName) {
+
+        BuildQuota quota = BuildQuota.fromSettings();
+        Integer declared = RuntimeImageSeeder.buildMemoryMbOf(image);
+
+        if (declared != null) {
+            quota = quota.withMemoryAtLeast(declared);
+        }
+
+        Row server = Models.get(HostModel.class).findByName(serverName);
+        Microcopy refused = server == null ? null
+            : InstanceCapacity.roomRefusal(server.get(HostModel.ID), quota.memoryMb());
+
+        if (refused != null) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("runtime_image_build_failed")
+                .withArg("name", String.valueOf((Object) image.get(RuntimeImageModel.NAME)))
+                .withArg("reason", refused));
+        }
+
+        return quota;
     }
 
     // -- docker ----------------------------------------------------------------
 
-    /** Build the Docker variant on the host when its daemon does not have it yet. */
-    private static void ensureDockerImage(@NonNull Row image, @NonNull String serverName) {
+    /** @return the build of the Docker variant on the host when its daemon does not have it yet, null when it does */
+    private static @Nullable HostPreparation missingDockerImage(@NonNull Row image, @NonNull String serverName) {
 
         String reference = referenceFor(image, HostModel.RUNTIME_DOCKER);
         DockerClient docker = new HostService().clientFor(serverName);
 
         try {
             docker.inspectImage(reference);
-            return;
+            return null;
         } catch (IOException absent) {
-            Blast.log("RUNTIME IMAGE:", reference, "is not on", serverName,
-                "- building it from its packaged context");
+            return building(image, serverName, () -> buildDockerImage(image, serverName, reference, docker));
         }
+    }
 
+    /** Build the Docker variant on the host from its packaged context. */
+    private static void buildDockerImage(@NonNull Row image, @NonNull String serverName,
+                                         @NonNull String reference, @NonNull DockerClient docker) {
+
+        Blast.log("RUNTIME IMAGE:", reference, "is not on", serverName,
+            "- building it from its packaged context");
+
+        BuildQuota quota = buildQuota(image, serverName);
         Path context = materializeContext(image);
 
         try {
             SandboxedBuilds.Result result = new SandboxedBuilds(docker, serverName)
                 .run(new BuildRequest(RuntimeImageModel.MODEL_ID, idOf(image),
                     BuildOperationModel.KIND_DOCKERFILE, context, null, reference,
-                    java.util.Map.of(), null, null, BuildQuota.fromSettings()));
+                    java.util.Map.of(), null, null, quota));
 
             if (!result.succeeded()) {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("runtime_image_build_failed")
@@ -173,6 +242,32 @@ public final class RuntimeImages {
     }
 
     // -- incus -----------------------------------------------------------------
+
+    /**
+     * @return the import of this runtime image into the host's Incus image store when that store does not hold it
+     *         yet, null when it does
+     */
+    private static @Nullable HostPreparation missingIncusImage(@NonNull Row image, @NonNull String serverName) {
+
+        String alias = referenceFor(image, HostModel.RUNTIME_INCUS);
+        Row server = Models.get(HostModel.class).findByName(serverName);
+
+        if (server == null) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_host_unknown")
+                .withArg("name", serverName));
+        }
+
+        HostShell shell = HostShell.forHost(server);
+
+        HostShell.Result present = shell.run("incus image info " + HostShell.quote(alias)
+            + " >/dev/null 2>&1");
+
+        if (present.ok()) {
+            return null;
+        }
+
+        return building(image, serverName, () -> importIncusImage(image, serverName, alias, shell));
+    }
 
     /**
      * Import this runtime image into the host's Incus image store, building its rootfs on
@@ -191,24 +286,8 @@ public final class RuntimeImages {
      * beside the Dockerfile, which is exactly the vocabulary duplication the yolk/egg split
      * exists to remove. Both live twins run Docker and Incus side by side.
      */
-    private static void ensureIncusImage(@NonNull Row image, @NonNull String serverName) {
-
-        String alias = referenceFor(image, HostModel.RUNTIME_INCUS);
-        Row server = Models.get(HostModel.class).findByName(serverName);
-
-        if (server == null) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_host_unknown")
-                .withArg("name", serverName));
-        }
-
-        HostShell shell = HostShell.forHost(server);
-
-        HostShell.Result present = shell.run("incus image info " + HostShell.quote(alias)
-            + " >/dev/null 2>&1");
-
-        if (present.ok()) {
-            return;
-        }
+    private static void importIncusImage(@NonNull Row image, @NonNull String serverName,
+                                         @NonNull String alias, @NonNull HostShell shell) {
 
         Blast.log("RUNTIME IMAGE:", alias, "is not in the Incus store on", serverName,
             "- converting it there");

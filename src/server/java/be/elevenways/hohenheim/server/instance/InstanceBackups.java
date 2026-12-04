@@ -1823,6 +1823,14 @@ public final class InstanceBackups {
             // Its host ports claimed as a deploy claims them: the container it lands in publishes what it declares,
             // and the deploy that starts it reuses these claims.
             InstanceSpec spec = PortPublications.ensureClaimed(resolved, newId);
+            // What it is made from is made present here first, as its deploy would make it (a runtime image this host
+            // never built is built, an image pulled), so the create never fetches what no registry holds.
+            Integer runtimeImageId = resolved.row().get(InstanceModel.RUNTIME_IMAGE_ID);
+            HostPreparation missing = resolved.handler().missingImageOn(serverName, resolved.settings(),
+                runtimeImageId == null ? null : Models.get(RuntimeImageModel.class).findById(runtimeImageId));
+            if (missing != null) {
+                missing.make();
+            }
             if (LandingJournal.journaled(resolved.row())) {
                 // A landing of its own creates only under names nothing holds, noting what it makes.
                 if (!(resolved.runtime() instanceof LandingCreateSupport landing)) {

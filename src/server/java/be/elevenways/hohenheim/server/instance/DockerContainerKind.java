@@ -25,6 +25,7 @@ import be.elevenways.zenit.common.orm.field.EnumField;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.field.StringMapField;
+import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.TextField;
 import be.elevenways.zenit.common.orm.model.Schema;
 import be.elevenways.zenit.common.ui.BadgeColor;
@@ -276,6 +277,13 @@ public final class DockerContainerKind implements InstanceKindHandler {
         ContainerVolumeMoves.requireMoved(this, instanceId, settings);
         InstanceVolumes.materializeAll(instanceId, serverName, null);
         return InstanceVolumes.unfilled(instanceId);
+    }
+
+    /** Its image pulled onto the host's daemon, as the container's create pulls it, when that daemon lacks it. */
+    @Override
+    public @Nullable HostPreparation missingImageOn(@NonNull String serverName, @NonNull Map<String, Object> settings,
+                                                    @Nullable Row runtimeImage) {
+        return HostPreparation.dockerImage(serverName, ContainerSettings.imageReference(settings));
     }
 
     /**

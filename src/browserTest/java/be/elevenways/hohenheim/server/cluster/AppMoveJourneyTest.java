@@ -37,6 +37,7 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.util.BlastLog;
 import be.elevenways.protoblast.common.util.Uuids;
+import be.elevenways.protoblast.testsupport.thread.ThreadWaits;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
@@ -107,6 +108,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -136,7 +138,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * Kuifje and Haddock. The master's tool moves an app from a linked server to the master, from the master to a linked
  * server, and from one linked server to the other, with its folder, variable, config file, site, addresses and
  * certificate, keeping its code; a move that fails before the app runs there leaves the app as it was and nothing on
- * the server it was going to;
+ * the server it was going to; a runtime image the
+ * server it goes to never built is built there in the ask, while the app still runs where it is, and one it cannot
+ * build or pull refuses the move before anything stops;
  * a landing whose answer was lost, or a source that stopped before it, ends with the app on exactly one server; the
  * master orders only the move it was asked, to the server it was asked; it repoints a moved name by the shape of its
  * records on every settle that ends landed; while an app moves, every change of it, its site and its addresses is
@@ -873,7 +877,11 @@ class AppMoveJourneyTest {
         /** The app's code names another app in the other server's trash, no leftover of this one. */
         CODE_HELD_TRASHED(ROBBEDOES, false),
         /** The app's address is one of a site in the other server's trash, no leftover of this one. */
-        ADDRESS_HELD_TRASHED(ROBBEDOES, true);
+        ADDRESS_HELD_TRASHED(ROBBEDOES, true),
+        /** The other server cannot build the runtime image the app runs inside: refused before anything stops. */
+        RUNTIME_IMAGE_BUILD_FAILS(ROBBEDOES, true),
+        /** The other server's daemon refuses to pull the app's image: refused before anything stops. */
+        IMAGE_PULL_FAILS(ROBBEDOES, true);
 
         /** The server the move goes to. */
         final Server to;
@@ -991,6 +999,23 @@ class AppMoveJourneyTest {
                         .withArg("address", hostname).withArg("site", name + "-holder")
                         .withArg("server", ROBBEDOES.name()));
                 }
+                case RUNTIME_IMAGE_BUILD_FAILS -> {
+                    assertThat(kuifje.ask("on-image " + appKey + " node-24-chrome")).isEqualTo("ok");
+                    Microcopy killed = HohenheimMicrocopy.VIOLATIONS.of("runtime_image_build_failed")
+                        .withArg("name", "node-24-chrome").withArg("reason", "The build exited 137");
+                    FakeNativeDaemons.DURING_IMAGE_BUILD.set(() -> {
+                        throw Violations.ofForm(killed);
+                    });
+                    expected = MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_prepare_failed")
+                        .withArg("server", ROBBEDOES.name()).withArg("reason", killed));
+                }
+                case IMAGE_PULL_FAILS -> {
+                    FakeNativeDaemons.IMAGES_UNPULLABLE.add(MASTER_FAKE_HOST + " fake/image");
+                    expected = MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_prepare_failed")
+                        .withArg("server", ROBBEDOES.name()).withArg("reason", HohenheimMicrocopy.VIOLATIONS
+                            .of("image_pull_failed").withArg("image", "fake/image").withArg("host", MASTER_FAKE_HOST)
+                            .withArg("reason", "pull access denied for fake/image")));
+                }
                 default -> throw new IllegalStateException("an unknown failure " + failure);
             }
 
@@ -1019,6 +1044,8 @@ class AppMoveJourneyTest {
             AppMoveReceiver.checkpointReceived = file -> {
             };
             FakeNativeDaemons.DURING_START.set(null);
+            FakeNativeDaemons.DURING_IMAGE_BUILD.set(null);
+            FakeNativeDaemons.IMAGES_UNPULLABLE.clear();
             if (planted != null) {
                 Model instances = Models.get(InstanceModel.class);
                 InstanceModel.CODE.forget(instances, instances.getResolvedDatasource(),
@@ -1056,6 +1083,74 @@ class AppMoveJourneyTest {
             .isEqualTo("nothing");
         settle(kuifje);
         assertThat(CodeHomes.peerOf(code)).as("step 4: the code lives on Kuifje").isEqualTo(peer);
+    }
+
+    /**
+     * Kuifje's app runs inside the runtime image node-24-chrome, which Robbedoes never built: Robbedoes builds it in
+     * the step "Ask the other server", the run saying so while it builds, and the app runs on Kuifje all that time;
+     * once built the move lands, the step's line naming the build.
+     */
+    @Test
+    void theServerAnAppMovesToBuildsItsRuntimeImageWhileTheAppStillRuns() throws Exception {
+        String name = "move-builds-first";
+        MADE.add(name);
+        String hostname = name + "." + ZONE;
+        String[] made = after("app ", kuifje.ask("moving-app " + name + " " + KUIFJE_IP + " " + hostname)).split(" ");
+        String appKey = made[0];
+        String code = made[1];
+        assertThat(kuifje.ask("on-image " + appKey + " node-24-chrome")).isEqualTo("ok");
+        settle(kuifje);
+        String built = MASTER_FAKE_HOST + " node-24-chrome";
+        CountDownLatch building = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        FakeNativeDaemons.DURING_IMAGE_BUILD.set(() -> {
+            building.countDown();
+            ThreadWaits.hold(release);
+        });
+        UUID invocation = Uuids.v7();
+        try {
+            // 1. The move is asked; Robbedoes's host holds no build of node-24-chrome, so the ask orders one.
+            Long runId = moveAsked(appKey, ROBBEDOES.name(), TenantConduits.operator(), invocation);
+            assertThat(runId).as("step 1: a run").isNotNull();
+            ThreadWaits.await(building, Duration.ofSeconds(30), "the build of node-24-chrome on Robbedoes");
+
+            // 2. While it builds, the app runs on Kuifje, neither stopped nor leaving, and the run is at its second
+            //    step, saying what Robbedoes builds.
+            assertThat(kuifje.ask("holds " + name)).as("step 2: it runs on Kuifje while Robbedoes builds")
+                .isEqualTo("holds " + appKey + " " + code + " " + InstanceModel.STATUS_RUNNING + " " + KUIFJE.host()
+                    + " none");
+            assertThat(kuifje.ask("started " + appKey)).as("step 2: never stopped")
+                .startsWith("started " + InstanceModel.STATUS_RUNNING + " ");
+            OperationRun asking = CommittedWrites.awaitValue(OperationRunModel.MODEL_ID, Duration.ofSeconds(30), () -> {
+                OperationRun now = OperationRuns.of(runId, TenantConduits.operator());
+                return now != null && now.progressMessage() != null ? now : null;
+            });
+            assertThat(asking).as("step 2: the run says what is made").isNotNull();
+            assertThat(List.of(asking.status(), asking.stepsDone(), asking.progressMessage()))
+                .as("step 2: the second step, naming the build").containsExactly(OperationRunStatus.RUNNING, 1L,
+                    "Robbedoes, while the app still runs here: building the runtime image node-24-chrome on "
+                        + MASTER_FAKE_HOST);
+        } finally {
+            release.countDown();
+        }
+        try {
+            // 3. Built, the move lands: the second step's line names the build, and the app runs on Robbedoes.
+            String[] steps = after("run ", kuifje.ask("run " + invocation)).split(" \\| ");
+            assertThat(steps[0]).as("step 3: the move succeeded (%s)", String.join(" | ", steps))
+                .isEqualTo(OperationRunStatus.SUCCEEDED.name());
+            assertThat(steps[2]).as("step 3: the second step's line")
+                .contains(ROBBEDOES.name() + " takes it on " + MASTER_FAKE_HOST)
+                .contains(ROBBEDOES.name() + " built the runtime image node-24-chrome on " + MASTER_FAKE_HOST
+                    + " while the app still ran here.");
+            assertThat(after("holds ", place(ROBBEDOES).ask("holds " + name)))
+                .as("step 3: it runs on Robbedoes under its code")
+                .endsWith(code + " " + InstanceModel.STATUS_RUNNING + " " + MASTER_FAKE_HOST + " none");
+            assertThat(FakeNativeDaemons.RUNTIME_IMAGES_BUILT).as("step 3: Robbedoes's host holds the build")
+                .contains(built);
+        } finally {
+            FakeNativeDaemons.DURING_IMAGE_BUILD.set(null);
+            FakeNativeDaemons.RUNTIME_IMAGES_BUILT.remove(built);
+        }
     }
 
     /** How the answer of a landing goes missing, each a row of the lost answers table. */

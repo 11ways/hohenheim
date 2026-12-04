@@ -220,7 +220,8 @@ final class AppMoveOrders {
     }
 
     /**
-     * Answers a step of a move under its order: the ticket, once.
+     * Answers a step of a move under its order: the ticket, once. A check the other server answers "preparing" buys
+     * no ticket yet: the source asks it again until the other server mints one or refuses.
      *
      * @return the step's answer; {@code refusal} with the words for a step this order does not buy
      */
@@ -228,7 +229,17 @@ final class AppMoveOrders {
         if (!"ticket".equals(body.get("op"))) {
             return refusal("move_server_other_build");
         }
-        return order.ticketed().getAndSet(true) ? refusal("move_server_order_spent") : ticket(order, body);
+        // One ask of an order at a time, so no two of them mint a ticket.
+        synchronized (order) {
+            if (order.ticketed().get()) {
+                return refusal("move_server_order_spent");
+            }
+            Map<String, Object> answer = ticket(order, body);
+            if (answer.get("ticket") != null) {
+                order.ticketed().set(true);
+            }
+            return answer;
+        }
     }
 
     /**

@@ -225,6 +225,7 @@ final class AppMoveReceiver {
         Map<String, Object> image = plan.get("runtime_image") instanceof Map<?, ?> map ? (Map<String, Object>) map
             : null;
         long folderBytes = plan.get("folder_bytes") instanceof Number number ? number.longValue() : 0L;
+        AppMovePreparations.Standing[] standing = {null};
         try {
             int serverId = ExecutionIdentity.supply(ExecutionIdentity.caller(person, CallerChannel.of(person)),
                 () -> {
@@ -240,8 +241,17 @@ final class AppMoveReceiver {
                     CarriedDatabases.requireReceivable(databases, chosen,
                         text(plan.get(CarriedDatabases.DATABASE_SERVER)), leftover, name);
                     requireStagingRoom(Math.addExact(folderBytes, CarriedDatabases.bytesOf(databases)));
+                    // What the app lands on that the host does not hold yet is made there now, the app still running
+                    // where it is: this check orders it, and the next ones say how it stands.
+                    standing[0] = AppMovePreparations.stand(code, source, chosen,
+                        () -> AppMovePreparations.missingOn(kind, chosen, settings, image, databases), person);
                     return chosen;
                 });
+            if (!standing[0].ready()) {
+                answer.put(standing[0].refusal() != null ? "refusal" : "preparing",
+                    standing[0].refusal() != null ? standing[0].refusal() : standing[0].preparing());
+                return answer;
+            }
             String ticket = SecureTokens.randomToken(32);
             MoveKeys.Half half = MoveKeys.half();
             Instant until = Now.instant().plus(LIFE);
@@ -256,6 +266,7 @@ final class AppMoveReceiver {
             Row host = Models.get(HostModel.class).findById(serverId);
             answer.put("ipv4", host == null ? null : host.get(HostModel.PUBLIC_IPV4));
             answer.put("ipv6", host == null ? null : host.get(HostModel.PUBLIC_IPV6));
+            answer.put("prepared", standing[0].prepared());
             return answer;
         } catch (RuntimeException refused) {
             answer.put("refusal", wordsLine(refused));

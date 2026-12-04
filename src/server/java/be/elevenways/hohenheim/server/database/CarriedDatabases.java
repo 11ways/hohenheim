@@ -357,6 +357,21 @@ public final class CarriedDatabases {
         return total;
     }
 
+    /**
+     * @return the image each dedicated database of the plan runs its own engine from here, as its engine's create
+     *         pulls it: what a move's target makes present before the app stops where it runs
+     */
+    public static @NonNull List<String> dedicatedImages(@NonNull List<Map<String, Object>> plan) {
+        List<String> images = new ArrayList<>();
+        for (Map<String, Object> database : plan) {
+            Carried carried = Carried.of(database);
+            if (!carried.shared()) {
+                images.add(DatabaseContainerKind.imageOf(carried.engine(), carried.image()));
+            }
+        }
+        return images;
+    }
+
     /** Where a landing reads each database's dump, by the file name the moved part gives it. */
     @FunctionalInterface
     public interface Dumps {

@@ -24,6 +24,7 @@ import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.model.ProjectModel;
+import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.StackDeploymentModel;
@@ -1062,6 +1063,13 @@ final class ForkedHohenheim implements AutoCloseable {
                 // HOSTNAMES, its certificate naming the comma-joined KEPT addresses too: "app <id> <code> <sha256>".
                 case "moving-app" -> MovingApps.make(words[1], movingHost, words[2], List.of(words[3].split(",")),
                     words.length > 4 ? List.of(words[4].split(",")) : List.of());
+                // "on-image ID NAME": the app's record here runs inside the runtime image named NAME: "ok".
+                case "on-image" -> {
+                    Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(Integer.parseInt(words[1])))
+                        .assign(InstanceModel.RUNTIME_IMAGE_ID, (Object) Models.get(RuntimeImageModel.class)
+                            .findByName(words[2]).get(RuntimeImageModel.ID)).updateAll();
+                    yield "ok";
+                }
                 // "holds NAME": the live app of that name here (MovingApps.holds).
                 case "holds" -> MovingApps.holds(words[1]);
                 // "leftovers NAME": "leftovers <n>", the records of that name a move away left in the trash here.

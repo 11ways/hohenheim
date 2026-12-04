@@ -339,6 +339,13 @@ public final class WorkspaceKind implements InstanceKindHandler {
         return Map.of();
     }
 
+    /** Its runtime image built on the host, as {@link #prepareForDeploy} builds it there, when the host lacks it. */
+    @Override
+    public @Nullable HostPreparation missingImageOn(@NonNull String serverName, @NonNull Map<String, Object> settings,
+                                                    @Nullable Row runtimeImage) {
+        return runtimeImage == null ? null : RuntimeImages.missingOn(runtimeImage, serverName, runtimeOf(serverName));
+    }
+
     @Override
     public @NonNull Integer volumeOwnerUid(int instanceId, @NonNull String serverName) {
         int uid = WorkspaceUids.forInstance(instanceId);

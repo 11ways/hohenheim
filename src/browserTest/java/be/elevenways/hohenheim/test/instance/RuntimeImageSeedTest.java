@@ -2,13 +2,20 @@ package be.elevenways.hohenheim.test.instance;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
+import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.hohenheim.server.instance.RuntimeImageSeeder;
 import be.elevenways.hohenheim.server.instance.RuntimeImages;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
+import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Datasources;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.orm.seed.Seeds;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
@@ -20,6 +27,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * The built-in runtime images exist, are code-owned, and every one of them names a build
@@ -190,6 +198,54 @@ class RuntimeImageSeedTest {
                 }
             }
             Seeds.run(Datasources.getDefault(), new RuntimeImageSeeder());
+        }
+    }
+
+    /**
+     * A built-in's build gets at least the memory the built-in declares (node-24-chrome was killed for memory under the
+     * default 2048 MiB, live 2026-12-04), and a host whose memory capacity cannot give that refuses before anything
+     * builds, its words naming the figure.
+     */
+    @Test
+    void aBuiltInBuildsWithTheMemoryItDeclaresOrIsRefusedBeforeItBuilds() {
+
+        RuntimeImageModel images = Models.get(RuntimeImageModel.class);
+        Seeds.run(Datasources.getDefault(), new RuntimeImageSeeder());
+        Row chrome = images.findByName("node-24-chrome");
+        Row node = images.findByName("node-22");
+        Integer saved = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Builds.MEMORY_LIMIT_MB);
+        List<Integer> hosts = new ArrayList<>();
+        try {
+            hosts.add(HostFixtures.admittedDockerHost("build-memory-roomy", 65536));
+            hosts.add(HostFixtures.admittedDockerHost("build-memory-small", 1024));
+
+            // 1. Under the default setting, node-24-chrome builds with the 4096 MiB it declares; node-22, which
+            //    declares none, with the setting's.
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Builds.MEMORY_LIMIT_MB, 2048);
+            assertThat(List.of(RuntimeImages.buildQuota(chrome, "build-memory-roomy").memoryMb(),
+                    RuntimeImages.buildQuota(node, "build-memory-roomy").memoryMb()))
+                .as("step 1: node-24-chrome and node-22 under 2048").containsExactly(4096, 2048);
+
+            // 2. A setting above the declared need is never lowered by it.
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Builds.MEMORY_LIMIT_MB, 6144);
+            assertThat(RuntimeImages.buildQuota(chrome, "build-memory-roomy").memoryMb())
+                .as("step 2: node-24-chrome under 6144").isEqualTo(6144);
+
+            // 3. A host whose capacity cannot give the declared need refuses before the build, naming the figure.
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Builds.MEMORY_LIMIT_MB, 2048);
+            Throwable refused = catchThrowable(() -> RuntimeImages.buildQuota(chrome, "build-memory-small"));
+            assertThat(refused).as("step 3: refused").isInstanceOf(Violations.class);
+            Microcopy words = ((Violations) refused).all().get(0).message();
+            Microcopy reason = (Microcopy) words.args().get("reason");
+            assertThat(List.of(words.key(), reason.key(), reason.args().get("needed")))
+                .as("step 3: the build's refusal, the host's capacity naming the 4096 MiB it needs")
+                .containsExactly("runtime_image_build_failed", "host_capacity_reached",
+                    ByteUnit.MEGABYTE.bytes(4096));
+        } finally {
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Builds.MEMORY_LIMIT_MB, saved);
+            for (Integer id : hosts) {
+                Models.get(HostModel.class).delete(id);
+            }
         }
     }
 

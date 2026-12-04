@@ -71,6 +71,12 @@ public record BuildQuota(double cpus, int memoryMb, long diskBytes, long timeout
             this.pidsLimit, this.logBytes, this.artifactBytes);
     }
 
+    /** @return the same quota with at least {@code memoryMb} of memory, never less than it had */
+    public @NonNull BuildQuota withMemoryAtLeast(int memoryMb) {
+        return new BuildQuota(this.cpus, Math.max(this.memoryMb, memoryMb), this.diskBytes, this.timeoutMs,
+            this.pidsLimit, this.logBytes, this.artifactBytes);
+    }
+
     /** The cgroup half, in the type the container spec already speaks. */
     public @NonNull ResourceLimits limits() {
         return ResourceLimits.of(this.memoryMb, this.cpus);

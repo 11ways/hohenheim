@@ -4,14 +4,17 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.instance.ConsoleKind;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.hohenheim.server.HohenheimDatabase;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.instance.InstanceConsoles;
+import be.elevenways.hohenheim.server.instance.HostPreparation;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
+import be.elevenways.hohenheim.server.instance.RuntimeImages;
 import be.elevenways.hohenheim.server.runtime.ConsoleStream;
 import be.elevenways.hohenheim.server.runtime.ConsoleStreamSupport;
 import be.elevenways.hohenheim.server.runtime.DeviceAttachSupport;
@@ -48,6 +51,7 @@ import be.elevenways.zenit.common.orm.model.Schema;
 import be.elevenways.zenit.common.ui.BadgeColor;
 import be.elevenways.zenit.common.ui.ColorHue;
 import be.elevenways.zenit.common.ui.Icon;
+import be.elevenways.zenit.common.orm.datasource.Row;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -323,6 +327,15 @@ public final class FakeNativeDaemons {
      * thread and inside the operation that started it (a rival asking for the same record).
      */
     public static final AtomicReference<Runnable> DURING_START = new AtomicReference<>();
+
+    /** "host image" pairs whose runtime image the fake host has built; a journey adds and clears its own. */
+    public static final Set<String> RUNTIME_IMAGES_BUILT = ConcurrentHashMap.newKeySet();
+
+    /** "host image" pairs whose pull the fake host's daemon refuses; a journey adds and clears its own. */
+    public static final Set<String> IMAGES_UNPULLABLE = ConcurrentHashMap.newKeySet();
+
+    /** Consumed by the next runtime image build on a fake host: runs first on the building thread; a throw fails it. */
+    public static final AtomicReference<Runnable> DURING_IMAGE_BUILD = new AtomicReference<>();
 
     /** The handle suffix of an in-place restore's stand-in, the Incus lane's. */
     static final String STAND_IN = "-restoring";
@@ -1315,6 +1328,36 @@ public final class FakeNativeDaemons {
                     .withArg("name", serverName)
                     .withArg("image", String.valueOf(settings.getOrDefault("image", "fake/image"))));
             }
+        }
+
+        /**
+         * What a fake host lacks of an app of this kind, in the words and work the real kinds answer: a runtime image
+         * not built there is built ({@link RuntimeImages#building}), an image its daemon refuses is pulled and fails.
+         */
+        @Override
+        public @Nullable HostPreparation missingImageOn(@NonNull String serverName,
+                                                        @NonNull Map<String, Object> settings,
+                                                        @Nullable Row runtimeImage) {
+            String image = String.valueOf(settings.getOrDefault("image", "fake/image"));
+            if (IMAGES_UNPULLABLE.contains(serverName + " " + image)) {
+                return HostPreparation.pull(serverName, image, () -> {
+                    throw new IOException("pull access denied for " + image);
+                });
+            }
+            if (runtimeImage == null) {
+                return null;
+            }
+            String built = serverName + " " + runtimeImage.get(RuntimeImageModel.NAME);
+            if (RUNTIME_IMAGES_BUILT.contains(built)) {
+                return null;
+            }
+            return RuntimeImages.building(runtimeImage, serverName, () -> {
+                Runnable during = DURING_IMAGE_BUILD.getAndSet(null);
+                if (during != null) {
+                    during.run();
+                }
+                RUNTIME_IMAGES_BUILT.add(built);
+            });
         }
 
         /** The uid a journey says the app runs as on a host, null by default as for a kind that keeps none. */

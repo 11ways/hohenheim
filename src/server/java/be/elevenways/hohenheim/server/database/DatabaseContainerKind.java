@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.server.docker.ContainerSettings;
 import be.elevenways.hohenheim.server.game.GamePackage;
 import be.elevenways.hohenheim.server.host.StorageNeed;
 import be.elevenways.hohenheim.server.instance.ContainerVolumeMoves;
+import be.elevenways.hohenheim.server.instance.HostPreparation;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.SnapshotPause;
@@ -163,10 +164,7 @@ public final class DatabaseContainerKind implements InstanceKindHandler {
     public @NonNull InstanceSpec specFor(int instanceId, @NonNull Map<String, Object> settings) {
         ManagedDatabase.Engine engine = engineOf(settings);
 
-        String image = trimmed(settings.get(IMAGE.getName()));
-        if (image.isEmpty()) {
-            image = engine.defaultImage;
-        }
+        String image = imageOf(engine, settings.get(IMAGE.getName()));
 
         Map<String, Long> tmpfs = new LinkedHashMap<>();
         Map<String, String> binds = Map.of();
@@ -234,6 +232,19 @@ public final class DatabaseContainerKind implements InstanceKindHandler {
         ContainerVolumeMoves.requireMoved(this, instanceId, settings);
         InstanceVolumes.materializeAll(instanceId, serverName, null);
         return Map.of();
+    }
+
+    /** Its engine's image pulled onto the host's daemon, as the engine's create pulls it, when that daemon lacks it. */
+    @Override
+    public @Nullable HostPreparation missingImageOn(@NonNull String serverName, @NonNull Map<String, Object> settings,
+                                                    @Nullable Row runtimeImage) {
+        return HostPreparation.dockerImage(serverName, imageOf(engineOf(settings), settings.get(IMAGE.getName())));
+    }
+
+    /** @return the image an engine runs from: the one named, else the engine's default */
+    public static @NonNull String imageOf(ManagedDatabase.@NonNull Engine engine, @Nullable Object named) {
+        String image = trimmed(named);
+        return image.isEmpty() ? engine.defaultImage : image;
     }
 
     /**

@@ -23461,5 +23461,14 @@
   "cert_renewal_failed_kept": {"text": "{$names} keep being served with the certificate they have, valid until {$until :datetime}.", "scope": "alert"},
   "app_unavailable_title": {"text": "Temporarily unavailable", "scope": "proxy_error"},
   "app_unavailable_message": {"text": "This site is not running right now. Try again in a moment.", "scope": "proxy_error"},
-  "move_server_address_in_trash": {"text": "{$address} is held by the site {$site} in the trash of {$server}, which serves nothing. Delete for good there frees it; then move again.", "scope": "instance_migrate"}
+  "move_server_address_in_trash": {"text": "{$address} is held by the site {$site} in the trash of {$server}, which serves nothing. Delete for good there frees it; then move again.", "scope": "instance_migrate"},
+  "host_prepare_building_runtime_image": {"text": "building the runtime image {$image} on {$host}", "scope": "instance"},
+  "host_prepare_built_runtime_image": {"text": "built the runtime image {$image} on {$host}", "scope": "instance"},
+  "host_prepare_pulling_image": {"text": "pulling the image {$image} on {$host}", "scope": "instance"},
+  "host_prepare_pulled_image": {"text": "pulled the image {$image} on {$host}", "scope": "instance"},
+  "image_pull_failed": {"text": "The image {$image} could not be pulled on {$host}: {$reason}", "scope": "violations"},
+  "move_server_preparing": {"text": "{$server}, while the app still runs here: {$doing}", "scope": "instance_migrate"},
+  "move_server_prepared": {"text": "{$server} {$done} while the app still ran here.", "scope": "instance_migrate"},
+  "move_server_prepare_failed": {"text": "{$server} could not make ready what the app needs, so nothing was stopped: {$reason}", "scope": "instance_migrate"},
+  "move_server_prepare_stopped": {"text": "The move was stopped while {$server} made ready what the app needs; nothing was stopped here.", "scope": "instance_migrate"}
 }

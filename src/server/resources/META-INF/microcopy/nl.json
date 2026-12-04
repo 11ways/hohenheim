@@ -23461,5 +23461,14 @@
   "cert_renewal_failed_kept": {"text": "{$names} worden verder bediend met het certificaat dat ze hebben, geldig tot {$until :datetime}.", "scope": "alert"},
   "app_unavailable_title": {"text": "Tijdelijk niet beschikbaar", "scope": "proxy_error"},
   "app_unavailable_message": {"text": "Deze site draait nu niet. Probeer het zo meteen opnieuw.", "scope": "proxy_error"},
-  "move_server_address_in_trash": {"text": "{$address} wordt vastgehouden door de site {$site} in de prullenbak van {$server}, die niets bedient. Definitief verwijderen daar maakt het vrij; verhuis dan opnieuw.", "scope": "instance_migrate"}
+  "move_server_address_in_trash": {"text": "{$address} wordt vastgehouden door de site {$site} in de prullenbak van {$server}, die niets bedient. Definitief verwijderen daar maakt het vrij; verhuis dan opnieuw.", "scope": "instance_migrate"},
+  "host_prepare_building_runtime_image": {"text": "de runtime-image {$image} bouwen op {$host}", "scope": "instance"},
+  "host_prepare_built_runtime_image": {"text": "bouwde de runtime-image {$image} op {$host}", "scope": "instance"},
+  "host_prepare_pulling_image": {"text": "de image {$image} binnenhalen op {$host}", "scope": "instance"},
+  "host_prepare_pulled_image": {"text": "haalde de image {$image} binnen op {$host}", "scope": "instance"},
+  "image_pull_failed": {"text": "De image {$image} kon niet binnengehaald worden op {$host}: {$reason}", "scope": "violations"},
+  "move_server_preparing": {"text": "{$server}, terwijl de app hier nog draait: {$doing}", "scope": "instance_migrate"},
+  "move_server_prepared": {"text": "{$server} {$done} terwijl de app hier nog draaide.", "scope": "instance_migrate"},
+  "move_server_prepare_failed": {"text": "{$server} kon niet klaarzetten wat de app nodig heeft, dus werd er niets gestopt: {$reason}", "scope": "instance_migrate"},
+  "move_server_prepare_stopped": {"text": "De verhuis werd gestopt terwijl {$server} klaarzette wat de app nodig heeft; hier werd niets gestopt.", "scope": "instance_migrate"}
 }
