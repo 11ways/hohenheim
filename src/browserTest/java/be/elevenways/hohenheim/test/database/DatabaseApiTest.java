@@ -109,7 +109,7 @@ class DatabaseApiTest extends HohenheimHttpTestBase {
         });
         Model databases = Models.get(DatabaseModel.class);
         for (Row row : databases.find().where(DatabaseModel.NAME.startsWith(PREFIX)).all()) {
-            databases.delete(row.get(DatabaseModel.ID));
+            HardDeletes.byId(databases, row.get(DatabaseModel.ID));
         }
         Model engines = Models.get(DatabaseEngineModel.class);
         for (Row row : engines.find().where(DatabaseEngineModel.NAME.startsWith(PREFIX)).all()) {

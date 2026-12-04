@@ -269,6 +269,30 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
                 .as("step 10: a blank server's words").contains("made when first needed")
                 .as("step 10: a blank host's words").contains("Leave blank for the host of its database server")
                 .doesNotContain("Host on which the container will run");
+
+            // 11. The app moves to another server: the record it leaves in the trash takes "shop" into the trash with
+            //     it, so the Databases list names it no more while its record is kept; taken out of the trash with the
+            //     app (its record naming no server it went to), the list names it again, active as it was.
+            Model instances = Models.get(InstanceModel.class);
+            int appId = app.get(InstanceModel.ID);
+            int shopId = shop.get(DatabaseModel.ID);
+            String shopRow = "data-row-key=\"" + shopId + "\"";
+            instances.find().where(InstanceModel.ID.eq(appId)).assign(InstanceModel.MOVE_TO, PREFIX + "elsewhere")
+                .updateAll();
+            InstanceModel.SOFT_DELETE.trash(instances.findById(appId));
+            assertThat(adminGet("/admin/" + HohenheimSlugs.DATABASES).body())
+                .as("step 11: the living list names it no more").doesNotContain(shopRow)
+                .as("step 11: and still names the database nobody uses").contains(PREFIX + "scratch");
+            assertThat(Models.get(DatabaseModel.class).find().onlyTrashed().noCache()
+                    .where(DatabaseModel.ID.eq(shopId)).first())
+                .as("step 11: in the trash, with the app").isNotNull();
+            instances.find().withTrashed().where(InstanceModel.ID.eq(appId)).assign(InstanceModel.MOVE_TO, null)
+                .updateAll();
+            InstanceModel.SOFT_DELETE.restore(StoredRows.byId(instances, appId));
+            assertThat(adminGet("/admin/" + HohenheimSlugs.DATABASES).body())
+                .as("step 11: out of the trash with the app, the list names it again").contains(shopRow);
+            assertThat((String) Models.get(DatabaseModel.class).findById(shopId).get(DatabaseModel.STATUS))
+                .as("step 11: active as it was").isEqualTo(DatabaseModel.STATUS_ACTIVE);
         } finally {
             Models.get(DatabaseDumpModel.class).find().delete();
             for (int i = cleanup.size() - 1; i >= 0; i--) {

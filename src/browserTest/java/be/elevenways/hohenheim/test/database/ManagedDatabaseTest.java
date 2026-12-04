@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.test.database;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
+import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.docker.TestImages;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
@@ -331,8 +332,7 @@ class ManagedDatabaseTest {
             } catch (IOException ignored) {
                 // best effort
             }
-            Db.run(datasource, () -> Models.get(DatabaseModel.class).find()
-                .where(DatabaseModel.NAME.eq(name)).delete());
+            Db.run(datasource, () -> HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.eq(name)));
         }
     }
 

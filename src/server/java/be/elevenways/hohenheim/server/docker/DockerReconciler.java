@@ -353,7 +353,8 @@ public final class DockerReconciler {
                     .first() != null;
             }
             if (DatabaseModel.MODEL_ID.equals(model)) {
-                return Models.get(DatabaseModel.class).find()
+                // A database kept in the trash with a moved app still owns its stopped engine and its data.
+                return Models.get(DatabaseModel.class).find().withTrashed()
                     .where(DatabaseModel.ID.eq(key)).first() != null;
             }
             if (StackModel.MODEL_ID.equals(model)) {
@@ -387,7 +388,7 @@ public final class DockerReconciler {
         @Override
         public boolean liveByName(@NonNull Identifier model, @NonNull String name) {
             if (DatabaseModel.MODEL_ID.equals(model)) {
-                return Models.get(DatabaseModel.class).findByName(name) != null;
+                return Models.get(DatabaseModel.class).nameHolder(name) != null;
             }
             if (DatabaseEngineModel.MODEL_ID.equals(model)) {
                 return Models.get(DatabaseEngineModel.class).findFirst(DatabaseEngineModel.NAME, name) != null;

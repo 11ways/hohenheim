@@ -10,7 +10,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 /**
  * THE read of a record as it stands in storage, soft-deleted rows included.
  *
- * AIDEV-NOTE: sites, instances and preview deployments carry SoftDeleteBehaviour, whose
+ * AIDEV-NOTE: sites, instances, preview deployments and managed databases carry SoftDeleteBehaviour, whose
  * before-find hook hides a trashed row from findById and every default find. A write hook or
  * a lifecycle step that compares a write against the STORED row must still see a trashed one:
  * a restore is a trashed-to-live transition and a re-save of a trashed row stays trashed, and

@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.backup.BackupArchive;
 import be.elevenways.hohenheim.server.database.CarriedDatabases;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
@@ -15,6 +16,7 @@ import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
+import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.docker.TestImages;
@@ -369,7 +371,7 @@ class DatabaseServerMovesTest {
             int holder = sharedDatabase("cd-holder", dst, dstEngine, "shopdb", "holderuser");
             assertRefusal(() -> CarriedDatabases.requireReceivable(plan, dst, "cd-my-dst", null, "cd-app"),
                 "database_logical_name_taken", "step 2: its logical name held by another database there");
-            Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.eq(holder)).delete();
+            HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.ID.eq(holder));
             daemon.answerCommand(dstHandle, presence, 0, "1 0", "");
             assertRefusal(() -> CarriedDatabases.requireReceivable(plan, dst, "cd-my-dst", null, "cd-app"),
                 "migrate_database_name_unrecorded", "step 2: its name on that server's engine, recorded nowhere");
@@ -403,17 +405,24 @@ class DatabaseServerMovesTest {
                 .endsWith(presence, MYSQL.createLogicalCommand("root", "shopdb", "shopuser"), List.of("restore"),
                     fingerprint, MYSQL.foreignOwnershipCommand("root", "shopdb", "shopuser"));
 
-            // 4. A move back lands over the leftover the move away left there: its database never blocks it, is set
-            //    aside (dumped, then dropped) for the landing and is gone once the landing succeeded.
+            // 4. A move back lands over the leftover the move away left there: its database went into the trash with
+            //    it, out of every living list, its name still held; it never blocks the move back, is set aside
+            //    (dumped, then dropped) for the landing and is gone for good once the landing succeeded.
             Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(arrival))
                 .assign(InstanceModel.MOVE_TO, "cd-elsewhere").updateAll();
             Row leftover = InstanceModel.SOFT_DELETE.trash(Models.get(InstanceModel.class).findById(arrival));
+            DatabaseModel databases = Models.get(DatabaseModel.class);
+            assertThat(List.of(databases.findById(landed.get(0)) == null,
+                    DatabaseModel.SOFT_DELETE.isTrashed(StoredRows.byId(databases, landed.get(0))),
+                    databases.nameHolder("cd-shop") != null))
+                .as("step 4: the leftover's database is in the trash with it, its name held").containsExactly(true, true,
+                    true);
             CarriedDatabases.requireReceivable(plan, dst, "cd-my-dst", leftover, "cd-app");
             int again = appRecord("cd-again", dst);
             CarriedDatabases.Landing landingAgain = new CarriedDatabases.Landing();
             CarriedDatabases.land(moved, fromArchive, again, dst, leftover, folder.resolve("aside"), landingAgain);
             List<Integer> landedAgain = landingAgain.made();
-            assertThat(List.of(Models.get(DatabaseModel.class).findById(landed.get(0)) == null,
+            assertThat(List.of(StoredRows.byId(databases, landed.get(0)) == null,
                     RecordCodes.codeUnjudged(DatabaseModel.MODEL_ID, String.valueOf(landedAgain.get(0)))))
                 .as("step 4: the leftover's database deleted for good, the arrival's under the code").containsExactly(
                     true, code);
@@ -436,13 +445,17 @@ class DatabaseServerMovesTest {
                     Models.get(DatabaseModel.class).findByName("cd-shop") == null))
                 .as("step 5: and leaves nothing made").containsExactly(true, true);
 
-            // 6. Where it left, the copy stays with the app in the trash until its delete for good removes it.
+            // 6. Where it left, the copy goes into the trash with the app, out of every living list, until the app's
+            //    delete for good removes it.
             Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(app))
                 .assign(InstanceModel.MOVE_TO, "cd-dst").updateAll();
             Row trashedApp = InstanceModel.SOFT_DELETE.trash(Models.get(InstanceModel.class).findById(app));
+            assertThat(List.of(databases.findById(databaseId) == null,
+                    DatabaseModel.SOFT_DELETE.isTrashed(StoredRows.byId(databases, databaseId))))
+                .as("step 6: in the trash with the app").containsExactly(true, true);
             assertThat(CarriedDatabases.purgeLeftBehind(trashedApp))
                 .as("step 6: the delete for good names it").containsExactly("cd-shop-left");
-            assertThat(Models.get(DatabaseModel.class).findById(databaseId)).as("step 6: and it is gone").isNull();
+            assertThat(StoredRows.byId(databases, databaseId)).as("step 6: and it is gone for good").isNull();
             assertThat(daemon.execsOn(srcHandle)).extracting(FakeDockerDaemon.Exec::command)
                 .as("step 6: dropped with its data where it was")
                 .endsWith(MYSQL.dropLogicalCommand("root", "shopdb", "shopuser", true));

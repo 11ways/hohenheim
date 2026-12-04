@@ -31,7 +31,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
  * day's join), after M011_SharedRowsRetakenWithoutSecrets, which two test servers applied with
  * M010_GamePagesAndProjects on 2026-11-29 (M009_StorageChoices, Jelle's approval of 2026-11-28, starfleet applied on
  * 2026-11-28 12:52); robbedoes and kuifje still hold M001 to M008 and apply the rest at their next deploy.
- * No migration is open: the next schema change is a NEW migration, M023, which then is the one open migration.
+ * M023_KeptDatabases is the one open migration, where a schema change goes until a live deploy publishes it.
  * MigrationIntegrityTest pins the list and that a migration at or below MigrationIntegrityTest.DEPLOYED_THROUGH is
  * never edited: a deploy that applies a new open migration raises PUBLISHED and pins it in the same commit, or the
  * open migration stays editable while installs already recorded it.

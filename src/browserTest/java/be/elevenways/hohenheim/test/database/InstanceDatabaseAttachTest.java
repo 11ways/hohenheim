@@ -147,7 +147,7 @@ class InstanceDatabaseAttachTest extends HohenheimTestBase {
             }
         });
         for (Integer databaseId : databaseIds) {
-            databases.delete(databaseId);
+            HardDeletes.byId(databases, databaseId);
         }
         Model servers = Models.get(HostModel.class);
         for (Row row : servers.find().where(HostModel.NAME.startsWith(PREFIX)).all()) {

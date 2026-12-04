@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.host.HostLeases;
@@ -41,6 +42,7 @@ import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.security.KnownValueRedactor;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.orm.OrmConstants;
 import be.elevenways.zenit.common.orm.datasource.Datasource;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.StringField;
@@ -887,7 +889,7 @@ public class DatabaseService extends DatasourceScoped {
                                            String status, @Nullable String placement,
                                            @Nullable Integer engineId, boolean carried) {
         DatabaseModel model = model();
-        if (model.findByName(name) != null) {
+        if (model.nameHolder(name) != null) {
             throw Violations.ofField(DatabaseModel.NAME.getName(), name,
                 HohenheimMicrocopy.VIOLATIONS.of("database_name_taken")
                     .withArg("name", name));
@@ -1714,11 +1716,12 @@ public class DatabaseService extends DatasourceScoped {
     }
 
     /**
-     * {@link #destroy(String, boolean)} of the record with this id, for a caller that must remove exactly the record it
+     * {@link #destroy(String, boolean)} of the record with this id, trashed included (a database kept with a moved app
+     * goes for good with it), for a caller that must remove exactly the record it
      * created and never another holding its name; a record already gone destroys nothing.
      */
     public void destroyById(int recordId, boolean removeData) throws IOException {
-        Row row = query(() -> model().findById(recordId));
+        Row row = query(() -> StoredRows.byId(model(), recordId));
         if (row != null) {
             destroyRecord(row, removeData, UnfinishedDestroys.Policy.AUTOMATIC);
         }
@@ -1757,7 +1760,8 @@ public class DatabaseService extends DatasourceScoped {
                 throw new IOException("Destroy of '" + name + "' could not verify its teardown"
                     + " (record kept): " + e.getMessage(), e);
             }
-            exec(() -> model().find().where(DatabaseModel.ID.eq(recordId)).delete());
+            // For good, never to the trash: the trash is only a database kept with a moved app (DatabaseModel.SOFT_DELETE).
+            exec(() -> DatabaseModel.SOFT_DELETE.forceDeleteWhere(model(), DatabaseModel.ID.eq(recordId)));
             return null;
         });
     }
@@ -1857,8 +1861,9 @@ public class DatabaseService extends DatasourceScoped {
             if (recordId != null) {
                 DatabaseInstances.abandonInstance(recordId);
             }
-            // Recorded as forced: the delete's own change says the teardown was skipped past a failure.
-            model().find().where(DatabaseModel.NAME.eq(name)).delete(Change.fact(HohenheimActivityAction.FORCED));
+            // For good, never to the trash, recorded as forced: its change says the teardown was skipped.
+            model().find().where(DatabaseModel.NAME.eq(name)).hint(OrmConstants.SOFT_DELETE_FORCE_HINT, Boolean.TRUE)
+                .delete(Change.fact(HohenheimActivityAction.FORCED));
         });
     }
 
@@ -2222,14 +2227,15 @@ public class DatabaseService extends DatasourceScoped {
 
     /**
      * @return the other record on the engine whose {@code field} equals {@code value}, or null; a record a move is
-     *         landing on the engine, or whose old copy a move left there, holds its names there too
+     *         landing on the engine, whose old copy a move left there, or kept in the trash with a moved app, holds its
+     *         names there too
      */
     private static @Nullable Row holderOf(int engineId, @NonNull StringField field,
                                           @Nullable String value, @Nullable Integer excludeRecordId) {
         if (value == null) {
             return null;
         }
-        Row holder = holderAmong(DatabaseEngines.databasesOn(engineId), field, value, excludeRecordId);
+        Row holder = holderAmong(DatabaseEngines.heldOn(engineId), field, value, excludeRecordId);
         return holder != null ? holder : holderAmong(Models.get(DatabaseModel.class).find()
             .where(DatabaseModel.MOVE_ENGINE_ID.eq(engineId)).all(), field, value, excludeRecordId);
     }
@@ -2529,8 +2535,9 @@ public class DatabaseService extends DatasourceScoped {
         return row;
     }
 
+    /** @return the record, trashed included: every caller names one it resolved, a trashed one where it chose it */
     private Row requireRecord(int recordId) throws IOException {
-        Row row = query(() -> model().findById(recordId));
+        Row row = query(() -> StoredRows.byId(model(), recordId));
         if (row == null) {
             throw new IOException("No managed database with id " + recordId);
         }

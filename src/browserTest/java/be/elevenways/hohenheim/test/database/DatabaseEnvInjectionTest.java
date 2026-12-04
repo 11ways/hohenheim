@@ -59,7 +59,7 @@ class DatabaseEnvInjectionTest {
         GeneratedRows.sweeping(
             () -> HardDeletes.where(Models.get(InstanceModel.class), InstanceModel.ID.isNotNull()));
         Models.get(InstanceDatabaseModel.class).find().delete();
-        Models.get(DatabaseModel.class).find().delete();
+        HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.ID.isNotNull());
         // Engines last: the write funnel refuses an engine that still hosts a record.
         Models.get(DatabaseEngineModel.class).find().delete();
     }

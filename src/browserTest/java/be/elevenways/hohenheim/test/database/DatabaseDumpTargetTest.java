@@ -5,6 +5,7 @@ import be.elevenways.zenit.test.support.OutboundFixture;
 import be.elevenways.zenit.test.support.PrivateNetworkBootFixture;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.HohenheimCounts;
+import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.MicrocopyText;
 import be.elevenways.hohenheim.HohenheimEndpoints;
@@ -344,7 +345,7 @@ class DatabaseDumpTargetTest {
                 }
 
                 // 9. The database deleted: its dumps stay listed, and an in-place restore says the source is gone.
-                Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.eq(shopId)).delete();
+                HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.ID.eq(shopId));
                 assertThat(DatabaseBackups.stored(shopId)).as("step 9: a dump outlives its database").hasSize(2);
                 assertThat(catchThrowable(() -> DatabaseRestores.restoreInPlace(service,
                         third.get(DatabaseDumpModel.ID))))
@@ -354,10 +355,10 @@ class DatabaseDumpTargetTest {
         } finally {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.BACKUP_RETENTION, previousRetention);
             Models.get(DatabaseDumpModel.class).find().delete();
-            Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.eq("dumpshop")).delete();
-            Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.eq("brokendump")).delete();
-            Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.eq("endeddump")).delete();
-            Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.eq("bulkyshop")).delete();
+            HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.eq("dumpshop"));
+            HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.eq("brokendump"));
+            HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.eq("endeddump"));
+            HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.eq("bulkyshop"));
         }
     }
 
@@ -454,7 +455,7 @@ class DatabaseDumpTargetTest {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.BACKUP_TARGET, previous == null ? "" : previous);
             Models.get(DatabaseDumpModel.class).find().delete();
             Models.get(BackupTargetModel.class).find().where(BackupTargetModel.NAME.eq("sftp-dumps")).delete();
-            Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.eq("sftpshop")).delete();
+            HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.eq("sftpshop"));
         }
     }
 
@@ -657,10 +658,8 @@ class DatabaseDumpTargetTest {
         } finally {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.BACKUP_RETENTION, previousRetention);
             Models.get(DatabaseDumpModel.class).find().delete();
-            Models.get(DatabaseModel.class).find()
-                .where(DatabaseModel.NAME.in(List.of("lockshop", "talkingshop", "halfwaypg", "halfwaymy",
-                    "ephemeralredis", "mongoshop")))
-                .delete();
+            HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.in(List.of("lockshop", "talkingshop",
+                "halfwaypg", "halfwaymy", "ephemeralredis", "mongoshop")));
         }
     }
 
@@ -708,9 +707,8 @@ class DatabaseDumpTargetTest {
             assertThat(DatabaseBackups.stored(source.get(DatabaseModel.ID))).as("step 3: with its dump").hasSize(1);
         } finally {
             Models.get(DatabaseDumpModel.class).find().delete();
-            Models.get(DatabaseModel.class).find()
-                .where(DatabaseModel.NAME.in(List.of("newsource", "unprovisionable-copy", "stuck-copy", "fresh-copy")))
-                .delete();
+            HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.in(List.of("newsource",
+                "unprovisionable-copy", "stuck-copy", "fresh-copy")));
         }
     }
 
@@ -761,7 +759,7 @@ class DatabaseDumpTargetTest {
         } finally {
             release.countDown();
             Models.get(DatabaseDumpModel.class).find().delete();
-            Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.eq("busyshop")).delete();
+            HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.eq("busyshop"));
         }
     }
 
@@ -858,7 +856,7 @@ class DatabaseDumpTargetTest {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.BACKUP_PATH, previousPath);
             FileTrees.deleteQuietly(scratch);
             Models.get(DatabaseDumpModel.class).find().delete();
-            Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.eq("settleshop")).delete();
+            HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.eq("settleshop"));
         }
     }
 

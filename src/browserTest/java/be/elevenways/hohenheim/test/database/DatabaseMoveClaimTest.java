@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.test.database;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
+import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
@@ -92,7 +93,7 @@ class DatabaseMoveClaimTest {
         assertThat((String) after.get(DatabaseModel.PLACEMENT))
             .as("step 3: and it is still dedicated").isEqualTo(DatabaseModel.PLACEMENT_DEDICATED);
 
-        Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.eq(NAME)).delete();
+        HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.eq(NAME));
     }
 
     /**

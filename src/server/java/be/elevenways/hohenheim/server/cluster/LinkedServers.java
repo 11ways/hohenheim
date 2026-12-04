@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.cluster.JoinRefusal;
 import be.elevenways.hohenheim.cluster.LinkFailure;
 import be.elevenways.hohenheim.cluster.LinkRole;
+import be.elevenways.hohenheim.cluster.LinkState;
 import be.elevenways.hohenheim.model.HohenheimPrincipalKind;
 import be.elevenways.hohenheim.model.LinkedServerCodeModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
@@ -724,6 +725,21 @@ public final class LinkedServers {
         }
         Row now = byId(id);
         return now == null ? row : now;
+    }
+
+    /**
+     * THE one check a person's order makes of a server marked silent: asked once now, with the link's own deadline,
+     * and believed, the mark corrected by {@link #check} as the sweep corrects it.
+     *
+     * AIDEV-NOTE: a mark is the last answer, never the present one: right after a restart the first call's timeout
+     * marked a server that answered at once, and moves were refused on that mark for a minute until the sweep cleared
+     * it (2026-12-04). Only a person's order asks this; a page drawing many servers reads the marks as they are.
+     *
+     * @return the row as it stands after that ask; the row as it is when its mark says it answers
+     */
+    public static @NonNull Row askedIfSilent(@NonNull Row row) {
+        LinkState state = LinkState.of(row, ownVersion());
+        return state == LinkState.NOT_ANSWERING || state == LinkState.NOT_CHECKED ? check(row) : row;
     }
 
     /**

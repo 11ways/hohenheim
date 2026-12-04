@@ -276,7 +276,7 @@ final class AppMoveOrders {
         if (target.row() == null) {
             answer.putAll(AppMoveReceiver.receive(receive, order.caller()));
         } else {
-            Microcopy unavailable = unavailable(target.row());
+            Microcopy unavailable = unavailable(LinkedServers.askedIfSilent(target.row()));
             if (unavailable != null) {
                 return refusal(unavailable);
             }
@@ -453,7 +453,10 @@ final class AppMoveOrders {
         return choices;
     }
 
-    /** @return why a server this one manages cannot take a move now, in its state's words; null when it can */
+    /**
+     * @return why a server this one manages cannot take a move now, in its state's words; null when it can. A
+     *         person's order passes the row {@link LinkedServers#askedIfSilent} answered, never a mark alone.
+     */
     private static @Nullable Microcopy unavailable(@NonNull Row server) {
         LinkState state = LinkState.of(server, LinkedServers.ownVersion());
         if (state == LinkState.REACHABLE) {
@@ -474,7 +477,7 @@ final class AppMoveOrders {
         if (target.token().equals(source)) {
             return HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_same").withArg("server", target.name());
         }
-        return target.row() == null ? null : unavailable(target.row());
+        return target.row() == null ? null : unavailable(LinkedServers.askedIfSilent(target.row()));
     }
 
     /**

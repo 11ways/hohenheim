@@ -402,3 +402,8 @@ table migration:be.elevenways.hohenheim@2026_12_04_000003
   op add_column:instances:restore_restart|boolean|null=true|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null
   op add_column:instances:restore_settled|string|null=true|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null
   op add_column:instances:restore_way_back|string|null=true|uniq=false|pk=false|auto=false|def=none|len=1024|prec=null,null
+table migration:be.elevenways.hohenheim@2026_12_04_000004
+  checksum 512e6b53a209c4b48d204283967346336ca31f51f2f19223fdf856f044dc82aa
+  class be.elevenways.hohenheim.migration.M023_KeptDatabases
+  name kept_databases
+  op add_column:managed_databases:deleted_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null

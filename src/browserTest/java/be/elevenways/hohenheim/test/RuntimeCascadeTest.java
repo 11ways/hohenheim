@@ -191,7 +191,7 @@ class RuntimeCascadeTest {
             Model databases = Models.get(DatabaseModel.class);
 
             // 1. Attached to a live workload: refused, naming the workload.
-            assertThatThrownBy(() -> databases.delete(databases.findById(databaseId)))
+            assertThatThrownBy(() -> HardDeletes.byId(databases, databaseId))
                 .as("step 1: a database in use refuses to go")
                 .isInstanceOf(Violations.class)
                 .hasMessageContaining("cascade-db-consumer");
@@ -202,7 +202,7 @@ class RuntimeCascadeTest {
             // 2. The workload is destroyed (soft delete): the link is debris now, and the
             //    database takes it along instead of leaving it naming a dead engine.
             softDelete(instanceId);
-            databases.delete(databases.findById(databaseId));
+            HardDeletes.byId(databases, databaseId);
             assertThat(databases.findById(databaseId)).as("step 2: the database is gone").isNull();
             assertThat(Models.get(InstanceDatabaseModel.class).findById(linkId))
                 .as("step 2: and the attachment row with it").isNull();

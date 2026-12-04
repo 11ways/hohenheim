@@ -69,6 +69,15 @@ public final class DatabaseEngines {
     }
 
     /**
+     * @return every managed database record holding a logical database on one engine, trashed ones included: a
+     *         database kept in the trash with a moved app keeps its data, its name and its user there
+     */
+    public static @NonNull List<Row> heldOn(int engineId) {
+        return Models.get(DatabaseModel.class).find().withTrashed().noCache()
+            .where(DatabaseModel.ENGINE_ID.eq(engineId)).all();
+    }
+
+    /**
      * THE shared engine of one kind on one host: the existing row, or a fresh one whose
      * engine INSTANCE ROW is reserved inline (so a host without room refuses on the
      * caller's form) and whose container the first {@link #ensureRunning} brings up.
@@ -203,7 +212,7 @@ public final class DatabaseEngines {
         DockerClient docker = new HostService().clientFor(HostModel.nameOf(host.serverId()));
         List<String> failures = new ArrayList<>();
         Set<List<String>> ran = new HashSet<>();
-        for (Row database : databasesOn(engineId)) {
+        for (Row database : heldOn(engineId)) {
             String name = String.valueOf((Object) database.get(DatabaseModel.NAME));
             String logical = database.get(DatabaseModel.DB_NAME);
             String user = database.get(DatabaseModel.DB_USER);
@@ -337,7 +346,7 @@ public final class DatabaseEngines {
     public static void destroy(int engineId, boolean removeData, UnfinishedDestroys.@NonNull Policy policy)
             throws IOException {
         Row row = require(engineId);
-        List<Row> hosted = databasesOn(engineId);
+        List<Row> hosted = heldOn(engineId);
         if (!hosted.isEmpty()) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("database_engine_in_use")
                 .withArg("name", String.valueOf((Object) row.get(DatabaseEngineModel.NAME)))
@@ -356,7 +365,7 @@ public final class DatabaseEngines {
     /** The force-destroy escape hatch: abandon the instance, delete the row recorded as forced, no daemon. */
     public static void forceDestroy(int engineId) throws IOException {
         Row row = require(engineId);
-        List<Row> hosted = databasesOn(engineId);
+        List<Row> hosted = heldOn(engineId);
         if (!hosted.isEmpty()) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("database_engine_in_use")
                 .withArg("name", String.valueOf((Object) row.get(DatabaseEngineModel.NAME)))

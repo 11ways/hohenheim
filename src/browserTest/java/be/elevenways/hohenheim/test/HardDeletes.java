@@ -11,7 +11,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 /**
  * Test teardown that PHYSICALLY removes rows, trashed ones included, whatever the model's delete means.
  *
- * AIDEV-NOTE: sites, instances and preview deployments carry SoftDeleteBehaviour, so their
+ * AIDEV-NOTE: sites, instances, preview deployments and managed databases carry SoftDeleteBehaviour, so their
  * {@code model.delete(...)} is a soft delete: the row stays (holding its unique slug, its port
  * claims and its foreign keys) and only disappears from default finds. A cleanup that means
  * "gone" says so here -- the behaviour's forceDelete, which runs the hard path and its remove

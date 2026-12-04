@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.orm.GeneratedRows;
+import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.InstanceRowCleanup;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -80,7 +81,7 @@ class DatabaseResizeTest extends HohenheimHttpTestBase {
         });
         Model databases = Models.get(DatabaseModel.class);
         for (Row row : databases.find().where(DatabaseModel.NAME.startsWith(PREFIX)).all()) {
-            databases.delete(row.get(DatabaseModel.ID));
+            HardDeletes.byId(databases, row.get(DatabaseModel.ID));
         }
         Model servers = Models.get(HostModel.class);
         for (Row row : servers.find().where(HostModel.NAME.startsWith(PREFIX)).all()) {

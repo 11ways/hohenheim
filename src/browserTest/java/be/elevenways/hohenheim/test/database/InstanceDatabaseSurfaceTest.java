@@ -119,7 +119,7 @@ class InstanceDatabaseSurfaceTest extends HohenheimTestBase {
         });
         Model databases = Models.get(DatabaseModel.class);
         for (Row row : databases.find().where(DatabaseModel.NAME.startsWith(PREFIX)).all()) {
-            databases.delete(row.get(DatabaseModel.ID));
+            HardDeletes.byId(databases, row.get(DatabaseModel.ID));
         }
         Model servers = Models.get(HostModel.class);
         for (Row row : servers.find().where(HostModel.NAME.startsWith(PREFIX)).all()) {

@@ -6,6 +6,7 @@ import be.elevenways.protoblast.common.i18n.wording.Noun;
 import be.elevenways.protoblast.common.i18n.wording.NounFact;
 import be.elevenways.protoblast.common.platform.PlatformSeam;
 import be.elevenways.zenit.common.orm.behaviour.HistoryBehaviour;
+import be.elevenways.zenit.common.orm.behaviour.SoftDeleteBehaviour;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
@@ -342,6 +343,19 @@ public class DatabaseModel extends Model {
 
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
+    public static final DateTimeField DELETED_AT = SCHEMA.addField(DateTimeField.builder().name("deleted_at").build());
+
+    /**
+     * A database is in the trash only while it is kept with the app a move to another server took out of service: the
+     * behaviour adopts {@link #DELETED_AT} and hides it from every default find, count and updateAll.
+     *
+     * AIDEV-NOTE: the trash is not a delete. A person's Delete, a failed allocation's compensation and a delete for
+     * good of the app it is kept with remove the record for good ({@code SOFT_DELETE.forceDeleteWhere}): a plain model
+     * delete would only trash it. A trashed database keeps its name, its logical name and user on its server and its
+     * stopped engine, so the readers that guard those ({@link #nameHolder}, DatabaseEngines.heldOn, the reconciler's
+     * owners) read it trashed included; it comes back with the app (InstanceDatabaseLinks).
+     */
+    public static final SoftDeleteBehaviour SOFT_DELETE = SCHEMA.addBehaviour(SoftDeleteBehaviour.create());
 
     /**
      * Whether a name is one Docker will accept as an object name -- which is also, and not
@@ -481,6 +495,11 @@ public class DatabaseModel extends Model {
     /** The database with this unique name, or null if none. */
     public Row findByName(String name) {
         return findFirst(NAME, name);
+    }
+
+    /** @return the database holding this unique name, a trashed one included (it keeps its name), or null */
+    public @Nullable Row nameHolder(@NonNull String name) {
+        return find().withTrashed().noCache().where(NAME.eq(name)).first();
     }
 
     /** The names a page of databases is shown by, in order: a server reading of who owns each. */

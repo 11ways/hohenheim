@@ -20,6 +20,7 @@ import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.hohenheim.test.ApiSupport;
+import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.server.GrantService;
 import be.elevenways.zenit.common.Zenit;
@@ -135,7 +136,7 @@ class DatabaseDumpTargetSeederTest {
             assertThat(Files.readString(legacy)).as("step 3: the old local dump stays as it was")
                 .isEqualTo("-- yesterday's local dump\n");
         } finally {
-            Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.eq("upgradeshop")).delete();
+            HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.eq("upgradeshop"));
         }
     }
 
@@ -149,7 +150,7 @@ class DatabaseDumpTargetSeederTest {
             assertThat(DatabaseBackups.configuredTargetName()).as("the setting keeps the operator's choice")
                 .isEqualTo(chosen.name());
         } finally {
-            Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.eq("chosenshop")).delete();
+            HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.eq("chosenshop"));
         }
     }
 
@@ -181,7 +182,7 @@ class DatabaseDumpTargetSeederTest {
                 .as("step 2: BACKUP_FAILED reached the administrator").isOne();
         } finally {
             Notifications.install(null);
-            Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.eq("blockedshop")).delete();
+            HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.eq("blockedshop"));
         }
     }
 }

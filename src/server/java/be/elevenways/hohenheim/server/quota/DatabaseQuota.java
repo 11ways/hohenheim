@@ -19,11 +19,11 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * of which the instance count knows about. The two dimensions are charged together and
  * both must fit; neither substitutes for the other.
  *
- * AIDEV-NOTE: databases have NO deleted_at (verified on DatabaseModel) -- every removal is
- * a HARD delete ({@code DatabaseService.destroy}, and {@code TenantDatabases.abandon}'s
- * criteria delete for a half-finished allocation). The remove pairing is therefore the ONE
- * release lane here, the mirror image of InstanceQuota, whose real lane is a soft-delete
- * transition.
+ * AIDEV-NOTE: a database goes to the trash only with the app a move to another server took out of service
+ * (DatabaseModel.SOFT_DELETE): that trash transition releases its slot and the untrash with the app claims one again
+ * against the owner derived now, as InstanceQuota's does. Every other removal is a HARD delete
+ * ({@code DatabaseService.destroy}, and {@code TenantDatabases.abandon}'s criteria delete for a half-finished
+ * allocation), whose release lane is the remove pairing.
  *
  * AIDEV-NOTE: the charge happens at the row INSERT, which in the tenant funnel is BEFORE
  * the creator's manage grant is planted -- so the owner is derived from the ACTING context
@@ -34,7 +34,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  */
 public final class DatabaseQuota {
 
-    /** One slot per database record; no soft delete, so no restore ever reaches it. */
+    /** One slot per live database record; the trash with a moved app releases it, the untrash claims it again. */
     public static final ChargedDimension DATABASES =
         new OwnerDimension("databases", OwnerBudget.DATABASES, DatabaseModel.QUOTA_BUCKET) {
 

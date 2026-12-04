@@ -11,8 +11,12 @@ import be.elevenways.hohenheim.server.docker.InstanceDatabaseNetworks;
 import be.elevenways.hohenheim.server.orm.PendingDeletes;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.context.RemoveFromDatasource;
+import be.elevenways.zenit.common.orm.datasource.context.SaveToDatasource;
+import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
+import be.elevenways.hohenheim.server.auth.TenantWrites;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.QueryBuilder;
 import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -113,6 +117,60 @@ public final class InstanceDatabaseLinks {
                 DatabaseContentLock.requireIdleOrHeldHere(named);
             }
         });
+        // The databases an app a move to another server took out of service keeps go to the trash with it and come
+        // back out with it, in the app's own write.
+        InstanceModel.SCHEMA.addBeforeWriteHook(InstanceDatabaseLinks::databasesFollowTheApp);
+    }
+
+    /**
+     * Takes the databases an app a move to another server took out of service keeps into the trash with it, and back
+     * out of the trash with it.
+     *
+     * AIDEV-NOTE: the app's trash and untrash are one transaction each (ChargedModel makes every instance save atomic),
+     * so its databases go and come back with it or not at all. An app deleted here, whose record names no server it
+     * moved to, dropped its attachments before its trash ({@link #deleteForInstance}): its databases stay live, as a
+     * person's delete always left them.
+     */
+    private static void databasesFollowTheApp(@NonNull SaveToDatasource context) {
+        Row row = context.getRow();
+        if (row == null || !row.isWritten(InstanceModel.DELETED_AT)) {
+            return;
+        }
+        Row stored = StoredRows.of(Models.get(InstanceModel.class), row);
+        boolean trashing = row.get(InstanceModel.DELETED_AT.getName()) != null;
+        if (stored == null || trashing == InstanceModel.SOFT_DELETE.isTrashed(stored)
+                || (trashing && stored.get(InstanceModel.MOVE_TO) == null)) {
+            return;
+        }
+        int appId = stored.get(InstanceModel.ID);
+        // A release carries no attachment of its own: its application's are the application's.
+        if (ApplicationReleases.linkOwnerOf(stored) != appId) {
+            return;
+        }
+        List<Integer> ids = new ArrayList<>();
+        for (Row link : Models.get(InstanceDatabaseModel.class).findByInstanceId(appId)) {
+            Integer databaseId = link.get(InstanceDatabaseModel.DATABASE_ID);
+            if (databaseId != null) {
+                ids.add(databaseId);
+            }
+        }
+        if (ids.isEmpty()) {
+            return;
+        }
+        DatabaseModel databases = Models.get(DatabaseModel.class);
+        // The databases' writes ride the app's, whose own gates already ran.
+        TenantWrites.inAuthorizedOperation(() -> {
+            if (trashing) {
+                for (Row database : databases.find().noCache().where(DatabaseModel.ID.in(ids)).all()) {
+                    DatabaseModel.SOFT_DELETE.trash(database);
+                }
+                return;
+            }
+            List<Row> trashed = databases.find().onlyTrashed().noCache().where(DatabaseModel.ID.in(ids)).all();
+            if (!trashed.isEmpty()) {
+                DatabaseModel.SOFT_DELETE.restoreAll(trashed, Change.PLAIN);
+            }
+        });
     }
 
     /**
@@ -141,7 +199,10 @@ public final class InstanceDatabaseLinks {
             .withArg("workloads", String.join(", ", names)));
     }
 
-    /** The databases attached to the app, in link order (an application's are its own, whichever release serves). */
+    /**
+     * The databases attached to the app, in link order (an application's are its own, whichever release serves); a
+     * trashed app's include those in the trash with it.
+     */
     public static @NonNull List<Row> databasesOf(@NonNull Row app) {
         List<Integer> ids = new ArrayList<>();
         for (Row link : Models.get(InstanceDatabaseModel.class).findByInstanceId(ApplicationReleases.linkOwnerOf(app))) {
@@ -155,7 +216,8 @@ public final class InstanceDatabaseLinks {
             return databases;
         }
         Map<Integer, Row> byId = new HashMap<>();
-        for (Row database : Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.in(ids)).all()) {
+        QueryBuilder<Row> query = Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.in(ids));
+        for (Row database : (InstanceModel.SOFT_DELETE.isTrashed(app) ? query.withTrashed() : query).all()) {
             byId.put(database.get(DatabaseModel.ID), database);
         }
         for (Integer id : ids) {
@@ -410,7 +472,7 @@ public final class InstanceDatabaseLinks {
      * could never destroy the database either.
      *
      * AIDEV-NOTE: the kept links of an app that moved away (its record names where it went, InstanceModel.MOVE_TO)
-     * are what ties its databases to its leftover in the trash: its delete for good removes them
+     * are what ties its databases, in the trash with it, to its leftover there: its delete for good removes them
      * (CarriedDatabases.purgeLeftBehind), a move back over it replaces them. A trashed workload is never named in the
      * in-use refusal, so they never keep a database from its own delete.
      */

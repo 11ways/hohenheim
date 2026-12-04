@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.server.instance.TemplatePortability;
 import be.elevenways.hohenheim.server.wordpress.WordPressPhp;
 import be.elevenways.hohenheim.server.wordpress.WordPressTemplateSeeder;
 import be.elevenways.hohenheim.server.orm.GeneratedRows;
+import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.InstanceRowCleanup;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -82,7 +83,7 @@ class WordPressTemplateSeedTest extends HohenheimHttpTestBase {
                 }
             });
             for (Row row : databases.find().where(DatabaseModel.HOST_ID.eq(hostId)).all()) {
-                databases.delete(row.get(DatabaseModel.ID));
+                HardDeletes.byId(databases, row.get(DatabaseModel.ID));
             }
             // The shared engine the declared database was allocated on goes LAST among the
             // host's rows: it refuses while a database still names it, and the host refuses

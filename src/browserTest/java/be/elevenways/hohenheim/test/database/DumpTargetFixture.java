@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.server.database.DatabaseContentLock;
 import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
+import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -228,7 +229,7 @@ public final class DumpTargetFixture implements AutoCloseable {
             if (database != null && String.valueOf((Object) database.get(DatabaseModel.NAME)).startsWith("stuck")) {
                 throw new IOException("the daemon did not answer");
             }
-            Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.eq(recordId)).delete();
+            HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.ID.eq(recordId));
         }
 
         private static void requireLocked(String name) throws IOException {

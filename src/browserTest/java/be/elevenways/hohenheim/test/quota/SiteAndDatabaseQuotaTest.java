@@ -58,7 +58,7 @@ class SiteAndDatabaseQuotaTest extends HohenheimHttpTestBase {
         HardDeletes.where(sites, SiteModel.NAME.startsWith(SITE_PREFIX));
         Model databases = Models.get(DatabaseModel.class);
         for (Row row : databases.find().where(DatabaseModel.NAME.startsWith(DB_PREFIX)).all()) {
-            databases.find().where(DatabaseModel.ID.eq(row.get(DatabaseModel.ID))).delete();
+            HardDeletes.byId(databases, row.get(DatabaseModel.ID));
         }
         if (this.previousSiteCap != null) {
             Zenit.SETTINGS_VALUES.setValue(
@@ -196,11 +196,9 @@ class SiteAndDatabaseQuotaTest extends HohenheimHttpTestBase {
         assertThat(Quotas.usedOf(DATABASE_BUCKET))
             .as("step 3: the refused create spent nothing").isEqualTo(limit);
 
-        // 4. THE LOCKOUT TEST: databases have no deleted_at, so the ONE release lane is the
-        //    remove pairing -- the same criteria delete TenantDatabases.abandon uses to
-        //    compensate a half-finished allocation.
-        Models.get(DatabaseModel.class).find()
-            .where(DatabaseModel.ID.eq(one.get(DatabaseModel.ID))).delete();
+        // 4. THE LOCKOUT TEST: a half-finished allocation's compensation (TenantDatabases.abandon) removes the record
+        //    for good, never to the trash, so the ONE release lane there is the remove pairing.
+        HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.ID.eq(one.get(DatabaseModel.ID)));
         assertThat(Quotas.usedOf(DATABASE_BUCKET))
             .as("step 4: the hard delete hands the slot back").isEqualTo(limit - 1);
 

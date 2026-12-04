@@ -251,7 +251,7 @@ class PortLedgerTest {
             assertThat(PortLedger.recordObserved(localId, "127.0.0.1", 8333, "tcp",
                     DatabaseModel.MODEL_ID, dbId, null))
                 .as("step 4: the record holds a port again before it is deleted").isTrue();
-            Models.get(DatabaseModel.class).delete(dbId);
+            HardDeletes.byId(Models.get(DatabaseModel.class), dbId);
             List<Row> outliving = PortLedger.claimsOf(DatabaseModel.MODEL_ID, dbId);
             assertThat(outliving)
                 .as("step 4: the claim outlives its record").hasSize(1);

@@ -204,7 +204,8 @@ class DatabaseLinkRejoinTest {
                 .as("step 7: the leftover keeps its attachment").hasSize(1);
 
             // 8. Another app attached to the same database is deleted for good from the trash by the operator: its
-            //    attachment goes with its record, and the database stays.
+            //    attachment goes with its record, and the database stays where step 7 left it, in the trash with the
+            //    app that moved away.
             int otherId = container(PREFIX + "other");
             save(Models.get(InstanceDatabaseModel.class), Map.of(
                 InstanceDatabaseModel.INSTANCE_ID.getName(), otherId,
@@ -214,8 +215,10 @@ class DatabaseLinkRejoinTest {
             OperationPipeline.invoke(OperationRequest.of(InstancePurges.PURGE, CmsPlacementSurface.ADMIN_ACTION)
                 .caller(TenantConduits.operator()).subjects(List.of(other))).value();
             assertThat(List.of(Models.get(InstanceDatabaseModel.class).findByInstanceId(otherId).size(),
-                    Models.get(DatabaseModel.class).findById(databaseId) != null))
-                .as("step 8: no attachment names the purged app; the database stays").containsExactly(0, true);
+                    Models.get(DatabaseModel.class).find().withTrashed().noCache()
+                        .where(DatabaseModel.ID.eq(databaseId)).first() != null))
+                .as("step 8: no attachment names the purged app; the database stays, kept with the app that moved")
+                .containsExactly(0, true);
 
             // 9. An attachment a purge before this one left behind, naming an app record that no longer exists: the
             //    sweep's first step removes it and says so once.

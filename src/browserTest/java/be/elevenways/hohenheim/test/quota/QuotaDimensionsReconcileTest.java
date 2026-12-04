@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.test.quota;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
+import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.server.quota.OwnerBudget;
@@ -117,7 +118,7 @@ class QuotaDimensionsReconcileTest {
             .as("step 4: the reconcile is idempotent").isEmpty();
 
         // 5. Cleanup through the real release path.
-        Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.eq("recon-one")).delete();
+        HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.eq("recon-one"));
     }
 
     /** How many rows of a model are charged to the operator bucket (stampless rows included). */

@@ -45,7 +45,7 @@ class DatabaseMoveRefusalSurfaceTest extends HohenheimHttpTestBase {
             OwnedInstances.inScopeUnchecked(DatabaseInstances.SOURCE, DatabaseModel.MODEL_ID,
                 record.get(DatabaseModel.ID), () -> HardDeletes.row(Models.get(InstanceModel.class), engine));
         }
-        Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.eq(NAME)).delete();
+        HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.eq(NAME));
     }
 
     @Test

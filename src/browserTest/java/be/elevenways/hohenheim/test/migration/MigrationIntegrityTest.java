@@ -526,8 +526,8 @@ class MigrationIntegrityTest {
             .isNotEmpty()
             .allSatisfy(entry -> assertThat(entry).endsWith(" stream=" + HohenheimMigration.STREAM));
         assertThat(found)
-            .as("step 1: and the stream is the published baseline and its published successors through M022; a new"
-                + " one, the open migration, is appended here")
+            .as("step 1: and the stream is the published baseline and its published successors through M022, then"
+                + " the open M023; a new one is appended here")
             .containsExactly("M001_HohenheimBaseline stream=" + HohenheimMigration.STREAM,
                 "M002_AfterBaseline stream=" + HohenheimMigration.STREAM,
                 "M003_CertificateSigningRequests stream=" + HohenheimMigration.STREAM,
@@ -549,7 +549,8 @@ class MigrationIntegrityTest {
                 "M019_SharedSnapshots stream=" + HohenheimMigration.STREAM,
                 "M020_FirstAreaOfEveryServer stream=" + HohenheimMigration.STREAM,
                 "M021_AppMoves stream=" + HohenheimMigration.STREAM,
-                "M022_GuestRestoreJournal stream=" + HohenheimMigration.STREAM);
+                "M022_GuestRestoreJournal stream=" + HohenheimMigration.STREAM,
+                "M023_KeptDatabases stream=" + HohenheimMigration.STREAM);
 
         // 2. The deployed high-water mark. Every migration at or below DEPLOYED_THROUGH is
         //    APPLIED somewhere, so its structural checksum is recorded in that install's

@@ -99,7 +99,7 @@ public enum ChargedModel {
     /** Site records (soft-deleted): one slot per live site. */
     SITES(SiteModel.class, SiteModel.SCHEMA, SiteQuota.SITES),
 
-    /** Managed databases: one slot per record; hard-deleted only. */
+    /** Managed databases (soft-deleted only while kept with a moved app): one slot per live record. */
     DATABASES(DatabaseModel.class, DatabaseModel.SCHEMA, DatabaseQuota.DATABASES);
 
     private final @NonNull Class<? extends Model> modelClass;

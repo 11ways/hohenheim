@@ -122,7 +122,7 @@ class DatabaseAdminTest extends HohenheimTestBase {
                     HardDeletes.byId(instances, engine.get(InstanceModel.ID));
                 }
             });
-            model.find().where(DatabaseModel.NAME.eq(name)).delete();
+            HardDeletes.where(model, DatabaseModel.NAME.eq(name));
         }
 
         Row readonly = model.createEmptyRow();
@@ -170,7 +170,7 @@ class DatabaseAdminTest extends HohenheimTestBase {
             assertThat(page.locator("body").textContent())
                 .contains("recreates the database server on the same data volume");
         } finally {
-            model.delete(readonly);
+            HardDeletes.row(model, readonly);
         }
     }
 
@@ -256,8 +256,8 @@ class DatabaseAdminTest extends HohenheimTestBase {
                     .get(DatabaseModel.DB_USER))
                 .as("step 3: persisted with its own credentials").isEqualTo("freshuser");
         } finally {
-            model.find().where(DatabaseModel.NAME.eq(victimName)).delete();
-            model.find().where(DatabaseModel.NAME.eq(freshName)).delete();
+            HardDeletes.where(model, DatabaseModel.NAME.eq(victimName));
+            HardDeletes.where(model, DatabaseModel.NAME.eq(freshName));
         }
     }
 
@@ -296,7 +296,7 @@ class DatabaseAdminTest extends HohenheimTestBase {
             assertThat(model.find().where(DatabaseModel.NAME.eq("_shop/db")).count())
                 .as("step 2: nothing was written").isZero();
         } finally {
-            model.find().where(DatabaseModel.NAME.eq(mixed)).delete();
+            HardDeletes.where(model, DatabaseModel.NAME.eq(mixed));
         }
     }
 }

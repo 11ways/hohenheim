@@ -79,7 +79,7 @@ public class ReconcileEngineIsolation extends ScheduledTask {
         for (Row engine : Models.get(DatabaseEngineModel.class).find().all()) {
             int engineId = engine.get(DatabaseEngineModel.ID);
             String name = String.valueOf((Object) engine.get(DatabaseEngineModel.NAME));
-            if (DatabaseEngines.databasesOn(engineId).isEmpty()) {
+            if (DatabaseEngines.heldOn(engineId).isEmpty()) {
                 continue;
             }
             try {

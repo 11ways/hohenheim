@@ -228,7 +228,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                     .where(InstanceModel.HOST_ID.eq(hostId)).all()) {
                 removeInstance(instance);
             }
-            Models.get(DatabaseModel.class).find().where(DatabaseModel.HOST_ID.eq(hostId)).delete();
+            HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.HOST_ID.eq(hostId));
             Models.get(DatabaseEngineModel.class).find().where(DatabaseEngineModel.HOST_ID.eq(hostId)).delete();
             HardDeletes.byId(Models.get(HostModel.class), hostId);
         } finally {

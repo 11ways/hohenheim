@@ -75,7 +75,7 @@ public final class TemplateDatabases {
             }
             String label = labelFor(instanceName, prefixOf(declaration));
             String stored = TenantDatabases.storedNameFor(ctx, label);
-            if (databases.findByName(stored) != null) {
+            if (databases.nameHolder(stored) != null) {
                 throw Violations.ofField(DatabaseModel.NAME.getName(), stored,
                     HohenheimMicrocopy.VIOLATIONS.of("database_name_taken")
                         .withArg("name", TenantDatabases.shownNameFor(ctx, label)));

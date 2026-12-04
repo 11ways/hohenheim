@@ -142,7 +142,7 @@ class DatabaseRestoreUploadTest extends HohenheimTestBase {
             if (instanceId != null) {
                 EngineHandles.unplant(recordId, instanceId);
             }
-            Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.eq(recordId)).delete();
+            HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.ID.eq(recordId));
         }
     }
 
@@ -191,7 +191,7 @@ class DatabaseRestoreUploadTest extends HohenheimTestBase {
             } catch (IOException ignored) {
                 // best effort
             }
-            model.find().where(DatabaseModel.NAME.eq(name)).delete();
+            HardDeletes.where(model, DatabaseModel.NAME.eq(name));
             PrivateNetns.uninstall(netns);
         }
     }
@@ -302,7 +302,7 @@ class DatabaseRestoreUploadTest extends HohenheimTestBase {
             } catch (IOException ignored) {
                 // best effort
             }
-            Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.eq(name)).delete();
+            HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.eq(name));
             PrivateNetns.uninstall(netns);
             FileTrees.deleteQuietly(work);
         }

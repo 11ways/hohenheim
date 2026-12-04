@@ -180,7 +180,7 @@ class TenantDatabaseSurfaceTest extends HohenheimHttpTestBase {
                 for (Row link : links.findByDatabaseId(id)) {
                     links.delete(link.get(InstanceDatabaseModel.ID));
                 }
-                databases.delete(id);
+                HardDeletes.byId(databases, id);
             }
             // Engines go LAST: an engine refuses to go while a record still names it.
             for (Row engine : engines.find()

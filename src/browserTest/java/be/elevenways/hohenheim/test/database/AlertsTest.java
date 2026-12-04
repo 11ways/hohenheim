@@ -4,6 +4,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.zenit.test.support.ServedAppBinding;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
+import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -372,7 +373,7 @@ class AlertsTest {
                     + " Nothing was transferred.");
         } finally {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.MAX_DUMP_MB, previous);
-            Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.eq("shop")).delete();
+            HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.eq("shop"));
         }
     }
 

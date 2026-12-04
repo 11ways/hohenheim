@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.test.database;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -194,8 +195,8 @@ class StreamingBackupTest {
                 .as("step 3: the failure names the database and the reason")
                 .singleElement().asString().startsWith("broken: ").contains("boom");
         } finally {
-            Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.eq("broken")).delete();
-            Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.eq("healthy")).delete();
+            HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.eq("broken"));
+            HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.eq("healthy"));
         }
     }
 

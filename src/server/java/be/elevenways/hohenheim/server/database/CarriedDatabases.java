@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.backup.BackupArchive;
 import be.elevenways.hohenheim.server.backup.BackupManifest;
@@ -244,7 +245,7 @@ public final class CarriedDatabases {
     /**
      * Leaves the app's databases with it as it is taken out of service here: each code given up (it names the copy on
      * the server the app moved to), each dedicated engine stopped, every record and link kept until the leftover's
-     * delete for good.
+     * delete for good; the app's trash takes the records into the trash with it (InstanceDatabaseLinks).
      *
      * @return the shown names of the databases it left, for the outcome
      */
@@ -303,7 +304,7 @@ public final class CarriedDatabases {
             }
             for (Map<String, Object> database : plan) {
                 Carried carried = Carried.of(database);
-                Row taken = Models.get(DatabaseModel.class).findByName(carried.name());
+                Row taken = Models.get(DatabaseModel.class).nameHolder(carried.name());
                 if (taken != null && !holds(givingWay, taken)) {
                     throw Violations.ofForm(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_database_name_taken")
                         .withArg("name", carried.name()).withArg("server", server));
@@ -514,12 +515,12 @@ public final class CarriedDatabases {
 
     /**
      * Lands a database set aside back for the leftover it was taken from, compared by fingerprint: its record, link,
-     * logical name, user and password as they were, its own engine stopped again when it was and no code, as the move
-     * away left it; what a give-back that fails made is removed again.
+     * logical name, user and password as they were, its own engine stopped again when it was, no code and in the trash
+     * with the leftover, as the move away left it; what a give-back that fails made is removed again.
      */
     private static void giveBack(@NonNull DatabaseService service, @NonNull Aside aside) throws IOException {
         Carried carried = Carried.of(aside.wire());
-        Row kept = Models.get(DatabaseModel.class).findById(aside.id());
+        Row kept = StoredRows.byId(Models.get(DatabaseModel.class), aside.id());
         if (kept != null) {
             // Its removal stopped half-way: the record and its data stand, only its attachment went.
             if (Models.get(InstanceDatabaseModel.class).find()
@@ -554,6 +555,13 @@ public final class CarriedDatabases {
         }
         DatabaseModel model = Models.get(DatabaseModel.class);
         DatabaseModel.CODE.forget(model, model.getResolvedDatasource(), keys);
+        // The leftover it comes back to is in the trash: the trash of its app took it along there, so it goes back too.
+        for (Integer id : made) {
+            Row landed = model.findById(id);
+            if (landed != null) {
+                DatabaseModel.SOFT_DELETE.trash(landed);
+            }
+        }
     }
 
     /** A logical database on the chosen shared database server: THE landing a move onto a shared server makes. */

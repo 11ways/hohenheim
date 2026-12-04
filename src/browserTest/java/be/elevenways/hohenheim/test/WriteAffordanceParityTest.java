@@ -238,7 +238,7 @@ class WriteAffordanceParityTest extends HohenheimTestBase {
             Models.get(DnsZoneModel.class).delete(zoneId);
         }
         if (databaseId != null) {
-            Models.get(DatabaseModel.class).delete(databaseId);
+            HardDeletes.byId(Models.get(DatabaseModel.class), databaseId);
         }
         if (instanceId != null) {
             HardDeletes.byId(Models.get(InstanceModel.class), instanceId);

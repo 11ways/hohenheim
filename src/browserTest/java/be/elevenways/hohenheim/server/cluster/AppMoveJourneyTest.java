@@ -4,6 +4,8 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.cluster.ClusterEndpoints;
+import be.elevenways.hohenheim.cluster.LinkFailure;
+import be.elevenways.hohenheim.cluster.LinkState;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
@@ -1507,12 +1509,18 @@ class AppMoveJourneyTest {
         /** A server that runs another build. */
         OTHER_BUILD_TARGET,
         /** A person who is no administrator of the master, on the panel and through the assistant's tool. */
-        NO_OPERATOR
+        NO_OPERATOR,
+        /** A server marked silent that answers nothing when the order asks it either: refused in the mark's words. */
+        MARKED_SILENT_SILENT,
+        /** A server marked silent that answers when the order asks it: the move lands there, its mark corrected. */
+        MARKED_SILENT_ANSWERING
     }
 
     /**
-     * The master orders no move to a server that runs another build, and none for a person who is no administrator:
-     * refused before Kuifje's app stops: it keeps running from the same start.
+     * The master orders no move to a server that runs another build, none for a person who is no administrator, and
+     * none to a server marked silent that answers nothing when the order asks it: refused before Kuifje's app stops,
+     * it keeps running from the same start. A server marked silent that answers when asked is no refusal: the order
+     * asks it once, believes it, and the move lands there (2026-12-04: moves refused for a minute after a restart).
      */
     @ParameterizedTest
     @EnumSource(Unordered.class)
@@ -1540,6 +1548,36 @@ class AppMoveJourneyTest {
                     Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.eq(gaston)).delete();
                 }
             }
+            case MARKED_SILENT_SILENT -> {
+                // 1. Lagaffe was marked silent at a call that timed out and answers nothing now either: the order asks
+                //    it once and is refused in the words the mark says today.
+                UUID lagaffe = plant("lagaffe", "https://lagaffe.cluster.test");
+                try {
+                    markSilent(lagaffe);
+                    assertThat(refusedIn(() -> moveAsked(appKey, "lagaffe", TenantConduits.operator(), Uuids.v7())))
+                        .as("step 1: refused in words").isEqualTo(MovingApps.english(HohenheimMicrocopy
+                            .INSTANCE_MIGRATE.of("move_server_not_reachable").withArg("server", "lagaffe")));
+                } finally {
+                    Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.eq(lagaffe)).delete();
+                }
+            }
+            case MARKED_SILENT_ANSWERING -> {
+                // 1. Haddock answers, but the master marked it silent at a call that timed out: the order asks it once,
+                //    the move lands there, and the mark says it answers again.
+                UUID haddockId = linkNamed("Haddock").get(LinkedServerModel.ID);
+                try {
+                    markSilent(haddockId);
+                    assertThat(refusedIn(() -> moveAsked(appKey, "Haddock", TenantConduits.operator(), Uuids.v7())))
+                        .as("step 1: it lands; what the servers said:\n%s", moveLines())
+                        .isEqualTo(OperationRunStatus.SUCCEEDED.name());
+                    assertThat(LinkState.of(linkNamed("Haddock"), LinkedServers.ownVersion()))
+                        .as("step 1: the mark corrected by that ask").isEqualTo(LinkState.REACHABLE);
+                } finally {
+                    Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.eq(haddockId))
+                        .assign(LinkedServerModel.LAST_FAILURE, null).assign(LinkedServerModel.FAILING_SINCE, null)
+                        .updateAll();
+                }
+            }
             case NO_OPERATOR -> {
                 // 1. A person who is no administrator asks it on the master's panel and through its tool: refused.
                 UUID stranger = ApiSupport.user(name + "@cluster.test", "Move Stranger");
@@ -1557,10 +1595,26 @@ class AppMoveJourneyTest {
             default -> throw new IllegalStateException("an unknown row " + row);
         }
 
-        // 2. Nothing moved: Kuifje's app runs from the same start, and the master holds no app of its name.
-        assertThat(kuifje.ask("started " + appKey)).as("step 2: it still runs from the same start").isEqualTo(started);
+        // 2. Refused, nothing moved: Kuifje's app runs from the same start, and the master holds no app of its name;
+        //    landed, it runs on Haddock and nowhere else.
+        if (row == Unordered.MARKED_SILENT_ANSWERING) {
+            assertThat(haddock.ask("holds " + name)).as("step 2: it runs on Haddock").startsWith("holds ")
+                .isNotEqualTo("holds none");
+            assertThat(kuifje.ask("holds " + name)).as("step 2: no live record on Kuifje").isEqualTo("holds none");
+            settleLinked();
+        } else {
+            assertThat(kuifje.ask("started " + appKey)).as("step 2: it still runs from the same start")
+                .isEqualTo(started);
+        }
         assertThat(Models.get(InstanceModel.class).find().noCache().where(InstanceModel.NAME.eq(name)).first())
             .as("step 2: nothing on the master").isNull();
+    }
+
+    /** Marks a linked server silent as a call that timed out leaves it, since now. */
+    private static void markSilent(UUID server) {
+        Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.eq(server))
+            .assign(LinkedServerModel.LAST_FAILURE, LinkFailure.SILENT.token())
+            .assign(LinkedServerModel.FAILING_SINCE, Now.instant()).updateAll();
     }
 
     /** A shape of the records of a moved name, each a row of the record-shapes table. */

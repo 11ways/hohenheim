@@ -377,8 +377,7 @@ public final class TenantDatabases {
      * first would make the compensation refuse itself.
      */
     private static void abandon(int databaseId, @Nullable AccessContext ctx) {
-        Models.get(DatabaseModel.class).find()
-            .where(DatabaseModel.ID.eq(databaseId)).delete();
+        DatabaseModel.SOFT_DELETE.forceDeleteWhere(Models.get(DatabaseModel.class), DatabaseModel.ID.eq(databaseId));
         HohenheimAccess.revokeCreatorManage(DatabaseModel.MODEL_ID, databaseId, ctx);
     }
 

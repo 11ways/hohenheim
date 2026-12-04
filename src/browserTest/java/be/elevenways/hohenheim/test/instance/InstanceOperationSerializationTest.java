@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.test.instance;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
+import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
@@ -891,7 +892,7 @@ class InstanceOperationSerializationTest {
             assertThat(DatabaseModel.isShared(survivor)).as("step 4: still shared").isTrue();
             assertThat(DatabaseInstances.holdOldEngines(List.of(survivor))).as("step 4: nothing left to finish")
                 .containsExactly(false);
-            Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.eq(databaseId)).delete();
+            HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.ID.eq(databaseId));
         }));
     }
 
@@ -940,7 +941,7 @@ class InstanceOperationSerializationTest {
                 .as("step 3: the shared engine, and the data it keeps, stay").isNotNull();
             assertThat(Models.get(DatabaseModel.class).findById(databaseId)).as("step 3: the record is kept")
                 .isNotNull();
-            Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.eq(databaseId)).delete();
+            HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.ID.eq(databaseId));
         }));
     }
 
@@ -974,7 +975,7 @@ class InstanceOperationSerializationTest {
                 .isEqualTo(DatabaseModel.STATUS_ACTIVE);
             assertThat(DatabaseInstances.holdOldEngines(List.of(survivor))).as("step 2: nothing left to finish")
                 .containsExactly(false);
-            Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.eq(databaseId)).delete();
+            HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.ID.eq(databaseId));
         }));
     }
 
@@ -1021,7 +1022,7 @@ class InstanceOperationSerializationTest {
                     .isEqualTo(instanceReads).isEqualTo(1);
                 assertThat(probe.roundTrips()).as("step 2: no round trip per row").isEqualTo(roundTrips);
             }
-            Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.in(ids)).delete();
+            HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.ID.in(ids));
         });
     }
 

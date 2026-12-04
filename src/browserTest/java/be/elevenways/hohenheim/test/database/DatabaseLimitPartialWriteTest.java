@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.orm.GeneratedRows;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.ApiSupport;
+import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.OperatorIdentity;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.zenit.auth.model.UserModel;
@@ -79,7 +80,7 @@ class DatabaseLimitPartialWriteTest extends HohenheimHttpTestBase {
         });
         Model databases = Models.get(DatabaseModel.class);
         for (Row row : databases.find().where(DatabaseModel.NAME.startsWith(PREFIX)).all()) {
-            databases.delete(row.get(DatabaseModel.ID));
+            HardDeletes.byId(databases, row.get(DatabaseModel.ID));
         }
         Models.get(DatabaseEngineModel.class).find()
             .where(DatabaseEngineModel.NAME.startsWith(PREFIX)).delete();
