@@ -5,10 +5,10 @@ import be.elevenways.zenit.common.orm.migration.MigrationBuilder;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 /**
- * The schema changes after M021_AppMoves, which a deploy publishes.
+ * The schema changes after M021_AppMoves that the installs of origin a86ea6070 applied on 2026-12-04.
  *
- * AIDEV-NOTE: OPEN until a deploy applies it; each lane adds its own block to up() and down(), kept separable, and
- * down() undoes the blocks in the reverse order. An in-place restore and a new app a restore or a copy makes survive
+ * AIDEV-NOTE: PUBLISHED and pinned since 2026-12-04, never edited again: a later schema change is a new migration.
+ * An in-place restore and a new app a restore or a copy makes survive
  * a restart (2026-12-04): the restore records its way back (a daemon-side snapshot's name or a controller folder),
  * the status it hands back, whether it restarts, the backup taken before it and whether its data is to be put back
  * (instances.restore_way_back, restore_settled, restore_restart, restore_backup_id, restore_put_back), and a new app
