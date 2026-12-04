@@ -64,8 +64,10 @@ import java.util.function.Consumer;
  * and the landing are held to it. A restarted server forgets every ticket; what a landing left half done is told by
  * the record's {@link InstanceModel#MOVE_FROM} and taken back at boot ({@link #recoverInterrupted}).
  *
- * AIDEV-NOTE: every transfer call names its ticket or transfer in {@link #CREDENTIAL_HEADER}, judged BEFORE a byte of
- * the body is read, and the body is then read no further than its step needs. A refusal answers 401 for a credential
+ * AIDEV-NOTE: every transfer call names its ticket or transfer as the request's bearer, where a link call names its
+ * link key: a server's panel is reached through its own proxy, which takes Hohenheim's own header family off every
+ * request (proxy.OwnHeaders), so the credential is never one of that family. It is judged BEFORE a byte of the body
+ * is read, and the body is then read no further than its step needs. A refusal answers 401 for a credential
  * this server does not hold (none, unknown, expired), 403 for one held but not for this ask (spent, another app,
  * another source, a wrong proof), 409 for a step out of its order, 413 past the declared size or a body too large,
  * 507 for an archive the staging disk cannot hold, 400 for a body it cannot read; the token in the answer names
@@ -78,9 +80,6 @@ final class AppMoveReceiver {
 
     /** The surface the master carries a move's order and its addresses' repointing on. */
     static final Identifier SURFACE = HohenheimIds.id("app_move");
-
-    /** The header a transfer call names its credential in: the ticket at the open, the transfer after. */
-    static final String CREDENTIAL_HEADER = "X-Hohenheim-Move";
 
     /** How long a minted ticket waits for its transfer, and an open transfer for its landing. */
     static final Duration LIFE = Duration.ofMinutes(30);
@@ -544,9 +543,9 @@ final class AppMoveReceiver {
         return "open\n" + ticket + "\n" + code + "\n" + source + "\n" + size;
     }
 
-    /** @return the credential the call names in {@link #CREDENTIAL_HEADER}, null without one */
+    /** @return the credential the call names as its bearer, null without one */
     private static @Nullable String credential(@NonNull Conduit conduit) {
-        return text(conduit.getRequestHeader(CREDENTIAL_HEADER));
+        return text(ClusterHandlers.keyOf(conduit));
     }
 
     /** @return the open transfer the credential names, null for none open */

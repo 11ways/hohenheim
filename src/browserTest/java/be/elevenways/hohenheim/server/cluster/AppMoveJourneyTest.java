@@ -936,7 +936,7 @@ class AppMoveJourneyTest {
                 + endpoint.toUrl())).header("Content-Type", "application/json")
             .POST(HttpRequest.BodyPublishers.ofString(Zenit.DRY.toJson(body)));
         if (credential != null) {
-            request.header(AppMoveReceiver.CREDENTIAL_HEADER, credential);
+            request.header("Authorization", "Bearer " + credential);
         }
         try (HttpClient client = HttpClient.newHttpClient()) {
             return client.send(request.build(), HttpResponse.BodyHandlers.ofString());

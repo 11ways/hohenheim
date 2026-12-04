@@ -189,9 +189,9 @@ final class LinkCalls {
     }
 
     /**
-     * One call of a move's transfer, straight to the server the app moves to: no link key, the move's own credential
-     * (its ticket at the open, its transfer after) in a header the other server judges before it reads the body, the
-     * same guard and TLS check as every link call.
+     * One call of a move's transfer, straight to the server the app moves to: the move's own credential (its ticket at
+     * the open, its transfer after) where a link call carries its link key, which the other server judges before it
+     * reads the body, with the same guard and TLS check as every link call.
      *
      * @return the answer of the server at {@code baseUrl}
      */
@@ -207,8 +207,7 @@ final class LinkCalls {
                 }
             }
         }
-        return send(request(baseUrl, endpoint, body, null).withHeader(AppMoveReceiver.CREDENTIAL_HEADER, credential),
-            current);
+        return send(request(baseUrl, endpoint, body, credential), current);
     }
 
     /**

@@ -400,8 +400,8 @@ public final class ClusterHandlers {
         return new JsonResult<>(Map.of("error", "unknown key"));
     }
 
-    /** @return the bearer key of the request, null without one */
-    private static @Nullable String keyOf(@NonNull Conduit conduit) {
+    /** @return the bearer of the request (a link key, or a move's transfer credential), null without one */
+    static @Nullable String keyOf(@NonNull Conduit conduit) {
         String header = conduit.getRequestHeader("Authorization");
         if (header == null || !header.regionMatches(true, 0, "Bearer ", 0, 7)) {
             return null;
