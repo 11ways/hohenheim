@@ -14,6 +14,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -27,15 +28,20 @@ import java.util.function.Predicate;
  * is written, and the second pass hands a driver the entries the first one admitted, named below the folder.
  *
  * AIDEV-NOTE: what the first pass refuses, the whole archive with it: an entry naming an absolute path or a
- * {@code ..} part (or a NUL), a link that is absolute, climbs at all or names its target through a link (the archive's
- * or the folder's), an entry passing through a link the archive made or through anything in the folder that is not a
- * real directory, a hard link, a name the tree cannot hold, a file or link where a managed configuration file's folder
- * is, and past the declared limits (entries, one entry's bytes, all of them together, counted as the archive is read:
- * a zip as it inflates, a tar's every byte, headers included). What it leaves out and counts: device nodes, FIFOs and
- * sockets, and every link where the tree keeps none; the archive's own copy of a managed configuration file is left
- * out and NAMED, so a world archive whose config folder holds one unpacks the rest of that folder (found on the
- * fresh-install rehearsal 2026-11-30: a Fabric world refused whole for config/paper-global.yml).
- * where the tree keeps none. A setuid, setgid or sticky bit is never written. A directory the folder holds already
+ * {@code ..} part (or a NUL), an entry passing through a link the archive made or through anything in the folder that
+ * is not a real directory, a path the archive names both as a link and as a folder, a hard link, a name the tree
+ * cannot hold, a file or link where a managed configuration file's folder is, and past the declared limits (entries,
+ * one entry's bytes, all of them together, counted as the archive is read: a zip as it inflates, a tar's every byte,
+ * headers included). What it leaves out and counts: device nodes, FIFOs and sockets, every link where the tree keeps
+ * none, and a link it cannot prove to stay inside the folder (an absolute one, one climbing out of the folder, one
+ * whose target passes or names another link, the archive's or the folder's); the archive's own copy of a managed
+ * configuration file is left out and NAMED, so a world archive whose config folder holds one unpacks the rest of that
+ * folder (found on the fresh-install rehearsal 2026-11-30: a Fabric world refused whole for config/paper-global.yml).
+ * AIDEV-NOTE: a link that climbs but stays inside the folder is kept, and one that leaves it is left out instead of
+ * refusing the archive (found on the Merlina migration 2026-12-04: every node_modules/.bin link is ../pkg/bin/x and
+ * node-gyp leaves an absolute link to python3, so no Node site's archive unpacked). A link not written reaches
+ * nothing; what stays refused is writing THROUGH a link.
+ * A setuid, setgid or sticky bit is never written. A directory the folder holds already
  * gets no entry, so it keeps its owner and mode; one the archive makes is given before anything inside it. A FILE
  * entry replaces a file or link at its path; one meeting a folder there fails the write at that entry instead of
  * deleting the folder (Docker's noOverwriteDirNonDir), and a pass that fails part way leaves what it wrote, and says
@@ -49,11 +55,23 @@ final class ArchiveUnpack {
     /**
      * What the first pass found: what the second pass writes.
      *
-     * @param managed the archive's entries left out because a managed configuration file is at their path, below the
-     *                folder
+     * @param managed   the archive's entries left out because a managed configuration file is at their path, below the
+     *                  folder
+     * @param leftLinks the links left out because they cannot be proven to stay inside the folder, each by its place
+     *                  among the archive's entries (the first is 1): a path may be named twice
      */
     record Plan(@NonNull ArchiveFormat format, @NonNull String folder, int files, int folders, int links,
-                int leftOut, long bytes, @NonNull Set<String> createdFolders, @NonNull List<String> managed) {
+                int leftOut, long bytes, @NonNull Set<String> createdFolders, @NonNull List<String> managed,
+                @NonNull Set<Integer> leftLinks) {
+    }
+
+    /**
+     * A link of the archive as the first pass read it.
+     *
+     * @param ordinal its place among the archive's entries, the first being 1
+     * @param walk    the paths below the folder its target passes, null for a target that leaves the folder
+     */
+    private record Link(int ordinal, @NonNull String path, @Nullable List<String> walk) {
     }
 
     /** Asks what the folder's tree holds at an absolute path: lstat, never through a link. */
@@ -98,7 +116,7 @@ final class ArchiveUnpack {
      */
     @NonNull Plan check(@NonNull Pass pass, @NonNull Probe probe) {
         Set<String> links = new HashSet<>();
-        Map<String, String> targets = new TreeMap<>();
+        List<Link> judged = new ArrayList<>();
         Set<String> folders = new LinkedHashSet<>();
         List<String> placed = new ArrayList<>();
         int files = 0;
@@ -136,10 +154,8 @@ final class ArchiveUnpack {
                 switch (entry.kind()) {
                     case DIRECTORY -> folders.add(path);
                     case SYMLINK -> {
-                        targets.put(path, requireLinkInside(path, entry.linkTarget()));
                         links.add(path);
-                        placed.add(path);
-                        linked++;
+                        judged.add(new Link(entries, path, walkOf(path, entry.linkTarget())));
                     }
                     case FILE -> {
                         if (entry.size() < 0 || entry.size() > this.limits.maxEntryBytes()) {
@@ -172,16 +188,26 @@ final class ArchiveUnpack {
         } catch (IOException | UncheckedIOException broken) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_archive_broken"));
         }
-        // A link may name only what lies below its own folder, never through a link the archive or the folder holds.
-        targets.forEach((link, target) -> {
-            for (String prefix = target; prefix != null; prefix = parentOf(prefix)) {
-                if (links.contains(prefix) || (!folders.contains(prefix)
-                        && probe.kindAt(this.absolute(prefix)) == FilesystemNodeKind.SYMLINK)) {
-                    throw refused("files_archive_escapes", link);
-                }
+        // A path is a folder of the archive or a link of it, never both: what lies below it would be written through it.
+        for (String link : links) {
+            if (folders.contains(link)) {
+                throw refused("files_archive_escapes", link);
             }
-        });
+        }
         Set<String> created = this.created(folders, probe);
+        // A link is written when every path its target passes is no link, the archive's or the folder's: only then is
+        // where it leads known. Any other is left out, which reaches nothing.
+        Map<String, Boolean> heldLinks = new HashMap<>();
+        Set<Integer> leftLinks = new HashSet<>();
+        for (Link link : judged) {
+            if (link.walk() == null || this.meetsLink(link.walk(), links, folders, created, probe, heldLinks)) {
+                leftLinks.add(link.ordinal());
+                leftOut++;
+            } else {
+                placed.add(link.path());
+                linked++;
+            }
+        }
         // An entry never lands on a link already there: a file written there would land wherever the link points.
         for (String path : placed) {
             String parent = parentOf(path);
@@ -192,7 +218,7 @@ final class ArchiveUnpack {
             }
         }
         return new Plan(this.format, this.folder, files, created.size(), linked, leftOut, bytes, created,
-            List.copyOf(managedLeft));
+            List.copyOf(managedLeft), Set.copyOf(leftLinks));
     }
 
     /** @return the folders the archive makes; one the tree holds as anything but a real directory refuses */
@@ -232,6 +258,7 @@ final class ArchiveUnpack {
         ArchiveTree.Reader reader = pass.open(this.limits);
         Set<String> given = new HashSet<>();
         List<ArchiveTree.Entry> pending = new ArrayList<>();
+        int[] ordinal = {0};
         return new ArchiveTree.Reader() {
             private ArchiveTree.@Nullable Entry current;
 
@@ -243,6 +270,7 @@ final class ArchiveUnpack {
                         this.current = null;
                         return null;
                     }
+                    ordinal[0]++;
                     String path = relative(entry.path());
                     if (path == null || entry.kind() == Tar.Kind.OTHER
                             || (entry.kind() == Tar.Kind.SYMLINK && !ArchiveUnpack.this.keepsLinks)
@@ -257,6 +285,10 @@ final class ArchiveUnpack {
                         if (plan.createdFolders().contains(parent) && given.add(parent)) {
                             pending.add(new ArchiveTree.Entry(parent, Tar.Kind.DIRECTORY, 0, 0755, 0, ""));
                         }
+                    }
+                    // A link left out still had its folder counted as made: the folder is made, the link is not.
+                    if (entry.kind() == Tar.Kind.SYMLINK && plan.leftLinks().contains(ordinal[0])) {
+                        continue;
                     }
                     if (entry.kind() == Tar.Kind.DIRECTORY) {
                         if (plan.createdFolders().contains(path) && given.add(path)) {
@@ -332,22 +364,69 @@ final class ArchiveUnpack {
     }
 
     /**
-     * Refuses a link that is absolute or climbs at all: one names only what lies below its own folder, read part by
-     * part (a {@code ..} through an earlier link would resolve where a lexical walk does not look).
+     * The paths below the folder a link's target passes, the last being what it names, read part by part: a
+     * {@code ..} leaves the path before it, which is where the tree leads too once no path passed is a link.
      *
-     * @return the path below the folder the link names
+     * @return null for a target that is absolute or climbs out of the folder; no path for one naming the folder itself
+     * @throws Violations {@code files_archive_escapes} for an empty target or one holding a NUL
      */
-    private static @NonNull String requireLinkInside(@NonNull String path, @NonNull String target) {
-        if (target.isEmpty()) {
+    private static @Nullable List<String> walkOf(@NonNull String path, @NonNull String target) {
+        if (target.isEmpty() || target.indexOf('\0') >= 0) {
             throw refused("files_archive_escapes", path);
+        }
+        if (target.startsWith("/")) {
+            return null;
         }
         List<String> at = new ArrayList<>(List.of(path.split("/")));
         at.removeLast();
-        at.addAll(partsOf(target, path));
-        if (at.isEmpty()) {
-            throw refused("files_archive_escapes", path);
+        List<String> walk = new ArrayList<>();
+        for (String part : target.split("/")) {
+            if (part.isEmpty() || ".".equals(part)) {
+                continue;
+            }
+            if ("..".equals(part)) {
+                if (at.isEmpty()) {
+                    return null;
+                }
+                at.removeLast();
+            } else {
+                at.add(part);
+                walk.add(String.join("/", at));
+            }
         }
-        return String.join("/", at);
+        return walk;
+    }
+
+    /**
+     * @param heldLinks what the folder was already asked, by path: several links pass the same folders
+     * @return whether a path of the walk is a link of the archive or one the folder holds
+     */
+    private boolean meetsLink(@NonNull List<String> walk, @NonNull Set<String> links, @NonNull Set<String> folders,
+                              @NonNull Set<String> created, @NonNull Probe probe,
+                              @NonNull Map<String, Boolean> heldLinks) {
+        for (String at : walk) {
+            if (links.contains(at)) {
+                return true;
+            }
+            // A folder of the archive is a real directory or new (created), and below a new one nothing is there yet.
+            if (folders.contains(at) || belowAny(at, created)) {
+                continue;
+            }
+            if (heldLinks.computeIfAbsent(at,
+                    asked -> probe.kindAt(this.absolute(asked)) == FilesystemNodeKind.SYMLINK)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean belowAny(@NonNull String path, @NonNull Set<String> folders) {
+        for (String parent = parentOf(path); parent != null; parent = parentOf(parent)) {
+            if (folders.contains(parent)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Refuses a zip entry whose header claims other bytes than it inflates to: its size is what a tar entry says. */

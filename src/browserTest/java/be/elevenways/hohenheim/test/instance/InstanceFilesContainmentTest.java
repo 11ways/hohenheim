@@ -33,6 +33,7 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -218,6 +219,45 @@ class InstanceFilesContainmentTest {
             assertThat(spooled.largest).as("step 6b: counterfactual -- the watch sees a zip's spool").isPositive();
             assertThat(streamed.largest).as("step 6b: THE ASSERTION -- nothing of the .tar.gz was spooled")
                 .isZero();
+
+            // 6b2. A Node site's archive unpacks as it is: a link that climbs but stays inside the folder is written
+            //      as the archive names it (its target comes later in the archive), a link that leaves the folder or
+            //      passes another link is left out and counted, and the archive is not refused for either (the
+            //      Merlina migration, 2026-12-04: every node_modules/.bin link is ../pkg/bin/x and node-gyp leaves an
+            //      absolute link to python3, so no site's archive unpacked).
+            daemon.symlink("/data/held", "/etc");
+            daemon.file("/data/site.tar", new TestTars().directory("site").directory("site/node_modules")
+                .directory("site/node_modules/.bin")
+                .symlink("site/node_modules/.bin/lessc", "../less/bin/lessc")
+                .file("site/node_modules/less/bin/lessc", "#!node".getBytes(StandardCharsets.UTF_8))
+                .symlink("site/node_modules/pkg", "less")
+                .symlink("site/build/python3", "/usr/bin/python3")
+                .symlink("site/up", "../../etc")
+                .symlink("site/node_modules/.bin/through", "../pkg/bin/lessc")
+                .symlink("site/held", "../held/passwd").build());
+            InstanceFiles.Archived site = files.extract(FileRoot.app(id), "/data/site.tar", "/data", new SpoolWatch());
+            assertThat(List.of(site.files(), site.links(), site.leftOut()))
+                .as("step 6b2: THE ASSERTION, one file, the two links that stay inside, the four that do not left out")
+                .containsExactly(1, 2, 4);
+            assertThat(Arrays.asList(daemon.linkOf("/data/site/node_modules/.bin/lessc"),
+                    daemon.linkOf("/data/site/node_modules/pkg")))
+                .as("step 6b2: the kept links as the archive names them").containsExactly("../less/bin/lessc", "less");
+            assertThat(Stream.of("/data/site/build/python3", "/data/site/up", "/data/site/node_modules/.bin/through",
+                    "/data/site/held").filter(daemon::exists).toList())
+                .as("step 6b2: an absolute link, one climbing out, one through the archive's link and one through"
+                    + " the folder's are not written").isEmpty();
+            // What stays refused whole is WRITING through a link, in whichever order the archive names the two.
+            daemon.file("/data/through.tar", new TestTars().directory("late")
+                .file("late/l/x", new byte[] {1}).symlink("late/l", "..").build());
+            assertThat(keyOf(catchThrowable(() -> files.extract(FileRoot.app(id), "/data/through.tar", "/data",
+                    new SpoolWatch()))))
+                .as("step 6b2: a path that is a folder of the archive and a link of it is refused")
+                .isEqualTo("files_archive_escapes");
+            assertThat(daemon.exists("/data/late")).as("step 6b2: and nothing of it was written").isFalse();
+            // The folder to unpack into is missing: said of the folder, the archive was found.
+            assertThat(keyOf(catchThrowable(() -> files.extract(FileRoot.app(id), "/data/site.tar", "/data/nowhere",
+                    new SpoolWatch()))))
+                .as("step 6b2: a missing folder to unpack into is named as that").isEqualTo("files_archive_no_folder");
 
             // 6c. A failure's cause is said in words an assistant can act on, never "the log names it".
             assertThat(FileFailure.of(new IOException("write /tmp/x.part: No space left on device")).words().key())

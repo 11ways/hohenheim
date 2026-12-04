@@ -173,6 +173,12 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
         return this.nodes.containsKey(path);
     }
 
+    /** @return what the link at the path names, as it was written; null when no link is there */
+    public synchronized @Nullable String linkOf(@NonNull String path) {
+        Node node = this.nodes.get(path);
+        return node == null || node.kind != Kind.SYMLINK ? null : node.target;
+    }
+
     /** @return whether anything is below the folder at the path */
     public synchronized boolean holdsAnythingUnder(@NonNull String path) {
         String below = path + "/";
@@ -441,6 +447,10 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
                 // The daemon applies the header's numeric owner at extraction, as it does the mode.
                 file.owner = entry.owner().uid() + ":" + entry.owner().gid();
                 this.nodes.put(full, file);
+            } else if (entry.kind() == Tar.Kind.SYMLINK) {
+                // The daemon writes a link as the header names it, its target unread.
+                ensureParents(full);
+                this.nodes.put(full, new Node(Kind.SYMLINK, new byte[0], entry.linkName(), 0777));
             } else {
                 throw new IOException("FakeContainerFiles: unexpected pushed entry " + entry);
             }

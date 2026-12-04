@@ -596,7 +596,13 @@ public final class InstanceFiles {
         long cap = maxArchiveBytes();
         InstanceFileSupport.Entry leaf = opened.walk(archive);
         requireReadableFile(leaf, cap);
-        requireFolder(opened.walk(folder));
+        InstanceFileSupport.Entry into = opened.walk(folder);
+        if (into == null) {
+            // Said of the folder: "nothing at that path" read as if the archive were missing.
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_archive_no_folder")
+                .withArg("folder", folder.absolute()));
+        }
+        requireFolder(into);
         InstanceFileSupport files = opened.files();
         // Filled for a zip alone: a tar never passes through the controller's temporary folder.
         Path[] spool = {null};

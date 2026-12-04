@@ -416,12 +416,6 @@ class SftpJourneyTest {
                 tar.addSymlink("out", "../../etc", 0);
                 tar.addFile("out/escaped", 1, 0644, 0, new ByteArrayInputStream(new byte[] {1}));
             },
-            tar -> tar.addSymlink("away", "/etc", 0),
-            tar -> {
-                tar.addDirectory("d", 0755, 0);
-                tar.addSymlink("d/q", ".", 0);
-                tar.addSymlink("e", "d/q/../..", 0);
-            },
             tar -> tar.addFile("latest", 1, 0644, 0, new ByteArrayInputStream(new byte[] {1})));
         for (int i = 0; i < hostile.size(); i++) {
             try (Connection keyed = client.signIn(port, InstanceSftpRealm.username(email, code), laptop)) {
@@ -434,6 +428,37 @@ class SftpJourneyTest {
                 .isEqualTo(OperationRunStatus.FAILED);
             assertThat(Objects.requireNonNull(refused.outcome()).key()).as("step 4c: in the words of the refusal")
                 .isEqualTo("files_archive_escapes");
+        }
+
+        // 4c2. A link alone reaches nothing, so one that leaves the folder (absolute, climbing out, or through another
+        //      link) is left out and the rest of its archive unpacks, while one that climbs but stays inside is written
+        //      by the daemon as the archive names it: what every node_modules/.bin holds.
+        try (Connection keyed = client.signIn(port, InstanceSftpRealm.username(email, code), laptop)) {
+            writeBytes(keyed.sftp(), "/data/linked.tar.gz", gzipTar(tar -> {
+                tar.addDirectory("linked", 0755, 0);
+                tar.addSymlink("linked/away", "/etc", 0);
+                tar.addSymlink("linked/up", "../../../etc", 0);
+                tar.addDirectory("linked/d", 0755, 0);
+                tar.addSymlink("linked/d/q", ".", 0);
+                tar.addSymlink("linked/e", "d/q/../..", 0);
+                tar.addDirectory("linked/bin", 0755, 0);
+                tar.addSymlink("linked/bin/tool", "../lib/tool", 0);
+                tar.addFile("linked/lib/tool", 3, 0755, 0, new ByteArrayInputStream("ok\n".getBytes(
+                    StandardCharsets.US_ASCII)));
+            }));
+        }
+        OperationRun linked = RunWaits.ended(extract(app, manager, "/data/linked.tar.gz", "/data/world2"),
+            holder(manager), "step 4c2");
+        assertThat(linked.status()).as("step 4c2: the archive is unpacked: " + linked.outcome())
+            .isEqualTo(OperationRunStatus.SUCCEEDED);
+        try (Connection keyed = client.signIn(port, InstanceSftpRealm.username(email, code), laptop)) {
+            assertThat(names(keyed.sftp(), "/data/world2/linked"))
+                .as("step 4c2: THE ASSERTION, the links that leave the folder are not there")
+                .containsExactlyInAnyOrder("bin", "d", "lib");
+            assertThat(List.of(names(keyed.sftp(), "/data/world2/linked/bin"),
+                    names(keyed.sftp(), "/data/world2/linked/lib")))
+                .as("step 4c2: and the link that stays inside is written beside the file it names")
+                .containsExactly(List.of("tool"), List.of("tool"));
         }
 
         // 4d. The files sibling the stopped app's unpack ran through sleeps with no healthcheck of the app's image and
