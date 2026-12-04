@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.server.auth.OperatorTrustedWrites;
 import be.elevenways.hohenheim.server.cms.SiteOperationHandlers;
 import be.elevenways.hohenheim.server.cms.SiteWrites;
 import be.elevenways.hohenheim.server.instance.MoveWork;
@@ -49,7 +50,8 @@ import java.util.function.Predicate;
  * on the other server and the bookkeeping that server stamps itself (a site's quota bucket); a column added to one of
  * these models travels without an edit here. An encrypted column travels as its plaintext inside the move's
  * encrypted archive and is encrypted again by the receiving server's keyring at its save. A site's access list and
- * login are records of this server alone: the site lands without them, and the outcome names it.
+ * login are records of this server alone: the site lands without them, and the outcome names it. Its trusted-target
+ * mark travels as the reach this server gives it (OperatorTrustedWrites.carriedMark), never as the mover's rank.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -118,6 +120,7 @@ final class MovedSites {
         List<Map<String, Object>> siteWire = new ArrayList<>();
         for (Row site : sites) {
             Map<String, Object> wire = wire(site, SiteModel.SCHEMA, SITE_KEPT_HERE);
+            wire.put(SiteModel.TARGET_TRUSTED.getName(), OperatorTrustedWrites.carriedMark(SiteModel.class, site));
             wire.put("@key", site.get(SiteModel.ID));
             wire.put("@code", RecordCodes.codeUnjudged(SiteModel.MODEL_ID, String.valueOf((Object) site.get(
                 SiteModel.ID))));
@@ -337,8 +340,9 @@ final class MovedSites {
         Models.get(CertificateModel.class).save(certificate);
     }
 
-    private static @NonNull Map<String, Object> wire(@NonNull Row row, @NonNull Schema schema,
-                                                     @NonNull Set<String> keptHere) {
+    /** @return every column the row stores but those kept here, an instant as its ISO text, as a move carries it */
+    static @NonNull Map<String, Object> wire(@NonNull Row row, @NonNull Schema schema,
+                                            @NonNull Set<String> keptHere) {
         Map<String, Object> wire = new LinkedHashMap<>();
         for (Field<?, ?> field : schema.getFields().values()) {
             if (!field.storesOwnColumn() || keptHere.contains(field.getName())) {
@@ -350,8 +354,9 @@ final class MovedSites {
         return wire;
     }
 
-    private static @NonNull Row stored(@NonNull Model model, @NonNull Schema schema, @NonNull Set<String> keptHere,
-                                       @NonNull Map<String, Object> wire, @NonNull Map<String, Object> keys) {
+    /** @return the row a carried wire stores here, with {@code keys} set over it, saved */
+    static @NonNull Row stored(@NonNull Model model, @NonNull Schema schema, @NonNull Set<String> keptHere,
+                               @NonNull Map<String, Object> wire, @NonNull Map<String, Object> keys) {
         Row row = model.createEmptyRow();
         for (Map.Entry<String, Object> entry : wire.entrySet()) {
             Field<?, ?> field = schema.getField(entry.getKey());

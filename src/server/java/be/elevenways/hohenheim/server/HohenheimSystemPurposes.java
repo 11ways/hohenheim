@@ -67,6 +67,11 @@ public final class HohenheimSystemPurposes {
     public static final @NonNull SystemPurpose OUTSIDE_CHECKS = declare("outside_checks");
     /** A watched thing reporting in at its route: its token was the gate. */
     public static final @NonNull SystemPurpose REPORT_IN = declare("report_in");
+    /**
+     * A Git connection's copy held where an app uses it: landed with a move, taken back with a landing that failed,
+     * removed once no app here uses it, made this server's own when its link ends.
+     */
+    public static final @NonNull SystemPurpose GIT_CONNECTION_COPIES = declare("git_connection_copies");
 
     private HohenheimSystemPurposes() {
     }

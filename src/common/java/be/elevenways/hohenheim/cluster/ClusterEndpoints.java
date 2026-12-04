@@ -207,6 +207,31 @@ public final class ClusterEndpoints {
         .rateLimit(LINK_LIMIT)
         .build();
 
+    /**
+     * A server this one manages asks it to have a Git connection whose home is another server handed to it, under
+     * the order this one gave the carried call it runs (ConnectionHandOvers): only a server this one manages may.
+     */
+    public static final Endpoint<Object> CONNECTION = Endpoint.<Object>builder()
+        .identifier(HohenheimIds.id("cluster_connection"))
+        .addRoute(EndpointRoute.builder().setMethod(HttpMethod.POST)
+            .addStatic("api").addDelimiter().addStatic("cluster").addDelimiter().addStatic("connection").build())
+        .authenticatesItself()
+        .rateLimit(TOOL_LIMIT)
+        .build();
+
+    /**
+     * The home of a Git connection hands it to the server that asked for it, sealed for that one hand-over: no link
+     * key, the single-use ticket that server minted is the credential.
+     */
+    public static final Endpoint<Object> CONNECTION_HAND = Endpoint.<Object>builder()
+        .identifier(HohenheimIds.id("cluster_connection_hand"))
+        .addRoute(EndpointRoute.builder().setMethod(HttpMethod.POST)
+            .addStatic("api").addDelimiter().addStatic("cluster").addDelimiter().addStatic("connection")
+            .addDelimiter().addStatic("hand").build())
+        .authenticatesItself()
+        .rateLimit(TOOL_LIMIT)
+        .build();
+
     private static Endpoint<Object> moveStep(String step) {
         return Endpoint.<Object>builder()
             .identifier(HohenheimIds.id("cluster_move_" + step))

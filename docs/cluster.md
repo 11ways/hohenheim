@@ -72,6 +72,8 @@ Linked servers are reached on the public internet only, unless the host declares
 | move land | `/api/cluster/move/land` | the open `transfer` and the archive's `sha256` | `landing`: the landing is ordered and runs on its own; 409 when it was ordered already or the archive is not whole |
 | move landing | `/api/cluster/move/landing` | the open `transfer` | `state` `open` (never ordered), `landing` with the `step` it is at (stored words), `landed` with `code`, `host`, `ipv4`, `ipv6`, `left_behind` (sites landed without their access gate), or `failed` with `refusal`; nothing stays on a failure; 401 once the transfer is gone (a restart, or its end kept 30 minutes) |
 | move abort | `/api/cluster/move/abort` | the open `transfer` | `aborted`; whatever arrived is removed |
+| connection | `/api/cluster/connection` | the key of a server this one manages, and the `order` the master gave the carried write it runs | `handed` and `home` (the home's name); or `refusal` |
+| connection hand | `/api/cluster/connection/hand` | no key: the single-use `ticket` the server asking minted (ten minutes, one connection) and a `proof` made with the hand-over's agreed key | `received` and `token` (the receiving server's controller identity); 401 for an unknown or expired ticket, 403 for a spent one, another connection or a wrong proof |
 
 The join body carries `code`, the master's `name`, `base_url`, `token`, `build`, `key` (the key the managed
 server presents to the master) and `ticket` (see "One code per thing"). A join refusal answers one of `no_such_code`,
@@ -194,6 +196,57 @@ stamps `status` and `status_observed_at`; the disk observation writes
 DNS zones (a secondary's refresh stamps `last_checked_at`, `last_transfer_at` and `serial`), DNS zone secondaries
 (every transfer and notify stamps `last_axfr_*` and `last_notify_*`), build hooks (`last_triggered_at` at every call)
 and backups, snapshots and database dumps (a scheduled run adds rows and moves their status).
+
+## Git connections of the cluster
+
+A Git connection is one thing of the whole cluster with one code and one home: the server it was made on. A server
+that needs it for an app holds a copy (`git_providers.home_token` and `home_name` name the copy's home; core
+`SharedWithPeersBehaviour.heldWhereUsed`): the copy keeps the home's code, is read by every reader of a connection
+(clone, build credentials, webhooks, pickers) as a connection made there is, is never served to the master (so the
+master keeps one record of it, under its home, and `CodeHomes.peerOf` answers that home), and is changed or deleted
+by nobody there: "Git connection deploy is a copy of a connection of Kuifje; change or delete it on Kuifje".
+
+A move takes the connection an app builds from along: before the app stops, the server it leaves refuses in words an
+app naming a connection it does not hold; the connection travels with its secrets inside the move's sealed archive
+alone (never in the plan the master relays, a run's text or any record the master keeps), and the server it lands on
+finds it under its code (its home, or a copy it holds already) or stores a copy, its secrets encrypted by its own
+keyring at their save; the app's settings then name the connection as that server holds it, in every field its
+kind's settings declare as a connection. A landing that fails, or one a stop cut off (taken back at the next boot),
+takes back the copies it made; the server the app left removes its copy once nothing there uses it: no live app and
+no app template names it in any field its kind declares as a connection (`GitProviders.appsNaming`, the same answer a
+delete of a connection is refused by).
+
+A move never widens what a thing may reach. The records it lands (the app, its sites, its Git connections) are saved
+there under the name of the person moving it, an administrator, whose own write would mark every target trusted and
+whose create plants no grant. So each carries the reach its home gave it instead (`OperatorTrustedWrites.carriedMark`:
+whether the home lets it reach any address, or the controller's own files), and
+the landing keeps exactly that mark: a tenant's connection aimed at a private address reaches the public internet
+alone on the server it lands on too. Who may use a landed record is never more than before: a tenant's grants are
+that server's own accounts and do not follow, so the record is the operator's there, and its `shared` flag travels
+as its home holds it.
+
+When a link ends, the copies a server holds of connections whose home it no longer reaches become its own: a
+managed server leaving its master keeps every copy, and a master forgetting a managed server keeps its copies of
+that server's connections.
+
+A connection is given to an app on any server in one call or one write: `app_static_site_set code=AP12
+git_connection=G5` names the app and its connection, and the connection's code decides nothing of where the call
+runs (zenit-ai: a pick of a kind declared `heldWhereUsed` is a cluster-wide pick), so it runs where the app lives. A
+write naming a connection that server does not hold has it brought there before its input is read (core
+`HeldWhereUsed`): the server mints a single-use ticket and its half of an X25519 agreement and asks its master under
+the order the master gave the carried write (every carried write carries one); the master judges nothing of the
+secret: it adds the asking server's address and controller identity from its own link row and carries the order to
+the connection's home as the person (`git_connection_hand_over`), or runs the home's part itself when it is the home.
+The home judges whether that person may use the connection (it must be one its connection picker offers them there),
+seals the connection's whole record under the agreement, bound to the ticket and the code, and posts it to the asking
+server straight (connection hand); a master that is itself the holder is asked the same way. The copy lands with its
+home's reach and `shared` flag, its secrets encrypted by the holder's keyring, and the home adds the holder to the
+connection's `held_by`. Refused in words before anything changes: the home does not answer ("Kuifje holds Git
+connection G5 and does not answer now; nothing was changed"), the master does not answer, the person may not use it,
+the code names nothing, or a write on a managed server's own panel or tools (no master's order: "give it to this app
+through Robbedoes"). Not built yet: the panel's source picker offering the cluster's connections, passing a changed
+key or a delete from the home to every holder, removing a copy nothing uses any more after a template or app that
+named it goes, and "Used on" on the master's connection pages.
 
 ## What the master is told of how things are doing
 

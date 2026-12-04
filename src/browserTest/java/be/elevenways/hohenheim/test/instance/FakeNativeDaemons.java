@@ -42,6 +42,8 @@ import be.elevenways.hohenheim.server.runtime.DockerStatsFeed;
 import be.elevenways.hohenheim.server.runtime.StatsFeed;
 import be.elevenways.hohenheim.server.runtime.StatsStreamSupport;
 import be.elevenways.hohenheim.server.runtime.VolumeSnapshotSupport;
+import be.elevenways.hohenheim.source.GitProviderRefField;
+import be.elevenways.hohenheim.source.GitSourceSchema;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
@@ -1268,6 +1270,9 @@ public final class FakeNativeDaemons {
         /** How it stops, declared as the Docker kind declares it (WorkloadStop reads the app's own first). */
         static final StringField STOP_COMMAND = SETTINGS_SCHEMA.addField(InstanceKindFields.stopCommand());
         static final IntegerField STOP_GRACE = SETTINGS_SCHEMA.addField(InstanceKindFields.stopGrace());
+        /** The Git connection it builds from, declared as the Git-built kinds declare it, so a move carries it. */
+        static final IntegerField GIT_CONNECTION = SETTINGS_SCHEMA.addField(
+            GitProviderRefField.builder(GitSourceSchema.PROVIDER_ID).build());
 
         static void register() {
             // Each kind on its own: a warm host's registry can hold one of them without the others (the volume kinds

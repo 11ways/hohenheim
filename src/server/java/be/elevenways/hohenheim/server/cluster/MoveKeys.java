@@ -5,8 +5,10 @@ import be.elevenways.zenit.server.security.SecureTokens;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import javax.crypto.Cipher;
 import javax.crypto.KDF;
 import javax.crypto.KeyAgreement;
+import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.HKDFParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
@@ -16,6 +18,7 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.PrivateKey;
 import java.security.PublicKey;
+import java.security.SecureRandom;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.Arrays;
 import java.util.Base64;
@@ -37,6 +40,14 @@ final class MoveKeys {
 
     private static final byte[] INFO = "hohenheim app move v1".getBytes(StandardCharsets.UTF_8);
 
+    private static final String SEAL = "AES/GCM/NoPadding";
+
+    private static final int NONCE_BYTES = 12;
+
+    private static final int TAG_BITS = 128;
+
+    private static final SecureRandom RANDOM = new SecureRandom();
+
     private MoveKeys() {
     }
 
@@ -56,6 +67,44 @@ final class MoveKeys {
         /** @return the proof of holding this move's keys, over {@code what} */
         @NonNull String proof(@NonNull String what) {
             return SecureTokens.hex(SecureTokens.hmacSha256(this.proofKey, what.getBytes(StandardCharsets.UTF_8)));
+        }
+
+        /**
+         * @param bound what the message belongs to (a hand-over's ticket and code), which it opens only under
+         * @return {@code plain} sealed under this agreement for one message: base64 of its nonce and AES-GCM text
+         */
+        @NonNull String seal(byte @NonNull [] plain, @NonNull String bound) {
+            try {
+                byte[] nonce = new byte[NONCE_BYTES];
+                RANDOM.nextBytes(nonce);
+                Cipher cipher = Cipher.getInstance(SEAL);
+                cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(this.archiveKey, "AES"),
+                    new GCMParameterSpec(TAG_BITS, nonce));
+                cipher.updateAAD(bound.getBytes(StandardCharsets.UTF_8));
+                byte[] sealed = cipher.doFinal(plain);
+                byte[] wire = Arrays.copyOf(nonce, NONCE_BYTES + sealed.length);
+                System.arraycopy(sealed, 0, wire, NONCE_BYTES, sealed.length);
+                return Base64.getEncoder().encodeToString(wire);
+            } catch (GeneralSecurityException missing) {
+                throw new IllegalStateException(SEAL + " unavailable", missing);
+            }
+        }
+
+        /** @return the message {@link #seal} sealed under this agreement and {@code bound}, null for any other */
+        byte @Nullable [] open(@Nullable String sealed, @NonNull String bound) {
+            try {
+                byte[] wire = sealed == null ? null : Base64.getDecoder().decode(sealed);
+                if (wire == null || wire.length <= NONCE_BYTES) {
+                    return null;
+                }
+                Cipher cipher = Cipher.getInstance(SEAL);
+                cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(this.archiveKey, "AES"),
+                    new GCMParameterSpec(TAG_BITS, wire, 0, NONCE_BYTES));
+                cipher.updateAAD(bound.getBytes(StandardCharsets.UTF_8));
+                return cipher.doFinal(wire, NONCE_BYTES, wire.length - NONCE_BYTES);
+            } catch (GeneralSecurityException | IllegalArgumentException unopened) {
+                return null;
+            }
         }
     }
 

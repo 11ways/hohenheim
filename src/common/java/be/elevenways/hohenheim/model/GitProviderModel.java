@@ -5,6 +5,7 @@ import be.elevenways.zenit.common.orm.code.RecordCodeBehaviour;
 import be.elevenways.protoblast.common.i18n.wording.Noun;
 import be.elevenways.protoblast.common.i18n.wording.NounFact;
 import be.elevenways.zenit.common.orm.behaviour.HistoryBehaviour;
+import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.source.GitProviderKindRegistry;
@@ -13,6 +14,7 @@ import be.elevenways.zenit.common.orm.field.*;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.ModelRef;
 import be.elevenways.zenit.common.orm.model.Schema;
+import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.peer.SharedWithPeersBehaviour;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
@@ -40,9 +42,12 @@ public class GitProviderModel extends Model {
 
     public static final Schema SCHEMA = new Schema();
 
-    /** A linked master keeps a stored record of these rows (docs/cluster.md says which kinds and why). */
+    /**
+     * A linked master keeps a stored record of these rows (docs/cluster.md says which kinds and why): of the
+     * connections this server is the home of alone, never of a copy it holds of another server's.
+     */
     public static final SharedWithPeersBehaviour KEPT_BY_MASTER =
-        SCHEMA.addBehaviour(SharedWithPeersBehaviour.of(MODEL_ID));
+        SCHEMA.addBehaviour(SharedWithPeersBehaviour.of(MODEL_ID).heldWhereUsed(GitProviderModel::own));
 
     /** THE short code a git connection is named by in an assistant's tools: "G12". */
     public static final RecordCodeBehaviour.Allocated CODE = SCHEMA.addBehaviour(
@@ -150,6 +155,44 @@ public class GitProviderModel extends Model {
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at")
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("created_at")).build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
+
+    /**
+     * The controller identity of the server this connection is a copy of, null for a connection made here: a copy is
+     * held where an app uses it (docs/cluster.md, "Git connections of the cluster") and changed only by its home.
+     *
+     * AIDEV-NOTE: a held copy keeps its home's code and every value its home stores, its secrets encrypted by this
+     * server's keyring; every reader (clone, build credentials, webhooks, pickers) reads it as it reads its own.
+     */
+    public static final StringField HOME_TOKEN = SCHEMA.addField(StringField.builder().name("home_token")
+        .filterable(false).build());
+
+    /** The name of the server a held copy belongs to, as it was when it was handed over; null for one made here. */
+    public static final StringField HOME_NAME = SCHEMA.addField(StringField.builder().name("home_name")
+        .filterable(false).build());
+
+    /**
+     * The controller identities of the servers this connection's home handed a copy to, in the order it did; null or
+     * empty for none. Written by the home alone; a copy never keeps its home's.
+     */
+    public static final ListField<String> HELD_BY = SCHEMA.addField(
+        ListField.builder(StringField.builder().name("holder").build()).name("held_by").filterable(false).build());
+
+    /**
+     * The arrival whose landing made this copy here, until that landing ended: what a landing taken back removes,
+     * never a row it found by a number.
+     */
+    public static final IntegerField LANDED_WITH = SCHEMA.addField(IntegerField.builder().name("landed_with")
+        .filterable(false).build());
+
+    /** @return the connections this server is the home of: every row but the copies it holds */
+    public static @NonNull Criteria own() {
+        return HOME_TOKEN.isNull();
+    }
+
+    /** @return whether the row is a copy this server holds of another server's connection */
+    public static boolean held(@NonNull Row row) {
+        return row.get(HOME_TOKEN) != null;
+    }
 
     static {
         SCHEMA.setDisplayFields(NAME);

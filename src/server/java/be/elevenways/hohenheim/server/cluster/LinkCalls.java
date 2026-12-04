@@ -189,6 +189,16 @@ final class LinkCalls {
     }
 
     /**
+     * @param key the key this server presents to its master
+     * @return the answer of the master at {@code baseUrl} to this server asking a Git connection be handed to it,
+     *         under the order of the carried write it runs; it waits a tool call's deadline, the home's hand-over in it
+     */
+    static @NonNull Answer connection(@NonNull String baseUrl, @NonNull String key,
+                                      @NonNull Map<String, Object> body) {
+        return send(request(baseUrl, ClusterEndpoints.CONNECTION, body, key), toolFetcher());
+    }
+
+    /**
      * One call of a move's transfer, straight to the server the app moves to: the move's own credential (its ticket at
      * the open, its transfer after) where a link call carries its link key, which the other server judges before it
      * reads the body, with the same guard and TLS check as every link call.

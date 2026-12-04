@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.BootSettle;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.auth.OperatorTrustedWrites;
 import be.elevenways.hohenheim.server.backup.BackupArchive;
 import be.elevenways.hohenheim.server.cms.SiteWrites;
 import be.elevenways.hohenheim.server.database.CarriedDatabases;
@@ -640,13 +641,15 @@ final class AppMoveReceiver {
             transfer.at(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_landing_opening")
                 .withArg("server", LinkedServers.ownName()), AppMoves.expectedFor(transfer.size));
             AccessContext person = transfer.ticket.person;
-            answer.putAll(ExecutionIdentity.supply(ExecutionIdentity.caller(person, CallerChannel.of(person)), () -> {
-                try {
-                    return landHere(transfer);
-                } catch (IOException unreadable) {
-                    throw new UncheckedIOException(unreadable);
-                }
-            }));
+            answer.putAll(ExecutionIdentity.supply(ExecutionIdentity.caller(person, CallerChannel.of(person)), () ->
+                // What it creates keeps the reach its home gave it, never the rank of the person moving it.
+                OperatorTrustedWrites.landing(() -> {
+                    try {
+                        return landHere(transfer);
+                    } catch (IOException unreadable) {
+                        throw new UncheckedIOException(unreadable);
+                    }
+                })));
         } catch (IOException | RuntimeException failed) {
             Blast.log("CLUSTER: a move's landing failed -", HohenheimViolations.reasonOf(failed));
             Row landed = landedOf(transfer.ticket.code, transfer.ticket.source);
@@ -767,12 +770,17 @@ final class AppMoveReceiver {
         }
     }
 
-    /** Takes back an arrival and then the databases it landed with: what a failed landing would have removed. */
+    /**
+     * Takes back an arrival and then the databases and Git connection copies it landed with: what a failed landing
+     * would have removed.
+     */
     private static boolean abandonWithDatabases(int arrivalId) {
         List<Integer> databases = CarriedDatabases.arrivedWith(arrivalId);
         boolean removed = new InstanceBackups().abandonArrival(arrivalId);
         if (removed) {
             CarriedDatabases.takeBack(databases);
+            // Only the copies this arrival noted it made, never a row its unfinished settings name by a number.
+            MovedConnections.takeBackMadeBy(arrivalId);
         }
         return removed;
     }
@@ -811,6 +819,7 @@ final class AppMoveReceiver {
             // What a move away left of this very app here, read before the landing adopts its code again.
             Row leftover = leftoverOf(transfer.ticket.code);
             CarriedDatabases.Landing databases = new CarriedDatabases.Landing();
+            MovedConnections.Landing connections = new MovedConnections.Landing();
             List<Map<String, Object>> carried = CarriedDatabases.listed(moved.get(CarriedDatabases.DATABASES));
             List<String> loaded = carried.stream().map(database -> String.valueOf(database.get("name"))).toList();
             Microcopy restoring = HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_landing_restoring")
@@ -823,6 +832,8 @@ final class AppMoveReceiver {
                 restored = new InstanceBackups().restoreMoved(opened, work, transfer.ticket.serverId,
                     transfer.ticket.code, transfer.ticket.source,
                     leftover == null ? null : leftover.get(InstanceModel.ID), LinkedServers.ownName(), appId -> {
+                        // Its Git connection lands and its settings name it here before anything builds from them.
+                        MovedConnections.land(moved, appId, connections);
                         // Its databases land and attach before its first start reads its environment.
                         if (!loaded.isEmpty()) {
                             transfer.at(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_landing_databases")
@@ -857,6 +868,7 @@ final class AppMoveReceiver {
                                 leftover == null ? null : leftover.get(InstanceModel.ID)));
                             Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
                                 .assign(InstanceModel.MOVE_FROM, (Object) null).updateAll();
+                            MovedConnections.landedHere(appId);
                         });
                         checkpointLanded.accept(transfer);
                         answer.put("landed", true);
@@ -865,10 +877,12 @@ final class AppMoveReceiver {
                     });
             } catch (RuntimeException failed) {
                 // The app was taken back as the landing failed; the databases it landed with follow it, and the
-                // leftover's databases it set aside come back. A landing whose transaction committed is landed: its
-                // databases stay with it (landOrdered says what failed after it).
+                // leftover's databases it set aside come back, and so do the copies of its Git connections. A landing
+                // whose transaction committed is landed: its databases and copies stay with it (landOrdered says what
+                // failed after it).
                 if (landedOf(transfer.ticket.code, transfer.ticket.source) == null) {
                     CarriedDatabases.takeBack(databases);
+                    MovedConnections.takeBack(connections);
                 }
                 throw failed;
             }

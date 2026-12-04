@@ -23766,5 +23766,15 @@
   "use_operator": {"text": "de installer en uw eigen blik op de server", "scope": "host_program"},
   "refused_operator": {"text": "Niets in Hohenheim wordt geweigerd", "scope": "host_program"},
   "use_disk_pools": {"text": "een schijfpool maken en bijhouden", "scope": "host_program"},
-  "refused_disk_pools": {"text": "Zijn schijfpool kan niet gemaakt, uitgebreid of weer samengesteld worden", "scope": "host_program"}
+  "refused_disk_pools": {"text": "Zijn schijfpool kan niet gemaakt, uitgebreid of weer samengesteld worden", "scope": "host_program"},
+  "move_server_holder_git_connection": {"text": "de Git-verbinding {$name}", "scope": "instance_migrate"},
+  "move_server_git_connection_missing": {"text": "{$name} bouwt vanuit een Git-verbinding die deze server niet meer heeft, dus kan die niet mee; geef {$name} eerst opnieuw een verbinding. Er werd niets gestopt.", "scope": "instance_migrate"},
+  "git_connection_held": {"text": "Git-verbinding {$name} is een kopie van een verbinding van {$server}; wijzig of verwijder ze op {$server}", "scope": "violations"},
+  "git_connection_bring_home_silent": {"text": "{$server} heeft Git-verbinding {$code} en antwoordt nu niet; er werd niets gewijzigd", "scope": "violations"},
+  "git_connection_bring_master_silent": {"text": "{$master} antwoordt nu niet, dus Git-verbinding {$code} kan hier niet komen; er werd niets gewijzigd", "scope": "violations"},
+  "git_connection_bring_through_master": {"text": "Git-verbinding {$code} staat op een andere server; geef ze aan deze app via {$master}, die deze server beheert; er werd niets gewijzigd", "scope": "violations"},
+  "git_connection_bring_not_yours": {"text": "Git-verbinding {$code} is er geen die u mag gebruiken; er werd niets gewijzigd", "scope": "violations"},
+  "git_connection_bring_unknown": {"text": "Niets in de cluster heet {$code}; er werd niets gewijzigd", "scope": "violations"},
+  "git_connection_bring_not_taken": {"text": "{$server} heeft Git-verbinding {$code} niet aangenomen; er werd niets gewijzigd", "scope": "violations"},
+  "git_connection_bring_other_build": {"text": "{$server} draait een versie die Git-verbinding {$code} niet kan overdragen; er werd niets gewijzigd", "scope": "violations"}
 }

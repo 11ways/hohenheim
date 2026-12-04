@@ -23766,5 +23766,15 @@
   "use_operator": {"text": "the installer and your own look at the server", "scope": "host_program"},
   "refused_operator": {"text": "Nothing in Hohenheim is refused", "scope": "host_program"},
   "use_disk_pools": {"text": "making and keeping a disk pool", "scope": "host_program"},
-  "refused_disk_pools": {"text": "Its disk pool cannot be made, grown or put back together", "scope": "host_program"}
+  "refused_disk_pools": {"text": "Its disk pool cannot be made, grown or put back together", "scope": "host_program"},
+  "move_server_holder_git_connection": {"text": "the Git connection {$name}", "scope": "instance_migrate"},
+  "move_server_git_connection_missing": {"text": "{$name} builds from a Git connection this server does not hold any more, so it cannot take it along; give {$name} a connection again first. Nothing was stopped.", "scope": "instance_migrate"},
+  "git_connection_held": {"text": "Git connection {$name} is a copy of a connection of {$server}; change or delete it on {$server}", "scope": "violations"},
+  "git_connection_bring_home_silent": {"text": "{$server} holds Git connection {$code} and does not answer now; nothing was changed", "scope": "violations"},
+  "git_connection_bring_master_silent": {"text": "{$master} does not answer now, so Git connection {$code} cannot be brought here; nothing was changed", "scope": "violations"},
+  "git_connection_bring_through_master": {"text": "Git connection {$code} is kept on another server; give it to this app through {$master}, which manages this server; nothing was changed", "scope": "violations"},
+  "git_connection_bring_not_yours": {"text": "Git connection {$code} is not one you may use; nothing was changed", "scope": "violations"},
+  "git_connection_bring_unknown": {"text": "Nothing in the cluster is named {$code}; nothing was changed", "scope": "violations"},
+  "git_connection_bring_not_taken": {"text": "{$server} did not take Git connection {$code}; nothing was changed", "scope": "violations"},
+  "git_connection_bring_other_build": {"text": "{$server} runs a version that cannot hand over Git connection {$code}; nothing was changed", "scope": "violations"}
 }

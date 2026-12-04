@@ -1077,6 +1077,37 @@ final class ForkedHohenheim implements AutoCloseable {
                 // HOSTNAMES, its certificate naming the comma-joined KEPT addresses too: "app <id> <code> <sha256>".
                 case "moving-app" -> MovingApps.make(words[1], movingHost, words[2], List.of(words[3].split(",")),
                     words.length > 4 ? List.of(words[4].split(",")) : List.of());
+                // "git-connection NAME": an SSH Git connection made here (MovingApps.gitConnection).
+                case "git-connection" -> MovingApps.gitConnection(words[1]);
+                // "git-source APP CONNECTION": the app builds from that connection's id here: "ok".
+                case "git-source" -> {
+                    MovingApps.gitSource(Integer.parseInt(words[1]), Integer.parseInt(words[2]));
+                    yield "ok";
+                }
+                // "git-access NAME": what a build of that app clones with here, as a digest (MovingApps.gitAccess).
+                case "git-access" -> MovingApps.gitAccess(words[1]);
+                // "git-held CODE": the connection the code names here and its home (MovingApps.gitHeld).
+                case "git-held" -> MovingApps.gitHeld(words[1]);
+                // "git-connections": "git-connections <n>", the connections stored here.
+                case "git-connections" -> "git-connections " + MovingApps.gitConnections();
+                // "git-rename CODE NAME": the operator renames that connection here (MovingApps.gitRename).
+                case "git-rename" -> MovingApps.gitRename(words[1], words[2]);
+                // "git-reach CODE": what that connection's API calls may reach here (MovingApps.gitReach).
+                case "git-reach" -> MovingApps.gitReach(words[1]);
+                // "git-named NAME": the connection id that app's settings name here (MovingApps.gitNamed).
+                case "git-named" -> MovingApps.gitNamed(words[1]);
+                // "git-template NAME CONNECTION": a template here naming that connection id (MovingApps.gitTemplate).
+                case "git-template" -> MovingApps.gitTemplate(words[1], Integer.parseInt(words[2]));
+                // "template-gone ID": that template deleted here: "ok".
+                case "template-gone" -> MovingApps.templateGone(Integer.parseInt(words[1]));
+                // "git-users CODE": what uses that connection here (MovingApps.gitUsers).
+                case "git-users" -> MovingApps.gitUsers(words[1]);
+                // "static-app NAME": a static site app here on a Docker host (MovingApps.staticApp).
+                case "static-app" -> MovingApps.staticApp(words[1], movingHost);
+                // "git-key CODE": the digest of the key that connection clones with here (MovingApps.gitKey).
+                case "git-key" -> MovingApps.gitKey(words[1]);
+                // "git-held-by CODE": how many servers this home handed that connection to (MovingApps.gitHeldBy).
+                case "git-held-by" -> MovingApps.gitHeldBy(words[1]);
                 // "on-image ID NAME": the app's record here runs inside the runtime image named NAME: "ok".
                 case "on-image" -> {
                     Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(Integer.parseInt(words[1])))

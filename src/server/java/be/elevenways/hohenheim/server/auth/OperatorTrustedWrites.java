@@ -9,6 +9,8 @@ import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.cms.CmsSupport;
 import be.elevenways.hohenheim.server.source.GitRepository;
+import be.elevenways.hohenheim.server.source.SourceOwnership;
+import be.elevenways.hohenheim.server.upstream.TenantUpstreams;
 import be.elevenways.hohenheim.server.upstream.kinds.SiteManagerSettings;
 import be.elevenways.hohenheim.source.GitSourceSchema;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -19,6 +21,7 @@ import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.net.OutboundUrlGuard;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -26,6 +29,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 import static be.elevenways.hohenheim.RawValues.trimmed;
 
@@ -50,6 +54,12 @@ import static be.elevenways.hohenheim.RawValues.trimmed;
  * sets it only when it changes the target (a task re-saving a loaded row vouches for nothing), any other writer
  * changing the target clears it, and any other write keeps the stored mark. A mark a writer carries itself is never
  * taken: the hook always writes its own decision.
+ *
+ * AIDEV-NOTE: a record a move lands on another server of the cluster is the same thing its home holds, saved there
+ * under the mover's name (an administrator, whose create would mark every target trusted, and whose restore plants no
+ * grant, so the copy is operator-owned there). So the mark a move carries is the home's whole answer, the wider reach
+ * its readers give the record there ({@link #carriedMark}), and a create inside the landing ({@link #landing}) keeps
+ * that carried mark: a move, or a mover's rank, never widens what a record may reach.
  *
  * @author Jelle De Loecker
  * @since 0.9.0
@@ -95,9 +105,14 @@ public final class OperatorTrustedWrites {
         }
     }
 
-    /** One record type with operator-trustable targets and the mark of who set them. */
+    /**
+     * One record type with operator-trustable targets and the mark of who set them.
+     *
+     * @param wideReach whether a stored record of it is given the wider reach, as the readers of its reach answer
+     */
     private record Guarded(@NonNull Class<? extends Model> model, @NonNull Identifier modelId,
-                           @NonNull Field<?, ?> id, @NonNull BooleanField mark, @NonNull List<Target> targets) {
+                           @NonNull Field<?, ?> id, @NonNull BooleanField mark, @NonNull List<Target> targets,
+                           @NonNull Predicate<Row> wideReach) {
     }
 
     /**
@@ -108,11 +123,16 @@ public final class OperatorTrustedWrites {
     private static final List<Guarded> GUARDED = List.of(
         new Guarded(SiteModel.class, SiteModel.MODEL_ID, SiteModel.ID, SiteModel.TARGET_TRUSTED,
             List.of(Target.column(SiteModel.UPSTREAM_KIND), Target.siteSettings(),
-                Target.column(SiteModel.TRUSTED_UPSTREAM))),
+                Target.column(SiteModel.TRUSTED_UPSTREAM)), site -> !TenantUpstreams.publicOnly(site)),
         new Guarded(GitProviderModel.class, GitProviderModel.MODEL_ID, GitProviderModel.ID,
-            GitProviderModel.TARGET_TRUSTED, List.of(Target.column(GitProviderModel.BASE_URL))),
+            GitProviderModel.TARGET_TRUSTED, List.of(Target.column(GitProviderModel.BASE_URL)),
+            provider -> SourceOwnership.providerGuard(provider) == OutboundUrlGuard.ANY_ADDRESS),
         new Guarded(InstanceModel.class, InstanceModel.MODEL_ID, InstanceModel.ID, InstanceModel.TARGET_TRUSTED,
-            List.of(Target.instanceSource())));
+            List.of(Target.instanceSource()), app -> app.get(InstanceModel.ID) != null
+                && SourceOwnership.localSourcesAllowed(InstanceModel.MODEL_ID, app.get(InstanceModel.ID))));
+
+    /** Whether this thread lands records a move carried ({@link #landing}). */
+    private static final ThreadLocal<Boolean> LANDING = new ThreadLocal<>();
 
     private static volatile boolean installed;
 
@@ -138,6 +158,36 @@ public final class OperatorTrustedWrites {
     /** Whether the work in flight may aim an operator-owned record: declared system work, or a system-tier caller. */
     public static boolean mayWriteTrustedTargets() {
         return TenantWrites.systemOrCaller(caller -> caller.hasPermission(HohenheimSources.ADMIN_SYSTEM));
+    }
+
+    /**
+     * The mark a move carries of a record to the server it lands on: whether its home gives it the wider reach.
+     *
+     * @throws IllegalArgumentException for a model whose records carry no mark
+     */
+    public static boolean carriedMark(@NonNull Class<? extends Model> model, @NonNull Row row) {
+        for (Guarded guarded : GUARDED) {
+            if (guarded.model().equals(model)) {
+                return guarded.wideReach().test(row);
+            }
+        }
+        throw new IllegalArgumentException(model.getSimpleName() + " carries no trusted-target mark");
+    }
+
+    /**
+     * Runs a move's landing: a record it creates keeps the mark it carries ({@link #carriedMark}), never one its
+     * writer's rank would give; a record carrying none lands unmarked.
+     */
+    public static <T> T landing(@NonNull Supplier<T> landing) {
+        Boolean outer = LANDING.get();
+        LANDING.set(Boolean.TRUE);
+        try {
+            return landing.get();
+        } finally {
+            if (outer == null) {
+                LANDING.remove();
+            }
+        }
     }
 
     /**
@@ -169,7 +219,9 @@ public final class OperatorTrustedWrites {
             }
         }
         boolean storedMark = stored != null && Boolean.TRUE.equals(stored.get(guarded.mark()));
-        row.set(guarded.mark(), markAfter(systemTier, carried, changed, storedMark));
+        boolean carriedHere = stored == null && LANDING.get() != null;
+        row.set(guarded.mark(), carriedHere ? Boolean.TRUE.equals(row.get(guarded.mark()))
+            : markAfter(systemTier, carried, changed, storedMark));
     }
 
     /** The mark a write leaves: see the class note for who sets, clears and keeps it. */

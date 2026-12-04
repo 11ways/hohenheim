@@ -911,9 +911,16 @@ public final class LinkedServers {
                 return false;
             }
             ClusterRecords.forget(id);
+            // A copy of a Git connection whose home the link no longer reaches is this server's own from now on.
             switch (roleOf(row)) {
-                case MANAGED_BY -> ClusterCodes.left();
-                case MANAGES -> ClusterCodes.released(row);
+                case MANAGED_BY -> {
+                    ClusterCodes.left();
+                    MovedConnections.adoptHeld(null);
+                }
+                case MANAGES -> {
+                    ClusterCodes.released(row);
+                    MovedConnections.adoptHeld(String.valueOf((Object) row.get(LinkedServerModel.REMOTE_TOKEN)));
+                }
                 case null -> { }
             }
             return true;

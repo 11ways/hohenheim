@@ -42,6 +42,10 @@ import java.util.List;
  * unique per server and name, gone with their server) and their parts (disk_pool_parts, gone with their pool), both
  * shared kinds born here, and an operation's journal (disk_pool_journals, one per pool at most); down() undoes them
  * first.
+ * A Git connection held where it is used (lane px-git, 2026-12-04): git_providers.home_token and home_name name the
+ * home of a copy, two nullable columns, so every stored connection stays its server's own, and down() drops them
+ * first of all. A connection's home names the servers it handed a copy to (held_by), and a copy notes the arrival
+ * whose landing made it (landed_with) until that landing ended, so a take-back removes only what it made.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -179,10 +183,24 @@ public final class M023_KeptDatabases extends HohenheimMigration {
         });
         StoredGenerations.birthStep(builder, "hohenheim:disk_pool");
         StoredGenerations.birthStep(builder, "hohenheim:disk_pool_part");
+        // A Git connection is one thing of the whole cluster: a copy held where an app uses it names its home (C1).
+        builder.alterTable("git_providers", table -> {
+            table.addColumn("home_token", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
+            table.addColumn("home_name", ColumnType.STRING, column -> column.nullable(true).maxLength(100));
+            table.addColumn("held_by", ColumnType.JSON, column -> column.nullable(true));
+            table.addColumn("landed_with", ColumnType.INTEGER, column -> column.nullable(true));
+        });
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // A Git connection is one thing of the whole cluster (C1).
+        builder.alterTable("git_providers", table -> {
+            table.dropColumn("landed_with");
+            table.dropColumn("held_by");
+            table.dropColumn("home_name");
+            table.dropColumn("home_token");
+        });
         // The disk pools of a server, their parts and an operation's journal (lane px-pool, wave N2a, 2026-12-04).
         StoredGenerations.unbirthStep(builder, "hohenheim:disk_pool_part");
         StoredGenerations.unbirthStep(builder, "hohenheim:disk_pool");

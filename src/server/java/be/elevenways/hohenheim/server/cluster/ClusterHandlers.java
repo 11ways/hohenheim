@@ -172,6 +172,8 @@ public final class ClusterHandlers {
         ClusterEndpoints.MOVE_LAND.setHandler(AppMoveReceiver::land);
         ClusterEndpoints.MOVE_LANDING.setHandler(AppMoveReceiver::landing);
         ClusterEndpoints.MOVE_ABORT.setHandler(AppMoveReceiver::abort);
+        ClusterEndpoints.CONNECTION.setHandler(ClusterHandlers::connection);
+        ClusterEndpoints.CONNECTION_HAND.setHandler(ConnectionHandOvers::hand);
         // The master asks how a move to this server stands and has what never landed taken back (AppMoveReceiver), or
         // has the addresses of an app that landed repointed in the zones this server is the primary of.
         ClusterEndpoints.MOVE_SETTLE.setHandler(conduit -> asMaster(conduit, (master, caller) -> {
@@ -408,6 +410,30 @@ public final class ClusterHandlers {
         AccessContext person = order.caller();
         return new JsonResult<>(ExecutionIdentity.supply(ExecutionIdentity.caller(person,
             CallerChannel.of(person)), () -> AppMoveOrders.asked(order, body)));
+    }
+
+    /**
+     * A server this one manages asks for a Git connection to be handed to it, under the order of the carried write it
+     * runs (ConnectionHandOvers): as the person that write speaks for; 404 for an order this one did not give it.
+     */
+    private static @NonNull ActionResult<Object> connection(@NonNull Conduit conduit) {
+        Row row = LinkedServers.byKey(keyOf(conduit));
+        if (row == null) {
+            return unknownKey(conduit);
+        }
+        if (LinkedServers.roleOf(row) != LinkRole.MANAGES) {
+            return refusal(conduit, ZenitRefusalReason.FORBIDDEN);
+        }
+        Map<String, Object> body = bodyOf(conduit);
+        ConnectionHandOvers.Order order = body == null ? null : ConnectionHandOvers.of(
+            body.get("order") instanceof String id ? id : null, String.valueOf((Object) row.get(LinkedServerModel.ID)));
+        if (order == null) {
+            conduit.setResponseStatus(404);
+            return new JsonResult<>(Map.of("error", "no such order"));
+        }
+        AccessContext person = order.caller();
+        return new JsonResult<>(ExecutionIdentity.supply(ExecutionIdentity.caller(person, CallerChannel.of(person)),
+            () -> ConnectionHandOvers.asked(person, row, body)));
     }
 
     private static @NonNull ActionResult<Object> refused(@NonNull Conduit conduit, @NonNull JoinRefusal refusal) {

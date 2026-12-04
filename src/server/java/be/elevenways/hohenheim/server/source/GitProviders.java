@@ -3,18 +3,31 @@ package be.elevenways.hohenheim.server.source;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.GitProviderModel;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.StoredRows;
+import be.elevenways.hohenheim.server.auth.TenantWrites;
+import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
+import be.elevenways.hohenheim.server.instance.InstanceKinds;
+import be.elevenways.hohenheim.source.GitProviderRefField;
 import be.elevenways.hohenheim.source.GitSourceSchema;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.model.Schema;
 import be.elevenways.zenit.common.validation.UrlPolicy;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import static be.elevenways.hohenheim.RawValues.trimmed;
 
@@ -141,9 +154,103 @@ public final class GitProviders {
                 return;
             }
             Row stored = StoredRows.of(Models.get(GitProviderModel.class), row);
+            if (stored != null) {
+                refuseHeldChange(stored);
+            }
             validate(Objects.toString(row.afterWrite(GitProviderModel.KIND, stored), null),
                 Objects.toString(row.afterWrite(GitProviderModel.BASE_URL, stored), null));
         });
+        GitProviderModel.SCHEMA.addBeforeRemoveHook(context -> context.eachDoomedRow(GitProviders::refuseHeldChange));
+    }
+
+    /**
+     * Refuses a change or a delete of a copy this server holds of another server's connection by anyone but this
+     * server's own work (a move landing it, a copy no app uses any more): its home changes it.
+     *
+     * @throws Violations {@code git_connection_held}, naming the connection's home
+     */
+    private static void refuseHeldChange(@NonNull Row stored) {
+        if (GitProviderModel.held(stored) && !TenantWrites.systemOrCaller(caller -> false)) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("git_connection_held")
+                .withArg("name", String.valueOf((Object) stored.get(GitProviderModel.NAME)))
+                .withArg("server", String.valueOf((Object) stored.get(GitProviderModel.HOME_NAME))));
+        }
+    }
+
+    /**
+     * Who uses each of the connections: the live apps and the app templates whose settings name it, in any field the
+     * kind's settings schema declares as a connection ({@link GitProviderRefField}), read once for every asked
+     * connection together.
+     *
+     * AIDEV-NOTE: the one answer to "who uses this connection", for a delete's refusal and for a held copy's removal
+     * alike; a preview builds from its app's settings and a build hook names its app, so both are used through it.
+     * Settings are a map no query narrows, so the rows are read whole and judged here, never once per connection.
+     *
+     * @param besides the id of an app whose use is not counted (one that has just moved away and is not trashed yet),
+     *                null for none
+     * @return per connection id naming any, the names of the apps and templates naming it
+     */
+    public static @NonNull Map<Integer, List<String>> appsNaming(@NonNull Set<Integer> ids,
+                                                                @Nullable Integer besides) {
+        Map<Integer, List<String>> using = new HashMap<>();
+        Map<String, List<String>> fields = new HashMap<>();
+        for (String kind : InstanceKinds.kindsWhere(handler -> !connectionFields(handler.getSchema()).isEmpty())) {
+            fields.put(kind, connectionFields(InstanceKinds.getHandler(kind).getSchema()));
+        }
+        if (ids.isEmpty() || fields.isEmpty()) {
+            return using;
+        }
+        List<String> kinds = List.copyOf(fields.keySet());
+        for (Row app : Models.get(InstanceModel.class).find().where(InstanceModel.KIND.in(kinds))
+                .where(InstanceModel.liveAuthored()).all()) {
+            if (app.get(InstanceModel.ID).equals(besides)) {
+                continue;
+            }
+            naming(ids, fields.get(app.get(InstanceModel.KIND)), InstanceModel.settingsOf(app),
+                app.get(InstanceModel.NAME), using);
+        }
+        for (Row template : Models.get(InstanceTemplateModel.class).find()
+                .where(InstanceTemplateModel.KIND.in(kinds)).all()) {
+            naming(ids, fields.get(template.get(InstanceTemplateModel.KIND)),
+                RawValues.map(template.get(InstanceTemplateModel.SETTINGS.getName())),
+                template.get(InstanceTemplateModel.NAME), using);
+        }
+        return using;
+    }
+
+    /** Adds {@code name} under each asked connection one of the {@code fields} of {@code settings} names. */
+    private static void naming(@NonNull Set<Integer> ids, @NonNull List<String> fields,
+                               @NonNull Map<String, Object> settings, @Nullable Object name,
+                               @NonNull Map<Integer, List<String>> using) {
+        for (String field : fields) {
+            Integer provider = RawValues.positiveInt(settings.get(field));
+            if (provider != null && ids.contains(provider)) {
+                using.computeIfAbsent(provider, id -> new ArrayList<>()).add(String.valueOf(name));
+            }
+        }
+    }
+
+    /**
+     * The connections an app names: per field its kind's settings schema declares as a connection
+     * ({@link GitProviderRefField}), the connection's id there; none for a kind declaring none.
+     */
+    public static @NonNull Map<String, Integer> connectionsOf(@NonNull Row app) {
+        InstanceKindHandler kind = InstanceKinds.handlerOf(app);
+        Map<String, Object> settings = InstanceModel.settingsOf(app);
+        Map<String, Integer> named = new LinkedHashMap<>();
+        for (String field : connectionFields(kind == null ? null : kind.getSchema())) {
+            Integer provider = RawValues.positiveInt(settings.get(field));
+            if (provider != null) {
+                named.put(field, provider);
+            }
+        }
+        return named;
+    }
+
+    /** @return the fields of a kind's settings schema that name a Git connection */
+    private static @NonNull List<String> connectionFields(@Nullable Schema schema) {
+        return schema == null ? List.of() : schema.getFields().values().stream()
+            .filter(field -> field instanceof GitProviderRefField).map(Field::getName).toList();
     }
 
     /**

@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
+import be.elevenways.hohenheim.server.auth.OperatorTrustedWrites;
 import be.elevenways.hohenheim.server.backup.BackupArchive;
 import be.elevenways.hohenheim.server.cms.CmsSupport;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
@@ -364,6 +365,7 @@ public final class AppMoves {
                 CarriedDatabases.leaveBehind(app);
                 instances.destroy(appId, UnfinishedDestroys.Policy.REQUESTED);
                 forgetCode(appId);
+                MovedConnections.dropUnused(MovedConnections.namedBy(app), appId);
                 Blast.log("MOVE:", name, "runs on", target, "now; it was taken out of service here. Its addresses:",
                     addresses == null ? "not repointed" : String.valueOf(addresses));
                 return Settling.SETTLED;
@@ -414,6 +416,7 @@ public final class AppMoves {
         private @Nullable String transfer;
         private @Nullable String address;
         private CarriedDatabases.Outgoing databases;
+        private List<Map<String, Object>> connections = List.of();
         private @Nullable String stepSaid;
         private @Nullable Instant stepSince;
         private @Nullable String lineShown;
@@ -439,6 +442,12 @@ public final class AppMoves {
                     .withArg("master", String.valueOf((Object) this.master.get(LinkedServerModel.NAME))));
             }
             requireMovable();
+            // The Git connection it builds from goes along in the sealed archive: refused now when it is not here.
+            try {
+                this.connections = MovedConnections.carry(this.app);
+            } catch (Violations refusal) {
+                throw refused(refusal.all().get(0).message());
+            }
             // The databases it takes along are refused and measured first, then held until it is out of service here.
             try {
                 this.databases = CarriedDatabases.outgoing(this.app);
@@ -592,6 +601,10 @@ public final class AppMoves {
                 moved.put("code", this.code);
                 moved.put("sites", sites);
                 moved.put(CarriedDatabases.DATABASE_SERVER, databaseServer());
+                moved.put(MovedConnections.CONNECTIONS, this.connections);
+                // Its source's reach travels as this server gives it (OperatorTrustedWrites.carriedMark).
+                moved.put(InstanceModel.TARGET_TRUSTED.getName(),
+                    OperatorTrustedWrites.carriedMark(InstanceModel.class, this.app));
                 Map<String, Path> dumps = this.databases.dump(folder.resolve("databases"), moved);
                 new InstanceBackups().captureForMove(this.appId, (manifest, files) -> {
                     Map<String, Path> carried = new LinkedHashMap<>(files);
@@ -941,6 +954,8 @@ public final class AppMoves {
                 List<String> databasesKept = CarriedDatabases.leaveBehind(this.app);
                 this.instances.destroy(this.appId, UnfinishedDestroys.Policy.REQUESTED);
                 forgetCode(this.appId);
+                // A copy of another server's Git connection no app here builds from any more is not kept.
+                MovedConnections.dropUnused(MovedConnections.namedBy(this.app), this.appId);
                 outcome.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_source_trashed")
                     .withArg("code", this.code).withArg("server", LinkedServers.ownName()));
                 if (!databasesKept.isEmpty()) {

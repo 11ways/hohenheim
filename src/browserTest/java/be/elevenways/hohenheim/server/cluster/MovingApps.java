@@ -1,12 +1,15 @@
 package be.elevenways.hohenheim.server.cluster;
 
+import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.model.CertificateModel;
+import be.elevenways.hohenheim.model.GitProviderModel;
 import be.elevenways.hohenheim.server.proxy.SiteDispatcher;
 import be.elevenways.hohenheim.server.tls.AcmeService;
 import be.elevenways.hohenheim.server.tls.UpstreamTrust;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
@@ -14,8 +17,15 @@ import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.OwnedFileParts;
+import be.elevenways.hohenheim.server.instance.StaticSiteKind;
+import be.elevenways.hohenheim.server.source.GitAccess;
+import be.elevenways.hohenheim.server.source.GitProviders;
+import be.elevenways.hohenheim.server.source.SourceOwnership;
+import be.elevenways.hohenheim.server.source.SshProviderKind;
 import be.elevenways.hohenheim.server.tls.CertificateStore;
 import be.elevenways.hohenheim.server.upstream.kinds.InstanceUpstreamKind;
+import be.elevenways.hohenheim.source.GitSourceSchema;
+import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
@@ -25,14 +35,21 @@ import be.elevenways.protoblast.common.i18n.MessageResolvers;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.auth.model.GrantSubjectType;
+import be.elevenways.zenit.auth.server.RecordGrants;
 import be.elevenways.zenit.common.operation.OperationRunModel;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.server.net.OutboundUrlGuard;
 import be.elevenways.zenit.server.operation.OperationRun;
 import be.elevenways.zenit.server.operation.OperationRuns;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.common.orm.code.RecordCodeModel;
+import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.security.CallerChannel;
+import be.elevenways.zenit.common.security.ExecutionIdentity;
+import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.security.SecureTokens;
 import be.elevenways.zenit.test.support.CommittedWrites;
 import be.elevenways.zenit.test.support.TestAccessContexts;
@@ -69,8 +86,10 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Stream;
 
@@ -567,5 +586,185 @@ final class MovingApps {
             writer.writeObject(value);
         }
         return text.toString();
+    }
+
+    /** The repository the Git-built apps of the journeys name; an example address, never a real one. */
+    static final String REPOSITORY = "git@example.be:team/site.git";
+
+    /**
+     * Makes an SSH Git connection here with a private key of its own, made for this call, aimed at a private address
+     * ({@link #PRIVATE_BASE_URL}) by the operator and then given to a tenant: its home gives it the public internet
+     * alone, its trusted-target mark set though (SourceOwnership.providerGuard).
+     *
+     * @return "git-connection", its id and its code
+     */
+    static @NonNull String gitConnection(@NonNull String name) {
+        Row connection = Models.get(GitProviderModel.class).createEmptyRow();
+        connection.set(GitProviderModel.NAME, name);
+        connection.set(GitProviderModel.KIND, SshProviderKind.ID.toString());
+        connection.set(GitProviderModel.BASE_URL, PRIVATE_BASE_URL);
+        connection.set(GitProviderModel.SSH_PRIVATE_KEY, "-----BEGIN OPENSSH PRIVATE KEY-----\n"
+            + SecureTokens.randomToken(48) + "\n-----END OPENSSH PRIVATE KEY-----\n");
+        Models.get(GitProviderModel.class).save(connection);
+        int id = connection.get(GitProviderModel.ID);
+        // A tenant of its own per connection: a fork serves several journeys, and an account's email is taken once.
+        RecordGrants.grant(GrantSubjectType.USER,
+            ApiSupport.user("git-tenant-" + name.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "-") + "@example.be",
+                "Git Tenant"),
+            GitProviderModel.MODEL_ID, id, HohenheimCapabilities.MANAGE, true);
+        return "git-connection " + id + " " + RecordCodes.codeUnjudged(GitProviderModel.MODEL_ID, String.valueOf(id));
+    }
+
+    /** A private address a tenant's connection may never reach, its own or a copy's. */
+    static final String PRIVATE_BASE_URL = "https://10.20.30.40";
+
+    /**
+     * @return "git-reach any" when the connection the code names here may reach any address, "git-reach public" when
+     *         the public internet alone, as its API client is held to (SourceOwnership.providerGuard)
+     */
+    static @NonNull String gitReach(@NonNull String code) {
+        Row connection = Models.get(GitProviderModel.class).find().noCache().where(GitProviderModel.ID.eq(
+            Integer.valueOf(Objects.requireNonNull(RecordCodes.keyOfCode(GitProviderModel.MODEL_ID, code))))).first();
+        OutboundUrlGuard guard = SourceOwnership.providerGuard(Objects.requireNonNull(connection));
+        return "git-reach " + (guard == OutboundUrlGuard.ANY_ADDRESS ? "any"
+            : guard == OutboundUrlGuard.PUBLIC_INTERNET ? "public" : "other");
+    }
+
+    /** @return "git-named" and the id of the connection the settings of the live app of that name name here */
+    static @NonNull String gitNamed(@NonNull String name) {
+        Row app = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.NAME.eq(name)).first();
+        return "git-named " + InstanceModel.settingsOf(app).get(GitSourceSchema.PROVIDER_ID);
+    }
+
+    /** Makes an app template here whose settings name the connection {@code connectionId}: "git-template ID". */
+    static @NonNull String gitTemplate(@NonNull String name, int connectionId) {
+        Row template = Models.get(InstanceTemplateModel.class).createEmptyRow();
+        template.set(InstanceTemplateModel.NAME, name);
+        template.set(InstanceTemplateModel.KIND, FakeNativeDaemons.nativeKind().toString());
+        template.set(InstanceTemplateModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "fake/image",
+            GitSourceSchema.PROVIDER_ID, connectionId)));
+        template.set(InstanceTemplateModel.APPROVED_AT, Now.instant());
+        Models.get(InstanceTemplateModel.class).save(template);
+        return "git-template " + template.get(InstanceTemplateModel.ID);
+    }
+
+    /** Deletes the template {@code id} here: "ok". */
+    static @NonNull String templateGone(int id) {
+        Models.get(InstanceTemplateModel.class).find().where(InstanceTemplateModel.ID.eq(id)).delete();
+        return "ok";
+    }
+
+    /** @return "git-users" and the names of what uses the connection the code names here, sorted, comma-joined */
+    static @NonNull String gitUsers(@NonNull String code) {
+        int id = Integer.parseInt(Objects.requireNonNull(RecordCodes.keyOfCode(GitProviderModel.MODEL_ID, code)));
+        return "git-users " + String.join(",", GitProviders.appsNaming(Set.of(id), null)
+            .getOrDefault(id, List.of()).stream().sorted().toList());
+    }
+
+    /** Has the app build from the connection {@code connectionId} and {@link #REPOSITORY}, never on its own. */
+    static void gitSource(int appId, int connectionId) {
+        Row app = Models.get(InstanceModel.class).findById(appId);
+        Map<String, Object> settings = new LinkedHashMap<>(InstanceModel.settingsOf(app));
+        settings.put(GitSourceSchema.PROVIDER_ID, connectionId);
+        settings.put(GitSourceSchema.REPOSITORY, REPOSITORY);
+        settings.put(GitSourceSchema.AUTO_DEPLOY, false);
+        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
+            .assign(InstanceModel.SETTINGS, settings).updateAll();
+    }
+
+    /**
+     * What a build of the live app of that name clones with here: the connection its settings name, opened as a build
+     * opens it (GitProviders.access), and the sha256 of the key that clone would use; the key itself never leaves.
+     *
+     * @return "git-access" and the sha256, or "git-access refused" and the reason
+     */
+    static @NonNull String gitAccess(@NonNull String name) {
+        Row app = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.NAME.eq(name)).first();
+        try (GitAccess access = GitProviders.access(InstanceModel.settingsOf(app))) {
+            String command = access == null ? null : access.environment().get("GIT_SSH_COMMAND");
+            if (command == null) {
+                return "git-access none";
+            }
+            Path key = Path.of(command.substring(command.indexOf("-i '") + 4, command.indexOf("' ",
+                command.indexOf("-i '"))));
+            return "git-access " + SecureTokens.sha256Hex(Files.readString(key));
+        } catch (IOException | RuntimeException refused) {
+            return "git-access refused " + refused.getClass().getSimpleName();
+        }
+    }
+
+    /** @return "git-held", then the id of the connection the code names here and its home ("own" here); or "none" */
+    static @NonNull String gitHeld(@NonNull String code) {
+        String key = RecordCodes.keyOfCode(GitProviderModel.MODEL_ID, code);
+        Row connection = key == null ? null : Models.get(GitProviderModel.class).find().noCache()
+            .where(GitProviderModel.ID.eq(Integer.valueOf(key))).first();
+        if (connection == null) {
+            return "git-held none";
+        }
+        Object home = connection.get(GitProviderModel.HOME_NAME);
+        return "git-held " + key + " " + (home == null ? "own" : home);
+    }
+
+    /** @return how many Git connections this server stores, its own and the copies it holds */
+    static long gitConnections() {
+        return Models.get(GitProviderModel.class).find().noCache().count();
+    }
+
+    /**
+     * Makes a static site app here, built from Git once it is given a connection, on the host of the fake runtime
+     * named {@code hostName}: "static-app", its id and its code.
+     */
+    static @NonNull String staticApp(@NonNull String name, @NonNull String hostName) {
+        Row app = Models.get(InstanceModel.class).createEmptyRow();
+        app.set(InstanceModel.NAME, name);
+        app.set(InstanceModel.KIND, StaticSiteKind.ID.toString());
+        app.set(InstanceModel.SETTINGS, new LinkedHashMap<>());
+        app.set(InstanceModel.HOST_ID, dockerHost(hostName + "-docker"));
+        Models.get(InstanceModel.class).save(app);
+        int id = app.get(InstanceModel.ID);
+        return "static-app " + id + " " + RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(id));
+    }
+
+    /** @return the id of the Docker host of that name here, admitted on first use: a static site runs on Docker */
+    private static int dockerHost(@NonNull String hostName) {
+        Row host = Models.get(HostModel.class).findByName(hostName);
+        return host != null ? host.get(HostModel.ID) : HostFixtures.admittedDockerHost(hostName, 4096);
+    }
+
+    /** @return "git-key" and the sha256 of the key the connection the code names here clones with, or "none" */
+    static @NonNull String gitKey(@NonNull String code) {
+        String key = RecordCodes.keyOfCode(GitProviderModel.MODEL_ID, code);
+        Row connection = key == null ? null : Models.get(GitProviderModel.class).find().noCache()
+            .where(GitProviderModel.ID.eq(Integer.valueOf(key))).first();
+        String secret = connection == null ? null : connection.get(GitProviderModel.SSH_PRIVATE_KEY);
+        return "git-key " + (secret == null ? "none" : SecureTokens.sha256Hex(secret));
+    }
+
+    /** @return "git-held-by" and the names of the servers this home handed the connection the code names to */
+    static @NonNull String gitHeldBy(@NonNull String code) {
+        String key = Objects.requireNonNull(RecordCodes.keyOfCode(GitProviderModel.MODEL_ID, code));
+        List<String> tokens = Models.get(GitProviderModel.class).find().noCache()
+            .where(GitProviderModel.ID.eq(Integer.valueOf(key))).first().get(GitProviderModel.HELD_BY);
+        return "git-held-by " + (tokens == null ? 0 : tokens.size());
+    }
+
+    /**
+     * Renames the connection the code names as this server's operator would.
+     *
+     * @return "git-rename ok", or "git-rename refused" and the refusal's words in English
+     */
+    static @NonNull String gitRename(@NonNull String code, @NonNull String name) {
+        AccessContext operator = TenantConduits.operator();
+        try {
+            ExecutionIdentity.run(ExecutionIdentity.caller(operator, CallerChannel.of(operator)), () -> {
+                Row connection = Models.get(GitProviderModel.class).findById(Integer.valueOf(Objects.requireNonNull(
+                    RecordCodes.keyOfCode(GitProviderModel.MODEL_ID, code))));
+                connection.set(GitProviderModel.NAME, name);
+                Models.get(GitProviderModel.class).save(connection);
+            });
+            return "git-rename ok";
+        } catch (Violations refused) {
+            return "git-rename refused " + english(refused.all().getFirst().message());
+        }
     }
 }

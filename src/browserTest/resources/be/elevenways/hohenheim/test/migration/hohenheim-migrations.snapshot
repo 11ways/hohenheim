@@ -403,9 +403,13 @@ table migration:be.elevenways.hohenheim@2026_12_04_000003
   op add_column:instances:restore_settled|string|null=true|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null
   op add_column:instances:restore_way_back|string|null=true|uniq=false|pk=false|auto=false|def=none|len=1024|prec=null,null
 table migration:be.elevenways.hohenheim@2026_12_04_000004
-  checksum 00fa305c95d9164f192ce7205a1abdb29fcd8830be8104778a348aa1bfc8c2d6
+  checksum ce54ace71b85ec798bfecf7664ea19ae71c02e37bd7886a9a96f4b3d877e35fa
   class be.elevenways.hohenheim.migration.M023_KeptDatabases
   name kept_databases
+  op add_column:git_providers:held_by|json|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:git_providers:home_name|string|null=true|uniq=false|pk=false|auto=false|def=none|len=100|prec=null,null
+  op add_column:git_providers:home_token|string|null=true|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null
+  op add_column:git_providers:landed_with|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:managed_databases:deleted_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:server_drives:pool_allowed|boolean|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:server_drives:pool_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null

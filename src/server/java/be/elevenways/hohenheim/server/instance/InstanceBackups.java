@@ -1317,6 +1317,10 @@ public final class InstanceBackups {
             // under another code, and it never starts under one (RecordCodeBehaviour.Allocated.adopt).
             record.set(InstanceModel.MOVE_FROM, moved.source());
             record.set(InstanceModel.MOVED_FROM, moved.source());
+            // The reach its source gave it there, carried (OperatorTrustedWrites.landing keeps it at the insert).
+            Map<String, Object> carried = opened.manifest().moved();
+            record.set(InstanceModel.TARGET_TRUSTED, carried != null
+                && Boolean.TRUE.equals(carried.get(InstanceModel.TARGET_TRUSTED.getName())));
             Model instances = Models.get(InstanceModel.class);
             MoveWork.Coded apps = new MoveWork.Coded(InstanceModel.CODE, instances,
                 InstanceModel.SOFT_DELETE::isTrashed,

@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.DnsRecordModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
+import be.elevenways.hohenheim.model.GitProviderModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
@@ -649,6 +650,214 @@ class AppMoveJourneyTest {
         } finally {
             haddock.ask("hosting " + HADDOCK_FAKE_HOST + " " + HADDOCK_IP + " " + HADDOCK_UID);
         }
+    }
+
+    /**
+     * An app built from Git takes its connection along: the connection made on Kuifje stays one thing with one home
+     * and one code, the server the app goes to holds a copy that builds with the same key, never shared with the
+     * master nor changed there, a landing that fails leaves no copy, and a move back home lands on the connection
+     * itself and leaves no copy where it was. The key travels only inside the move's sealed archive: it is in no run's
+     * text and in no record the master keeps. A copy reaches no more than its home gives it, whoever moves it.
+     */
+    @Test
+    void aGitBuiltAppTakesItsConnectionAlong() throws Exception {
+        String name = "shop-from-git";
+        MADE.add(name);
+        String hostname = name + "." + ZONE;
+        String[] made = after("app ", kuifje.ask("moving-app " + name + " " + KUIFJE_IP + " " + hostname))
+            .split(" ");
+        String code = made[1];
+        McpHttpSession assistant = assistant();
+        try {
+            // 1. Kuifje makes a connection and the app builds from it there; the master keeps one record of it, under
+            //    Kuifje, without its key. Aimed at a private address and given to a tenant, it reaches the public
+            //    internet alone.
+            String[] connection = after("git-connection ", kuifje.ask("git-connection " + name + "-git")).split(" ");
+            String git = connection[1];
+            assertThat(kuifje.ask("git-source " + made[0] + " " + connection[0])).isEqualTo("ok");
+            String key = after("git-access ", kuifje.ask("git-access " + name));
+            assertThat(key).as("step 1: Kuifje builds with the connection's key").matches("[0-9a-f]{64}");
+            assertThat(kuifje.ask("git-reach " + git)).as("step 1: a tenant's connection reaches the public internet")
+                .isEqualTo("git-reach public");
+            settleLinked();
+            assertThat(CodeHomes.peerOf(git)).as("step 1: its one home").isEqualTo(peer);
+            assertThat(PeerRecords.byCodes(peer, List.of(git))).as("step 1: kept once, without its key")
+                .singleElement().satisfies(kept -> assertThat(kept.document()).doesNotContain("PRIVATE KEY"));
+
+            // 2. A move to the master whose landing fails there leaves no copy of the connection on the master, and
+            //    the app builds on Kuifje as before.
+            FakeNativeDaemons.DURING_START.set(() -> {
+                throw new IllegalStateException("the daemon refused the start");
+            });
+            String failed;
+            try {
+                failed = moved(assistant, code, ROBBEDOES, "step 2");
+            } finally {
+                FakeNativeDaemons.DURING_START.set(null);
+            }
+            assertThat(failed).as("step 2: the run failed in the start's words").doesNotContain("status: succeeded")
+                .contains("the daemon refused the start");
+            assertThat(place(ROBBEDOES).ask("git-held " + git)).as("step 2: no copy on the master")
+                .isEqualTo("git-held none");
+            assertThat(kuifje.ask("git-access " + name)).as("step 2: Kuifje still builds with it")
+                .isEqualTo("git-access " + key);
+
+            // 3. The app moves to Haddock, which never held the connection but holds another of its own: Haddock
+            //    builds with the same key from a copy under the same code whose home is Kuifje, the app's settings
+            //    naming that copy's own row there (never Kuifje's number, which may name another connection there);
+            //    the copy, landed by an administrator, still reaches the public internet alone; Kuifje keeps its own;
+            //    the master still answers Kuifje for the code and keeps nothing of it under Haddock; the run never
+            //    names the key.
+            String decoy = after("git-connection ", haddock.ask("git-connection other-git")).split(" ")[0];
+            String run = moved(assistant, code, HADDOCK, "step 3");
+            assertThat(run).as("step 3: the run, what the two servers said:\n%s", moveLines())
+                .contains("status: succeeded").doesNotContain("PRIVATE KEY").doesNotContain(key);
+            assertThat(haddock.ask("git-access " + name)).as("step 3: Haddock builds with the same key")
+                .isEqualTo("git-access " + key);
+            String held = haddock.ask("git-held " + git);
+            assertThat(held).as("step 3: a copy whose home is Kuifje").endsWith(" Kuifje");
+            String copy = held.split(" ")[1];
+            assertThat(copy).as("step 3: the copy is a row of its own").isNotEqualTo(decoy);
+            assertThat(haddock.ask("git-named " + name)).as("step 3: the app names the copy's row")
+                .isEqualTo("git-named " + copy);
+            assertThat(haddock.ask("git-reach " + git)).as("step 3: no wider reach after an administrator's move")
+                .isEqualTo("git-reach public");
+            assertThat(kuifje.ask("git-held " + git)).as("step 3: Kuifje keeps its own")
+                .isEqualTo("git-held " + connection[0] + " own");
+            settleLinked();
+            assertThat(CodeHomes.peerOf(git)).as("step 3: still one home").isEqualTo(peer);
+            assertThat(PeerRecords.byCodes(peerOf(HADDOCK), List.of(git))).as("step 3: no record under Haddock")
+                .isEmpty();
+
+            // 3b. What uses a connection is read from every schema naming one: a template on Haddock naming the copy
+            //     is a user of it beside the app.
+            String template = after("git-template ", haddock.ask("git-template shop-template " + copy));
+            assertThat(haddock.ask("git-users " + git)).as("step 3b: the app and the template use it")
+                .isEqualTo("git-users " + name + ",shop-template");
+            assertThat(haddock.ask("template-gone " + template)).isEqualTo("ok");
+
+            // 4. Haddock's copy is its home's to change: its operator is refused, naming Kuifje.
+            assertThat(haddock.ask("git-rename " + git + " renamed")).as("step 4: refused on the copy")
+                .isEqualTo("git-rename refused " + MovingApps.english(HohenheimMicrocopy.VIOLATIONS
+                    .of("git_connection_held").withArg("name", name + "-git").withArg("server", "Kuifje")));
+
+            // 5. The app moves home to Kuifje: it lands on the connection itself (no second row there), builds with
+            //    the same key, and Haddock keeps no copy.
+            long before = Long.parseLong(after("git-connections ", kuifje.ask("git-connections")));
+            assertThat(moved(assistant, code, KUIFJE, "step 5")).as("step 5: the run").contains("status: succeeded");
+            assertThat(kuifje.ask("git-access " + name)).as("step 5: builds with the same key at home")
+                .isEqualTo("git-access " + key);
+            assertThat(kuifje.ask("git-connections")).as("step 5: no second row at home")
+                .isEqualTo("git-connections " + before);
+            assertThat(haddock.ask("git-held " + git)).as("step 5: no copy left on Haddock")
+                .isEqualTo("git-held none");
+            assertThat(kuifje.ask("git-reach " + git)).as("step 5: still the public internet alone at home")
+                .isEqualTo("git-reach public");
+        } finally {
+            settleLinked();
+        }
+    }
+
+    /**
+     * A Git connection is made once and given to an app on another server in one call of the master's tools: the
+     * server the app lives on gets it from its home straight, sealed for that one hand-over, with its home's reach; a
+     * home that does not answer refuses the pick before anything changes; the key is never in an answer or a record
+     * the master keeps.
+     *
+     * AIDEV-NOTE: the forks serve no apps role (every role but databases is off there), so a settings write on a
+     * fork's app stops at its panel after the hand-over (step 6); the holder that writes settings is the master here.
+     */
+    @Test
+    void aConnectionMadeOnceIsGivenToAnAppOnAnyServer() throws Exception {
+        McpHttpSession assistant = assistant();
+        MADE.addAll(List.of("pick-site", "pick-master-site"));
+        try {
+            // 1. Kuifje makes a connection (its home: aimed at a private address and given to a tenant, so the public
+            //    internet alone); the master has a static site that builds from Git once it is given one.
+            String[] made = after("git-connection ", kuifje.ask("git-connection pick-kuifje-git")).split(" ");
+            String git = made[1];
+            String key = after("git-key ", kuifje.ask("git-key " + git));
+            String[] own = after("static-app ", place(ROBBEDOES).ask("static-app pick-master-site")).split(" ");
+            settleLinked();
+
+            // 2. Given while Kuifje does not answer, the call is refused in words before anything changes: the master
+            //    holds no copy and its app names no connection.
+            relay.retarget(closedPort());
+            McpHttpSession.Answer silent;
+            try {
+                silent = assistant.call("app_static_site_set", Map.of("code", own[1], "git_connection", git,
+                    "repository", MovingApps.REPOSITORY));
+            } finally {
+                relay.retarget(kuifje.port());
+            }
+            assertThat(silent.error()).as("step 2: refused: " + silent.text()).isTrue();
+            assertThat(silent.text()).as("step 2: in words").contains(MovingApps.english(HohenheimMicrocopy.VIOLATIONS
+                .of("git_connection_bring_home_silent").withArg("server", "Kuifje").withArg("code", git)));
+            assertThat(place(ROBBEDOES).ask("git-held " + git)).as("step 2: no copy").isEqualTo("git-held none");
+            assertThat(place(ROBBEDOES).ask("git-named pick-master-site")).as("step 2: the app unchanged")
+                .isEqualTo("git-named null");
+
+            // 3. Kuifje answering, ONE call of the master's tool gives the master's app Kuifje's connection (its code
+            //    decides nothing of where the call runs): the master holds a copy under the same code whose home is
+            //    Kuifje, handed by Kuifje straight, the app's settings naming that copy, and builds with the same key;
+            //    the copy reaches the public internet alone, as its home gives it; Kuifje counts one holder.
+            McpHttpSession.Answer given = assistant.call("app_static_site_set", Map.of("code", own[1],
+                "git_connection", git, "repository", MovingApps.REPOSITORY));
+            assertThat(given.error()).as("step 3: given in one call: " + given.text()).isFalse();
+            String held = place(ROBBEDOES).ask("git-held " + git);
+            assertThat(held).as("step 3: a copy whose home is Kuifje").endsWith(" Kuifje");
+            assertThat(place(ROBBEDOES).ask("git-named pick-master-site")).as("step 3: the app names the copy")
+                .isEqualTo("git-named " + held.split(" ")[1]);
+            assertThat(place(ROBBEDOES).ask("git-access pick-master-site")).as("step 3: built with Kuifje's key")
+                .isEqualTo("git-access " + key);
+            assertThat(place(ROBBEDOES).ask("git-reach " + git)).as("step 3: no wider reach than its home gives it")
+                .isEqualTo("git-reach public");
+            assertThat(kuifje.ask("git-held-by " + git)).as("step 3: Kuifje recorded its holder")
+                .isEqualTo("git-held-by 1");
+
+            // 4. The master keeps one record of the connection, under Kuifje, without its key: the copy it holds is
+            //    never a second record, and the code keeps its one home.
+            settleLinked();
+            assertThat(CodeHomes.peerOf(git)).as("step 4: still Kuifje's").isEqualTo(peer);
+            assertThat(PeerRecords.byCodes(peer, List.of(git))).as("step 4: kept once, without its key")
+                .singleElement().satisfies(kept -> assertThat(kept.document()).doesNotContain("PRIVATE KEY"));
+
+            // 5. No key in any answer: the refusal, the pick, and a read of the connection.
+            for (McpHttpSession.Answer answer : List.of(silent, given,
+                    assistant.call("read", Map.of("codes", List.of(git))))) {
+                assertThat(answer.text()).as("step 5: no key in an answer").doesNotContain("PRIVATE KEY");
+            }
+
+            // 6. A linked server is a holder the same way: a call naming Haddock's app and the master's connection
+            //    runs on Haddock, which gets the connection from the master straight, with its key and its reach.
+            String[] master = after("git-connection ", place(ROBBEDOES).ask("git-connection pick-git")).split(" ");
+            String masterKey = after("git-key ", place(ROBBEDOES).ask("git-key " + master[1]));
+            String[] site = after("static-app ", haddock.ask("static-app pick-site")).split(" ");
+            settleLinked();
+            McpHttpSession.Answer onHaddock = assistant.call("app_static_site_set", Map.of("code", site[1],
+                "git_connection", master[1], "repository", MovingApps.REPOSITORY));
+            assertThat(haddock.ask("git-held " + master[1])).as("step 6: a copy whose home is Robbedoes: %s",
+                onHaddock.text()).endsWith(" Robbedoes");
+            assertThat(haddock.ask("git-key " + master[1])).as("step 6: the same key")
+                .isEqualTo("git-key " + masterKey);
+            assertThat(haddock.ask("git-reach " + master[1])).as("step 6: the same reach")
+                .isEqualTo("git-reach public");
+            assertThat(onHaddock.text()).as("step 6: no key in the answer").doesNotContain("PRIVATE KEY");
+            assertThat(place(ROBBEDOES).ask("git-held-by " + master[1])).as("step 6: the master recorded Haddock")
+                .isEqualTo("git-held-by 1");
+        } finally {
+            settleLinked();
+        }
+    }
+
+    /** @return the text of the run the master's tool started to move the app {@code code} to {@code to} */
+    private static String moved(McpHttpSession assistant, String code, Server to, String step) throws Exception {
+        McpHttpSession.Answer moved = assistant.call("app_move", Map.of("code", code, "to", "hohenheim",
+            InstanceOperations.TARGET_SERVER.getName(), to.name()));
+        assertThat(moved.error()).as(step + ": " + moved.text()).isFalse();
+        Matcher runCode = RUN_CODE.matcher(moved.text());
+        assertThat(runCode.find()).as(step + ": a run").isTrue();
+        return McpCalls.followed(assistant, runCode.group(), step).text();
     }
 
     /**
