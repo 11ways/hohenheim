@@ -27,8 +27,8 @@ public final class XfsProjectQuotaKind implements VolumeBackendKind {
 
     public static final Identifier ID = HohenheimIds.id("xfs_prjquota");
 
-    /** This kind's branches of the volume verbs came with the areas' helper. */
-    @Override public int helperSince() { return PrivilegedHelper.AREAS_SINCE; }
+    /** This kind's branches of the volume verbs make a folder since {@link PrivilegedHelper#XFS_SINCE}. */
+    @Override public int helperSince() { return PrivilegedHelper.XFS_SINCE; }
 
     @Override public @NonNull Identifier typeId() { return ID; }
     @Override public @NonNull String getDisplayName() { return "XFS project quota"; }

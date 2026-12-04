@@ -20,8 +20,9 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * --reflink=auto} makes it cost no room where the filesystem was made with reflink, which xfsprogs does by default.
  *
  * AIDEV-NOTE: the helper's XFS branches of the volume verbs run the same commands (tools/install-host.sh, helper
- * version {@link PrivilegedHelper#AREAS_SINCE}); every verb here asks that version, so an older helper refuses in
- * words before anything runs.
+ * version {@link PrivilegedHelper#XFS_SINCE}); every verb here asks that version, so an older helper refuses in
+ * words before anything runs. XfsVolumeLiveTest runs the helper's own text too: the controller's commands run in a
+ * plain shell, the helper's under errexit with globbing off, and only the second failed (Merlina, 2026-12-04).
  *
  * @author Jelle De Loecker
  * @since  0.10.0

@@ -25,6 +25,11 @@ import be.elevenways.zenit.common.security.CallerChannel;
 import be.elevenways.zenit.common.security.Principal;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Objects;
@@ -306,5 +311,26 @@ public final class HostFixtures {
         Accountability attribution = Accountability.of(operator.reference(), operator.attributionLabel(),
             new CallerChannel(AccountabilityOrigin.OFFLINE, null, null));
         Accountability.runAs(attribution, () -> HostPostureAcknowledgement.record(server));
+    }
+
+    /** The host install procedure, which carries the privileged helper's text. */
+    public static final Path INSTALLER = Path.of("tools/install-host.sh");
+
+    /** @return the privileged helper's text as the installer holds it, its root placeholders unfilled */
+    public static @NonNull String helperText() {
+        String script;
+        try {
+            script = Files.readString(INSTALLER);
+        } catch (IOException unreadable) {
+            throw new UncheckedIOException(unreadable);
+        }
+        String opening = "HELPER_BODY=\"$(cat <<'HELPER'\n";
+        int start = script.indexOf(opening) + opening.length();
+        return script.substring(start, script.indexOf("\nHELPER\n)\"", start));
+    }
+
+    /** @return the helper as the installer writes it for a server whose only storage area is that root */
+    public static @NonNull String helperFor(@NonNull String volumeRoot) {
+        return helperText().replace("@VOLUME_ROOT@", volumeRoot).replace("@AREA_ROOTS@", "") + "\n";
     }
 }

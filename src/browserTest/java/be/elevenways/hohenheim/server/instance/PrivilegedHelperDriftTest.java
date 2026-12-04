@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.test.host.HostFixtures;
 
 import org.junit.jupiter.api.Test;
 
@@ -27,7 +28,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class PrivilegedHelperDriftTest {
 
-    private static final Path SCRIPT = Path.of("tools/install-host.sh");
+    private static final Path SCRIPT = HostFixtures.INSTALLER;
 
     /** A verb arm of the helper's dispatch: four spaces, a dashed token, a closing paren. */
     private static final Pattern VERB_ARM = Pattern.compile("(?m)^    ([a-z]+(?:-[a-z]+)+)\\)\\s*$");
@@ -87,12 +88,10 @@ class PrivilegedHelperDriftTest {
         //    helper, raise HELPER_VERSION and PrivilegedHelper.VERSION together, then pin the new text here.
         assertThat(script).as("step 6: the script's helper says the controller's version")
             .contains("\nHELPER_VERSION=" + PrivilegedHelper.VERSION + "\n");
-        String opening = "HELPER_BODY=\"$(cat <<'HELPER'\n";
-        int start = script.indexOf(opening) + opening.length();
-        String body = script.substring(start, script.indexOf("\nHELPER\n)\"", start));
+        String body = HostFixtures.helperText();
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("4 fd6e3e2bbdaa3471ad741f6c69280176c9be178c757f98ea50fd279fb2106484");
+            .isEqualTo("5 fc9bba3b81b9f78f81ad0752cde877c28323004cadbc1379b8f3e258c5f02a59");
     }
 }

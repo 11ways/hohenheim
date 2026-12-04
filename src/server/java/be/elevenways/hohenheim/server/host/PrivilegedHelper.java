@@ -50,7 +50,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 4;
+    public static final int VERSION = 5;
 
     /**
      * The lowest helper version that keeps folders on more than one storage area: it confines each verb's path to the
@@ -58,6 +58,12 @@ public final class PrivilegedHelper {
      * btrfs and ZFS verbs keep their own minimums, so a server with one area runs on with an older helper.
      */
     public static final int AREAS_SINCE = 4;
+
+    /**
+     * The lowest helper version whose XFS project-quota branches make a folder: version 4 ended without a word on a
+     * folder that had no project yet, so no XFS area ever got one through it (Merlina, 2026-12-04).
+     */
+    public static final int XFS_SINCE = 5;
 
     /** What a shell prints, to stderr, for a verb the installed helper does not answer yet. */
     public static final String TOO_OLD = "The privileged helper installed on this server is older than this Hohenheim"

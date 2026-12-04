@@ -83,6 +83,18 @@ class XfsVolumeLiveTest {
             .as("step 1: a real XFS prjquota mount is the kind, mounted at its root")
             .containsExactly(HostFixtures.xfs(), true);
 
+        // 1b. (Merlina, 2026-12-04) The privileged helper's OWN text makes the area's first folders, a project each. A
+        //     controller that is not root asks the helper, whose shell runs under errexit with globbing off; version
+        //     4 ended there without a word on a folder that had no project yet.
+        String helper = "bash -c " + HostShell.quote(HostFixtures.helperFor(root)) + " hohenheim-helper volume-create ";
+        HostShell.Result firstByHelper = shell.run(helper + HostShell.quote(root + "/5/db"));
+        HostShell.Result secondByHelper = shell.run(helper + HostShell.quote(root + "/6/db"));
+        assertThat(List.of(firstByHelper.ok(), secondByHelper.ok(), projectOf(root + "/5/db"),
+                projectOf(root + "/6/db")))
+            .as("step 1b: THE ASSERTION, the helper gives an area's first folder a project and the next folder"
+                + " another: " + firstByHelper.text() + " " + secondByHelper.text())
+            .containsExactly(true, true, "100000", "100001");
+
         VolumeOperations xfs = VolumeOperations.forBackend(HostFixtures.xfs(), shell);
         String folder = root + "/7/db";
         String other = root + "/8/db";

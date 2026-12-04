@@ -592,7 +592,7 @@ MIN_OWNER_UID=100000
 MAX_OWNER_UID=4294967294
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=4
+HELPER_VERSION=5
 
 refuse() {
     printf 'hohenheim-helper: refused: %s\n' "$*" >&2
@@ -706,15 +706,20 @@ xfs_project_of() {
 
 # Gives DIR (absolute, verified) the project id in PROJ, or the next free one above every id the root's quota report
 # or folders hold, under a lock on the root so two creates never share one (XfsVolumeOperations does the same).
+# The helper runs with globbing off (set -f): the pipeline's own subshell alone turns it on to walk the folders.
 xfs_assign() {
     local dir="$1" f
     exec 9>"$VOLUME_ROOT/.hohenheim-projects.lock"
     flock 9
     if [ -z "$PROJ" ] || [ "$PROJ" = 0 ]; then
         PROJ="$({ xfs_quota -x -c 'report -p -n -N' "$VOLUME_ROOT" 2>/dev/null | awk '{sub(/^#/, "", $1); print $1}'
+            set +f
             for f in "$VOLUME_ROOT"/*/*; do
-                [ -d "$f" ] && xfs_io -c lsproj "$f" 2>/dev/null | sed -n 's/^projid = \([0-9]*\)$/\1/p'
-            done; } | awk -v m="$FIRST_PROJECT_ID" '$1 ~ /^[0-9]+$/ && $1 + 0 > m { m = $1 + 0 } END { print m + 1 }')"
+                if [ -d "$f" ]; then
+                    xfs_io -c lsproj "$f" 2>/dev/null | sed -n 's/^projid = \([0-9]*\)$/\1/p' || true
+                fi
+            done; } | awk -v m="$FIRST_PROJECT_ID" '$1 ~ /^[0-9]+$/ && $1 + 0 > m { m = $1 + 0 } END { print m + 1 }')" \
+            || refuse "the project ids of $VOLUME_ROOT could not be read; nothing was changed"
     fi
     xfs_quota -x -c "project -s -p $dir $PROJ" "$VOLUME_ROOT" >/dev/null
 }

@@ -382,8 +382,8 @@ class VolumeOperationsTest {
         //    by hand.
         FakeShell plain = FakeShell.succeeding().unprivileged();
         VolumeOperations.forBackend(HostFixtures.xfs(), plain).create(volume);
-        assertThat(plain.last()).as("step 6: helper " + PrivilegedHelper.AREAS_SINCE + " is asked")
-            .contains("-ge " + PrivilegedHelper.AREAS_SINCE + " ]")
+        assertThat(plain.last()).as("step 6: helper " + PrivilegedHelper.XFS_SINCE + " is asked")
+            .contains("-ge " + PrivilegedHelper.XFS_SINCE + " ]")
             .contains("volume-create")
             .contains("else { printf '%s\\n' " + HostShell.quote(PrivilegedHelper.TOO_OLD) + " >&2; false; }; fi;"
                 + " else { printf '%s\\n' " + HostShell.quote(PrivilegedHelper.MISSING) + " >&2; false; }; fi")
