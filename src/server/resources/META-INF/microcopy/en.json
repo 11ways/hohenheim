@@ -23470,5 +23470,9 @@
   "move_server_preparing": {"text": "{$server}, while the app still runs here: {$doing}", "scope": "instance_migrate"},
   "move_server_prepared": {"text": "{$server} {$done} while the app still ran here.", "scope": "instance_migrate"},
   "move_server_prepare_failed": {"text": "{$server} could not make ready what the app needs, so nothing was stopped: {$reason}", "scope": "instance_migrate"},
-  "move_server_prepare_stopped": {"text": "The move was stopped while {$server} made ready what the app needs; nothing was stopped here.", "scope": "instance_migrate"}
+  "move_server_prepare_stopped": {"text": "The move was stopped while {$server} made ready what the app needs; nothing was stopped here.", "scope": "instance_migrate"},
+  "move_server_landing_checking": {"text": "{$server} checks the {$size :bytes} it received", "scope": "instance_migrate"},
+  "move_server_landing_opening": {"text": "{$server} opens the archive", "scope": "instance_migrate"},
+  "move_server_landing_databases": {"text": ".match {$count :integer}\none {{{$server} loads the database {$databases}}}\n* {{{$server} loads the databases {$databases}}}", "scope": "instance_migrate"},
+  "move_server_landing_restoring": {"text": "{$server} restores the files of {$name} and starts it", "scope": "instance_migrate"}
 }

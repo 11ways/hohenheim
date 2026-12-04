@@ -23,7 +23,9 @@ import java.util.List;
  *
  * AIDEV-NOTE: the dial goes to the address the move stored (PinnedUpstreamDial), never to whatever the name resolves
  * to here, which may still be this server; nothing goes through the master. An acme-challenge path this server holds
- * no token for reaches the forward like any other path, so the other server's own HTTP-01 order passes through it.
+ * no token for reaches the forward like any other path, so the other server's own HTTP-01 order passes through it;
+ * asked over plain http it goes on over plain http to that server's port 80, never redirected to https first
+ * ({@link #passesPlain}). A server that does not take the dial is the site's "temporarily unavailable" answer.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -42,7 +44,7 @@ final class MovedAppForward implements SiteRequestHandler {
         String host = Hostnames.fromHostHeader(exchange.getRequestHeaders().getFirst(Headers.HOST));
         URI upstream;
         try {
-            upstream = host == null ? null : new URI("https", host, "/", null);
+            upstream = host == null ? null : new URI(passesPlain(exchange) ? "http" : "https", host, "/", null);
         } catch (URISyntaxException unnamed) {
             upstream = null;
         }
@@ -50,7 +52,18 @@ final class MovedAppForward implements SiteRequestHandler {
             ErrorPages.send502(exchange);
             return;
         }
+        exchange.putAttachment(UpstreamProxyClient.UNREACHED, ErrorPages::sendAppUnavailable);
         forwarder.forwardTo(UpstreamTarget.pinned(upstream, PinnedUpstreamDial.allOf(upstream,
             new OutboundUrlGuard.Allowed(host, List.of(this.address))), UpstreamProtocol.HTTP1, false));
+    }
+
+    /**
+     * @return whether the request is an HTTP-01 challenge asked over plain http, which the forward passes on as the
+     *         certificate authority asked it
+     */
+    static boolean passesPlain(@NonNull HttpServerExchange exchange) {
+        RequestPath path = RequestPath.of(exchange);
+        return path != null && !ProxyScheme.isEffectivelyHttps(exchange)
+            && path.canonical().startsWith(SiteDispatcher.ACME_CHALLENGE_PREFIX);
     }
 }

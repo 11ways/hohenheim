@@ -115,7 +115,7 @@ public class SiteDispatcher implements HttpHandler {
     private final ThreatScorer threatScorer = HohenheimSecurity.scorer();
     private final AccessLog accessLog = new AccessLog();
 
-    private static final String ACME_CHALLENGE_PREFIX = "/.well-known/acme-challenge/";
+    static final String ACME_CHALLENGE_PREFIX = "/.well-known/acme-challenge/";
 
     // Proxy handlers per request-timeout value (ProxyHandler fixes maxRequestTime at build
     // time). Sites share one client; a handful of distinct timeouts at most.
@@ -447,7 +447,9 @@ public class SiteDispatcher implements HttpHandler {
         // this proxy's certificate store loaded (CertificateCoverage.workingNames), the rule every HTTPS display
         // reads: an ACTIVE row whose material cannot load serves no handshake, so the setting leaves its name on plain
         // HTTP. An address's own force_ssl is untouched by this and keeps failing closed.
-        if (forcesHttps(entry) && !ProxyScheme.isEffectivelyHttps(exchange)) {
+        // A moved app's forward passes an HTTP-01 challenge on as it was asked (MovedAppForward.passesPlain).
+        if (forcesHttps(entry) && !ProxyScheme.isEffectivelyHttps(exchange)
+                && !(entry.until != null && MovedAppForward.passesPlain(exchange))) {
             if (httpsAvailable) {
                 // A site answering an unknown name goes to HTTPS on its OWN name: the unknown one has no certificate.
                 redirectToHttps(exchange, unknownHost ? entry.hostPattern : hostname, !unknownHost);

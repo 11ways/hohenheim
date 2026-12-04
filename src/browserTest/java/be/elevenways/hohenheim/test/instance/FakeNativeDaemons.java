@@ -362,7 +362,7 @@ public final class FakeNativeDaemons {
      * Consumed by the next landing of a restore to a new app ({@code importBackup}, {@code createLanding}): run first
      * with its spec, before any name is looked at.
      */
-    static final AtomicReference<Consumer<InstanceSpec>> BEFORE_LANDING = new AtomicReference<>();
+    public static final AtomicReference<Consumer<InstanceSpec>> BEFORE_LANDING = new AtomicReference<>();
 
     /** The pool every fake volume a copy makes is noted in: the fake daemon keeps volumes in one map. */
     static final String FAKE_POOL = "default";

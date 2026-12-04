@@ -1296,9 +1296,10 @@ public final class InstanceBackups {
         // The columns beside name, kind, settings and host are set before the save (copyRecord's AIDEV-NOTE says why).
         Row record = copyRecord(name, manifest.kind(), ports, serverId, runtimeImageId, templateId, profile,
             tenant == null ? null : tenant.environmentId(), sourceId, notRestored);
-        // A landing of its own takes itself back by what it notes it makes (LandingJournal), never by the ordinary
-        // destroy, which removes whatever holds its handle; a move's arrival and an application's restore keep none.
-        if (moved == null && !application && LandingJournal.lands(
+        // A landing of its own, a move's arrival included, takes itself back by what it notes it makes
+        // (LandingJournal), never by the ordinary destroy, which removes whatever holds its handle; an application's
+        // restore keeps none.
+        if (!application && LandingJournal.lands(
                 InstanceService.runtimeFor(restoredKind, HostModel.nameOf(serverId)), manifest.payload())) {
             LandingJournal.begin(record);
         }
@@ -1336,6 +1337,8 @@ public final class InstanceBackups {
                     newId, notRestored, ports.moved(), arrival.told(), moved == null);
                 if (moved != null) {
                     moved.landed().landed(newId);
+                    // Landed: an ordinary app from here on, its destroy the ordinary one.
+                    LandingJournal.end(newId);
                 } else {
                     landed(newId);
                 }

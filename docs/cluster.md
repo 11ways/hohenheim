@@ -69,7 +69,8 @@ Linked servers are reached on the public internet only, unless the host declares
 | move | `/api/cluster/move` | the key of a server this one manages, and the `order` the master gave the move's call | `op` `ticket`: `ticket`, `half`, `host`, `address`, `token`, `server` of the server the app lands on; `op` `repoint`: `repointed`; or `refusal` |
 | move open | `/api/cluster/move/open` | no key: the move's single-use `ticket` (30 minutes, for one app from one server) and a `proof` made with the move's agreed key | `transfer`: the open transfer's own token; 401 for a missing or expired ticket, 403 for a spent one, another app, another server or a wrong proof |
 | move part | `/api/cluster/move/part` | the open `transfer`, the part's `offset` and base64 `data` | `received`: bytes held so far; 409 when `offset` is not that |
-| move land | `/api/cluster/move/land` | the open `transfer` and the archive's `sha256` | `landed`, `code`, `host`, `ipv4`, `ipv6`, `left_behind` (sites landed without their access gate); or `refusal`; nothing stays on a refusal |
+| move land | `/api/cluster/move/land` | the open `transfer` and the archive's `sha256` | `landing`: the landing is ordered and runs on its own; 409 when it was ordered already or the archive is not whole |
+| move landing | `/api/cluster/move/landing` | the open `transfer` | `state` `open` (never ordered), `landing` with the `step` it is at (stored words), `landed` with `code`, `host`, `ipv4`, `ipv6`, `left_behind` (sites landed without their access gate), or `failed` with `refusal`; nothing stays on a failure; 401 once the transfer is gone (a restart, or its end kept 30 minutes) |
 | move abort | `/api/cluster/move/abort` | the open `transfer` | `aborted`; whatever arrived is removed |
 
 The join body carries `code`, the master's `name`, `base_url`, `token`, `build`, `key` (the key the managed

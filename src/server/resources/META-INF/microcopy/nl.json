@@ -23470,5 +23470,9 @@
   "move_server_preparing": {"text": "{$server}, terwijl de app hier nog draait: {$doing}", "scope": "instance_migrate"},
   "move_server_prepared": {"text": "{$server} {$done} terwijl de app hier nog draaide.", "scope": "instance_migrate"},
   "move_server_prepare_failed": {"text": "{$server} kon niet klaarzetten wat de app nodig heeft, dus werd er niets gestopt: {$reason}", "scope": "instance_migrate"},
-  "move_server_prepare_stopped": {"text": "De verhuis werd gestopt terwijl {$server} klaarzette wat de app nodig heeft; hier werd niets gestopt.", "scope": "instance_migrate"}
+  "move_server_prepare_stopped": {"text": "De verhuis werd gestopt terwijl {$server} klaarzette wat de app nodig heeft; hier werd niets gestopt.", "scope": "instance_migrate"},
+  "move_server_landing_checking": {"text": "{$server} controleert de {$size :bytes} die het ontving", "scope": "instance_migrate"},
+  "move_server_landing_opening": {"text": "{$server} opent het archief", "scope": "instance_migrate"},
+  "move_server_landing_databases": {"text": ".match {$count :integer}\none {{{$server} laadt de database {$databases}}}\n* {{{$server} laadt de databases {$databases}}}", "scope": "instance_migrate"},
+  "move_server_landing_restoring": {"text": "{$server} zet de bestanden van {$name} terug en start ze", "scope": "instance_migrate"}
 }

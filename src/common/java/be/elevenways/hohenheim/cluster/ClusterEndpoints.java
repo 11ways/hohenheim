@@ -177,8 +177,14 @@ public final class ClusterEndpoints {
     /** The server an app moves from sends one part of the app's archive, under the transfer it opened. */
     public static final Endpoint<Object> MOVE_PART = moveStep("part");
 
-    /** The server an app moves from asks the archive it sent to land here and run. */
+    /**
+     * The server an app moves from orders the archive it sent to land here: answered at once, the landing runs on its
+     * own and is followed by {@link #MOVE_LANDING}.
+     */
     public static final Endpoint<Object> MOVE_LAND = moveStep("land");
+
+    /** The server an app moves from asks how the landing it ordered here stands: landing at a step, landed or failed. */
+    public static final Endpoint<Object> MOVE_LANDING = moveStep("landing");
 
     /** The server an app moves from gives up a transfer it opened: what it sent is thrown away. */
     public static final Endpoint<Object> MOVE_ABORT = moveStep("abort");

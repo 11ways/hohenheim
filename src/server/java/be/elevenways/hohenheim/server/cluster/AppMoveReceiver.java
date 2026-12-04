@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstancePurges;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.protoblast.common.time.Now;
@@ -54,6 +55,7 @@ import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -74,6 +76,13 @@ import java.util.function.Consumer;
  * the room for the folders the source measured, and the open declares the exact size under the proof; every part
  * and the landing are held to it. A restarted server forgets every ticket; what a landing left half done is told by
  * the record's {@link InstanceModel#MOVE_FROM} and taken back at boot ({@link #recoverInterrupted}).
+ *
+ * AIDEV-NOTE: the landing is ORDERED, never one request lasting as long as it ({@link #land}): a server's panel is
+ * reached through its own proxy, which ends a request after its timeout (RouteEntry.DEFAULT_REQUEST_TIMEOUT_MS), and
+ * on 2026-12-04 that cut every landing with a real payload on the live servers, leaving its source to find the end
+ * by its settle's growing waits, all of it downtime. The landing runs on its own thread, says the step it is at on
+ * its transfer, and keeps its end there for {@link #LIFE}; the source follows it by short asks ({@link #landing}).
+ * A restart forgets the transfer: the source's next ask then hears nothing of it and settles from the record.
  *
  * AIDEV-NOTE: every transfer call names its ticket or transfer as the request's bearer, where a link call names its
  * link key: a server's panel is reached through its own proxy, which takes Hohenheim's own header family off every
@@ -122,6 +131,9 @@ final class AppMoveReceiver {
 
     private static final JobRunnerGroup.Member EXPIRY =
         RuntimeJobs.GROUP.member("hh-app-move-expiry", JobRunnerGroup.StopMode.DRAIN);
+
+    private static final JobRunnerGroup.Member LANDINGS =
+        RuntimeJobs.GROUP.member("hh-app-move-landing", JobRunnerGroup.StopMode.DRAIN);
 
     private static final Map<String, Ticket> TICKETS = new ConcurrentHashMap<>();
 
@@ -174,6 +186,15 @@ final class AppMoveReceiver {
         long received;
         boolean landing;
 
+        /** The step the landing is at, said to the source while it lands; null before it was ordered. */
+        @Nullable Microcopy step;
+
+        /** What the landing ended with: its answer ({@code landed}) or {@code refusal}; null until it ended. */
+        volatile @Nullable Map<String, Object> ended;
+
+        /** When the landing ended, from which its end is kept for {@link #LIFE}. */
+        volatile @Nullable Instant endedAt;
+
         private Transfer(Ticket ticket, String ticketText, MoveKeys.Derived keys, Path folder, long size) {
             this.ticket = ticket;
             this.ticketText = ticketText;
@@ -181,6 +202,43 @@ final class AppMoveReceiver {
             this.folder = folder;
             this.file = folder.resolve("archive.hib");
             this.size = size;
+        }
+
+        /** Ends the landing with its answer, which the source's asks read from now on. */
+        synchronized void end(@NonNull Map<String, Object> answer) {
+            this.ended = Collections.unmodifiableMap(new LinkedHashMap<>(answer));
+            this.endedAt = Now.instant();
+        }
+
+        /**
+         * @return how the landing stands, as {@link #landing} answers it: {@code open} (never ordered),
+         *         {@code landing} with its {@code step}, {@code landed} with the landing's answer, or {@code failed}
+         *         with its {@code refusal}; {@code unsettled} for one that ended saying neither, which the record
+         *         then settles
+         */
+        synchronized @NonNull Map<String, Object> state() {
+            Map<String, Object> state = new LinkedHashMap<>();
+            if (!this.landing) {
+                state.put("state", "open");
+            } else if (this.ended == null) {
+                state.put("state", "landing");
+                state.put("step", this.step == null ? null : StoredRefusalWords.line(this.step));
+            } else if (Boolean.TRUE.equals(this.ended.get("landed"))) {
+                state.putAll(this.ended);
+                state.put("state", "landed");
+            } else if (this.ended.containsKey("refusal")) {
+                state.putAll(this.ended);
+                state.put("state", "failed");
+            } else {
+                // It ended saying neither (an Error cut it): the record says how it stands, as after a restart.
+                state.put("state", "unsettled");
+            }
+            return state;
+        }
+
+        /** Says the step the landing is at now. */
+        synchronized void at(@NonNull Microcopy step) {
+            this.step = step;
         }
     }
 
@@ -388,9 +446,10 @@ final class AppMoveReceiver {
     }
 
     /**
-     * Lands the archive its transfer received, exactly its declared size: checksum, decryption, the app restored
-     * under its name and code and started, its sites, addresses and certificates; anything failing takes all of it
-     * back.
+     * Orders the landing of the archive its transfer received, exactly its declared size, and answers at once; the
+     * landing (checksum, decryption, the app restored under its name and code and started, its sites, addresses and
+     * certificates; anything failing takes all of it back) runs on its own thread, and {@link #landing} says how it
+     * stands.
      */
     static @NonNull ActionResult<Object> land(@NonNull Conduit conduit) {
         Transfer transfer = transferOf(credential(conduit));
@@ -409,37 +468,61 @@ final class AppMoveReceiver {
                 return refused(conduit, 409, "size");
             }
             transfer.landing = true;
+            transfer.at(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_landing_checking")
+                .withArg("server", LinkedServers.ownName()).withArg("size", transfer.size));
         }
+        String sha = text(body.map().get("sha256"));
+        try {
+            LANDINGS.get().fireAndForget(() -> landOrdered(transfer, sha));
+        } catch (RuntimeException unstarted) {
+            synchronized (transfer) {
+                transfer.landing = false;
+            }
+            Blast.log("MOVE: a landing could not start here -", HohenheimViolations.reasonOf(unstarted));
+            return refused(conduit, 503, "landing");
+        }
+        return new JsonResult<>(Map.of("landing", true));
+    }
+
+    /** How the landing a transfer was ordered stands; its credential alone says which, no body is read. */
+    static @NonNull ActionResult<Object> landing(@NonNull Conduit conduit) {
+        Transfer transfer = transferOf(credential(conduit));
+        if (transfer == null) {
+            return refused(conduit, 401, "unknown");
+        }
+        return new JsonResult<>(transfer.state());
+    }
+
+    /** {@link #land}'s landing, on its own thread: its end is kept on the transfer, its staging removed. */
+    private static void landOrdered(@NonNull Transfer transfer, @Nullable String sha) {
         Map<String, Object> answer = new LinkedHashMap<>();
         try {
             checkpointReceived.accept(transfer.file);
             // AIDEV-NOTE: the sha256 is the sender's own word for what it sent, never the master's guarantee: it
             // tells a transfer that lost or mangled bytes in words before the archive opens. The archive is AES-GCM
             // under the move's keys, so a tampered byte fails its tag in openVerified whatever the sha says.
-            String sha = SecureTokens.sha256Hex(transfer.file);
-            if (!sha.equals(text(body.map().get("sha256")))) {
+            if (!SecureTokens.sha256Hex(transfer.file).equals(sha)) {
                 answer.put("refusal", StoredRefusalWords.line(HohenheimMicrocopy.INSTANCE_MIGRATE.of(
                     "move_server_checksum")));
-                return new JsonResult<>(answer);
+                return;
             }
+            transfer.at(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_landing_opening")
+                .withArg("server", LinkedServers.ownName()));
             AccessContext person = transfer.ticket.person;
-            Map<String, Object> landed = ExecutionIdentity.supply(ExecutionIdentity.caller(person,
-                CallerChannel.of(person)), () -> {
-                    try {
-                        return landHere(transfer);
-                    } catch (IOException unreadable) {
-                        throw new UncheckedIOException(unreadable);
-                    }
-                });
-            answer.putAll(landed);
-            return new JsonResult<>(answer);
+            answer.putAll(ExecutionIdentity.supply(ExecutionIdentity.caller(person, CallerChannel.of(person)), () -> {
+                try {
+                    return landHere(transfer);
+                } catch (IOException unreadable) {
+                    throw new UncheckedIOException(unreadable);
+                }
+            }));
         } catch (IOException | RuntimeException failed) {
             Blast.log("CLUSTER: a move's landing failed -", HohenheimViolations.reasonOf(failed));
             answer.put("refusal", wordsLine(failed));
-            return new JsonResult<>(answer);
         } finally {
-            TRANSFERS.values().remove(transfer);
             FileTrees.deleteQuietly(transfer.folder);
+            transfer.end(answer);
+            Blast.log("MOVE: a landing here ended,", answer.containsKey("refusal") ? "not landed" : "landed");
         }
     }
 
@@ -476,8 +559,8 @@ final class AppMoveReceiver {
                 continue;
             }
             synchronized (transfer) {
-                if (transfer.landing) {
-                    return Map.of("state", "landing");
+                if (transfer.landing && transfer.ended == null) {
+                    return transfer.state();
                 }
                 TRANSFERS.values().remove(transfer);
             }
@@ -554,18 +637,29 @@ final class AppMoveReceiver {
             // What a move away left of this very app here, read before the landing adopts its code again.
             Row leftover = leftoverOf(transfer.ticket.code);
             CarriedDatabases.Landing databases = new CarriedDatabases.Landing();
+            List<String> loaded = CarriedDatabases.listed(moved.get(CarriedDatabases.DATABASES)).stream()
+                .map(database -> String.valueOf(database.get("name"))).toList();
+            Microcopy restoring = HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_landing_restoring")
+                .withArg("server", LinkedServers.ownName()).withArg("name", opened.manifest().instanceName());
+            transfer.at(restoring);
             InstanceBackups.Restored restored;
             try {
                 restored = new InstanceBackups().restoreMoved(opened, work, transfer.ticket.serverId,
                     transfer.ticket.code, transfer.ticket.source,
                     leftover == null ? null : leftover.get(InstanceModel.ID), LinkedServers.ownName(), appId -> {
                         // Its databases land and attach before its first start reads its environment.
+                        if (!loaded.isEmpty()) {
+                            transfer.at(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_landing_databases")
+                                .withArg("server", LinkedServers.ownName()).withArg("count", loaded.size())
+                                .withArg("databases", String.join(", ", loaded)));
+                        }
                         try {
                             CarriedDatabases.land(moved, CarriedDatabases.inArchive(opened, work), appId,
                                 transfer.ticket.serverId, leftover, work.resolve("aside"), databases);
                         } catch (IOException failed) {
                             throw new UncheckedIOException(failed);
                         }
+                        transfer.at(restoring);
                     }, appId -> {
                         Row app = Models.get(InstanceModel.class).findById(appId);
                         if (app == null || !InstanceModel.STATUS_RUNNING.equals(app.get(InstanceModel.STATUS))
@@ -701,8 +795,16 @@ final class AppMoveReceiver {
         }
     }
 
+    /**
+     * @return whether the transfer is past its life: never while its landing runs, an ended landing {@link #LIFE}
+     *         after its end, else its ticket's
+     */
     private static boolean expired(@NonNull Transfer transfer) {
-        return Now.instant().isAfter(transfer.ticket.until.plus(LIFE));
+        Instant ended = transfer.endedAt;
+        if (transfer.landing && ended == null) {
+            return false;
+        }
+        return Now.instant().isAfter((ended != null ? ended : transfer.ticket.until).plus(LIFE));
     }
 
     /**
@@ -714,7 +816,7 @@ final class AppMoveReceiver {
         TICKETS.values().removeIf(ticket -> now.isAfter(ticket.until));
         for (Transfer transfer : List.copyOf(TRANSFERS.values())) {
             synchronized (transfer) {
-                if (transfer.landing || !expired(transfer)) {
+                if (transfer.landing && transfer.ended == null || !expired(transfer)) {
                     continue;
                 }
                 TRANSFERS.values().remove(transfer);

@@ -16,18 +16,18 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * What a new app's landing (a copy, a restore to a new app) made at its server, kept on its new record as it makes it
- * ({@link InstanceModel#LANDING_MADE}), so its take-back, in process and at boot, removes exactly that and never a
- * workload or volume it found there.
+ * What a new app's landing (a copy, a restore to a new app, a move's arrival) made at its server, kept on its new
+ * record as it makes it ({@link InstanceModel#LANDING_MADE}), so its take-back, in process and at boot, removes exactly
+ * that and never a workload or volume it found there.
  *
  * AIDEV-NOTE: a record whose journal is begun is taken back by it alone (InstanceService.destroy): the ordinary
  * destroy's walk over the handle and the device rows would remove a stranger that held a name before the landing
  * (R2/R3, 2026-12-04: a refused copy destroyed the instance at its handle, and failed at every boot on a foreign
  * volume; G2: a restore to a new app did the same). Lines in RecordJournal's format, "workload HANDLE",
  * "volume POOL NAME", or "volume NAME" for a volume of no pool. A line of another shape fails the take-back closed:
- * nothing is removed and the record stays. A move's arrival and an application's restore keep no journal: the first
- * is another lane's subject; the second lands its releases through ApplicationReleases, whose destroy removes them by
- * their own records.
+ * nothing is removed and the record stays. A move's arrival keeps it until the move's own landed step committed
+ * (InstanceBackups.restoreMoved), so a failed or cut-off arrival is taken back by it too. An application's restore
+ * keeps none: it lands its releases through ApplicationReleases, whose destroy removes them by their own records.
  *
  * @author Jelle De Loecker
  * @since  0.10.0

@@ -45,8 +45,8 @@ final class LinkCalls {
     static final Duration TOOL_DEADLINE = Duration.ofMinutes(3);
 
     /**
-     * How long one call of a move's transfer may take: a part of the archive on a slow line, or the landing, which
-     * restores the app and waits until it runs on the server it lands on.
+     * How long one call of a move's transfer may take: a part of the archive (at most AppMoveReceiver.PART_BYTES) on
+     * a slow line. No call of a move lasts as long as its data: the landing is ordered and then followed by short asks.
      */
     static final Duration MOVE_DEADLINE = Duration.ofMinutes(30);
 

@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.DnsRecordModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
@@ -86,9 +87,13 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
+import java.io.IOException;
 import java.net.ConnectException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.UnknownHostException;
 import java.net.http.HttpClient;
@@ -109,6 +114,7 @@ import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -535,7 +541,7 @@ class AppMoveJourneyTest {
         int kuifjeHttps = closedPort();
         int haddockHttps = closedPort();
         int kuifjeHttp = Integer.parseInt(after("proxy ", kuifje.ask("proxy " + kuifjeHttps)));
-        assertThat(haddock.ask("proxy " + haddockHttps)).startsWith("proxy ");
+        int haddockHttp = Integer.parseInt(after("proxy ", haddock.ask("proxy " + haddockHttps)));
         assertThat(kuifje.ask("route-address " + HADDOCK_IP + " " + haddockHttps)).isEqualTo("ok");
         assertThat(haddock.ask("route-address " + KUIFJE_IP + " " + kuifjeHttps)).isEqualTo("ok");
         assertThat(kuifje.ask("trust " + name + "-cert")).isEqualTo("ok");
@@ -632,7 +638,7 @@ class AppMoveJourneyTest {
                 assertThat((String) Models.get(DnsRecordModel.class).find().noCache()
                     .where(DnsRecordModel.ID.eq(record)).first().get(DnsRecordModel.VALUE))
                     .as(step + ": the master's record").isEqualTo(unaddressed ? from.ip() : to.ip());
-                forwardSteps(leg, step, name, hostname, run, kuifjeHttp, kuifjeHttps, haddockHttps);
+                forwardSteps(leg, step, name, hostname, run, kuifjeHttp, kuifjeHttps, haddockHttp, haddockHttps);
                 settleLinked();
             }
         } finally {
@@ -645,7 +651,7 @@ class AppMoveJourneyTest {
      * server it went to until its end, a move back ends it, and an unaddressed target gets none.
      */
     private static void forwardSteps(int leg, String step, String name, String hostname, String run, int kuifjeHttp,
-                                     int kuifjeHttps, int haddockHttps) throws Exception {
+                                     int kuifjeHttps, int haddockHttp, int haddockHttps) throws Exception {
         String challenge = "/.well-known/acme-challenge/";
         switch (leg) {
             case 1 -> {
@@ -653,6 +659,32 @@ class AppMoveJourneyTest {
                 assertThat(haddock.ask("offer-challenge leg1 " + hostname)).isEqualTo("ok");
                 assertThat(https(kuifjeHttps, hostname, challenge + "leg1"))
                     .as(step + ": Kuifje answers with Haddock's answer").contains("answer-leg1");
+                // a2. Asked over plain http, as a certificate authority asks it, Kuifje passes it on over plain http
+                //     to Haddock's port 80 (Haddock's plain port here), never sending it to https first.
+                assertThat(kuifje.ask("route-address " + HADDOCK_IP + " " + haddockHttp)).isEqualTo("ok");
+                try {
+                    String plain = ProxyTestSupport.rawRequest(kuifjeHttp, hostname, challenge + "leg1");
+                    assertThat(statusOf(plain)).as(step + ": answered over plain http, not redirected:\n%s", plain)
+                        .startsWith("HTTP/1.1 200");
+                    assertThat(plain).as(step + ": with Haddock's answer").contains("answer-leg1");
+                } finally {
+                    assertThat(kuifje.ask("route-address " + HADDOCK_IP + " " + haddockHttps)).isEqualTo("ok");
+                }
+                // a3. A Haddock that does not take the connection is the site's "temporarily unavailable" answer with
+                //     its Retry-After within the dial's five seconds, never a hang.
+                try (Silent silent = Silent.open()) {
+                    assertThat(kuifje.ask("route-address " + HADDOCK_IP + " " + silent.port())).isEqualTo("ok");
+                    Now.Stopwatch watch = Now.stopwatch();
+                    String unanswered = https(kuifjeHttps, hostname, "/");
+                    long waited = Duration.ofNanos(watch.elapsedNanos()).toMillis();
+                    assertThat(statusOf(unanswered)).as(step + ": unavailable:\n%s", unanswered)
+                        .startsWith("HTTP/1.1 503");
+                    assertThat(unanswered).as(step + ": try again later").containsIgnoringCase("Retry-After: 30");
+                    assertThat(waited).as(step + ": within the dial's five seconds and the page, in ms")
+                        .isBetween(4_000L, 8_000L);
+                } finally {
+                    assertThat(kuifje.ask("route-address " + HADDOCK_IP + " " + haddockHttps)).isEqualTo("ok");
+                }
                 // b. Its leftover says so, for the record's TTL; the run said it too.
                 String[] forwards = kuifje.ask("forwards " + name).split(" ");
                 assertThat(forwards[1]).as(step + ": to Haddock").isEqualTo("Haddock");
@@ -747,6 +779,46 @@ class AppMoveJourneyTest {
             }
         }}, null);
         return context;
+    }
+
+    /** A loopback port whose accept queue is full, so a dial to it is never taken: a server that does not answer. */
+    private static final class Silent implements AutoCloseable {
+
+        private final ServerSocket server;
+        private final List<Socket> queued = new ArrayList<>();
+
+        private Silent(ServerSocket server) {
+            this.server = server;
+        }
+
+        /** @return a silent port, its queue filled until a connect to it is no longer taken within a second */
+        static Silent open() throws IOException {
+            Silent silent = new Silent(new ServerSocket(0, 1, InetAddress.getLoopbackAddress()));
+            for (int tried = 0; tried < 16; tried++) {
+                Socket socket = new Socket();
+                try {
+                    socket.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), silent.port()), 1000);
+                    silent.queued.add(socket);
+                } catch (SocketTimeoutException full) {
+                    socket.close();
+                    return silent;
+                }
+            }
+            silent.close();
+            throw new IllegalStateException("the accept queue of a loopback port never filled");
+        }
+
+        int port() {
+            return this.server.getLocalPort();
+        }
+
+        @Override
+        public void close() throws IOException {
+            for (Socket socket : this.queued) {
+                socket.close();
+            }
+            this.server.close();
+        }
     }
 
     /**
@@ -881,7 +953,12 @@ class AppMoveJourneyTest {
         /** The other server cannot build the runtime image the app runs inside: refused before anything stops. */
         RUNTIME_IMAGE_BUILD_FAILS(ROBBEDOES, true),
         /** The other server's daemon refuses to pull the app's image: refused before anything stops. */
-        IMAGE_PULL_FAILS(ROBBEDOES, true);
+        IMAGE_PULL_FAILS(ROBBEDOES, true),
+        /**
+         * Something that is not the app holds the handle its landing makes on the other server: the landing is
+         * refused naming it, and its take-back removes only what it noted it made, never that holder.
+         */
+        HANDLE_HELD(ROBBEDOES, false);
 
         /** The server the move goes to. */
         final Server to;
@@ -914,6 +991,11 @@ class AppMoveJourneyTest {
         Row planted = null;
         String trashedSite = null;
         String expected;
+        // The row HANDLE_HELD's holder of the handle the landing makes on the master, and that handle.
+        FakeNativeDaemons.FakeWorkload holder = new FakeNativeDaemons.FakeWorkload();
+        String[] heldHandle = {null};
+        Integer masterHost = Models.get(HostModel.class).find().noCache()
+            .where(HostModel.NAME.eq(MASTER_FAKE_HOST)).first().get(HostModel.ID);
         try {
             // 1. The failure is set up: the master's words for it are what the run ends with.
             switch (failure) {
@@ -1016,6 +1098,14 @@ class AppMoveJourneyTest {
                             .of("image_pull_failed").withArg("image", "fake/image").withArg("host", MASTER_FAKE_HOST)
                             .withArg("reason", "pull access denied for fake/image")));
                 }
+                case HANDLE_HELD -> {
+                    FakeNativeDaemons.BEFORE_LANDING.set(spec -> {
+                        heldHandle[0] = spec.handle();
+                        FakeNativeDaemons.daemonOf(masterHost).put(spec.handle(), holder);
+                    });
+                    // Its words name the handle, known once the landing chose it.
+                    expected = null;
+                }
                 default -> throw new IllegalStateException("an unknown failure " + failure);
             }
 
@@ -1028,7 +1118,12 @@ class AppMoveJourneyTest {
             assertThat(ended(runId).status()).as("step 2: the master's run (%s)", String.join(" | ", steps))
                 .isEqualTo(OperationRunStatus.REFUSED);
             assertThat(steps[0]).as("step 2: Kuifje's run was refused").isEqualTo(OperationRunStatus.REFUSED.name());
-            assertThat(steps[steps.length - 1]).as("step 2: in its words").isEqualTo(expected);
+            if (expected != null) {
+                assertThat(steps[steps.length - 1]).as("step 2: in its words").isEqualTo(expected);
+            } else {
+                assertThat(steps[steps.length - 1]).as("step 2: in words naming the holder")
+                    .contains("Instance '" + heldHandle[0] + "' already exists at the server and was left as it is");
+            }
             if (failure.beforeStop) {
                 assertThat(String.join(" | ", steps)).as("step 2: nothing stopped").doesNotContain("is stopped");
             }
@@ -1046,6 +1141,7 @@ class AppMoveJourneyTest {
             FakeNativeDaemons.DURING_START.set(null);
             FakeNativeDaemons.DURING_IMAGE_BUILD.set(null);
             FakeNativeDaemons.IMAGES_UNPULLABLE.clear();
+            FakeNativeDaemons.BEFORE_LANDING.set(null);
             if (planted != null) {
                 Model instances = Models.get(InstanceModel.class);
                 InstanceModel.CODE.forget(instances, instances.getResolvedDatasource(),
@@ -1083,6 +1179,16 @@ class AppMoveJourneyTest {
             .isEqualTo("nothing");
         settle(kuifje);
         assertThat(CodeHomes.peerOf(code)).as("step 4: the code lives on Kuifje").isEqualTo(peer);
+        if (failure == Failure.HANDLE_HELD) {
+            // 5. The holder of the handle is untouched on the master: the landing's take-back removed only what it
+            //    noted it made.
+            try {
+                assertThat(FakeNativeDaemons.daemonOf(masterHost).get(heldHandle[0])).as("step 5: the holder stays")
+                    .isSameAs(holder);
+            } finally {
+                FakeNativeDaemons.daemonOf(masterHost).remove(heldHandle[0]);
+            }
+        }
     }
 
     /**
@@ -1252,6 +1358,148 @@ class AppMoveJourneyTest {
         assertThat((String) Models.get(DnsRecordModel.class).find().noCache().where(DnsRecordModel.ID.eq(record))
             .first().get(DnsRecordModel.VALUE)).as("step 3: the address").isEqualTo(lost.onMaster ? MASTER_IP
                 : KUIFJE_IP);
+    }
+
+    /** How a landing that outlasts any one request ends, each a row of the long landings table. */
+    enum Ending {
+        /** It lands. */
+        LANDS,
+        /** The app does not start there. */
+        FAILS,
+        /** Kuifje stops while the app lands there, and settles the move at its boot. */
+        SOURCE_RESTARTS
+    }
+
+    /**
+     * A landing is ordered, never awaited in one request, so no proxy's request timeout can cut it: Kuifje's land call
+     * is answered at once, the master lands the app on its own for as long as it takes (held here at the app's start
+     * until the journey lets it go), and Kuifje follows it by short asks, its run showing the step the master is at.
+     * Landed, the addresses point at the master within one ask of the landing's end, and the run never says it asks
+     * again; failed, the app runs on Kuifje again within one ask; a Kuifje that stopped meanwhile settles it at its
+     * boot to the same end.
+     *
+     * AIDEV-NOTE: the forks talk to each other without a proxy in between, so the proxy's own request timeout
+     * (RouteEntry.DEFAULT_REQUEST_TIMEOUT_MS) is never in this path: what this proves is that no call outlasts its
+     * ask; that the proxy then cuts nothing is for the rehearsal on two real servers.
+     */
+    @ParameterizedTest
+    @EnumSource(Ending.class)
+    void aLandingOfAnyLengthIsFollowedByShortAsks(Ending ending) throws Exception {
+        String name = "long-" + ending.name().toLowerCase().replace('_', '-');
+        MADE.add(name);
+        String hostname = name + "." + ZONE;
+        String[] made = after("app ", kuifje.ask("moving-app " + name + " " + KUIFJE_IP + " " + hostname)).split(" ");
+        String appKey = made[0];
+        String code = made[1];
+        int record = DnsFixtures.record(zone, name, "A", KUIFJE_IP);
+        settle(kuifje);
+        CountDownLatch reached = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        FakeNativeDaemons.DURING_START.set(() -> {
+            reached.countDown();
+            try {
+                if (!release.await(2, TimeUnit.MINUTES)) {
+                    throw new IllegalStateException("the journey never let the start go");
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(interrupted);
+            }
+            if (ending == Ending.FAILS) {
+                throw new IllegalStateException("the daemon refused the start");
+            }
+        });
+        Long runId;
+        String[] recovered = {null};
+        Thread recovering = null;
+        Now.Stopwatch sinceTheEnd;
+        try {
+            // 1. The move to the master is asked; its landing there reaches the app's start and holds.
+            if (ending == Ending.SOURCE_RESTARTS) {
+                assertThat(kuifje.ask("lose-land stopped")).isEqualTo("ok");
+            }
+            runId = moveAsked(appKey, "Robbedoes", TenantConduits.operator(), Uuids.v7());
+            assertThat(reached.await(90, TimeUnit.SECONDS)).as("step 1: the landing reached the start; Kuifje said:"
+                + "\n%s", moveLines()).isTrue();
+
+            // 2. Kuifje's land call ended long ago: the master answers that the app still lands. Kuifje follows it:
+            //    the master's run shows the step the master is at; a Kuifje that stopped boots and settles meanwhile.
+            assertThat(AppMoveReceiver.settled(code, tokenOf(KUIFJE)).get("state")).as("step 2: still landing")
+                .isEqualTo("landing");
+            if (ending == Ending.SOURCE_RESTARTS) {
+                assertThat(ended(runId).status()).as("step 2: its run ended as a stop leaves it")
+                    .isEqualTo(OperationRunStatus.REFUSED);
+                recovering = Thread.ofVirtual().start(() -> {
+                    try {
+                        recovered[0] = kuifje.ask("recover " + appKey);
+                    } catch (Exception failed) {
+                        recovered[0] = String.valueOf(failed);
+                    }
+                });
+            } else {
+                String starting = MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE
+                    .of("move_server_landing_restoring").withArg("server", "Robbedoes").withArg("name", name));
+                String shown = CommittedWrites.awaitValue(OperationRunModel.MODEL_ID, Duration.ofSeconds(30), () -> {
+                    OperationRun now = OperationRuns.of(runId, TenantConduits.operator());
+                    return now != null && starting.equals(now.progressMessage()) ? now.progressMessage() : null;
+                });
+                assertThat(shown).as("step 2: the master's run shows the master's own step").isEqualTo(starting);
+            }
+        } finally {
+            sinceTheEnd = Now.stopwatch();
+            release.countDown();
+            FakeNativeDaemons.DURING_START.set(null);
+        }
+
+        // 3. The landing ends as the row says, and the source acts on it within one ask.
+        Duration oneAsk = AppMoves.ASK_INTERVAL.plusSeconds(3);
+        switch (ending) {
+            case LANDS -> {
+                Row repointed = CommittedWrites.awaitValue(DnsRecordModel.MODEL_ID, Duration.ofSeconds(30), () -> {
+                    Row now = Models.get(DnsRecordModel.class).find().noCache().where(DnsRecordModel.ID.eq(record))
+                        .first();
+                    return now != null && MASTER_IP.equals(now.get(DnsRecordModel.VALUE)) ? now : null;
+                });
+                Duration took = Duration.ofNanos(sinceTheEnd.elapsedNanos());
+                System.out.println("LANDING ENDED: the addresses were repointed " + took.toMillis()
+                    + " ms after the landing was let go");
+                assertThat(repointed).as("step 3: the address points at the master").isNotNull();
+                assertThat(took).as("step 3: within one ask of the landing's end").isLessThan(oneAsk);
+                String run = after("run ", kuifje.ask("run " + runOf(runId)));
+                assertThat(run).as("step 3: Kuifje's run").startsWith(OperationRunStatus.SUCCEEDED.name())
+                    .contains(MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_landed")
+                        .withArg("code", code).withArg("server", "Robbedoes")))
+                    .doesNotContain("asks Robbedoes again");
+            }
+            case FAILS -> {
+                OperationRun refused = ended(runId);
+                Duration took = Duration.ofNanos(sinceTheEnd.elapsedNanos());
+                System.out.println("LANDING FAILED: the source's run ended " + took.toMillis()
+                    + " ms after the landing was let go");
+                assertThat(refused.status()).as("step 3: refused").isEqualTo(OperationRunStatus.REFUSED);
+                assertThat(took).as("step 3: within one ask of the landing's end").isLessThan(oneAsk);
+                assertThat(kuifje.ask("started " + appKey)).as("step 3: it runs on Kuifje again")
+                    .startsWith("started " + InstanceModel.STATUS_RUNNING + " ");
+                assertThat(place(ROBBEDOES).ask("left-of " + name + " " + hostname + " " + code))
+                    .as("step 3: nothing on the master").isEqualTo("nothing");
+            }
+            case SOURCE_RESTARTS -> {
+                recovering.join(Duration.ofSeconds(60));
+                assertThat(recovered[0]).as("step 3: its boot settled it; Kuifje said:\n%s", moveLines())
+                    .isEqualTo("recovered trashed");
+                Row onMaster = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.NAME.eq(name))
+                    .first();
+                assertThat(onMaster).as("step 3: on the master").isNotNull();
+                assertThat((String) onMaster.get(InstanceModel.STATUS)).as("step 3: running there")
+                    .isEqualTo(InstanceModel.STATUS_RUNNING);
+            }
+            default -> throw new IllegalStateException("no ending " + ending);
+        }
+    }
+
+    /** @return the invocation of the master's run, which the run Kuifje ran of it is found by */
+    private static String runOf(long runId) throws Exception {
+        return ended(runId).invocationId().toString();
     }
 
     /** What the master is asked by someone or toward somewhere it does not order a move for, each a row. */
@@ -1904,6 +2152,8 @@ class AppMoveJourneyTest {
         PART_TEXT(ClusterEndpoints.MOVE_PART, "not json", 400, "body"),
         PART_FIELDS(ClusterEndpoints.MOVE_PART, "{\"offset\": \"x\", \"data\": \"%%\"}", 400, "part"),
         LAND_TEXT(ClusterEndpoints.MOVE_LAND, "not json", 400, "body"),
+        /** An ask of how a landing stands reads no body: it says the transfer was never ordered to land. */
+        LANDING_TEXT(ClusterEndpoints.MOVE_LANDING, "not json", 200, "open"),
         /** An abort reads no body: it aborts. */
         ABORT_TEXT(ClusterEndpoints.MOVE_ABORT, "not json", 200, null),
         MOVE_TEXT(ClusterEndpoints.MOVE, "not json", 400, null),

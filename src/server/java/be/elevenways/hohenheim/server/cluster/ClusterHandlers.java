@@ -160,6 +160,7 @@ public final class ClusterHandlers {
         ClusterEndpoints.MOVE_OPEN.setHandler(AppMoveReceiver::open);
         ClusterEndpoints.MOVE_PART.setHandler(AppMoveReceiver::part);
         ClusterEndpoints.MOVE_LAND.setHandler(AppMoveReceiver::land);
+        ClusterEndpoints.MOVE_LANDING.setHandler(AppMoveReceiver::landing);
         ClusterEndpoints.MOVE_ABORT.setHandler(AppMoveReceiver::abort);
         // The master asks how a move to this server stands and has what never landed taken back (AppMoveReceiver), or
         // has the addresses of an app that landed repointed in the zones this server is the primary of.

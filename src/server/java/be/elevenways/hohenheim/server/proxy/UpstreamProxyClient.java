@@ -17,6 +17,7 @@ import io.undertow.util.AttachmentKey;
 import org.xnio.IoUtils;
 import org.xnio.OptionMap;
 import org.xnio.Xnio;
+import org.xnio.XnioExecutor;
 import org.xnio.ssl.XnioSsl;
 
 import java.io.IOException;
@@ -26,6 +27,8 @@ import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManager;
@@ -41,6 +44,11 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * site's own backends. A refused dial advances the exchange's {@link DialPlan}, and ProxyHandler's own connection
  * retry (it calls findTarget and getConnection again) dials the next one; the plan raises ProxyHandler's retry count
  * to the number of further addresses. A tenant's dials were all vetted, so falling through never leaves the set.
+ *
+ * AIDEV-NOTE: a dial the upstream does not accept within {@link #CONNECT_TIMEOUT_MS} fails as a refused one does:
+ * the operating system's own connect wait is minutes, and a visitor of a moved address whose new server did not
+ * answer hung for more than twelve seconds (2026-12-04). An exchange that names its own answer for an upstream no
+ * dial reached ({@link #UNREACHED}) gets it once the last dial failed, in place of ProxyHandler's bare 503.
  */
 final class UpstreamProxyClient implements ProxyClient {
 
@@ -53,6 +61,15 @@ final class UpstreamProxyClient implements ProxyClient {
 
     /** The exchange's dial progress, so a retry dials the next vetted address. */
     private static final AttachmentKey<DialPlan> DIAL_PLAN = AttachmentKey.create(DialPlan.class);
+
+    /**
+     * What the exchange answers once no dial reached its upstream, set by a handler that has a better answer than
+     * ProxyHandler's bare 503 (MovedAppForward: the site's "temporarily unavailable" page with its Retry-After).
+     */
+    static final AttachmentKey<Consumer<HttpServerExchange>> UNREACHED = AttachmentKey.create(Consumer.class);
+
+    /** How long a dial waits for its upstream to accept the connection. */
+    static final long CONNECT_TIMEOUT_MS = 5_000;
 
     /** Receives whether a dial reached the upstream; a retry that reaches the next address reports again. */
     @FunctionalInterface
@@ -113,9 +130,39 @@ final class UpstreamProxyClient implements ProxyClient {
             return;
         }
         DialOutcome outcome = exchange.getAttachment(DIAL_OUTCOME);
-        client.connect(new ClientCallback<ClientConnection>() {
+        AtomicBoolean settled = new AtomicBoolean();
+        Runnable failedDial = () -> {
+            if (outcome != null) {
+                outcome.record(false);
+            }
+            boolean last = plan.attempted() > plan.getMaxRetries();
+            plan.advance();
+            if (ExchangeIdleTimeout.refusesDial(exchange)) {
+                return;
+            }
+            Consumer<HttpServerExchange> unreached = exchange.getAttachment(UNREACHED);
+            if (last && unreached != null) {
+                unreached.accept(exchange);
+            } else {
+                callback.failed(exchange);
+            }
+        };
+        plan.attempt();
+        XnioExecutor.Key deadline = exchange.getIoThread().executeAfter(() -> {
+            if (settled.compareAndSet(false, true)) {
+                failedDial.run();
+            }
+        }, CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        try {
+            client.connect(new ClientCallback<ClientConnection>() {
             @Override
             public void completed(ClientConnection connection) {
+                if (!settled.compareAndSet(false, true)) {
+                    // Past its deadline: the exchange went on without it.
+                    IoUtils.safeClose(connection);
+                    return;
+                }
+                deadline.remove();
                 if (outcome != null) {
                     outcome.record(true);
                 }
@@ -140,17 +187,21 @@ final class UpstreamProxyClient implements ProxyClient {
 
             @Override
             public void failed(IOException e) {
-                if (outcome != null) {
-                    outcome.record(false);
-                }
-                plan.advance();
-                if (!ExchangeIdleTimeout.refusesDial(exchange)) {
-                    callback.failed(exchange);
+                if (settled.compareAndSet(false, true)) {
+                    deadline.remove();
+                    failedDial.run();
                 }
             }
         }, uri, exchange.getIoThread(), ssl,
            exchange.getConnection().getByteBufferPool(),
-           connectOptions);
+               connectOptions);
+        } catch (RuntimeException thrown) {
+            // Refused before any dial: the caller hears it as before, and the deadline has nothing left to end.
+            if (settled.compareAndSet(false, true)) {
+                deadline.remove();
+            }
+            throw thrown;
+        }
     }
 
     /**
@@ -222,9 +273,20 @@ final class UpstreamProxyClient implements ProxyClient {
 
         final UpstreamTarget target;
         private volatile int next;
+        private volatile int attempts;
 
         DialPlan(UpstreamTarget target) {
             this.target = target;
+        }
+
+        /** Counts a dial of this exchange. */
+        void attempt() {
+            this.attempts++;
+        }
+
+        /** @return how many dials this exchange made, the current one included */
+        int attempted() {
+            return this.attempts;
         }
 
         /** @return the URI to dial now: the current vetted address, else the upstream as named */
