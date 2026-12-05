@@ -18,11 +18,13 @@ import java.util.TreeSet;
  * partitions, the usable and waiting space and, for a change of a pool that exists, the ordered work it implies.
  *
  * AIDEV-NOTE: a pure rule (design 2.2), asked nothing of any machine, so it draws the plan screen's preview too. A
- * drive's usable size is its size in whole GiB less one GiB (room for the partition table and a replacement of the
- * same printed size that is a few MB smaller). A slice reached by fewer than four drives is WAITING: its space is on
- * the drives and in no array, as Synology's SHR-2 leaves space above the fourth-largest drive unused. A planned slice
- * is cut into equal parts of at most {@link #PART_GIB} GiB, each one array when it is needed; a change of a pool always
- * answers with the plan a NEW pool of the same drives gets, and its work touches only the parts already built.
+ * drive's usable size is its size in whole units less one unit (room for the partition table and a replacement of the
+ * same printed size that is a few MB smaller); the unit is a GiB ({@link #UNIT_MIB}), smaller only for a drill on small
+ * virtual disks, which keeps the very rule at a smaller scale. A slice reached by fewer than four drives is WAITING:
+ * its space is on the drives and in no array, as Synology's SHR-2 leaves space above the fourth-largest drive unused.
+ * A planned slice is cut into equal parts of at most {@link #PART_GIB} GiB, each one array when it is needed; a change
+ * of a pool always answers with the plan a NEW pool of the same drives gets, and its work touches only the parts
+ * already built.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -38,9 +40,10 @@ public final class DiskPoolPlanner {
     /** The drives one slice of protection sets aside. */
     public static final int PROTECTION = 2;
 
-    private static final long MIB_PER_GIB = 1024;
+    /** The unit a drive's usable size is counted in: a GiB, as the rule's room of one unit at each drive's end is. */
+    public static final long UNIT_MIB = 1024;
 
-    private static final long BYTES_PER_GIB = 1024L * 1024 * 1024;
+    private static final long MIB_PER_GIB = 1024;
 
     private static final long BYTES_PER_MIB = 1024L * 1024;
 
@@ -56,30 +59,30 @@ public final class DiskPoolPlanner {
             Objects.requireNonNull(id, "id cannot be null");
         }
 
-        /** @return its usable size in whole GiB: its whole GiB less one, never below zero */
-        public long usableGib() {
-            return Math.max(0, this.sizeBytes / BYTES_PER_GIB - 1);
+        /** @return its usable size in MiB: its whole units of {@code unitMib} less one, never below zero */
+        public long usableMib(long unitMib) {
+            return Math.max(0, this.sizeBytes / (unitMib * BYTES_PER_MIB) - 1) * unitMib;
         }
     }
 
     /**
      * A range of every drive that reaches it, from one boundary to the next.
      *
-     * @param loGib   where it starts on each drive
-     * @param hiGib   where it ends
+     * @param loMib   where it starts on each drive
+     * @param hiMib   where it ends
      * @param members the drives that reach it, by id
      * @param planned whether enough drives reach it to protect it; else its space waits
      */
-    public record Slice(long loGib, long hiGib, @NonNull List<String> members, boolean planned) {
+    public record Slice(long loMib, long hiMib, @NonNull List<String> members, boolean planned) {
 
         /** @return its height on each drive */
-        public long heightGib() {
-            return this.hiGib - this.loGib;
+        public long heightMib() {
+            return this.hiMib - this.loMib;
         }
 
-        /** @return what it gives the pool, in GiB: zero for a waiting slice */
-        public long usableGib() {
-            return this.planned ? this.heightGib() * (this.members.size() - PROTECTION) : 0;
+        /** @return what it gives the pool, in MiB: zero for a waiting slice */
+        public long usableMib() {
+            return this.planned ? this.heightMib() * (this.members.size() - PROTECTION) : 0;
         }
     }
 
@@ -109,9 +112,9 @@ public final class DiskPoolPlanner {
      *
      * @param drive      the drive's id
      * @param parts      the numbers of the parts it carries a partition of, in order
-     * @param waitingGib the space on it that is in no part
+     * @param waitingMib the space on it that is in no part
      */
-    public record Layout(@NonNull String drive, @NonNull List<Integer> parts, long waitingGib) {
+    public record Layout(@NonNull String drive, @NonNull List<Integer> parts, long waitingMib) {
     }
 
     /**
@@ -121,12 +124,12 @@ public final class DiskPoolPlanner {
      * @param slices     every slice, planned and waiting, from the bottom of the drives up
      * @param parts      every part of the planned slices, in the volume's order
      * @param layouts    per drive, in the order given, what it holds
-     * @param usableGib  what the pool offers before its filesystem
-     * @param waitingGib the space on the drives no part uses yet
+     * @param usableMib  what the pool offers before its filesystem
+     * @param waitingMib the space on the drives no part uses yet
      * @param waiting    each waiting slice's reason in words
      */
     public record Plan(@Nullable Microcopy refusal, @NonNull List<Slice> slices, @NonNull List<Part> parts,
-                       @NonNull List<Layout> layouts, long usableGib, long waitingGib,
+                       @NonNull List<Layout> layouts, long usableMib, long waitingMib,
                        @NonNull List<Microcopy> waiting) {
 
         /** @return whether these drives make a pool */
@@ -187,18 +190,23 @@ public final class DiskPoolPlanner {
         return plan(drives, PART_GIB * MIB_PER_GIB);
     }
 
-    /**
-     * {@link #plan(List)} with parts of at most {@code partMib} in place of {@link #PART_GIB}: the one rule, at the
-     * part height a drill on small virtual disks scales it down to.
-     */
+    /** {@link #plan(List, long, long)} with drives counted in GiB. */
     public static @NonNull Plan plan(@NonNull List<Drive> drives, long partMib) {
+        return plan(drives, partMib, UNIT_MIB);
+    }
+
+    /**
+     * {@link #plan(List)} with parts of at most {@code partMib} in place of {@link #PART_GIB} and drives counted in
+     * units of {@code unitMib}: the one rule, at the scale a drill on small virtual disks takes it down to.
+     */
+    public static @NonNull Plan plan(@NonNull List<Drive> drives, long partMib, long unitMib) {
         if (drives.size() < LEAST_DRIVES) {
             return new Plan(HohenheimMicrocopy.DISK_POOL.of("pool_too_few_drives").withArg("count", drives.size())
                 .withArg("least", LEAST_DRIVES), List.of(), List.of(), List.of(), 0, 0, List.of());
         }
         TreeSet<Long> bounds = new TreeSet<>();
         for (Drive drive : drives) {
-            bounds.add(drive.usableGib());
+            bounds.add(drive.usableMib(unitMib));
         }
         List<Slice> slices = new ArrayList<>();
         List<Part> parts = new ArrayList<>();
@@ -212,7 +220,7 @@ public final class DiskPoolPlanner {
             }
             List<String> members = new ArrayList<>();
             for (Drive drive : drives) {
-                if (drive.usableGib() >= hi) {
+                if (drive.usableMib(unitMib) >= hi) {
                     members.add(drive.id());
                 }
             }
@@ -220,20 +228,20 @@ public final class DiskPoolPlanner {
             Slice slice = new Slice(lo, hi, List.copyOf(members), planned);
             slices.add(slice);
             if (planned) {
-                usable += slice.usableGib();
-                long count = (slice.heightGib() * MIB_PER_GIB + partMib - 1) / partMib;
-                long height = slice.heightGib() * MIB_PER_GIB / count;
+                usable += slice.usableMib();
+                long count = (slice.heightMib() + partMib - 1) / partMib;
+                long height = slice.heightMib() / count;
                 for (long index = 0; index < count; index++) {
-                    long start = lo * MIB_PER_GIB + index * height;
+                    long start = lo + index * height;
                     parts.add(new Part(parts.size() + 1, start, start + height, slice.members()));
                 }
             } else {
-                waits += slice.heightGib() * members.size();
+                waits += slice.heightMib() * members.size();
                 waiting.add(HohenheimMicrocopy.DISK_POOL.of("pool_waiting_reason")
-                    .withArg("space", slice.heightGib() * members.size() * BYTES_PER_GIB)
+                    .withArg("space", slice.heightMib() * members.size() * BYTES_PER_MIB)
                     .withArg("drives", members.size())
                     .withArg("more", LEAST_DRIVES - members.size())
-                    .withArg("size", hi * BYTES_PER_GIB));
+                    .withArg("size", hi * BYTES_PER_MIB));
             }
             lo = hi;
         }
@@ -248,19 +256,19 @@ public final class DiskPoolPlanner {
             long inParts = 0;
             for (Slice slice : slices) {
                 if (slice.planned() && slice.members().contains(drive.id())) {
-                    inParts += slice.heightGib();
+                    inParts += slice.heightMib();
                 }
             }
-            layouts.add(new Layout(drive.id(), List.copyOf(on), drive.usableGib() - inParts));
+            layouts.add(new Layout(drive.id(), List.copyOf(on), drive.usableMib(unitMib) - inParts));
         }
         return new Plan(null, List.copyOf(slices), List.copyOf(parts), List.copyOf(layouts), usable, waits,
             List.copyOf(waiting));
     }
 
-    /** {@link #add(Plan, List, int, List, long)} with parts of {@link #PART_GIB}. */
+    /** {@link #add(Plan, List, int, List, long, long)} with parts of {@link #PART_GIB}, drives counted in GiB. */
     public static @NonNull Change add(@NonNull Plan before, @NonNull List<Drive> drives, int built,
                                       @NonNull List<Drive> added) {
-        return add(before, drives, built, added, PART_GIB * MIB_PER_GIB);
+        return add(before, drives, built, added, PART_GIB * MIB_PER_GIB, UNIT_MIB);
     }
 
     /**
@@ -268,23 +276,24 @@ public final class DiskPoolPlanner {
      *
      * @param built   how many parts of {@code before} are built, from the first: a pool fills from the front
      * @param partMib the part height the pool was planned with
+     * @param unitMib the unit its drives were counted in
      */
     public static @NonNull Change add(@NonNull Plan before, @NonNull List<Drive> drives, int built,
-                                      @NonNull List<Drive> added, long partMib) {
+                                      @NonNull List<Drive> added, long partMib, long unitMib) {
         // A pool always has parts; a refused plan has none, and every drive is measured against no part.
         long smallest = before.parts().isEmpty() ? 0 : Long.MAX_VALUE;
         for (Part part : before.parts()) {
             smallest = Math.min(smallest, part.heightMib());
         }
         for (Drive drive : added) {
-            if (drive.usableGib() * MIB_PER_GIB < smallest) {
+            if (drive.usableMib(unitMib) < smallest) {
                 return Change.refused(HohenheimMicrocopy.DISK_POOL.of("pool_drive_below_part")
                     .withArg("size", drive.sizeBytes()).withArg("part", smallest * BYTES_PER_MIB));
             }
         }
         List<Drive> all = new ArrayList<>(drives);
         all.addAll(added);
-        Plan after = plan(all, partMib);
+        Plan after = plan(all, partMib, unitMib);
         List<Work> work = new ArrayList<>();
         for (Part was : before.parts().subList(0, Math.min(built, before.parts().size()))) {
             Part now = matching(after, was.loMib(), was.hiMib());
@@ -296,10 +305,10 @@ public final class DiskPoolPlanner {
         return new Change(null, after, List.copyOf(work));
     }
 
-    /** {@link #replace(Plan, List, int, String, Drive, boolean, long)} with parts of {@link #PART_GIB}. */
+    /** {@link #replace(Plan, List, int, String, Drive, boolean, long, long)} with parts of {@link #PART_GIB}. */
     public static @NonNull Change replace(@NonNull Plan before, @NonNull List<Drive> drives, int built,
                                           @NonNull String old, @NonNull Drive with, boolean failed) {
-        return replace(before, drives, built, old, with, failed, PART_GIB * MIB_PER_GIB);
+        return replace(before, drives, built, old, with, failed, PART_GIB * MIB_PER_GIB, UNIT_MIB);
     }
 
     /**
@@ -307,24 +316,26 @@ public final class DiskPoolPlanner {
      * slice the old one was in; then each built part it was in is repaired (a failed drive) or copied (a healthy one).
      *
      * @param partMib the part height the pool was planned with
+     * @param unitMib the unit its drives were counted in
      */
     public static @NonNull Change replace(@NonNull Plan before, @NonNull List<Drive> drives, int built,
-                                          @NonNull String old, @NonNull Drive with, boolean failed, long partMib) {
+                                          @NonNull String old, @NonNull Drive with, boolean failed, long partMib,
+                                          long unitMib) {
         long needed = 0;
         for (Slice slice : before.planned()) {
             if (slice.members().contains(old)) {
-                needed = Math.max(needed, slice.hiGib());
+                needed = Math.max(needed, slice.hiMib());
             }
         }
-        if (with.usableGib() < needed) {
+        if (with.usableMib(unitMib) < needed) {
             return Change.refused(HohenheimMicrocopy.DISK_POOL.of("pool_replacement_too_small")
-                .withArg("size", with.sizeBytes()).withArg("needed", (needed + 1) * BYTES_PER_GIB));
+                .withArg("size", with.sizeBytes()).withArg("needed", (needed + unitMib) * BYTES_PER_MIB));
         }
         List<Drive> all = new ArrayList<>();
         for (Drive drive : drives) {
             all.add(drive.id().equals(old) ? with : drive);
         }
-        Plan after = plan(all, partMib);
+        Plan after = plan(all, partMib, unitMib);
         List<Work> work = new ArrayList<>();
         for (Part was : before.parts().subList(0, Math.min(built, before.parts().size()))) {
             if (!was.members().contains(old)) {

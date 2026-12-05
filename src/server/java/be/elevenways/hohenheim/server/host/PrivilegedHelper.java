@@ -50,7 +50,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 13;
+    public static final int VERSION = 14;
 
     /**
      * The lowest helper version that keeps folders on more than one storage area: it confines each verb's path to the
@@ -239,11 +239,11 @@ public final class PrivilegedHelper {
 
         /**
          * {@code <pool> log <cursor> | file <root> <inode> <offset> | where <logical> | read <part> <uuid> <offset> |
-         * write <part> <uuid> <offset> <slot> <sha256> <page>}: the kernel's checksum complaints about the pool, a
-         * block mapped to one stripe of one part, its pages read, and one page rewritten when both parities name it
-         * (since 12).
+         * write <part> <uuid> <offset> <slot> <sha256> <page>}: the kernel's checksum complaints about the pool, at
+         * most 200 a look from the cursor on (since 14), a block mapped to one stripe of one part, its pages read, and
+         * one page rewritten when both parities name it (since 12).
          */
-        POOL_MEND("pool-mend", 12, false, true, true),
+        POOL_MEND("pool-mend", 14, false, true, true),
 
         /** {@code <pool> scrub | check <part> <uuid>}: the weekly scrub and a part's monthly array check (since 12). */
         POOL_CHECK("pool-check", 12, false, true, true),

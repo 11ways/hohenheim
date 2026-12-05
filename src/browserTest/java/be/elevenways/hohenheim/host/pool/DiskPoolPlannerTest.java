@@ -86,8 +86,8 @@ class DiskPoolPlannerTest {
         assertThat(slices(plan)).as("step 2: the built slices").isEqualTo(built);
 
         // 3. Usable and waiting space, to the GiB.
-        assertThat(plan.usableGib()).as("step 3: usable").isEqualTo(usable * 1024L);
-        assertThat(plan.waitingGib()).as("step 3: waiting").isEqualTo(waiting * 1024L);
+        assertThat(plan.usableMib()).as("step 3: usable").isEqualTo(usable * 1024L * 1024);
+        assertThat(plan.waitingMib()).as("step 3: waiting").isEqualTo(waiting * 1024L * 1024);
 
         // 4. Synology's calculator agrees: its available space is ours less its own overheads, its unused space our
         //    waiting space.
@@ -104,13 +104,14 @@ class DiskPoolPlannerTest {
         }
         long waitingOnDrives = 0;
         for (DiskPoolPlanner.Layout layout : plan.layouts()) {
-            waitingOnDrives += layout.waitingGib();
+            waitingOnDrives += layout.waitingMib();
             assertThat(layout.parts()).as("step 5: %s holds a partition of each part it reaches", layout.drive())
                 .containsExactlyElementsOf(plan.parts().stream()
                     .filter(part -> part.members().contains(layout.drive())).map(DiskPoolPlanner.Part::number)
                     .toList());
         }
-        assertThat(waitingOnDrives).as("step 5: the drives' waiting space is the pool's").isEqualTo(waiting * 1024L);
+        assertThat(waitingOnDrives).as("step 5: the drives' waiting space is the pool's").isEqualTo(waiting * 1024L
+            * 1024);
 
         // 6. Each waiting slice says why it waits.
         assertThat(plan.waiting()).as("step 6: one reason per waiting slice")
@@ -149,6 +150,45 @@ class DiskPoolPlannerTest {
         assertThat(reserve.keptMib() / 1024).as("step 2: kept").isEqualTo(keptGib);
         assertThat(reserve.reserveMib()).as("step 2: set aside").isEqualTo(reserve.usableMib() - reserve.keptMib());
         assertThat(reserve.worst()).as("step 2: the costliest failure is of the biggest drive").isEqualTo(worst);
+    }
+
+    /**
+     * Each row: one round of the user's move (design 2.6, his order: three new drives of 20 TB and an emptied 8 TB
+     * one, then 8, 8, 20, 20, 20, 20 TB, one at a time) at the drill's scale, drives counted in units of 256 MiB with
+     * the small drive 3 units and the big one 6 (usable 2 and 5: his 8 and 20), parts of 256 MiB; his usable TB, the
+     * slices and how many parts. Usable is his TB to the unit, 64 MiB for each TB: the shape kept, the size scaled.
+     */
+    static Stream<Arguments> roundsOfTheMove() {
+        return Stream.of(
+            Arguments.of("1: 20 x3, 8", 3, 1, 16, "0-512 x4", 2),
+            Arguments.of("2: 20 x3, 8 x2", 3, 2, 24, "0-512 x5", 2),
+            Arguments.of("3: 20 x3, 8 x3", 3, 3, 32, "0-512 x6", 2),
+            Arguments.of("4: 20 x4, 8 x3", 4, 3, 64, "0-512 x7, 512-1280 x4", 5),
+            Arguments.of("5: 20 x5, 8 x3", 5, 3, 84, "0-512 x8, 512-1280 x5", 5),
+            Arguments.of("6: 20 x6, 8 x3", 6, 3, 104, "0-512 x9, 512-1280 x6", 5),
+            Arguments.of("7: 20 x7, 8 x3", 7, 3, 124, "0-512 x10, 512-1280 x7", 5));
+    }
+
+    @ParameterizedTest(name = "round {0}")
+    @MethodSource("roundsOfTheMove")
+    void theRoundsOfTheUsersMoveKeepTheirShapeAtTheDrillsScale(String round, int big, int small, int usableTb,
+                                                               String slices, int parts) {
+        List<Drive> drives = new ArrayList<>();
+        for (int index = 0; index < big + small; index++) {
+            drives.add(new Drive("m" + (index + 1), (index < big ? 6 : 3) * 256L * 1024 * 1024));
+        }
+        Plan plan = DiskPoolPlanner.plan(drives, 256, 256);
+
+        // 1. The slices and parts, in MiB of each drive.
+        List<String> built = new ArrayList<>();
+        for (Slice slice : plan.planned()) {
+            built.add(slice.loMib() + "-" + slice.hiMib() + " x" + slice.members().size());
+        }
+        assertThat(String.join(", ", built)).as("step 1: the slices").isEqualTo(slices);
+        assertThat(plan.parts()).as("step 1: the parts").hasSize(parts);
+
+        // 2. Usable is his TB at 64 MiB each.
+        assertThat(plan.usableMib()).as("step 2: usable").isEqualTo(usableTb * 64L);
     }
 
     /** Each row: the pool before, the change, the slices and usable and waiting TB after, and the work by kind. */
@@ -216,8 +256,8 @@ class DiskPoolPlannerTest {
                 }
                 Change first = DiskPoolPlanner.add(before, drives, 32, drives("n", "16"));
                 assertThat(slices(first.after())).as("first 16: one drive wider").isEqualTo("0-8 x9");
-                assertThat(first.after().usableGib()).as("first 16: usable 56").isEqualTo(56 * 1024L);
-                assertThat(first.after().waitingGib()).as("first 16: waiting 24").isEqualTo(24 * 1024L);
+                assertThat(first.after().usableMib()).as("first 16: usable 56").isEqualTo(56 * 1024L * 1024);
+                assertThat(first.after().waitingMib()).as("first 16: waiting 24").isEqualTo(24 * 1024L * 1024);
                 List<Drive> nine = new ArrayList<>(drives);
                 nine.addAll(drives("n", "16"));
                 yield DiskPoolPlanner.add(first.after(), nine, 32, drives("m", "16"));
@@ -228,9 +268,9 @@ class DiskPoolPlannerTest {
                 assertThat(slices(before)).as("before: the pool").isEqualTo("0-3 x6, 3-4 x5, 4-6 x4");
                 yield row.contains("fails")
                     ? DiskPoolPlanner.replace(before, drives, before.parts().size(), "d1", new Drive("n1", size(4)),
-                        true, DiskPoolPlanner.PART_GIB * 1024)
+                        true, DiskPoolPlanner.PART_GIB * 1024, DiskPoolPlanner.UNIT_MIB)
                     : DiskPoolPlanner.add(before, drives, before.parts().size(), drives("n", "8"),
-                        DiskPoolPlanner.PART_GIB * 1024);
+                        DiskPoolPlanner.PART_GIB * 1024, DiskPoolPlanner.UNIT_MIB);
             }
             default -> throw new IllegalArgumentException(row);
         };
@@ -246,8 +286,8 @@ class DiskPoolPlannerTest {
         // 2. The plan afterwards is a new pool's plan of the same drives.
         assertThat(change.refusal()).as("step 2: made").isNull();
         assertThat(slices(change.after())).as("step 2: the slices after").isEqualTo(after);
-        assertThat(change.after().usableGib()).as("step 2: usable after").isEqualTo(usable * 1024L);
-        assertThat(change.after().waitingGib()).as("step 2: waiting after").isEqualTo(waiting * 1024L);
+        assertThat(change.after().usableMib()).as("step 2: usable after").isEqualTo(usable * 1024L * 1024);
+        assertThat(change.after().waitingMib()).as("step 2: waiting after").isEqualTo(waiting * 1024L * 1024);
 
         // 3. The work: only parts that are built, in the volume's order, nothing lost.
         assertThat(summary(change.work())).as("step 3: the work").isEqualTo(work);
@@ -275,7 +315,8 @@ class DiskPoolPlannerTest {
     private static String slices(Plan plan) {
         List<String> slices = new ArrayList<>();
         for (Slice slice : plan.planned()) {
-            slices.add(slice.loGib() / 1024 + "-" + slice.hiGib() / 1024 + " x" + slice.members().size());
+            slices.add(slice.loMib() / 1024 / 1024 + "-" + slice.hiMib() / 1024 / 1024 + " x"
+                + slice.members().size());
         }
         return String.join(", ", slices);
     }

@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.model.DiskPoolModel;
 import be.elevenways.hohenheim.model.DiskPoolPartModel;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -49,6 +50,9 @@ public final class DiskPoolWorks {
 
     /** A failed drive's parts made anew one narrower over the drives left, through the pool's reserve (N4). */
     public static final DiskPoolSteps.Work ONTO_RESERVE = register(new OntoReserve());
+
+    /** The next part built ahead of the data that reaches the built ones (design 2.3 B). */
+    public static final DiskPoolSteps.Work AHEAD = register(new Ahead());
 
     private DiskPoolWorks() {
     }
@@ -329,10 +333,57 @@ public final class DiskPoolWorks {
                 String was = String.valueOf(part.get("was_uuid"));
                 if (was.equals(run.part(number).get(DiskPoolPartModel.ARRAY_UUID))
                         && run.machine().arrays().get(number) != null) {
-                    run.arm(PrivilegedHelper.Verb.POOL_VOLUME, run.name(), "join", String.valueOf(number), was);
+                    try {
+                        run.arm(PrivilegedHelper.Verb.POOL_VOLUME, run.name(), "join", String.valueOf(number), was);
+                    } catch (IllegalStateException unjoined) {
+                        // A part that lost more drives than it may (a third drive gone) cannot be joined: the drop
+                        // goes on, and the pool's health says the part stopped.
+                        Blast.log("POOLS: part", number, "of", run.name(), "could not join its volume group again -",
+                            unjoined.getMessage());
+                    }
                 }
             }
             return DiskPoolRun.words("pool_reserve_dropped").withArg("name", run.name());
+        }
+    }
+
+    private static final class Ahead implements DiskPoolSteps.Work {
+
+        @Override public @NonNull Identifier id() { return HohenheimIds.id("ahead"); }
+
+        @Override
+        public @NonNull List<String> stages() {
+            return List.of("build", "grow");
+        }
+
+        /** The part built over its members and joined, then the volume and its filesystem grown over it. */
+        @Override
+        public @NonNull List<DiskPoolSteps.Step> steps(@NonNull DiskPoolRun run) {
+            int part = Integer.parseInt(Objects.requireNonNull(run.planned("part")).replaceAll("\\.0$", ""));
+            return List.of(new DiskPoolSteps.Step(DiskPoolKinds.BUILD, part),
+                new DiskPoolSteps.Step(DiskPoolKinds.GROW, part));
+        }
+
+        /** Goes on while every member of the part is there; one gone, or a step this build does not know, is held. */
+        @Override
+        public DiskPoolSteps.@NonNull Decision decide(DiskPoolSteps.@Nullable Step reached, @NonNull Map<?, ?> plan,
+                                                      @NonNull Collection<String> present) {
+            if (reached == null) {
+                return DiskPoolSteps.Decision.HOLD;
+            }
+            return present.containsAll(DiskPoolKinds.stringsOf(plan.get("members"))) ? DiskPoolSteps.Decision.FINISH
+                : DiskPoolSteps.Decision.HOLD;
+        }
+
+        @Override public boolean undoneOnFailure() { return false; }
+
+        @Override
+        public @NonNull Microcopy finished(@NonNull DiskPoolRun run) {
+            Row pool = stored(run);
+            return DiskPoolRun.words("pool_built_ahead").withArg("name", run.name())
+                .withArg("number", Integer.parseInt(Objects.requireNonNull(run.planned("part"))
+                    .replaceAll("\\.0$", "")))
+                .withArg("usable", Objects.requireNonNullElse(pool.get(DiskPoolModel.BUILT_BYTES), 0L));
         }
     }
 }

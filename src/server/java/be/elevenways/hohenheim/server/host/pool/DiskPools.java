@@ -86,7 +86,7 @@ import java.util.regex.Pattern;
  */
 public final class DiskPools {
 
-    /** The part and journal sizes of a real pool: parts of {@link DiskPoolPlanner#PART_GIB}, journals of 1 GiB. */
+    /** The sizes of a real pool: parts of {@link DiskPoolPlanner#PART_GIB}, journals of 1 GiB, drives counted in GiB. */
     public static final Sizing STANDARD = new Sizing(DiskPoolPlanner.PART_GIB * 1024, 1024);
 
     /** How many parts a new pool builds before its files arrive; the watcher keeps as many ahead later. */
@@ -173,12 +173,18 @@ public final class DiskPools {
     }
 
     /**
-     * The sizes a pool is laid out with.
+     * The sizes a pool is laid out with, declared when it is made and kept for its life.
      *
      * @param partMib    the height of a part at most, on each member
      * @param journalMib the size of each part's write journal
+     * @param unitMib    the unit the planner counts a drive's usable size in: a GiB, smaller only for a drill
      */
-    public record Sizing(long partMib, long journalMib) {
+    public record Sizing(long partMib, long journalMib, long unitMib) {
+
+        /** Drives counted in GiB, as every real pool's are. */
+        public Sizing(long partMib, long journalMib) {
+            this(partMib, journalMib, DiskPoolPlanner.UNIT_MIB);
+        }
     }
 
     /**
@@ -328,7 +334,7 @@ public final class DiskPools {
                 drives.add(new DiskPoolPlanner.Drive(serial, size));
             }
         }
-        DiskPoolPlanner.Plan plan = DiskPoolPlanner.plan(drives, this.sizing.partMib());
+        DiskPoolPlanner.Plan plan = DiskPoolPlanner.plan(drives, this.sizing.partMib(), this.sizing.unitMib());
         if (plan.refusal() != null) {
             refusals.add(plan.refusal());
         }
@@ -386,10 +392,10 @@ public final class DiskPools {
     @NonNull Microcopy previewWords(@NonNull String name, @NonNull Judged judged) {
         long protection = 0;
         for (DiskPoolPlanner.Slice slice : judged.plan().planned()) {
-            protection += slice.heightGib() * DiskPoolPlanner.PROTECTION;
+            protection += slice.heightMib() * DiskPoolPlanner.PROTECTION;
         }
-        return words("pool_preview").withArg("name", name).withArg("usable", judged.plan().usableGib() * GIB)
-            .withArg("protection", protection * GIB).withArg("waiting", waitingWords(judged.plan()))
+        return words("pool_preview").withArg("name", name).withArg("usable", judged.plan().usableMib() * MIB)
+            .withArg("protection", protection * MIB).withArg("waiting", waitingWords(judged.plan()))
             .withArg("now", judged.journalBytes())
             .withArg("all", judged.plan().parts().size() * this.sizing.journalMib() * MIB)
             .withArg("parts", judged.plan().parts().size()).withArg("built", judged.built());
@@ -477,8 +483,10 @@ public final class DiskPools {
                     : row == null ? 0L : Objects.requireNonNullElse(row.get(HostDriveModel.SIZE_BYTES), 0L)));
             }
             long partMib = pool.get(DiskPoolModel.PART_MIB);
-            DiskPoolPlanner.Change change = DiskPoolPlanner.replace(DiskPoolPlanner.plan(drives, partMib), drives,
-                order.size(), asked.old(), new DiskPoolPlanner.Drive(asked.with(), size), !swap, partMib);
+            long unitMib = unitOf(pool);
+            DiskPoolPlanner.Change change = DiskPoolPlanner.replace(DiskPoolPlanner.plan(drives, partMib, unitMib),
+                drives, order.size(), asked.old(), new DiskPoolPlanner.Drive(asked.with(), size), !swap, partMib,
+                unitMib);
             if (change.refusal() != null) {
                 refusals.add(change.refusal());
             }
@@ -507,7 +515,7 @@ public final class DiskPools {
         return words(judged.swap() ? "pool_replace_preview_swap" : "pool_replace_preview_rebuild")
             .withArg("name", asked.name()).withArg("old", asked.old()).withArg("with", asked.with())
             .withArg("parts", judged.order().size())
-            .withArg("usable", Objects.requireNonNull(judged.after()).usableGib() * GIB)
+            .withArg("usable", Objects.requireNonNull(judged.after()).usableMib() * MIB)
             .withArg("waiting", waitingWords(judged.after()));
     }
 
@@ -1126,16 +1134,20 @@ public final class DiskPools {
     /**
      * Records a block the watcher mended or could not, newest last, dropping those older than {@link #DAMAGE_KEPT}.
      *
-     * @param file   the file it belongs to, as a path below the pool's mount
-     * @param member the serial of the drive that held it wrong, null when it could not be told
+     * @param file    the file it belongs to, as a path below the pool's mount
+     * @param member  the serial of the drive that held it wrong, null when it could not be told
+     * @param refused why the helper refused to write the mended page, in its own words; null when it was not asked
      */
     static void recordDamage(@NonNull Row pool, @NonNull String file, int part, @Nullable String member,
-                             boolean mended) {
+                             boolean mended, @Nullable String refused) {
         Map<String, Object> entry = new LinkedHashMap<>();
         entry.put("file", file);
         entry.put("part", part);
         entry.put("member", member);
         entry.put("mended", mended);
+        if (refused != null) {
+            entry.put("refused", refused);
+        }
         remember(pool, entry);
     }
 
@@ -1193,7 +1205,7 @@ public final class DiskPools {
             case WAITING -> more.add(words("pool_reserve_waits"));
         }
         Map<String, Integer> mended = new LinkedHashMap<>();
-        Set<String> damaged = new LinkedHashSet<>();
+        Map<String, String> damaged = new LinkedHashMap<>();
         for (Map<String, Object> block : damageOf(pool)) {
             if (block.get("mismatch") instanceof Number sectors) {
                 more.add(words("pool_part_mismatch").withArg("number", ((Number) block.get("part")).intValue())
@@ -1203,15 +1215,17 @@ public final class DiskPools {
             String file = String.valueOf(block.get("file"));
             if (Boolean.TRUE.equals(block.get("mended"))) {
                 mended.merge(file, 1, Integer::sum);
+                // A file mended after it was named damaged (a refused write, its block complained of again) is whole.
+                damaged.remove(file);
             } else {
-                damaged.add(file);
+                damaged.put(file, block.get("refused") == null ? "" : String.valueOf(block.get("refused")));
             }
         }
         mended.forEach((file, count) -> more.add(words("pool_blocks_mended").withArg("count", count)
             .withArg("file", file)));
-        for (String file : damaged) {
-            more.add(words("pool_file_damaged").withArg("file", file));
-        }
+        damaged.forEach((file, refused) -> more.add(refused.isEmpty() ? words("pool_file_damaged")
+            .withArg("file", file) : words("pool_file_damaged_refused").withArg("file", file)
+            .withArg("reason", refused)));
         return more;
     }
 
@@ -1330,6 +1344,12 @@ public final class DiskPools {
                             Blast.log("POOLS: the watcher of", pool.get(DiskPoolModel.NAME), "did not read -",
                                 unread.getMessage());
                         }
+                        try {
+                            this.buildAhead(server, seen, shell);
+                        } catch (RuntimeException unbuilt) {
+                            Blast.log("POOLS: the next part of", pool.get(DiskPoolModel.NAME), "was not built ahead -",
+                                unbuilt.getMessage());
+                        }
                     }
                 } finally {
                     lease.release();
@@ -1338,6 +1358,64 @@ public final class DiskPools {
         } catch (RuntimeException unread) {
             Blast.log("POOLS: could not read the pools of", nameOf(server), "-", unread.getMessage());
         }
+    }
+
+    /**
+     * Builds the next part of a pool its data reaches: two built parts are kept beyond the last one that holds a Btrfs
+     * chunk (design 2.3 B), one part per look, through its own journalled work.
+     *
+     * AIDEV-NOTE: Btrfs's least size (min-dev-size) is where its last chunk ends on the volume, so the volume beyond
+     * it is what the built parts still hold for new chunks. A pool is made with two parts built; without this look it
+     * never offers more than those two, whatever its plan promised.
+     *
+     * @return the part built, null when none was due
+     */
+    @Nullable Integer buildAhead(@NonNull Row server, @NonNull Row pool, @NonNull HostShell shell) {
+        List<Row> parts = partsOf(pool);
+        if (healthOf(parts) != StorageHealth.HEALTHY) {
+            return null;
+        }
+        Row next = null;
+        for (Row part : parts) {
+            if (!Boolean.TRUE.equals(part.get(DiskPoolPartModel.BUILT))) {
+                next = part;
+                break;
+            }
+        }
+        if (next == null) {
+            return null;
+        }
+        PoolMachine machine = read(shell, pool.get(DiskPoolModel.NAME), arraysOf(parts)).machine();
+        if (machine == null || machine.groupSize() == null || machine.filesystemMin() == null) {
+            return null;
+        }
+        long volume = machine.groupSize() - Objects.requireNonNullElse(machine.groupFree(), 0L);
+        List<String> members = membersOf(next);
+        if (!machine.disks().keySet().containsAll(members)) {
+            // A part is never built short of a member from its birth: it waits until its drives are all there.
+            return null;
+        }
+        long partBytes = ((long) next.get(DiskPoolPartModel.HI_MIB) - (long) next.get(DiskPoolPartModel.LO_MIB))
+            * (members.size() - DiskPoolPlanner.PROTECTION) * MIB;
+        if (volume - machine.filesystemMin() >= BUILT_AHEAD * partBytes) {
+            return null;
+        }
+        int number = next.get(DiskPoolPartModel.NUMBER);
+        Map<String, Object> plan = new LinkedHashMap<>();
+        plan.put("part", number);
+        plan.put("members", members);
+        Row journal = Models.get(DiskPoolJournalModel.class).createEmptyRow();
+        journal.set(DiskPoolJournalModel.POOL_ID, pool.get(DiskPoolModel.ID));
+        journal.set(DiskPoolJournalModel.OPERATION, DiskPoolWorks.AHEAD.token());
+        journal.set(DiskPoolJournalModel.PHASE, DiskPoolSteps.Phase.FORWARD.token());
+        journal.set(DiskPoolJournalModel.STEP, DiskPoolKinds.BUILD.token() + ":" + number);
+        journal.set(DiskPoolJournalModel.PLAN, Zenit.DRY.toJson(plan));
+        journal.set(DiskPoolJournalModel.BEFORE, before(machine, members));
+        Models.get(DiskPoolJournalModel.class).save(journal);
+        Blast.log("POOLS: the data of", pool.get(DiskPoolModel.NAME), "on", nameOf(server), "reaches its built parts;"
+            + " building part", number, "ahead");
+        this.forward(new DiskPoolRun(this, server, pool, journal, shell, Progress.NONE, false), DiskPoolWorks.AHEAD);
+        return number;
     }
 
     /**
@@ -1467,8 +1545,9 @@ public final class DiskPools {
     }
 
     /**
-     * @return how a pool stands by its parts as last recorded: faulted when a built part does not run, else by the
-     *         fewest drives any built part may still lose: two healthy, one degraded, none unprotected
+     * @return how a pool stands by its parts as last recorded: faulted when a built part does not run or is short of
+     *         more members than its protection, else by the fewest drives any built part may still lose: two healthy,
+     *         one degraded, none unprotected
      */
     static @NonNull StorageHealth healthOf(@NonNull List<Row> parts) {
         int lost = 0;
@@ -1480,7 +1559,12 @@ public final class DiskPools {
             if (state == null || "inactive".equals(state)) {
                 return StorageHealth.FAULTED;
             }
-            lost = Math.max(lost, Math.max(stateOf(part, "missing").size(), degradedOf(part)));
+            int shortBy = Math.max(stateOf(part, "missing").size(), degradedOf(part));
+            // A part short of more members than its protection serves nothing: its data is gone with them.
+            if (shortBy > DiskPoolPlanner.PROTECTION) {
+                return StorageHealth.FAULTED;
+            }
+            lost = Math.max(lost, shortBy);
         }
         return lost == 0 ? StorageHealth.HEALTHY : lost < DiskPoolPlanner.PROTECTION ? StorageHealth.DEGRADED
             : StorageHealth.UNPROTECTED;
@@ -1510,6 +1594,9 @@ public final class DiskPools {
             if (state == null || "inactive".equals(state)) {
                 stopped.add(part.get(DiskPoolPartModel.NUMBER));
                 continue;
+            }
+            if (Math.max(stateOf(part, "missing").size(), degradedOf(part)) > DiskPoolPlanner.PROTECTION) {
+                stopped.add(part.get(DiskPoolPartModel.NUMBER));
             }
             missing.addAll(stateOf(part, "missing"));
             back.addAll(stateOf(part, "back"));
@@ -1876,10 +1963,11 @@ public final class DiskPools {
         pool.set(DiskPoolModel.NAME, request.name());
         pool.set(DiskPoolModel.MOUNT_POINT, mountOf(request.name()));
         pool.set(DiskPoolModel.STATE, State.MAKING.token());
-        pool.set(DiskPoolModel.PLANNED_BYTES, judged.plan().usableGib() * GIB);
+        pool.set(DiskPoolModel.PLANNED_BYTES, judged.plan().usableMib() * MIB);
         pool.set(DiskPoolModel.BUILT_BYTES, 0L);
         pool.set(DiskPoolModel.PART_MIB, this.sizing.partMib());
         pool.set(DiskPoolModel.JOURNAL_MIB, this.sizing.journalMib());
+        pool.set(DiskPoolModel.UNIT_MIB, this.sizing.unitMib());
         pool.set(DiskPoolModel.READ_AT, now);
         pools.save(pool);
         int poolId = pool.get(DiskPoolModel.ID);
@@ -1889,8 +1977,8 @@ public final class DiskPools {
             Row row = parts.createEmptyRow();
             row.set(DiskPoolPartModel.POOL_ID, poolId);
             row.set(DiskPoolPartModel.NUMBER, part.number());
-            row.set(DiskPoolPartModel.SLICE_LO_GIB, slice.loGib());
-            row.set(DiskPoolPartModel.SLICE_HI_GIB, slice.hiGib());
+            row.set(DiskPoolPartModel.SLICE_LO_MIB, slice.loMib());
+            row.set(DiskPoolPartModel.SLICE_HI_MIB, slice.hiMib());
             row.set(DiskPoolPartModel.LO_MIB, part.loMib());
             row.set(DiskPoolPartModel.HI_MIB, part.hiMib());
             row.set(DiskPoolPartModel.MEMBERS, Zenit.DRY.toJson(part.members()));
@@ -1947,6 +2035,7 @@ public final class DiskPools {
         plan.put("confirmed", request.confirmed());
         plan.put("part_mib", this.sizing.partMib());
         plan.put("journal_mib", this.sizing.journalMib());
+        plan.put("unit_mib", this.sizing.unitMib());
         plan.put("built", judged.built());
         return Zenit.DRY.toJson(plan);
     }
@@ -2021,15 +2110,22 @@ public final class DiskPools {
                 serials.add(serial);
             }
         }
-        return new Planned(DiskPoolPlanner.plan(listed, ((Number) plan.get("part_mib")).longValue()),
+        long unitMib = plan.get("unit_mib") instanceof Number unit ? unit.longValue() : DiskPoolPlanner.UNIT_MIB;
+        return new Planned(DiskPoolPlanner.plan(listed, ((Number) plan.get("part_mib")).longValue(), unitMib),
             List.copyOf(serials), ((Number) plan.get("built")).intValue(),
             ((Number) plan.get("journal_mib")).longValue());
+    }
+
+    /** @return the unit pool {@code pool}'s drives are counted in: a GiB for one made before units were declared */
+    static long unitOf(@NonNull Row pool) {
+        Long unit = pool.get(DiskPoolModel.UNIT_MIB);
+        return unit == null ? DiskPoolPlanner.UNIT_MIB : unit;
     }
 
     static DiskPoolPlanner.@NonNull Slice sliceOf(DiskPoolPlanner.@NonNull Plan plan,
                                                   DiskPoolPlanner.@NonNull Part part) {
         for (DiskPoolPlanner.Slice slice : plan.planned()) {
-            if (slice.loGib() * 1024 <= part.loMib() && part.hiMib() <= slice.hiGib() * 1024) {
+            if (slice.loMib() <= part.loMib() && part.hiMib() <= slice.hiMib()) {
                 return slice;
             }
         }

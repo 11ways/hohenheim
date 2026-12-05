@@ -107,6 +107,11 @@ public class DiskPoolModel extends Model {
     /** When its weekly scrub last started. */
     public static final DateTimeField SCRUBBED_AT = SCHEMA.addField(DateTimeField.builder().name("scrubbed_at")
         .nullable(true).build());
+
+    /** The unit the planner counted its drives in, in MiB: null for a GiB, smaller only for a drill's pool. */
+    public static final LongField UNIT_MIB = SCHEMA.addField(LongField.builder().name("unit_mib").nullable(true)
+        .build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 

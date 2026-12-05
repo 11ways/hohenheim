@@ -61,6 +61,8 @@ import java.util.List;
  * (scrubbed_at, disk_pool_parts.checked_at): six nullable columns; down() drops them first.
  * The one server a watched thing is asked from (lane px-checks2, wave K8, 2026-12-05): watched_things.asked_from, one
  * nullable column (none: every server that can); down() drops it first.
+ * The unit a pool's drives are counted in (lane px-pool3, wave N6, 2026-12-05): disk_pools.unit_mib, one nullable
+ * column (null: a GiB); a part's slice is kept in MiB (slice_lo_mib, slice_hi_mib) so a drill's smaller unit fits.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -171,8 +173,8 @@ public final class M023_KeptDatabases extends HohenheimMigration {
             table.addColumn("pool_id", ColumnType.INTEGER,
                 column -> column.nullable(false).references("disk_pools", "id").onDelete(ForeignKeyAction.CASCADE));
             table.addColumn("number", ColumnType.INTEGER, column -> column.nullable(false));
-            table.addColumn("slice_lo_gib", ColumnType.LONG, column -> column.nullable(false));
-            table.addColumn("slice_hi_gib", ColumnType.LONG, column -> column.nullable(false));
+            table.addColumn("slice_lo_mib", ColumnType.LONG, column -> column.nullable(false));
+            table.addColumn("slice_hi_mib", ColumnType.LONG, column -> column.nullable(false));
             table.addColumn("lo_mib", ColumnType.LONG, column -> column.nullable(false));
             table.addColumn("hi_mib", ColumnType.LONG, column -> column.nullable(false));
             table.addColumn("members", ColumnType.TEXT, column -> column.nullable(false));
@@ -238,10 +240,15 @@ public final class M023_KeptDatabases extends HohenheimMigration {
         // The one server a watched thing is asked from (lane px-checks2, wave K8, 2026-12-05).
         builder.alterTable("watched_things", table -> table.addColumn("asked_from", ColumnType.STRING,
             column -> column.nullable(true).maxLength(100)));
+        // The unit a pool's drives are counted in, smaller than a GiB only for a drill (lane px-pool3, N6).
+        builder.alterTable("disk_pools", table -> table.addColumn("unit_mib", ColumnType.LONG,
+            column -> column.nullable(true)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // The unit a pool's drives are counted in (lane px-pool3, N6).
+        builder.alterTable("disk_pools", table -> table.dropColumn("unit_mib"));
         // The one server a watched thing is asked from (lane px-checks2, wave K8, 2026-12-05).
         builder.alterTable("watched_things", table -> table.dropColumn("asked_from"));
         // A pool's spare reserve, its mended blocks and its checks (lane px-pool2, N4).

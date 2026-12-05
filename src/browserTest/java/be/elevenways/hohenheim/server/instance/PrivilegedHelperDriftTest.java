@@ -94,7 +94,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("13 8bd199129a8df1cca40158e088f899f358378af802a06a4c7428011542d335d0");
+            .isEqualTo("14 2104efe75ebee1462cb707067f6b581fc8b9a76e843e7d7201acfdf026fdd0ce");
 
         // 7. The SMART read is one text: the helper's smart-health arm runs exactly the lines a root controller runs
         //    itself, so the two cannot drift apart (one waking sleeping drives, one dropping smartctl's status).
@@ -128,7 +128,8 @@ class PrivilegedHelperDriftTest {
             assertThat(verb.since()).as("step 9: %s is no newer than the pool's need", verb.token())
                 .isLessThanOrEqualTo(PrivilegedHelper.poolNeeded());
         }
-        assertThat(PrivilegedHelper.poolNeeded()).as("step 9: pool work asks for helper 12").isEqualTo(12);
+        assertThat(PrivilegedHelper.poolNeeded()).as("step 9: pool work asks for helper 14 (the watcher's bounded log)")
+            .isEqualTo(14);
         assertThat(PrivilegedHelper.needed()).as("step 9: a server without a pool is not asked for it")
             .isLessThan(PrivilegedHelper.poolNeeded());
 

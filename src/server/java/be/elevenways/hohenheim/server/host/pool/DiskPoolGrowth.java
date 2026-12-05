@@ -146,18 +146,19 @@ public final class DiskPoolGrowth {
             }
         }
         long partMib = pool.get(DiskPoolModel.PART_MIB);
-        DiskPoolPlanner.Plan before = DiskPoolPlanner.plan(current, partMib);
+        long unitMib = DiskPools.unitOf(pool);
+        DiskPoolPlanner.Plan before = DiskPoolPlanner.plan(current, partMib, unitMib);
         if (added.isEmpty()) {
-            return new Judged(List.copyOf(refusals), pool, null, List.of(), List.of(), 0, before.usableGib()
-                * DiskPools.GIB);
+            return new Judged(List.copyOf(refusals), pool, null, List.of(), List.of(), 0, before.usableMib()
+                * DiskPools.MIB);
         }
-        DiskPoolPlanner.Change change = DiskPoolPlanner.add(before, current, built, added, partMib);
+        DiskPoolPlanner.Change change = DiskPoolPlanner.add(before, current, built, added, partMib, unitMib);
         DiskPoolPlanner.Plan after = change.after();
         if (change.refusal() != null || after == null) {
             refusals.add(Objects.requireNonNullElse(change.refusal(), DiskPools.words("pool_add_none")
                 .withArg("name", asked.name())));
-            return new Judged(List.copyOf(refusals), pool, null, List.of(), List.of(), 0, before.usableGib()
-                * DiskPools.GIB);
+            return new Judged(List.copyOf(refusals), pool, null, List.of(), List.of(), 0, before.usableMib()
+                * DiskPools.MIB);
         }
         // Every part the pool has keeps its place: a new size that cuts through one is refused, never cut in two.
         Map<Integer, Row> byNumber = new LinkedHashMap<>();
@@ -204,7 +205,7 @@ public final class DiskPoolGrowth {
             refusals.addAll(roomFor(asked.name(), machine, shrink));
         }
         return new Judged(List.copyOf(refusals), pool, after, List.copyOf(build), List.copyOf(widen), shrink,
-            before.usableGib() * DiskPools.GIB);
+            before.usableMib() * DiskPools.MIB);
     }
 
     /**
@@ -228,7 +229,7 @@ public final class DiskPoolGrowth {
         DiskPoolPlanner.Plan after = Objects.requireNonNull(judged.after());
         Microcopy words = DiskPools.words("pool_add_preview").withArg("name", asked.name())
             .withArg("drives", String.join(", ", asked.drives())).withArg("now", judged.usableNow())
-            .withArg("usable", after.usableGib() * DiskPools.GIB).withArg("build", judged.build().size())
+            .withArg("usable", after.usableMib() * DiskPools.MIB).withArg("build", judged.build().size())
             .withArg("widen", judged.widen().size()).withArg("waiting", DiskPools.waitingWords(after));
         return judged.shrinkBytes() <= 0 ? words : DiskPools.sentences(List.of(words,
             DiskPools.words("pool_add_preview_shrink").withArg("bytes", judged.shrinkBytes())));
@@ -295,8 +296,8 @@ public final class DiskPoolGrowth {
                 row = partModel.createEmptyRow();
                 row.set(DiskPoolPartModel.POOL_ID, poolId);
                 row.set(DiskPoolPartModel.NUMBER, number);
-                row.set(DiskPoolPartModel.SLICE_LO_GIB, slice.loGib());
-                row.set(DiskPoolPartModel.SLICE_HI_GIB, slice.hiGib());
+                row.set(DiskPoolPartModel.SLICE_LO_MIB, slice.loMib());
+                row.set(DiskPoolPartModel.SLICE_HI_MIB, slice.hiMib());
                 row.set(DiskPoolPartModel.LO_MIB, planned.loMib());
                 row.set(DiskPoolPartModel.HI_MIB, planned.hiMib());
                 row.set(DiskPoolPartModel.BUILT, false);
@@ -327,7 +328,7 @@ public final class DiskPoolGrowth {
         plan.put("build", judged.build());
         plan.put("widen", widen);
         plan.put("grow", after.parts().get(after.parts().size() - 1).number());
-        pool.set(DiskPoolModel.PLANNED_BYTES, after.usableGib() * DiskPools.GIB);
+        pool.set(DiskPoolModel.PLANNED_BYTES, after.usableMib() * DiskPools.MIB);
         Models.get(DiskPoolModel.class).save(pool);
         Models.get(HostDriveModel.class).find().where(HostDriveModel.SERVER_ID.eq(server.get(HostModel.ID)))
             .where(HostDriveModel.SERIAL.in(asked.drives())).assign(HostDriveModel.POOL_ID, poolId)

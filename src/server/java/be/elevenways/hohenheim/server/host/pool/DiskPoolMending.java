@@ -194,7 +194,7 @@ public final class DiskPoolMending {
             }
             // AIDEV-NOTE: the parities agree with a block Btrfs still refuses: they were made around the wrong bytes (a
             // rebuild while it was wrong, E10), so nothing can mend it, and the file is named damaged.
-            DiskPools.recordDamage(pool, file, place.part(), null, false);
+            DiskPools.recordDamage(pool, file, place.part(), null, false, null);
             Blast.log("POOLS: a block of", file, "in", name, "part", place.part(), "is damaged and its parity agrees");
             return false;
         }
@@ -205,17 +205,35 @@ public final class DiskPoolMending {
             && judged.slot() == place.slot()
             && (complaint.expected() == null || StripeRepair.matchesBtrfs(judged.page(), complaint.expected()));
         if (!decided) {
-            DiskPools.recordDamage(pool, file, place.part(), member, false);
+            DiskPools.recordDamage(pool, file, place.part(), member, false, null);
             Blast.log("POOLS: a block of", file, "in", name, "part", place.part(), "is damaged and was not mended:",
                 judged.finding());
             return false;
         }
-        DiskPools.arm(shell, PrivilegedHelper.Verb.POOL_MEND, name, "write", String.valueOf(place.part()), uuid,
-            String.valueOf(place.offset()), String.valueOf(judged.slot()), digestOf(read),
-            Base64.getEncoder().encodeToString(Objects.requireNonNull(judged.page())));
-        DiskPools.recordDamage(pool, file, place.part(), member, true);
+        try {
+            DiskPools.arm(shell, PrivilegedHelper.Verb.POOL_MEND, name, "write", String.valueOf(place.part()), uuid,
+                String.valueOf(place.offset()), String.valueOf(judged.slot()), digestOf(read),
+                Base64.getEncoder().encodeToString(Objects.requireNonNull(judged.page())));
+        } catch (IllegalStateException refused) {
+            // A write the helper refused (the stripe changed meanwhile, another arm held the pool) wrote nothing: the
+            // file is named damaged with the helper's reason, and the next complaint about it is mended again.
+            DiskPools.recordDamage(pool, file, place.part(), member, false, refusalOf(refused));
+            Blast.log("POOLS: the repair of a block of", file, "in", name, "was refused -", refusalOf(refused));
+            return false;
+        }
+        DiskPools.recordDamage(pool, file, place.part(), member, true, null);
         Blast.log("POOLS: mended a block of", file, "in", name, "part", place.part(), "slot", judged.slot());
         return true;
+    }
+
+    /** @return the helper's own reason in a refused arm's message, bounded: never the page it was asked to write */
+    static @NonNull String refusalOf(@NonNull IllegalStateException refused) {
+        String message = Objects.toString(refused.getMessage(), "");
+        int at = message.lastIndexOf("refused: ");
+        // The arm's message is its verb, its arguments (the page among them) and then what the helper said.
+        String reason = message.substring(at < 0 ? message.lastIndexOf(": ") + 2 : at + 9);
+        reason = reason.strip();
+        return reason.length() > 200 ? reason.substring(0, 200) : reason;
     }
 
     /** @return the Btrfs logical address of byte {@code offset} of the file whose extent {@code said} names */

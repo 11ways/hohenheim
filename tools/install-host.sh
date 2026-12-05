@@ -1080,7 +1080,7 @@ MIN_OWNER_UID=100000
 MAX_OWNER_UID=4294967294
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=13
+HELPER_VERSION=14
 
 refuse() {
     printf 'hohenheim-helper: refused: %s\n' "$*" >&2
@@ -2546,10 +2546,19 @@ case "$verb" in
                 if [ "$1" != - ] && journalctl -k -n 0 --no-pager "--after-cursor=$1" >/dev/null 2>&1; then
                     since="--after-cursor=$1"
                 fi
-                journalctl -k --no-pager -o cat --show-cursor "$since" 2>/dev/null \
-                    | awk -v d="(device $dm)" 'index($0, "-- cursor: ") == 1 { print "@@cursor " substr($0, 12); next }
-                        index($0, d) && (index($0, "csum failed") || index($0, "checksum error at logical")) { print }' \
-                    | tail -n 200 || true
+                # From the cursor on, at most 200 complaints a look: the cursor handed back is the last entry read,
+                # never one past a complaint that was not, so a flood is followed over several looks, never dropped.
+                # AIDEV-NOTE: awk reads to the end without an early exit (SIGPIPE under pipefail kills the helper).
+                journalctl -k --no-pager -o json "$since" 2>/dev/null \
+                    | awk -v d="(device $dm)" -v most=200 '
+                        { c = ""; if (match($0, /"__CURSOR":"[^"]*"/)) c = substr($0, RSTART + 12, RLENGTH - 13) }
+                        done { next }
+                        index($0, d) && (index($0, "csum failed") || index($0, "checksum error at logical")) {
+                            if (n >= most) { done = 1; next }
+                            m = ""; if (match($0, /"MESSAGE":"([^"\\]|\\.)*"/)) m = substr($0, RSTART + 11, RLENGTH - 12)
+                            gsub(/\\"/, "\"", m); print m; n++ }
+                        { last = c }
+                        END { if (last != "") print "@@cursor " last }' || true
                 ;;
             file)
                 [ $# -eq 3 ] || usage

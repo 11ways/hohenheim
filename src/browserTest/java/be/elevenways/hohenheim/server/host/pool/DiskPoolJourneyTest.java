@@ -90,7 +90,9 @@ class DiskPoolJourneyTest {
      * 1. The inventory says which drives a pool may erase, by serial or by the controller they hang off, and a drive's
      *    size reads as its label says it. 2. The preview is the plan in words. 3. A making its caller stops is taken
      *    back, its journal written before each step, each array named by the UUID its part row holds. 4. A making
-     *    whose server stops answering keeps its journal. 5. The next contact with a drive gone takes it back.
+     *    whose server stops answering keeps its journal. 5. The next contact with a drive gone takes it back. 6. A pool
+     *    made anew whose files reach the end of its two built parts: each look builds the next part ahead and grows the
+     *    filesystem over it, one a look, until every planned part is built; files that do not reach it build nothing.
      */
     @Test
     void aPoolIsJudgedMadeAndTakenBackByItsJournal() {
@@ -190,6 +192,37 @@ class DiskPoolJourneyTest {
                     .doesNotContain("pool-claim tank D3 release @volume");
                 assertThat(Models.get(DiskPoolModel.class).findByServerId(server.get(HostModel.ID)))
                     .as("step 5: forgotten").isEmpty();
+
+                // 6. Made anew (four parts planned, two built): while its files leave two parts' room nothing is
+                //    built; once they reach the end of the volume each look builds the next part, journalled.
+                Machine fresh = new Machine();
+                new DiskPools(SMALL).make(server, TANK, fresh, DiskPools.Progress.NONE);
+                fresh.calls.clear();
+                new DiskPools(SMALL).observe(server, fresh);
+                assertThat(fresh.calls).as("step 6: room enough, nothing built")
+                    .noneMatch(call -> call.startsWith("pool-part tank make"));
+                fresh.fsMin = fresh.volumeSize;
+                new DiskPools(SMALL).observe(server, fresh);
+                assertThat(fresh.calls).as("step 6: part 3 built and the filesystem grown over it")
+                    .containsSubsequence("pool-journal tank make 3 64 @build:3",
+                        "pool-part tank make 3 U D1 D2 D3 D4 D5 @build:3", "pool-volume tank join 3 U @build:3",
+                        "pool-volume tank extend 3 U @grow:3");
+                fresh.calls.clear();
+                new DiskPools(SMALL).observe(server, fresh);
+                assertThat(fresh.calls).as("step 6: the next look builds part 4: the room is still short of two")
+                    .contains("pool-part tank make 4 U D1 D2 D3 D4 D5 @build:4", "pool-volume tank extend 4 U @grow:4");
+                fresh.calls.clear();
+                new DiskPools(SMALL).observe(server, fresh);
+                assertThat(fresh.calls).as("step 6: every part built, nothing more")
+                    .noneMatch(call -> call.startsWith("pool-part tank make"));
+                Row grown = Models.get(DiskPoolModel.class).findNamed(server.get(HostModel.ID), "tank");
+                assertThat(Models.get(DiskPoolPartModel.class).findByPoolId(grown.get(DiskPoolModel.ID)))
+                    .as("step 6: every part built").allMatch(part -> Boolean.TRUE.equals(part.get(
+                        DiskPoolPartModel.BUILT)));
+                assertThat(Models.get(DiskPoolJournalModel.class).findByPoolId(grown.get(DiskPoolModel.ID)))
+                    .as("step 6: no journal left").isNull();
+                assertThat(grown.get(DiskPoolModel.BUILT_BYTES)).as("step 6: the plan's whole size, 4 parts of 768 MiB")
+                    .isEqualTo(4 * 805306368L);
             } finally {
                 HardDeletes.row(Models.get(HostModel.class), server);
             }
@@ -374,7 +407,7 @@ class DiskPoolJourneyTest {
                 + ", so no disk pool can be made or changed there. Install it with Install what is missing on the page"
                 + " of " + SERVER + "."),
             Arguments.of("a helper older than the pool", TANK, SMALL, PrivilegedHelper.TOO_OLD, "A disk pool needs the"
-                + " privileged helper of version 12 on this server; its page says how to bring it level."));
+                + " privileged helper of version 14 on this server; its page says how to bring it level."));
     }
 
     @ParameterizedTest(name = "{0}")

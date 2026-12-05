@@ -54,9 +54,9 @@ public class DiskPoolPartModel extends Model {
     /** Its number in the volume's order, from 1. */
     public static final IntegerField NUMBER = SCHEMA.addField(IntegerField.builder().name("number").build());
 
-    /** The slice it lies in, in whole GiB of each member. */
-    public static final LongField SLICE_LO_GIB = SCHEMA.addField(LongField.builder().name("slice_lo_gib").build());
-    public static final LongField SLICE_HI_GIB = SCHEMA.addField(LongField.builder().name("slice_hi_gib").build());
+    /** The slice it lies in, in MiB of each member. */
+    public static final LongField SLICE_LO_MIB = SCHEMA.addField(LongField.builder().name("slice_lo_mib").build());
+    public static final LongField SLICE_HI_MIB = SCHEMA.addField(LongField.builder().name("slice_hi_mib").build());
 
     /** Where it starts and ends on each member, in MiB from the start of the pool's space there. */
     public static final LongField LO_MIB = SCHEMA.addField(LongField.builder().name("lo_mib").build());
