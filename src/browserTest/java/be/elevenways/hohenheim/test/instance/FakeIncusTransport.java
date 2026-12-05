@@ -149,6 +149,15 @@ public final class FakeIncusTransport implements IncusTransport {
     /** What {@code GET /1.0/resources} answers (the machine's cards, USB devices, disks), null for no such route. */
     public volatile Map<String, Object> resources;
 
+    /** Every state change asked of the daemon, in order, as "action timeout=N force=B". */
+    public final List<String> stateChanges = new ArrayList<>();
+
+    /** Makes the next graceful stop fail, as the daemon fails one whose guest did not power off within its timeout. */
+    public volatile boolean refuseNextGracefulStop;
+
+    /** How many addresses this daemon minted for a NIC whose definition made it forget its own. */
+    private int mintedMacs;
+
     @Override
     public Http11.Raw exchange(String method, String pathAndQuery, String jsonBody,
                                long timeoutMs) throws IOException {
@@ -406,6 +415,14 @@ public final class FakeIncusTransport implements IncusTransport {
             // the instance's static IPv4 addresses, which an import never validates.
             Map<String, Object> body = parse(jsonBody);
             String name = path.substring("/1.0/instances/".length(), path.length() - "/state".length());
+            this.stateChanges.add(body.get("action") + " timeout=" + ((Number) body.get("timeout")).intValue()
+                + " force=" + body.get("force"));
+            if ("stop".equals(body.get("action")) && !Boolean.TRUE.equals(body.get("force"))
+                    && this.refuseNextGracefulStop) {
+                this.refuseNextGracefulStop = false;
+                return failedAsync("Failed shutting down instance, status is \"Running\": the guest did not power off"
+                    + " in time");
+            }
             String refused = "start".equals(body.get("action")) ? natRefusal(this.instances.get(name)) : null;
             return refused == null ? async() : error(400, refused);
         }
@@ -437,9 +454,10 @@ public final class FakeIncusTransport implements IncusTransport {
                 this.restoresTaken.add(name + "@" + body.get("restore"));
                 return async();
             }
-            Map<String, Object> stored = new LinkedHashMap<>(
-                this.instances.getOrDefault(name, Map.of()));
+            Map<String, Object> before = this.instances.getOrDefault(name, Map.of());
+            Map<String, Object> stored = new LinkedHashMap<>(before);
             stored.putAll(body);
+            keepNicAddress(before, stored);
             this.instances.put(name, stored);
             return async();
         }
@@ -775,6 +793,40 @@ public final class FakeIncusTransport implements IncusTransport {
             }
         }
         return null;
+    }
+
+    /**
+     * eth0's address as the daemon keeps it across a definition write (measured on daystrom 2026-12-05, Incus 7.3): a
+     * pinned {@code hwaddr} empties {@code volatile.eth0.hwaddr}; a NIC whose type changed while the daemon held an
+     * address for it, or whose pin was dropped, gets a freshly minted one.
+     *
+     * AIDEV-NOTE: the fake mints no address at create, so a step that needs one sets volatile.eth0.hwaddr itself and
+     * every other journey's definitions stay as they were.
+     */
+    @SuppressWarnings("unchecked")
+    private void keepNicAddress(Map<String, Object> before, Map<String, Object> after) {
+        if (!(after.get("config") instanceof Map<?, ?> written) || !(after.get("devices") instanceof Map<?, ?> devices)) {
+            return;
+        }
+        String key = "volatile.eth0.hwaddr";
+        Map<String, Object> config = new LinkedHashMap<>((Map<String, Object>) written);
+        Object was = before.get("devices") instanceof Map<?, ?> old ? old.get("eth0") : null;
+        Object now = devices.get("eth0");
+        if (now instanceof Map<?, ?> nic && nic.get("hwaddr") instanceof String pin && !pin.isBlank()) {
+            config.remove(key);
+        } else if (was instanceof Map<?, ?> old && now instanceof Map<?, ?> nic
+                && ((old.get("hwaddr") instanceof String pinned && !pinned.isBlank())
+                    || (config.containsKey(key) && !nicType(old).equals(nicType(nic))))) {
+            config.put(key, String.format("10:66:6a:00:00:%02x", ++this.mintedMacs));
+        } else {
+            return;
+        }
+        after.put("config", config);
+    }
+
+    /** @return the NIC's type as the daemon derives it: its own nictype, bridged on a managed network */
+    private static String nicType(Map<?, ?> nic) {
+        return nic.get("nictype") instanceof String type ? type : nic.containsKey("network") ? "bridged" : "";
     }
 
     @Override

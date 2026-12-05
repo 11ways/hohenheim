@@ -15,7 +15,9 @@ import java.util.Map;
  * AIDEV-NOTE: a guest carried over from Proxmox keeps its address because the LAN router reserves it by MAC, so the
  * value is taken as the operator types it (Proxmox's own {@code BC:24:11} prefix is a real vendor prefix, not a
  * locally administered one) and only refused when no network card could carry it: not six hexadecimal pairs, a
- * multicast address (the first octet's lowest bit) or all zeros. Left empty, the daemon mints one and keeps it.
+ * multicast address (the first octet's lowest bit) or all zeros. Left empty, the daemon mints one and the driver
+ * pins it on every later rewrite of the card; emptied, the guest keeps the address it has (the driver's
+ * {@code IncusDefinitions.applyMacAddress} says why).
  *
  * @author Jelle De Loecker
  * @since  0.10.0

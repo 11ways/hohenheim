@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusNetworkPolicy;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.zenit.common.text.Texts;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -94,18 +95,40 @@ public final class IncusDefinitions {
     static final String HWADDR_KEY = "hwaddr";
 
     /**
-     * Pin the declared hardware address on the main NIC's device; one without a declared address keeps what the
-     * daemon minted for it.
+     * Pin the main NIC's hardware address on its device: the declared one, else the one the NIC holds now, so every
+     * rewrite of eth0 keeps the guest's address.
      *
-     * AIDEV-NOTE: an undeclared address is left OFF the device, never copied from {@code volatile.eth0.hwaddr}: the
-     * daemon keeps that volatile key across every converge (they are never managed keys) and a device without
-     * {@code hwaddr} reads it, so the guest keeps its address. Measured on daystrom 2026-12-04: a device-pinned
-     * address leaves the volatile key empty, so clearing the setting lets the daemon mint a fresh one.
+     * AIDEV-NOTE: measured on daystrom 2026-12-05 (Incus 7.3, a VM and a container): a rewrite of eth0 that keeps its
+     * NIC type keeps {@code volatile.eth0.hwaddr}, but one that changes it (the managed bridge of a hidden guest to the
+     * macvlan of a guest on the local network, and back) clears it and the daemon mints a new address, as does
+     * dropping a device-pinned {@code hwaddr}. A pinned address leaves the volatile key empty and survives every
+     * change of type. So the address is read back before each rewrite ({@link #heldMacAddress}) and pinned: an app
+     * made before this keeps the address it has at its next deploy. A cleared operator address therefore stays the
+     * guest's address; a copy and an import carry no held address (their eth0 is fresh, their volatile keys the
+     * daemon minted or stripped; measured the same day, a copy holds a volatile address of its own, not
+     * its source's), so they never share one.
+     *
+     * @param held the address eth0 holds now, null for a NIC not made yet
      */
-    static void applyMacAddress(@NonNull InstanceSpec spec, @NonNull Map<String, Object> nic) {
-        if (spec.macAddress() != null) {
-            nic.put(HWADDR_KEY, spec.macAddress());
+    static void applyMacAddress(@NonNull InstanceSpec spec, @NonNull Map<String, Object> nic, @Nullable String held) {
+        String address = spec.macAddress() != null ? spec.macAddress() : held;
+        if (address != null) {
+            nic.put(HWADDR_KEY, address);
         }
+    }
+
+    /**
+     * @param config  the definition's config, where the daemon keeps the address it minted
+     * @param devices the definition's devices as the daemon holds them
+     * @return the address the main NIC holds now: pinned on its device, else minted by the daemon; null for none
+     */
+    static @Nullable String heldMacAddress(@NonNull Map<String, Object> config, @NonNull Map<String, Object> devices) {
+        Object pinned = devices.get(IncusNetworkPolicy.NIC) instanceof Map<?, ?> nic ? nic.get(HWADDR_KEY) : null;
+        String address = pinned instanceof String text ? Texts.trimmedOrNull(text) : null;
+        if (address == null && config.get("volatile." + IncusNetworkPolicy.NIC + ".hwaddr") instanceof String minted) {
+            address = Texts.trimmedOrNull(minted);
+        }
+        return address;
     }
 
     /** The memory ceiling's config key. */

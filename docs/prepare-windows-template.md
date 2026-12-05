@@ -60,6 +60,30 @@ did not fit daystrom's disk and is repeated on the machine that reported the gap
    machine restarts to take it (the root disk's bus changes only while it is stopped), and Windows boots
    from the virtio disk with the drivers step 5 put in. Do not switch before step 5: Windows without the
    virtio storage driver does not find its own disk.
+7. Switch off Fast Startup inside Windows, in an administrator's command prompt: `powercfg /hibernate off`
+   (Fast Startup saves the kernel session into the hibernation file, so without hibernation there is none), or
+   untick "Turn on fast startup" under Control Panel, Power Options, "Choose what the power buttons do". Do it
+   before the first change of `network_mode`, `guest_drivers` or `tpm`, and in a template before step 6's
+   sysprep, so every machine made from it boots cold.
+
+Why step 7. Hohenheim's restart of a virtual machine, and the restart a changed `network_mode`, `guest_drivers`
+or `tpm` asks, is a shut down through the power button followed by a NEW machine process: measured on daystrom
+2026-12-05 (Incus 7.3, `qemu.qmp.log` of the machine), the stop sends `system_powerdown`, waits for the guest to
+power off, then `quit`; the start is a new QEMU process (a new pid), so the new hardware is there. A forced stop
+(`incus stop --force`, and Hohenheim's own stop once the guest did not power off within its stop grace, 30 seconds
+unless the template sets `stop_grace_seconds`) sends `quit` at once: a power cut. A reboot asked INSIDE the guest
+keeps the same QEMU process (same pid, a new boot time), so it never takes a changed setting. With Fast Startup on,
+Windows answers the power button by logging everyone off and hibernating its kernel, and its next start resumes
+that kernel instead of booting it (Microsoft, "Fast startup causes hibernation or shutdown to fail", KB 3211190:
+"When Fast Startup is enabled and a user shuts down the computer, all sessions are logged off, and the computer
+enters hibernation"; "The Fast Startup setting doesn't apply to Restart"). The machine is new, the Windows inside
+is not: its boot time stays, and it may keep the state of hardware it had (on lambik 2026-12-05 a network card
+whose address had changed stayed unreachable until it was restarted inside). The host cannot see which happened:
+there is no Incus agent in Windows, so the panel says that the machine was shut down and started again, and that a
+system with Fast Startup resumes instead. A restart from inside Windows (Start, Restart, or `shutdown /r /t 0`)
+always boots cold, but on the machine process it already has. The network card keeps its hardware address through
+every such change: Hohenheim pins the address the card has on its definition before rewriting it.
+
 
 What Incus decides here, measured on daystrom (Incus 7.3; Incus's disk device reference names `io.bus`
 as `nvme`, `virtio-blk`, `virtio-scsi` (the default) or `usb`, API extensions `disk_io_bus` and

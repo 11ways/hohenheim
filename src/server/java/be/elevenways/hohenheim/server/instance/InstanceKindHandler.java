@@ -696,4 +696,15 @@ public interface InstanceKindHandler extends InstanceKindInfo {
      */
     default void awaitServing(int instanceId) throws IOException {
     }
+
+    /** The plain words of a restart that returned, its app's name as {@code name}. */
+    Microcopy RESTARTED = HohenheimMicrocopy.INSTANCE.of("restarted_toast");
+
+    /**
+     * What a person reads once a restart of an app of this kind returned, its name as {@code name}: the restart in
+     * the words of what the host did, never a promise about the system inside that the host cannot see.
+     */
+    default @NonNull Microcopy restarted() {
+        return RESTARTED;
+    }
 }

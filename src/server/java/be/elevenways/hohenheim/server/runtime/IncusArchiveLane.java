@@ -230,7 +230,7 @@ final class IncusArchiveLane {
         this.incus.editInstance(spec.handle(), (config, devices) -> {
             reidentify.apply(config, devices);
             IncusDefinitions.stampNetworkMode(spec, config);
-            this.runtime.applyNetworkDevices(spec, devices);
+            this.runtime.applyNetworkDevices(spec, config, devices);
             // A device of the server the backup's machine held stays with its holder: the new app starts without it.
             IncusDeviceLane.dropServerDevices(devices);
         });
@@ -533,7 +533,7 @@ final class IncusArchiveLane {
             devices.put(disk.device(), repointed);
         }
         Map<String, Object> network = new LinkedHashMap<>();
-        this.runtime.applyNetworkDevices(spec, network);
+        this.runtime.applyNetworkDevices(spec, Map.of(), network);
         devices.put(IncusNetworkPolicy.NIC, network.get(IncusNetworkPolicy.NIC));
         devices.putAll(IncusDefinitions.bindDevices(spec));
         Map<String, Object> config = new LinkedHashMap<>();
@@ -543,7 +543,7 @@ final class IncusArchiveLane {
         // The source's proxies and folders ride along under their own names: rewritten as a converge writes them.
         this.incus.editInstance(spec.handle(), (current, definition) -> {
             IncusDefinitions.stampNetworkMode(spec, current);
-            this.runtime.applyNetworkDevices(spec, definition);
+            this.runtime.applyNetworkDevices(spec, current, definition);
             definition.keySet().removeIf(IncusDefinitions::isBindDevice);
             definition.putAll(IncusDefinitions.bindDevices(spec));
             // A device of the server the source holds stays its own: the copy starts without it.

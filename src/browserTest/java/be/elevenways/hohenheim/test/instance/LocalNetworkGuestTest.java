@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test.instance;
 
+import be.elevenways.hohenheim.instance.GuestDrivers;
 import be.elevenways.hohenheim.instance.GuestMacAddress;
 import be.elevenways.hohenheim.instance.GuestNetworkMode;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -38,6 +39,7 @@ import be.elevenways.zenit.common.validation.Violations;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -55,7 +57,8 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * {@code lan_parent} (macvlan beside a physical uplink, bridged onto a bridge) with no ACL and the fixed MAC address
  * it declares, every extra NIC stays isolated, the kernel verifier judges only the isolated NICs, an import takes the
  * destination's parent, published ports are refused, and only an operator chooses the mode or a MAC address, which
- * no two machines share.
+ * no two machines share; and the address a machine's card has stays
+ * through every rewrite of the card, while its restart is a shut down through the power button and a new start.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -323,15 +326,82 @@ class LocalNetworkGuestTest extends HohenheimTestBase {
             .isEqualTo("bc:24:11:5a:00:03");
         assertThat(hiddenNic.get(IncusNetworkPolicy.ACLS_KEY)).as("step 8: behind the isolation ACL")
             .isEqualTo(IncusNetworkPolicy.aclName());
+    }
 
-        // 9. Without a declared address nothing pins eth0, and the address the daemon minted stays: a converge
-        //    rewrites eth0 wholesale but never touches the volatile key it reads its address from.
-        configOf(daemon, machine.handle()).put("volatile.eth0.hwaddr", "10:66:6a:00:00:09");
-        incus.create(machine);
-        Map<?, ?> unpinned = (Map<?, ?>) devicesOf(daemon, machine.handle()).get(IncusNetworkPolicy.NIC);
-        assertThat(unpinned.containsKey("hwaddr")).as("step 9: no address on the device").isFalse();
-        assertThat(configOf(daemon, machine.handle())).as("step 9: the minted address stays")
-            .containsEntry("volatile.eth0.hwaddr", "10:66:6a:00:00:09");
+    @Test
+    void aMachineKeepsItsCardsAddressThroughEveryRewriteAndItsRestartIsAPowerButtonThenANewStart() throws Exception {
+        FakeIncusTransport daemon = daemonWith("enp6s0", "physical", false, "up");
+        IncusInstanceRuntime incus = runtime(daemon, "enp6s0");
+        String handle = PREFIX + "win";
+        String minted = "10:66:6a:d9:c2:10";
+
+        // 1. Lambik's Windows machine, hidden behind its host, standard hardware: its first deploy writes no address,
+        //    and the daemon picks one (set here: the fake mints none at create).
+        incus.create(vmSpec(handle, GuestNetworkMode.HIDDEN, GuestDrivers.STANDARD, null));
+        assertThat(((Map<?, ?>) devicesOf(daemon, handle).get(IncusNetworkPolicy.NIC)).containsKey("hwaddr"))
+            .as("step 1: no address written at create").isFalse();
+        configOf(daemon, handle).put("volatile.eth0.hwaddr", minted);
+
+        // 2. Every later rewrite of its card carries that address and the daemon holds no other: a second deploy, the
+        //    move onto the local network (a macvlan card, whose change of type makes the daemon forget an address it
+        //    minted), its drivers changed, deployed once more, and hidden again.
+        Map<String, InstanceSpec> rewrites = new LinkedHashMap<>();
+        rewrites.put("a second deploy", vmSpec(handle, GuestNetworkMode.HIDDEN, GuestDrivers.STANDARD, null));
+        rewrites.put("on the local network", vmSpec(handle, GuestNetworkMode.LOCAL_NETWORK, GuestDrivers.STANDARD,
+            null));
+        rewrites.put("its drivers changed", vmSpec(handle, GuestNetworkMode.LOCAL_NETWORK, GuestDrivers.VIRTIO, null));
+        rewrites.put("deployed again", vmSpec(handle, GuestNetworkMode.LOCAL_NETWORK, GuestDrivers.VIRTIO, null));
+        rewrites.put("hidden again", vmSpec(handle, GuestNetworkMode.HIDDEN, GuestDrivers.VIRTIO, null));
+        rewrites.forEach((rewrite, spec) -> {
+            try {
+                incus.create(spec);
+            } catch (IOException refused) {
+                throw new AssertionError("step 2: " + rewrite + " was refused", refused);
+            }
+            Map<?, ?> nic = (Map<?, ?>) devicesOf(daemon, handle).get(IncusNetworkPolicy.NIC);
+            assertThat(nic.get("hwaddr")).as("step 2: %s keeps the address", rewrite).isEqualTo(minted);
+            assertThat(configOf(daemon, handle)).as("step 2: %s leaves the daemon no other", rewrite)
+                .doesNotContainKey("volatile.eth0.hwaddr");
+        });
+        assertThat(((Map<?, ?>) devicesOf(daemon, handle).get(IncusNetworkPolicy.NIC)).get("network"))
+            .as("step 2: and it is hidden again on the managed bridge").isEqualTo("incusbr0");
+
+        // 3. An operator's own address wins over the one the card has; emptied again, the card keeps it.
+        incus.create(vmSpec(handle, GuestNetworkMode.LOCAL_NETWORK, GuestDrivers.VIRTIO, "bc:24:11:5a:00:09"));
+        assertThat(((Map<?, ?>) devicesOf(daemon, handle).get(IncusNetworkPolicy.NIC)).get("hwaddr"))
+            .as("step 3: the operator's address").isEqualTo("bc:24:11:5a:00:09");
+        incus.create(vmSpec(handle, GuestNetworkMode.HIDDEN, GuestDrivers.VIRTIO, null));
+        assertThat(((Map<?, ?>) devicesOf(daemon, handle).get(IncusNetworkPolicy.NIC)).get("hwaddr"))
+            .as("step 3: emptied, the card keeps it").isEqualTo("bc:24:11:5a:00:09");
+
+        // 4. A system container loses its address the same way and keeps it the same way.
+        IncusInstanceRuntime lxc = new IncusInstanceRuntime(new IncusClient(daemon), Egress.OPEN,
+            IncusWorkloadType.CONTAINER, null, "enp6s0");
+        InstanceSpec hiddenContainer = InstanceSpec.builder(PREFIX + "ct", "debian/12", ResourceLimits.none(),
+            new ContainerHardening.Profile("fake", List.of()), OwnerLabels.of(InstanceModel.MODEL_ID, 4715)).build();
+        lxc.create(hiddenContainer);
+        configOf(daemon, hiddenContainer.handle()).put("volatile.eth0.hwaddr", "10:66:6a:5d:06:32");
+        lxc.create(InstanceSpec.builder(PREFIX + "ct", "debian/12", ResourceLimits.none(),
+                new ContainerHardening.Profile("fake", List.of()), OwnerLabels.of(InstanceModel.MODEL_ID, 4715))
+            .networkMode(GuestNetworkMode.LOCAL_NETWORK).build());
+        assertThat(((Map<?, ?>) devicesOf(daemon, hiddenContainer.handle()).get(IncusNetworkPolicy.NIC)).get("hwaddr"))
+            .as("step 4: the container on the local network keeps its address").isEqualTo("10:66:6a:5d:06:32");
+
+        // 5. A restart is the halt, the rewrite and a new start: the halt asks the guest to power off within its
+        //    grace (a power button, never a power cut) and the start makes a new machine; a guest that did not power
+        //    off in time is stopped by force only then.
+        daemon.instanceStatus = "Running";
+        daemon.stateChanges.clear();
+        incus.stop(handle, 30);
+        incus.create(vmSpec(handle, GuestNetworkMode.LOCAL_NETWORK, GuestDrivers.VIRTIO, null));
+        incus.start(handle);
+        assertThat(daemon.stateChanges).as("step 5: the restart's requests, in order")
+            .containsExactly("stop timeout=30 force=false", "start timeout=-1 force=false");
+        daemon.stateChanges.clear();
+        daemon.refuseNextGracefulStop = true;
+        incus.stop(handle, 30);
+        assertThat(daemon.stateChanges).as("step 5: forced only after the graceful stop failed")
+            .containsExactly("stop timeout=30 force=false", "stop timeout=30 force=true");
     }
 
     @Test
@@ -479,6 +549,12 @@ class LocalNetworkGuestTest extends HohenheimTestBase {
     private static IncusInstanceRuntime runtime(FakeIncusTransport daemon, String lanParent) {
         return new IncusInstanceRuntime(new IncusClient(daemon), Egress.OPEN, IncusWorkloadType.VIRTUAL_MACHINE,
             null, lanParent);
+    }
+
+    private static InstanceSpec vmSpec(String handle, GuestNetworkMode mode, GuestDrivers drivers, String mac) {
+        return InstanceSpec.builder(handle, "debian/12/cloud", ResourceLimits.none(),
+                new ContainerHardening.Profile("fake", List.of()), OwnerLabels.of(InstanceModel.MODEL_ID, 4716))
+            .networkMode(mode).guestDrivers(drivers).macAddress(mac).build();
     }
 
     private static InstanceSpec lanSpec(String handle, Integer limitMbit) {

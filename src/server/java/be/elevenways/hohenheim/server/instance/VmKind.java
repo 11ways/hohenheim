@@ -505,4 +505,17 @@ public final class VmKind implements InstanceKindHandler {
                 .withArg("image", image));
         }
     }
+
+    /**
+     * A machine's restart asks its system to shut down through the power button and starts the machine anew.
+     *
+     * AIDEV-NOTE: measured on daystrom 2026-12-05 (Incus 7.3): Hohenheim's stop sends QMP system_powerdown and, once
+     * the guest powered off, quit; the start is a new QEMU process, so a setting that waits for a restart takes
+     * effect. Whether the system inside starts anew is the guest's: Windows with Fast Startup hibernates its kernel at
+     * that shut down and resumes it, which the host cannot see without an agent in the guest, so the words say so.
+     */
+    @Override
+    public @NonNull Microcopy restarted() {
+        return HohenheimMicrocopy.INSTANCE.of("restarted_toast_machine");
+    }
 }

@@ -11666,6 +11666,10 @@
     "text": "{$name} was restarted",
     "scope": "instance"
   },
+  "restarted_toast_machine": {
+    "text": "{$name} was shut down and started again. A system that hibernates when it shuts down, as Windows does with Fast Startup on, resumes where it was instead of starting anew.",
+    "scope": "instance"
+  },
   "install_error": {
     "text": "Install error",
     "scope": "instance_overview"
@@ -19918,7 +19922,7 @@
     },
     {
       "scope": "help",
-      "text": "The fixed hardware address of its network card, such as BC:24:11:12:34:56. Keep the address a guest had on Proxmox and the router's address reservation for it keeps working. Leave it empty and its host picks one and keeps it. Changing it on a running machine restarts it."
+      "text": "The fixed hardware address of its network card, such as BC:24:11:12:34:56. Keep the address a guest had on Proxmox and the router's address reservation for it keeps working. Leave it empty and its host picks one and keeps it, through every change of network mode or drivers; emptied, the machine keeps the address it has. Changing it on a running machine restarts it."
     }
   ],
   "nesting": [
@@ -20951,7 +20955,7 @@
   "mcp_code_deploy": {"text": "The app or stack to deploy.", "scope": "hohenheim"},
   "mcp_tool_roll_back": {"text": "Puts back the release that served before the one serving now, without rebuilding, of an application or static site (AP12), or of an address (S20) running one (administrators). A failed deploy never served: the one before it still serves, and roll back goes one further back. Refused when nothing earlier is kept, or for other kinds. The pre-deploy command never runs: a database stays as the newer release left it. A stack (ST2) is queued back to its last good configuration. An app or address answers a RUN code for run_read; with drop an app's kept release is removed instead.", "scope": "hohenheim"},
   "mcp_code_roll_back": {"text": "The app, stack or address to roll back.", "scope": "hohenheim"},
-  "mcp_tool_power": {"text": "Starts, stops or restarts an app (AP12), or stops a stack (ST2). An app's start brings it up as a deploy does; stop keeps its data, volumes and ports. An application's restart (or start) runs the release it serves again, without rebuilding or its pre-deploy command, unless its source or settings changed since: then it becomes a new release that runs the command. A stack only stops, dependents first, volumes kept; deploy starts it. A database server (DE3) or a dedicated database (DB4) of this Hohenheim is started, stopped or restarted as an app is: a start or restart answers once it serves, a restart of one that still keeps its data as a Docker named volume is refused before anything stops, and a stop says which databases and apps cannot reach it until it starts again. It runs while the call waits, with no run to follow. Answers the state afterwards. A server (SR3) only restarts, as its page asks it: an administrator's act through its privileged helper, ten seconds on, answering the apps that stop and the order they come back in before the machine goes.", "scope": "hohenheim"},
+  "mcp_tool_power": {"text": "Starts, stops or restarts an app (AP12), or stops a stack (ST2). An app's start brings it up as a deploy does; stop keeps its data, volumes and ports. An application's restart (or start) runs the release it serves again, without rebuilding or its pre-deploy command, unless its source or settings changed since: then it becomes a new release that runs the command. A stack only stops, dependents first, volumes kept; deploy starts it. A database server (DE3) or a dedicated database (DB4) of this Hohenheim is started, stopped or restarted as an app is: a start or restart answers once it serves, a restart of one that still keeps its data as a Docker named volume is refused before anything stops, and a stop says which databases and apps cannot reach it until it starts again. It runs while the call waits, with no run to follow. Answers the state afterwards. A virtual machine's restart asks its system to shut down through the power button and starts the machine anew, so a changed setting takes effect; a Windows with Fast Startup on resumes its system instead of starting it anew, which the answer cannot see. A server (SR3) only restarts, as its page asks it: an administrator's act through its privileged helper, ten seconds on, answering the apps that stop and the order they come back in before the machine goes.", "scope": "hohenheim"},
   "mcp_code_power": {"text": "The app, stack, database server or dedicated database to start, stop or restart, or the server to restart.", "scope": "hohenheim"},
   "mcp_action": {"text": "Whether to start, stop or restart; an app, database server or database already in the asked state is left as it is (nothing restarts or is made again), and the answer says it already is so.", "scope": "hohenheim"},
   "mcp_tool_back_up": {"text": "Takes a backup now. An app (AP12) has its volumes copied in the background, as a run, its folders read from one snapshot instant at which the app is held still as its kind or game package says (its saving paused, or stopped for that instant only), to the backup target chosen in its settings; refused without one, or for an app built from a repository. A database (DB12, administrators only) is dumped in the background to this Hohenheim's database backup target, as a run. How many are kept is one Backups setting for every app. Answers at once with the code of its run (RUN12), which run_read follows until it says the backup or dump it made.", "scope": "hohenheim"},

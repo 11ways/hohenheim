@@ -161,7 +161,7 @@ final class InstanceActions {
      */
     private static @NonNull PanelAction<Row> restartAction(boolean delegated) {
         return PanelAction.<Row, InstanceOperations.PowerResult>places(InstanceOperations.RESTART, ActionPlacement.ROW,
-                (request, result) -> CmsActionResult.refreshWithToast(HohenheimMicrocopy.INSTANCE.of("restarted_toast")
+                (request, result) -> CmsActionResult.refreshWithToast(restartedWords(request.subject())
                     .withArg("name", request.subject().get(InstanceModel.NAME))))
             .label(HohenheimMicrocopy.INSTANCE.of("restart"))
             .icon(Icon.of("rotate-right"))
@@ -173,6 +173,12 @@ final class InstanceActions {
             .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.INSTANCE.of("restart"),
                 HohenheimMicrocopy.INSTANCE.of("restart_confirm"), ActionStyle.DEFAULT))
             .build();
+    }
+
+    /** @return the restart's words its kind declares, the plain ones for a kind no handler knows */
+    private static @NonNull Microcopy restartedWords(@NonNull Row row) {
+        InstanceKindHandler handler = InstanceKinds.handlerOf(row);
+        return handler == null ? InstanceKindHandler.RESTARTED : handler.restarted();
     }
 
     /** @return whether no person powers this record: a kind only machinery makes, or one being destroyed */

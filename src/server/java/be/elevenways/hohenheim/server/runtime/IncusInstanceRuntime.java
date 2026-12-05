@@ -332,7 +332,7 @@ public final class IncusInstanceRuntime
         // The isolating NIC override is in the CREATE body: there is no instant at which
         // an instance of ours exists on the bridge without it. So are its published ports' proxies.
         Map<String, Object> devices = new LinkedHashMap<>();
-        applyNetworkDevices(spec, devices);
+        applyNetworkDevices(spec, config, devices);
         // The root quota rides the CREATE body too: the daemon sizes the volume while it
         // makes it, so the workload never exists at an unquotaed size. (A VM whose
         // declared size is under the image's own volume is refused by the daemon here,
@@ -574,7 +574,7 @@ public final class IncusInstanceRuntime
             IncusDefinitions.applyManagedConfig(spec, this.type, config);
             // The isolating NIC override is (re)written every converge: a reboot or an
             // operator edit that dropped it is repaired here, not silently tolerated.
-            applyNetworkDevices(spec, devices);
+            applyNetworkDevices(spec, config, devices);
             devices.keySet().removeIf(IncusDefinitions::isBindDevice);
             devices.putAll(IncusDefinitions.bindDevices(spec));
             devices.remove(IncusDefinitions.TPM_DEVICE);
@@ -590,22 +590,27 @@ public final class IncusInstanceRuntime
      *
      * AIDEV-NOTE: eth0 is written WHOLESALE (that is what repairs a dropped ACL), so the pinned address must be part
      * of this map or the next converge erases it; the address the NIC already carries is kept, so a redeploy never
-     * moves it. See {@link IncusPublishedPorts} for why NAT mode needs the pin.
+     * moves it. See {@link IncusPublishedPorts} for why NAT mode needs the pin. So is its hardware address
+     * ({@link IncusDefinitions#applyMacAddress}): read off the definition BEFORE eth0 is replaced, since a change of
+     * mode replaces its NIC type and the daemon then forgets the address it minted.
      *
+     * @param config  the definition's config, where the daemon keeps the address it minted (empty for a new one)
      * @param devices the definition's devices, eth0 as the daemon holds it when there is one
      */
-    void applyNetworkDevices(@NonNull InstanceSpec spec, @NonNull Map<String, Object> devices) throws IOException {
+    void applyNetworkDevices(@NonNull InstanceSpec spec, @NonNull Map<String, Object> config,
+                             @NonNull Map<String, Object> devices) throws IOException {
+        String held = IncusDefinitions.heldMacAddress(config, devices);
         if (!spec.networkMode().carriesIsolationAcl()) {
             requireNothingPublished(spec);
             Map<String, Object> nic = lan(spec).device(spec.networkLimitMbit());
-            IncusDefinitions.applyMacAddress(spec, nic);
+            IncusDefinitions.applyMacAddress(spec, nic, held);
             devices.put(IncusNetworkPolicy.NIC, nic);
             IncusPublishedPorts.apply(spec, null, devices);
             return;
         }
         String network = IncusDefinitions.managedNetworkName(this.incus);
         Map<String, Object> nic = this.policy.nicDevice(network, this.egress, spec.networkLimitMbit());
-        IncusDefinitions.applyMacAddress(spec, nic);
+        IncusDefinitions.applyMacAddress(spec, nic, held);
         String guest = spec.publications().isEmpty() ? null
             : IncusPublishedPorts.guestAddress(this.incus, network, spec.handle(), devices.get(IncusNetworkPolicy.NIC));
         if (guest != null) {
@@ -639,7 +644,7 @@ public final class IncusInstanceRuntime
             nic.putAll(IncusPublishedPorts.importedNic(spec.publications().isEmpty() ? null
                 : IncusPublishedPorts.guestAddress(this.incus, network, spec.handle(), null)));
         }
-        IncusDefinitions.applyMacAddress(spec, device);
+        IncusDefinitions.applyMacAddress(spec, device, null);
         // An address the export pinned and this spec does not declare is unset: the source may still hold it.
         nic.put(IncusDefinitions.HWADDR_KEY, "");
         device.forEach((key, value) -> {

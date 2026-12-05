@@ -10,17 +10,22 @@ import be.elevenways.hohenheim.server.game.GamePackage;
 import be.elevenways.hohenheim.server.instance.GitSourceLane;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.SnapshotPause;
+import be.elevenways.hohenheim.server.instance.HostPreparation;
+import be.elevenways.hohenheim.server.instance.ImportedSettings;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
+import be.elevenways.hohenheim.server.runtime.SpecFeature;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Schema;
 import be.elevenways.zenit.common.ui.BadgeColor;
 import be.elevenways.zenit.common.ui.Icon;
+import be.elevenways.zenit.common.security.AccessContext;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -157,4 +162,38 @@ public abstract class ForwardingKindHandler implements InstanceKindHandler {
 
     @Override public boolean keepsOwnDisk() { return this.real.keepsOwnDisk(); }
     @Override public @NonNull StorageNeed storageNeed() { return this.real.storageNeed(); }
+    @Override public @NonNull Microcopy restarted() { return this.real.restarted(); }
+
+    @Override
+    public boolean deliversAnywhere(@NonNull SpecFeature feature) {
+        return this.real.deliversAnywhere(feature);
+    }
+
+    @Override
+    public @Nullable Object restartBound(@NonNull Map<String, Object> settings) {
+        return this.real.restartBound(settings);
+    }
+
+    @Override
+    public @NonNull List<ProgramNeed> programsNeeded(@NonNull Map<String, Object> settings) {
+        return this.real.programsNeeded(settings);
+    }
+
+    @Override
+    public @NonNull ImportedSettings takeOverImported(@NonNull String serverName,
+                                                      @NonNull Map<String, Object> settings,
+                                                      @NonNull AccessContext caller) {
+        return this.real.takeOverImported(serverName, settings, caller);
+    }
+
+    @Override
+    public @Nullable HostPreparation missingImageOn(@NonNull String serverName, @NonNull Map<String, Object> settings,
+                                                    @Nullable Row runtimeImage) {
+        return this.real.missingImageOn(serverName, settings, runtimeImage);
+    }
+
+    @Override
+    public void awaitServing(int instanceId) throws IOException {
+        this.real.awaitServing(instanceId);
+    }
 }

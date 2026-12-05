@@ -169,16 +169,17 @@ class IncusGuestOptionsLiveTest {
                 Poll.until("eth0 up with " + SECOND_MAC, Duration.ofSeconds(60), POLL_INTERVAL,
                     () -> execQuietly(handle, "ip -br link show eth0").matches("(?s).*UP.*" + SECOND_MAC + ".*"));
 
-                // 5. The address cleared: the daemon mints one at the restart, and a converge after keeps it.
+                // 5. The address cleared: the guest keeps the address it has, pinned on eth0 because it is read back
+                //    before every rewrite, and a converge after keeps it too.
                 save(id, Map.of(GuestMacAddress.SETTING, ""));
                 assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(120))).as("step 5: applied")
                     .isTrue();
-                String minted = host("incus", "config", "get", handle, "volatile.eth0.hwaddr");
-                assertThat(minted).as("step 5: a minted address").isNotEmpty().isNotEqualTo(SECOND_MAC);
+                assertThat(host("incus", "config", "device", "get", handle, "eth0", "hwaddr"))
+                    .as("step 5: the address kept").isEqualTo(SECOND_MAC);
                 service.deploy(id);
-                assertThat(host("incus", "config", "get", handle, "volatile.eth0.hwaddr"))
-                    .as("step 5: a converge keeps the minted address").isEqualTo(minted);
-                System.out.println("=== " + handle + " minted " + minted + " and kept it over a converge");
+                assertThat(host("incus", "config", "device", "get", handle, "eth0", "hwaddr"))
+                    .as("step 5: a converge keeps it").isEqualTo(SECOND_MAC);
+                System.out.println("=== " + handle + " kept " + SECOND_MAC + " with the setting cleared");
 
                 // 6. Destroy removes the guest.
                 service.destroy(id);
