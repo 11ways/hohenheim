@@ -42,7 +42,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * A Proxmox container's settings carried over to a system container on the REAL remote Incus daemon: on the local
  * network with a fixed MAC, Docker running inside, given more memory and cores while it runs without a restart, and
- * restarted by Hohenheim when nesting or its MAC address change; and a guest's swap, start order and a VM's TPM.
+ * restarted by Hohenheim when nesting or its MAC address change, a FUSE filesystem mounting in it with no setting;
+ * and a guest's swap, start order and a VM's TPM.
  *
  * AIDEV-NOTE: the LAN half needs the host's uplink to pass a second MAC (see IncusLanGuestLiveTest); the guest's
  * DHCP lease is what apt and Docker Hub are reached through, so a guest without one skips by name. The MAC is a
@@ -122,16 +123,19 @@ class IncusGuestOptionsLiveTest {
                 LiveLane.require(LiveLane.Need.INCUS_HOST, leased, "the LAN guest (MAC " + FIRST_MAC + " on "
                     + PARENT + ") took no DHCP lease within 90s, so it cannot reach apt or Docker Hub");
 
-                // 2. /dev/fuse is there already, and Docker installed inside runs a container.
+                // 2. /dev/fuse is there already, and Docker installed inside runs a container; a FUSE filesystem
+                //    mounts and serves a file with no setting (the Proxmox FUSE feature is every guest's here).
                 assertThat(exec(handle, "ls -l /dev/fuse")).as("step 2: /dev/fuse").contains("10, 229");
                 String installed = remote.hostCommand(300, "incus", "exec", handle, "--", "sh", "-c",
                     "'DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive"
-                        + " apt-get install -y -qq docker.io >/dev/null 2>&1; echo apt=$?'");
-                assertThat(installed).as("step 2: docker installed").contains("apt=0");
+                        + " apt-get install -y -qq docker.io fuse-overlayfs >/dev/null 2>&1; echo apt=$?'");
+                assertThat(installed).as("step 2: docker and fuse-overlayfs installed").contains("apt=0");
                 String hello = remote.hostCommand(180, "incus", "exec", handle, "--", "docker", "run", "--rm",
                     "hello-world");
                 System.out.println("=== docker run hello-world in " + handle + ":\n" + hello);
                 assertThat(hello).as("step 2: a container ran inside").contains("Hello from Docker!");
+                assertThat(fuseRead(handle, "nested")).as("step 2: a FUSE mount read through, nesting on")
+                    .contains("fuse.fuse-overlayfs").contains("through-fuse-nested");
 
                 // 3. More memory and cores while it runs, saved as the form saves: applied in place, the same
                 //    process (its pid) and the same Docker daemon inside, the new ceilings in its cgroup.
@@ -158,6 +162,8 @@ class IncusGuestOptionsLiveTest {
                 assertThat(host("incus", "config", "device", "get", handle, "eth0", "hwaddr"))
                     .as("step 4: the new address").isEqualTo(SECOND_MAC);
                 assertThat(pidOf(handle)).as("step 4: restarted").isNotEqualTo(pid);
+                assertThat(fuseRead(handle, "plain")).as("step 4: a FUSE mount read through, nesting off")
+                    .contains("fuse.fuse-overlayfs").contains("through-fuse-plain");
                 assertThat(String.valueOf((Object) Models.get(InstanceModel.class).findById(id)
                     .get(InstanceModel.STATUS))).as("step 4: running again").isEqualTo(InstanceModel.STATUS_RUNNING);
                 Poll.until("eth0 up with " + SECOND_MAC, Duration.ofSeconds(60), POLL_INTERVAL,
@@ -359,6 +365,20 @@ class IncusGuestOptionsLiveTest {
 
     private static String exec(String handle, String command) throws IOException {
         return remote.exec(handle, command);
+    }
+
+    /**
+     * Mount a fuse-overlayfs over a folder holding one file inside {@code handle}, read the file through it, unmount.
+     *
+     * @return the mount's line in the guest's mount table and the file's content, as the guest printed them
+     */
+    private static String fuseRead(String handle, String tag) throws IOException {
+        String dir = "/root/fuse-" + tag;
+        return exec(handle, "mkdir -p " + dir + "/l " + dir + "/u " + dir + "/w " + dir + "/m"
+            + " && echo through-fuse-" + tag + " > " + dir + "/l/f.txt"
+            + " && fuse-overlayfs -o lowerdir=" + dir + "/l,upperdir=" + dir + "/u,workdir=" + dir + "/w " + dir
+            + "/m 2>/dev/null && grep \" " + dir + "/m \" /proc/self/mounts && cat " + dir + "/m/f.txt"
+            + " && fusermount3 -u " + dir + "/m");
     }
 
     private static String execQuietly(String handle, String command) {

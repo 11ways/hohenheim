@@ -19928,7 +19928,7 @@
     },
     {
       "scope": "help",
-      "text": "Laat deze container zelf containers draaien, zoals Docker, net als de nesting-functie van een Proxmox-container. Wijzigt u dit terwijl de container draait, dan herstart ze."
+      "text": "Laat deze container zelf containers draaien, zoals Docker, net als de nesting-functie van een Proxmox-container. Wijzigt u dit terwijl de container draait, dan herstart ze. FUSE-mounts, de FUSE-functie van een Proxmox-container, vragen geen instelling: elke systeemcontainer mag ze maken."
     }
   ],
   "storage_pool": [

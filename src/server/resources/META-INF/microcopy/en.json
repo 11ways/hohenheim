@@ -19928,7 +19928,7 @@
     },
     {
       "scope": "help",
-      "text": "Lets this container run containers of its own, such as Docker, like the nesting feature of a Proxmox container. Changing it on a running container restarts it."
+      "text": "Lets this container run containers of its own, such as Docker, like the nesting feature of a Proxmox container. Changing it on a running container restarts it. FUSE mounts, the FUSE feature of a Proxmox container, need no setting: every system container may make them."
     }
   ],
   "storage_pool": [

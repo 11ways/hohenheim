@@ -125,7 +125,12 @@ public final class SystemContainerKind implements InstanceKindHandler {
      * the /dev/.lxc/proc and /dev/.lxc/sys mounts a nested Incus needs. On an AppArmor host it is what admits the
      * mounts Docker makes. No {@code security.syscalls.intercept.*} key was needed for Docker, so none is managed.
      * {@code /dev/fuse} and {@code /dev/net/tun} are in every container already (a fuse-overlayfs mount worked
-     * unprivileged), so no device is declared for them.
+     * unprivileged), so no device is declared for them. AIDEV-NOTE: so the Proxmox "FUSE" feature is no setting here.
+     * Measured on daystrom 2026-12-05 (Incus 7.3, debian/12): unprivileged, unprivileged with nesting, privileged and
+     * privileged with nesting each have /dev/fuse (the daemon's own optional lxc.mount.entry), and root and a plain
+     * user each mounted fuse-overlayfs and read a file through it, no device and no security.syscalls.intercept key
+     * set. Daystrom has no AppArmor; the daemon's container profile admits {@code mount fstype=fuse} and
+     * {@code fuse.*} unconditionally (Incus internal/server/apparmor/instance_lxc.profile.go, "Handle fuse").
      */
     public static final BooleanField NESTING = SETTINGS_SCHEMA.addField(
         BooleanField.builder("nesting").defaultValue(false)
