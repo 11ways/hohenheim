@@ -193,7 +193,7 @@ public final class IncusInstanceRuntime
         SpecFeature.CLOUD_INIT, SpecFeature.ROOT_DISK_SIZE, SpecFeature.BANDWIDTH_LIMIT,
         SpecFeature.PREPARED_IMAGE, SpecFeature.INSTALL_MEDIA, SpecFeature.RUN_USER, SpecFeature.LOCAL_NETWORK,
         SpecFeature.FIXED_MAC, SpecFeature.NESTING, SpecFeature.IMPORTED_MACHINE,
-        SpecFeature.STORAGE_POOL, SpecFeature.TPM));
+        SpecFeature.STORAGE_POOL, SpecFeature.TPM, SpecFeature.STANDARD_HARDWARE));
 
     @Override
     public @NonNull String create(@NonNull InstanceSpec spec) throws IOException {
@@ -221,6 +221,12 @@ public final class IncusInstanceRuntime
         if (spec.tpm() && this.type != IncusWorkloadType.VIRTUAL_MACHINE) {
             throw new IOException("REFUSED to create '" + spec.handle() + "': a TPM is a virtual machine's setting,"
                 + " and a " + this.type.apiType() + " has no TPM of its own.");
+        }
+        // Standard hardware is a machine's: a system container drives no disk bus or pointer of its own.
+        if (spec.guestDrivers().standardHardware() && this.type != IncusWorkloadType.VIRTUAL_MACHINE) {
+            throw new IOException("REFUSED to create '" + spec.handle() + "': standard hardware for a guest without"
+                + " virtio drivers is a virtual machine's setting, and a " + this.type.apiType()
+                + " has no disks or pointer of its own.");
         }
         // An imported machine's file is judged BEFORE anything lands on the daemon, the shared objects included, and
         // only for a workload that does not exist yet: a made one converges and never reads its file again. A made
@@ -332,8 +338,8 @@ public final class IncusInstanceRuntime
         // declared size is under the image's own volume is refused by the daemon here,
         // verbatim -- that is a real constraint, not something to paper over.) So does a
         // declared pool: the root volume is made on it, never moved there afterwards.
-        if (spec.rootDiskGb() != null || spec.storagePool() != null) {
-            devices.put(ROOT_DEVICE, this.devices.rootDevice(this.devices.poolFor(spec), spec.rootDiskGb()));
+        if (IncusDeviceLane.overridesRoot(spec)) {
+            devices.put(ROOT_DEVICE, this.devices.rootDevice(spec, this.devices.poolFor(spec), spec.rootDiskGb()));
         }
         devices.putAll(IncusDefinitions.bindDevices(spec));
         devices.putAll(IncusDefinitions.tpmDevices(spec));
@@ -573,6 +579,7 @@ public final class IncusInstanceRuntime
             devices.putAll(IncusDefinitions.bindDevices(spec));
             devices.remove(IncusDefinitions.TPM_DEVICE);
             devices.putAll(IncusDefinitions.tpmDevices(spec));
+            this.devices.convergeRootBus(spec, devices);
         });
     }
 

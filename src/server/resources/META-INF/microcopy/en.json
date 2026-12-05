@@ -10105,7 +10105,7 @@
     {"text": "The ISO to put in the drive: the name of an ISO on the machine's host.", "scope": "help"}
   ],
   "media_in_drive": {
-    "text": "{$media} is in the drive. The machine starts from it before its own disk until you detach it.",
+    "text": "In its drives: {$media}. The machine starts from them before its own disk until you take them out.",
     "scope": "instance_device"
   },
   "media_drive_empty": {
@@ -10137,7 +10137,7 @@
     "scope": "instance_device"
   },
   "attach_media_lead": {
-    "text": "The machine starts from this ISO before its own disk until you detach it.",
+    "text": "The ISO goes in a drive of its own, beside any already in: an installer and its driver disc sit side by side. The machine starts from it before its own disk until you take it out.",
     "scope": "instance_device"
   },
   "remove_media": {
@@ -21419,7 +21419,7 @@
   "mcp_tool_host_leftover_cleanup": {"text": "Removes, from one Incus server, the shared objects (isolation ACL, extra-NIC bridge, presence marker) that OTHER Hohenheims left behind, including those with no presence stamp, which the scheduled sweep never touches. Objects this Hohenheim owns are never removed, and the daemon refuses to remove one still in use. This cannot be undone; old images are image_cleanup. Answers how many objects were removed and how many were refused.", "scope": "hohenheim"},
   "mcp_code_incus_host": {"text": "The Incus server, by its code (SR1).", "scope": "hohenheim"},
   "mcp_tool_image_cleanup": {"text": "Starts the image cleanup on every server that runs a stack, now instead of at its nightly run: dangling images and superseded versions of the images stacks use are removed. Images in use, and images newer than the minimum age the apps settings keep, stay; a removed image is pulled again by the next deploy that needs it. Administrators only. What other Hohenheims left on an Incus server is server_leftover_cleanup. Answers what it removed and reclaimed on each server, and why a server was left alone.", "scope": "hohenheim"},
-  "mcp_tool_host_media_set": {"text": "Puts an install medium (an ISO a new virtual machine boots from) on an Incus server by fetching it from a public URL, or removes one. It needs the right to manage install media. A fetch is checked at once, then downloads in the background; the server's Install media tab shows its progress, and a virtual machine can use the medium once it is there. An existing medium is never replaced: remove it first. One attached to an app cannot be removed; removing cannot be undone. Uploading an ISO is panel-only. Answers that the fetch started or the medium was removed.", "scope": "hohenheim"},
+  "mcp_tool_host_media_set": {"text": "Puts an install medium (an ISO a new virtual machine boots from) on an Incus server by fetching it from a public URL, or removes one. It needs the right to manage install media. A fetch is checked at once, then downloads in the background, following up to five redirects, each checked again, but never from HTTPS to plain HTTP. The server's read (read SR1) lists its media: ready with their size, a fetch in flight with how far, a failed one with why; its Install media tab shows the same. A virtual machine can use the medium once it is there. An existing medium is never replaced: remove it first. One attached to an app cannot be removed; removing cannot be undone. Uploading an ISO is panel-only. Answers that the fetch started or the medium was removed.", "scope": "hohenheim"},
   "mcp_code_media_host": {"text": "The Incus server that holds the medium, by its code (SR1).", "scope": "hohenheim"},
   "mcp_remove_media": {"text": "True removes the medium named name from the server; it takes no url.", "scope": "hohenheim"},
   "mcp_tool_stack_volumes_purge": {"text": "Tears a stack down and destroys every volume the stack owns; volumes made outside the stack (external names in a service's mounts) are left alone. The data is gone for good; the next deploy rebuilds the stack with empty volumes. The purge is queued on the stack's worker; the stack's history shows it once it settled. Answers that the purge was queued.", "scope": "hohenheim"},
@@ -21793,7 +21793,7 @@
   "mcp_tool_site_pause": {"text": "Takes an address's hostnames out of the route table (paused true), so visitors get the offline page, or puts them back (paused false); its settings stay as they are. Resuming is refused while another enabled address routes one of its hostnames, and the address serving this panel cannot be paused. An address already paused, or already online when resuming, is answered so and stays as it is. Answers what became of the address.", "scope": "hohenheim"},
   "mcp_code_site_pause": {"text": "The address to pause or resume (S20).", "scope": "hohenheim"},
   "mcp_site_paused": {"text": "True takes the address offline; false puts it back online.", "scope": "hohenheim"},
-  "mcp_tool_app_install_media_set": {"text": "Puts an ISO from its server in a virtual machine's drive, booted before its root disk, or takes every ISO out (remove true); the ISO files stay on the server. A drive holding an ISO is emptied first with remove true. Administrators only. Answers what became of the app.", "scope": "hohenheim"},
+  "mcp_tool_app_install_media_set": {"text": "Puts an ISO from its server in a virtual machine's drive, booted before its root disk, or takes every ISO out (remove true); the ISO files stay on the server. Each call puts one more ISO in a drive of its own, so an installer and its driver disc sit side by side; the same ISO twice is refused. Administrators only. Answers what became of the app.", "scope": "hohenheim"},
   "mcp_code_app_install_media_set": {"text": "The virtual machine app whose drive to fill or empty (AP12).", "scope": "hohenheim"},
   "mcp_install_media_remove": {"text": "True takes every ISO out of the machine's drives; install_media is then left out.", "scope": "hohenheim"},
   "mcp_tool_app_webhook_set": {"text": "Registers the app's push webhook at the git provider its source is bound to, or brings it up to date, so a push starts a deploy. It needs a provider that registers webhooks and an address with a working HTTPS certificate; an app without a webhook secret gets one made and stored. Administrators only. Answers whether the webhook was created or brought up to date.", "scope": "hohenheim"},
@@ -24176,5 +24176,18 @@
   "row_after_restart": {"text": "After {$server}'s restart", "scope": "instance_device"},
   "add_whole_after_restart_screen": {"text": "{$app} gets it once {$server} has restarted. Its built-in screen then belongs to {$app}. The restart is asked on the page of {$server}; nothing restarts by itself.", "scope": "instance_device"},
   "add_whole_after_restart": {"text": "{$app} gets it once {$server} has restarted. The restart is asked on the page of {$server}; nothing restarts by itself.", "scope": "instance_device"},
-  "device_held_after_restart": {"text": "{$apps}, once {$server} has restarted", "scope": "server_overview"}
+  "device_held_after_restart": {"text": "{$apps}, once {$server} has restarted", "scope": "server_overview"},
+  "guest_drivers": [{"scope": "hohenheim_field", "text": "Drivers of the guest"}, {"scope": "help", "text": "What the machine's own system can drive without extra drivers, like Proxmox's OS type. Its own (virtio) suits Linux and a Windows that has the virtio drivers. Standard hardware is for an installer without them, such as Windows: its install media goes in a USB optical drive, its disks on NVMe and its pointer is a USB tablet, so Windows Setup reads the ISO, sees the disk and the screen's pointer lands where you click. Once Windows runs and the virtio drivers from the driver disc are in, switch to its own drivers. Changing it on a running machine restarts it."}],
+  "guest_drivers_virtio": {"scope": "hohenheim_field", "text": "Its own (virtio)"},
+  "guest_drivers_standard": {"scope": "hohenheim_field", "text": "Standard hardware, for an installer without virtio drivers such as Windows"},
+  "install_media_not_a_machine": {"scope": "instance_device", "text": "{$app} has no drive for an ISO: only a virtual machine boots install media"},
+  "install_media_drive_empty": {"scope": "instance_device", "text": "No ISO is in a drive of {$app}: there is nothing to take out"},
+  "install_media_in_drive": {"scope": "violations", "text": "{$media} is already in drive {$drive}: one ISO goes in one drive"},
+  "device_kind_own_action": {"scope": "violations", "text": "Install media is no device made here: app_install_media_set (Attach install media on the Devices tab) puts an ISO in a drive of its own, one per call"},
+  "drive_line": {"scope": "instance_device", "text": "{$media}, started from before its own disk"},
+  "media_line_ready": {"scope": "server_media", "text": "Ready, {$size :bytes}"},
+  "media_line_ready_unsized": {"scope": "server_media", "text": "Ready"},
+  "media_line_running": {"scope": "server_media", "text": "{$state}, {$percent :percent}"},
+  "media_line_ended": {"scope": "server_media", "text": "{$state}: {$reason}"},
+  "media_line_unreadable": {"scope": "server_media", "text": "Its media cannot be read now: {$reason}"}
 }

@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.runtime;
 
 import be.elevenways.zenit.common.text.Texts;
+import be.elevenways.hohenheim.instance.GuestDrivers;
 import be.elevenways.hohenheim.instance.GuestNetworkMode;
 import be.elevenways.hohenheim.instance.ImageOrigin;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -120,6 +121,9 @@ import java.util.Map;
  * @param deviceFiles   the server's device files a container is made with (a device file, a shared graphics card's
  *                      own files), host paths in the order its device rows were given; a driver that gives devices
  *                      after the create (Incus) reads its rows instead and ignores these
+ * @param guestDrivers  what the guest's own system drives without extra drivers: a VM on standard hardware has its
+ *                      install media in a USB optical drive, its disks on NVMe and a USB tablet; a driver or flavour
+ *                      without that hardware refuses it by name
  */
 public record InstanceSpec(@NonNull String handle,
                            @NonNull String image,
@@ -152,7 +156,8 @@ public record InstanceSpec(@NonNull String handle,
                            @NonNull Map<String, Integer> dataDisksGb,
                            boolean tpm,
                            boolean controllerStarts,
-                           @NonNull List<String> deviceFiles) {
+                           @NonNull List<String> deviceFiles,
+                           @NonNull GuestDrivers guestDrivers) {
 
     /**
      * Every collection component is defensively copied, so a caller that keeps mutating the
@@ -255,6 +260,7 @@ public record InstanceSpec(@NonNull String handle,
         private boolean tpm;
         private boolean controllerStarts;
         private @NonNull List<String> deviceFiles = List.of();
+        private @NonNull GuestDrivers guestDrivers = GuestDrivers.VIRTIO;
 
         private Builder(@NonNull String handle, @NonNull String image,
                         @NonNull ResourceLimits limits,
@@ -422,6 +428,12 @@ public record InstanceSpec(@NonNull String handle,
             return this;
         }
 
+        /** What the guest's own system drives without extra drivers; see the record docblock. */
+        public @NonNull Builder guestDrivers(@NonNull GuestDrivers guestDrivers) {
+            this.guestDrivers = guestDrivers;
+            return this;
+        }
+
         public @NonNull InstanceSpec build() {
             return new InstanceSpec(this.handle, this.image, this.command, this.env,
                 this.volumes, this.binds, this.publications, this.limits, this.hardening,
@@ -429,7 +441,8 @@ public record InstanceSpec(@NonNull String handle,
                 this.imageOrigin, this.secureBoot, this.guestAgent, this.tmpfs,
                 this.healthCheck, this.rootDiskGb, this.networkLimitMbit, this.runUser,
                 this.tty, this.workdir, this.home, this.networkMode, this.macAddress, this.nesting, this.legacyBios,
-                this.storagePool, this.dataDisksGb, this.tpm, this.controllerStarts, this.deviceFiles);
+                this.storagePool, this.dataDisksGb, this.tpm, this.controllerStarts, this.deviceFiles,
+                this.guestDrivers);
         }
     }
 
@@ -461,7 +474,7 @@ public record InstanceSpec(@NonNull String handle,
             this.secureBoot, this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
             this.macAddress, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb, this.tpm,
-            this.controllerStarts, this.deviceFiles);
+            this.controllerStarts, this.deviceFiles, this.guestDrivers);
     }
 
     /** A copy carrying the record's pinned resolved image identity. */
@@ -472,7 +485,7 @@ public record InstanceSpec(@NonNull String handle,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
             this.macAddress, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb, this.tpm,
-            this.controllerStarts, this.deviceFiles);
+            this.controllerStarts, this.deviceFiles, this.guestDrivers);
     }
 
     /** A copy made from this image instead: an image id the daemon holds, which a create never pulls. */
@@ -483,7 +496,7 @@ public record InstanceSpec(@NonNull String handle,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
             this.macAddress, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb, this.tpm,
-            this.controllerStarts, this.deviceFiles);
+            this.controllerStarts, this.deviceFiles, this.guestDrivers);
     }
 
     /**
@@ -497,7 +510,7 @@ public record InstanceSpec(@NonNull String handle,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
             this.macAddress, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb, this.tpm,
-            this.controllerStarts, this.deviceFiles);
+            this.controllerStarts, this.deviceFiles, this.guestDrivers);
     }
 
     /** A copy whose daemon leaves (or no longer leaves) its start to Hohenheim, as its server's start order says. */
@@ -508,7 +521,7 @@ public record InstanceSpec(@NonNull String handle,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
             this.macAddress, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb, this.tpm, starts,
-            this.deviceFiles);
+            this.deviceFiles, this.guestDrivers);
     }
 
     /** A copy made on this pool instead: the spec under which a guest lands on another server's default pool. */
@@ -519,7 +532,7 @@ public record InstanceSpec(@NonNull String handle,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
             this.macAddress, this.nesting, this.legacyBios, pool, this.dataDisksGb, this.tpm,
-            this.controllerStarts, this.deviceFiles);
+            this.controllerStarts, this.deviceFiles, this.guestDrivers);
     }
 
     /** A copy holding these data disks: the spec of a restore whose disks were recorded after it was resolved. */
@@ -530,7 +543,7 @@ public record InstanceSpec(@NonNull String handle,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
             this.macAddress, this.nesting, this.legacyBios, this.storagePool, disks, this.tpm,
-            this.controllerStarts, this.deviceFiles);
+            this.controllerStarts, this.deviceFiles, this.guestDrivers);
     }
 
     /**
@@ -545,7 +558,7 @@ public record InstanceSpec(@NonNull String handle,
             this.guestAgent, this.tmpfs, null, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, false, this.workdir, this.home, this.networkMode,
             this.macAddress, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb, this.tpm,
-            this.controllerStarts, this.deviceFiles);
+            this.controllerStarts, this.deviceFiles, this.guestDrivers);
     }
 
     /**
@@ -565,7 +578,7 @@ public record InstanceSpec(@NonNull String handle,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
             null, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb, this.tpm,
-            this.controllerStarts, this.deviceFiles);
+            this.controllerStarts, this.deviceFiles, this.guestDrivers);
     }
 
     private static @NonNull List<PortPublication> listOf(@Nullable PortPublication one) {

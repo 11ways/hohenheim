@@ -229,7 +229,7 @@ class InstanceSettingsSectionTest {
             .containsExactly("image", "memory_limit_mb", "memory_reserved_mb", "cpu_limit", "root_disk_gb",
                 "network_limit_mbit", "image_origin", "storage_pool");
         assertThat(sectionMembers(VmKind.SETTINGS_SCHEMA, HohenheimFormSections.GUEST))
-            .containsExactly("cloud_init", "secure_boot", "guest_agent", "legacy_bios", "tpm");
+            .containsExactly("cloud_init", "secure_boot", "guest_agent", "legacy_bios", "tpm", "guest_drivers");
         assertThat(sectionMembers(VmKind.SETTINGS_SCHEMA, HohenheimFormSections.NETWORK))
             .containsExactly("network_mode", "mac_address");
 

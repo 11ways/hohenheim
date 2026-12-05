@@ -53,6 +53,14 @@ public final class IncusDefinitions {
             if (spec.legacyBios()) {
                 config.put("security.csm", "true");
             }
+            // Written only when declared, as security.csm: the daemon takes raw.qemu.conf at the machine's next start.
+            // Only the tablet is this driver's: an operator's own raw.qemu.conf is never taken away, and is
+            // replaced only on a machine declared on standard hardware.
+            if (spec.guestDrivers().standardHardware()) {
+                config.put(RAW_QEMU_CONF_KEY, USB_TABLET_CONF);
+            } else if (USB_TABLET_CONF.equals(config.get(RAW_QEMU_CONF_KEY))) {
+                config.remove(RAW_QEMU_CONF_KEY);
+            }
         }
         spec.ownerLabels().forEach((key, value) -> config.put(USER_PREFIX + key, value));
         spec.env().forEach((name, value) -> config.put("environment." + name, value));
@@ -180,6 +188,21 @@ public final class IncusDefinitions {
             || key.equals("security.privileged") || key.equals("security.secureboot")
             || key.equals(NESTING_KEY) || key.equals("security.csm");
     }
+
+    /** The config key of the lines the daemon adds to the machine's own QEMU configuration. */
+    static final String RAW_QEMU_CONF_KEY = "raw.qemu.conf";
+
+    /**
+     * The USB tablet a machine on standard hardware points with, on the xHCI controller every Incus machine has.
+     *
+     * AIDEV-NOTE: every Incus machine's tablet and keyboard are virtio (qemu_tablet, qemu_keyboard; image.os=Windows
+     * keeps them, measured on daystrom 2026-12-05), and QEMU turns a virtio input on only once the guest's driver
+     * does. A guest without that driver (Windows Setup) points with the PS/2 mouse, relative, so the SPICE screen
+     * moves its pointer by deltas its own acceleration bends: clicks land hundreds of pixels off. A USB tablet is
+     * absolute and every system drives it, so SPICE places the pointer exactly. The daemon's own configuration has
+     * no tablet switch, so the section is added through raw.qemu.conf (measured: the machine starts with it).
+     */
+    static final String USB_TABLET_CONF = "[device \"hoh_tablet\"]\ndriver = \"usb-tablet\"\nbus = \"qemu_usb.0\"\n";
 
     /** Map the operator's cgroup caps onto Incus's limits vocabulary. */
     static void applyLimits(@NonNull ResourceLimits limits, @NonNull Map<String, Object> config) {

@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.instance.DeviceType;
 import be.elevenways.hohenheim.instance.InstanceAttachmentOperations;
 import be.elevenways.hohenheim.instance.InstanceTemplateOperations;
 import be.elevenways.hohenheim.model.InstanceDeviceModel;
@@ -29,14 +30,16 @@ public final class CatalogRecordWrites {
 
     /**
      * A disk or network card of an app, or a device of its server given to it: made once under its app, only a disk's
-     * size changing after.
+     * size changing after. A kind another act attaches (install media: app_install_media_set) is refused in words that
+     * name that act, never offered.
      */
     public static final PanelRecordWrites DEVICES = PanelRecordWrites.of("device", InstanceDeviceModel.MODEL_ID,
             InstanceAttachmentOperations.DEVICE, InstanceDeviceModel.ID, HohenheimSlugs.INSTANCE_DEVICES)
         // The app is the device's fixed parent: the device is attached under it, as from that app's Devices tab.
         .parent(APP, HohenheimMicrocopy.HELP.of("device_app"), InstanceDeviceModel.INSTANCE_ID,
             InstanceModel.MODEL_ID)
-        .createOnlyByWord(KIND, InstanceDeviceModel.TYPE)
+        .createOnlyByWord(KIND, InstanceDeviceModel.TYPE, key -> DeviceType.parse(key) instanceof DeviceType type
+            && type.ownAttachAction() ? HohenheimMicrocopy.VIOLATIONS.of("device_kind_own_action") : null)
         .createOnly(List.of(InstanceDeviceModel.NAME, InstanceDeviceModel.HOST_DEVICE))
         .settings(List.of(InstanceDeviceModel.SIZE_GB))
         // Attaching and resizing reach the host's daemon under its lease, outside the receipt's transaction.

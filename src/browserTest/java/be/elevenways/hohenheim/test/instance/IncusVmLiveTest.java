@@ -3,12 +3,15 @@ package be.elevenways.hohenheim.test.instance;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.quota.OwnerBudget;
 import be.elevenways.protoblast.testsupport.time.Poll;
+import be.elevenways.protoblast.common.async.ProgressSink;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.hohenheim.server.ControllerScope;
+import be.elevenways.hohenheim.server.cms.HostMediaTab;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.HostModel;
@@ -17,9 +20,11 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.InstanceTemplateVariableModel;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
+import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusKernelIsolation;
 import be.elevenways.hohenheim.server.incus.IncusNetworkPolicy;
+import be.elevenways.hohenheim.server.instance.InstallMedia;
 import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceTemplates;
@@ -592,6 +597,165 @@ class IncusVmLiveTest {
                     .isEqualTo(diskUsedBefore);
             } finally {
                 remote.forceDelete(handle);
+            }
+        });
+    }
+
+    /** A small Linux live system booting to a root shell on its serial console, fetched straight. */
+    private static final String LIVE_ISO_URL =
+        "https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/alpine-virt-3.25.0-x86_64.iso";
+
+    /** A small live system behind two redirects (GitHub's release link to its asset host), the second drive's. */
+    private static final String REDIRECTING_ISO_URL = "https://github.com/ivandavidov/minimal/releases/download/"
+        + "15-Dec-2019/minimal_linux_live_15-Dec-2019_64-bit_uefi.iso";
+
+    /**
+     * Starts the machine named by its first argument with its serial console attached, boots the live ISO's kernel
+     * from GRUB's command line with that console (the ISO's own menu names none and waits one second), logs in as root
+     * and prints what the guest answers, between two marks, to a listing of its block and input devices.
+     *
+     * AIDEV-NOTE: the machine's firmware (OVMF) mirrors its console on the serial port, so GRUB's menu is seen and
+     * driven there; the live system's init then puts a login on the console the kernel was given.
+     */
+    private static final String CONSOLE_PROBE = """
+        import os, pty, select, subprocess, sys, time
+        subprocess.run(['incus', 'stop', '--force', sys.argv[1]], check=False)
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.execvp('incus', ['incus', 'start', sys.argv[1], '--console'])
+        out = b''
+        def pump(seconds, until=None):
+            global out
+            end = time.time() + seconds
+            while time.time() < end:
+                if until is not None and until in out:
+                    return True
+                ready, _, _ = select.select([fd], [], [], 0.2)
+                if ready:
+                    try:
+                        out += os.read(fd, 65536)
+                    except OSError:
+                        return False
+            return until is None or until in out
+        pump(120, b'Linux virt')
+        os.write(fd, b'c')
+        pump(10, b'grub>')
+        out = out.replace(b'grub>', b'grub:')
+        os.write(fd, b'linux /boot/vmlinuz-virt modules=loop,squashfs,sd-mod,usb-storage console=ttyS0,115200\\r')
+        pump(10, b'grub>')
+        out = out.replace(b'grub>', b'grub:')
+        os.write(fd, b'initrd /boot/initramfs-virt\\r')
+        pump(20, b'grub>')
+        os.write(fd, b'boot\\r')
+        end = time.time() + 240
+        while b'login:' not in out and time.time() < end:
+            pump(5, b'login:')
+        os.write(fd, b'root\\r')
+        pump(5)
+        os.write(fd, b'echo MARK-BEGIN; ls -l /sys/block/; grep -i name= /proc/bus/input/devices; echo MARK-END\\r')
+        pump(8)
+        os.write(fd, b'\\x01q')
+        pump(2)
+        try:
+            os.kill(pid, 9)
+        except OSError:
+            pass
+        print(out.decode('utf-8', 'replace'))
+        """;
+
+    /**
+     * A machine made for an installer without virtio drivers (Windows) on standard hardware, through the product: its
+     * ISOs fetched onto the server (one behind redirects) and read with their size, the first in a USB optical drive
+     * it boots from, the second hot-plugged beside it, its root disk on NVMe and its pointer a USB tablet, as the
+     * daemon's definition and the booted guest's own kernel both say.
+     */
+    @Test
+    void aMachineOnStandardHardwareBootsItsIsoFromUsbOntoNvme() {
+        Db.run(datasource, () -> {
+            Row server = Models.get(HostModel.class).findByName(HOST);
+            int hostId = server.get(HostModel.ID);
+            InstanceService service = new InstanceService();
+            InstanceDevices devices = new InstanceDevices(service);
+            InstallMedia media = new InstallMedia();
+            String live = "pxa-win-alpine.iso";
+            String second = "pxa-win-mll.iso";
+
+            Row row = Models.get(InstanceModel.class).createEmptyRow();
+            row.set(InstanceModel.NAME, "pxa-win-live");
+            row.set(InstanceModel.KIND, "hohenheim:vm");
+            row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image_origin", "install_media",
+                "guest_drivers", "standard", "memory_limit_mb", 512, "root_disk_gb", 2, "guest_agent", false)));
+            row.set(InstanceModel.HOST_ID, hostId);
+            Models.get(InstanceModel.class).save(row);
+            int id = row.get(InstanceModel.ID);
+            String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
+            try {
+                // 1. Both ISOs are fetched onto the server, the second through its redirects, each hop judged again;
+                //    the server's read lists them ready with their size.
+                for (Map.Entry<String, String> fetch : Map.of(live, LIVE_ISO_URL, second, REDIRECTING_ISO_URL)
+                        .entrySet()) {
+                    media.requireFetchable(server, fetch.getKey(), fetch.getValue());
+                    try {
+                        media.transfer(server, fetch.getKey(), fetch.getValue(), ProgressSink.SILENT, () -> { });
+                    } catch (IOException failed) {
+                        throw new RuntimeException(failed);
+                    }
+                }
+                List<String> read = HostMediaTab.readLines(List.of(String.valueOf(hostId)), TenantConduits.operator())
+                    .get(String.valueOf(hostId)).stream().map(line -> line.name() + ": " + line.value()).toList();
+                System.out.println("=== the server's media:\n" + String.join("\n", read));
+                assertThat(read).as("step 1: both ISOs ready with their size")
+                    .contains("media " + live + ": Ready, 68 MB", "media " + second + ": Ready, 10 MB");
+
+                // 2. The live ISO in its drive, deployed: the definition puts it on USB, the root disk on NVMe under
+                //    the higher boot priority, and adds the USB tablet.
+                devices.attachInstallMedia(id, live);
+                assertThat(service.deploy(id).state()).as("step 2: the machine runs")
+                    .isEqualTo(ContainerState.RUNNING);
+                // 3. The second ISO goes into a running machine's second drive.
+                assertThat(devices.attachInstallMedia(id, second)).as("step 3: a drive of its own").isEqualTo("cdrom2");
+                String definition = hostCommand("incus", "config", "show", handle);
+                System.out.println("=== " + handle + ":\n" + definition);
+                assertThat(definition).as("step 3: both ISOs on USB, the root disk on NVMe, a USB tablet")
+                    .contains("io.bus: usb").contains("source: " + live).contains("source: " + second)
+                    .contains("io.bus: nvme").contains("driver = \"usb-tablet\"");
+
+                // 4. Inside the booted live system its own kernel sees the drives on USB, the disk on NVMe and the
+                //    tablet.
+                String console;
+                try {
+                    console = remote.hostCommand(300, "python3", "-c", HostShell.quote(CONSOLE_PROBE), handle);
+                } catch (IOException failed) {
+                    throw new RuntimeException(failed);
+                }
+                System.out.println("=== console of " + handle + ":\n" + console);
+                assertThat(console).as("step 4: the live system answered on its console").contains("MARK-END");
+                // The live system's ls colours its names; the escapes go before the names are read.
+                String seen = console.substring(console.lastIndexOf("MARK-BEGIN"), console.lastIndexOf("MARK-END"))
+                    .replaceAll("\u001B\\[[0-9;]*m", "");
+                System.out.println("=== inside " + handle + ":\n" + seen);
+                assertThat(seen.lines().filter(line -> line.contains(" sr")).toList())
+                    .as("step 4: two optical drives, both on USB").hasSize(2)
+                    .allSatisfy(line -> assertThat(line).contains("/usb"));
+                assertThat(seen.lines().filter(line -> line.contains("nvme0n1 ->")).toList())
+                    .as("step 4: the root disk an NVMe drive").singleElement()
+                    .satisfies(line -> assertThat(line).contains("/nvme/"));
+                assertThat(seen).as("step 4: the pointer a USB tablet").contains("QEMU USB Tablet");
+
+                service.destroy(id);
+            } finally {
+                remote.forceDelete(handle);
+                // A step that failed before the destroy leaves the drives' rows, which keep the media in use.
+                Models.get(InstanceDeviceModel.class).find().where(InstanceDeviceModel.INSTANCE_ID.eq(id)).delete();
+                for (String name : List.of(live, second)) {
+                    try {
+                        media.delete(server, name);
+                    } catch (RuntimeException left) {
+                        System.out.println("=== cleanup of " + name + " -> " + left.getMessage());
+                    }
+                }
+                System.out.println("=== media left: " + hostCommand("incus", "storage", "volume", "list", "default",
+                    "type=custom", "-c", "n", "-f", "csv"));
             }
         });
     }

@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.instance.DeviceHolder;
 import be.elevenways.hohenheim.instance.DeviceType;
+import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceDeviceModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -26,6 +27,7 @@ import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.RecordReadLines;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -163,10 +165,10 @@ public final class InstanceDevices {
      * Attach an operator-published install-media ISO as a CD-ROM device. OPERATOR-ONLY:
      * media provenance is arbitrary bootable code, so a tenant delegate -- CONFIG
      * included -- is refused with the tier's uniform refusal. Charges no quota; the
-     * driver owns the boot-order policy (root above media).
+     * driver owns the boot-order policy (root above media). One ISO sits in one drive: the same one twice is refused.
      *
      * @throws Violations {@code instance_not_permitted}, {@code devices_unsupported},
-     *         {@code device_exists}, {@code device_attach_failed}, plus the model's
+     *         {@code device_exists}, {@code install_media_in_drive}, {@code device_attach_failed}, plus the model's
      *         name/media invariants
      */
     public void attachCdrom(int instanceId, @NonNull String name, @NonNull String mediaVolume) {
@@ -175,6 +177,13 @@ public final class InstanceDevices {
         Resolved resolved = target.resolved();
         DeviceAttachSupport support = target.support();
         requireAbsentRow(instanceId, name);
+        for (Row drive : rowsOf(instanceId, DeviceType.CDROM)) {
+            if (mediaVolume.equals(drive.get(InstanceDeviceModel.SOURCE_MEDIA))) {
+                throw Violations.ofField(InstanceOperations.DRIVE_MEDIA.getName(), mediaVolume,
+                    HohenheimMicrocopy.VIOLATIONS.of("install_media_in_drive").withArg("media", mediaVolume)
+                        .withArg("drive", String.valueOf((Object) drive.get(InstanceDeviceModel.NAME))));
+            }
+        }
 
         Row row = newDevice(instanceId, DeviceType.CDROM, name);
         row.set(InstanceDeviceModel.SOURCE_MEDIA, mediaVolume);
@@ -182,8 +191,9 @@ public final class InstanceDevices {
     }
 
     /**
-     * Put install media in the machine's drive under a name derived from the device type, the next free one when a
-     * drive already holds an ISO: the record's attach and the put-online machine wizard both land here.
+     * Put install media in a drive of the machine of its own, named from the device type and the next free number
+     * when a drive already holds an ISO (an installer's disc and its driver disc): the record's attach and the
+     * put-online machine wizard both land here.
      *
      * @return the device name used
      * @throws Violations as {@link #attachCdrom}
@@ -552,6 +562,30 @@ public final class InstanceDevices {
     private static boolean holdsMedium(@NonNull Row drive) {
         String medium = drive.get(InstanceDeviceModel.SOURCE_MEDIA);
         return medium != null && !medium.isBlank();
+    }
+
+    /** What a drive's line in an app's read is named after its device name. */
+    public static final String DRIVE_LINE = "drive ";
+
+    /** @return per app key, a line per drive holding an ISO, naming it, in one read of their drives */
+    public static @NonNull Map<String, List<RecordReadLines.Line>> driveLines(@NonNull List<Row> apps,
+                                                                             @NonNull AccessContext access) {
+        Map<String, List<RecordReadLines.Line>> lines = new LinkedHashMap<>();
+        List<Integer> ids = apps.stream().map(app -> (Integer) app.get(InstanceModel.ID)).filter(Objects::nonNull)
+            .toList();
+        if (ids.isEmpty()) {
+            return lines;
+        }
+        for (Row drive : rowsOf(ids, DeviceType.CDROM)) {
+            if (holdsMedium(drive)) {
+                Microcopy said = HohenheimMicrocopy.INSTANCE_DEVICE.of("drive_line")
+                    .withArg("media", (String) drive.get(InstanceDeviceModel.SOURCE_MEDIA));
+                lines.computeIfAbsent(String.valueOf((Object) drive.get(InstanceDeviceModel.INSTANCE_ID)),
+                    unused -> new ArrayList<>()).add(new RecordReadLines.Line(
+                        DRIVE_LINE + drive.get(InstanceDeviceModel.NAME), access.text(said)));
+            }
+        }
+        return lines;
     }
 
     /** @return the device names of the instance's extra network interfaces, in the order they were attached */

@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.app.PutOnlineGroup;
 import be.elevenways.hohenheim.app.PutOnlineReach;
 import be.elevenways.hohenheim.instance.DeviceHolder;
+import be.elevenways.hohenheim.instance.GuestDrivers;
 import be.elevenways.hohenheim.instance.GuestMacAddress;
 import be.elevenways.hohenheim.instance.GuestNetworkMode;
 import be.elevenways.hohenheim.instance.GuestStoragePool;
@@ -205,6 +206,14 @@ public final class VmKind implements InstanceKindHandler {
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("tpm"))
             .help(HohenheimMicrocopy.HELP.of("tpm")).build());
 
+    /**
+     * What the guest's own system drives without extra drivers ({@link GuestDrivers}): its own virtio drivers, or
+     * standard hardware for an installer without them (Windows), its install media then in a USB optical drive, its
+     * disks on NVMe and its pointer a USB tablet. Set at create; a running machine takes a change by a restart, the
+     * only time the daemon changes its root disk.
+     */
+    public static final EnumField GUEST_DRIVERS = SETTINGS_SCHEMA.addField(GuestDrivers.field());
+
     /** Where it comes back after its server started ({@link StartOrder}). */
     public static final IntegerField START_ORDER = SETTINGS_SCHEMA.addField(StartOrder.orderField());
 
@@ -222,7 +231,7 @@ public final class VmKind implements InstanceKindHandler {
     static {
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.GUEST,
             List.of(CLOUD_INIT.getName(), SECURE_BOOT.getName(), GUEST_AGENT.getName(), LEGACY_BIOS.getName(),
-                TPM.getName())));
+                TPM.getName(), GUEST_DRIVERS.getName())));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.NETWORK,
             IncusSpecs.NIC_SETTINGS));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.PORTS,
@@ -285,12 +294,13 @@ public final class VmKind implements InstanceKindHandler {
     }
 
     /**
-     * A VM takes another network mode or MAC address by a restart, which replugs its main NIC while it is off, and a
-     * TPM turned on or off the same way: the daemon adds or removes that device only while the VM is stopped.
+     * A VM takes another network mode or MAC address by a restart, which replugs its main NIC while it is off, a TPM
+     * turned on or off the same way, and other guest drivers too: the daemon adds or removes that device, and changes
+     * its root disk, only while the VM is stopped.
      */
     @Override
     public @NonNull Object restartBound(@NonNull Map<String, Object> settings) {
-        return List.of(IncusSpecs.GuestNic.of(settings), RawValues.isOn(settings, TPM));
+        return List.of(IncusSpecs.GuestNic.of(settings), RawValues.isOn(settings, TPM), GuestDrivers.of(settings));
     }
 
     /** A TPM is emulated by swtpm on the VM's server. */
@@ -336,6 +346,7 @@ public final class VmKind implements InstanceKindHandler {
             .guestAgent(guestAgent)
             .legacyBios(RawValues.isOn(settings, LEGACY_BIOS))
             .tpm(RawValues.isOn(settings, TPM))
+            .guestDrivers(GuestDrivers.of(settings))
             .publications(publicationsOf(settings))
             .binds(InstanceVolumes.declaredMounts(instanceId))
             .build();

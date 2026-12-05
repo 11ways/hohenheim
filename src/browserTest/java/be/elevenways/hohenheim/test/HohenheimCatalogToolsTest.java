@@ -198,14 +198,28 @@ class HohenheimCatalogToolsTest extends HohenheimHttpTestBase {
                 .doesNotContain("vm-secret-");
             assertThat(admin.call("app_vm_set", Map.of("code", container, "secure_boot", true)).text())
                 .as("step 3: a container is not changed by the VM tool").contains("app_system_container_set");
+            // A Windows installer reads no virtio disk: the machine's guest drivers are one of its settings, set and
+            // read as every other.
+            McpHttpSession.Answer standard = admin.call("app_vm_set", Map.of("code", vm, "guest_drivers", "standard"));
+            assertThat(standard.error()).as("step 3: " + standard.text()).isFalse();
+            assertThat(InstanceModel.settingsOf(Models.get(InstanceModel.class).findById(vmId)))
+                .as("step 3: stored").containsEntry("guest_drivers", "standard");
+            assertThat(admin.call("read", Map.of("codes", List.of(vm))).text()).as("step 3: read shows it")
+                .contains("guest_drivers");
             // The machine's install ISO is one tool's argument (once app_attach_media and app_detach_media): a drive
-            // holding none has nothing to take out, a container takes no ISO, and an ISO beside remove is refused.
+            // holding none has nothing to take out, a container takes no ISO, and an ISO beside remove is refused,
+            // each in words that say why, never that the app is not there.
             assertThat(admin.toolNames()).as("step 3: one tool").contains("app_install_media_set")
                 .doesNotContain("app_attach_media", "app_detach_media");
-            assertThat(admin.call("app_install_media_set", Map.of("code", vm, "remove", true)).error())
-                .as("step 3: no ISO to take out").isTrue();
-            assertThat(admin.call("app_install_media_set", Map.of("code", container, "install_media", "debian.iso"))
-                .error()).as("step 3: a container takes no ISO").isTrue();
+            McpHttpSession.Answer empty = admin.call("app_install_media_set", Map.of("code", vm, "remove", true));
+            assertThat(empty.error()).as("step 3: no ISO to take out").isTrue();
+            assertThat(empty.text()).as("step 3: said so").contains("there is nothing to take out")
+                .doesNotContain("Nothing here is named");
+            McpHttpSession.Answer noDrive = admin.call("app_install_media_set", Map.of("code", container,
+                "install_media", "debian.iso"));
+            assertThat(noDrive.error()).as("step 3: a container takes no ISO").isTrue();
+            assertThat(noDrive.text()).as("step 3: said so").contains("has no drive for an ISO")
+                .doesNotContain("Nothing here is named");
             assertThat(admin.call("app_install_media_set", Map.of("code", vm, "remove", true,
                 "install_media", "debian.iso")).text()).as("step 3: refused by its name").contains("install_media");
             // An attach names its ISO: the schema says so and a call leaving it out is refused by its name.
@@ -228,6 +242,12 @@ class HohenheimCatalogToolsTest extends HohenheimHttpTestBase {
             String machine = McpCalls.code(InstanceModel.MODEL_ID, machineId, operator);
             assertThat(admin.call("app_device_set", Map.of("app", machine, "name", "data")).text())
                 .as("step 4: a device needs its kind").contains("To create a device, give");
+            // Install media is no device kind here: the list never names it, and a call naming it is told which tool.
+            McpHttpSession.Answer cdrom = admin.call("app_device_set", Map.of("app", machine, "kind", "cdrom",
+                "name", "virtio"));
+            assertThat(cdrom.error()).as("step 4: install media is not made here").isTrue();
+            assertThat(cdrom.text()).as("step 4: said where it is: " + cdrom.text())
+                .contains("app_install_media_set").doesNotContain("must be one of");
             String disk = made(admin, "app_device_set", Map.of("app", machine, "kind", "disk", "name", "data",
                 "size_gb", 2), "DV", "step 4");
             int diskId = idOf(InstanceDeviceModel.MODEL_ID, disk);

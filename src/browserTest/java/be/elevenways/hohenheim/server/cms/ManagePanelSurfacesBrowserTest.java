@@ -1,6 +1,5 @@
 package be.elevenways.hohenheim.server.cms;
 
-import be.elevenways.hohenheim.instance.InstanceAttachmentOperations;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimParams;
 import be.elevenways.hohenheim.HohenheimSlugs;
@@ -266,7 +265,7 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
 
     /**
      * The settings other waves added to the template forms' kinds, by variant: guest options, pools, imports, the
-     * start order (start_order, start_wait_seconds), a container's swap limit and a machine's TPM.
+     * start order (start_order, start_wait_seconds), a container's swap limit, a machine's TPM and its guest drivers.
      */
     private static final Map<String, List<String>> KIND_SETTINGS = Map.of(
         "hohenheim:application", List.of("start_order at=31" + NUMBER, "start_wait_seconds at=32" + DURATION),
@@ -288,7 +287,10 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
             "storage_pool at=15 kind=zenitforms:control/string input=text required=false readonly=false options="
                 + " binding=",
             "legacy_bios at=16" + SWITCH,
-            "tpm at=17" + SWITCH, "start_order at=18" + NUMBER, "start_wait_seconds at=19" + DURATION),
+            "tpm at=17" + SWITCH,
+            "guest_drivers at=18 kind=zenitforms:form/select input=select required=false readonly=false"
+                + " options=virtio,standard binding=searchable:false,clearable:false,presentation:DEFAULT",
+            "start_order at=19" + NUMBER, "start_wait_seconds at=20" + DURATION),
         "hohenheim:workspace", List.of(
             "storage_pool at=21 kind=zenitforms:control/string input=text required=false readonly=false options="
                 + " binding=",
@@ -380,11 +382,10 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
 
     @Test
     void theInstanceDeviceTwinsOfferWhatTheyOfferedBeforeTheMove() {
+        // The stored surfaces are the twins as they stand since a server's devices are given to apps: the detach is
+        // the device funnel's own detach_device row on both, and the operator's type Select offers the given kinds.
         SurfaceBaselines stored = SurfaceBaselines.load(ManagePanelSurfacesBrowserTest.class,
-                "/panel-surfaces/manage-instance-devices.txt")
-            // The detach is the device funnel's detach_device operation on both twins.
-            .placedOperations(PlacedOperationMoves.NONE.synthesized(DEVICES, SynthesizedRowActions.DELETE,
-                InstanceAttachmentOperations.DETACH_DEVICE.id()));
+                "/panel-surfaces/manage-instance-devices.txt");
         Map<String, String> devices = Map.of("disk", diskId, "cdrom", cdromId, "unknown", unknownDeviceId);
 
         // 1. The admin device entry and its tenant twin, for a VIEW-only and a CONFIG delegate of the instance, on a
@@ -426,6 +427,8 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
      *
      * AIDEV-NOTE: install media is operator-only, so the tenant's type Select never offers cdrom, except as the
      * stored value of a device already carrying it; an unknown stored type stays offered as itself on both sides.
+     * A server's own devices (graphics card, card, USB device, drive, device file) are given by an operator only,
+     * so the tenant's type Select never offers those kinds either: its Select is its own on every record.
      */
     private static TwinCorrespondence devicesTable(String type) {
         TwinCorrespondence table = TwinCorrespondence.between(MANAGE + "/" + DEVICES, ADMIN + "/" + DEVICES)
@@ -437,7 +440,8 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
                     + " options=disk,nic" + SELECT_BINDING);
             case "unknown" -> table.own("control EDIT%20type kind=zenitforms:form/select input=select"
                 + " required=false readonly=false options=disk,nic,floppy" + SELECT_BINDING);
-            case "cdrom" -> table;
+            case "cdrom" -> table.own("control EDIT%20type kind=zenitforms:form/select input=select"
+                + " required=false readonly=false options=disk,nic,cdrom" + SELECT_BINDING);
             default -> throw new IllegalArgumentException("No device fixture " + type);
         };
     }

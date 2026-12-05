@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.HohenheimTemplateIds;
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.InstallMediaFetchState;
 import be.elevenways.hohenheim.instance.InstallMediaFetchView;
 import be.elevenways.hohenheim.instance.InstallMediaView;
@@ -17,16 +18,19 @@ import be.elevenways.hohenheim.server.instance.InstallMediaFetches;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.protoblast.common.value.Percent;
 import be.elevenways.zenit.cms.common.resource.RecordTab;
 import be.elevenways.zenit.cms.common.panel.PanelRequest;
 import be.elevenways.zenit.cms.server.page.RecordTabPart;
 import be.elevenways.zenit.common.live.LiveFeed;
 import be.elevenways.zenit.common.live.LiveRead;
 import be.elevenways.zenit.common.orm.model.ModelChanges;
+import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.server.live.LiveReads;
 import be.elevenways.zenit.server.live.LiveServer;
+import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.result.ActionResult;
@@ -39,8 +43,10 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.Map;
@@ -154,7 +160,7 @@ public final class HostMediaTab implements RecordTab.Rendered<Row> {
         try {
             for (InstallMedia.Medium medium : new InstallMedia().listFor(server)) {
                 media.add(new InstallMediumView(medium.name(),
-                    medium.description() == null ? "" : medium.description()));
+                    medium.description() == null ? "" : medium.description(), medium.bytes()));
             }
         } catch (IOException unreachable) {
             // An unreachable daemon renders the tab with a named error instead of a 500:
@@ -190,5 +196,73 @@ public final class HostMediaTab implements RecordTab.Rendered<Row> {
                 fetch.get(InstallMediaFetchModel.ERROR)));
         }
         return new InstallMediaView(media, fetches, loadError);
+    }
+
+    /** What a medium's line in a server's read is named after its name. */
+    public static final String READ_LINE = "media ";
+
+    /**
+     * The install media of these servers as their read says them, from {@link #view} (what the Install media tab
+     * draws), to whoever may manage install media: each fetch shown there in flight with how far, or ended with why,
+     * then each medium the pool holds ready with its size; a pool that cannot be read says so.
+     *
+     * @return per server key, its lines; none for a server that is not Incus
+     */
+    public static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
+                                                                            @NonNull AccessContext access) {
+        Map<String, List<RecordReadLines.Line>> lines = new LinkedHashMap<>();
+        if (!access.hasPermission(HohenheimSources.MEDIA_MANAGE)) {
+            return lines;
+        }
+        List<Integer> ids = new ArrayList<>();
+        for (String key : keys) {
+            Integer id = RawValues.parsedInt(key);
+            if (id != null) {
+                ids.add(id);
+            }
+        }
+        if (ids.isEmpty()) {
+            return lines;
+        }
+        for (Row server : Models.get(HostModel.class).find().where(HostModel.ID.in(ids)).all()) {
+            if (!HostModel.isIncus(server)) {
+                continue;
+            }
+            InstallMediaView view = view(server);
+            List<RecordReadLines.Line> said = new ArrayList<>();
+            Set<String> fetching = new HashSet<>();
+            for (InstallMediaFetchView fetch : view.fetches()) {
+                // A ready ending is its medium's own line below, with its size.
+                if (InstallMediaFetchState.READY.label().equals(fetch.state())) {
+                    continue;
+                }
+                Microcopy words = fetch.reason() != null
+                    ? HohenheimMicrocopy.SERVER_MEDIA.of("media_line_ended").withArg("state", fetch.state())
+                        .withArg("reason", fetch.reason())
+                    : fetch.percent() != null
+                    ? HohenheimMicrocopy.SERVER_MEDIA.of("media_line_running").withArg("state", fetch.state())
+                        .withArg("percent", Percent.of(fetch.percent()))
+                    : fetch.state();
+                fetching.add(fetch.name());
+                said.add(new RecordReadLines.Line(READ_LINE + fetch.name(), access.text(words)));
+            }
+            for (InstallMediumView medium : view.media()) {
+                if (fetching.contains(medium.name())) {
+                    continue;
+                }
+                Microcopy ready = medium.bytes() == null
+                    ? HohenheimMicrocopy.SERVER_MEDIA.of("media_line_ready_unsized")
+                    : HohenheimMicrocopy.SERVER_MEDIA.of("media_line_ready").withArg("size", medium.bytes());
+                said.add(new RecordReadLines.Line(READ_LINE + medium.name(), access.text(ready)));
+            }
+            if (view.loadError() != null) {
+                said.add(new RecordReadLines.Line("media", access.text(HohenheimMicrocopy.SERVER_MEDIA
+                    .of("media_line_unreadable").withArg("reason", view.loadError()))));
+            }
+            if (!said.isEmpty()) {
+                lines.put(String.valueOf((Object) server.get(HostModel.ID)), said);
+            }
+        }
+        return lines;
     }
 }

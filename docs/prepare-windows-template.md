@@ -6,13 +6,65 @@ VM from an image that already exists in the target Incus daemon's own image stor
 image is what this document describes, end to end, with the commands that were
 actually run.
 
-The product carries an in-panel counterpart for most of this. The server record's Install media tab fetches ISOs onto a host, an
-`image_origin=install_media` VM is created EMPTY, the ISO attaches as a cdrom
-device (boot order encoded from step 5's finding), the VM's live screen console drives
-the interactive install, and the instance's "Capture as template" action replaces
-step 7's hand-run `incus publish` (unapproved template minted, host-pinned). The
-media REPACKING in steps 1-4 (virtio injection, noprompt boot, the answer-file CD)
-and step 6's sysprep remain hand work this document still owns.
+The product also installs Windows in the panel, from Microsoft's own unmodified media: see "Installing
+Windows 11 in the panel" below. That path needs none of the repacking of steps 1-4: the machine's
+`guest_drivers` setting puts its devices on hardware Windows Setup drives without virtio drivers, and
+the virtio drivers come from a second drive. What it does not replace is step 6's sysprep and step 7's
+publish for a TEMPLATE many tenants are made from (the instance's "Capture as template" action replaces
+the hand-run `incus publish`); the unattended answer-file CD of step 4 stays hand work.
+
+## Installing Windows 11 in the panel
+
+Measured on daystrom 2026-12-05 (Incus 7.3) for the parts Incus decides; a Windows 11 install itself
+did not fit daystrom's disk and is repeated on the machine that reported the gap.
+
+1. Put the media on the server (the server's Install media tab, or `server_media_set`): Microsoft's
+   multi-edition Windows 11 x64 ISO, and the virtio driver disc. A fetch follows up to five
+   redirects, each one checked again as a public address, but never one from HTTPS to plain HTTP:
+   Fedora's "stable" virtio link does exactly that (`https://fedorapeople.org/.../stable-virtio/virtio-win.iso`
+   answers 301 to an `http://` address), so give the versioned file's own HTTPS address instead, for
+   example `https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-0.1.302-1/virtio-win-0.1.302.iso`,
+   or upload it. A refused fetch says which hop it stopped at. The server's read (`read SR1`) lists
+   each medium: ready with its size, a fetch in flight with how far, a failed one with why.
+2. Make the machine (`app_vm_set`, or the panel's new machine form) with:
+
+   | setting | value | why |
+   | --- | --- | --- |
+   | `image_origin` | `install_media` | an empty machine installed from its drive |
+   | `guest_drivers` | `standard` | install media in a USB optical drive, disks on NVMe, a USB tablet for the pointer |
+   | `secure_boot` | `true` | Windows 11 asks for it; Microsoft's media boots under it |
+   | `tpm` | `true` | Windows 11 asks for a TPM 2.0 (swtpm on the server) |
+   | `root_disk_gb` | at least `64` | Windows 11's minimum; 120 is comfortable |
+   | `memory_limit_mb` | at least `4096` | Windows 11's minimum |
+   | `cpu_limit` | at least `2` | |
+   | `guest_agent` | `false` | no Incus agent runs inside Windows |
+
+3. Put the installer in a drive (`app_install_media_set` with the Windows ISO, or the Devices tab's
+   "Attach install media"), then the driver disc the same way: each call puts one more ISO in a drive of
+   its own (`cdrom`, `cdrom2`); the same ISO twice is refused. The app's read names what sits in each
+   drive. The root disk keeps the higher boot priority, so the installer is no longer entered once
+   Windows made the disk bootable.
+4. Start it and install on its Screen tab. Setup reads the ISO from the USB optical drive and sees the
+   NVMe disk without any driver; the pointer is a USB tablet, so a click lands where it is aimed. The
+   network card stays virtio: load NetKVM from the driver disc (`NetKVM\w11\amd64`) when Setup asks for
+   a network, or go on without one.
+5. Once Windows runs, run `virtio-win-guest-tools.exe` from the driver disc: it installs the storage,
+   network, input and display drivers.
+6. Then switch `guest_drivers` to `virtio` and take the ISOs out (`app_install_media_set remove`). The
+   machine restarts to take it (the root disk's bus changes only while it is stopped), and Windows boots
+   from the virtio disk with the drivers step 5 put in. Do not switch before step 5: Windows without the
+   virtio storage driver does not find its own disk.
+
+What Incus decides here, measured on daystrom (Incus 7.3; Incus's disk device reference names `io.bus`
+as `nvme`, `virtio-blk`, `virtio-scsi` (the default) or `usb`, API extensions `disk_io_bus` and
+`disk_io_bus_usb`): `sata` and `ide` are refused; an ISO on `usb` is a USB mass-storage optical drive
+(QEMU `usb-bot` with `scsi-cd`) and can be added to a running machine; a root disk's bus changes only
+while the machine is stopped ("Cannot apply changes to root disk device while the instance is
+running"). Every Incus machine's keyboard and tablet are virtio, also with `image.os=Windows`, and QEMU
+only turns a virtio input on once the guest's driver does; Windows Setup therefore points with the
+relative PS/2 mouse, whose moves Windows accelerates, and clicks on the screen land hundreds of pixels
+off. `guest_drivers=standard` adds a USB tablet (`raw.qemu.conf`), an absolute pointer every system
+drives.
 
 Everything below was executed on `daystrom` (Arch, incus 7.3, 3 vCPU, 3907 MB RAM,
 40 GiB btrfs pool) on 2026-08-06 and produced a working, generalized Windows Server
@@ -25,7 +77,8 @@ Everything below was executed on `daystrom` (Arch, incus 7.3, 3 vCPU, 3907 MB RA
   counterpart the guest will read.
 - Windows Setup will not see a virtio disk or a virtio NIC unless the drivers are in
   the install media. `distrobuilder repack-windows` injects them into `boot.wim` and
-  every `install.wim` index.
+  every `install.wim` index. (The in-panel install above avoids this with
+  `guest_drivers=standard` instead; a template built this way keeps the drivers in the image.)
 - The product therefore takes the finished image. What a prepared image needs that a
   cloud-init Linux guest does not is DECLARED, never inferred, on the VM kind:
   `image_origin`, `secure_boot`, `guest_agent`. See `IncusVmKind`.

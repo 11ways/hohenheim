@@ -10105,7 +10105,7 @@
     {"text": "De ISO voor het station: de naam van een ISO op de host van de machine.", "scope": "help"}
   ],
   "media_in_drive": {
-    "text": "{$media} zit in het station. De machine start ervan voor haar eigen schijf tot je het ontkoppelt.",
+    "text": "In de stations: {$media}. De machine start ervan voor haar eigen schijf tot u ze eruit haalt.",
     "scope": "instance_device"
   },
   "media_drive_empty": {
@@ -10137,7 +10137,7 @@
     "scope": "instance_device"
   },
   "attach_media_lead": {
-    "text": "De machine start van deze ISO voor haar eigen schijf tot je ze loskoppelt.",
+    "text": "De ISO gaat in een eigen station, naast wat er al in zit: een installatieprogramma en zijn stuurprogrammaschijf zitten naast elkaar. De machine start ervan voor haar eigen schijf tot u ze eruit haalt.",
     "scope": "instance_device"
   },
   "remove_media": {
@@ -21419,7 +21419,7 @@
   "mcp_tool_host_leftover_cleanup": {"text": "Verwijdert van een Incus-server de gedeelde objecten (isolatie-ACL, brug voor extra netwerkkaarten, aanwezigheidsmerk) die ANDERE Hohenheims achterlieten, ook die zonder aanwezigheidsstempel, die de geplande opruiming nooit aanraakt. Objecten van deze Hohenheim worden nooit verwijderd, en de daemon weigert er een te verwijderen dat nog gebruikt wordt. Dit kan niet ongedaan worden; oude images zijn image_cleanup. Antwoordt hoeveel objecten verwijderd en hoeveel geweigerd werden.", "scope": "hohenheim"},
   "mcp_code_incus_host": {"text": "De Incus-server, met zijn code (SR1).", "scope": "hohenheim"},
   "mcp_tool_image_cleanup": {"text": "Start de opruiming van images op elke server die een stack draait, nu in plaats van bij de nachtelijke run: losse images en vervangen versies van de images die stacks gebruiken, worden verwijderd. Images in gebruik, en images jonger dan de minimumleeftijd die de app-instellingen bewaren, blijven; een verwijderd image wordt opnieuw opgehaald bij de volgende deploy die het nodig heeft. Alleen beheerders. Wat andere Hohenheims op een Incus-server achterlieten, is server_leftover_cleanup. Antwoordt wat ze op elke server verwijderde en terugwon, en waarom een server ongemoeid bleef.", "scope": "hohenheim"},
-  "mcp_tool_host_media_set": {"text": "Zet een installatiemedium (een ISO waarvan een nieuwe virtuele machine opstart) op een Incus-server door het van een publieke URL op te halen, of verwijdert er een. Het vraagt het recht om installatiemedia te beheren. Een ophaling wordt meteen gecontroleerd en downloadt dan op de achtergrond; het tabblad Installatiemedia van de server toont de voortgang. Een bestaand medium wordt nooit vervangen: verwijder het eerst. Een medium dat aan een app hangt, kan niet verwijderd worden; verwijderen kan niet ongedaan worden. Een ISO uploaden kan alleen in het paneel. Antwoordt dat de ophaling startte of het medium verwijderd werd.", "scope": "hohenheim"},
+  "mcp_tool_host_media_set": {"text": "Zet een installatiemedium (een ISO waarvan een nieuwe virtuele machine opstart) op een Incus-server door het van een publieke URL op te halen, of verwijdert er een. Het vraagt het recht om installatiemedia te beheren. Een ophaling wordt meteen gecontroleerd en downloadt dan op de achtergrond; ze volgt tot vijf doorverwijzingen, elk opnieuw gecontroleerd, maar nooit van HTTPS naar gewoon HTTP. De lezing van de server (read SR1) noemt haar media: klaar met hun grootte, een lopende ophaling met hoe ver, een mislukte met waarom; het tabblad Installatiemedia toont hetzelfde. Een virtuele machine kan het medium gebruiken zodra het er is. Een bestaand medium wordt nooit vervangen: verwijder het eerst. Een medium dat aan een app hangt, kan niet verwijderd worden; verwijderen kan niet ongedaan worden. Een ISO uploaden kan alleen in het paneel. Antwoordt dat de ophaling startte of het medium verwijderd werd.", "scope": "hohenheim"},
   "mcp_code_media_host": {"text": "De Incus-server die het medium bewaart, met zijn code (SR1).", "scope": "hohenheim"},
   "mcp_remove_media": {"text": "Waar verwijdert het medium met de naam name van de server; neemt geen url.", "scope": "hohenheim"},
   "mcp_tool_stack_volumes_purge": {"text": "Breekt een stack af en vernietigt elk volume dat de stack bezit; volumes die buiten de stack gemaakt werden (externe namen in de koppelingen van een dienst), blijven ongemoeid. De gegevens zijn voorgoed weg; de volgende deploy bouwt de stack opnieuw op met lege volumes. De opruiming wacht in de rij van de stack; de geschiedenis van de stack toont ze zodra ze klaar is. Antwoordt dat de opruiming in de rij staat.", "scope": "hohenheim"},
@@ -21793,7 +21793,7 @@
   "mcp_tool_site_pause": {"text": "Haalt de hostnamen van een adres uit de routetabel (paused true), zodat bezoekers de offlinepagina krijgen, of zet ze terug (paused false); zijn instellingen blijven zoals ze zijn. Hervatten wordt geweigerd zolang een ander ingeschakeld adres een van zijn hostnamen routeert, en het adres dat dit paneel bedient kan niet gepauzeerd worden. Een adres dat al gepauzeerd is, of al online bij hervatten, krijgt dat als antwoord en blijft zoals het is. Antwoordt wat er van het adres werd.", "scope": "hohenheim"},
   "mcp_code_site_pause": {"text": "Het adres om te pauzeren of te hervatten (S20).", "scope": "hohenheim"},
   "mcp_site_paused": {"text": "True haalt het adres offline; false zet het terug online.", "scope": "hohenheim"},
-  "mcp_tool_app_install_media_set": {"text": "Zet een ISO van haar server in het station van een virtuele machine, opgestart voor haar hoofdschijf, of haalt elke ISO eruit (remove true); de ISO-bestanden blijven op de server. Een station met een ISO wordt eerst geleegd met remove true. Alleen voor beheerders. Antwoordt wat er van de app werd.", "scope": "hohenheim"},
+  "mcp_tool_app_install_media_set": {"text": "Zet een ISO van haar server in een station van een virtuele machine, opgestart voor haar hoofdschijf, of haalt elke ISO eruit (remove true); de ISO-bestanden blijven op de server. Elke aanroep zet nog een ISO in een eigen station, zodat een installatieprogramma en zijn stuurprogrammaschijf naast elkaar zitten; dezelfde ISO twee keer wordt geweigerd. Alleen voor beheerders. Antwoordt wat er van de app werd.", "scope": "hohenheim"},
   "mcp_code_app_install_media_set": {"text": "De virtuele-machineapp waarvan het station gevuld of geleegd wordt (AP12).", "scope": "hohenheim"},
   "mcp_install_media_remove": {"text": "True haalt elke ISO uit de stations van de machine; install_media wordt dan weggelaten.", "scope": "hohenheim"},
   "mcp_tool_app_webhook_set": {"text": "Registreert de push-webhook van de app bij de git-provider waaraan haar bron gekoppeld is, of werkt hem bij, zodat een push een deploy start. Het vraagt een provider die webhooks registreert en een siteadres met een werkend HTTPS-certificaat; een app zonder webhookgeheim krijgt er een gemaakt en bewaard. Alleen voor beheerders. Antwoordt of de webhook gemaakt of bijgewerkt werd.", "scope": "hohenheim"},
@@ -24176,5 +24176,18 @@
   "row_after_restart": {"text": "Na de herstart van {$server}", "scope": "instance_device"},
   "add_whole_after_restart_screen": {"text": "{$app} krijgt het zodra {$server} herstart is. Zijn ingebouwde scherm hoort dan bij {$app}. De herstart wordt gevraagd op de pagina van {$server}; niets herstart vanzelf.", "scope": "instance_device"},
   "add_whole_after_restart": {"text": "{$app} krijgt het zodra {$server} herstart is. De herstart wordt gevraagd op de pagina van {$server}; niets herstart vanzelf.", "scope": "instance_device"},
-  "device_held_after_restart": {"text": "{$apps}, zodra {$server} herstart is", "scope": "server_overview"}
+  "device_held_after_restart": {"text": "{$apps}, zodra {$server} herstart is", "scope": "server_overview"},
+  "guest_drivers": [{"scope": "hohenheim_field", "text": "Stuurprogramma's van de gast"}, {"scope": "help", "text": "Wat het eigen systeem van de machine kan aansturen zonder extra stuurprogramma's, zoals het OS-type van Proxmox. Eigen (virtio) past bij Linux en bij een Windows met de virtio-stuurprogramma's. Standaardhardware is voor een installatieprogramma zonder die, zoals Windows: zijn installatiemedia gaan in een USB-cd-station, zijn schijven op NVMe en zijn aanwijzer is een USB-tablet, zodat Windows Setup de ISO leest, de schijf ziet en de aanwijzer van het scherm landt waar u klikt. Draait Windows en zitten de virtio-stuurprogramma's van de stuurprogrammaschijf erin, zet het dan op eigen stuurprogramma's. Wijzigt u het terwijl de machine draait, dan herstart ze."}],
+  "guest_drivers_virtio": {"scope": "hohenheim_field", "text": "Eigen (virtio)"},
+  "guest_drivers_standard": {"scope": "hohenheim_field", "text": "Standaardhardware, voor een installatieprogramma zonder virtio-stuurprogramma's zoals Windows"},
+  "install_media_not_a_machine": {"scope": "instance_device", "text": "{$app} heeft geen station voor een ISO: alleen een virtuele machine start van installatiemedia"},
+  "install_media_drive_empty": {"scope": "instance_device", "text": "Er zit geen ISO in een station van {$app}: er is niets om eruit te halen"},
+  "install_media_in_drive": {"scope": "violations", "text": "{$media} zit al in station {$drive}: een ISO gaat in een station"},
+  "device_kind_own_action": {"scope": "violations", "text": "Installatiemedia zijn geen apparaat dat hier gemaakt wordt: app_install_media_set (Installatiemedia aankoppelen op het tabblad Apparaten) zet een ISO in een eigen station, een per aanroep"},
+  "drive_line": {"scope": "instance_device", "text": "{$media}, waarvan ze start voor haar eigen schijf"},
+  "media_line_ready": {"scope": "server_media", "text": "Klaar, {$size :bytes}"},
+  "media_line_ready_unsized": {"scope": "server_media", "text": "Klaar"},
+  "media_line_running": {"scope": "server_media", "text": "{$state}, {$percent :percent}"},
+  "media_line_ended": {"scope": "server_media", "text": "{$state}: {$reason}"},
+  "media_line_unreadable": {"scope": "server_media", "text": "Haar media kunnen nu niet gelezen worden: {$reason}"}
 }

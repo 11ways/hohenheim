@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.instance;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.DeviceType;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.HostModel;
@@ -94,8 +95,8 @@ public final class InstallMedia {
         .userAgent("Hohenheim")
         .build();
 
-    /** One listed medium: the volume name plus its daemon-reported description. */
-    public record Medium(@NonNull String name, @Nullable String description) {}
+    /** One listed medium: the volume name, its daemon-reported description and its size, null when unstated. */
+    public record Medium(@NonNull String name, @Nullable String description, @Nullable Long bytes) {}
 
     private final @NonNull HostService servers;
 
@@ -119,7 +120,10 @@ public final class InstallMedia {
             String name = String.valueOf(volume.get("name"));
             String description = volume.get("description") instanceof String text
                 && !text.isBlank() ? text : null;
-            media.add(new Medium(name, description));
+            // An ISO volume states its size in bytes in its config (measured on daystrom 2026-12-05: "3356672").
+            Long bytes = volume.get("config") instanceof Map<?, ?> config && config.get("size") != null
+                ? RawValues.parsedLong(config.get("size")) : null;
+            media.add(new Medium(name, description, bytes));
         }
         media.sort((a, b) -> a.name().compareTo(b.name()));
         return media;

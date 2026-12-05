@@ -258,10 +258,12 @@ public final class PanelRecordWrites {
     }
 
     /**
-     * @return each member of the enum as an option under its word
+     * @return each member of the enum as an option under its word; a member {@code refused} gives words for is offered
+     *     disabled for them, so a call naming it is refused in those words (FieldOption.disabledBecause)
      * @throws IllegalStateException for two members spelled by one word
      */
-    private static @NonNull List<FieldOption<String>> wordOptions(@NonNull EnumField field) {
+    private static @NonNull List<FieldOption<String>> wordOptions(
+            @NonNull EnumField field, @NonNull Function<String, @Nullable Microcopy> refused) {
         List<FieldOption<String>> options = new ArrayList<>();
         Set<String> words = new HashSet<>();
         for (EnumField.EnumValue member : field.getValues().values()) {
@@ -269,7 +271,10 @@ public final class PanelRecordWrites {
             if (!words.add(word)) {
                 throw new IllegalStateException(field.getName() + " has two members spelled " + word);
             }
-            options.add(FieldOption.of(word, member.getLabel()).withDescription(member.getDescription()));
+            FieldOption<String> option = FieldOption.of(word, member.getLabel())
+                .withDescription(member.getDescription());
+            Microcopy why = refused.apply(member.getKey());
+            options.add(why == null ? option : option.disabledBecause(why));
         }
         return options;
     }
@@ -291,12 +296,22 @@ public final class PanelRecordWrites {
      */
     static @NonNull FormEntry wordEntry(@NonNull String argument, @NonNull EnumField members,
                                         @Nullable Microcopy help) {
+        return wordEntry(argument, members, help, key -> null);
+    }
+
+    /**
+     * {@link #wordEntry(String, EnumField, Microcopy)} whose members {@code refused} gives words for are named and
+     * refused in them: a member the record's own form attaches through another act, said where that act is.
+     */
+    static @NonNull FormEntry wordEntry(@NonNull String argument, @NonNull EnumField members,
+                                        @Nullable Microcopy help,
+                                        @NonNull Function<String, @Nullable Microcopy> refused) {
         StringField.Builder said = StringField.builder(argument);
         Microcopy label = members.getAttribute(FieldAttributes.LABEL_MICROCOPY);
         Microcopy words = help != null ? help : members.getAttribute(FieldAttributes.HELP);
         if (label != null) said.label(label);
         if (words != null) said.help(words);
-        return Select.of(said.build()).options(OptionSource.supplied(() -> wordOptions(members))).build();
+        return Select.of(said.build()).options(OptionSource.supplied(() -> wordOptions(members, refused))).build();
     }
 
     /** The record's own columns a create fills from entries of its own, before it is written. */
@@ -1191,6 +1206,16 @@ public final class PanelRecordWrites {
             return this;
         }
 
+        /**
+         * {@link #createOnlyByWord(String, EnumField)} refusing, in the words {@code refused} gives for its stored
+         * key, each member a create here does not take because another act attaches it (a device's install media).
+         */
+        public @NonNull Builder createOnlyByWord(@NonNull String argument, @NonNull EnumField field,
+                                                 @NonNull Function<String, @Nullable Microcopy> refused) {
+            this.add(argument, field, Takes.CREATE, true, wordEntry(argument, field, null, refused));
+            return this;
+        }
+
         /** Declares settings only a create takes: a change naming one is refused by name. */
         public @NonNull Builder createOnly(@NonNull List<? extends Field<?, ?>> fields) {
             for (Field<?, ?> field : fields) this.add(field.getInputName(), field, Takes.CREATE, false);
@@ -1248,8 +1273,14 @@ public final class PanelRecordWrites {
         }
 
         private void add(@NonNull String argument, @NonNull Field<?, ?> field, @NonNull Takes takes, boolean byWord) {
+            this.add(argument, field, takes, byWord, null);
+        }
+
+        /** @param given the entry a caller gives it by, null to derive it from the field */
+        private void add(@NonNull String argument, @NonNull Field<?, ?> field, @NonNull Takes takes, boolean byWord,
+                         @Nullable FormEntry given) {
             this.parts.add(new Part(argument, field, null, null, id -> id, this.container, takes, byWord, false,
-                null, null));
+                given, null));
         }
 
         /** Declares entries a change takes that the writer handles, after the record's own settings were written. */

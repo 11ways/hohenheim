@@ -232,9 +232,9 @@ public final class InstanceDevicesPage implements RecordTab.Rendered<Row> {
         vars.put("notData", holdsGiven ? HohenheimMicrocopy.INSTANCE_DEVICE.of("not_data").withArg("app", appName)
             .withArg("server", serverName).asString(conduit) : null);
         vars.put("add", canEdit ? addDevice(request, instance, pageUrl) : null);
-        // Install media is OPERATOR-ONLY and VM-only, one ISO at a time: an empty drive offers the attach (its form
-        // the ISO pick of this record's host), a drive holding one offers the detach. Each is drawn exactly where its
-        // handler applies and authorizes, so the section shows only to whom may change the drive.
+        // Install media is OPERATOR-ONLY and VM-only, one ISO per drive: the attach puts one more in a drive of its own
+        // (its form the ISO pick of this record's host), a drive holding one offers the detach too. Each is drawn
+        // exactly where its handler applies and authorizes, so the section shows only to whom may change the drives.
         PageFormState attachForm = InstanceOperationHandlers.offered(InstanceOperations.ATTACH_INSTALL_MEDIA,
             accessContext, instance) && PageActions.open(request, this, instance, ATTACH_MEDIA.id())
             instanceof PageActions.Form form ? form.state() : null;

@@ -219,6 +219,8 @@ public final class HostParts {
             HostDevices.readLines(keys, access).forEach((key, devices) -> lines.merge(key, devices, both));
             DiskPools.readLines(keys, access).forEach((key, pools) -> lines.merge(key, pools, both));
             ServerProgramCheck.readLines(keys, access).forEach((key, programs) -> lines.merge(key, programs, both));
+            // Its install media, ready, in flight or ended, as its Install media tab draws them (HostMediaTab).
+            HostMediaTab.readLines(keys, access).forEach((key, media) -> lines.merge(key, media, both));
             return lines;
         });
     }

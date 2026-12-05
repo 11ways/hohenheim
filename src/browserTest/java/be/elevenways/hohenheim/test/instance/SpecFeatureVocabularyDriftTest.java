@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test.instance;
 
+import be.elevenways.hohenheim.instance.GuestDrivers;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.DockerTransport;
@@ -71,6 +72,7 @@ class SpecFeatureVocabularyDriftTest {
             case IMPORTED_MACHINE -> base().imageOrigin(ImageOrigin.IMPORTED);
             case STORAGE_POOL -> base().storagePool("ssd");
             case TPM -> base().tpm(true);
+            case STANDARD_HARDWARE -> base().guestDrivers(GuestDrivers.STANDARD);
         }).build();
     }
 

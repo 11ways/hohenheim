@@ -232,11 +232,11 @@ public final class InstanceOperationHandlers {
                 call.reportStepDone(unchanged != null ? unchanged : HohenheimMicrocopy.DEPLOYMENTS.of("deploy_done"));
                 return null;
             });
-        // One ISO per machine through its record: a drive that holds one is emptied (the detach) before another goes in.
+        // An ISO per drive through its record: each attach puts one more in a drive of its own (an installer and its
+        // driver disc), the detach empties them all. A refusal says why in words, never that the app is not there.
         OperationHandlers.attach(InstanceOperations.ATTACH_INSTALL_MEDIA).source(SUBJECTS)
-            .applies(Applicability.batch((instances, access, source) -> byInstallMedia(instances,
-                (instance, held) -> !held && authored(instance) && InstanceKinds.handlerOf(instance) != null
-                    && InstanceKinds.handlerOf(instance).supportsInstallMedia())))
+            .applies(InstanceOperationHandlers::bootsInstallMedia)
+            .notApplicable(instance -> installMediaRefusal(instance, "install_media_not_a_machine"))
             .inputScope(InstanceOperationHandlers::hostMedia)
             .handle(call -> {
                 int instanceId = instanceId(call);
@@ -249,6 +249,7 @@ public final class InstanceOperationHandlers {
         OperationHandlers.attach(InstanceOperations.DETACH_INSTALL_MEDIA).source(SUBJECTS)
             .applies(Applicability.batch((instances, access, source) -> byInstallMedia(instances,
                 (instance, held) -> held && authored(instance))))
+            .notApplicable(instance -> installMediaRefusal(instance, "install_media_drive_empty"))
             .handle(call -> {
                 int instanceId = instanceId(call);
                 new InstanceDevices().detachInstallMedia(instanceId);
@@ -376,10 +377,13 @@ public final class InstanceOperationHandlers {
             // The devices of its server it holds, each by its code with its state, to whoever reads the app.
             HostDevices.appLines(apps, access).forEach((key, more) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));
-            // The storage pool a guest's disks are on, to an operator: only an operator chooses it (IncusPools).
+            // The storage pool a guest's disks are on, to an operator: only an operator chooses it (IncusPools). And
+            // the ISOs in its drives: only an operator puts one in (InstanceDevices.attachCdrom).
             if (admin) {
                 IncusPools.guestLines(apps, access).forEach((key, line) ->
                     lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
+                InstanceDevices.driveLines(apps, access).forEach((key, more) ->
+                    lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));
                 // What a machine imported from a Proxmox backup took over from it and what not, to an operator: the
                 // same sentences its create said (ProxmoxContainerConfig), against its settings as they stand.
                 importedLines(apps, access).forEach((key, more) ->
@@ -645,6 +649,27 @@ public final class InstanceOperationHandlers {
             + (kind ? " is not stopped" : " is of a kind no template is captured from"),
             HohenheimMicrocopy.INSTANCE.of(kind ? "capture_stop_first" : "capture_kind_unsupported")
                 .withArg("app", app));
+    }
+
+    /** @return whether the app is one of the operator's own of a kind with a drive to boot an ISO from */
+    private static boolean bootsInstallMedia(@NonNull Row instance) {
+        InstanceKindHandler kind = InstanceKinds.handlerOf(instance);
+        return authored(instance) && kind != null && kind.supportsInstallMedia();
+    }
+
+    /**
+     * @return why an install-media act does not apply to the app, in the words {@code said} names; a generated app
+     *         is not found, as every act on one
+     */
+    private static @NonNull DomainRefusal installMediaRefusal(@NonNull Row instance, @NonNull String said) {
+        Integer id = instance.get(InstanceModel.ID);
+        if (!authored(instance)) {
+            return new DomainRefusal(ZenitRefusalReason.NOT_FOUND, "instance " + id + " is generated");
+        }
+        String app = RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(id)) + " "
+            + instance.get(InstanceModel.NAME);
+        return new DomainRefusal(ZenitRefusalReason.OPERATION_UNAVAILABLE, "instance " + id + ": " + said,
+            HohenheimMicrocopy.INSTANCE_DEVICE.of(said).withArg("app", app));
     }
 
     /** @return the keys of the app's backups, every one its delete keeps */

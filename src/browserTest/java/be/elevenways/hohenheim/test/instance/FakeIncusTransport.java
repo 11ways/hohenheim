@@ -587,6 +587,8 @@ public final class FakeIncusTransport implements IncusTransport {
             Map<String, Object> volume = new LinkedHashMap<>();
             volume.put("name", name);
             volume.put("content_type", "iso");
+            // The daemon states an ISO volume's size in bytes (measured on daystrom 2026-12-05).
+            volume.put("config", Map.of("size", String.valueOf(Files.size(bodyFile))));
             this.customVolumes.put(name, volume);
             return async();
         }

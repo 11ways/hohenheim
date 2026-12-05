@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.server.incus.IncusNetworkPolicy;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import be.elevenways.hohenheim.instance.GuestDrivers;
 import be.elevenways.hohenheim.instance.DeviceType;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.zenit.common.text.Texts;
@@ -17,6 +18,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import static be.elevenways.hohenheim.server.runtime.IncusDefinitions.ROOT_DEVICE;
 import static be.elevenways.hohenheim.server.runtime.IncusDefinitions.USER_PREFIX;
@@ -58,12 +60,47 @@ final class IncusDeviceLane {
 
     // -- the root disk ----------------------------------------------------------
 
+    /** The disk device key naming the bus a virtual machine's disk is attached to. */
+    static final String BUS_KEY = "io.bus";
+
     /**
-     * The root disk device override: the guest's pool, and its declared size when it declares one.
+     * @return the bus the guest's own disks (root and data) are attached to, null for the daemon's default
+     *         (virtio-scsi), which every existing definition carries by leaving the key off
+     */
+    static @Nullable String diskBus(@NonNull GuestDrivers drivers) {
+        return switch (drivers) {
+            case VIRTIO -> null;
+            case STANDARD -> "nvme";
+        };
+    }
+
+    /**
+     * @return the bus install media is attached to, null for the daemon's default (virtio-scsi): on standard
+     *         hardware a USB optical drive, which every installer reads and the firmware boots
+     */
+    static @Nullable String mediaBus(@NonNull GuestDrivers drivers) {
+        return switch (drivers) {
+            case VIRTIO -> null;
+            case STANDARD -> "usb";
+        };
+    }
+
+    /** Write {@code bus} onto a disk device, or take the key away for the daemon's default. */
+    static void applyBus(@NonNull Map<String, Object> device, @Nullable String bus) {
+        if (bus == null) {
+            device.remove(BUS_KEY);
+        } else {
+            device.put(BUS_KEY, bus);
+        }
+    }
+
+    /**
+     * The root disk device override: the guest's pool, its declared size when it declares one, and its disk bus.
      *
      * @param sizeGb null leaves the size to the image and the pool
      */
-    @NonNull Map<String, Object> rootDevice(@NonNull String pool, @Nullable Integer sizeGb) {
+    @NonNull Map<String, Object> rootDevice(@NonNull InstanceSpec spec, @NonNull String pool,
+                                            @Nullable Integer sizeGb) {
         Map<String, Object> device = new LinkedHashMap<>();
         device.put("type", "disk");
         device.put("path", "/");
@@ -71,7 +108,34 @@ final class IncusDeviceLane {
         if (sizeGb != null) {
             device.put("size", sizeGb + "GiB");
         }
+        applyBus(device, diskBus(spec.guestDrivers()));
         return device;
+    }
+
+    /** @return whether {@code spec}'s create body carries a root override: a size, a pool or a bus of its own */
+    static boolean overridesRoot(@NonNull InstanceSpec spec) {
+        return spec.rootDiskGb() != null || spec.storagePool() != null || diskBus(spec.guestDrivers()) != null;
+    }
+
+    /**
+     * Bring the root disk's bus in {@code devices} to {@code spec}'s: an override that exists takes it or loses it,
+     * and a guest needing a bus with no override yet gets the minimal one; a guest on the default without one stays
+     * as it is.
+     *
+     * AIDEV-NOTE: the daemon refuses any change of the root device while the machine runs, so a changed bus reaches
+     * a running machine only through the restart its kind declares for it (VmKind.restartBound); an unchanged one
+     * writes the same device, which is no change.
+     */
+    void convergeRootBus(@NonNull InstanceSpec spec, @NonNull Map<String, Object> devices) throws IOException {
+        String bus = diskBus(spec.guestDrivers());
+        if (devices.get(ROOT_DEVICE) instanceof Map<?, ?> existing) {
+            Map<String, Object> root = new LinkedHashMap<>();
+            existing.forEach((key, value) -> root.put(String.valueOf(key), value));
+            applyBus(root, bus);
+            devices.put(ROOT_DEVICE, root);
+        } else if (bus != null) {
+            devices.put(ROOT_DEVICE, rootDevice(spec, poolFor(spec), null));
+        }
     }
 
     /** The pool {@code spec}'s disks are made on: the one it declares, else the default profile's root pool. */
@@ -152,7 +216,7 @@ final class IncusDeviceLane {
         }
         // The pool the root disk already lives on stays its pool: a resize never moves it.
         String livePool = poolOf(this.incus.instance(spec.handle()), ROOT_DEVICE);
-        putDevice(spec.handle(), ROOT_DEVICE, rootDevice(livePool != null ? livePool : poolFor(spec), sizeGb));
+        putDevice(spec.handle(), ROOT_DEVICE, rootDevice(spec, livePool != null ? livePool : poolFor(spec), sizeGb));
         Integer actual = rootDiskGb(spec);
         if (actual == null || actual != sizeGb) {
             throw new IOException("Resize of the root disk of '" + spec.handle() + "' to "
@@ -240,6 +304,7 @@ final class IncusDeviceLane {
         device.put("type", "disk");
         device.put("pool", pool);
         device.put("source", volumeName);
+        applyBus(device, diskBus(spec.guestDrivers()));
         putDevice(spec.handle(), deviceName, device);
         requireDevicePresent(spec.handle(), deviceName);
     }
@@ -317,6 +382,7 @@ final class IncusDeviceLane {
         cdrom.put("pool", pool);
         cdrom.put("source", mediaVolume);
         cdrom.put("boot.priority", CDROM_BOOT_PRIORITY);
+        applyBus(cdrom, mediaBus(spec.guestDrivers()));
         putDevice(spec.handle(), deviceName, cdrom);
         ensureRootBootPriority(spec);
         requireDevicePresent(spec.handle(), deviceName);
@@ -452,25 +518,26 @@ final class IncusDeviceLane {
                 && devices.get(deviceName) instanceof Map<?, ?> device ? Texts.stringOrNull(device.get("pool")) : null;
     }
 
-    /** Stamp the root disk's boot priority ABOVE the media's (see ensureCdrom's note). */
+    /** Stamp the root disk's boot priority ABOVE the media's (see ensureCdrom's note), on its bus. */
     private void ensureRootBootPriority(@NonNull InstanceSpec spec) throws IOException {
         String handle = spec.handle();
+        String bus = diskBus(spec.guestDrivers());
         Map<String, Object> instance = this.incus.instance(handle);
         if (instance.get("devices") instanceof Map<?, ?> devices
                 && devices.get(ROOT_DEVICE) instanceof Map<?, ?> root
-                && ROOT_BOOT_PRIORITY.equals(root.get("boot.priority"))) {
+                && ROOT_BOOT_PRIORITY.equals(root.get("boot.priority"))
+                && Objects.equals(bus, root.get(BUS_KEY))) {
             return;
         }
         this.incus.editInstance(handle, (config, devices) -> {
             Map<String, Object> root = new LinkedHashMap<>();
             if (devices.get(ROOT_DEVICE) instanceof Map<?, ?> existing) {
                 existing.forEach((key, value) -> root.put(String.valueOf(key), value));
+                applyBus(root, bus);
             } else {
                 // No instance-level root override yet (the profile's root applies): mint
                 // the minimal one so the priority has a device to ride on.
-                root.put("type", "disk");
-                root.put("path", "/");
-                root.put("pool", poolFor(spec));
+                root.putAll(rootDevice(spec, poolFor(spec), null));
             }
             root.put("boot.priority", ROOT_BOOT_PRIORITY);
             devices.put(ROOT_DEVICE, root);

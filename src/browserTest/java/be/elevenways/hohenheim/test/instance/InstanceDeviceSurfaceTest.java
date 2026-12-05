@@ -318,11 +318,12 @@ class InstanceDeviceSurfaceTest extends HohenheimTestBase {
     }
 
     /**
-     * The Devices tab's install-media section shows the drive's state and the one change it allows: an empty drive
-     * the ISO pick with its attach on one line, a full one the ISO it holds with its detach, never both.
+     * The Devices tab's install-media section shows the drives' state and the changes they allow: an empty drive the
+     * ISO pick with its attach on one line, a full one the ISO it holds with its detach, and the attach of one more
+     * ISO into a drive of its own beside it (an installer and its driver disc).
      */
     @Test
-    void theInstallMediaSectionOffersTheAttachOrTheDetachNeverBoth() throws Exception {
+    void theInstallMediaSectionOffersTheAttachAndTheDetachOfAFullDrive() throws Exception {
         int instanceId = deviceCapableInstance("devsurf-media");
 
         // 1. An empty drive: the section says so and draws the pick and its submit as one inline form, no detach.
@@ -336,14 +337,14 @@ class InstanceDeviceSurfaceTest extends HohenheimTestBase {
         assertThat(texts(empty, "pl-label")).as("step 1: its pick is labelled ISO, required, under the heading")
             .contains("ISO required");
 
-        // 2. A drive holding an ISO: the section names it and offers the detach, and no second attach.
+        // 2. A drive holding an ISO: the section names it, offers the detach, and the attach of one more ISO.
         new InstanceDevices().attachCdrom(instanceId, NAME_PREFIX + "cd", "debian.iso");
         String full = adminGet("/admin/instances/" + instanceId + "/page/devices").body();
-        assertThat(texts(full, "pl-section-header-lead")).as("step 2: the lead names the ISO in the drive")
-            .anySatisfy(lead -> assertThat(lead).startsWith("debian.iso is in the drive."));
-        assertThat(full).as("step 2: the detach is offered, the attach is not")
+        assertThat(texts(full, "pl-section-header-lead")).as("step 2: the lead names the ISO in the drives")
+            .anySatisfy(lead -> assertThat(lead).startsWith("In its drives: debian.iso."));
+        assertThat(full).as("step 2: the detach is offered, and the attach of a second ISO beside it")
             .contains("id=\"detach-media\"")
-            .doesNotContain("data-cms-page-action-inline");
+            .contains("data-cms-page-action-inline");
     }
 
     /**

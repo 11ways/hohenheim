@@ -144,7 +144,13 @@ public enum SpecFeature {
     TPM(
         InstanceSpec::tpm,
         spec -> "a TPM",
-        "a TPM is an incus virtual-machine capability");
+        "a TPM is an incus virtual-machine capability"),
+
+    /** A virtual machine on standard hardware: install media on USB, disks on NVMe, a USB tablet. */
+    STANDARD_HARDWARE(
+        spec -> spec.guestDrivers().standardHardware(),
+        spec -> "standard hardware for a guest without virtio drivers",
+        "putting a guest's media, disks and pointer on standard hardware is an incus virtual-machine capability");
 
     private final @NonNull Predicate<InstanceSpec> requested;
     private final @NonNull Function<InstanceSpec, String> what;

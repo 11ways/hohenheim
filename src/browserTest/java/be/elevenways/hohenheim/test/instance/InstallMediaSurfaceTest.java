@@ -6,6 +6,7 @@ import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.hohenheim.server.cms.HostMediaTab;
 import be.elevenways.hohenheim.server.cms.InstanceDevicesPage;
 import be.elevenways.hohenheim.server.cms.PutOnline;
+import be.elevenways.protoblast.common.async.ProgressSink;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.edit.EditContext;
 import be.elevenways.zenit.common.edit.FormEntry;
@@ -23,9 +24,11 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstallMediaFetchModel;
+import be.elevenways.hohenheim.instance.GuestDrivers;
 import be.elevenways.hohenheim.instance.InstallMediaFetchState;
 import be.elevenways.hohenheim.instance.InstallMediaFetchView;
 import be.elevenways.hohenheim.server.instance.InstallMedia;
+import be.elevenways.hohenheim.server.instance.InstallMediaFetches;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
@@ -55,6 +58,7 @@ import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.MicrocopyText;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.auth.model.UserModel;
@@ -66,10 +70,12 @@ import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.model.Schema;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.ui.BadgeColor;
 import be.elevenways.zenit.common.ui.ColorHue;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.test.support.StubHost;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -79,6 +85,7 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Set;
 import java.util.LinkedHashMap;
@@ -217,6 +224,7 @@ class InstallMediaSurfaceTest extends HohenheimTestBase {
      * shared medium.
      */
     @Test
+    @SuppressWarnings("unchecked")
     void cdromAttachesPresentIsoMediaWithRootAboveIt() throws Exception {
         FakeIncusTransport daemon = new FakeIncusTransport();
         IncusClient client = new IncusClient(daemon);
@@ -261,15 +269,17 @@ class InstallMediaSurfaceTest extends HohenheimTestBase {
         @SuppressWarnings("unchecked")
         Map<String, Object> cdrom = (Map<String, Object>) devices.get("install");
         assertThat(cdrom)
-            .as("step 4: it references the ISO volume with the media boot priority")
+            .as("step 4: it references the ISO volume with the media boot priority, on the daemon's own bus")
             .containsEntry("source", "win-iso")
-            .containsEntry("boot.priority", "5");
+            .containsEntry("boot.priority", "5")
+            .doesNotContainKey("io.bus");
         @SuppressWarnings("unchecked")
         Map<String, Object> root = (Map<String, Object>) devices.get("root");
         assertThat(root)
             .as("step 4: and the ROOT disk holds the HIGHER priority, so a bootable"
                 + " disk stops re-entering the installer")
-            .containsEntry("boot.priority", "10");
+            .containsEntry("boot.priority", "10")
+            .doesNotContainKey("io.bus");
 
         // 5. Detaching removes the DEVICE and keeps the shared medium: the volume is
         //    operator-published state other instances may still install from.
@@ -286,6 +296,58 @@ class InstallMediaSurfaceTest extends HohenheimTestBase {
             .as("step 6: only a virtual machine boots install media")
             .isInstanceOf(IOException.class)
             .hasMessageContaining("virtual machine");
+
+        // 7. A guest on standard hardware (Windows Setup has no virtio driver): its create puts the root disk on NVMe
+        //    and adds the USB tablet it points with, nothing else of the definition changes.
+        InstanceSpec standard = mediaSpec("media-surf-standard", GuestDrivers.STANDARD);
+        vm.create(standard);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> standardRoot = (Map<String, Object>) devicesOf(daemon, standard.handle()).get("root");
+        assertThat(standardRoot).as("step 7: the root disk on NVMe").containsEntry("io.bus", "nvme")
+            .containsEntry("path", "/");
+        assertThat(String.valueOf(configOf(daemon, standard.handle()).get("raw.qemu.conf")))
+            .as("step 7: and a USB tablet on the machine's USB controller")
+            .isEqualTo("[device \"hoh_tablet\"]\ndriver = \"usb-tablet\"\nbus = \"qemu_usb.0\"\n");
+
+        // 8. Its install media goes in a USB optical drive, its root disk keeps NVMe under the higher boot priority,
+        //    and a data disk lands on NVMe too.
+        vm.ensureCdrom(standard, "install", "win-iso");
+        vm.ensureDisk(standard, "data", 2);
+        Map<String, Object> standardDevices = devicesOf(daemon, standard.handle());
+        assertThat((Map<String, Object>) standardDevices.get("install")).as("step 8: the ISO in a USB optical drive")
+            .containsEntry("io.bus", "usb").containsEntry("boot.priority", "5");
+        assertThat((Map<String, Object>) standardDevices.get("root")).as("step 8: the root disk on NVMe, booted first")
+            .containsEntry("io.bus", "nvme").containsEntry("boot.priority", "10");
+        assertThat((Map<String, Object>) standardDevices.get("data")).as("step 8: the data disk on NVMe")
+            .containsEntry("io.bus", "nvme");
+
+        // 9. Its drivers in, the guest moves to virtio: the next converge takes the bus off its root disk and the
+        //    tablet away, and the deploy's device reconcile (here by hand) brings its media and disks back on the
+        //    daemon's own bus.
+        InstanceSpec virtio = mediaSpec("media-surf-standard", GuestDrivers.VIRTIO);
+        vm.create(virtio);
+        vm.ensureCdrom(virtio, "install", "win-iso");
+        vm.ensureDisk(virtio, "data", 2);
+        Map<String, Object> moved = devicesOf(daemon, virtio.handle());
+        assertThat((Map<String, Object>) moved.get("root")).as("step 9: the root disk back on the default bus")
+            .doesNotContainKey("io.bus").containsEntry("boot.priority", "10");
+        assertThat((Map<String, Object>) moved.get("install")).as("step 9: the drive too").doesNotContainKey("io.bus");
+        assertThat((Map<String, Object>) moved.get("data")).as("step 9: and the data disk").doesNotContainKey("io.bus");
+        assertThat(configOf(daemon, virtio.handle())).as("step 9: no tablet is added any more")
+            .doesNotContainKey("raw.qemu.conf");
+
+        // 10. A system container drives no disk bus or pointer of its own: refused by name before the daemon hears it.
+        FakeIncusTransport containerDaemon = new FakeIncusTransport();
+        IncusInstanceRuntime lxc = new IncusInstanceRuntime(new IncusClient(containerDaemon), Egress.OPEN,
+            IncusWorkloadType.CONTAINER, null);
+        InstanceSpec standardContainer = InstanceSpec.builder("media-surf-lxc", "images:debian/12",
+                ResourceLimits.of(512, null), new ContainerHardening.Profile("incus-ct", List.of()),
+                OwnerLabels.of(InstanceModel.MODEL_ID, 9378))
+            .guestDrivers(GuestDrivers.STANDARD).build();
+        assertThat(catchThrowable(() -> lxc.create(standardContainer)))
+            .as("step 10: standard hardware is a virtual machine's").isInstanceOf(IOException.class)
+            .hasMessageContaining("standard hardware");
+        assertThat(containerDaemon.lastCreateBody).as("step 10: refused before any create").isNull();
     }
 
     /** Publishing captures ONLY a stopped workload, and registers the alias. */
@@ -427,6 +489,7 @@ class InstallMediaSurfaceTest extends HohenheimTestBase {
         try (FakeIncusSocket incus = FakeIncusSocket.start()) {
             incus.daemon.customVolumes.put("debian.iso",
                 Map.of("name", "debian.iso", "content_type", "iso", "description", "Debian 13"));
+            incus.daemon.customVolumes.put("virtio-win.iso", Map.of("name", "virtio-win.iso", "content_type", "iso"));
             incus.daemon.customVolumes.put("data", Map.of("name", "data", "content_type", "block"));
             Integer socketHostId = socketHost(incus);
             try {
@@ -447,7 +510,7 @@ class InstallMediaSurfaceTest extends HohenheimTestBase {
                 assertThat(((Select<?>) form.entries().get(0)).options()
                         .resolve(EditContext.of(TenantConduits.operator())).stream()
                         .map(option -> (Object) option.value()).toList())
-                    .as("step 2: picked from the host's ISO volumes").containsExactly("debian.iso");
+                    .as("step 2: picked from the host's ISO volumes").containsExactly("debian.iso", "virtio-win.iso");
 
                 // 3. A medium the host does not hold is refused by the pick, and nothing is attached.
                 assertThat(catchThrowable(() -> OperationPipeline.invoke(attachRequest(attach, instance)
@@ -455,7 +518,7 @@ class InstallMediaSurfaceTest extends HohenheimTestBase {
                     .as("step 3: an ISO that is not on the host is refused").isInstanceOf(Violations.class);
                 assertThat(deviceRows(instanceId)).as("step 3: nothing is attached").isEmpty();
 
-                // 4. Attaching it puts that ISO in the record's drive; a drive holding one is not offered another.
+                // 4. Attaching it puts that ISO in the record's drive.
                 OperationPipeline.invoke(attachRequest(attach, instance).form(Map.of("installMedia", "debian.iso")));
                 assertThat(deviceRows(instanceId)).as("step 4: one cdrom row naming the medium").singleElement()
                     .satisfies(row -> {
@@ -464,10 +527,49 @@ class InstallMediaSurfaceTest extends HohenheimTestBase {
                     });
                 assertThat(DAEMON.get(handleOf(instanceId)).cdroms).as("step 4: and the daemon holds it")
                     .containsValue("debian.iso");
+
+                // 4b. A full drive is offered one more ISO, which goes in a drive of its own beside the first: an
+                //     installer and its driver disc (the reported "Not found: Nothing here is named AP1").
                 assertThat(OperationPipeline.offer(attach, TenantConduits.operator(),
                         Models.get(InstanceModel.class).findById(instanceId)))
-                    .as("step 4: a full drive is not offered a second ISO (detach first)")
-                    .isInstanceOf(OperationPipeline.Offer.Hidden.class);
+                    .as("step 4b: a machine holding an ISO is offered another")
+                    .isNotInstanceOf(OperationPipeline.Offer.Hidden.class);
+                OperationPipeline.invoke(attachRequest(attach, Models.get(InstanceModel.class).findById(instanceId))
+                    .form(Map.of("installMedia", "virtio-win.iso")));
+                assertThat(DAEMON.get(handleOf(instanceId)).cdroms).as("step 4b: two drives, one ISO each")
+                    .containsExactly(Map.entry("cdrom", "debian.iso"), Map.entry("cdrom2", "virtio-win.iso"));
+
+                // 4c. The same ISO twice is refused in words naming the drive that holds it, and no third drive comes.
+                Throwable twice = catchThrowable(() -> OperationPipeline.invoke(attachRequest(attach,
+                    Models.get(InstanceModel.class).findById(instanceId)).form(Map.of("installMedia", "debian.iso"))));
+                assertThat(twice).as("step 4c: the same ISO twice").isInstanceOf(Violations.class);
+                assertThat(MicrocopyText.say(((Violations) twice).all().getFirst().message()))
+                    .as("step 4c: in words")
+                    .isEqualTo("debian.iso is already in drive cdrom: one ISO goes in one drive");
+                assertThat(deviceRows(instanceId)).as("step 4c: still two drives").hasSize(2);
+
+                // 4d. The app's read names what sits in each drive, to an operator.
+                assertThat(InstanceDevices.driveLines(List.of(Models.get(InstanceModel.class).findById(instanceId)),
+                        TenantConduits.operator()).get(String.valueOf(instanceId)))
+                    .as("step 4d: a line per drive")
+                    .extracting(line -> line.name() + ": " + line.value())
+                    .containsExactly("drive cdrom: debian.iso, started from before its own disk",
+                        "drive cdrom2: virtio-win.iso, started from before its own disk");
+
+                // 4e. An app with no drive is refused in words that say so, never that the app is not there.
+                Row container = Models.get(InstanceModel.class).createEmptyRow();
+                container.set(InstanceModel.NAME, PREFIX + "lxc");
+                container.set(InstanceModel.KIND, SystemContainerKind.ID.toString());
+                container.set(InstanceModel.SETTINGS, Map.of("image", "images:debian/12"));
+                container.set(InstanceModel.HOST_ID, socketHostId);
+                Models.get(InstanceModel.class).save(container);
+                this.instances.add(container.get(InstanceModel.ID));
+                Throwable noDrive = catchThrowable(() -> OperationPipeline.invoke(attachRequest(attach, container)
+                    .form(Map.of("installMedia", "debian.iso"))));
+                assertThat(noDrive).as("step 4e: refused").isInstanceOf(DomainRefusal.class);
+                assertThat(MicrocopyText.say(((DomainRefusal) noDrive).words()))
+                    .as("step 4e: in words naming the app and why")
+                    .endsWith(PREFIX + "lxc has no drive for an ISO: only a virtual machine boots install media");
 
                 // 5. The put-online machine wizard offers the same media, so an empty VM is created with its ISO.
                 FormSpec machine = OperationPipeline.inputForm(OperationRequest.of(PutOnline.PUT_MACHINE_ONLINE,
@@ -484,6 +586,7 @@ class InstallMediaSurfaceTest extends HohenheimTestBase {
                 // 6. With no ISO on any host, both picks say so in words from the one home: the record's pick names
                 //    its host, the wizard's (every host) says none holds one, never a bare "No results".
                 incus.daemon.customVolumes.remove("debian.iso");
+                incus.daemon.customVolumes.remove("virtio-win.iso");
                 EditContext operator = EditContext.of(TenantConduits.operator());
                 FormSpec emptyMachine = OperationPipeline.inputForm(OperationRequest.of(PutOnline.PUT_MACHINE_ONLINE,
                     CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator()));
@@ -505,19 +608,26 @@ class InstallMediaSurfaceTest extends HohenheimTestBase {
                     .as("step 7: offered to the operator while the drive holds an ISO")
                     .isNotInstanceOf(OperationPipeline.Offer.Hidden.class);
 
-                // 8. Detaching takes the ISO out of the record's drive and the daemon's, leaving nothing to detach.
+                // 8. Detaching takes both ISOs out of the record's drives and the daemon's, leaving nothing to detach;
+                //    a detach of empty drives is refused in words, never as an app that is not there.
                 OperationPipeline.invoke(attachRequest(detach, instance));
                 assertThat(deviceRows(instanceId)).as("step 8: no device row is left").isEmpty();
-                assertThat(DAEMON.get(handleOf(instanceId)).cdroms).as("step 8: the daemon's drive is empty")
+                assertThat(DAEMON.get(handleOf(instanceId)).cdroms).as("step 8: the daemon's drives are empty")
                     .isEmpty();
                 assertThat(OperationPipeline.offer(detach, TenantConduits.operator(),
                         Models.get(InstanceModel.class).findById(instanceId)))
                     .as("step 8: so the detach is no longer offered")
                     .isInstanceOf(OperationPipeline.Offer.Hidden.class);
+                Throwable empty = catchThrowable(() -> OperationPipeline.invoke(attachRequest(detach,
+                    Models.get(InstanceModel.class).findById(instanceId))));
+                assertThat(empty).as("step 8: an empty drive's detach is refused").isInstanceOf(DomainRefusal.class);
+                assertThat(MicrocopyText.say(((DomainRefusal) empty).words())).as("step 8: in words")
+                    .startsWith("No ISO is in a drive of ").endsWith(": there is nothing to take out");
             } finally {
                 // The derived device name carries no PREFIX, so its row goes here; the instance goes back to the
                 // class host, whose cleanup removes it, and the socket host leaves empty.
-                Models.get(InstanceDeviceModel.class).find().where(InstanceDeviceModel.SOURCE_MEDIA.eq("debian.iso"))
+                Models.get(InstanceDeviceModel.class).find()
+                    .where(InstanceDeviceModel.SOURCE_MEDIA.in(List.of("debian.iso", "virtio-win.iso")))
                     .all().forEach(row -> Models.get(InstanceDeviceModel.class).delete(row.get(InstanceDeviceModel.ID)));
                 Models.get(InstanceModel.class).find().where(InstanceModel.HOST_ID.eq(socketHostId))
                     .assign(InstanceModel.HOST_ID, hostId).updateAll();
@@ -528,7 +638,9 @@ class InstallMediaSurfaceTest extends HohenheimTestBase {
 
     /**
      * A fetch's "Available" ending is about its volume: deleting the medium forgets it, and a volume the host no longer
-     * lists (removed outside Hohenheim) stops showing as available on the tab.
+     * lists (removed outside Hohenheim) stops showing as available on the tab. A fetch follows a redirect, each hop
+     * judged again, and is refused one from HTTPS to plain HTTP naming the hop; the server's read lists its media from
+     * the tab's own view: ready with its size, failed with why.
      */
     @Test
     void aFetchedMediumsAvailableEndingFollowsItsVolume() throws Exception {
@@ -556,6 +668,45 @@ class InstallMediaSurfaceTest extends HohenheimTestBase {
                 incus.daemon.customVolumes.remove("outside.iso");
                 assertThat(availableFetches(server)).as("step 3: a volume the host no longer lists is not available")
                     .isEmpty();
+
+                // 4. A fetch through a redirect (Microsoft's fwlink, a release page's latest link) follows it: the
+                //    ISO the second address serves lands on the host with its size.
+                byte[] iso = new byte[3072];
+                try (StubHost plain = StubHost.start("isos.test");
+                     StubHost secure = StubHost.startSecure("secure.test")) {
+                    plain.serve("/latest", StubHost.Answer.redirect(plain.url("/files/live.iso")));
+                    plain.serve("/files/live.iso", StubHost.Answer.ok("application/octet-stream", iso));
+                    new InstallMedia().transfer(server, "live.iso", plain.url("/latest"), ProgressSink.SILENT,
+                        () -> { });
+                    assertThat(plain.hits("/files/live.iso")).as("step 4: the redirect was followed").isEqualTo(1);
+                    assertThat(incus.daemon.customVolumes.get("live.iso")).as("step 4: the ISO is on the host")
+                        .containsEntry("content_type", "iso").containsEntry("config", Map.of("size", "3072"));
+
+                    // 5. A redirect from HTTPS to plain HTTP is never followed: the fetch fails naming the hop it was
+                    //    refused at, and that reason is its stored ending.
+                    secure.serve("/iso", StubHost.Answer.status(301, Map.of("Location", plain.url("/files/live.iso"))));
+                    int refused = InstallMediaFetches.start(server, "downgraded.iso", progress -> new InstallMedia()
+                        .transfer(server, "downgraded.iso", secure.url("/iso"), progress, progress::importing));
+                    Row ended = Poll.value("the downgraded fetch ending", Duration.ofSeconds(10), () -> {
+                        Row row = Models.get(InstallMediaFetchModel.class).findById(refused);
+                        return InstallMediaFetches.stateOf(row).active() ? null : row;
+                    });
+                    String why = "download redirected from https://secure.test:" + secure.port()
+                        + " to http://isos.test:" + plain.port() + ", which is not followed (HTTP 301): a move from"
+                        + " HTTPS to plain HTTP is never followed";
+                    assertThat((String) ended.get(InstallMediaFetchModel.ERROR)).as("step 5: refused, naming the hop")
+                        .isEqualTo(why);
+                    assertThat(plain.hits("/files/live.iso")).as("step 5: the plain address was never asked")
+                        .isEqualTo(1);
+
+                    // 6. The server's read lists its media from the tab's own view: the refused fetch with why, the
+                    //    fetched ISO ready with its size.
+                    assertThat(HostMediaTab.readLines(List.of(String.valueOf(socketHostId)), TenantConduits.operator())
+                            .get(String.valueOf(socketHostId)))
+                        .as("step 6: the server's read")
+                        .extracting(line -> line.name() + ": " + line.value())
+                        .containsExactly("media downgraded.iso: Failed: " + why, "media live.iso: Ready, 3 KB");
+                }
             } finally {
                 Models.get(InstallMediaFetchModel.class).find()
                     .where(InstallMediaFetchModel.HOST_ID.eq(socketHostId)).delete();
@@ -1012,13 +1163,23 @@ class InstallMediaSurfaceTest extends HohenheimTestBase {
     }
 
     private static InstanceSpec mediaSpec(String handle) {
+        return mediaSpec(handle, GuestDrivers.VIRTIO);
+    }
+
+    private static InstanceSpec mediaSpec(String handle, GuestDrivers drivers) {
         return InstanceSpec.builder(handle, "",
                 ResourceLimits.of(1024, null),
                 new ContainerHardening.Profile("incus-vm", List.of()),
                 OwnerLabels.of(InstanceModel.MODEL_ID, 9377))
             .imageOrigin(ImageOrigin.INSTALL_MEDIA)
             .rootDiskGb(null)
+            .guestDrivers(drivers)
             .build();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> configOf(FakeIncusTransport daemon, String handle) {
+        return (Map<String, Object>) daemon.instances.get(handle).get("config");
     }
 
     @SuppressWarnings("unchecked")
