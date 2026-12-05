@@ -545,18 +545,69 @@ public final class PrivilegedHelper {
      */
     public static @NonNull String levelCommand(@NonNull String jar, @NonNull String volumeRoot,
                                                @NonNull List<String> areas, @Nullable String sshTarget) {
+        return levelCommand(jar, new LevelArguments(volumeRoot, areas), sshTarget);
+    }
+
+    /** {@link #levelCommand(String, String, List, String)} for arguments a caller already holds. */
+    public static @NonNull String levelCommand(@NonNull String jar, @NonNull LevelArguments arguments,
+                                               @Nullable String sshTarget) {
         // A private file from mktemp, never a fixed /tmp name root would run; the jar's printout is complete and
         // checked before anything is copied or run.
-        StringBuilder install = new StringBuilder(" --helper-only --volume-root \"" + volumeRoot + "\"");
-        for (String area : areas) {
-            install.append(" --area \"").append(area).append('"');
-        }
+        String install = " " + arguments.words();
         String printed = "f=$(mktemp) && java -jar " + HostShell.quote(jar) + " " + HostInstallerCommand.FLAG
             + " > \"$f\" && ";
         return sshTarget == null
             ? printed + "sudo bash \"$f\"" + install
             : printed + "ssh " + HostShell.quote(sshTarget) + " "
                 + HostShell.quote("g=$(mktemp) && cat > \"$g\" && sudo bash \"$g\"" + install) + " < \"$f\"";
+    }
+
+    /**
+     * THE arguments of the installer's {@code --helper-only} run that levels one server's helper: the page's command
+     * ({@link #levelCommand}) and the deploy's ({@code --helper-level}) both take them from here.
+     *
+     * @param volumeRoot the first area's root, a plain absolute path, as the installer insists
+     * @param areas      the roots of the server's areas beside its first, each a plain absolute path
+     */
+    public record LevelArguments(@NonNull String volumeRoot, @NonNull List<String> areas) {
+
+        public LevelArguments {
+            areas = List.copyOf(areas);
+        }
+
+        /** @return the arguments one by one, unquoted, as a program receives them */
+        public @NonNull List<String> argv() {
+            List<String> argv = new ArrayList<>(List.of("--helper-only", "--volume-root", this.volumeRoot));
+            for (String area : this.areas) {
+                argv.add("--area");
+                argv.add(area);
+            }
+            return argv;
+        }
+
+        /**
+         * @return {@link #argv} as shell words, as the page shows them: each root between double quotes (a plain
+         *         absolute path holds no quote), each flag bare
+         */
+        public @NonNull String words() {
+            List<String> words = new ArrayList<>();
+            for (String argument : argv()) {
+                words.add(argument.startsWith("--") ? argument : "\"" + argument + "\"");
+            }
+            return String.join(" ", words);
+        }
+    }
+
+    /**
+     * Reads the version of the helper installed on the machine this process runs on from its file, as
+     * {@link #standing} does where sudo refuses it.
+     *
+     * @return 0 where none is installed
+     * @throws IOException when the file is there and cannot be read
+     */
+    public static int installedHere() throws IOException {
+        Path helper = Path.of(PATH);
+        return Files.exists(helper) ? versionIn(Files.readAllLines(helper)) : 0;
     }
 
     /** @return the file this controller runs from: its jar on a server */

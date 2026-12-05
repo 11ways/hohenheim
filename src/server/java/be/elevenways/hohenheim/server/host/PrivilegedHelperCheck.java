@@ -174,9 +174,13 @@ public final class PrivilegedHelperCheck {
 
     /** @return the command that brings this server's helper level, run on the controller's machine */
     public static @NonNull String levelCommand(@NonNull Row server) {
-        return PrivilegedHelper.levelCommand(PrivilegedHelper.runningJar(), VolumeBackends.volumeRoot(),
-            StorageAreas.registeredRoots(server),
+        return PrivilegedHelper.levelCommand(PrivilegedHelper.runningJar(), levelArguments(server),
             HostModel.hasSshLane(server) ? server.get(HostModel.SSH_TARGET) : null);
+    }
+
+    /** @return the installer's {@code --helper-only} arguments that level this server's helper, from its records */
+    public static PrivilegedHelper.@NonNull LevelArguments levelArguments(@NonNull Row server) {
+        return new PrivilegedHelper.LevelArguments(VolumeBackends.volumeRoot(), StorageAreas.registeredRoots(server));
     }
 
     /** Asks the server's helper and stores the answer; never throws, an unreachable server keeps its last answer. */

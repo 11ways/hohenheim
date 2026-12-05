@@ -15,6 +15,8 @@
 #   3. a migration rehearsal that does not succeed against a byte copy,
 #   4. a health probe that never turns green (it then STOPS and prints the
 #      rollback commands; it never rolls back on its own).
+# Between the first healthy start and the second restart it brings the host's
+# privileged helper level with the new jar (step 9); a failure there is a warning.
 # A failed swap restarts the installed jar before returning failure. This is
 # service recovery, not an automatic jar or database rollback.
 #
@@ -252,6 +254,13 @@ else
     RUN_AS="$SUDO -u '$SERVICE_USER'"
 fi
 
+# Remote sh lines setting JAVA and JVM_OPTS to the service unit's java and its JAVA_TOOL_OPTIONS (heap, metaspace, GC,
+# tmpdir), read the way the unit declares them: systemctl show quotes an assignment holding spaces, which xargs
+# unquotes. Every JVM the lane starts on the host as the service would (the rehearsal, the helper's ask) uses them.
+SERVICE_JVM="JAVA=\$($SUDO systemctl show '$SERVICE' -p ExecStart --value 2>/dev/null | sed -n 's/.*path=\\([^ ;]*\\).*/\\1/p')
+[ -x \"\$JAVA\" ] || JAVA=\$(command -v java)
+JVM_OPTS=\$($SUDO systemctl show '$SERVICE' -p Environment --value 2>/dev/null | xargs -n1 printf '%s\\n' | sed -n 's/^JAVA_TOOL_OPTIONS=//p' | tail -n 1)"
+
 [ "$HEALTH_TIMEOUT" -gt 0 ] || fail "--health-timeout must be greater than zero"
 
 # --- remote plumbing --------------------------------------------------------
@@ -274,6 +283,11 @@ section() {
         $0 == want { grab = 1; next }
         /^@@/ { grab = 0 }
         grab { print }'
+}
+
+# One argument as a single-quoted sh word.
+sh_quote() {
+    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
 }
 
 # Removes this lane's uploaded jar, its upload parts and rehearsal copy; a preflight backup is never scratch.
@@ -546,6 +560,10 @@ echo \"@@start \$start_rc\"")" || fail "the rollback swap failed on the host"
     info "  $SUDO systemctl stop $SERVICE"
     info "  $SUDO cp $PREFLIGHT_DIR/hohenheim.db.at-swap $DB_PATH"
     info "  $SUDO rm -f $DB_PATH-wal $DB_PATH-shm && $SUDO systemctl start $SERVICE"
+    # AIDEV-NOTE: the privileged helper is never taken back: an older Hohenheim asks of it only that it is at least
+    # each verb's version (PrivilegedHelper.Verb.since), which a newer helper is, as long as no helper version drops
+    # a verb an older Hohenheim still calls.
+    info "the privileged helper is left as it is: a newer one does what the older jar asks of it"
     exit 0
 fi
 
@@ -697,10 +715,8 @@ $SUDO sqlite3 '$DB_PATH' \".backup '$REHEARSE_DIR/rehearse.db'\"
 $SUDO chown '$SERVICE_USER:$SERVICE_USER' '$REHEARSE_DIR/rehearse.db'
 $SUDO cp -a '$SETTINGS_DIR' '$REHEARSE_DIR/settings'
 $SUDO chown -R '$SERVICE_USER:$SERVICE_USER' '$REHEARSE_DIR/settings'
-JAVA=\$($SUDO systemctl show '$SERVICE' -p ExecStart --value 2>/dev/null | sed -n 's/.*path=\\([^ ;]*\\).*/\\1/p')
-[ -x \"\$JAVA\" ] || JAVA=\$(command -v java)
+$SERVICE_JVM
 echo \"@@java \$JAVA\"
-JVM_OPTS=\$($SUDO systemctl show '$SERVICE' -p Environment --value 2>/dev/null | xargs -n1 printf '%s\\n' | sed -n 's/^JAVA_TOOL_OPTIONS=//p' | tail -n 1)
 echo \"@@jvm \$JVM_OPTS\"
 set +e
 started=\$(date +%s)
@@ -823,9 +839,86 @@ if [ "$DRY_RUN" = "no" ]; then
     fi
 fi
 
-# --- 9. second restart ------------------------------------------------------
+# --- 9. the privileged helper level with this build -------------------------
 
-step "9. Second restart (mandatory) and second health probe"
+step "9. Bring the privileged helper of $TARGET level with the new jar"
+# AIDEV-NOTE: the helper is root's own file, which the service can never replace, so a deploy used to leave it behind
+# until someone ran the command the server's page prints (live servers ran helper 3, none and 8 under a Hohenheim that
+# ships 15, 2026-12-05). The lane is root on the host, so it levels it here: after the first healthy start, so the new
+# jar's --helper-level reads the database its boot migrated, through the service's own settings, and names the
+# installer's --helper-only arguments with the builder the page's command uses; before the second restart, so that
+# boot's first heartbeat (PrivilegedHelperCheck.askLocal, then every heartbeat) reads through the level helper. A
+# helper that cannot be levelled is a WARNING with the page's command, never a failed deploy: the site is up, and an
+# older helper only withholds what the page says it withholds. A NEWER helper than the jar's is never taken back
+# (the same reason --rollback keeps it).
+HELPER_ASK="cd '$PREFIX' && $RUN_AS env JAVA_TOOL_OPTIONS=\"\$JVM_OPTS\" \"\$JAVA\" -jar '$REMOTE_JAR' --helper-level 2>&1
+echo \"@@asked \$?\""
+ASKED="$(remote "$SERVICE_JVM
+echo '@@level'
+$HELPER_ASK")" || ASKED=""
+
+# The value of each "<key> <value>" line --helper-level printed for that key.
+helper_fact() {
+    printf '%s\n' "$1" | sed -n "s/^$2 //p"
+}
+
+helper_named() {
+    if [ "$1" = "0" ]; then printf 'no helper'; else printf 'helper %s' "$1"; fi
+}
+
+if [ "$DRY_RUN" = "yes" ]; then
+    info "PLAN: when the installed helper is older than the one the new jar ships, or none is installed: java -jar"
+    info "  $REMOTE_JAR --host-installer > <file>; $SUDO bash <file> <the arguments --helper-level printed>"
+else
+    LEVEL="$(section "$ASKED" level)"
+    SHIPPED="$(helper_fact "$LEVEL" shipped)"
+    INSTALLED="$(helper_fact "$LEVEL" installed)"
+    BY_HAND="$(helper_fact "$LEVEL" command)"
+    ASK_RC="$(printf '%s\n' "$ASKED" | sed -n 's/^@@asked //p')"
+    case "$ASK_RC:$SHIPPED:$INSTALLED" in
+        *:*[!0-9]*:*|*:*:*[!0-9]*) ASKED_WELL="no" ;;
+        0:[0-9]*:[0-9]*) ASKED_WELL="yes" ;;
+        *) ASKED_WELL="no" ;;
+    esac
+    if [ "$ASKED_WELL" = "no" ]; then
+        warn "the new jar did not say which helper $TARGET needs ($(printf '%s\n' "$LEVEL" | tail -n 3 | paste -sd ' ' -)); the helper was left as it is. The server's page names the command that brings it level"
+    elif [ "$INSTALLED" = "$SHIPPED" ]; then
+        info "helper level ($SHIPPED), nothing done"
+    elif [ "$INSTALLED" -gt "$SHIPPED" ]; then
+        info "helper $INSTALLED is newer than the $SHIPPED this jar ships; left as it is"
+    else
+        WORDS=""
+        while IFS= read -r argument; do
+            WORDS="$WORDS $(sh_quote "$argument")"
+        done < <(helper_fact "$LEVEL" argument)
+        LEVELLED="$(remote "f=\$(mktemp)
+trap 'rm -f \"\$f\"' 0
+$SERVICE_JVM
+if cd '$PREFIX' && $RUN_AS \"\$JAVA\" -jar '$REMOTE_JAR' --host-installer > \"\$f\"; then
+  said=\$($SUDO bash \"\$f\"$WORDS 2>&1)
+  rc=\$?
+else
+  said='the new jar did not print its installer'
+  rc=1
+fi
+echo '@@installer'
+printf '%s\\n' \"\$said\" | tail -n 5
+echo \"@@rc \$rc\"
+echo '@@level'
+$HELPER_ASK")" || LEVELLED=""
+        INSTALLER_RC="$(printf '%s\n' "$LEVELLED" | sed -n 's/^@@rc //p')"
+        HELPER_AFTER="$(helper_fact "$(section "$LEVELLED" level)" installed)"
+        if [ "$INSTALLER_RC" = "0" ] && [ "$HELPER_AFTER" = "$SHIPPED" ]; then
+            info "$(helper_named "$INSTALLED") -> $SHIPPED"
+        else
+            warn "the helper could not be brought level ($(helper_named "$INSTALLED"), this jar ships $SHIPPED; the installer said: $(section "$LEVELLED" installer | paste -sd ' ' -)); the deploy goes on. Run this as root on $SSH_TARGET: $BY_HAND"
+        fi
+    fi
+fi
+
+# --- 10. second restart -----------------------------------------------------
+
+step "10. Second restart (mandatory) and second health probe"
 remote "$SUDO systemctl restart '$SERVICE'" || fail "the second restart failed"
 HEALTH2="$(probe_health || true)"
 if [ "$DRY_RUN" = "no" ]; then
@@ -837,18 +930,18 @@ if [ "$DRY_RUN" = "no" ]; then
     info "healthy after the second restart"
 fi
 
-# --- 10. the deploy is finished only when the stamp says so -----------------
+# --- 11. the deploy is finished only when the stamp says so -----------------
 
-step "10. zenit-dev deployed $TARGET must answer current"
+step "11. zenit-dev deployed $TARGET must answer current"
 AFTER_JSON="$(deployed_json)" || fail "zenit-dev deployed could not answer after the deploy"
 if [ "$DRY_RUN" = "no" ]; then
     judge_deployed "$AFTER_JSON" after || fail "the host does not report current for every repo (or a restart is pending); the deploy is not finished"
     info "current, no restart pending"
 fi
 
-# --- 11. cleanup, retention and the runbook entry ---------------------------
+# --- 12. cleanup, retention and the runbook entry ---------------------------
 
-step "11. Clean up the staged copies and prune older preflights"
+step "12. Clean up the staged copies and prune older preflights"
 remove_scratch || warn "could not clean the staged jar / rehearsal dir"
 # Only here, after a healthy and current deploy whose own backup verified: every
 # failing path exited above, so a failure always keeps every backup. Newest by mtime;

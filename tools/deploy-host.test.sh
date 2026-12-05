@@ -54,8 +54,13 @@ DEPLOYED_CALLS="$WORK/deployed.calls"
 
 cat > "$BIN/java" <<'SHIM'
 #!/usr/bin/env bash
-# Only --build-info is ever invoked locally by the lane.
+# Only --build-info is ever invoked locally by the lane; --helper-level answers the generated levelling's ask when
+# section 13 runs it here.
 for arg in "$@"; do
+    if [ "$arg" = "--helper-level" ]; then
+        printf 'shipped 15\ninstalled 15\n'
+        exit 0
+    fi
     if [ "$arg" = "--build-info" ]; then
         if [ "${FAKE_STAMP:-clean}" = "dirty" ]; then
             printf 'hohenheim 12345678 master DIRTY 2026-09-02T10:00:00+02:00 [hohenheim-server]\n'
@@ -89,6 +94,32 @@ printf '%s\n' "$script" >> "$REMOTE_SCRIPTS"
 log() { printf '%s\n' "$1" >> "$SSH_LOG"; }
 
 case "$script" in
+    *"--host-installer"*)
+        log "helper-level"
+        printf '%s\n' "$script" > "$LEVEL_SCRIPT"
+        printf '@@installer\n'
+        if [ "${FAKE_HELPER:-level}" = "fail" ]; then
+            printf 'E: the helper could not be written\n@@rc 1\n@@level\nshipped 15\ninstalled 3\n@@asked 0\n'
+        else
+            printf '   the privileged helper and its sudoers grant are level with this installer\n@@rc 0\n'
+            printf '@@level\nshipped 15\ninstalled 15\n@@asked 0\n'
+        fi
+        ;;
+    *"--helper-level"*)
+        log "helper-ask"
+        printf '@@level\n'
+        installed=15
+        case "${FAKE_HELPER:-level}" in
+            unasked) printf 'Unknown option: --helper-level\n@@asked 1\n'; exit 0 ;;
+            old|fail) installed=3 ;;
+            none) installed=0 ;;
+            newer) installed=16 ;;
+        esac
+        printf 'shipped 15\ninstalled %s\nargument --helper-only\nargument --volume-root\n' "$installed"
+        printf "argument /srv/hoh volumes\nargument --area\nargument /mnt/it's\n"
+        printf 'command f=$(mktemp) && java -jar /opt/hohenheim/hohenheim-server.jar --host-installer > "$f" && sudo bash "$f" --helper-only --volume-root "/srv/volumes"\n'
+        printf '@@asked 0\n'
+        ;;
     *"@@moved"*)
         log "moved-check"
         printf '@@moved\n'
@@ -224,6 +255,7 @@ export HEALTH_SCRIPT="$WORK/health.sh"
 export PRUNE_SCRIPT="$WORK/prune.sh"
 export CLEANUP_SCRIPT="$WORK/cleanup.sh"
 export JOIN_SCRIPT="$WORK/join.sh"
+export LEVEL_SCRIPT="$WORK/level.sh"
 export FAKE_JAR_SHA="$JAR_SHA"
 export ZENIT_DEV_CONFIG="$CONFIG"
 
@@ -257,13 +289,15 @@ expect "step 7 probes health" "$OUT" "healthy"
 expect "step 8 diffs the migration ledger" "$OUT" "zenit_migrations: 2 before, 3 after"
 expect "step 8 names what the boot applied" "$OUT" "applied: 009 Shared database engines"
 expect "step 8 points at the pin lane" "$OUT" "--migration-checksums"
-expect "step 9 restarts a second time" "$OUT" "9. Second restart (mandatory)"
+expect "step 10 restarts a second time" "$OUT" "10. Second restart (mandatory)"
 expect "step 10 demands current" "$OUT" "current, no restart pending"
 expect "prints a runbook skeleton" "$OUT" "## Deploy"
 expect "the skeleton carries the jar sha" "$OUT" "$JAR_SHA"
 expect "the skeleton names the rollback command" "$OUT" "--rollback testbox --preflight"
-expect "step 11 keeps the default five preflights" "$OUT" "keeping the 5 newest /root/hohenheim-preflight-*"
-expect "step 11 names what it pruned" "$OUT" "pruned /root/hohenheim-preflight-20260901-old"
+expect "step 12 keeps the default five preflights" "$OUT" "keeping the 5 newest /root/hohenheim-preflight-*"
+expect "step 12 names what it pruned" "$OUT" "pruned /root/hohenheim-preflight-20260901-old"
+expect "step 9 asks the new jar which helper this server needs" "$OUT" "9. Bring the privileged helper of testbox level"
+expect "a level helper is left alone, in one line" "$OUT" "helper level (15), nothing done"
 expect "the default retention is five" "$(cat "$PRUNE_SCRIPT")" "keep=5"
 expect "the scratch cleanup never touches a preflight" "$(cat "$CLEANUP_SCRIPT")" "hohenheim-preflight-" no
 
@@ -296,8 +330,8 @@ fi
 LOG="$(cat "$SSH_LOG")"
 ORDER="$(/usr/bin/grep -v '^scp ' "$SSH_LOG" | tr '\n' ' ')"
 expect "the jar is uploaded before anything is verified on the host" "$LOG" "scp "
-expect "backup, rehearsal and swap happen in that order, pruning only at the very end" "$ORDER" \
-    "space verify-upload backup rehearse swap health migrations-after restart2 health cleanup prune"
+expect "backup, rehearsal, swap, helper and second restart happen in that order, pruning only at the very end" \
+    "$ORDER" "space verify-upload backup rehearse swap health migrations-after helper-ask restart2 health cleanup prune"
 if [ "$(wc -l < "$DEPLOYED_CALLS")" = "2" ]; then
     ok "zenit-dev deployed is asked before and after"
 else
@@ -394,14 +428,14 @@ fi
 # the jar is exactly the pushed heads it was built from. Only step 10, where the host
 # runs this build, can say so.
 OUT="$(FAKE_DEPLOYED=upstream-ahead run_lane testbox "$JAR" 2>&1)" || no "an upstream pushed-ahead lane exits 0"
-STEP10="$(printf '%s\n' "$OUT" | sed -n '/^== 10\./,/^== 11\./p')"
-expect "an upstream pushed-ahead after the swap is reported as a warning" "$STEP10" \
+STEP11="$(printf '%s\n' "$OUT" | sed -n '/^== 11\./,/^== 12\./p')"
+expect "an upstream pushed-ahead after the swap is reported as a warning" "$STEP11" \
     "WARNING: upstream repos were pushed after this build"
-expect "and names the repo" "$STEP10" "ships them): zenit"
+expect "and names the repo" "$STEP11" "ships them): zenit"
 if [ "$(printf '%s\n' "$OUT" | /usr/bin/grep -c 'pushed after this build')" = "1" ]; then
-    ok "the pushed-after-build warning comes from step 10 alone"
+    ok "the pushed-after-build warning comes from step 11 alone"
 else
-    no "the pushed-after-build warning comes from step 10 alone"
+    no "the pushed-after-build warning comes from step 11 alone"
 fi
 
 # Unpushed local commits (hohenheim's own included) are in no deploy of pushed heads:
@@ -483,6 +517,8 @@ expect "a sudo box runs the rehearsal as the service user through sudo" "$OUT" "
 OUT="$(run_lane testbox "$JAR" --dry-run)" || no "the dry run exits 0"
 expect "the dry run prints its plan" "$OUT" "PLAN: ssh debian@testhost"
 expect "the dry run plans the rehearsal" "$OUT" "--rehearse-migrations"
+expect "the dry run plans the helper's ask" "$OUT" "--helper-level"
+expect "and says when it would level it" "$OUT" "PLAN: when the installed helper is older than the one the new jar ships"
 if [ -s "$SSH_LOG" ]; then
     no "the dry run executed nothing (ssh.log is not empty)"
 else
@@ -496,6 +532,8 @@ OUT="$(run_lane --rollback testbox --preflight /root/hohenheim-preflight-2026090
 expect "rollback swaps the preflight jar back" "$OUT" "Rollback: /root/hohenheim-preflight-20260902-wave4/rollback.jar"
 expect "rollback probes health too" "$OUT" "Health probe after the rollback"
 expect "rollback says the database is not restored for you" "$OUT" "the database is NOT restored by this mode"
+expect "rollback keeps a newer helper" "$OUT" "the privileged helper is left as it is"
+expect "rollback never asks or levels the helper" "$(cat "$SSH_LOG")" "helper-" no
 expect "rollback did the swap" "$(cat "$SSH_LOG")" "rollback-swap"
 expect "rollback restores the settings the older jar read" "$(cat "$REMOTE_SCRIPTS")" \
     "cp -a '/root/hohenheim-preflight-20260902-wave4/settings' '/opt/hohenheim/settings'"
@@ -632,4 +670,56 @@ else
 fi
 expect "a pruned path is reported" "$OUT" "pruned /root/hohenheim-preflight-20261006-f"
 
+# --- 13. the privileged helper is brought level between the two restarts ----
+
+# An older helper: the installer the NEW jar carries runs in --helper-only mode with exactly the arguments
+# --helper-level printed, each one a quoted word, and the step says what it did in one line.
+OUT="$(FAKE_HELPER=old run_lane testbox "$JAR")" || no "the lane levelling an older helper exits 0"
+expect "an older helper is levelled, in one line" "$OUT" "   helper 3 -> 15"
+expect "the helper is levelled before the second restart" "$(/usr/bin/grep -v '^scp ' "$SSH_LOG" | tr '\n' ' ')" \
+    "migrations-after helper-ask helper-level restart2"
+expect "the installer comes from the new jar in place" "$(cat "$LEVEL_SCRIPT")" \
+    "-jar '/opt/hohenheim/hohenheim-server.jar' --host-installer > \"\$f\""
+expect "it runs as root with exactly the printed arguments" "$(cat "$LEVEL_SCRIPT")" \
+    "sudo -n bash \"\$f\" '--helper-only' '--volume-root' '/srv/hoh volumes' '--area' '/mnt/it'\\''s' 2>&1"
+OUT="$(FAKE_HELPER=none run_lane testbox "$JAR")" || no "the lane installing a missing helper exits 0"
+expect "a missing helper is installed, in one line" "$OUT" "   no helper -> 15"
+
+# A helper that cannot be levelled is a warning with the page's command, never a failed deploy or a rollback.
+OUT="$(FAKE_HELPER=fail run_lane testbox "$JAR")" || no "a failed levelling still ends the deploy green"
+expect "the failure is a warning naming what the installer said" "$OUT" \
+    "WARNING: the helper could not be brought level (helper 3, this jar ships 15; the installer said: E: the helper could not be written)"
+expect "and the command to run by hand" "$OUT" "Run this as root on debian@testhost: f=\$(mktemp) && java -jar"
+expect "the deploy goes on to its second restart and its end" "$(cat "$SSH_LOG")" "prune"
+expect "nothing is rolled back" "$OUT" "ROLLBACK (run these by hand" no
+OUT="$(FAKE_HELPER=unasked run_lane testbox "$JAR")" || no "a jar that cannot answer still ends the deploy green"
+expect "a jar that cannot say is a warning" "$OUT" "WARNING: the new jar did not say which helper testbox needs (Unknown option: --helper-level)"
+expect "and nothing is levelled" "$(cat "$SSH_LOG")" "helper-level" no
+OUT="$(FAKE_HELPER=newer run_lane testbox "$JAR")" || no "a newer helper leaves the deploy green"
+expect "a newer helper is never taken back" "$OUT" "helper 16 is newer than the 15 this jar ships; left as it is"
+expect "so nothing is levelled" "$(cat "$SSH_LOG")" "helper-level" no
+
+# The generated levelling under POSIX sh: the installer the jar printed receives the arguments as separate words, and
+# an installer the jar could not print is never run.
+OUT="$(FAKE_HELPER=old run_lane testbox "$JAR")" || no "capture the generated levelling"
+cat > "$WORK/execute-level.sh" <<'REMOTE'
+sudo() { while :; do case "$1" in -n) shift ;; -u) shift 2 ;; *) break ;; esac; done; "$@"; }
+systemctl() { :; }
+cd() { :; }
+java() {
+    case "$*" in
+        *--host-installer*) [ "$BREAK_AT" != print ] || return 1; printf 'printf "installer-ran:%%s|" "$@"\n' ;;
+    esac
+}
+. "$LEVEL_SCRIPT"
+REMOTE
+OUT="$(BREAK_AT=none sh "$WORK/execute-level.sh" 2>&1)" || no "the levelling script runs under POSIX sh"
+expect "each argument arrives whole" "$OUT" \
+    "installer-ran:--helper-only|installer-ran:--volume-root|installer-ran:/srv/hoh volumes|installer-ran:--area|installer-ran:/mnt/it's|"
+expect "the installer's status is reported" "$OUT" "@@rc 0"
+expect "the helper is asked again after" "$OUT" "installed 15"
+OUT="$(BREAK_AT=print sh "$WORK/execute-level.sh" 2>&1)" || no "the levelling script runs when printing fails"
+expect "an installer the jar did not print is never run" "$OUT" "installer-ran" no
+expect "and that is said" "$OUT" "the new jar did not print its installer"
+expect "with a failing status" "$OUT" "@@rc 1"
 report

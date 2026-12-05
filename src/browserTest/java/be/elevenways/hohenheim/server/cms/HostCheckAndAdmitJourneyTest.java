@@ -9,6 +9,8 @@ import be.elevenways.hohenheim.host.HostPreflightReportView;
 import be.elevenways.hohenheim.host.PreflightCheckView;
 import be.elevenways.hohenheim.host.PreflightStatus;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.StorageAreaModel;
+import be.elevenways.hohenheim.server.cli.HelperLevelCommand;
 import be.elevenways.hohenheim.server.cli.HostInstallerCommand;
 import be.elevenways.hohenheim.server.host.HostFact;
 import be.elevenways.hohenheim.server.host.HostPreflight;
@@ -18,7 +20,9 @@ import be.elevenways.hohenheim.server.host.IncusPreflight;
 import be.elevenways.hohenheim.server.host.PreflightFinding;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
+import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
+import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
@@ -31,6 +35,7 @@ import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.cli.OfflineCommandContext;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
 import org.junit.jupiter.api.Test;
@@ -38,6 +43,7 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -247,6 +253,42 @@ class HostCheckAndAdmitJourneyTest extends HohenheimTestBase {
             .isEqualTo(live == null ? "null" : say(Objects.requireNonNull(live.found()).words(), EN));
         // The shared world's own server keeps no answer of this journey's.
         HostPreflight.storeCheck(Models.get(HostModel.class).findById(localId), PrivilegedHelperCheck.NAME, null);
+
+        // 5d. (H2) A deploy levels this install's own helper with the words the page gives, without a running server:
+        //     the jar's --helper-level prints the shipped and installed versions and the installer's arguments from
+        //     the same builder the page's command takes them from, for a server with two further areas and for one
+        //     with none. Red before H2: no command told a deploy which arguments level the helper.
+        String root = VolumeBackends.volumeRoot();
+        int fast = HostFixtures.plantArea(localId, "Fast", "/mnt/h2-fast", HostFixtures.xfs());
+        int slow = HostFixtures.plantArea(localId, "Slow", "/mnt/h2-slow", HostFixtures.btrfs());
+        List<String> withAreas;
+        String pageWithAreas;
+        try {
+            withAreas = helperLevel();
+            pageWithAreas = PrivilegedHelperCheck.levelCommand(Models.get(HostModel.class).findById(localId));
+        } finally {
+            Models.get(StorageAreaModel.class).find().where(StorageAreaModel.ID.in(List.of(fast, slow))).delete();
+        }
+        assertThat(withAreas).as("step 5d: THE ASSERTION, the versions, each argument and the page's own command")
+            .containsExactly("shipped " + PrivilegedHelper.VERSION, "installed " + PrivilegedHelper.installedHere(),
+                "argument --helper-only", "argument --volume-root", "argument " + root, "argument --area",
+                "argument /mnt/h2-fast", "argument --area", "argument /mnt/h2-slow", "command " + pageWithAreas);
+        assertThat(pageWithAreas).as("step 5d: the page's command names the same arguments")
+            .endsWith(" sudo bash \"$f\" --helper-only --volume-root \"" + root
+                + "\" --area \"/mnt/h2-fast\" --area \"/mnt/h2-slow\"");
+        String pageWithout = PrivilegedHelperCheck.levelCommand(Models.get(HostModel.class).findById(localId));
+        assertThat(helperLevel()).as("step 5d: a server with no further area: the volume root alone, in both")
+            .containsExactly("shipped " + PrivilegedHelper.VERSION, "installed " + PrivilegedHelper.installedHere(),
+                "argument --helper-only", "argument --volume-root", "argument " + root, "command " + pageWithout);
+        assertThat(pageWithout).endsWith(" sudo bash \"$f\" --helper-only --volume-root \"" + root + "\"");
+    }
+
+    /** @return the lines {@code --helper-level} prints against the shared world's database */
+    private static List<String> helperLevel() {
+        List<String> printed = new ArrayList<>();
+        new HelperLevelCommand().run(OfflineCommandContext.parse(new String[] {HelperLevelCommand.FLAG},
+            printed::add));
+        return printed;
     }
 
     @Test

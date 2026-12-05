@@ -350,6 +350,21 @@ SETTINGS_DIR="$PREFIX/settings"
 VOLUME_ROOT_DIR="${VOLUME_ROOT_DIR:-$PREFIX/data/volumes}"
 HELPER_DIR="/usr/local/libexec/hohenheim"
 HELPER_PATH="$HELPER_DIR/hohenheim-helper"
+# --helper-only naming no pool word keeps the ones the installed helper carries: which whole disks a pool may erase is
+# root's decision at install, and the server's records do not hold it whole (serial or controller, the fast group), so
+# the level command a server's page prints and the deploy runs (deploy-host.sh step 9) never name them. Without this
+# every such run wrote a helper whose pools could touch no disk. Naming any pool word replaces all three, as before.
+if [ "$HELPER_ONLY" = "yes" ] && [ "${#POOL_DRIVE_SERIALS[@]}" -eq 0 ] && [ "${#POOL_CONTROLLER_ADDRS[@]}" -eq 0 ] \
+    && [ -z "$POOL_FAST_VG" ] && [ -f "$HELPER_PATH" ]; then
+    # The helper holds them as single-quoted plain words (checked below again, as if given): the quotes go, the words
+    # split on blanks.
+    read -r -a POOL_DRIVE_SERIALS <<< "$(sed -n "s/^POOL_DRIVES=(\(.*\))\$/\1/p" "$HELPER_PATH" | head -n 1 | tr -d "'")"
+    read -r -a POOL_CONTROLLER_ADDRS <<< "$(sed -n "s/^POOL_CONTROLLERS=(\(.*\))\$/\1/p" "$HELPER_PATH" | head -n 1 | tr -d "'")"
+    POOL_FAST_VG="$(sed -n "s/^POOL_FAST='\(.*\)'\$/\1/p" "$HELPER_PATH" | head -n 1)"
+    if [ "${#POOL_DRIVE_SERIALS[@]}" -gt 0 ] || [ "${#POOL_CONTROLLER_ADDRS[@]}" -gt 0 ] || [ -n "$POOL_FAST_VG" ]; then
+        info "the installed helper's pool drives (${POOL_DRIVE_SERIALS[*]-}), controllers (${POOL_CONTROLLER_ADDRS[*]-}) and fast group ($POOL_FAST_VG) are kept"
+    fi
+fi
 
 # The helper bakes these roots in between single quotes; anything but a plain absolute
 # path is refused rather than quoted, because the helper is root code.

@@ -153,7 +153,8 @@ class OfflineCommandLaneTest {
             .contains(RetireEncryptionKeyCommand.FLAG)
             .contains(HistorySecretSurveyCommand.FLAG)
             .contains(PurgeHistorySecretsCommand.FLAG)
-            .contains(CheckLocalHostCommand.FLAG);
+            .contains(CheckLocalHostCommand.FLAG)
+            .contains(HelperLevelCommand.FLAG);
 
         // 3. THE recovery path this whole lane exists for: an installation whose only
         //    administrator password is lost, with no HTTP server and no mail lane.
