@@ -851,7 +851,17 @@ step "9. Bring the privileged helper of $TARGET level with the new jar"
 # helper that cannot be levelled is a WARNING with the page's command, never a failed deploy: the site is up, and an
 # older helper only withholds what the page says it withholds. A NEWER helper than the jar's is never taken back
 # (the same reason --rollback keeps it).
-HELPER_ASK="cd '$PREFIX' && $RUN_AS env JAVA_TOOL_OPTIONS=\"\$JVM_OPTS\" \"\$JAVA\" -jar '$REMOTE_JAR' --helper-level 2>&1
+# AIDEV-NOTE: asked as the user the UNIT runs as, read from the unit, never as the deploy's --user default: an
+# install whose service runs as root keeps its settings root-only, and the ask as "hohenheim" was refused there
+# (Daystrom, 2026-12-05: AccessDeniedException on settings/local.dry, so the helper stayed as it was).
+if [ -z "$SUDO" ]; then
+    RUN_AS_UNIT="runuser -u \"\$UNIT_USER\" --"
+else
+    RUN_AS_UNIT="$SUDO -u \"\$UNIT_USER\""
+fi
+HELPER_ASK="UNIT_USER=\$($SUDO systemctl show '$SERVICE' -p User --value 2>/dev/null)
+[ -n \"\$UNIT_USER\" ] || UNIT_USER=root
+cd '$PREFIX' && $RUN_AS_UNIT env JAVA_TOOL_OPTIONS=\"\$JVM_OPTS\" \"\$JAVA\" -jar '$REMOTE_JAR' --helper-level 2>&1
 echo \"@@asked \$?\""
 ASKED="$(remote "$SERVICE_JVM
 echo '@@level'
