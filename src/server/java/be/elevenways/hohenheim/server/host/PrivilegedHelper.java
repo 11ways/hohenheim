@@ -32,6 +32,13 @@ import java.util.List;
  * installer swapped the broad grant for the narrow one, so the legacy commands would fail half way (R10 N0). The
  * helper says its version ({@link Verb#HELPER_VERSION}); the host's check ({@link #standing}) says a missing or
  * older one on the server's page and in the attention list, with the command that brings it level.
+ *
+ * AIDEV-NOTE: since 15 the helper does its work in the machine's own mount namespace, decided once at its own start
+ * (install-host.sh): the service runs under {@code ProtectSystem=full} and {@code PrivateTmp=true}, which hold /usr,
+ * /boot and /etc read-only for every child of it, so a helper called by the service on its own machine could install
+ * no package and write no LVM metadata or mount unit (Starfleet 2026-12-05), while over SSH it could. The verbs whose
+ * work a helper 14 could not do from the service ({@link Verb#POOL_JOURNAL}, {@link Verb#POOL_VOLUME},
+ * {@link Verb#PROGRAMS_INSTALL}) are since 15; a helper that cannot leave the sandbox refuses before any work.
  * @author Jelle De Loecker
  * @since 0.1.0
  */
@@ -50,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 14;
+    public static final int VERSION = 15;
 
     /**
      * The lowest helper version that keeps folders on more than one storage area: it confines each verb's path to the
@@ -196,13 +203,13 @@ public final class PrivilegedHelper {
          * judged by smartctl's word as before, until the server's page has its helper brought level. Version 9 asks
          * every other drive for its attributes and self-test log as JSON too; a helper 8's answers are judged as before.
          */
-        SMART_HEALTH("smart-health", 7, false, true),
+        SMART_HEALTH("smart-health", 7, false, true, false, true),
 
         /**
          * Print every whole disk of the host with what is on it ({@link #POOL_DRIVES_LINES}): the inventory of the
          * storage sweep, a read only. A helper older than it leaves the inventory unread (since 9).
          */
-        POOL_DRIVES("pool-drives", 9, false, true),
+        POOL_DRIVES("pool-drives", 9, false, true, false, true),
 
         /**
          * {@code <serial> <short|long>}: start that drive's SMART self-test ({@link #POOL_HEALTH_LINES}). Asked by the
@@ -217,8 +224,11 @@ public final class PrivilegedHelper {
          */
         POOL_CLAIM("pool-claim", 11, false, true, true),
 
-        /** {@code <pool> make <part> <MiB> | remove <part>}: a part's write journal on the fast group (since 11). */
-        POOL_JOURNAL("pool-journal", 11, false, true, true),
+        /**
+         * {@code <pool> make <part> <MiB> | remove <part>}: a part's write journal on the fast group (since 15: LVM
+         * writes its metadata archive under /etc, which a helper 14 called by the service could not).
+         */
+        POOL_JOURNAL("pool-journal", 15, false, true, true),
 
         /**
          * {@code <pool> make|remove <part> <uuid> <serial>... | fail|add <part> <uuid> <serial> | swap <part> <uuid>
@@ -230,9 +240,10 @@ public final class PrivilegedHelper {
         /**
          * {@code <pool> make|extend <part> <uuid> [<most bytes>] | join|move <part> <uuid> [<part>:<uuid>...] | shrink
          * <bytes> | remove <part>:<uuid>...}: the pool's volume, Btrfs, mount; since 12 extend keeps the volume at
-         * most that large (a spare reserve) and a move goes onto the named parts.
+         * most that large (a spare reserve) and a move goes onto the named parts; since 15 its LVM metadata, mount unit
+         * and unmount reach the machine's own view also when the service calls it.
          */
-        POOL_VOLUME("pool-volume", 12, false, true, true),
+        POOL_VOLUME("pool-volume", 15, false, true, true),
 
         /** {@code <pool> [<part>:<uuid>...]}: what the machine holds of the pool, foreign arrays apart (since 11). */
         POOL_READ("pool-read", 11, false, true, true),
@@ -252,10 +263,11 @@ public final class PrivilegedHelper {
          * {@code <program>...}: install the package of each program named, every one a program of the installer's
          * table ({@code PROGRAM_PACKAGES}, written into the helper at install), and print {@code installed},
          * {@code present} or {@code failed <the package manager's last line>} with its name; a name outside the table
-         * is refused before anything is installed (since 13). Asked only by an operator's Install what is missing, so
-         * an older helper refuses that in words and lacks nothing else.
+         * is refused before anything is installed. Asked only by an operator's Install what is missing, so an older
+         * helper refuses that in words and lacks nothing else (since 15: a helper 13 or 14 called by the service on
+         * its own machine met a read-only /usr and installed nothing).
          */
-        PROGRAMS_INSTALL("programs-install", 13, false, true);
+        PROGRAMS_INSTALL("programs-install", 15, false, true);
 
         private final String token;
         private final int since;
@@ -264,6 +276,8 @@ public final class PrivilegedHelper {
         private final boolean optional;
 
         private final boolean forPools;
+
+        private final boolean heartbeat;
 
         Verb(@NonNull String token, int since) {
             this(token, since, false, false, false);
@@ -274,11 +288,25 @@ public final class PrivilegedHelper {
         }
 
         Verb(@NonNull String token, int since, boolean forAreas, boolean optional, boolean forPools) {
+            this(token, since, forAreas, optional, forPools, false);
+        }
+
+        Verb(@NonNull String token, int since, boolean forAreas, boolean optional, boolean forPools,
+             boolean heartbeat) {
             this.token = token;
             this.since = since;
             this.forAreas = forAreas;
             this.optional = optional;
             this.forPools = forPools;
+            this.heartbeat = heartbeat;
+        }
+
+        /**
+         * @return whether every server's heartbeat asks this verb for what the server's read says (its drives and
+         *         their health): an older helper leaves that not known, which its read must not call nothing
+         */
+        public boolean heartbeat() {
+            return this.heartbeat;
         }
 
         /** @return whether a disk pool's work calls this verb: a server with a pool or a drive allowed one needs it */
@@ -337,6 +365,20 @@ public final class PrivilegedHelper {
             }
         }
         return needed;
+    }
+
+    /**
+     * The lowest helper version that does every verb a server's heartbeat asks for its read ({@link Verb#heartbeat}):
+     * an older one leaves the server's drives and their health not known.
+     */
+    public static int heartbeatWanted() {
+        int wanted = 1;
+        for (Verb verb : Verb.values()) {
+            if (verb.heartbeat()) {
+                wanted = Math.max(wanted, verb.since());
+            }
+        }
+        return wanted;
     }
 
     /**

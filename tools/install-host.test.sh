@@ -441,6 +441,41 @@ expect "a server with pool drives and without its pool's tools installs them" "$
     "PLAN: apt-get install -y -qq mdadm gdisk lvm2 btrfs-progs udev"
 expect "and no pool's tools on a server without pool drives" "$(rerun)" "a disk pool's tools" no
 
+# 2g. The helper's start: it does its work in the machine's own mount namespace, whoever called it (the service's
+#     sandbox mounts /usr, /etc and /boot read-only for every child of it). In a pid and mount namespace of this
+#     test's own (an unprivileged user namespace), PID 1 stands for the machine: a helper started in a second mount
+#     namespace below it enters PID 1's and answers; one in a namespace it cannot leave refuses in words first.
+HELPER="$WORK/hohenheim-helper"
+sed -n "/^HELPER_BODY=\"\$(cat <<'HELPER'\$/,/^HELPER\$/p" "$SCRIPT" | sed '1d;$d' > "$HELPER"
+chmod +x "$HELPER"
+HELPER_SAYS="$(sed -n 's/^HELPER_VERSION=//p' "$SCRIPT")"
+cat > "$WORK/apart.sh" <<'RUN'
+#!/bin/sh
+# PID 1 of the test's namespaces, standing for the machine: runs its arguments in a mount namespace apart from its own.
+machine="$(readlink /proc/1/ns/mnt)"
+unshare --mount sh -c '[ "$(readlink /proc/self/ns/mnt)" != "$1" ] && echo started-apart; shift; exec "$@"' sh \
+    "$machine" "$@"
+echo "status $?"
+RUN
+apart() {
+    unshare --user --map-root-user --pid --fork --mount --mount-proc sh "$WORK/apart.sh" "$@" 2>&1
+}
+if ! unshare --user --map-root-user --pid --fork --mount --mount-proc true 2>/dev/null \
+        || ! command -v setpriv >/dev/null 2>&1; then
+    ok "no unprivileged namespaces or no setpriv on this machine: the helper's start is proven in the drill only"
+else
+    OUT="$(apart "$HELPER" helper-version)"
+    expect "the helper is started in a mount namespace apart from the machine's" "$OUT" "started-apart"
+    expect "it enters the machine's and answers" "$OUT" "$HELPER_SAYS
+status 0"
+    OUT="$(apart setpriv --bounding-set -all --inh-caps -all "$HELPER" helper-version)"
+    expect "a helper that cannot leave its mount namespace refuses in words" "$OUT" "hohenheim-helper: refused:"
+    expect "before any work, which it names" "$OUT" "cannot enter the machine's own; nothing was done"
+    expect "with the helper's refusal status" "$OUT" "status 77"
+    expect "and answers no verb" "$OUT" "$HELPER_SAYS
+status" no
+fi
+
 # 3. Refusals.
 if OUT="$(bash "$SCRIPT" --dry-run --jar "$JAR" --roles proxy,bogus 2>&1)"; then
     no "unknown role is refused"

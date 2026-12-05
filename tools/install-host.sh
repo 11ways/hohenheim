@@ -1080,12 +1080,33 @@ MIN_OWNER_UID=100000
 MAX_OWNER_UID=4294967294
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=14
+HELPER_VERSION=15
 
 refuse() {
     printf 'hohenheim-helper: refused: %s\n' "$*" >&2
     exit 77
 }
+
+# The machine's own mount namespace, whoever called: Hohenheim's service runs under ProtectSystem=full and
+# PrivateTmp=true, which mount /usr, /boot and /etc read-only for it and for every process it starts, this helper
+# too when the service calls it on its own machine through sudo. Root leaves that view here, once, before any verb,
+# so every verb does from the service exactly what it does over SSH; a helper that cannot leave it refuses in words
+# before any work. The service itself keeps its sandbox.
+# AIDEV-NOTE: no verb takes a path under /tmp or /var/tmp (the service's private ones): volume paths lie on the
+# storage areas and pool mounts, which both namespaces share, and payloads (volume-read, volume-write, nft-apply)
+# travel on stdin and stdout, which the re-entry keeps. The marker only stops a second re-entry; a caller that sets
+# it can only make the helper refuse. Re-entered by its own path, $0, which sudo gives as the granted file.
+machine_ns="$(readlink /proc/1/ns/mnt 2>/dev/null)" \
+    || refuse "the machine's own mount namespace cannot be read, so this helper cannot work where the machine is writable; nothing was done"
+if [ "$(readlink /proc/self/ns/mnt)" != "$machine_ns" ]; then
+    [ "${HOHENHEIM_HELPER_ENTERED:-}" != yes ] \
+        || refuse "this helper is still in a restricted mount namespace after entering the machine's own; nothing was done"
+    nsenter --mount=/proc/1/ns/mnt -- true </dev/null >/dev/null 2>&1 \
+        || refuse "this helper runs in a restricted mount namespace (the service's sandbox) and cannot enter the machine's own; nothing was done"
+    export HOHENHEIM_HELPER_ENTERED=yes
+    exec nsenter --mount=/proc/1/ns/mnt -- "$0" "$@"
+fi
+unset HOHENHEIM_HELPER_ENTERED machine_ns
 
 usage() {
     printf 'usage: hohenheim-helper volume-create|volume-usage|volume-destroy|volume-in-place <path>\n' >&2

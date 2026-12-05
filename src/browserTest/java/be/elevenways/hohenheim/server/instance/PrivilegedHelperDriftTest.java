@@ -94,7 +94,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("14 2104efe75ebee1462cb707067f6b581fc8b9a76e843e7d7201acfdf026fdd0ce");
+            .isEqualTo("15 9b2412b00d2f98162e1967c21856e8a62e5582b163e4b76157fbec1046e92139");
 
         // 7. The SMART read is one text: the helper's smart-health arm runs exactly the lines a root controller runs
         //    itself, so the two cannot drift apart (one waking sleeping drives, one dropping smartctl's status).
@@ -128,8 +128,8 @@ class PrivilegedHelperDriftTest {
             assertThat(verb.since()).as("step 9: %s is no newer than the pool's need", verb.token())
                 .isLessThanOrEqualTo(PrivilegedHelper.poolNeeded());
         }
-        assertThat(PrivilegedHelper.poolNeeded()).as("step 9: pool work asks for helper 14 (the watcher's bounded log)")
-            .isEqualTo(14);
+        assertThat(PrivilegedHelper.poolNeeded()).as("step 9: pool work asks for helper 15 (LVM and the mount unit"
+            + " from the service's own machine)").isEqualTo(15);
         assertThat(PrivilegedHelper.needed()).as("step 9: a server without a pool is not asked for it")
             .isLessThan(PrivilegedHelper.poolNeeded());
 
@@ -143,5 +143,21 @@ class PrivilegedHelperDriftTest {
         assertThat(body).as("step 10: the arm checks every name before its lock and its first install")
             .contains("\n    programs-install)\n").contains("        for program in \"$@\"; do\n            program_package"
                 + " \"$program\"\n        done\n        exec 9>/run/hohenheim-programs.lock");
+
+        // 11. (H1) The helper does its work in the machine's own mount namespace, decided once at its start, before
+        //     its dispatch reads a verb: the service's sandbox holds /usr, /etc and /boot read-only for its children.
+        //     The verbs a helper 14 could not do from there are since 15, and the drive reads a heartbeat asks are
+        //     what a server's read wants of a helper beside what its work needs.
+        int entered = body.indexOf("    exec nsenter --mount=/proc/1/ns/mnt -- \"$0\" \"$@\"\n");
+        assertThat(entered).as("step 11: the helper re-enters the machine's mount namespace by its own path")
+            .isPositive();
+        assertThat(entered).as("step 11: before the dispatch reads a verb").isLessThan(body.indexOf("verb=\"${1:-}\""));
+        assertThat(body.indexOf("refuse() {")).as("step 11: with its refusal in words at hand").isLessThan(entered);
+        for (PrivilegedHelper.Verb verb : List.of(PrivilegedHelper.Verb.POOL_JOURNAL,
+                PrivilegedHelper.Verb.POOL_VOLUME, PrivilegedHelper.Verb.PROGRAMS_INSTALL)) {
+            assertThat(verb.since()).as("step 11: %s is since 15", verb.token()).isEqualTo(15);
+        }
+        assertThat(PrivilegedHelper.heartbeatWanted()).as("step 11: a heartbeat's drive reads want helper 9")
+            .isEqualTo(9);
     }
 }

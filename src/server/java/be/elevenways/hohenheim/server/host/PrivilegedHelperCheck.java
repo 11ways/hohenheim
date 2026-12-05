@@ -18,6 +18,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Predicate;
 
 /**
@@ -69,9 +70,27 @@ public final class PrivilegedHelperCheck {
     public static HostPreflight.@Nullable Check of(PrivilegedHelper.@Nullable Standing standing,
                                                    @NonNull String command, int needed,
                                                    @NonNull List<String> lacking) {
+        return of(standing, command, needed, lacking, 0, 0);
+    }
+
+    /**
+     * AIDEV-NOTE: THE one home deciding what a server's read says of its helper, beside what its work needs: a helper
+     * level for that work and older than the reads its heartbeat asks ({@link PrivilegedHelper#heartbeatWanted}) or
+     * than the install of the programs the server lacks is no quiet pass (a helper 8 read "nothing this server uses
+     * needs it" beside drive lines "not read: the privileged helper ... too old", 2026-12-05). It is a warning naming
+     * what waits for it, so the read asks it again and asks the heartbeat once it is level ({@link #readLines}).
+     *
+     * @param reads    the helper version the server's heartbeat reads want, 0 for none
+     * @param installs the helper version its Install what is missing needs, 0 when nothing installable is missing
+     * @return the check, null where it says nothing (a root shell)
+     */
+    public static HostPreflight.@Nullable Check of(PrivilegedHelper.@Nullable Standing standing,
+                                                   @NonNull String command, int needed,
+                                                   @NonNull List<String> lacking, int reads, int installs) {
         if (standing == null) {
             return null;
         }
+        int wanted = Math.max(needed, Math.max(reads, installs));
         if (standing.level(needed) && !lacking.isEmpty()) {
             // A helper as new as needed that lost an area (an install run by hand without its --area) refuses every
             // folder verb there: said like an older one, with the command that names every area again.
@@ -79,11 +98,21 @@ public final class PrivilegedHelperCheck {
                 PreflightFinding.HELPER_WITHOUT_AREAS.with("installed", standing.installed(),
                     "areas", String.join(", ", lacking), "command", command));
         }
+        if (standing.level(needed) && !standing.level(installs)) {
+            return HostPreflight.Check.of(NAME, HostPreflight.STATUS_WARN, false,
+                PreflightFinding.HELPER_INSTALL_OLDER.with("installed", standing.installed(), "needed", installs,
+                    "command", command));
+        }
+        if (standing.level(needed) && !standing.level(reads)) {
+            return HostPreflight.Check.of(NAME, HostPreflight.STATUS_WARN, false,
+                PreflightFinding.HELPER_READS_OLDER.with("installed", standing.installed(), "needed", reads,
+                    "command", command));
+        }
         if (standing.level(needed)) {
             // A helper that lacks nothing this server uses is no finding to act on: a newer text drops what this
             // Hohenheim no longer calls or adds arms this server has no use for (disk pool arms count only where a pool
             // or a drive allowed one is, StorageAreas.helperNeeded), so it is a quiet line with the command (R13).
-            return HostPreflight.Check.of(NAME, HostPreflight.STATUS_PASS, false, standing.newerExists(needed)
+            return HostPreflight.Check.of(NAME, HostPreflight.STATUS_PASS, false, standing.newerExists(wanted)
                 ? PreflightFinding.HELPER_UPDATE_AVAILABLE.with("installed", standing.installed(), "newest",
                     PrivilegedHelper.VERSION, "command", command)
                 : PreflightFinding.HELPER_LEVEL.with("installed", standing.installed()));
@@ -91,9 +120,33 @@ public final class PrivilegedHelperCheck {
         PreflightFinding.Found found = standing.missing()
             ? PreflightFinding.HELPER_MISSING.with("command", command)
             : standing.ungranted() ? PreflightFinding.HELPER_UNGRANTED.with("command", command)
-            : PreflightFinding.HELPER_OLDER.with("installed", standing.installed(), "needed", needed,
+            : PreflightFinding.HELPER_OLDER.with("installed", standing.installed(), "needed", wanted,
                 "newest", PrivilegedHelper.VERSION, "command", command);
         return HostPreflight.Check.of(NAME, HostPreflight.STATUS_WARN, false, found);
+    }
+
+    /**
+     * Why Install what is missing cannot run on a server, read from its helper's stored check: refused before a run
+     * starts where the helper is missing, not granted or older than the install needs.
+     *
+     * @return the words, null where the helper installs or the server keeps no check of one (a root shell)
+     */
+    public static @Nullable Microcopy installRefusal(@NonNull Row server) {
+        PreflightFinding finding = HostPreflight.storedFindingOf(server, NAME);
+        if (finding == null || HostPreflight.storedPassed(server, NAME)) {
+            return null;
+        }
+        boolean installs = switch (finding) {
+            case HELPER_MISSING, HELPER_UNGRANTED, HELPER_INSTALL_OLDER -> false;
+            case HELPER_OLDER -> {
+                Integer installed = RawValues.parsedInt(HostPreflight.storedFindingArg(server, NAME, "installed"));
+                yield installed != null && installed >= PrivilegedHelper.Verb.PROGRAMS_INSTALL.since();
+            }
+            default -> true;
+        };
+        return installs ? null : HohenheimMicrocopy.HOST_PROGRAM.of("install_helper_unable")
+            .withArg("server", ServerPrograms.nameOf(server))
+            .withArg("helper", Objects.requireNonNull(HostPreflight.storedFinding(server, NAME)));
     }
 
     /** @return the command that brings this server's helper level, run on the controller's machine */
@@ -111,7 +164,9 @@ public final class PrivilegedHelperCheck {
             PrivilegedHelper.Standing standing = PrivilegedHelper.standing(shell);
             int needed = StorageAreas.helperNeeded(server);
             HostPreflight.Check check = of(standing, levelCommand(server), needed,
-                standing != null && standing.level(needed) ? lacking(shell, server) : List.of());
+                standing != null && standing.level(needed) ? lacking(shell, server) : List.of(),
+                PrivilegedHelper.heartbeatWanted(), ServerProgramCheck.installable(server).isEmpty() ? 0
+                    : PrivilegedHelper.Verb.PROGRAMS_INSTALL.since());
             Row fresh = Models.get(HostModel.class).findByName(name);
             if (fresh != null) {
                 HostPreflight.storeCheck(fresh, NAME, check);
@@ -171,11 +226,14 @@ public final class PrivilegedHelperCheck {
      * newer helper exists: one brought level since is read at once too (C3, Starfleet 2026-12-05: the read kept
      * saying "version 11 ... update it" a minute after the operator ran the command it gave).
      * AIDEV-NOTE: a helper this ask finds level where the stored check said it was not (an older, missing or ungranted
-     * one; never a server that was never asked) asks {@code askHeartbeat} for that server's heartbeat to run now, and
-     * the read says its storage, drives and programs are being read again: what the last heartbeat read with the older
-     * helper ("not known: the privileged helper ... is missing or too old", no drives, no programs) is not kept past
-     * the next heartbeat (S1, Starfleet 2026-12-04: an hour). The read never reads them itself: that is a heartbeat's
-     * work, shell calls of up to 20 s that write the drives and may settle a disk pool, never a page's (S2).
+     * one, or one too old for the heartbeat's reads or the install; never a server that was never asked), or one
+     * whose version rose since the stored check (a helper 8 brought to 14 read level at once while its drive lines
+     * kept the reading helper 8 could not make, 2026-12-05), asks {@code askHeartbeat} for that server's heartbeat to
+     * run now, and the read says its storage, drives and programs are being read again: what the last heartbeat read
+     * with the older helper ("not known: the privileged helper ... is missing or too old", no drives, no programs) is
+     * not kept past the next heartbeat (S1, Starfleet 2026-12-04: an hour). The read never reads them itself: that is
+     * a heartbeat's work, shell calls of up to 20 s that write the drives and may settle a disk pool, never a page's
+     * (S2).
      *
      * @param askHeartbeat asks the heartbeat of a server to run now; whether a run of it is under way
      * @return per server key its lines; a root controller's server says nothing of a helper
@@ -199,12 +257,16 @@ public final class PrivilegedHelperCheck {
             Instant asked = HostPreflight.storedCheckAt(server, NAME);
             boolean wasNotLevel = asked != null && !HostPreflight.storedPassed(server, NAME);
             boolean saidNewer = HostPreflight.storedFindingOf(server, NAME) == PreflightFinding.HELPER_UPDATE_AVAILABLE;
+            Integer before = RawValues.parsedInt(HostPreflight.storedFindingArg(server, NAME, "installed"));
             boolean readingAgain = false;
             if (asked == null || wasNotLevel || saidNewer || !HostPreflight.measuredRecently(asked)) {
                 askAndStore(server);
                 Row fresh = Models.get(HostModel.class).findById(server.get(HostModel.ID));
                 read = fresh == null ? server : fresh;
-                readingAgain = wasNotLevel && fresh != null && HostPreflight.storedPassed(fresh, NAME)
+                Integer after = fresh == null ? null
+                    : RawValues.parsedInt(HostPreflight.storedFindingArg(fresh, NAME, "installed"));
+                boolean rose = before != null && after != null && after > before;
+                readingAgain = (wasNotLevel || rose) && fresh != null && HostPreflight.storedPassed(fresh, NAME)
                     && askHeartbeat.test(fresh);
             }
             List<RecordReadLines.Line> said = new ArrayList<>();

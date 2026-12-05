@@ -1,8 +1,10 @@
 package be.elevenways.hohenheim.server.host;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -82,6 +84,27 @@ public final class ServerProgramInstall {
      * @param readingAgain whether the server's heartbeat is reading it again now
      */
     public record Done(@NonNull List<Outcome> outcomes, @Nullable String refused, boolean readingAgain) {
+
+        /** @return whether every program asked is there now: none failed and the helper refused nothing */
+        public boolean complete() {
+            return this.refused == null && this.outcomes.stream().noneMatch(outcome -> outcome.said() == Said.FAILED);
+        }
+    }
+
+    /**
+     * Ends an install's run FAILED in its own words: one in which a program could not be installed, a part of what
+     * was asked or all of it, or the helper installed nothing (its run said "succeeded" before, RUN399 and RUN400).
+     *
+     * AIDEV-NOTE: a run ends FAILED in the words of a refusal its failure carries as its cause (OperationRuns), and
+     * REFUSED when the handler throws the refusal itself: the work was tried, so it failed. The words are the run's own,
+     * per program, so a run that installed one program and not another says both.
+     */
+    public static final class NotInstalled extends RuntimeException {
+
+        public NotInstalled(@NonNull Microcopy words) {
+            super("a program could not be installed", new DomainRefusal(HohenheimRefusalReason.HOST_PROGRAM_MISSING,
+                "a program could not be installed", words), false, false);
+        }
     }
 
     /**

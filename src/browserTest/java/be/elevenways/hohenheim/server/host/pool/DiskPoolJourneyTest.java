@@ -407,7 +407,7 @@ class DiskPoolJourneyTest {
                 + ", so no disk pool can be made or changed there. Install it with Install what is missing on the page"
                 + " of " + SERVER + "."),
             Arguments.of("a helper older than the pool", TANK, SMALL, PrivilegedHelper.TOO_OLD, "A disk pool needs the"
-                + " privileged helper of version 14 on this server; its page says how to bring it level."));
+                + " privileged helper of version 15 on this server; its page says how to bring it level."));
     }
 
     @ParameterizedTest(name = "{0}")

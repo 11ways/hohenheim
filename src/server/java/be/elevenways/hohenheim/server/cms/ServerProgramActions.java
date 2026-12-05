@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimVerbs;
 import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.ServerProgramCheck;
 import be.elevenways.hohenheim.server.host.ServerProgramInstall;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
@@ -46,11 +47,18 @@ final class ServerProgramActions {
     static {
         OperationHandlers.attach(INSTALL)
             .applies(server -> !ServerProgramCheck.installable(server).isEmpty())
+            // Refused before a run starts where the server's helper cannot install (its stored check), in the words
+            // that name it and the command that brings it level.
+            .availability((server, access) -> PrivilegedHelperCheck.installRefusal(server))
             .handle(call -> {
                 Row server = call.subject();
                 ServerProgramInstall.Done done = ServerProgramInstall.install(server, HostShell.forHost(server),
                     ServerHeartbeats::askNow);
                 Microcopy words = ServerProgramInstall.words(done, ServerPrograms.nameOf(server));
+                if (!done.complete()) {
+                    call.reportStepUndone(words);
+                    throw new ServerProgramInstall.NotInstalled(words);
+                }
                 call.reportStepDone(words);
                 call.reportOutcome(words);
                 return words;

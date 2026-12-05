@@ -93,17 +93,29 @@ public enum PreflightFinding {
     HELPER_UNGRANTED,
     HELPER_UPDATE_AVAILABLE,
     HELPER_WITHOUT_AREAS,
+    /** A helper that does all a server needs, too old for the reads its heartbeat asks (its drives, their health). */
+    HELPER_READS_OLDER,
+    /** A helper that does all a server needs, too old to install the programs it lacks: {@code action} is refused. */
+    HELPER_INSTALL_OLDER(false, ServerPrograms.INSTALL_ACTION),
     VOLUME_ACCOUNTING_ON,
     VOLUME_ACCOUNTING_OFF;
 
     private final boolean unanswered;
+
+    private final @Nullable Microcopy action;
 
     PreflightFinding() {
         this(false);
     }
 
     PreflightFinding(boolean unanswered) {
+        this(unanswered, null);
+    }
+
+    /** @param action the operation the finding's words name as {@code {$action}}, null for one naming none */
+    PreflightFinding(boolean unanswered, @Nullable Microcopy action) {
         this.unanswered = unanswered;
+        this.action = action;
     }
 
     /**
@@ -213,9 +225,12 @@ public enum PreflightFinding {
             args = Collections.unmodifiableMap(new LinkedHashMap<>(args));
         }
 
-        /** @return the finding in words, its evidence filled in */
+        /** @return the finding in words, its evidence filled in, and the operation it names */
         public @NonNull Microcopy words() {
             Microcopy words = this.finding.copy();
+            if (this.finding.action != null) {
+                words = words.withArg("action", this.finding.action);
+            }
             for (Map.Entry<String, Object> arg : this.args.entrySet()) {
                 String name = arg.getKey();
                 String text = String.valueOf(arg.getValue());

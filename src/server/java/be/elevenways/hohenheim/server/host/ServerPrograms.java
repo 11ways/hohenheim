@@ -159,7 +159,7 @@ public final class ServerPrograms {
             server(command, "coreutils", InstallerStep.DEBIAN);
         }
         for (String command : List.of("blkid", "findmnt", "flock", "lsblk", "mountpoint", "prlimit", "setpriv",
-                "setsid", "wipefs", "partx")) {
+                "setsid", "wipefs", "partx", "nsenter")) {
             server(command, "util-linux", InstallerStep.DEBIAN);
         }
         server("sh", "dash", InstallerStep.DEBIAN);

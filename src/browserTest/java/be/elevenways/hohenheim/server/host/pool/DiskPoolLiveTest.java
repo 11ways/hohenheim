@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.ServerProgramInstall;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
@@ -169,9 +170,11 @@ class DiskPoolLiveTest {
             shell.require("apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq"
                 + " --no-install-recommends mdadm lvm2 btrfs-progs gdisk sudo >/dev/null", 900);
             readSerials();
-            // What the operator prepares: the fast volume group on its own drive, and a filesystem on d5 to be erased.
+            // What the operator prepares: the fast volume group on its own drive, and a filesystem on d5 to be erased;
+            // and the service's own account, which the sudoers grant names and the sandboxed row runs as.
             shell.require("pvcreate -q /dev/" + node("fast") + " && vgcreate -q hoh_fast /dev/" + node("fast")
-                + " && mkfs.ext4 -q -L films3 /dev/" + node("d5"), 120);
+                + " && mkfs.ext4 -q -L films3 /dev/" + node("d5") + " && useradd --system --user-group --shell"
+                + " /usr/sbin/nologin hohenheim", 120);
             // The REAL installer, run as root would at install, allowing the seven data disks by serial.
             String installer = Base64.getEncoder().encodeToString(Files.readAllBytes(HostFixtures.INSTALLER));
             // In pieces: one argument of a command line holds at most 128 KiB, on the test server and in the machine.
@@ -1022,6 +1025,63 @@ class DiskPoolLiveTest {
     }
 
     /**
+     * (H1) The helper called as the service calls it on its own machine: as the service's account, through sudo, under
+     * the installer's sandbox (ProtectSystem=full, PrivateTmp=true), which held /usr and /etc read-only for the helper
+     * up to version 14 (Starfleet 2026-12-05). 1. The sandbox is real: /etc is mounted read-only there. 2. A harmless
+     * program the machine lacks is installed through it. 3. A pool is made through it: LVM's metadata and the mount
+     * unit written, the pool mounted where the machine sees it. 4. Read back through it. 5. Taken apart through it:
+     * the unit gone, nothing of the pool left.
+     */
+    @Test
+    @Order(18)
+    void theHelperCalledAsTheServiceDoesInstallsAndMakesAPool() {
+        long started = System.nanoTime();
+        withinTheCall("through the service's sandbox", 200);
+        Db.run(APP.database(), () -> {
+            Row server = server();
+            clean(server);
+            HostShell service = new ServiceShell();
+
+            // 1. The service's view: /etc read-only, the helper the version this controller calls.
+            assertThat(service.run("findmnt -n -o OPTIONS /etc", 60).text()).as("step 1: /etc is read-only there")
+                .startsWith("ro");
+            assertThat(PrivilegedHelper.standing(service)).as("step 1: the helper answers through sudo there")
+                .isEqualTo(new PrivilegedHelper.Standing(PrivilegedHelper.VERSION));
+
+            // 2. unzip, which the machine lacks, installed through the sandboxed call.
+            assertThat(shell.run("command -v unzip", 30).ok()).as("step 2: the machine lacks unzip").isFalse();
+            ServerProgramInstall.Done installed = ServerProgramInstall.run(service, List.of("unzip"));
+            assertThat(installed.outcomes()).extracting(outcome -> outcome.said().token() + " " + outcome.line())
+                .as("step 2: installed, refused nothing (" + installed.refused() + ")").containsExactly("installed ");
+            assertThat(shell.require("command -v unzip", 30)).as("step 2: unzip answers").isEqualTo("/usr/bin/unzip");
+
+            // 3. A pool made through it: mounted in the machine's own view, its unit written and enabled.
+            DiskPools pools = new DiskPools(SMALL);
+            DiskPools.Made made = pools.make(server, new DiskPools.Request("tank", serials(POOL),
+                List.of(serial("d5"))), service, DiskPools.Progress.NONE);
+            assertThat(said(made.words())).as("step 3: made\n" + report(server)).startsWith("tank is made on " + vm);
+            requireMade(server, "step 3", serials(POOL), 2);
+            assertThat(shell.require("systemctl is-enabled srv-pool-tank.mount && findmnt -n -o SOURCE /srv/pool/tank",
+                60)).as("step 3: the unit enabled, the pool mounted for the machine")
+                .isEqualTo("enabled\n/dev/mapper/hoh_tank-data");
+
+            // 4. Read back through it: the machine's pool as the helper reads it from the service.
+            PoolMachine read = DiskPools.read(service, "tank", arrays(server)).machine();
+            assertThat(read).as("step 4: read through the sandbox").isNotNull();
+            assertThat(read.filesystem() + " " + read.mount()).as("step 4: the pool's filesystem where it is mounted")
+                .isEqualTo("btrfs /srv/pool/tank");
+
+            // 5. Taken apart through it: nothing of the pool is left, its unit neither.
+            assertThat(said(pools.takeApart(server, "tank", "tank", service))).as("step 5: taken apart")
+                .startsWith("tank on " + vm + " is taken apart");
+            requireClean(server, "step 5");
+            assertThat(shell.run("test -e /etc/systemd/system/srv-pool-tank.mount", 30).ok()).as("step 5: no unit")
+                .isFalse();
+        });
+        SECONDS.add("through the service's sandbox " + seconds(started));
+    }
+
+    /**
      * @return the rounds of the user's move, each a row of its own call: only those {@code hohenheim.drill.rounds}
      *         names (comma separated) when it is set
      */
@@ -1763,6 +1823,25 @@ class DiskPoolLiveTest {
             assertThat(result.exitCode()).as("in " + vm + ": " + script.substring(0, Math.min(200, script.length()))
                 + " -> " + result.text()).isZero();
             return result.text();
+        }
+    }
+
+    /**
+     * The machine's shell as Hohenheim's service has it on its own machine: its account, under the installer's
+     * sandbox, a transient unit per call; privileged work goes through {@code sudo -n} and the helper.
+     */
+    private static final class ServiceShell implements HostShell {
+
+        @Override
+        public @NonNull Result run(@NonNull String script, long timeoutSeconds) {
+            return shell.run("systemd-run --quiet --wait --pipe --collect -p User=hohenheim -p Group=hohenheim"
+                + " -p ProtectSystem=full -p PrivateTmp=true -p NoNewPrivileges=false -- sh -c "
+                + HostShell.quote(script), timeoutSeconds);
+        }
+
+        @Override
+        public boolean elevated() {
+            return false;
         }
     }
 }

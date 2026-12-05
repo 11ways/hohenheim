@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostProbe;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.HostStorage;
+import be.elevenways.hohenheim.server.host.PreflightFinding;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.ProgramUses;
@@ -19,6 +20,7 @@ import be.elevenways.hohenheim.server.host.ServerProgram;
 import be.elevenways.hohenheim.server.host.ServerProgramCheck;
 import be.elevenways.hohenheim.server.host.ServerProgramInstall;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
+import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.source.GitCheckout;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HardDeletes;
@@ -68,6 +70,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -398,6 +401,23 @@ class ServerProgramsJourneyTest {
                 assertThat(read(localId)).as("step 11: only curl is still missing").hasSize(1)
                     .allMatch(line -> line.startsWith("program curl: not installed (package curl)"));
 
+                // 11b. (H1 point 3) The same failure through the operation: git is installed and curl is not, so the
+                //      run ends FAILED, never "succeeded", in its words per program, its step left undone.
+                missing.add("git");
+                heartbeat(local);
+                installs.clear();
+                Long failedRun = OperationPipeline.invoke(OperationRequest.of(HostParts.INSTALL_MISSING_PROGRAMS,
+                        CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator())
+                    .subjectKeys(List.of(String.valueOf(localId))).invocation(Uuids.v7())).run();
+                OperationRun partlyRun = ended(Objects.requireNonNull(failedRun));
+                assertThat(partlyRun).as("step 11b: the run ended").isNotNull();
+                assertThat(partlyRun.status()).as("step 11b: it failed").isEqualTo(OperationRunStatus.FAILED);
+                assertThat(words(Objects.requireNonNull(partlyRun.outcome()))).as("step 11b: in its words, per program")
+                    .isEqualTo("git is installed on " + own + " now (package git). curl could not be installed on "
+                        + own + " (package curl): E: Unable to locate package curl.");
+                assertThat(partlyRun.leftAnyUndone()).as("step 11b: its step is left undone").isTrue();
+                assertThat(installs).as("step 11b: the helper's arm was called once").hasSize(1);
+
                 // 12. A name outside what the installer installs, an undeclared one or one that comes with its
                 //     storage, is refused before the helper is asked anything.
                 installs.clear();
@@ -431,6 +451,82 @@ class ServerProgramsJourneyTest {
                 assertThat(levelledRead.get(PrivilegedHelperCheck.READ_LINE)).as("step 14: asked again, level now")
                     .isEqualTo("Its privileged helper is version " + PrivilegedHelper.VERSION + ", what this"
                         + " Hohenheim asks of it.");
+                HostPreflight.storeCheck(hosts.findById(localId), PrivilegedHelperCheck.NAME, null);
+
+                // 15. (H1 points 3 and 4) curl is missing and the helper is version 14, which does all else but cannot
+                //     install from the service on its own machine: the read says so in the words that name the
+                //     action, and Install what is missing is refused before a run starts, the helper never asked.
+                int[] helperAt = {14};
+                HostShell aged = new HostShell() {
+                    @Override
+                    public HostShell.Result run(String script, long timeoutSeconds) {
+                        if (script.contains(PrivilegedHelper.Verb.HELPER_VERSION.token())
+                                && !script.contains(PrivilegedHelper.Verb.PROGRAMS_INSTALL.token())) {
+                            return new HostShell.Result(0, helperAt[0] + " 1");
+                        }
+                        return installing.run(script, timeoutSeconds);
+                    }
+
+                    @Override
+                    public boolean elevated() {
+                        return false;
+                    }
+                };
+                HostShell.SHELLS.install(server -> server != null && Objects.equals(server.get(HostModel.ID), localId)
+                    ? aged : real.of(server));
+                heartbeat(local);
+                assertThat(ServerProgramCheck.installable(hosts.findById(localId))).extracting(ServerProgram::command)
+                    .as("step 15: curl is installable").containsExactly("curl");
+                PrivilegedHelperCheck.askAndStore(hosts.findById(localId));
+                String helperSays = words(Objects.requireNonNull(HostPreflight.storedFinding(hosts.findById(localId),
+                    PrivilegedHelperCheck.NAME)));
+                assertThat(helperSays).as("step 15: the read names the action and the version it needs")
+                    .startsWith("Its privileged helper is version 14, which does all else this Hohenheim asks of it,"
+                        + " but installing the programs this server lacks needs version 15: Install what is missing"
+                        + " is refused until it is level. Bring it level with: ");
+                installs.clear();
+                DomainRefusal notYet = catchThrowableOfType(DomainRefusal.class, () -> OperationPipeline.invoke(
+                    OperationRequest.of(HostParts.INSTALL_MISSING_PROGRAMS, CmsPlacementSurface.ADMIN_ACTION)
+                        .caller(TenantConduits.operator()).subjectKeys(List.of(String.valueOf(localId)))
+                        .invocation(Uuids.v7())).run());
+                assertThat(notYet).as("step 15: refused before a run starts").isNotNull();
+                assertThat(words(notYet.shown())).as("step 15: in words naming the helper's state")
+                    .isEqualTo("Nothing can be installed on " + own + " until its privileged helper can install"
+                        + " programs. " + helperSays);
+                assertThat(installs).as("step 15: the helper was never asked").isEmpty();
+
+                // 16. (H1 point 4) Nothing is missing and the helper is version 8, which does all this server's work
+                //     needs but not the drive reads of its heartbeat (9): the read says so, never "nothing this server
+                //     uses needs it". Brought level, the next read asks the heartbeat once, so the drive lines the old
+                //     helper could not fill are read again; so does a passing helper whose version rose since.
+                missing.clear();
+                heartbeat(local);
+                assertThat(StorageAreas.helperNeeded(hosts.findById(localId))).as("step 16: this server's work needs no"
+                    + " more than 8").isLessThanOrEqualTo(8);
+                helperAt[0] = PrivilegedHelper.heartbeatWanted() - 1;
+                PrivilegedHelperCheck.askAndStore(hosts.findById(localId));
+                assertThat(words(Objects.requireNonNull(HostPreflight.storedFinding(hosts.findById(localId),
+                    PrivilegedHelperCheck.NAME)))).as("step 16: the read says what the older helper cannot read")
+                    .startsWith("Its privileged helper is version 8, which does all this Hohenheim's work here needs,"
+                        + " but reading this server's drives and their health needs version 9: until it is level they"
+                        + " read as not known.");
+                helperAt[0] = PrivilegedHelper.VERSION;
+                List<Integer> readAgain = new ArrayList<>();
+                Predicate<Row> counting = server -> {
+                    readAgain.add(server.get(HostModel.ID));
+                    return true;
+                };
+                PrivilegedHelperCheck.readLines(List.of(String.valueOf(localId)), TenantConduits.operator(), counting);
+                assertThat(readAgain).as("step 16: level now, the heartbeat is asked once").containsExactly(localId);
+                HostPreflight.storeCheck(hosts.findById(localId), PrivilegedHelperCheck.NAME,
+                    PrivilegedHelperCheck.of(new PrivilegedHelper.Standing(PrivilegedHelper.heartbeatWanted()),
+                        PrivilegedHelperCheck.levelCommand(hosts.findById(localId))));
+                assertThat(HostPreflight.storedFindingOf(hosts.findById(localId), PrivilegedHelperCheck.NAME))
+                    .as("step 16: a passing helper 9 that says a newer one exists")
+                    .isEqualTo(PreflightFinding.HELPER_UPDATE_AVAILABLE);
+                PrivilegedHelperCheck.readLines(List.of(String.valueOf(localId)), TenantConduits.operator(), counting);
+                assertThat(readAgain).as("step 16: its version rose, so the heartbeat is asked again")
+                    .containsExactly(localId, localId);
                 HostPreflight.storeCheck(hosts.findById(localId), PrivilegedHelperCheck.NAME, null);
             } finally {
                 HostShell.SHELLS.restoreInstalled(shellsBefore);
