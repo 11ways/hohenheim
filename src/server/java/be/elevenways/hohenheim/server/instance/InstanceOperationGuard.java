@@ -219,11 +219,15 @@ final class InstanceOperationGuard {
      * item saying it, instead of a log line nobody reads: the workload stays down, and its app read "Not running" (or
      * still "Running") with no reason.
      * Only while the record still holds a status the restart was attempted from; a start that got further stamped its
-     * own outcome, and when that outcome is {@code error} (its start failed) the inbox item is written all the same.
+     * own outcome, and when that outcome is {@code error} (its start failed) the inbox item is written all the same,
+     * and a start failure in its own words is stamped as this refused restart, keeping those words as its detail.
      * The observed port claims go as on every crash settle: the daemon said the workload is gone.
      *
      * AIDEV-NOTE: called under the record's claim (the console watch's exit policy, the reconciler's queued restart).
      * Found in R16 (B1): a restart whose start failed stamped its own error first, so no inbox item was ever written.
+     * Found on Feeny 2026-12-05: such a restart read "could not be started. It never got to run." on its page, of an
+     * app
+     * that ran for weeks and crashed.
      *
      * @param from the statuses the restart was attempted from
      * @return whether the refusal was recorded as the record's cause
@@ -247,6 +251,12 @@ final class InstanceOperationGuard {
             stampError(leases, instanceId, serverId, instanceName, HohenheimActivityAction.WORKLOAD_RESTART_REFUSED,
                 refused.getMessage());
             PortLedger.releaseOwnerObserved(InstanceModel.MODEL_ID, instanceId);
+        } else if (startFailedByThisRestart(InstanceModel.stoppageCauseOf(row))) {
+            // The restart's own start stamped "could not be started", whose words say the app never got to run: it ran
+            // and crashed, and what stayed refused is its automatic restart, for the start failure's own reason.
+            leases.requireFence(serverId);
+            stampError(leases, instanceId, serverId, instanceName, HohenheimActivityAction.WORKLOAD_RESTART_REFUSED,
+                row.get(InstanceModel.STOPPAGE_DETAIL));
         }
         // Nobody watched this restart: what keeps the workload down must find an operator (R14 U2: it reached none).
         // Sent once the claim is given back, so an operator who reads it and starts the workload is never refused by
@@ -259,6 +269,16 @@ final class InstanceOperationGuard {
                 .withArg("reason", refused instanceof Violations words && !words.all().isEmpty()
                     ? words.all().getFirst().message() : Microcopy.literal(HohenheimViolations.reasonOf(refused)))));
         return recorded;
+    }
+
+    /**
+     * @return whether an ERROR's stored cause is a start that failed with its own message, which under a restart's
+     *         claim is that restart's start; a refusal its host owns (switched-off firewall rules) keeps its cause, so
+     *         the dashboard still folds it under the host
+     */
+    private static boolean startFailedByThisRestart(@Nullable HohenheimActivityAction cause) {
+        return cause != null && cause.errorPhase() == HohenheimActivityAction.ErrorPhase.START
+            && cause.errorCause() == HohenheimActivityAction.ErrorCause.MESSAGE;
     }
 
     /**

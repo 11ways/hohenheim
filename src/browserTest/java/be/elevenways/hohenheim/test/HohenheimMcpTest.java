@@ -126,7 +126,8 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
         "hohenheim:confirm_host_key", "hohenheim:confirm_incus_cert", "hohenheim:create_game_domain",
         "hohenheim:create_site", "hohenheim:declare_volume", "hohenheim:delete_dns_record",
         "hohenheim:delete_schedule_step", "hohenheim:dyndns_revoke",
-        "hohenheim:dyndns_token", "hohenheim:edit_remote_dns_record", "hohenheim:lift_ban",
+        "hohenheim:dyndns_token", "hohenheim:edit_remote_dns_record",
+        "hohenheim:instance_device_add", "hohenheim:lift_ban",
         "hohenheim:linked_server_add", "hohenheim:linked_server_check", "hohenheim:linked_server_offer_join",
         "hohenheim:linked_server_remove", "hohenheim:manage_update_site",
         "hohenheim:open_framebuffer", "hohenheim:open_shell",
@@ -343,10 +344,11 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
                 names.add(tool.name());
             }
         }
+        // The generic verbs name no kind: delete, test and power (a server restarts by power action=restart).
         assertThat(names).as("step 2: every tool acting on a server is named after the server").containsExactlyInAnyOrder(
             "server_set", "server_admission_set", "server_trust", "server_client_key_reset", "server_leftover_cleanup",
             "server_area_set", "server_pool_set", "server_media_set", "server_programs_install", "delete",
-            "test");
+            "test", "power");
         assertThat(HostParts.DELETE.id().toString()).as("step 3: the stored operation id keeps its old spelling")
             .isEqualTo("hohenheim:delete_server");
     }

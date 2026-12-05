@@ -335,6 +335,9 @@ public final class FakeNativeDaemons {
     /** Every start the fake daemons took, as the handles in the order they were taken. */
     public static final List<String> STARTS = new CopyOnWriteArrayList<>();
 
+    /** Consumed by the next {@code start}: the daemon's refusal of it, thrown before the workload runs. */
+    public static final AtomicReference<IOException> FAIL_NEXT_START = new AtomicReference<>();
+
     /**
      * Handles whose daemon stopped them by going down and leaves their start to Hohenheim, as an Incus daemon told
      * {@code boot.autostart} false keeps {@code volatile.last_state.power} RUNNING (InstanceRuntime.stoppedByItsServer).
@@ -697,6 +700,10 @@ public final class FakeNativeDaemons {
             Runnable during = DURING_START.getAndSet(null);
             if (during != null) {
                 during.run();
+            }
+            IOException refused = FAIL_NEXT_START.getAndSet(null);
+            if (refused != null) {
+                throw refused;
             }
             FakeWorkload workload = require(handle);
             workload.running = true;

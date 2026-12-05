@@ -1556,7 +1556,8 @@ public class DatabaseService extends DatasourceScoped {
      * the engine's dump extension, and return the written path. Handles text (SQL) and binary
      * (RDB / mongodump archive) engines. A shared record dumps ONE logical database out of its
      * engine with the engine's root credentials. Refused at once while another dump or restore of it,
-     * or another operation on its engine instance, runs.
+     * or another operation on its engine instance, runs. A backup a storage keeps: bounded by the room of its disk,
+     * never by {@code database.max_dump_mb} ({@link ManagedDatabase.DumpBound#ROOM}).
      */
     public Path backupToFile(String name, Path directory, String baseName) throws IOException {
         return backupToFile(name, directory, baseName, InstanceOperationLock.Contention.REFUSE);
@@ -1567,16 +1568,19 @@ public class DatabaseService extends DatasourceScoped {
                              InstanceOperationLock.@NonNull Contention contention) throws IOException {
         Row row = requireWith(name, HohenheimCapabilities.BACKUPS);
         return DatabaseContentLock.exclusive(row.get(DatabaseModel.ID), contention, () -> underCredentialClaim(row,
-            contention, (current, host) -> dumpToFile(current, host, directory, baseName)));
+            contention, (current, host) -> dumpToFile(current, host, directory, baseName,
+                ManagedDatabase.DumpBound.ROOM)));
     }
 
     /**
      * The dump of {@link #backupToFile}, for a caller already holding the record's content lease and
      * {@link #underCredentialClaim}.
      *
+     * @param bound what bounds the dump besides its disk's room
      * @throws IllegalStateException when the calling thread does not hold the record's {@link DatabaseContentLock}
      */
-    Path dumpToFile(Row current, EngineHost host, Path directory, String baseName) throws IOException {
+    Path dumpToFile(Row current, EngineHost host, Path directory, String baseName,
+                    ManagedDatabase.@NonNull DumpBound bound) throws IOException {
         Integer recordId = current.get(DatabaseModel.ID);
         if (recordId == null || !DatabaseContentLock.isHeldHere(recordId)) {
             throw new IllegalStateException("Managed database " + current.get(DatabaseModel.NAME)
@@ -1585,7 +1589,7 @@ public class DatabaseService extends DatasourceScoped {
         Files.createDirectories(directory);
         Path target = directory.resolve(baseName + "." + host.engine().dumpExtension());
         managedFor(host.serverId()).backupToFile(handleOf(current, host), host.engine(),
-            host.rootUser(), host.rootPassword(), current.get(DatabaseModel.DB_NAME), target);
+            host.rootUser(), host.rootPassword(), current.get(DatabaseModel.DB_NAME), target, bound);
         return target;
     }
 
@@ -1626,6 +1630,7 @@ public class DatabaseService extends DatasourceScoped {
             Path directory = Files.createTempDirectory("hohenheim-backup");
             Path dump = directory.resolve(name + "." + host.engine().dumpExtension());
             try {
+                // A download is a dump a person takes away: bounded by database.max_dump_mb.
                 managedFor(host.serverId()).backupToFile(handleOf(current, host), host.engine(),
                     host.rootUser(), host.rootPassword(), current.get(DatabaseModel.DB_NAME), dump);
                 long size = Files.size(dump);
@@ -1989,7 +1994,8 @@ public class DatabaseService extends DatasourceScoped {
                     });
 
                     // 2. Dump the dedicated engine; the file is the rollback.
-                    Path dump = dumpToFile(current, old, backupRoot.resolve("moves").resolve(name), UtcStamp.now());
+                    Path dump = dumpToFile(current, old, backupRoot.resolve("moves").resolve(name), UtcStamp.now(),
+                        ManagedDatabase.DumpBound.SETTING);
                     String before = fingerprint(old, handleOf(current, old), database);
 
                     // 3. The shared engine, up. Its reservation may exceed the host budget by what

@@ -11,6 +11,8 @@ import be.elevenways.zenit.common.orm.query.SortOrder;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -56,6 +58,23 @@ public final class InstanceExposure {
             names.add(String.valueOf((Object) site.get(SiteModel.NAME)));
         }
         return List.copyOf(names);
+    }
+
+    /** @return {@link #liveSiteNamesExposing(int)} of each of these instances, by instance id, in one read */
+    public static @NonNull Map<Integer, List<String>> liveSiteNamesExposing(@NonNull Collection<Integer> instanceIds) {
+        Map<Integer, List<String>> names = new HashMap<>();
+        if (instanceIds.isEmpty()) {
+            return names;
+        }
+        for (Row site : Models.get(SiteModel.class).find()
+                .where(SiteModel.INSTANCE_ID.in(instanceIds))
+                .where(SiteModel.ENABLED.eq(true))
+                .orderBy(SiteModel.NAME, SortOrder.ASC)
+                .all()) {
+            names.computeIfAbsent(site.get(SiteModel.INSTANCE_ID), id -> new ArrayList<>())
+                .add(String.valueOf((Object) site.get(SiteModel.NAME)));
+        }
+        return names;
     }
 
     /**

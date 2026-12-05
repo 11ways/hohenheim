@@ -53,7 +53,7 @@ class HohenheimToolSpecDriftTest extends HohenheimHttpTestBase {
         "address_redirect_set", "address_restore", "address_revision_mark_set", "address_static_files_set",
         "address_stream_set", "api_key_set", "app_application_set", "app_create_from_template", "app_database_set",
         "app_deploy_list", "app_device_set", "app_docker_container_set", "app_exec", "app_install_media_set",
-        "app_link", "app_move", "app_network_read", "app_script_run", "app_static_site_set",
+        "app_link", "app_move", "app_network_read", "app_restore", "app_script_run", "app_static_site_set",
         "app_system_container_set", "app_vm_set", "app_webhook_set", "app_workspace_set", "back_up", "backup_restore",
         "backup_target_set",
         "ban_set", "build_hook_set", "certificate_order", "certificate_renew", "certificate_set", "certificate_sign",

@@ -15737,7 +15737,7 @@
   "settings.hohenheim.database.control_plane_passphrase.label": "Wachtwoordzin",
   "settings.hohenheim.database.control_plane_passphrase.help": "Bewaar ze ergens anders. Hohenheim toont ze nooit meer, en zonder kan het archief niet worden hersteld.",
   "settings.hohenheim.database.max_dump_mb.label": "Max. dumpgrootte",
-  "settings.hohenheim.database.max_dump_mb.help": "Bovengrens voor een dump van een beheerde database; een dump die groter wordt, wordt afgebroken en het deelbestand verwijderd.",
+  "settings.hohenheim.database.max_dump_mb.help": "Bovengrens voor een dump van een beheerde database die iemand meeneemt (een download) of aanbrengt (een dump van buiten die ter plaatse teruggezet wordt); een dump die groter wordt, wordt afgebroken en het deelbestand verwijderd. Backups, verhuizingen en kopies die Hohenheim zelf bewaart, begrenst de ruimte op hun schijf en opslag.",
   "settings.hohenheim.database.path.label": "Databasebestand (vervallen)",
   "settings.hohenheim.database.path.help": "Vervallen: bij de volgende start verhuist een waarde hier naar database.url van zenit als de jdbc:sqlite:-url van dat bestand, een relatief pad opgelost tegen de instellingenmap; stel in plaats daarvan database.url in settings/local.dry in.",
   "settings.hohenheim.database.url.label": "Database-URL (verouderd)",
@@ -24191,5 +24191,12 @@
   "media_line_ready_unsized": {"scope": "server_media", "text": "Klaar"},
   "media_line_running": {"scope": "server_media", "text": "{$state}, {$percent :percent}"},
   "media_line_ended": {"scope": "server_media", "text": "{$state}: {$reason}"},
-  "media_line_unreadable": {"scope": "server_media", "text": "Haar media kunnen nu niet gelezen worden: {$reason}"}
+  "media_line_unreadable": {"scope": "server_media", "text": "Haar media kunnen nu niet gelezen worden: {$reason}"},
+  "app_restored_from_trash": {"text": "{$name} is terug uit de prullenbak, gestopt; rol ze opnieuw uit om ze weer te laten draaien. Wat haar verwijdering meenam, blijft weg: haar container, haar databasekoppelingen en haar planningen; haar adressen blijven uitgeschakeld tot u ze inschakelt.", "scope": "instance"},
+  "app_trash": {"text": "Prullenbak", "scope": "app_list"},
+  "backup_last_failed": {"text": "Laatste backup mislukt", "scope": "database_overview"},
+  "backup_last_failed_detail": {"text": "{$at :datetime}: {$reason}; de laatste geslaagde backup is van {$good :datetime}", "scope": "database_overview"},
+  "backup_last_failed_never": {"text": "{$at :datetime}: {$reason}; er is nog geen backup van gelukt", "scope": "database_overview"},
+  "mcp_tool_app_restore": {"text": "Haalt een app (AP12) gestopt uit de prullenbak; alleen beheerders. Wat haar verwijdering meenam, blijft weg: haar container, haar databasekoppelingen en haar planningen; haar adressen blijven uitgeschakeld tot u ze inschakelt. Rol ze uit om ze weer te laten draaien. Geweigerd voor een app die niet in de prullenbak zit, of een die een ander record maakte.", "scope": "hohenheim"},
+  "mcp_code_app_restore": {"text": "De app in de prullenbak (AP12) om terug te halen.", "scope": "hohenheim"}
 }

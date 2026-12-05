@@ -36,6 +36,7 @@ import be.elevenways.zenit.cms.common.resource.HealthTone;
 import be.elevenways.zenit.cms.common.resource.HeldRecords;
 import be.elevenways.zenit.cms.common.resource.RecordHealth;
 import be.elevenways.zenit.cms.common.resource.ListChrome;
+import be.elevenways.zenit.cms.common.resource.ListLane;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.cms.common.resource.RelatedPage;
@@ -152,8 +153,11 @@ public final class AppParts {
      */
     static @NonNull PanelResource<Listed> admin(@NonNull List<String> related, @NonNull List<String> shown,
                                              @Nullable String putOnline) {
-        return onward(entry(HohenheimIds.id("app"), HohenheimSlugs.ADMIN, true), related, shown, putOnline, null)
-            .build();
+        // Its Trash is the Instances list's: every app is an instance there, and a deleted one waits in its Trash.
+        List<PanelAction<Listed>> trash = related.contains(HohenheimSlugs.INSTANCES) ? List.of(trashLink())
+            : List.of();
+        return onward(entry(HohenheimIds.id("app"), HohenheimSlugs.ADMIN, true), related, shown, putOnline, null,
+            trash).build();
     }
 
     /**
@@ -171,7 +175,7 @@ public final class AppParts {
         // address it is the project's one home page (its apps), listed for everyone of the project whatever
         // he holds there, so the address always lands on it (board FO135 Home) and never on My account.
         return ManageTwin.listed(onward(entry(ManageTwin.id("app"), HohenheimSlugs.MANAGE, false), related, shown,
-                    putOnline, InstanceTemplateParts::offersTenantCatalog),
+                    putOnline, InstanceTemplateParts::offersTenantCatalog, List.of()),
                 access -> Projects.doorProjectId(access) != null || HohenheimAccess.managesAnySite(access)
                     || HohenheimAccess.reachesAny(access, InstanceModel.MODEL_ID, HohenheimCapabilities.VIEW))
             .shownAtDoors()
@@ -183,22 +187,42 @@ public final class AppParts {
      * instance's record trails "Apps / record", never through its own list.
      *
      * @param offered who is offered the primary verb, null for everyone the panel admits
+     * @param more    the twin's own header links after the primary verb
      */
     private static PanelResource.@NonNull Builder<Listed> onward(PanelResource.@NonNull Builder<Listed> builder,
                                                               @NonNull List<String> related,
                                                               @NonNull List<String> shown,
                                                               @Nullable String putOnline,
-                                                              @Nullable Predicate<AccessContext> offered) {
+                                                              @Nullable Predicate<AccessContext> offered,
+                                                              @NonNull List<PanelAction<Listed>> more) {
         builder.navGroup(NavGroup.DEFAULT).navOrder(20).showsRowsOf(shown.toArray(String[]::new));
         List<RelatedPage> pages = new ArrayList<>();
         for (String slug : related) {
             pages.add(RelatedPage.toPeer(slug));
         }
         builder.relatedPages(pages.toArray(RelatedPage[]::new));
+        List<PanelAction<Listed>> actions = new ArrayList<>();
         if (putOnline != null) {
-            builder.actions(putOnlineActions(putOnline, offered));
+            actions.addAll(putOnlineActions(putOnline, offered));
+        }
+        actions.addAll(more);
+        if (!actions.isEmpty()) {
+            builder.actions(actions);
         }
         return builder;
+    }
+
+    /**
+     * The operator's way to the apps in the Trash: the Instances list's own Trash, offered to whom that list's Trash
+     * link is offered (zenit-cms checks the target declares one at boot).
+     */
+    private static @NonNull PanelAction<Listed> trashLink() {
+        return PanelAction.<Listed>link(HohenheimIds.id("app_trash"), ActionPlacement.HEADER)
+            .label(HohenheimMicrocopy.APP_LIST.of("app_trash"))
+            .icon(Icon.TRASH)
+            .toEntry(HohenheimSlugs.INSTANCES)
+            .lane(ListLane.TRASH)
+            .build();
     }
 
     /**

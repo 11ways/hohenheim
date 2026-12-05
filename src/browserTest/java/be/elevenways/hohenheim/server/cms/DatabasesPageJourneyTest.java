@@ -360,6 +360,21 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
             assertThat(tile.detail()).as("step 2: and names the newest copy with its size")
                 .startsWith("Newest ").endsWith(", 18 MB");
 
+            // 2b. (Feeny 2026-12-05) The next night's backup of it fails while last night's good dump is still recent:
+            //     it is not backed up now, the list's verdict and the tile alike. Red before: the tile read only the
+            //     newest complete dump and counted it backed up.
+            Row failed = dump(kept, 0, Now.instant().minus(1, ChronoUnit.HOURS));
+            Models.get(DatabaseDumpModel.class).find().where(DatabaseDumpModel.ID.eq(failed.get(DatabaseDumpModel.ID)))
+                .assign(DatabaseDumpModel.STATUS, BackupStatus.FAILED.key())
+                .assign(DatabaseDumpModel.ERROR, "dump refused by the engine")
+                .bypassBehaviours()
+                .updateAll();
+            assertThat(DatabaseParts.backupOf(kept).state()).as("step 2b: the list's verdict says the last one failed")
+                .isEqualTo(DatabaseParts.BackupState.FAILED);
+            assertThat(backupsTile()).as("step 2b: THE ASSERTION, a failed newest backup is not backed up")
+                .containsExactly(before[0], before[1] + 1);
+            deleteDump(failed);
+
             // 3. A dump older than the nightly allows is not a good backup: counted, not backed up.
             stamp(nightly, Now.instant().minus(3, ChronoUnit.DAYS));
             assertThat(backupsTile()).as("step 3: an overdue dump does not count as backed up")

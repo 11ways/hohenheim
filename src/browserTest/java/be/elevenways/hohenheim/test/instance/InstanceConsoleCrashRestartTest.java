@@ -4,22 +4,30 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.HohenheimActivityAction;
+import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.cms.WorkloadErrors;
+import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.InstanceConsoles;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.notification.Alerts;
+import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.MicrocopyText;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserPrincipal;
+import be.elevenways.zenit.auth.server.GrantService;
 import be.elevenways.zenit.auth.server.RecordGrants;
+import be.elevenways.zenit.notifications.server.NotificationInboxModel;
 import be.elevenways.zenit.common.orm.history.ActionModel;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -32,7 +40,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -169,7 +179,100 @@ class InstanceConsoleCrashRestartTest {
                 servers.find().where(HostModel.ID.eq(hostId)).assign(HostModel.ADMISSION, admission)
                     .bypassBehaviours().updateAll();
             }
+
+            // 4. (Feeny 2026-12-05) Another workload's restart gets past the gates and its START fails: the record
+            //    is still the refused restart's, in the start's own words, its page says the restart was refused
+            //    (never "It never got to run" of an app that ran and crashed) and an administrator's inbox says it.
+            UUID admin = ApiSupport.user("crash-admin-" + UUID.randomUUID() + "@hohenheim.local", "Crash Admin");
+            GrantService.createDirectGrant(GrantSubjectType.USER, admin, HohenheimSources.ADMIN_ACCESS.value(), true);
+            int failing = instanceRecord("crash-start-failed");
+            Row restarting = Models.get(InstanceModel.class).findById(failing);
+            restarting.set(InstanceModel.CRASH_POLICY, InstanceModel.CRASH_RESTART);
+            Models.get(InstanceModel.class).save(restarting);
+            new InstanceService().deploy(failing);
+            String failingHandle = FakeNativeDaemons.handleOf(failing);
+            InstanceConsoles.subscribe(failing, chunk -> { });
+            FakeNativeDaemons.ScriptedStream failingStream = FakeNativeDaemons.CONSOLE_STREAMS.get(failingHandle);
+            FakeNativeDaemons.FAIL_NEXT_START.set(new IOException("the daemon could not start " + failingHandle));
+            FakeNativeDaemons.daemonOf(hostId).get(failingHandle).running = false;
+            failingStream.endFromDaemon();
+            // The start's own failure stamps error first; the refused restart's stamp follows under the same claim.
+            Poll.until("step 4: the restart whose start failed is recorded as the refused restart", WAIT,
+                () -> HohenheimActivityAction.WORKLOAD_RESTART_REFUSED == InstanceModel.stoppageCauseOf(
+                    Models.get(InstanceModel.class).findById(failing)));
+            Row down = Models.get(InstanceModel.class).findById(failing);
+            WorkloadErrors.Reading reading = WorkloadErrors.readingOf(down, true);
+            assertThat(List.of(String.valueOf(InstanceModel.stoppageCauseOf(down)),
+                    MicrocopyText.say(reading.worded()),
+                    reading.technical() == null ? "" : MicrocopyText.say(reading.technical())))
+                .as("step 4: THE ASSERTION, the refused restart with the start's words; red before: 'could not be"
+                    + " started' and 'It never got to run.'")
+                .satisfiesExactly(
+                    cause -> assertThat(cause).isEqualTo(String.valueOf(
+                        HohenheimActivityAction.WORKLOAD_RESTART_REFUSED)),
+                    worded -> assertThat(worded).contains("crash-start-failed stopped and its automatic restart"
+                        + " was refused").doesNotContain("never got to run"),
+                    technical -> assertThat(technical).contains(String.valueOf((Object) down.get(
+                        InstanceModel.STOPPAGE_DETAIL))).isNotBlank());
+            Row inbox = Poll.value("step 4: the inbox item of the refused restart", WAIT,
+                () -> Models.get(NotificationInboxModel.class).find().noCache()
+                    .where(NotificationInboxModel.REPEAT_KEY.eq(NotificationEvents.DEPLOY_FAILED.token() + ":"
+                        + Alerts.about(InstanceModel.MODEL_ID, failing))).first());
+            assertThat(inbox.get(NotificationInboxModel.TITLE) + " " + inbox.get(NotificationInboxModel.BODY))
+                .as("step 4: the inbox says it is down and its restart was refused")
+                .contains("crash-start-failed").contains("is down and was not started again")
+                .contains("its automatic restart was refused");
         });
+    }
+
+    /**
+     * A crash restart whose dead container's host port the daemon still holds a moment after it reported the exit
+     * waits for that port, bounded, and runs again on it.
+     *
+     * AIDEV-NOTE: found on Feeny 2026-12-05: "crash policy restart -> redeploying", the deploy refused one second
+     * later as "address already in use" on the port the dead container held, and the app stayed down for 19 hours
+     * until an operator's start bound that same port at once.
+     */
+    @Test
+    void aCrashRestartWaitsForThePortItsDeadContainerStillHolds() throws Exception {
+        FakeDockerDaemon daemon = new FakeDockerDaemon();
+        daemon.install();
+        daemon.installContainerKind();
+        daemon.streamConsoles();
+        try {
+            Db.run(datasource, () -> {
+                HostFixtures.admitLocal();
+                // 1. A container app on its own loopback host port, its crash policy restart, its console watched.
+                int appId = containerApp("crash-port-held");
+                new InstanceService().deploy(appId);
+                String handle = FakeDockerDaemon.handleOf(appId);
+                int port = daemon.hostPortOf(handle);
+                FakeNativeDaemons.ScriptedStream stream = daemon.consoleOf(handle);
+                assertThat(List.of(daemon.isRunning(handle), port > 0, stream != null))
+                    .as("step 1: it runs on a host port, its console watched").containsExactly(true, true, true);
+
+                // 2. It dies, and the daemon keeps its port bound a moment longer than its exit: the restart asks for
+                //    that very port (its record still says running) and is refused once, as the daemon refuses it.
+                daemon.killWorkloadHoldingItsPort(handle);
+                stream.endFromDaemon();
+                Poll.until("step 2: the crashed app runs again", WAIT, () -> daemon.isRunning(handle)
+                    && InstanceModel.STATUS_RUNNING.equals(statusOf(appId)));
+
+                // 3. THE ASSERTION: the restart met the port still held, started again once it was let go and runs on
+                //    the same port, never left in error. Red before: start-refused-port, then error, nothing more.
+                List<String> calls = daemon.callsFor(handle);
+                List<String> starts = calls.subList(calls.lastIndexOf("killed:" + handle), calls.size()).stream()
+                    .filter(call -> call.startsWith("start")).toList();
+                Row app = Models.get(InstanceModel.class).findById(appId);
+                assertThat(List.of(starts, daemon.hostPortOf(handle),
+                        String.valueOf(InstanceModel.stoppageCauseOf(app))))
+                    .as("step 3: THE ASSERTION, refused once by the held port, then started on that same port")
+                    .containsExactly(List.of("start-refused-port:" + handle, "start:" + handle), port, "null");
+            });
+        } finally {
+            FakeDockerDaemon.restore();
+            daemon.close();
+        }
     }
 
     /**
@@ -232,6 +335,26 @@ class InstanceConsoleCrashRestartTest {
 
     private static List<RecordedChanges.Recorded> deploys(int instanceId) {
         return RecordedChanges.withFact(Models.get(InstanceModel.class), instanceId, HohenheimActivityAction.DEPLOYED);
+    }
+
+    private static String statusOf(int instanceId) {
+        return String.valueOf((Object) Models.get(InstanceModel.class).findById(instanceId).get(InstanceModel.STATUS));
+    }
+
+    /** A container app on this server's own daemon, publishing its port 8080 on loopback, restarted on a crash. */
+    private static int containerApp(String name) {
+        Map<String, Object> settings = new LinkedHashMap<>();
+        settings.put("image", "fake/app");
+        settings.put("tag", "v1");
+        settings.put("container_port", 8080);
+        Row row = Models.get(InstanceModel.class).createEmptyRow();
+        row.set(InstanceModel.NAME, name);
+        row.set(InstanceModel.KIND, DockerContainerKind.ID.toString());
+        row.set(InstanceModel.HOST_ID, HostModel.localHostId());
+        row.set(InstanceModel.SETTINGS, settings);
+        row.set(InstanceModel.CRASH_POLICY, InstanceModel.CRASH_RESTART);
+        Models.get(InstanceModel.class).save(row);
+        return row.get(InstanceModel.ID);
     }
 
     private static int instanceRecord(String name) {

@@ -17,6 +17,9 @@ import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.server.runtime.PortPublication;
 import be.elevenways.hohenheim.server.util.PortProbe;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.time.Backoff;
+import be.elevenways.protoblast.common.time.Pace;
+import be.elevenways.protoblast.common.time.Retry;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -25,6 +28,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -289,6 +293,54 @@ public final class PortPublications {
         throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("port_window_exhausted")
             .withArg("first", first)
             .withArg("count", count));
+    }
+
+    /**
+     * How long a start waits for a host port it claimed while the daemon still holds it for the container this start
+     * replaces: a container that just exited lets go of its published port only once its daemon finished tearing its
+     * endpoint down, which can come after the daemon reported the exit.
+     */
+    static final Duration RELEASE_BUDGET = Duration.ofSeconds(20);
+
+    /** The waits between starts while that port is still held. */
+    private static final Backoff RELEASE_PACE = Backoff.exponential(Duration.ofMillis(250), 2, Duration.ofSeconds(2));
+
+    /**
+     * Starts the workload's container, starting it again, bounded by {@link #RELEASE_BUDGET}, while the daemon refuses
+     * because a host port the spec claimed is still bound; any other refusal, and one still standing when the budget is
+     * spent, is thrown as it came.
+     *
+     * AIDEV-NOTE: found on Feeny 2026-12-05: a crash restart asked for the port its dead container was last observed
+     * on, the daemon answered "address already in use" one second after the exit, and the app stayed down for 19 hours;
+     * an operator's start a moment later bound the same port at once. A spec whose host ports the daemon picks has no
+     * port of its own to wait for, and a thread holding a transaction never waits (Pace refuses it): both refuse at
+     * once, as before.
+     *
+     * @throws IOException the daemon's last refusal of the start
+     */
+    static void startOnClaims(@NonNull InstanceRuntime runtime, @NonNull String handle, @NonNull InstanceSpec spec)
+            throws IOException {
+        boolean claims = spec.publications().stream().anyMatch(publication -> publication.preallocatedPort() != null);
+        Retry.Attempt<Void, IOException> start = () -> {
+            runtime.start(handle);
+            return null;
+        };
+        Retry.of(RELEASE_PACE, Integer.MAX_VALUE).within(RELEASE_BUDGET)
+            .judgedBy(failure -> claims && Pace.heldClaim() == null
+                && DeployFailure.of(failure) == DeployFailure.PORT_TAKEN ? Retry.Verdict.AGAIN : Retry.Verdict.FINAL)
+            .run(new Retry.Observer() {
+                private boolean said;
+
+                @Override
+                public void retrying(int attempt, @NonNull Duration wait) {
+                    if (!this.said) {
+                        this.said = true;
+                        Blast.log("PORTS: a host port of", handle, "is still held by the container it replaces;"
+                            + " starting it again for up to " + RELEASE_BUDGET.toSeconds()
+                            + "s while the daemon lets go");
+                    }
+                }
+            }, start);
     }
 
     /**

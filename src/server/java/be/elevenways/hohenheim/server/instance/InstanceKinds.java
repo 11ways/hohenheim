@@ -12,6 +12,9 @@ import be.elevenways.hohenheim.server.auth.TenantWrites;
 import be.elevenways.hohenheim.server.project.ProjectAllowances;
 import be.elevenways.hohenheim.server.runtime.WorkloadLane;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.conduit.Conduit;
+import be.elevenways.zenit.common.routing.RouteScope;
+import be.elevenways.protoblast.common.key.IdentifierKey;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.edit.FieldOption;
@@ -27,8 +30,10 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Predicate;
@@ -353,6 +358,10 @@ public final class InstanceKinds {
      * @return the runtime of the host this record names (a missing host reads as the local Docker daemon); a linked
      *         server's record names a host of that server, read from the hosts this server keeps of it (its own
      *         local host for none), never this server's host of that id
+     *
+     * AIDEV-NOTE: a list asks this of every row it draws (the Kind field's access, kindChangesOf), so within a request
+     * the runtimes of every server are read once ({@link #requestRuntimes}); found by AppTrashJourneyTest step 5, two
+     * reads of the host per listed app. A host this request's read did not see (made after it) is read on its own.
      */
     public static @NonNull String hostRuntimeOf(@NonNull Row instance) {
         Row server;
@@ -361,10 +370,34 @@ public final class InstanceKinds {
             server = hostId != null ? PeerRecords.heldRow(Models.get(HostModel.class), held.peer() + "-" + hostId)
                 : keptLocalHost(held.peer());
         } else {
-            server = Models.get(HostModel.class).findById(
-                HostModel.canonicalHostId(instance.get(InstanceModel.HOST_ID)));
+            Integer stored = instance.get(InstanceModel.HOST_ID);
+            Map<Integer, String> known = requestRuntimes();
+            if (known != null && known.containsKey(stored)) {
+                return known.get(stored);
+            }
+            server = Models.get(HostModel.class).findById(HostModel.canonicalHostId(stored));
         }
         return server == null ? HostModel.RUNTIME_DOCKER : HostModel.runtimeOf(server);
+    }
+
+    /** The runtimes of this server's hosts by stored host id, the local host's under null too. */
+    private static final IdentifierKey<Map<Integer, String>> HOST_RUNTIMES =
+        IdentifierKey.of("hohenheim", "host_runtimes");
+
+    /** @return every host's runtime by its stored id, read once per request; null outside a request */
+    private static @Nullable Map<Integer, String> requestRuntimes() {
+        Conduit conduit = RouteScope.currentConduit();
+        return conduit == null ? null : conduit.memo(HOST_RUNTIMES, () -> {
+            Map<Integer, String> runtimes = new HashMap<>();
+            for (Row server : Models.get(HostModel.class).find().noCache().all()) {
+                String runtime = HostModel.runtimeOf(server);
+                runtimes.put(server.get(HostModel.ID), runtime);
+                if (HostModel.LOCAL_HOST_NAME.equals(server.get(HostModel.NAME))) {
+                    runtimes.put(null, runtime);
+                }
+            }
+            return runtimes;
+        });
     }
 
     /** @return the local daemon's host a linked server keeps of its own, by its reserved name; null for none kept */

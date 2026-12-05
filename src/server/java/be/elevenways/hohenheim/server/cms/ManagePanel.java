@@ -386,11 +386,13 @@ public final class ManagePanel extends Panel {
         // owning record, and a picker offering it was a tenant read the list refused. Its scope
         // is INSTANCE_READERS, never the live-only INSTANCES: the archived lane keeps trashed rows
         // out of every pick and search, while a stored reference still names its trashed instance.
-        // The status is projected as well: what an assistant's list and read say of an app.
+        // The status is projected as well: what an assistant's list and read say of an app. Its archived lane is
+        // offered, never read unasked: list kind=app show=archived names the apps in the Trash (InstanceParts.admin).
         RecordSourceRegistry.INSTANCE.override(RecordSource.of(InstanceModel.REF)
             .project(InstanceModel.NAME, InstanceModel.KIND, InstanceModel.STATUS)
             .search(InstanceModel.NAME)
             .scopedBy(TenantScopes.INSTANCE_READERS)
+            .offeringArchived()
             .build());
 
         // Deploys and builds, named by their codes in an assistant's read: scoped by the record they are for.

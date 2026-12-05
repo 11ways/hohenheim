@@ -22,6 +22,7 @@ import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimVerbs;
 import be.elevenways.hohenheim.HohenheimSources;
+import be.elevenways.hohenheim.model.BackupStatus;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.DatabaseDumpModel;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
@@ -130,6 +131,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -607,6 +609,9 @@ public final class DatabaseParts {
         List<Row> databases = Models.get(DatabaseModel.class).find()
             .where(DatabaseModel.ID.in(idsOf(keys))).all();
         Function<Row, DatabaseVerdict> verdicts = DatabaseVerdict.ofDatabases(databases);
+        // Where each one's backups stand, as its Last backup cell says it: one read of each for them all.
+        Map<Integer, DatabaseBackups.Stored> newest = DatabaseBackups.newestOf(idsOf(databases));
+        Map<Integer, Row> attempts = DatabaseBackups.latestAttemptOf(idsOf(databases));
         // Each dedicated database's own engine as its server resolves it, read once for the page (a database in a move
         // with its app owns one engine on each server).
         Map<Integer, Row> serving = DatabaseInstances.ownedAmong(databases);
@@ -614,6 +619,7 @@ public final class DatabaseParts {
             int id = database.get(DatabaseModel.ID);
             List<RecordReadLines.Line> said = new ArrayList<>();
             said.add(statusLine(verdicts.apply(database), access));
+            said.add(backupLine(backupOf(database, newest.get(id), attempts.get(id)), database, access));
             Microcopy move = movable ? ContainerVolumeMoves.toMove(DatabaseModel.MODEL_ID, id) : null;
             if (move != null) said.add(new RecordReadLines.Line(InstanceOperationHandlers.MUST_MOVE,
                 access.text(move)));
@@ -935,6 +941,7 @@ public final class DatabaseParts {
                 // projects for the page.
                 Function<Row, DatabaseVerdict> verdicts = DatabaseVerdict.ofDatabases(databases);
                 Map<Integer, DatabaseBackups.Stored> newest = DatabaseBackups.newestOf(idsOf(databases));
+                Map<Integer, Row> attempts = DatabaseBackups.latestAttemptOf(idsOf(databases));
                 Map<String, Row> projects = Projects.projectsOf(DatabaseModel.MODEL_ID, idsOf(databases));
                 Predicate<Row> said = projectsSaid(access);
                 return (database, column) -> {
@@ -944,8 +951,9 @@ public final class DatabaseParts {
                     }
                     return switch (column.name()) {
                         case STATE_COLUMN -> verdicts.apply(database).cell();
-                        case LAST_BACKUP_COLUMN -> lastBackupCell(database,
-                            backupOf(database, newest.get(database.get(DatabaseModel.ID))), access.conduit());
+                        case LAST_BACKUP_COLUMN -> lastBackupCell(database, backupOf(database,
+                            newest.get(database.get(DatabaseModel.ID)), attempts.get(database.get(DatabaseModel.ID))),
+                            access.conduit());
                         case PROJECT_COLUMN -> projectCell(project != null && said.test(project) ? project : null,
                             access);
                         default -> null;
@@ -1453,7 +1461,10 @@ public final class DatabaseParts {
         OVERDUE("overdue", BadgeVariant.WARNING),
 
         /** The newest dump is recent. */
-        DONE("done", BadgeVariant.SUCCESS);
+        DONE("done", BadgeVariant.SUCCESS),
+
+        /** The newest attempt failed: its reason, beside when the last one that succeeded was taken. */
+        FAILED("failed", BadgeVariant.DESTRUCTIVE);
 
         private final String token;
         private final BadgeVariant variant;
@@ -1477,7 +1488,7 @@ public final class DatabaseParts {
         boolean expectsBackups() {
             return switch (this) {
                 case TEMPORARY -> false;
-                case NEVER, OVERDUE, DONE -> true;
+                case NEVER, OVERDUE, DONE, FAILED -> true;
             };
         }
     }
@@ -1485,31 +1496,49 @@ public final class DatabaseParts {
     /**
      * @param state  where its backups stand
      * @param newest its newest stored dump, null when it has none or is temporary
+     * @param failed its newest attempt when that one failed, null otherwise
      */
-    record BackupReading(@NonNull BackupState state, DatabaseBackups.@Nullable Stored newest) {}
+    record BackupReading(@NonNull BackupState state, DatabaseBackups.@Nullable Stored newest, @Nullable Row failed) {}
 
-    /** @return where this database's backups stand, read from its complete dumps ({@link DatabaseBackups}) */
+    /** @return where this database's backups stand, read from its dumps ({@link DatabaseBackups}) */
     static @NonNull BackupReading backupOf(@NonNull Row database) {
-        return backupOf(database, Boolean.TRUE.equals(database.get(DatabaseModel.EPHEMERAL)) ? null
-            : DatabaseBackups.newest(database.get(DatabaseModel.ID)));
+        if (Boolean.TRUE.equals(database.get(DatabaseModel.EPHEMERAL))) {
+            return backupOf(database, null, null);
+        }
+        Integer id = database.get(DatabaseModel.ID);
+        return backupOf(database, DatabaseBackups.newest(id),
+            id == null ? null : DatabaseBackups.latestAttemptOf(List.of(id)).get(id));
     }
 
-    /** @param newest its newest complete dump, read by the caller (for a page at once) */
+    /** @param newest its newest complete dump, read by the caller (for a page at once); its attempts unread */
     static @NonNull BackupReading backupOf(@NonNull Row database, DatabaseBackups.@Nullable Stored newest) {
+        return backupOf(database, newest, null);
+    }
+
+    /**
+     * @param newest  its newest complete dump, read by the caller (for a page at once)
+     * @param attempt its newest attempt of any outcome, read by the caller; null when it has none or none was read
+     */
+    static @NonNull BackupReading backupOf(@NonNull Row database, DatabaseBackups.@Nullable Stored newest,
+                                           @Nullable Row attempt) {
         if (Boolean.TRUE.equals(database.get(DatabaseModel.EPHEMERAL))) {
-            return new BackupReading(BackupState.TEMPORARY, null);
+            return new BackupReading(BackupState.TEMPORARY, null, null);
+        }
+        if (attempt != null && BackupStatus.FAILED.key().equals(attempt.get(DatabaseDumpModel.STATUS))) {
+            return new BackupReading(BackupState.FAILED, newest, attempt);
         }
         if (newest == null) {
-            return new BackupReading(BackupState.NEVER, null);
+            return new BackupReading(BackupState.NEVER, null, null);
         }
         return new BackupReading(newest.at().isBefore(Now.instant().minus(BACKUP_OVERDUE_AFTER))
-            ? BackupState.OVERDUE : BackupState.DONE, newest);
+            ? BackupState.OVERDUE : BackupState.DONE, newest, null);
     }
 
     /**
      * The newest stored dump as a word and a line: how long ago and how big, a warning when it is older than the
      * nightly backup allows, "Never" as a warning while a persistent database has none (with no line beside the row's
-     * own Back up now, unless that verb cannot run), and "Not backed up" for a temporary one.
+     * own Back up now, unless that verb cannot run), "Not backed up" for a temporary one, and a newest attempt that
+     * failed with its reason and when the last one that succeeded was taken.
      */
     private static @NonNull StateLineCell lastBackupCell(@NonNull Row database, @NonNull BackupReading backup,
                                                          @NonNull Conduit conduit) {
@@ -1523,20 +1552,63 @@ public final class DatabaseParts {
     private static @NonNull StateLineCell backupCell(@NonNull BackupReading backup,
                                                      @NonNull Supplier<@Nullable Microcopy> unavailable,
                                                      @NonNull Conduit conduit) {
+        BackupWords words = backupWords(backup, unavailable, conduit);
+        return StateLineCell.of(backup.state(), words.word(), words.line());
+    }
+
+    /**
+     * Where a database's backups stand, as its Last backup cell and its read say it.
+     *
+     * @param word what the badge says
+     * @param line the line beside it, null for none
+     */
+    private record BackupWords(@NonNull Microcopy word, @Nullable Microcopy line) {}
+
+    /** @return the words of a reading ({@link #lastBackupCell}), the one source of both the cell and the read */
+    private static @NonNull BackupWords backupWords(@NonNull BackupReading backup,
+                                                    @NonNull Supplier<@Nullable Microcopy> unavailable,
+                                                    @NonNull Conduit conduit) {
         DatabaseBackups.Stored newest = backup.newest();
-        BackupState state = backup.state();
-        return switch (state) {
-            case TEMPORARY -> StateLineCell.of(state, HohenheimMicrocopy.DATABASE_OVERVIEW.of("backup_temporary"),
+        return switch (backup.state()) {
+            case TEMPORARY -> new BackupWords(HohenheimMicrocopy.DATABASE_OVERVIEW.of("backup_temporary"),
                 HohenheimMicrocopy.DATABASE_OVERVIEW.of("backup_temporary_detail"));
-            case NEVER -> StateLineCell.of(state, HohenheimMicrocopy.DATABASE_OVERVIEW.of("backup_never"),
-                unavailable.get());
-            case OVERDUE -> StateLineCell.of(state, Microcopy.literal(ago(newest, conduit)),
-                HohenheimMicrocopy.DATABASE_OVERVIEW.of("backup_overdue_detail")
-                    .withArg("size", newest.bytes()));
-            case DONE -> StateLineCell.of(state, Microcopy.literal(ago(newest, conduit)),
+            case NEVER -> new BackupWords(HohenheimMicrocopy.DATABASE_OVERVIEW.of("backup_never"), unavailable.get());
+            case OVERDUE -> new BackupWords(Microcopy.literal(ago(Objects.requireNonNull(newest), conduit)),
+                HohenheimMicrocopy.DATABASE_OVERVIEW.of("backup_overdue_detail").withArg("size", newest.bytes()));
+            case DONE -> new BackupWords(Microcopy.literal(ago(Objects.requireNonNull(newest), conduit)),
                 UsageData.sizeOf(newest.bytes()));
+            case FAILED -> new BackupWords(HohenheimMicrocopy.DATABASE_OVERVIEW.of("backup_last_failed"),
+                failedLine(Objects.requireNonNull(backup.failed()), newest));
         };
     }
+
+    /** @return when the newest attempt failed and why, then when the last one that succeeded was taken, if any */
+    private static @NonNull Microcopy failedLine(@NonNull Row failed, DatabaseBackups.@Nullable Stored newest) {
+        String error = failed.get(DatabaseDumpModel.ERROR);
+        // The stored reason is the dump's own technical text, as the dashboard's backup item says it.
+        Microcopy reason = error == null || error.isBlank() ? HohenheimMicrocopy.ATTENTION_DETAIL.of("last_run_failed")
+            : Microcopy.literal(error);
+        Instant at = failed.get(DatabaseDumpModel.UPDATED_AT);
+        if (at == null) {
+            at = failed.get(DatabaseDumpModel.CREATED_AT);
+        }
+        return newest == null
+            ? HohenheimMicrocopy.DATABASE_OVERVIEW.of("backup_last_failed_never").withArg("at", at)
+                .withArg("reason", reason)
+            : HohenheimMicrocopy.DATABASE_OVERVIEW.of("backup_last_failed_detail").withArg("at", at)
+                .withArg("reason", reason).withArg("good", newest.at());
+    }
+
+    /** @return a read's backup line: its Last backup cell's words */
+    private static RecordReadLines.@NonNull Line backupLine(@NonNull BackupReading backup, @NonNull Row database,
+                                                          @NonNull AccessContext access) {
+        BackupWords words = backupWords(backup, () -> backUpUnavailable(database), access.conduit());
+        return new RecordReadLines.Line(BACKUP_LINE, words.line() == null ? access.text(words.word())
+            : access.text(words.word()) + ": " + access.text(words.line()));
+    }
+
+    /** The name of a database's backup line in a read. */
+    public static final String BACKUP_LINE = "backup";
 
     private static @NonNull String ago(DatabaseBackups.@NonNull Stored dump, @NonNull Conduit conduit) {
         return Wording.relative(conduit.getReader(), dump.at(), conduit.getMessageResolver());

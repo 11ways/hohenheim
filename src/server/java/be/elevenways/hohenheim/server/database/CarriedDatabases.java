@@ -167,7 +167,7 @@ public final class CarriedDatabases {
             String handle = service.handleOf(current, host);
             carried.put("fingerprint", service.fingerprint(host, handle, current.get(DatabaseModel.DB_NAME)));
             carried.put("db_password", current.get(DatabaseModel.DB_PASSWORD));
-            Path dump = service.dumpToFile(current, host, folder, baseName);
+            Path dump = service.dumpToFile(current, host, folder, baseName, ManagedDatabase.DumpBound.SETTING);
             carried.put("file", dump.getFileName().toString());
             return dump;
         });

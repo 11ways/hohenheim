@@ -640,7 +640,8 @@ public final class InstanceService {
             // The console attaches BETWEEN create and start (docker run's own order),
             // so a readiness line printed in the first instant cannot be missed.
             watch = InstanceConsoles.prepare(resolved, instanceId, this.leases);
-            resolved.runtime().start(handle);
+            // A port this start claimed may still be held by the container it replaces, a moment after its exit.
+            PortPublications.startOnClaims(resolved.runtime(), handle, spec);
             InstanceStatus status = resolved.runtime().status(handle);
             // Assert the DAEMON's binding against the declaration BEFORE any outcome
             // write: a mismatch (wrong bind address, wrong pre-allocated number) stops
@@ -768,7 +769,7 @@ public final class InstanceService {
      */
     void bringBack(@NonNull Resolved resolved, int instanceId, @NonNull InstanceSpec spec) throws IOException {
         String handle = createPrepared(resolved, instanceId, spec);
-        resolved.runtime().start(handle);
+        PortPublications.startOnClaims(resolved.runtime(), handle, spec);
         PortPublications.verifyPublished(resolved, spec, resolved.runtime().status(handle));
     }
 

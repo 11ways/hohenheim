@@ -15737,7 +15737,7 @@
   "settings.hohenheim.database.control_plane_passphrase.label": "Passphrase",
   "settings.hohenheim.database.control_plane_passphrase.help": "Keep it somewhere else. Hohenheim never shows it again, and without it the archive cannot be restored.",
   "settings.hohenheim.database.max_dump_mb.label": "Max dump size",
-  "settings.hohenheim.database.max_dump_mb.help": "Upper bound for one managed-database dump; a dump that grows past it is cut off and its partial file deleted.",
+  "settings.hohenheim.database.max_dump_mb.help": "Upper bound for one managed-database dump a person takes away (a download) or brings (an outside dump restored in place); a dump that grows past it is cut off and its partial file deleted. Backups, moves and copies Hohenheim keeps for itself are bounded by the room of their disk and storage instead.",
   "settings.hohenheim.database.path.label": "Database file (retired)",
   "settings.hohenheim.database.path.help": "Retired: at the next start a value set here moves to zenit's database.url as the jdbc:sqlite: url of that file, a relative path resolved against the settings root; set database.url in settings/local.dry instead.",
   "settings.hohenheim.database.url.label": "Database URL (deprecated)",
@@ -24191,5 +24191,12 @@
   "media_line_ready_unsized": {"scope": "server_media", "text": "Ready"},
   "media_line_running": {"scope": "server_media", "text": "{$state}, {$percent :percent}"},
   "media_line_ended": {"scope": "server_media", "text": "{$state}: {$reason}"},
-  "media_line_unreadable": {"scope": "server_media", "text": "Its media cannot be read now: {$reason}"}
+  "media_line_unreadable": {"scope": "server_media", "text": "Its media cannot be read now: {$reason}"},
+  "app_restored_from_trash": {"text": "{$name} is back from the trash, stopped; deploy it to run it again. What its delete took stays gone: its container, its database attachments and its schedules; its addresses stay switched off until you switch them on.", "scope": "instance"},
+  "app_trash": {"text": "Trash", "scope": "app_list"},
+  "backup_last_failed": {"text": "Last backup failed", "scope": "database_overview"},
+  "backup_last_failed_detail": {"text": "{$at :datetime}: {$reason}; the last backup that succeeded was taken {$good :datetime}", "scope": "database_overview"},
+  "backup_last_failed_never": {"text": "{$at :datetime}: {$reason}; no backup of it has succeeded yet", "scope": "database_overview"},
+  "mcp_tool_app_restore": {"text": "Brings an app (AP12) out of the trash, stopped; administrators only. What its delete took stays gone: its container, its database attachments and its schedules; its addresses stay switched off until you switch them on. Deploy it to run it again. Refused for an app that is not in the trash, or one another record made.", "scope": "hohenheim"},
+  "mcp_code_app_restore": {"text": "The app in the trash (AP12) to bring back.", "scope": "hohenheim"}
 }

@@ -36,15 +36,19 @@ import java.io.IOException;
 import java.util.List;
 
 /**
- * The permanent delete of an app in the trash: its snapshots and folders with the data in them are deleted, its
- * record and every row naming it go, and its backups stay, each until its own delete (Jelle's ruling 2026-12-03: "And
- * yes, backups should stay").
+ * The Trash's verbs of an app: its restore, and its permanent delete, where its snapshots and folders with the data in
+ * them are deleted, its record and every row naming it go, and its backups stay, each until its own delete (Jelle's
+ * ruling 2026-12-03: "And yes, backups should stay").
  *
  * AIDEV-NOTE: a backup row outlives the app it was taken of, so its {@code instance_id} is set to null as the app's
  * row goes (the column is nullable for exactly this); an operator still reads, restores into a new app and deletes it
  * by its code. The folders are deleted inside the purge's transaction, before the row: a purge refused after them
  * leaves an app in the trash with no data, which is what a delete with data leaves, never a row gone with its data on
  * the disk unnamed.
+ *
+ * AIDEV-NOTE: a restore brings back the record its delete trashed, stopped, and nothing its delete took (its container,
+ * its database attachments, schedules and game addresses; its sites stay disabled): said in its answer, never left to
+ * be found out. Both verbs take only an app a person made: a generated row is its owner's to bring back or delete.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -54,8 +58,22 @@ public final class InstancePurges {
     /** Deletes a trashed app for good, from the trash: operator only, as every delete with data is. */
     public static final Operation<Row, Void, Integer> PURGE = ModelLifecycleOperations.declare(
         LifecycleMetadata.Role.PURGE, InstanceModel.REF, null, SubjectArity.ONE, HohenheimSources.OPERATOR,
-        app -> InstanceModel.SOFT_DELETE.isTrashed(app) && InstanceOperationHandlers.authored(app), null, null,
-        InstancePurges::purge);
+        InstancePurges::inTrash, null, null, InstancePurges::purge);
+
+    /** {@link #PURGE} of a selection of the Trash. */
+    public static final Operation<Row, Void, Integer> PURGE_MANY = ModelLifecycleOperations.declare(
+        LifecycleMetadata.Role.PURGE, InstanceModel.REF, null, SubjectArity.MANY, HohenheimSources.OPERATOR,
+        InstancePurges::inTrash, null, null, InstancePurges::purge);
+
+    /** Brings a trashed app back, stopped, from the Trash: operator only, as its permanent delete. */
+    public static final Operation<Row, Void, Integer> RESTORE = ModelLifecycleOperations.declare(
+        LifecycleMetadata.Role.RESTORE, InstanceModel.REF, null, SubjectArity.ONE, HohenheimSources.OPERATOR,
+        InstancePurges::inTrash, null, null, InstancePurges::restore);
+
+    /** {@link #RESTORE} of a selection of the Trash. */
+    public static final Operation<Row, Void, Integer> RESTORE_MANY = ModelLifecycleOperations.declare(
+        LifecycleMetadata.Role.RESTORE, InstanceModel.REF, null, SubjectArity.MANY, HohenheimSources.OPERATOR,
+        InstancePurges::inTrash, null, null, InstancePurges::restore);
 
     private InstancePurges() {
     }
@@ -63,6 +81,22 @@ public final class InstancePurges {
     /** Forces the class to load, so its operation and handler are attached before boot verifies them. */
     public static void init() {
         // The static initializer above does the work.
+    }
+
+    /** @return whether the app is in the trash and a person's, so its Trash verbs apply */
+    private static boolean inTrash(@NonNull Row app) {
+        return InstanceModel.SOFT_DELETE.isTrashed(app) && InstanceOperationHandlers.authored(app);
+    }
+
+    /**
+     * Untrashes the app through its model's save, so its write hooks judge it as any write (its quota slot booked
+     * again,
+     * a fixed MAC address no live machine holds), and says what stayed behind.
+     */
+    private static void restore(@NonNull Row app, @NonNull OperationCall<Row, Void> call) {
+        InstanceModel.SOFT_DELETE.restore(app);
+        OperationTold.tell(HohenheimMicrocopy.INSTANCE.of("app_restored_from_trash")
+            .withArg("name", String.valueOf((Object) app.get(InstanceModel.NAME))));
     }
 
     private static void purge(@NonNull Row app, @NonNull OperationCall<Row, Void> call) {

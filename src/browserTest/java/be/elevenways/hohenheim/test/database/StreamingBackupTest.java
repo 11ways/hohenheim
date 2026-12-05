@@ -74,9 +74,10 @@ class StreamingBackupTest {
     private static final String PG_IMAGE = "postgres:17-alpine";
 
     /**
-     * A dump larger than {@code database.max_dump_mb} is refused DURING the transfer,
-     * the refusal names the setting, and no file (whole or partial) is left behind --
-     * a partial dump passing for a backup is worse than no dump.
+     * A download larger than {@code database.max_dump_mb} is refused DURING the transfer, the refusal names the
+     * setting, and no file (whole or partial) is left behind -- a partial dump passing for a backup is worse than no
+     * dump; a backup of the same database, which its storage keeps, is bounded by its disk's room instead and dumps
+     * whole (Feeny 2026-12-05: a database past the setting had no nightly backup).
      */
     @Test
     void aDumpLargerThanTheCapIsRefusedNamingTheSettingAndLeavesNoFile() throws Exception {
@@ -107,26 +108,25 @@ class StreamingBackupTest {
 
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.MAX_DUMP_MB, 1);
 
-            // 2. The over-cap dump is refused, naming the setting an operator would raise.
-            Throwable refusal = catchThrowable(() -> service.backupToFile(name, dir, "snap"));
+            // 2. The over-cap download is refused, naming the setting an operator would raise.
+            Throwable refusal = catchThrowable(() -> service.backupStream(name).close());
             assertThat(refusal)
-                .as("step 2: an over-cap dump is refused, not silently shipped")
+                .as("step 2: an over-cap download is refused, not silently shipped")
                 .isInstanceOf(IOException.class)
                 .hasMessageContaining("max_dump_mb");
 
-            // 3. Nothing that could pass for a backup remains, partial file included.
+            // 3. Nothing that could pass for a backup remains in the backup's own directory either.
             try (Stream<Path> files = Files.list(dir)) {
                 assertThat(files.toList())
                     .as("step 3: no whole or partial dump file remains after the refusal")
                     .isEmpty();
             }
 
-            // 4. With the cap restored, the SAME database dumps completely: the seeded
-            //    first and last rows are both in the file, so nothing was truncated.
-            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.MAX_DUMP_MB, originalCap);
+            // 4. With the setting still at 1 MB, a backup of the SAME database dumps completely: the seeded first and
+            //    last rows are both in the file, so nothing was truncated.
             Path dump = service.backupToFile(name, dir, "full");
             assertThat(Files.size(dump))
-                .as("step 4: the full dump is larger than the cap that refused it")
+                .as("step 4: the full dump is larger than the setting that refused the download")
                 .isGreaterThan(1024L * 1024);
             String content = Files.readString(dump);
             assertThat(content)

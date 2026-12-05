@@ -6,6 +6,8 @@ import be.elevenways.zenit.test.support.ServedAppBinding;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.McpCalls;
+import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.hohenheim.HohenheimEndpoints;
@@ -14,6 +16,7 @@ import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.NotificationChannelModel;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
+import be.elevenways.hohenheim.server.cms.DatabaseParts;
 import be.elevenways.hohenheim.server.host.HostProbe;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
@@ -341,36 +344,67 @@ class AlertsTest {
             .isSubsetOf(NotificationInboxModel.MODEL_ID.toString(), DeliveryModel.MODEL_ID.toString());
     }
 
-    /** A nightly dump refused at its cap reaches the administrator in words, its sizes worded as sizes. */
+    /**
+     * A nightly dump past {@code database.max_dump_mb} is a backup all the same, bounded by its disk's and its
+     * storage's room; a nightly dump that fails reaches the administrator in words, and the database's read says when
+     * its last backup succeeded and that the newest failed, and why.
+     *
+     * AIDEV-NOTE: found on Feeny 2026-12-05: the nightly backup of a database past the setting failed every night at
+     * its cap, so it had no current backup; the setting bounds a dump a person takes away or brings
+     * (RedisDumpMagicTest proves that refusal and its words).
+     */
     @Test
-    void aDumpOverItsCapAlertsTheAdministratorWithItsSizesWorded() throws Exception {
+    void aNightlyDumpIsBoundedByItsRoomAndAFailedOneIsAlertedAndRead() throws Exception {
         seedUser("cap-admin@hohenheim.local", true, true);
         Integer previous = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.MAX_DUMP_MB);
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.MAX_DUMP_MB, 1);
         try (DumpTargetFixture target = DumpTargetFixture.install("cap-alert-target")) {
-            DumpTargetFixture.databaseRow("shop", "redis");
-            // 1. One database's dump is half a megabyte over the cap; the backup refuses it and alerts.
+            Row shop = DumpTargetFixture.databaseRow("shop", DatabaseModel.ENGINE_POSTGRES);
+            // The service's own dump of a backup, over a daemon whose dump is half a megabyte past the setting, or
+            // refused by the engine when a refusal is staged.
             ScriptedDumpDocker docker = new ScriptedDumpDocker(new byte[(int) (ByteUnit.MEGABYTE.factor() * 3 / 2)]);
-            DatabaseService capped = new DatabaseService() {
+            AtomicReference<IOException> refusal = new AtomicReference<>();
+            DatabaseService service = new DatabaseService() {
                 @Override
                 public Path backupToFile(String name, Path directory, String baseName,
                                          InstanceOperationLock.@NonNull Contention contention) throws IOException {
-                    Path target = directory.resolve(baseName + ".rdb");
-                    new ManagedDatabase(docker).backupToFile("db-" + name, ManagedDatabase.Engine.REDIS, "user",
-                        "secret", name, target);
-                    return target;
+                    IOException refused = refusal.getAndSet(null);
+                    if (refused != null) {
+                        throw refused;
+                    }
+                    Path dump = directory.resolve(baseName + ".sql");
+                    new ManagedDatabase(docker).backupToFile("db-" + name, ManagedDatabase.Engine.POSTGRES, "user",
+                        "secret", name, dump, ManagedDatabase.DumpBound.ROOM);
+                    return dump;
                 }
             };
-            String failure = DatabaseBackups.backUpOrAlert(capped, "shop", InstanceOperationLock.Contention.QUEUE);
-            assertThat(failure).as("step 1: the run names the refusal technically").contains("max_dump_mb");
 
-            // 2. THE ASSERTION: the administrator reads the dump's size and the cap as sizes, never a hand-built count.
+            // 1. THE ASSERTION: the 1.5 MB dump is stored past the 1 MB setting, and nobody is alerted. Red before:
+            //    refused at the cap ("exceeds the configured cap"), the database left with no backup.
+            assertThat(DatabaseBackups.backUpOrAlert(service, "shop", InstanceOperationLock.Contention.QUEUE))
+                .as("step 1: THE ASSERTION, the nightly dump past the setting is stored").isNull();
+            assertThat(DatabaseBackups.newestOf(List.of((Integer) shop.get(DatabaseModel.ID)))
+                    .get((Integer) shop.get(DatabaseModel.ID)))
+                .as("step 1: as its newest backup").isNotNull();
+            assertThat(Models.get(NotificationInboxModel.class).find().all()).as("step 1: no alert").isEmpty();
+
+            // 2. The next night's dump fails: the administrator reads why in words.
+            refusal.set(new IOException("redis-cli: Could not connect to Redis"));
+            assertThat(DatabaseBackups.backUpOrAlert(service, "shop", InstanceOperationLock.Contention.QUEUE))
+                .as("step 2: the run names the failure").contains("Could not connect to Redis");
             List<Row> items = Models.get(NotificationInboxModel.class).find().all();
             assertThat(items).as("step 2: one inbox item").hasSize(1);
             assertThat((String) items.get(0).get(NotificationInboxModel.BODY))
-                .as("step 2: the reason in words").isEqualTo("The scheduled backup of database shop failed: the dump is"
-                    + " 1.5 MB, more than the 1 MB the Max dump size setting allows; raise it to at least 1.5 MB."
-                    + " Nothing was transferred.");
+                .as("step 2: the reason in words").startsWith("The scheduled backup of database shop failed")
+                .contains("Could not connect to Redis");
+
+            // 3. THE ASSERTION: the database's read says its newest backup failed and why, and when the last one that
+            //    succeeded was taken. Red before: the read said nothing of its backups.
+            String said = McpCalls.readLines(DatabaseModel.MODEL_ID, shop.get(DatabaseModel.ID),
+                TenantConduits.operator()).get(DatabaseParts.BACKUP_LINE);
+            assertThat(said).as("step 3: THE ASSERTION, the read's backup line")
+                .startsWith("Last backup failed: ").contains("Could not connect to Redis")
+                .contains("the last backup that succeeded was taken");
         } finally {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.MAX_DUMP_MB, previous);
             HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.eq("shop"));

@@ -203,6 +203,12 @@ public final class HohenheimTools extends McpToolCollection {
             .route(SiteWrites.RESTORE, null)
             .routeByState(SiteWrites.RESTORE_REVISION, HohenheimMcpAnswers::changed)
             .build();
+        // A trashed app comes back stopped, through the Instances list's Trash's own restore: an app tool, as the
+        // address's is an address tool, never the address tool answering for another kind.
+        McpHostTool appRestore = McpCodeTool.builder("app_restore", words("mcp_tool_app_restore"), writes())
+            .code(words("mcp_code_app_restore"))
+            .route(InstancePurges.RESTORE, null)
+            .build();
         McpHostTool power = McpCodeTool.builder("power", words("mcp_tool_power"), writes())
             .code(words("mcp_code_power"))
             .choice(ACTION, words("mcp_action"), List.of("start", "stop", "restart"), null)
@@ -316,8 +322,8 @@ public final class HohenheimTools extends McpToolCollection {
             .code(words("mcp_code_site_files_move"))
             .route(SiteFileMoves.MOVE, null)
             .build();
-        List<McpHostTool> tools = new ArrayList<>(List.of(logs, delete, deploy, rollBack, restore, power, backUp,
-            exec, game, variables, test, recordList, recordSet, zoneSet, hostname, order, renew, gitConnection,
+        List<McpHostTool> tools = new ArrayList<>(List.of(logs, delete, deploy, rollBack, restore, appRestore, power,
+            backUp, exec, game, variables, test, recordList, recordSet, zoneSet, hostname, order, renew, gitConnection,
             movePorts, moveFiles));
         // An app made from a template named by its own argument; its server and project by their codes, as every
         // creating tool names them. The answer names the new app and its server.

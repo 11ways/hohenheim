@@ -49,6 +49,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.BindException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
@@ -163,6 +164,10 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
 
     /** Handles whose stop the daemon refuses; see {@link #refuseStopOf}. */
     private final Set<String> stopFails = new LinkedHashSet<>();
+    /** Per container, the port a dead predecessor of its handle still holds (killWorkloadHoldingItsPort). */
+    private final Map<String, HttpServer> lingering = new ConcurrentHashMap<>();
+    /** Per container, the daemon's refusal of its next start through the API: a host port it cannot bind. */
+    private final Map<String, String> portTaken = new ConcurrentHashMap<>();
 
     /** Consumed by the next create: the status that workload's responder will answer. */
     private @Nullable Integer nextHealth;
@@ -481,6 +486,26 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             throw new IllegalStateException("no workload " + handle);
         }
         unbind(workload);
+        workload.running = false;
+        this.calls.add("killed:" + handle);
+    }
+
+    /**
+     * The workload's process EXITS as {@link #killWorkload} has it, but the daemon keeps its published port bound for a
+     * moment after it said so, as Docker does while it tears the dead container's endpoint down: the next start that
+     * asks for that port is refused as the daemon refuses it ("address already in use"), and the port is let go once
+     * that refusal was answered. Found on Feeny 2026-12-05, where a crash restart lost to its own dead container.
+     */
+    public void killWorkloadHoldingItsPort(@NonNull String handle) {
+        Workload workload = this.workloads.get(handle);
+        if (workload == null) {
+            throw new IllegalStateException("no workload " + handle);
+        }
+        HttpServer held = workload.responder;
+        workload.responder = null;
+        if (held != null) {
+            this.lingering.put(handle, held);
+        }
         workload.running = false;
         this.calls.add("killed:" + handle);
     }
@@ -817,6 +842,8 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         for (Workload workload : this.workloads.values()) {
             unbind(workload);
         }
+        this.lingering.values().forEach(held -> held.stop(0));
+        this.lingering.clear();
         this.workloads.clear();
         this.consoles.values().forEach(FakeNativeDaemons.ScriptedStream::close);
         FakeNativeDaemons.ScriptedStream.restoreClock();
@@ -981,7 +1008,11 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         public void start(@NonNull String handle) throws IOException {
             Workload workload = require(handle);
             if (workload.containerPort > 0 && workload.responder == null) {
-                bind(workload);
+                try {
+                    bind(workload);
+                } catch (BindException taken) {
+                    refuseStartOnTakenPort(handle, workload);
+                }
             }
             workload.running = true;
             FakeDockerDaemon.this.calls.add("start:" + handle);
@@ -991,6 +1022,27 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             if (during != null) {
                 during.run();
             }
+        }
+
+        /**
+         * Answers a start whose host port is bound elsewhere as the daemon answers it, through the real client over
+         * this daemon's API, so the deploy meets the daemon's own refusal; a predecessor of the handle that still
+         * held the port lets go of it once the refusal was answered.
+         */
+        private void refuseStartOnTakenPort(@NonNull String handle, @NonNull Workload workload) throws IOException {
+            FakeDockerDaemon.this.portTaken.put(handle, "driver failed programming external connectivity on endpoint "
+                + handle + ": failed to bind host port for 127.0.0.1:" + workload.requestedPort + ":"
+                + workload.containerPort + "/tcp: address already in use");
+            FakeDockerDaemon.this.calls.add("start-refused-port:" + handle);
+            try {
+                new DockerClient(FakeDockerDaemon.this).startContainer(handle);
+            } finally {
+                HttpServer released = FakeDockerDaemon.this.lingering.remove(handle);
+                if (released != null) {
+                    released.stop(0);
+                }
+            }
+            throw new IllegalStateException("the daemon's API face answered a refused start with success");
         }
 
         @Override
@@ -1690,6 +1742,10 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         }
         if ("POST".equals(method) && path.startsWith("/containers/") && path.endsWith("/start")) {
             String name = path.substring("/containers/".length(), path.length() - "/start".length());
+            String taken = this.portTaken.remove(name);
+            if (taken != null) {
+                return json(500, Map.of("message", taken));
+            }
             Workload workload = this.workloads.get(name);
             if (workload == null) {
                 return json(404, Map.of("message", "No such container: " + name));

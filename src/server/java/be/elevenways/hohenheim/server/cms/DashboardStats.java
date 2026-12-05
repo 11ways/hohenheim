@@ -199,11 +199,14 @@ final class DashboardStats {
         for (Row database : databases) {
             databaseIds.add(database.get(DatabaseModel.ID));
         }
-        // The newest dump of every listed database in one read, never one per database.
+        // The newest dump of every listed database in one read, never one per database, and its newest attempt of any
+        // outcome in one more: a database whose last backup failed is not backed up, however recent an older good dump
+        // is (the Last backup cell's FAILED; Feeny 2026-12-05 counted such a database backed up).
         Map<Integer, DatabaseBackups.Stored> newestDumps = DatabaseBackups.newestOf(databaseIds);
+        Map<Integer, Row> attempts = DatabaseBackups.latestAttemptOf(databaseIds);
         for (Row database : databases) {
             DatabaseParts.BackupReading reading = DatabaseParts.backupOf(database,
-                newestDumps.get(database.get(DatabaseModel.ID)));
+                newestDumps.get(database.get(DatabaseModel.ID)), attempts.get(database.get(DatabaseModel.ID)));
             if (!reading.state().expectsBackups()) {
                 continue;
             }

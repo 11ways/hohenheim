@@ -1,7 +1,7 @@
 case admin.instances.operator admin instances operator v2
 admission - verdict=admitted
 verb CREATE
-chrome - views=true advanced=true search=true columns=true rail=false selection=false export=false trash=false tree=false searchable=true
+chrome - views=true advanced=true search=true columns=true rail=false selection=false export=false trash=true tree=false searchable=true
 column name at=0 shown=true hidden=false sortable=false filterable=true copyable=false subtext=kind relation=false
 column health at=1 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
 column kind at=2 shown=false hidden=true sortable=false filterable=true copyable=false subtext= relation=false
@@ -15,6 +15,7 @@ filter name at=0 kind=leaf:variable%3Dname,key%3Dfilter.name,operators%3Dprotobl
 filter kind at=1 kind=leaf:variable%3Dkind,key%3Dfilter.kind,operators%3Dprotoblast:equals,controls%3Dreadings%3D%25252Cbound%3Dfalse%25252Ccontrol%3Dzenitforms:rule-value/choice%2525252Cfilter.kind%2525252Cprotoblast:text%2525252CENUM%2525252Chohenheim:database_container%252525252Chohenheim:release%252525252Chohenheim:application%252525252Chohenheim:docker_container%252525252Chohenheim:static_site%252525252Chohenheim:system_container%252525252Chohenheim:vm%252525252Chohenheim:workspace%252525252Chohenheim:stack_service%2525252Ctrue%2525252C%25252525-%2525252C-1%2525252Cfalse%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%25252525-,chooses%3Dfalse,defaultType%3Dabsent,default%3Dfilter.kind%3D%252525- facet=true param=filter.kind
 filter status at=2 kind=leaf:variable%3Dstatus,key%3Dfilter.status,operators%3Dprotoblast:equals,controls%3Dreadings%3D%25252Cbound%3Dfalse%25252Ccontrol%3Dzenitforms:rule-value/choice%2525252Cfilter.status%2525252Cprotoblast:text%2525252CENUM%2525252Ccreated%252525252Cstarting%252525252Crunning%252525252Cstopped%252525252Cerror%252525252Ccapturing%252525252Crestoring%252525252Cmigrating%252525252Cdestroying%2525252Ctrue%2525252C%25252525-%2525252C-1%2525252Cfalse%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%25252525-,chooses%3Dfalse,defaultType%3Dabsent,default%3Dfilter.status%3D%252525- facet=false param=filter.status
 filter server.name at=3 kind=leaf:variable%3Dserver.name,key%3Dfilter.server.name,operators%3Dprotoblast:contains,controls%3Dreadings%3D%25252Cbound%3Dfalse%25252Ccontrol%3Dzenitforms:rule-value/text%2525252Cfilter.server.name%2525252Cprotoblast:text%2525252CTEXT%2525252C%25252525-%2525252Cfalse%2525252C%25252525-%2525252C-1%2525252Cfalse%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%25252525-,chooses%3Dfalse,defaultType%3Dabsent,default%3Dfilter.server.name%3D%252525- facet=false param=filter.server.name
+filter archived at=4 kind=leaf:variable%3Darchived,key%3Dfilter.archived,operators%3Dprotoblast:is_true%252Cprotoblast:is_false,controls%3Dreadings%3D%25252Cbound%3Dfalse%25252Ccontrol%3Dzenitforms:rule-value/choice%2525252Cfilter.archived%2525252Cprotoblast:boolean%2525252CENUM%2525252C%2525252525-%252525252Ctrue%252525252Cfalse%2525252Ctrue%2525252C%25252525-%2525252C-1%2525252Cfalse%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%25252525-,chooses%3Dfalse,defaultType%3Djava.lang.String,default%3Dfilter.archived%3Dfalse facet=false param=filter.archived
 link hohenheim:storage at=0 lead=false target=/{panel}/storages
 link hohenheim:instance_quota at=1 lead=false target=/{panel}/instance-quotas
 link hohenheim:game_domain at=2 lead=false target=/{panel}/game-domains
@@ -107,6 +108,8 @@ control CREATE%20settings[hohenheim:application]/settings.pre_deploy_timeout at=
 control CREATE%20settings[hohenheim:application]/settings.drain_seconds at=28 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:application]/settings.console_mode at=29 kind=zenitforms:form/select input=select required=false readonly=false options=plain,tty binding=searchable:false,clearable:true,presentation:DEFAULT
 control CREATE%20settings[hohenheim:application]/settings.cpu_limit at=30 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:application]/settings.start_order at=31 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:application]/settings.start_wait_seconds at=32 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:docker_container]/settings.image at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:docker_container]/settings.tag at=1 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:docker_container]/settings.command at=2 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
@@ -125,6 +128,9 @@ control CREATE%20settings[hohenheim:docker_container]/settings.console_mode at=1
 control CREATE%20settings[hohenheim:docker_container]/settings.play_page at=15 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:docker_container]/settings.stop_command at=16 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:docker_container]/settings.stop_grace_seconds at=17 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:docker_container]/settings.swap_limit_mb at=18 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:docker_container]/settings.start_order at=19 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:docker_container]/settings.start_wait_seconds at=20 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:static_site]/settings.repository_url at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:static_site]/settings.git_connection at=1 kind=zenitforms:form/select input=number required=false readonly=false options= binding=searchable:false,clearable:true,presentation:DEFAULT
 control CREATE%20settings[hohenheim:static_site]/settings.repository at=2 kind=zenitforms:form/provider-pick input=text required=false readonly=false options= binding=provider:,siblings:provider_id,resolver:be.elevenways.hohenheim.source.GitRepositoryResolver#35e141c07927,clearable:true,free:true
@@ -143,8 +149,10 @@ control CREATE%20settings[hohenheim:static_site]/settings.missing_page at=14 kin
 control CREATE%20settings[hohenheim:static_site]/settings.memory_limit_mb at=15 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:static_site]/settings.memory_reserved_mb at=16 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:static_site]/settings.cpu_limit at=17 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:static_site]/settings.start_order at=18 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:static_site]/settings.start_wait_seconds at=19 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:system_container]/settings.image at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:system_container]/settings.image_origin at=1 kind=zenitforms:form/select input=select required=false readonly=false options=catalog,prepared binding=searchable:false,clearable:true,presentation:DEFAULT
+control CREATE%20settings[hohenheim:system_container]/settings.image_origin at=1 kind=zenitforms:form/select input=select required=false readonly=false options=catalog,prepared,imported binding=searchable:false,clearable:true,presentation:DEFAULT
 control CREATE%20settings[hohenheim:system_container]/settings.environment_variables at=2 kind=zenitforms:form/key-value input=secret required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:system_container]/settings.memory_limit_mb at=3 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:system_container]/settings.memory_reserved_mb at=4 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
@@ -152,6 +160,13 @@ control CREATE%20settings[hohenheim:system_container]/settings.cpu_limit at=5 ki
 control CREATE%20settings[hohenheim:system_container]/settings.root_disk_gb at=6 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:system_container]/settings.network_limit_mbit at=7 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:system_container]/settings.privileged at=8 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:system_container]/settings.nesting at=9 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:system_container]/settings.network_mode at=10 kind=zenitforms:form/select input=select required=false readonly=false options=hidden,local_network binding=searchable:false,clearable:false,presentation:DEFAULT
+control CREATE%20settings[hohenheim:system_container]/settings.mac_address at=11 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:system_container]/settings.storage_pool at=12 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:system_container]/settings.swap_limit_mb at=13 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:system_container]/settings.start_order at=14 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:system_container]/settings.start_wait_seconds at=15 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:vm]/settings.image at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:vm]/settings.cloud_init at=1 kind=zenitforms:control/text input=secret required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:vm]/settings.memory_limit_mb at=2 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
@@ -159,13 +174,20 @@ control CREATE%20settings[hohenheim:vm]/settings.memory_reserved_mb at=3 kind=ze
 control CREATE%20settings[hohenheim:vm]/settings.cpu_limit at=4 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:vm]/settings.root_disk_gb at=5 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:vm]/settings.network_limit_mbit at=6 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:vm]/settings.image_origin at=7 kind=zenitforms:form/select input=select required=false readonly=false options=catalog,prepared,install_media binding=searchable:false,clearable:true,presentation:DEFAULT
+control CREATE%20settings[hohenheim:vm]/settings.image_origin at=7 kind=zenitforms:form/select input=select required=false readonly=false options=catalog,prepared,install_media,imported binding=searchable:false,clearable:true,presentation:DEFAULT
 control CREATE%20settings[hohenheim:vm]/settings.secure_boot at=8 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:vm]/settings.guest_agent at=9 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:vm]/settings.published_ports at=10 kind=zenitforms:form/key-value input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:vm]/settings.srv_service at=11 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:vm]/settings.game_package at=12 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:vm]/settings.network_mode at=13 kind=zenitforms:form/select input=select required=false readonly=false options=hidden,local_network binding=searchable:false,clearable:false,presentation:DEFAULT
+control CREATE%20settings[hohenheim:vm]/settings.mac_address at=14 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:vm]/settings.storage_pool at=15 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:vm]/settings.legacy_bios at=16 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:vm]/settings.tpm at=17 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:vm]/settings.guest_drivers at=18 kind=zenitforms:form/select input=select required=false readonly=false options=virtio,standard binding=searchable:false,clearable:false,presentation:DEFAULT
+control CREATE%20settings[hohenheim:vm]/settings.start_order at=19 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:vm]/settings.start_wait_seconds at=20 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:workspace]/settings.repository_url at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:workspace]/settings.git_connection at=1 kind=zenitforms:form/select input=number required=false readonly=false options= binding=searchable:false,clearable:true,presentation:DEFAULT
 control CREATE%20settings[hohenheim:workspace]/settings.repository at=2 kind=zenitforms:form/provider-pick input=text required=false readonly=false options= binding=provider:,siblings:provider_id,resolver:be.elevenways.hohenheim.source.GitRepositoryResolver#35e141c07927,clearable:true,free:true
@@ -187,6 +209,9 @@ control CREATE%20settings[hohenheim:workspace]/settings.memory_limit_mb at=17 ki
 control CREATE%20settings[hohenheim:workspace]/settings.memory_reserved_mb at=18 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:workspace]/settings.cpu_limit at=19 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:workspace]/settings.console_mode at=20 kind=zenitforms:form/select input=select required=false readonly=false options=plain,tty binding=searchable:false,clearable:true,presentation:DEFAULT
+control CREATE%20settings[hohenheim:workspace]/settings.storage_pool at=21 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:workspace]/settings.start_order at=22 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:workspace]/settings.start_wait_seconds at=23 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:stack_service]/settings.image at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:stack_service]/settings.command at=1 kind=zenitforms:form/array input=text required=false readonly=false options= binding=min:0,max:-1,tags:false,closed:false
 control CREATE%20settings[hohenheim:stack_service]/settings.environment_variables at=2 kind=zenitforms:form/key-value input=secret required=false readonly=false options= binding=
@@ -211,7 +236,7 @@ record - found=true
 verb CREATE
 verb UPDATE
 verb DELETE
-chrome - views=true advanced=true search=true columns=true rail=false selection=false export=false trash=false tree=false searchable=true
+chrome - views=true advanced=true search=true columns=true rail=false selection=false export=false trash=true tree=false searchable=true
 column name at=0 shown=true hidden=false sortable=false filterable=true copyable=false subtext=kind relation=false
 column health at=1 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
 column kind at=2 shown=false hidden=true sortable=false filterable=true copyable=false subtext= relation=false
@@ -225,6 +250,7 @@ filter name at=0 kind=leaf:variable%3Dname,key%3Dfilter.name,operators%3Dprotobl
 filter kind at=1 kind=leaf:variable%3Dkind,key%3Dfilter.kind,operators%3Dprotoblast:equals,controls%3Dreadings%3D%25252Cbound%3Dfalse%25252Ccontrol%3Dzenitforms:rule-value/choice%2525252Cfilter.kind%2525252Cprotoblast:text%2525252CENUM%2525252Chohenheim:database_container%252525252Chohenheim:release%252525252Chohenheim:application%252525252Chohenheim:docker_container%252525252Chohenheim:static_site%252525252Chohenheim:system_container%252525252Chohenheim:vm%252525252Chohenheim:workspace%252525252Chohenheim:stack_service%2525252Ctrue%2525252C%25252525-%2525252C-1%2525252Cfalse%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%25252525-,chooses%3Dfalse,defaultType%3Dabsent,default%3Dfilter.kind%3D%252525- facet=true param=filter.kind
 filter status at=2 kind=leaf:variable%3Dstatus,key%3Dfilter.status,operators%3Dprotoblast:equals,controls%3Dreadings%3D%25252Cbound%3Dfalse%25252Ccontrol%3Dzenitforms:rule-value/choice%2525252Cfilter.status%2525252Cprotoblast:text%2525252CENUM%2525252Ccreated%252525252Cstarting%252525252Crunning%252525252Cstopped%252525252Cerror%252525252Ccapturing%252525252Crestoring%252525252Cmigrating%252525252Cdestroying%2525252Ctrue%2525252C%25252525-%2525252C-1%2525252Cfalse%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%25252525-,chooses%3Dfalse,defaultType%3Dabsent,default%3Dfilter.status%3D%252525- facet=false param=filter.status
 filter server.name at=3 kind=leaf:variable%3Dserver.name,key%3Dfilter.server.name,operators%3Dprotoblast:contains,controls%3Dreadings%3D%25252Cbound%3Dfalse%25252Ccontrol%3Dzenitforms:rule-value/text%2525252Cfilter.server.name%2525252Cprotoblast:text%2525252CTEXT%2525252C%25252525-%2525252Cfalse%2525252C%25252525-%2525252C-1%2525252Cfalse%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%25252525-,chooses%3Dfalse,defaultType%3Dabsent,default%3Dfilter.server.name%3D%252525- facet=false param=filter.server.name
+filter archived at=4 kind=leaf:variable%3Darchived,key%3Dfilter.archived,operators%3Dprotoblast:is_true%252Cprotoblast:is_false,controls%3Dreadings%3D%25252Cbound%3Dfalse%25252Ccontrol%3Dzenitforms:rule-value/choice%2525252Cfilter.archived%2525252Cprotoblast:boolean%2525252CENUM%2525252C%2525252525-%252525252Ctrue%252525252Cfalse%2525252Ctrue%2525252C%25252525-%2525252C-1%2525252Cfalse%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%25252525-,chooses%3Dfalse,defaultType%3Djava.lang.String,default%3Dfilter.archived%3Dfalse facet=false param=filter.archived
 link hohenheim:storage at=0 lead=false target=/{panel}/storages
 link hohenheim:instance_quota at=1 lead=false target=/{panel}/instance-quotas
 link hohenheim:game_domain at=2 lead=false target=/{panel}/game-domains
@@ -248,16 +274,17 @@ tab overview at=0 landing=true view=false
 tab console at=1 landing=false view=false
 tab shell at=2 landing=false view=false
 tab exec at=3 landing=false view=false
-tab files at=4 landing=false view=false
-tab stats at=5 landing=false view=false
-tab network at=6 landing=false view=false
-tab backups at=7 landing=false view=false
-tab provisioning at=8 landing=false view=false
-tab volumes at=9 landing=false view=false
-tab databases at=10 landing=false view=false
-tab migrate at=11 landing=false view=false
-tab history at=12 landing=false view=false
-tab access at=13 landing=false view=false
+tab devices at=4 landing=false view=false
+tab files at=5 landing=false view=false
+tab stats at=6 landing=false view=false
+tab network at=7 landing=false view=false
+tab backups at=8 landing=false view=false
+tab provisioning at=9 landing=false view=false
+tab volumes at=10 landing=false view=false
+tab databases at=11 landing=false view=false
+tab migrate at=12 landing=false view=false
+tab history at=13 landing=false view=false
+tab access at=14 landing=false view=false
 control CREATE%20kind at=0 kind=zenitforms:form/select input=select required=false readonly=false options=hohenheim:application,hohenheim:docker_container,hohenheim:static_site,hohenheim:system_container,hohenheim:vm,hohenheim:workspace binding=searchable:false,clearable:true,presentation:CARDS
 control CREATE%20name at=1 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20description at=2 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
@@ -323,6 +350,8 @@ control CREATE%20settings[hohenheim:application]/settings.pre_deploy_timeout at=
 control CREATE%20settings[hohenheim:application]/settings.drain_seconds at=28 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:application]/settings.console_mode at=29 kind=zenitforms:form/select input=select required=false readonly=false options=plain,tty binding=searchable:false,clearable:true,presentation:DEFAULT
 control CREATE%20settings[hohenheim:application]/settings.cpu_limit at=30 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:application]/settings.start_order at=31 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:application]/settings.start_wait_seconds at=32 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:docker_container]/settings.image at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:docker_container]/settings.tag at=1 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:docker_container]/settings.command at=2 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
@@ -341,6 +370,9 @@ control CREATE%20settings[hohenheim:docker_container]/settings.console_mode at=1
 control CREATE%20settings[hohenheim:docker_container]/settings.play_page at=15 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:docker_container]/settings.stop_command at=16 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:docker_container]/settings.stop_grace_seconds at=17 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:docker_container]/settings.swap_limit_mb at=18 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:docker_container]/settings.start_order at=19 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:docker_container]/settings.start_wait_seconds at=20 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:static_site]/settings.repository_url at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:static_site]/settings.git_connection at=1 kind=zenitforms:form/select input=number required=false readonly=false options= binding=searchable:false,clearable:true,presentation:DEFAULT
 control CREATE%20settings[hohenheim:static_site]/settings.repository at=2 kind=zenitforms:form/provider-pick input=text required=false readonly=false options= binding=provider:,siblings:provider_id,resolver:be.elevenways.hohenheim.source.GitRepositoryResolver#35e141c07927,clearable:true,free:true
@@ -359,8 +391,10 @@ control CREATE%20settings[hohenheim:static_site]/settings.missing_page at=14 kin
 control CREATE%20settings[hohenheim:static_site]/settings.memory_limit_mb at=15 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:static_site]/settings.memory_reserved_mb at=16 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:static_site]/settings.cpu_limit at=17 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:static_site]/settings.start_order at=18 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:static_site]/settings.start_wait_seconds at=19 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:system_container]/settings.image at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:system_container]/settings.image_origin at=1 kind=zenitforms:form/select input=select required=false readonly=false options=catalog,prepared binding=searchable:false,clearable:true,presentation:DEFAULT
+control CREATE%20settings[hohenheim:system_container]/settings.image_origin at=1 kind=zenitforms:form/select input=select required=false readonly=false options=catalog,prepared,imported binding=searchable:false,clearable:true,presentation:DEFAULT
 control CREATE%20settings[hohenheim:system_container]/settings.environment_variables at=2 kind=zenitforms:form/key-value input=secret required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:system_container]/settings.memory_limit_mb at=3 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:system_container]/settings.memory_reserved_mb at=4 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
@@ -368,6 +402,13 @@ control CREATE%20settings[hohenheim:system_container]/settings.cpu_limit at=5 ki
 control CREATE%20settings[hohenheim:system_container]/settings.root_disk_gb at=6 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:system_container]/settings.network_limit_mbit at=7 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:system_container]/settings.privileged at=8 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:system_container]/settings.nesting at=9 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:system_container]/settings.network_mode at=10 kind=zenitforms:form/select input=select required=false readonly=false options=hidden,local_network binding=searchable:false,clearable:false,presentation:DEFAULT
+control CREATE%20settings[hohenheim:system_container]/settings.mac_address at=11 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:system_container]/settings.storage_pool at=12 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:system_container]/settings.swap_limit_mb at=13 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:system_container]/settings.start_order at=14 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:system_container]/settings.start_wait_seconds at=15 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:vm]/settings.image at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:vm]/settings.cloud_init at=1 kind=zenitforms:control/text input=secret required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:vm]/settings.memory_limit_mb at=2 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
@@ -375,13 +416,20 @@ control CREATE%20settings[hohenheim:vm]/settings.memory_reserved_mb at=3 kind=ze
 control CREATE%20settings[hohenheim:vm]/settings.cpu_limit at=4 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:vm]/settings.root_disk_gb at=5 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:vm]/settings.network_limit_mbit at=6 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:vm]/settings.image_origin at=7 kind=zenitforms:form/select input=select required=false readonly=false options=catalog,prepared,install_media binding=searchable:false,clearable:true,presentation:DEFAULT
+control CREATE%20settings[hohenheim:vm]/settings.image_origin at=7 kind=zenitforms:form/select input=select required=false readonly=false options=catalog,prepared,install_media,imported binding=searchable:false,clearable:true,presentation:DEFAULT
 control CREATE%20settings[hohenheim:vm]/settings.secure_boot at=8 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:vm]/settings.guest_agent at=9 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:vm]/settings.published_ports at=10 kind=zenitforms:form/key-value input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:vm]/settings.srv_service at=11 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:vm]/settings.game_package at=12 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:vm]/settings.network_mode at=13 kind=zenitforms:form/select input=select required=false readonly=false options=hidden,local_network binding=searchable:false,clearable:false,presentation:DEFAULT
+control CREATE%20settings[hohenheim:vm]/settings.mac_address at=14 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:vm]/settings.storage_pool at=15 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:vm]/settings.legacy_bios at=16 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:vm]/settings.tpm at=17 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:vm]/settings.guest_drivers at=18 kind=zenitforms:form/select input=select required=false readonly=false options=virtio,standard binding=searchable:false,clearable:false,presentation:DEFAULT
+control CREATE%20settings[hohenheim:vm]/settings.start_order at=19 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:vm]/settings.start_wait_seconds at=20 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:workspace]/settings.repository_url at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:workspace]/settings.git_connection at=1 kind=zenitforms:form/select input=number required=false readonly=false options= binding=searchable:false,clearable:true,presentation:DEFAULT
 control CREATE%20settings[hohenheim:workspace]/settings.repository at=2 kind=zenitforms:form/provider-pick input=text required=false readonly=false options= binding=provider:,siblings:provider_id,resolver:be.elevenways.hohenheim.source.GitRepositoryResolver#35e141c07927,clearable:true,free:true
@@ -403,6 +451,9 @@ control CREATE%20settings[hohenheim:workspace]/settings.memory_limit_mb at=17 ki
 control CREATE%20settings[hohenheim:workspace]/settings.memory_reserved_mb at=18 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:workspace]/settings.cpu_limit at=19 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:workspace]/settings.console_mode at=20 kind=zenitforms:form/select input=select required=false readonly=false options=plain,tty binding=searchable:false,clearable:true,presentation:DEFAULT
+control CREATE%20settings[hohenheim:workspace]/settings.storage_pool at=21 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:workspace]/settings.start_order at=22 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:workspace]/settings.start_wait_seconds at=23 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:stack_service]/settings.image at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:stack_service]/settings.command at=1 kind=zenitforms:form/array input=text required=false readonly=false options= binding=min:0,max:-1,tags:false,closed:false
 control CREATE%20settings[hohenheim:stack_service]/settings.environment_variables at=2 kind=zenitforms:form/key-value input=secret required=false readonly=false options= binding=
@@ -485,6 +536,8 @@ control EDIT%20settings[hohenheim:application]/settings.pre_deploy_timeout at=27
 control EDIT%20settings[hohenheim:application]/settings.drain_seconds at=28 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:application]/settings.console_mode at=29 kind=zenitforms:form/select input=select required=false readonly=false options=plain,tty binding=searchable:false,clearable:true,presentation:DEFAULT
 control EDIT%20settings[hohenheim:application]/settings.cpu_limit at=30 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:application]/settings.start_order at=31 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:application]/settings.start_wait_seconds at=32 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:docker_container]/settings.image at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:docker_container]/settings.tag at=1 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:docker_container]/settings.command at=2 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
@@ -503,6 +556,9 @@ control EDIT%20settings[hohenheim:docker_container]/settings.console_mode at=14 
 control EDIT%20settings[hohenheim:docker_container]/settings.play_page at=15 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:docker_container]/settings.stop_command at=16 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:docker_container]/settings.stop_grace_seconds at=17 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:docker_container]/settings.swap_limit_mb at=18 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:docker_container]/settings.start_order at=19 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:docker_container]/settings.start_wait_seconds at=20 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:static_site]/settings.repository_url at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:static_site]/settings.git_connection at=1 kind=zenitforms:form/select input=number required=false readonly=false options= binding=searchable:false,clearable:true,presentation:DEFAULT
 control EDIT%20settings[hohenheim:static_site]/settings.repository at=2 kind=zenitforms:form/provider-pick input=text required=false readonly=false options= binding=provider:,siblings:provider_id,resolver:be.elevenways.hohenheim.source.GitRepositoryResolver#35e141c07927,clearable:true,free:true
@@ -521,8 +577,10 @@ control EDIT%20settings[hohenheim:static_site]/settings.missing_page at=14 kind=
 control EDIT%20settings[hohenheim:static_site]/settings.memory_limit_mb at=15 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:static_site]/settings.memory_reserved_mb at=16 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:static_site]/settings.cpu_limit at=17 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:static_site]/settings.start_order at=18 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:static_site]/settings.start_wait_seconds at=19 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:system_container]/settings.image at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
-control EDIT%20settings[hohenheim:system_container]/settings.image_origin at=1 kind=zenitforms:form/select input=select required=false readonly=false options=catalog,prepared binding=searchable:false,clearable:true,presentation:DEFAULT
+control EDIT%20settings[hohenheim:system_container]/settings.image_origin at=1 kind=zenitforms:form/select input=select required=false readonly=false options=catalog,prepared,imported binding=searchable:false,clearable:true,presentation:DEFAULT
 control EDIT%20settings[hohenheim:system_container]/settings.environment_variables at=2 kind=zenitforms:form/key-value input=secret required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:system_container]/settings.memory_limit_mb at=3 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:system_container]/settings.memory_reserved_mb at=4 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
@@ -530,6 +588,13 @@ control EDIT%20settings[hohenheim:system_container]/settings.cpu_limit at=5 kind
 control EDIT%20settings[hohenheim:system_container]/settings.root_disk_gb at=6 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:system_container]/settings.network_limit_mbit at=7 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:system_container]/settings.privileged at=8 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:system_container]/settings.nesting at=9 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:system_container]/settings.network_mode at=10 kind=zenitforms:form/select input=select required=false readonly=false options=hidden,local_network binding=searchable:false,clearable:false,presentation:DEFAULT
+control EDIT%20settings[hohenheim:system_container]/settings.mac_address at=11 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:system_container]/settings.storage_pool at=12 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:system_container]/settings.swap_limit_mb at=13 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:system_container]/settings.start_order at=14 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:system_container]/settings.start_wait_seconds at=15 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:vm]/settings.image at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:vm]/settings.cloud_init at=1 kind=zenitforms:control/text input=secret required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:vm]/settings.memory_limit_mb at=2 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
@@ -537,13 +602,20 @@ control EDIT%20settings[hohenheim:vm]/settings.memory_reserved_mb at=3 kind=zeni
 control EDIT%20settings[hohenheim:vm]/settings.cpu_limit at=4 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:vm]/settings.root_disk_gb at=5 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:vm]/settings.network_limit_mbit at=6 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
-control EDIT%20settings[hohenheim:vm]/settings.image_origin at=7 kind=zenitforms:form/select input=select required=false readonly=false options=catalog,prepared,install_media binding=searchable:false,clearable:true,presentation:DEFAULT
+control EDIT%20settings[hohenheim:vm]/settings.image_origin at=7 kind=zenitforms:form/select input=select required=false readonly=false options=catalog,prepared,install_media,imported binding=searchable:false,clearable:true,presentation:DEFAULT
 control EDIT%20settings[hohenheim:vm]/settings.secure_boot at=8 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:vm]/settings.guest_agent at=9 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:vm]/settings.published_ports at=10 kind=zenitforms:form/key-value input=text required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:vm]/settings.srv_service at=11 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:vm]/settings.game_package at=12 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:vm]/settings.network_mode at=13 kind=zenitforms:form/select input=select required=false readonly=false options=hidden,local_network binding=searchable:false,clearable:false,presentation:DEFAULT
+control EDIT%20settings[hohenheim:vm]/settings.mac_address at=14 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:vm]/settings.storage_pool at=15 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:vm]/settings.legacy_bios at=16 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:vm]/settings.tpm at=17 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:vm]/settings.guest_drivers at=18 kind=zenitforms:form/select input=select required=false readonly=false options=virtio,standard binding=searchable:false,clearable:false,presentation:DEFAULT
+control EDIT%20settings[hohenheim:vm]/settings.start_order at=19 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:vm]/settings.start_wait_seconds at=20 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:workspace]/settings.repository_url at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:workspace]/settings.git_connection at=1 kind=zenitforms:form/select input=number required=false readonly=false options= binding=searchable:false,clearable:true,presentation:DEFAULT
 control EDIT%20settings[hohenheim:workspace]/settings.repository at=2 kind=zenitforms:form/provider-pick input=text required=false readonly=false options= binding=provider:,siblings:provider_id,resolver:be.elevenways.hohenheim.source.GitRepositoryResolver#35e141c07927,clearable:true,free:true
@@ -565,6 +637,9 @@ control EDIT%20settings[hohenheim:workspace]/settings.memory_limit_mb at=17 kind
 control EDIT%20settings[hohenheim:workspace]/settings.memory_reserved_mb at=18 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:workspace]/settings.cpu_limit at=19 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:workspace]/settings.console_mode at=20 kind=zenitforms:form/select input=select required=false readonly=false options=plain,tty binding=searchable:false,clearable:true,presentation:DEFAULT
+control EDIT%20settings[hohenheim:workspace]/settings.storage_pool at=21 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:workspace]/settings.start_order at=22 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:workspace]/settings.start_wait_seconds at=23 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:stack_service]/settings.image at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:stack_service]/settings.command at=1 kind=zenitforms:form/array input=text required=false readonly=false options= binding=min:0,max:-1,tags:false,closed:false
 control EDIT%20settings[hohenheim:stack_service]/settings.environment_variables at=2 kind=zenitforms:form/key-value input=secret required=false readonly=false options= binding=

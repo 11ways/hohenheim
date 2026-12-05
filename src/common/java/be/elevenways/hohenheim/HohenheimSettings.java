@@ -854,11 +854,11 @@ public class HohenheimSettings {
         public static final SettingDefinition<Integer> MAX_DUMP_MB = GROUP.buildSetting("max_dump_mb", Integer.class)
             .defaultValue(2048)
             .byteSize(ByteUnit.MEGABYTE)
-            .description("Upper bound for one managed-database dump written out of a "
-                + "container. Dumps stream to disk and are cut off (partial file deleted) the "
-                + "moment they grow past this, so a runaway dump can neither fill the disk nor "
-                + "pass for a backup; a mongodump archive is uncompressed BSON, so size it "
-                + "above the engine's on-disk footprint")
+            .description("Upper bound for one managed-database dump a person takes away (a download) or brings (an "
+                + "outside dump restored in place). Such a dump streams to disk and is cut off (partial file deleted) "
+                + "the moment it grows past this; a mongodump archive is uncompressed BSON, so size it above the "
+                + "engine's on-disk footprint. Backups, moves and copies Hohenheim keeps for itself are bounded by the "
+                + "room of their disk and storage instead")
             .build();
     }
 

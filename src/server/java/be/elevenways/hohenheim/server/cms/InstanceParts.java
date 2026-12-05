@@ -37,6 +37,7 @@ import be.elevenways.hohenheim.server.instance.InstanceFigures;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstancePlacement;
+import be.elevenways.hohenheim.server.instance.InstancePurges;
 import be.elevenways.hohenheim.server.instance.InstanceQuota;
 import be.elevenways.hohenheim.server.instance.InstanceResize;
 import be.elevenways.hohenheim.server.instance.InstanceTemplateHandlers;
@@ -58,11 +59,13 @@ import be.elevenways.zenit.cms.common.panel.PanelRegistry;
 import be.elevenways.zenit.cms.common.resource.DeleteConfirmation;
 import be.elevenways.zenit.cms.common.resource.HeldRecords;
 import be.elevenways.zenit.cms.common.resource.ListChrome;
+import be.elevenways.zenit.cms.common.resource.PageRowsFact;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.cms.common.resource.RecordLead;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.cms.common.resource.RecordTab;
 import be.elevenways.zenit.cms.common.resource.RelatedPage;
+import be.elevenways.zenit.cms.common.resource.ResourceArchive;
 import be.elevenways.zenit.cms.common.resource.ResourceAuthority;
 import be.elevenways.zenit.cms.common.resource.ResourceFieldBinding;
 import be.elevenways.zenit.cms.common.resource.ResourceForm;
@@ -187,7 +190,7 @@ public final class InstanceParts {
             .showInNav(false)
             .standsUnder(HohenheimSlugs.APPS)
             .health(AppHealth.instances(false))
-            // Soft-deleted rows are invisible (the model's soft-delete behaviour hides them from every default find);
+            // Soft-deleted rows are invisible on the live lane and listed in the Trash (an app's delete trashes it);
             // everything else is LISTED, generated rows included -- with a "Managed by" column instead of a hole in
             // the fleet. The one exception is release rows: one application deploys releases faster than an operator
             // reads a list, and their application's Deploys tab is their surface.
@@ -210,6 +213,9 @@ public final class InstanceParts {
                     (row, request) -> managedByCellOf(row))
                 .computed(Objects.requireNonNull(table.column(LIVE_FIGURE_COLUMN)),
                     (row, request) -> liveFigureCellOf(row, GamePackages.templates(request.conduit())))
+                // A deleted app lands in the Trash, as a deleted site does: restored stopped, or deleted for good with
+                // its folders (InstancePurges), one by one or in bulk.
+                .trash()
                 .build())
             .form(form(createForm()).createDefaults((access, panel) -> InstanceParts.createDefaults(access))
                 .bindings(List.of(ResourceFieldBinding.of(InstanceModel.KIND.getName(), kindAccess()),
@@ -217,6 +223,9 @@ public final class InstanceParts {
                 .build())
             .writes(writes(true))
             .deleteConfirmation(deleteConfirmation())
+            .archive(ResourceArchive.of(InstancePurges.RESTORE, InstancePurges.RESTORE_MANY, InstancePurges.PURGE,
+                InstancePurges.PURGE_MANY,
+                ResourceAuthority.<Row>builder().delete(HohenheimPanel.ACCESS, null).build()))
             .authority(authority())
             .actions(InstanceActions.placedOperator())
             // AIDEV-NOTE: the declared tabs take no contributions, but zenit-auth's record access page rides every
@@ -419,8 +428,25 @@ public final class InstanceParts {
 
     /** The delete dialog both twins show, naming the sites one record's destroy disables. */
     private static @NonNull DeleteConfirmation<Row> deleteConfirmation() {
-        return DeleteConfirmation.<Row>of(deleteBody(null)).forRow((instance, request) -> deleteBody(instance));
+        return DeleteConfirmation.<Row>of(deleteBody(null, List.of()))
+            .forRow(STRANDED, (instance, stranded, request) -> deleteBody(instance,
+                stranded.getOrDefault((Integer) instance.get(InstanceModel.ID), List.of())));
     }
+
+    /**
+     * The live sites each of a page's apps is the upstream of, by app id, read once for the page: a row's delete
+     * dialog names them (found by AppTrashJourneyTest step 5: one read of the sites per listed app, in either lane).
+     */
+    private static final PageRowsFact<Row, Map<Integer, List<String>>> STRANDED = PageRowsFact.of((rows, access) -> {
+        List<Integer> ids = new ArrayList<>();
+        for (Row row : rows) {
+            // A linked server's app is named from what that server keeps of it, never from this server's sites.
+            if (ClusterLists.holderOf(row) == null && row.get(InstanceModel.ID) instanceof Integer id) {
+                ids.add(id);
+            }
+        }
+        return InstanceExposure.liveSiteNamesExposing(ids);
+    });
 
     /**
      * The create form's values: its defaults, plus the kind "Put something online" asked for ({@code ?kind=}) when it
@@ -761,6 +787,7 @@ public final class InstanceParts {
             // variable the declared source's vocabulary adds.
             .filter(FilterSpec.globalLeaf(HOST_FILTER, FieldLabels.labelFor(InstanceModel.HOST_ID), HOST_FILTER,
                 CoreTypes.CONTAINS).build())
+            .filter(ResourceList.archivedFilter(true))
             .build();
     }
 
@@ -773,12 +800,15 @@ public final class InstanceParts {
         return ColumnSpec.fromField(InstanceModel.INSTALL_STATE).renderer(HohenheimTemplateIds.CELL_INSTALL_STATE);
     }
 
-    /** The runtime schema variables plus the relational host name the strip filter rides. */
+    /** The runtime schema variables plus the relational host name the strip filter rides, and the Trash's axis. */
     private static @NonNull RuleVocabulary filterVocabulary() {
         RuleVocabulary.Builder vocabulary = runtimeSchemaVocabulary();
         vocabulary.add(RelationRules.define(InstanceModel.HOST, HostModel.NAME)
             .label(FieldLabels.labelFor(InstanceModel.HOST_ID)));
-        return vocabulary.build();
+        // A declared source speaks only the vocabulary it is given: the archive axis a schema list gets from zenit-cms
+        // (PartsLists.sourceVocabulary) is added here, so the Trash's own filter reads.
+        return ResourceList.archiveVocabulary(vocabulary.build(), InstanceModel.SOFT_DELETE,
+            ResourceList.archivedFilterLabel(true));
     }
 
     /**
@@ -1058,16 +1088,16 @@ public final class InstanceParts {
      * never sees this text and still gets the disable.
      *
      * @param instance the instance, null for the record-less fallback
+     * @param sites    the live sites its destroy disables, by name
      */
-    private static @NonNull ConfirmationSpec deleteBody(@Nullable Row instance) {
+    private static @NonNull ConfirmationSpec deleteBody(@Nullable Row instance, @NonNull List<String> sites) {
         Microcopy held = instance == null ? null : heldConfirmation(instance, "delete_confirm_held");
         if (held != null) {
             return DeleteConfirmation.body(held);
         }
-        String sites = instance == null ? null : strandedSites(instance);
-        return DeleteConfirmation.body(sites == null
+        return DeleteConfirmation.body(instance == null || sites.isEmpty()
             ? HohenheimMicrocopy.INSTANCE.of("delete_confirm")
-            : HohenheimMicrocopy.INSTANCE.of("delete_confirm_stranding").withArg("sites", sites));
+            : HohenheimMicrocopy.INSTANCE.of("delete_confirm_stranding").withArg("sites", String.join(", ", sites)));
     }
 
     /**

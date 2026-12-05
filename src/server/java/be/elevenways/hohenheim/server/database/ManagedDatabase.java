@@ -1686,9 +1686,34 @@ public class ManagedDatabase {
         return result.stdout();
     }
 
-    /** The declared transfer bound on any single dump, enforced ON the stream by the client. */
+    /** The setting's bound on one dump ({@link DumpBound#SETTING}), enforced ON the stream by the client. */
     static long maxDumpBytes() {
         return HohenheimSettings.positiveMbAsBytes(HohenheimSettings.Database.MAX_DUMP_MB);
+    }
+
+    /**
+     * What bounds one dump's size besides the room of its disk, which bounds every dump ({@link ReservedDiskOutput}).
+     *
+     * AIDEV-NOTE: found on Feeny 2026-12-05: a database grown past {@code database.max_dump_mb} had no nightly backup
+     * at all, while the setting exists to bound what a person takes away or brings, and the disk and storage rooms
+     * already keep a backup from filling either (DatabaseBackups). A move's dump keeps the setting: a refused move
+     * leaves its database as it was, on its own engine.
+     */
+    public enum DumpBound {
+
+        /** {@code database.max_dump_mb}: a download, a move's or a carried database's dump. */
+        SETTING,
+
+        /** The room of its disk and of its storage alone: a backup Hohenheim keeps on a storage. */
+        ROOM;
+
+        /** @return the most bytes the dump may hold */
+        long bytes() {
+            return switch (this) {
+                case SETTING -> maxDumpBytes();
+                case ROOM -> Long.MAX_VALUE;
+            };
+        }
     }
 
     /** The cap refusal of a dump cut off mid-transfer, translated to name the setting an operator would raise. */
@@ -1724,7 +1749,7 @@ public class ManagedDatabase {
      * on-disk size, and copying gigabytes only to delete them at the cap is the wrong way
      * to learn the number.
      */
-    private void requireUnderCap(String handle, String containerPath) throws IOException {
+    private void requireUnderCap(String handle, String containerPath, long capBytes) throws IOException {
         DockerClient.ExecResult stat = docker.exec(handle,
             List.of("stat", "-c", "%s", containerPath));
         if (stat.exitCode() != 0) {
@@ -1738,7 +1763,7 @@ public class ManagedDatabase {
             throw new IOException("Could not size the dump in '" + handle + "': stat answered '"
                 + stat.stdout().trim() + "'");
         }
-        if (bytes > maxDumpBytes()) {
+        if (bytes > capBytes) {
             throw capRefusal(handle, bytes);
         }
     }
@@ -1749,6 +1774,7 @@ public class ManagedDatabase {
      * and only Redis stages a copy inside its container. The write lands in a staged sibling ({@link AtomicFiles})
      * that is fsynced and then committed into place on success, so a failed or over-cap dump never leaves a file that
      * could pass for a backup, and a crash right after the commit never leaves a committed name over unwritten blocks.
+     * Bounded by {@code database.max_dump_mb} ({@link DumpBound#SETTING}).
      *
      * @throws IOException naming {@code database.max_dump_mb} when the dump exceeds the cap
      */
@@ -1758,6 +1784,17 @@ public class ManagedDatabase {
     // directory holds only its credentials file.
     public void backupToFile(String handle, Engine engine, String user, String password,
                              String database, Path target) throws IOException {
+        backupToFile(handle, engine, user, password, database, target, DumpBound.SETTING);
+    }
+
+    /**
+     * {@link #backupToFile(String, Engine, String, String, String, Path)} under {@code bound}.
+     *
+     * @throws IOException naming {@code database.max_dump_mb} when the dump exceeds the setting's bound
+     */
+    public void backupToFile(String handle, Engine engine, String user, String password,
+                             String database, Path target, @NonNull DumpBound bound) throws IOException {
+        long capBytes = bound.bytes();
         try (AtomicFiles.Staged staged = AtomicFiles.stage(target)) {
             Path partial = staged.path();
             switch (engine) {
@@ -1766,7 +1803,7 @@ public class ManagedDatabase {
                     try (var out = ReservedDiskOutput.onDiskOf(Files.newOutputStream(partial), partial, handle,
                             DatabaseBackups.DUMP_FREE_RESERVE_BYTES)) {
                         result = docker.execStreamed(handle, engine.dumpCommand(user, database),
-                            engine.dumpEnv(password), out, maxDumpBytes());
+                            engine.dumpEnv(password), out, capBytes);
                     }
                     if (result.exitCode() != 0 && result.stderr().isBlank()) {
                         throw new DumpEnded(handle, result.exitCode());
@@ -1787,8 +1824,8 @@ public class ManagedDatabase {
                             throw new IOException("redis dump failed for '" + handle + "': "
                                 + save.stderr().trim());
                         }
-                        requireUnderCap(handle, rdbPath);
-                        docker.getArchiveFileTo(handle, rdbPath, partial, maxDumpBytes());
+                        requireUnderCap(handle, rdbPath, capBytes);
+                        docker.getArchiveFileTo(handle, rdbPath, partial, capBytes);
                     } finally {
                         removeDumpDirectory(handle, directory);
                     }
@@ -1807,7 +1844,7 @@ public class ManagedDatabase {
                         try (var out = ReservedDiskOutput.onDiskOf(Files.newOutputStream(partial), partial, handle,
                                 DatabaseBackups.DUMP_FREE_RESERVE_BYTES)) {
                             result = docker.execStreamed(handle, engine.mongoDumpCommand(directory, user, database),
-                                engine.dumpEnv(password), out, maxDumpBytes());
+                                engine.dumpEnv(password), out, capBytes);
                         }
                         if (result.exitCode() != 0) {
                             throw new IOException("mongodump failed for '" + handle + "': " + result.stderr().trim());
