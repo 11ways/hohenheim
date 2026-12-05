@@ -23941,5 +23941,6 @@
   "pool_reserve_none": {"text": "{$name} cannot keep a spare reserve: one failed drive would leave no part with four drives; add drives first", "scope": "disk_pool"},
   "pool_reserve_short": {"text": "{$name} cannot keep a spare reserve yet: its filesystem holds {$missing :bytes base=decimal} too much; free that much or add a drive", "scope": "disk_pool"},
   "pool_reserve_waits": {"text": "The reserve takes one failed drive only: replace one of the missing drives and the other is rebuilt onto the reserve by itself", "scope": "disk_pool"},
-  "pool_reserve_dropped": {"text": "The rebuild of {$name} onto its reserve stopped: a second drive is gone. What it made anew stays; the rest waits for a person to replace a drive", "scope": "disk_pool"}
+  "pool_reserve_dropped": {"text": "The rebuild of {$name} onto its reserve stopped: a second drive is gone. What it made anew stays; the rest waits for a person to replace a drive", "scope": "disk_pool"},
+  "git_connection_bring_nothing": {"text": "{$server} handed over Git connection {$code}, but this server holds no copy of it now; nothing was changed", "scope": "violations"}
 }

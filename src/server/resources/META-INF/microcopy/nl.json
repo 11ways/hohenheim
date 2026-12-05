@@ -23941,5 +23941,6 @@
   "pool_reserve_none": {"text": "{$name} kan geen reservevoorraad houden: na een kapotte schijf zou geen deel vier schijven hebben; voeg eerst schijven toe", "scope": "disk_pool"},
   "pool_reserve_short": {"text": "{$name} kan nog geen reservevoorraad houden: zijn bestandssysteem bevat {$missing :bytes base=decimal} te veel; maak zoveel vrij of voeg een schijf toe", "scope": "disk_pool"},
   "pool_reserve_waits": {"text": "De reservevoorraad vangt maar een kapotte schijf op: vervang een van de ontbrekende schijven en de andere wordt vanzelf op de reservevoorraad herbouwd", "scope": "disk_pool"},
-  "pool_reserve_dropped": {"text": "Het herbouwen van {$name} op zijn reservevoorraad is gestopt: een tweede schijf is weg. Wat al opnieuw gemaakt is, blijft; de rest wacht tot iemand een schijf vervangt", "scope": "disk_pool"}
+  "pool_reserve_dropped": {"text": "Het herbouwen van {$name} op zijn reservevoorraad is gestopt: een tweede schijf is weg. Wat al opnieuw gemaakt is, blijft; de rest wacht tot iemand een schijf vervangt", "scope": "disk_pool"},
+  "git_connection_bring_nothing": {"text": "{$server} heeft Git-verbinding {$code} doorgegeven, maar deze server heeft er nu geen kopie van; er werd niets gewijzigd", "scope": "violations"}
 }

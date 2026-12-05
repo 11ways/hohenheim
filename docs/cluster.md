@@ -232,8 +232,10 @@ that server's connections.
 A connection is given to an app on any server in one call or one write: `app_static_site_set code=AP12
 git_connection=G5` names the app and its connection, and the connection's code decides nothing of where the call
 runs (zenit-ai: a pick of a kind declared `heldWhereUsed` is a cluster-wide pick), so it runs where the app lives. A
-write naming a connection that server does not hold has it brought there before its input is read (core
-`HeldWhereUsed`): the server mints a single-use ticket and its half of an X25519 agreement and asks its master under
+write naming a connection that server holds no row of has it brought there before its input is read (core
+`HeldWhereUsed.bringMissing`, the one question every write and the form's pick ask): a code is retired, never
+deleted, so the code of a copy removed there still names its old key, and whether it names a row is read from the
+rows. The server mints a single-use ticket and its half of an X25519 agreement and asks its master under
 the order the master gave the carried write (every carried write carries one); the master judges nothing of the
 secret: it adds the asking server's address and controller identity from its own link row and carries the order to
 the connection's home as the person (`git_connection_hand_over`), or runs the home's part itself when it is the home.
@@ -244,7 +246,9 @@ home's reach and `shared` flag, its secrets encrypted by the holder's keyring, a
 connection's `held_by`. Refused in words before anything changes: the home does not answer ("Kuifje holds Git
 connection G5 and does not answer now; nothing was changed"), the master does not answer, the person may not use it,
 the code names nothing, or a write on a managed server's own panel or tools (no master's order: "give it to this app
-through Robbedoes"). The order a carried write runs under brings only the Git connections that write names, each
+through Robbedoes"); a hand-over the home said it made that leaves no copy there is refused too ("Kuifje handed over
+Git connection G5, but this server holds no copy of it now; nothing was changed"). The order a carried write runs
+under brings only the Git connections that write names, each
 once, while it lasts (ten minutes). The holder lands a hand-over only once its master's answer names the server that
 sealed it (the home's controller identity, sealed with the connection and taken from the master's own link row):
 anything else is refused ("Git connection G5 was sent by a server that is not Kuifje, which holds it").
@@ -266,12 +270,18 @@ connection deleted at its home is answered as deleted: the copy's secrets are wi
 app's source pick says "Git connection deploy (G5) was deleted on Kuifje, so nothing builds from it here any more;
 give this app another connection" and every build refuses in those words. A move passing a connection on tells its
 home which server holds it now. The master's Git connections list and record page say where each of its own
-connections is used ("Used on: Merlina, Feeny", from `held_by`).
+connections is used ("Used on: Merlina, Feeny"): from what each server SAYS it holds, the state kind
+`hohenheim:git_connection_held` (`GitConnectionHolds`: the code and version of every copy it holds), never from the
+home's `held_by`, which is only the list of servers a renewal may be handed to. A managed server hears no other
+server's word and draws no "Used on".
 
 A holder keeps a copy while something there names it: at every minute check a copy no live app and no app template
 names (`GitProviders.appsNaming`), changed longer ago than a hand-over's life and not made by a landing still under
 way, is removed, and its home drops the holder from `held_by` (a write refused after it brought a copy, an app that
-went, a template deleted).
+went, a template deleted). A home (or the master between) that does not hear such a let-go, or a move's passing on,
+is told again at a later minute check (from one minute, doubling to half an hour) until it hears it; a copy held there
+again first drops the let-go not yet heard. The words waiting to be told again live in the holder's process: a
+restart before the home heard one leaves its name in `held_by`, never in "Used on".
 
 ## What the master is told of how things are doing
 

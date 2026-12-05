@@ -20,6 +20,7 @@ import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
+import be.elevenways.hohenheim.server.cms.GitConnectionHolds;
 import be.elevenways.hohenheim.server.cms.LinkedServerParts;
 import be.elevenways.hohenheim.server.dns.DnsNames;
 import be.elevenways.hohenheim.server.dns.DnsResponder;
@@ -913,11 +914,14 @@ class AppMoveJourneyTest {
                 .isEqualTo("git-access refused Violations");
             assertThat(place(ROBBEDOES).ask("git-key " + git)).as("step 10: its key wiped").isEqualTo("git-key none");
 
-            // 11. "Used on": the master's own connection names Haddock, the server it handed it to.
+            // 11. "Used on": the master's own connection names Haddock, the server it handed it to, both in the list
+            //     of servers it may renew it for and in what the servers say they hold (GitConnectionHolds).
             Row masterConnection = Models.get(GitProviderModel.class).find().noCache()
                 .where(GitProviderModel.ID.eq(Integer.valueOf(master[0]))).first();
             assertThat(LinkedServers.namesOf(Objects.requireNonNull(masterConnection).get(GitProviderModel.HELD_BY)))
-                .as("step 11: used on Haddock").containsExactly("Haddock");
+                .as("step 11: handed to Haddock").containsExactly("Haddock");
+            assertThat(GitConnectionHolds.usedOn(master[1])).as("step 11: Haddock says it holds a copy")
+                .containsExactly("Haddock");
 
             // 12. The source pick of the master's own apps offers the cluster's connections it does not hold by their
             //     code, Kuifje's under Kuifje's name; picking one brings it here through the same hand-over, and the
@@ -954,6 +958,63 @@ class AppMoveJourneyTest {
                 .isEqualTo("git-held-by 0");
             assertThat(place(ROBBEDOES).ask("git-held " + git)).as("step 13: a copy an app names stays")
                 .endsWith(" Kuifje");
+
+            // 14. (Daystrom, 2026-12-05) The copy removed in step 13 left its code retired here, still naming the
+            //     removed row's key, so a pick took the code for one held here and was refused "Nothing here is named
+            //     ...". Now ONE call of the master's tool brings it again from Kuifje: a copy here whose home is
+            //     Kuifje, the app naming it and building with Kuifje's key, Kuifje counting the master again.
+            String formKey = after("git-key ", kuifje.ask("git-key " + formGit[1]));
+            McpHttpSession.Answer again = assistant.call("app_static_site_set", Map.of("code", own[1],
+                "git_connection", formGit[1], "repository", MovingApps.REPOSITORY));
+            assertThat(again.error()).as("step 14: given again in one call: " + again.text()).isFalse();
+            String heldAgain = place(ROBBEDOES).ask("git-held " + formGit[1]);
+            assertThat(heldAgain).as("step 14: brought again from Kuifje").endsWith(" Kuifje");
+            assertThat(place(ROBBEDOES).ask("git-named pick-master-site")).as("step 14: the app names it")
+                .isEqualTo("git-named " + heldAgain.split(" ")[1]);
+            assertThat(place(ROBBEDOES).ask("git-access pick-master-site")).as("step 14: built with Kuifje's key")
+                .isEqualTo("git-access " + formKey);
+            assertThat(kuifje.ask("git-held-by " + formGit[1])).as("step 14: Kuifje counts the master again")
+                .isEqualTo("git-held-by 1");
+            assertThat(again.text()).as("step 14: no key in the answer").doesNotContain("PRIVATE KEY");
+
+            // 15. The app builds from the master's own connection instead, so nothing here uses Kuifje's copy, and the
+            //     renewal removes it while Kuifje does not answer: the let-go Kuifje did not hear leaves the master
+            //     in its held_by, a name too many. Once Kuifje answers, a later check tells it again and its held_by
+            //     follows.
+            assertThat(assistant.call("app_static_site_set", Map.of("code", own[1], "git_connection", master[1],
+                "repository", MovingApps.REPOSITORY)).error()).as("step 15: the master's own connection").isFalse();
+            try {
+                relay.retarget(closedPort());
+                Now.setOffset(ConnectionHandOvers.LIFE.plusMinutes(1));
+                try {
+                    ConnectionHandOvers.renewHeld();
+                } finally {
+                    relay.retarget(kuifje.port());
+                }
+                assertThat(place(ROBBEDOES).ask("git-held " + formGit[1])).as("step 15: removed")
+                    .isEqualTo("git-held none");
+                assertThat(kuifje.ask("git-held-by " + formGit[1])).as("step 15: unheard, a name too many")
+                    .isEqualTo("git-held-by 1");
+                ConnectionHandOvers.renewHeld();
+                assertThat(kuifje.ask("git-held-by " + formGit[1])).as("step 15: not due yet, still unheard")
+                    .isEqualTo("git-held-by 1");
+                Now.setOffset(ConnectionHandOvers.LIFE.plusMinutes(3));
+                ConnectionHandOvers.renewHeld();
+                assertThat(kuifje.ask("git-held-by " + formGit[1])).as("step 15: told again and heard")
+                    .isEqualTo("git-held-by 0");
+            } finally {
+                Now.setOffset(Duration.ZERO);
+            }
+
+            // 16. The form's pick asks the same one question (HeldWhereUsed.bringMissing): the code of the copy
+            //     removed again names no row here, so the pick brings it from Kuifje and stores the copy's own row.
+            Object pickedAgain = SubmittedValueCoercion.coerceEntryOrThrow(pick, formGit[1], admin);
+            String heldThird = place(ROBBEDOES).ask("git-held " + formGit[1]);
+            assertThat(heldThird).as("step 16: brought again from Kuifje").endsWith(" Kuifje");
+            assertThat(pickedAgain).as("step 16: the copy's own row")
+                .isEqualTo(Integer.valueOf(heldThird.split(" ")[1]));
+            assertThat(kuifje.ask("git-held-by " + formGit[1])).as("step 16: Kuifje counts the master again")
+                .isEqualTo("git-held-by 1");
         } finally {
             settleLinked();
         }

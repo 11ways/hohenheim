@@ -12,6 +12,7 @@ import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.server.operation.RecordCodes;
+import be.elevenways.zenit.server.peer.HeldWhereUsed;
 import be.elevenways.zenit.server.peer.KeptRecords;
 import be.elevenways.zenit.server.peer.KeptRow;
 import be.elevenways.zenit.server.peer.PeerCalls;
@@ -80,13 +81,14 @@ final class GitPicks implements GitConnectionPicks {
             return null;
         }
         String spelled = GitProviderModel.CODE.spell(number);
-        String key = RecordCodes.keyOfCode(GitProviderModel.MODEL_ID, spelled);
         AccessContext caller = context == null ? null : context.accessContext();
-        if (key == null && caller != null) {
-            ConnectionHandOvers.bring(GitProviderModel.MODEL_ID, Set.of(spelled), caller);
-            key = RecordCodes.keyOfCode(GitProviderModel.MODEL_ID, spelled);
+        if (caller != null) {
+            // The one question of every write that may bring one: no row here under the code, a removed copy's too.
+            HeldWhereUsed.bringMissing(GitProviderModel.MODEL_ID, Set.of(spelled), caller);
         }
-        return key == null ? null : Integer.valueOf(key);
+        String key = RecordCodes.keyOfCode(GitProviderModel.MODEL_ID, spelled);
+        return key == null || !RecordCodes.namingNoRecord(GitProviderModel.MODEL_ID, Set.of(spelled)).isEmpty() ? null
+            : Integer.valueOf(key);
     }
 
     @Override

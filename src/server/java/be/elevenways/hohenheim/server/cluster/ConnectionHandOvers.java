@@ -15,6 +15,7 @@ import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
+import be.elevenways.protoblast.common.time.Backoff;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
@@ -98,6 +99,12 @@ final class ConnectionHandOvers {
 
     private static final Map<String, Ticket> TICKETS = new ConcurrentHashMap<>();
 
+    /** How long a word a home did not hear waits before it is told again: from a minute check to half an hour. */
+    private static final Backoff RETOLD = Backoff.exponential(Duration.ofMinutes(1), 2, Duration.ofMinutes(30));
+
+    /** The words this server told a home that it did not hear, by op, code and server passed to: told again. */
+    private static final Map<String, Unheard> UNHEARD = new ConcurrentHashMap<>();
+
     private ConnectionHandOvers() {
     }
 
@@ -130,6 +137,22 @@ final class ConnectionHandOvers {
     /** What a holder's ask came back with: the master's answer and what the home handed, or the refusal's words. */
     private record Asked(@NonNull Map<String, Object> answer, @Nullable Map<String, Object> handed,
                          @Nullable Microcopy refusal) {
+    }
+
+    /**
+     * A word to a connection's home that the home (or the master between) did not hear, told again at the minute
+     * check once it is due, until it is heard.
+     *
+     * @param to the server a copy was passed on to, null for a let-go
+     */
+    private record Unheard(@NonNull String op, @NonNull String code, @Nullable String to,
+                           Backoff.@NonNull Attempts attempts, @NonNull Instant due) {
+
+        /** @return the same word, due again after its next wait */
+        @NonNull Unheard later() {
+            Instant next = Now.instant().plus(this.attempts.next(null));
+            return new Unheard(this.op, this.code, this.to, this.attempts, next);
+        }
     }
 
     /** Whether the hooks passing a change of a connection on to its holders are installed. */
@@ -266,6 +289,13 @@ final class ConnectionHandOvers {
         if (unheld != null) {
             throw Violations.ofForm(unheld);
         }
+        // What the home said it handed is held here now under its code, or the write is refused in words that say so.
+        if (!RecordCodes.namingNoRecord(GitProviderModel.MODEL_ID, Set.of(code)).isEmpty()) {
+            Blast.log("GIT:", code, "was handed by", asked.answer().get("home"), "but is not held here");
+            throw Violations.ofForm(words("git_connection_bring_nothing").withArg("code", code)
+                .withArg("server", String.valueOf(asked.answer().get("home"))));
+        }
+        Blast.log("GIT:", code, "was brought here from", asked.answer().get("home"));
     }
 
     /**
@@ -278,6 +308,7 @@ final class ConnectionHandOvers {
      * silent keeps what it holds until the next check.
      */
     static void renewHeld() {
+        tellUnheard();
         MovedConnections.dropUnheld();
         List<Row> held = ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.GIT_CONNECTION_COPIES, () ->
             Models.get(GitProviderModel.class).find().noCache().where(GitProviderModel.HOME_TOKEN.isNotNull())
@@ -394,6 +425,7 @@ final class ConnectionHandOvers {
             ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.GIT_CONNECTION_COPIES,
                 () -> OperatorTrustedWrites.landing(() -> Models.get(GitProviderModel.class)
                     .getResolvedDatasource().inTransaction(() -> MovedConnections.hold(handed, null))));
+            heldAgain(code);
             return null;
         } catch (RuntimeException unheld) {
             // Its kind alone: a refusal's words could quote a value of the connection.
@@ -427,28 +459,65 @@ final class ConnectionHandOvers {
     private static final String HOLDER_ADDED = "pass";
 
     private static void tellHomes(@NonNull String op, @NonNull List<String> codes, @Nullable String to) {
-        Row master = LinkedServers.master();
         for (String code : codes) {
-            Map<String, Object> body = new LinkedHashMap<>();
-            body.put("op", op);
-            body.put("code", code);
-            if (to != null) {
-                body.put("to", to);
-            }
-            if (master == null) {
-                if (!LinkedServers.all().isEmpty()) {
-                    ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.GIT_CONNECTION_COPIES,
-                        () -> holdersAsked(null, body));
-                }
+            String key = op + "\n" + code + "\n" + to;
+            if (told(op, code, to)) {
+                UNHEARD.remove(key);
                 continue;
             }
-            LinkCalls.Answer said = LinkCalls.connection(master.get(LinkedServerModel.BASE_URL),
-                master.get(LinkedServerModel.LINK_KEY), body);
-            if (!(said instanceof LinkCalls.Answered answered) || answered.status() != 200) {
-                Blast.log("GIT: the master did not hear what became of", code, "here -", op);
+            Backoff.Attempts attempts = RETOLD.attempts();
+            UNHEARD.put(key, new Unheard(op, code, to, attempts, Now.instant().plus(attempts.next(null))));
+            Blast.log("GIT: the home of", code, "did not hear what became of it here -", op,
+                "- told again at a later check");
+        }
+    }
+
+    /** Tells again each word a home did not hear whose wait is over; one still unheard waits longer. */
+    private static void tellUnheard() {
+        Instant now = Now.instant();
+        for (Map.Entry<String, Unheard> entry : List.copyOf(UNHEARD.entrySet())) {
+            Unheard word = entry.getValue();
+            if (now.isBefore(word.due())) {
+                continue;
+            }
+            if (told(word.op(), word.code(), word.to())) {
+                UNHEARD.remove(entry.getKey(), word);
+                Blast.log("GIT: the home of", word.code(), "heard what became of it here -", word.op());
+            } else {
+                UNHEARD.replace(entry.getKey(), word, word.later());
             }
         }
     }
+
+    /**
+     * Drops a let-go of the connection {@code code} not heard yet: this server holds a copy of it again, so telling
+     * its home it let go would take this server out of its held_by while it holds one.
+     */
+    static void heldAgain(@NonNull String code) {
+        UNHEARD.remove(HOLDER_LEFT + "\n" + code + "\n" + null);
+    }
+
+    /** @return whether the connection's home heard the word: through the master, or straight on the master */
+    private static boolean told(@NonNull String op, @NonNull String code, @Nullable String to) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("op", op);
+        body.put("code", code);
+        if (to != null) {
+            body.put("to", to);
+        }
+        Row master = LinkedServers.master();
+        if (master == null) {
+            return LinkedServers.all().isEmpty() || !Boolean.TRUE.equals(ExecutionIdentity.supplyAsSystem(
+                HohenheimSystemPurposes.GIT_CONNECTION_COPIES, () -> holdersAsked(null, body)).get(UNHEARD_MARK));
+        }
+        LinkCalls.Answer said = LinkCalls.connection(master.get(LinkedServerModel.BASE_URL),
+            master.get(LinkedServerModel.LINK_KEY), body);
+        return said instanceof LinkCalls.Answered answered && answered.status() == 200
+            && !Boolean.TRUE.equals(answered.body().get(UNHEARD_MARK));
+    }
+
+    /** The mark of the master's answer to a word for a home it could not pass on: the home did not hear it. */
+    private static final String UNHEARD_MARK = "unheard";
 
     /** @return whether the op is one of a holder telling a home who holds a connection */
     static boolean holdersOp(@Nullable Object op) {
@@ -610,7 +679,7 @@ final class ConnectionHandOvers {
         LinkCalls.Answer said = LinkCalls.renewal(homeRow.get(LinkedServerModel.BASE_URL),
             homeRow.get(LinkedServerModel.LINK_KEY), told);
         return said instanceof LinkCalls.Answered answered && answered.status() == 200 ? answered.body()
-            : Map.of("held", false);
+            : Map.of("held", false, UNHEARD_MARK, true);
     }
 
     /** @return whether the controller identity is this server's or one of a server it is linked to */
@@ -916,5 +985,6 @@ final class ConnectionHandOvers {
     static void forgetAll() {
         ORDERS.clear();
         TICKETS.clear();
+        UNHEARD.clear();
     }
 }

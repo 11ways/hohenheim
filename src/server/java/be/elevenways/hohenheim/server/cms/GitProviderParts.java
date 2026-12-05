@@ -5,7 +5,6 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.GitProviderModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
-import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.source.GitProviderKinds;
 import be.elevenways.hohenheim.source.GitProviderOperations;
 import be.elevenways.hohenheim.source.GitProviderOperations.ConnectionTest;
@@ -57,7 +56,7 @@ public final class GitProviderParts {
     private GitProviderParts() {
     }
 
-    /** The admin list's "Used on" column: the servers its home handed the connection to. */
+    /** The admin list's "Used on" column: the servers that say they hold a copy of the connection. */
     private static final String USED_ON_COLUMN = "used_on";
 
     /** @return the admin provider resource: every provider, and the SHARED switch */
@@ -82,9 +81,12 @@ public final class GitProviderParts {
             .build();
     }
 
-    /** @return the servers the connection's home handed it to, by name, comma-joined; null for none */
+    /**
+     * @return the servers that say they hold a copy of the connection (GitConnectionHolds), by name, comma-joined;
+     *         null for none
+     */
     private static @Nullable String usedOnNames(@NonNull Row connection) {
-        List<String> names = LinkedServers.namesOf(connection.get(GitProviderModel.HELD_BY));
+        List<String> names = GitConnectionHolds.usedOn(connection);
         return names.isEmpty() ? null : String.join(", ", names);
     }
 

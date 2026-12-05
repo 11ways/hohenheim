@@ -165,6 +165,12 @@ final class MovedConnections {
             }
             return null;
         });
+        // Held here again: a let-go of any of them its home did not hear yet is no longer true.
+        for (Object wire : carried) {
+            if (wire instanceof Map<?, ?> landedWire && landedWire.get("@code") instanceof String code) {
+                ConnectionHandOvers.heldAgain(code);
+            }
+        }
     }
 
     /**

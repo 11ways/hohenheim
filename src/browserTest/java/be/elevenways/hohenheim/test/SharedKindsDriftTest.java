@@ -36,6 +36,7 @@ import be.elevenways.hohenheim.server.cms.AppStates;
 import be.elevenways.hohenheim.server.cms.CertificateStates;
 import be.elevenways.hohenheim.server.cms.DatabaseEngineStates;
 import be.elevenways.hohenheim.server.cms.DatabaseStates;
+import be.elevenways.hohenheim.server.cms.GitConnectionHolds;
 import be.elevenways.hohenheim.server.cms.SiteStates;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.StoredDocumentValues;
@@ -131,7 +132,8 @@ class SharedKindsDriftTest {
     private static final Map<Identifier, String> COMPUTED_STATES = Map.of(
         AppStates.KIND, "the Apps list's facts: titles (the app's, its host's, its addresses') and computed lines",
         SiteStates.SITE_KIND, "a site's TLS line and verdict, from the working certificates and the proxy",
-        SiteStates.ADDRESS_KIND, "an address's points-here and HTTPS lines, from the lookup's cached answer");
+        SiteStates.ADDRESS_KIND, "an address's points-here and HTTPS lines, from the lookup's cached answer",
+        GitConnectionHolds.KIND, "the codes of the Git connections a server holds copies of and their versions");
 
     /** The record each state kind of this module built from a record's values describes. */
     private static final Map<Identifier, Schema> DESCRIBED_STATES = Map.of(
