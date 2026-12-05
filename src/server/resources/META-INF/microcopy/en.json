@@ -21793,7 +21793,7 @@
   "mcp_tool_site_pause": {"text": "Takes an address's hostnames out of the route table (paused true), so visitors get the offline page, or puts them back (paused false); its settings stay as they are. Resuming is refused while another enabled address routes one of its hostnames, and the address serving this panel cannot be paused. An address already paused, or already online when resuming, is answered so and stays as it is. Answers what became of the address.", "scope": "hohenheim"},
   "mcp_code_site_pause": {"text": "The address to pause or resume (S20).", "scope": "hohenheim"},
   "mcp_site_paused": {"text": "True takes the address offline; false puts it back online.", "scope": "hohenheim"},
-  "mcp_tool_app_install_media_set": {"text": "Puts an ISO from its server in a virtual machine's drive, booted before its root disk, or takes every ISO out (remove true); the ISO files stay on the server. Each call puts one more ISO in a drive of its own, so an installer and its driver disc sit side by side; the same ISO twice is refused. Administrators only. Answers what became of the app.", "scope": "hohenheim"},
+  "mcp_tool_app_install_media_set": {"text": "Puts an ISO from its server in a virtual machine's drive, booted when its root disk holds nothing to boot (a Windows disc's 'Press any key' prompt is answered on the start that reaches it), or takes every ISO out (remove true); the ISO files stay on the server. Each call puts one more ISO in a drive of its own, so an installer and its driver disc sit side by side; the same ISO twice is refused. Administrators only. Answers what became of the app.", "scope": "hohenheim"},
   "mcp_code_app_install_media_set": {"text": "The virtual machine app whose drive to fill or empty (AP12).", "scope": "hohenheim"},
   "mcp_install_media_remove": {"text": "True takes every ISO out of the machine's drives; install_media is then left out.", "scope": "hohenheim"},
   "mcp_tool_app_webhook_set": {"text": "Registers the app's push webhook at the git provider its source is bound to, or brings it up to date, so a push starts a deploy. It needs a provider that registers webhooks and an address with a working HTTPS certificate; an app without a webhook secret gets one made and stored. Administrators only. Answers whether the webhook was created or brought up to date.", "scope": "hohenheim"},
@@ -24208,5 +24208,6 @@
   "device_model_unnamed": {"scope": "server_overview", "text": "{$ids} (no name known)"},
   "device_read_line_file": {"scope": "server_overview", "text": "{$kind}, {$model}. Held by: {$holder}"},
   "use_device_names": {"scope": "host_program", "text": "the names of its cards"},
-  "refused_device_names": {"scope": "host_program", "text": "Its cards are listed by their numbers alone"}
+  "refused_device_names": {"scope": "host_program", "text": "Its cards are listed by their numbers alone"},
+  "read_interface_addresses": {"scope": "instance_overview", "text": "{$interface}: {$addresses}"}
 }

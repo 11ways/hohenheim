@@ -89,6 +89,11 @@ final class InstanceConsoleSession {
     private @Nullable Runnable readinessAction;
     private boolean readinessMatched;
 
+    // Boot prompt state, guarded by `this`: armed on a start with install media in a drive (BootPrompt), let go once
+    // answered or given up on; while armed it holds an exclusive console, as an awaited readiness line does.
+    private @Nullable BootPrompt bootPrompt;
+    private @Nullable Runnable bootPromptAnswered;
+
     InstanceConsoleSession(int instanceId, @NonNull String scopeKey, @NonNull String handle,
                            ConsoleStreamSupport.@NonNull Console console,
                            boolean exclusive,
@@ -236,12 +241,14 @@ final class InstanceConsoleSession {
             return;
         }
         Runnable matched = null;
+        Runnable answer = null;
         synchronized (this) {
             this.ring.append(text);
             if (this.ring.length() > RING_CAP) {
                 this.ring.delete(0, this.ring.length() - RING_CAP);
             }
             matched = this.feedLines(text);
+            answer = this.bootPromptStanding();
         }
         for (Consumer<String> listener : this.listeners) {
             try {
@@ -252,6 +259,9 @@ final class InstanceConsoleSession {
         }
         if (matched != null) {
             matched.run();
+        }
+        if (answer != null) {
+            answer.run();
         }
         if (Now.millis() - this.lastFlushAt >= FLUSH_INTERVAL_MS) {
             this.persistLog();
@@ -365,6 +375,50 @@ final class InstanceConsoleSession {
     }
 
     /**
+     * Arms the boot prompt's answer: scans the output already seen, then every chunk after it; the key goes to the
+     * console at most once, while the prompt stands, and {@code answered} runs after it, off the arming or pump thread.
+     */
+    void armBootPrompt(@NonNull BootPrompt prompt, @NonNull Runnable answered) {
+        Runnable answer;
+        synchronized (this) {
+            this.bootPrompt = prompt;
+            this.bootPromptAnswered = answered;
+            answer = this.bootPromptStanding();
+        }
+        if (answer != null) {
+            answer.run();
+        }
+    }
+
+    /** @return the armed prompt's answer when the prompt stands at the end of the ring, once; null otherwise */
+    private @Nullable Runnable bootPromptStanding() {
+        BootPrompt prompt = this.bootPrompt;
+        Runnable answered = this.bootPromptAnswered;
+        if (prompt == null || answered == null || !prompt.standsAtEndOf(this.ring)) {
+            return null;
+        }
+        this.bootPrompt = null;
+        this.bootPromptAnswered = null;
+        return () -> {
+            try {
+                this.console.stream().writeStdin(prompt.answer().getBytes(StandardCharsets.UTF_8));
+            } catch (IOException | RuntimeException unwritten) {
+                Blast.log("CONSOLE: the boot prompt of instance", this.instanceId, "could not be answered:",
+                    unwritten.getMessage());
+            }
+            answered.run();
+        };
+    }
+
+    /** @return whether a boot prompt was still awaited, which it no longer is */
+    synchronized boolean stopAwaitingBootPrompt() {
+        boolean awaited = this.bootPrompt != null;
+        this.bootPrompt = null;
+        this.bootPromptAnswered = null;
+        return awaited;
+    }
+
+    /**
      * Subscribe a viewer: replays the ring, then live chunks -- under the ring lock, so
      * no chunk is lost or doubled between replay and subscription.
      *
@@ -388,14 +442,14 @@ final class InstanceConsoleSession {
     }
 
     /**
-     * Closes this session when its console is exclusive and nothing needs it: no viewer follows it and no readiness
-     * line is still awaited. A stop command does not hold it: the stop opens the console for itself. Atomic with
-     * {@link #subscribe}.
+     * Closes this session when its console is exclusive and nothing needs it: no viewer follows it, no readiness
+     * line and no boot prompt is still awaited. A stop command does not hold it: the stop opens the console for itself.
+     * Atomic with {@link #subscribe}.
      *
      * @return whether it closed
      */
     synchronized boolean releaseIfIdle() {
-        if (!this.exclusive || this.closedByHub || !this.listeners.isEmpty()
+        if (!this.exclusive || this.closedByHub || !this.listeners.isEmpty() || this.bootPrompt != null
                 || (this.readinessLine != null && !this.readinessMatched)) {
             return false;
         }

@@ -137,6 +137,7 @@ public final class InstanceConsoles {
     // Test seams: shrink the waits so a live test observes the negative halves.
     private static volatile long readinessTimeoutMs = READINESS_TIMEOUT_MS;
     private static volatile long flapWindowMs = FLAP_WINDOW_MS;
+    private static volatile @NonNull Duration bootPromptWindow = BootPrompt.WINDOW;
 
     private InstanceConsoles() {}
 
@@ -146,16 +147,23 @@ public final class InstanceConsoles {
         flapWindowMs = flapMs != null ? flapMs : FLAP_WINDOW_MS;
     }
 
+    /** Test seam: how long a start watches its console for a boot prompt; pass null to restore the default. */
+    public static void overrideBootPromptWindowForTest(@Nullable Duration window) {
+        bootPromptWindow = window != null ? window : BootPrompt.WINDOW;
+    }
+
     /**
      * What deploy must know after preparing the watch. {@code session} is null for a
      * DEFERRED attach (the driver refuses a console on a stopped workload): {@link #arm}
      * opens it after start and seeds the matcher from the driver's console backlog.
+     *
+     * @param bootPrompt the install disc's prompt this start answers, null when no install media sits in a drive
      */
     record Watch(@Nullable InstanceConsoleSession session, @Nullable String readinessLine,
                  @Nullable String stopCommand, @NonNull ConsoleStreamSupport support,
                  InstanceService.@NonNull Resolved resolved,
                  int serverId, @NonNull HostLeases leases, @Nullable Datasource datasource,
-                 @NonNull String instanceName) {
+                 @NonNull String instanceName, @Nullable BootPrompt bootPrompt) {
 
         /** The status deploy stamps: starting only when a readiness line will decide. */
         @NonNull String initialStatus() {
@@ -186,19 +194,23 @@ public final class InstanceConsoles {
         String stopCommand = WorkloadStop.of(row).command();
         boolean restartPolicy = InstanceModel.CRASH_RESTART
             .equals(row.get(InstanceModel.CRASH_POLICY));
-        if (readiness == null && stopCommand == null && !restartPolicy) {
+        // A start with install media in a drive watches for the disc's boot prompt (BootPrompt), wherever it can.
+        BootPrompt bootPrompt = resolved.runtime() instanceof ConsoleStreamSupport
+            ? BootPrompt.awaitedBy(instanceId) : null;
+        if (readiness == null && stopCommand == null && !restartPolicy && bootPrompt == null) {
             return null;
         }
         boolean exclusive = resolved.runtime() instanceof ConsoleStreamSupport streaming
             && streaming.consoleExclusive();
-        if (exclusive && readiness == null
+        if (exclusive && readiness == null && bootPrompt == null
                 || !(resolved.runtime() instanceof ConsoleStreamSupport) && readiness == null && stopCommand == null) {
             // AIDEV-NOTE: restart alone never demands a console: without a stream to watch, the status reconciler
             // catches the unobserved exit at sweep cadence and redeploys it. Only a template's console contract
             // (readiness line, stop command) cannot be honoured blind. Restart became the default on 2026-10-07.
-            // An EXCLUSIVE console (Incus) is held only while the readiness line is awaited: holding it keeps the
-            // VM's screen and the operator's own console out, Incus reports no exit status a console-observed exit
-            // could act on, and the stop command opens the console for itself when the stop comes (tryGracefulStop).
+            // An EXCLUSIVE console (Incus) is held only while the readiness line or the boot prompt is awaited:
+            // holding it keeps the VM's screen and the operator's own console out, Incus reports no exit status a
+            // console-observed exit could act on, and the stop command opens the console for itself when the stop
+            // comes (tryGracefulStop).
             return null;
         }
         if (!(resolved.runtime() instanceof ConsoleStreamSupport support)) {
@@ -209,14 +221,14 @@ public final class InstanceConsoles {
             // Incus shape: the attach happens in arm(), AFTER start; the gap between
             // start and attach is closed by seeding the driver's console backlog.
             return new Watch(null, readiness, stopCommand, support, resolved,
-                resolved.serverId(), leases, Db.currentOrDefault(), row.get(InstanceModel.NAME));
+                resolved.serverId(), leases, Db.currentOrDefault(), row.get(InstanceModel.NAME), bootPrompt);
         }
         // A fresh deploy is a fresh episode only insofar as the flap window has aged
         // out; rapid deploy-crash cycles stay throttled by design.
         InstanceConsoleSession session = open(support, resolved, instanceId, stopCommand,
             leases, Db.currentOrDefault());
         return new Watch(session, readiness, stopCommand, support, resolved,
-            resolved.serverId(), leases, Db.currentOrDefault(), row.get(InstanceModel.NAME));
+            resolved.serverId(), leases, Db.currentOrDefault(), row.get(InstanceModel.NAME), bootPrompt);
     }
 
     /**
@@ -235,6 +247,13 @@ public final class InstanceConsoles {
             try {
                 session = attachDeferred(watch, instanceId);
             } catch (Violations refused) {
+                if (watch.readinessLine() == null) {
+                    // Only the boot prompt wanted it: the start stands, and its operator answers the prompt on the
+                    // screen (a console someone else holds, an operator's own incus console).
+                    Blast.log("CONSOLE: instance", instanceId, "console not open to answer its boot prompt:",
+                        refused.getMessage());
+                    return;
+                }
                 // The deploy's own thread, under its claim: no later generation can exist yet.
                 stampIfStatus(watch.leases(), watch.serverId(), watch.instanceName(),
                     instanceId, () -> true, watch.initialStatus(), InstanceModel.STATUS_ERROR,
@@ -242,11 +261,38 @@ public final class InstanceConsoles {
                 throw refused;
             }
         }
+        BootPrompt bootPrompt = watch.bootPrompt();
+        if (bootPrompt != null) {
+            armBootPrompt(bootPrompt, instanceId, session);
+        }
         if (watch.readinessLine() == null) {
             return;
         }
         armReadiness(watch, instanceId, session);
         new ReadinessWatch(watch, instanceId, session, readinessTimeoutMs).start();
+    }
+
+    /**
+     * Answers the install disc's boot prompt once it stands on the console, then lets an exclusive console go for the
+     * screen; past {@link BootPrompt#WINDOW} without it (the root disk booted its own system) it is let go all the
+     * same.
+     */
+    private static void armBootPrompt(@NonNull BootPrompt prompt, int instanceId,
+                                      @NonNull InstanceConsoleSession session) {
+        session.armBootPrompt(prompt, () -> {
+            Blast.log("CONSOLE: instance", instanceId, "answered its install disc's boot prompt");
+            releaseIfIdle(session);
+        });
+        try {
+            PUMPS.get().schedule(() -> {
+                if (session.stopAwaitingBootPrompt()) {
+                    Blast.log("CONSOLE: instance", instanceId, "showed no install disc prompt; its console is let go");
+                    releaseIfIdle(session);
+                }
+            }, bootPromptWindow.toMillis());
+        } catch (IllegalStateException stopped) {
+            // The runtime stopped: its stop closes every session, this one included.
+        }
     }
 
     /**

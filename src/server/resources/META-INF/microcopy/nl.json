@@ -21793,7 +21793,7 @@
   "mcp_tool_site_pause": {"text": "Haalt de hostnamen van een adres uit de routetabel (paused true), zodat bezoekers de offlinepagina krijgen, of zet ze terug (paused false); zijn instellingen blijven zoals ze zijn. Hervatten wordt geweigerd zolang een ander ingeschakeld adres een van zijn hostnamen routeert, en het adres dat dit paneel bedient kan niet gepauzeerd worden. Een adres dat al gepauzeerd is, of al online bij hervatten, krijgt dat als antwoord en blijft zoals het is. Antwoordt wat er van het adres werd.", "scope": "hohenheim"},
   "mcp_code_site_pause": {"text": "Het adres om te pauzeren of te hervatten (S20).", "scope": "hohenheim"},
   "mcp_site_paused": {"text": "True haalt het adres offline; false zet het terug online.", "scope": "hohenheim"},
-  "mcp_tool_app_install_media_set": {"text": "Zet een ISO van haar server in een station van een virtuele machine, opgestart voor haar hoofdschijf, of haalt elke ISO eruit (remove true); de ISO-bestanden blijven op de server. Elke aanroep zet nog een ISO in een eigen station, zodat een installatieprogramma en zijn stuurprogrammaschijf naast elkaar zitten; dezelfde ISO twee keer wordt geweigerd. Alleen voor beheerders. Antwoordt wat er van de app werd.", "scope": "hohenheim"},
+  "mcp_tool_app_install_media_set": {"text": "Zet een ISO van haar server in een station van een virtuele machine, opgestart wanneer haar hoofdschijf niets heeft om op te starten (de vraag 'Press any key' van een Windows-schijf wordt beantwoord bij de start die ze bereikt), of haalt elke ISO eruit (remove true); de ISO-bestanden blijven op de server. Elke aanroep zet nog een ISO in een eigen station, zodat een installatieprogramma en zijn stuurprogrammaschijf naast elkaar zitten; dezelfde ISO twee keer wordt geweigerd. Alleen voor beheerders. Antwoordt wat er van de app werd.", "scope": "hohenheim"},
   "mcp_code_app_install_media_set": {"text": "De virtuele-machineapp waarvan het station gevuld of geleegd wordt (AP12).", "scope": "hohenheim"},
   "mcp_install_media_remove": {"text": "True haalt elke ISO uit de stations van de machine; install_media wordt dan weggelaten.", "scope": "hohenheim"},
   "mcp_tool_app_webhook_set": {"text": "Registreert de push-webhook van de app bij de git-provider waaraan haar bron gekoppeld is, of werkt hem bij, zodat een push een deploy start. Het vraagt een provider die webhooks registreert en een siteadres met een werkend HTTPS-certificaat; een app zonder webhookgeheim krijgt er een gemaakt en bewaard. Alleen voor beheerders. Antwoordt of de webhook gemaakt of bijgewerkt werd.", "scope": "hohenheim"},
@@ -24208,5 +24208,6 @@
   "device_model_unnamed": {"scope": "server_overview", "text": "{$ids} (naam onbekend)"},
   "device_read_line_file": {"scope": "server_overview", "text": "{$kind}, {$model}. In handen van: {$holder}"},
   "use_device_names": {"scope": "host_program", "text": "de namen van zijn kaarten"},
-  "refused_device_names": {"scope": "host_program", "text": "Zijn kaarten staan er alleen met hun nummers"}
+  "refused_device_names": {"scope": "host_program", "text": "Zijn kaarten staan er alleen met hun nummers"},
+  "read_interface_addresses": {"scope": "instance_overview", "text": "{$interface}: {$addresses}"}
 }

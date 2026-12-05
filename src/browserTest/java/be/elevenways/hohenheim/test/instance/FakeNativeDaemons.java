@@ -18,6 +18,7 @@ import be.elevenways.hohenheim.server.instance.RuntimeImages;
 import be.elevenways.hohenheim.server.runtime.ConsoleStream;
 import be.elevenways.hohenheim.server.runtime.ConsoleStreamSupport;
 import be.elevenways.hohenheim.server.runtime.DeviceAttachSupport;
+import be.elevenways.hohenheim.server.runtime.GuestAddressSupport;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.FileStagingSupport;
 import be.elevenways.hohenheim.server.runtime.Egress;
@@ -302,6 +303,10 @@ public final class FakeNativeDaemons {
     /** handle -> what the one-shot console tail answers. */
     public static final Map<String, String> TAILS = new ConcurrentHashMap<>();
 
+    /** handle -> the interfaces the daemon reports for the running guest, as a lease or a guest agent gave them. */
+    public static final Map<String, List<GuestAddressSupport.GuestInterface>> GUEST_INTERFACES =
+        new ConcurrentHashMap<>();
+
     /** handle -> the grace the newest stop of that workload gave it, in seconds. */
     static final Map<String, Integer> STOP_GRACES = new ConcurrentHashMap<>();
 
@@ -490,6 +495,7 @@ public final class FakeNativeDaemons {
         STATS_FAILS.clear();
         TAIL_FAILS.clear();
         TAILS.clear();
+        GUEST_INTERFACES.clear();
         CONSOLE_ANSWERS.clear();
         exclusiveConsoles = false;
         deferredConsoles = false;
@@ -639,7 +645,7 @@ public final class FakeNativeDaemons {
     static final class FakeNativeRuntime
             implements InstanceRuntime, NativeSnapshotSupport, StatsStreamSupport,
                        ConsoleStreamSupport, InstallSupport, AppUpdateSupport, DeviceAttachSupport,
-                       FileStagingSupport {
+                       FileStagingSupport, GuestAddressSupport {
 
         private final Map<String, FakeWorkload> daemon;
         /** The host's volume store: data disks live here, beside the Docker-tier named volumes. */
@@ -1303,6 +1309,11 @@ public final class FakeNativeDaemons {
                 return "";
             }
             return TAILS.getOrDefault(handle, "");
+        }
+
+        @Override
+        public @NonNull List<GuestInterface> guestAddresses(@NonNull String handle, long timeoutMs) throws IOException {
+            return require(handle).running ? GUEST_INTERFACES.getOrDefault(handle, List.of()) : List.of();
         }
 
         @Override

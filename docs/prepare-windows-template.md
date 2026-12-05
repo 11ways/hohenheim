@@ -44,10 +44,16 @@ did not fit daystrom's disk and is repeated on the machine that reported the gap
    its own (`cdrom`, `cdrom2`); the same ISO twice is refused. The app's read names what sits in each
    drive. The root disk keeps the higher boot priority, so the installer is no longer entered once
    Windows made the disk bootable.
-4. Start it and install on its Screen tab. Setup reads the ISO from the USB optical drive and sees the
-   NVMe disk without any driver; the pointer is a USB tablet, so a click lands where it is aimed. The
-   network card stays virtio: load NetKVM from the driver disc (`NetKVM\w11\amd64`) when Setup asks for
-   a network, or go on without one.
+4. Start it and install on its Screen tab. You do not have to press a key or open the firmware's boot
+   manager: the disc's "Press any key to boot from CD or DVD" prompt gives you about 3 seconds, and
+   Hohenheim answers it on the machine's serial console on the start that reaches it (only while the
+   prompt stands, and only on a start with install media in a drive; a disk that boots its own system
+   never shows the prompt). For the seconds it watches for the prompt (at most a minute) the Screen tab
+   may read "held"; reconnect once the installer shows. Setup reads the ISO from the USB optical drive
+   and sees the NVMe disk without any driver; the pointer is a USB tablet, so a click lands where it is
+   aimed. The network card stays virtio: load NetKVM from the driver disc (`NetKVM\w11\amd64`) when
+   Setup asks for a network, or go on without one. Once it runs, the app's read and its page name its
+   address (from its network's lease while no guest agent runs in it).
 5. Once Windows runs, run `virtio-win-guest-tools.exe` from the driver disc: it installs the storage,
    network, input and display drivers.
 6. Then switch `guest_drivers` to `virtio` and take the ISOs out (`app_install_media_set remove`). The
@@ -65,6 +71,16 @@ only turns a virtio input on once the guest's driver does; Windows Setup therefo
 relative PS/2 mouse, whose moves Windows accelerates, and clicks on the screen land hundreds of pixels
 off. `guest_drivers=standard` adds a USB tablet (`raw.qemu.conf`), an absolute pointer every system
 drives.
+
+The installer's prompt, measured on daystrom 2026-12-05 (Incus 7.3, an empty NVMe root disk with boot
+priority 10, the El Torito EFI image of Microsoft's Windows Server 2025 evaluation ISO, the same
+`cdboot.efi` every Windows ISO boots through, on a USB drive with priority 5): the firmware fails the
+root disk ("Not Found"), starts the disc, and `cdboot.efi` prints "Press any key to boot from CD or DVD"
+on the serial console (`incus console`) 3 s after start, one dot every half second, and gives up 3 s
+later ("Time out", then PXE over IPv4): that is the "No bootable option or device" an operator met. A
+space written to the serial console while the dots run, even 2 s into them, is taken: the boot loader
+goes on loading from the disc. An agentless VM's `/1.0/instances/NAME/state` carries the address its
+managed network leased it (`incus list` reads the same state), which is what the read and the page show.
 
 Everything below was executed on `daystrom` (Arch, incus 7.3, 3 vCPU, 3907 MB RAM,
 40 GiB btrfs pool) on 2026-08-06 and produced a working, generalized Windows Server

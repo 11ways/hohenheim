@@ -3,9 +3,8 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.instance.GuestNetworkMode;
 import be.elevenways.hohenheim.model.InstanceModel;
-import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.GuestAddresses;
 import be.elevenways.hohenheim.server.runtime.GuestAddressSupport;
-import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.MessageResolver;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -24,18 +23,15 @@ import java.util.List;
  * the guest holds, as its host's daemon reports them; for a mode reached on the guest's own address, its "Connect to"
  * card naming that address.
  *
- * AIDEV-NOTE: the one daemon read this overview makes, bounded by {@link #READ_TIMEOUT_MS} and only for a running
- * machine: a guest's DHCP addresses are stored nowhere, and a machine page without its address is what a Proxmox
- * user leaves the page over. Both cards draw from that ONE read. An unreachable host says so in words; the daemon's
- * own text stays out (the card renders on /manage too).
+ * AIDEV-NOTE: the one daemon read this overview makes ({@link GuestAddresses}, the read the app's read shares), bounded
+ * and only for a running machine: a guest's DHCP addresses are stored nowhere, and a machine page without its address
+ * is what a Proxmox user leaves the page over. Both cards draw from that ONE read. An unreachable host says so in
+ * words; the daemon's own text stays out (the card renders on /manage too).
  *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 final class InstanceNetwork {
-
-    /** How long the overview waits for the host; past it the card says the host did not answer. */
-    static final long READ_TIMEOUT_MS = 3_000;
 
     private InstanceNetwork() {
     }
@@ -49,7 +45,7 @@ final class InstanceNetwork {
     static @NonNull List<WidgetInstance> cards(@NonNull Row instance, boolean publishesPorts,
                                                @NonNull LocaleChain locales, @Nullable MessageResolver resolver) {
         GuestNetworkMode mode = modeOf(instance);
-        Addresses read = addressesOf(instance);
+        GuestAddresses.Reading read = GuestAddresses.of(instance);
         List<WidgetFact> facts = new ArrayList<>();
         facts.add(WidgetFact.of(text("network_mode", locales, resolver), mode.label().resolve(locales, resolver)));
         facts.add(WidgetFact.of(text("network_reach", locales, resolver),
@@ -69,52 +65,22 @@ final class InstanceNetwork {
         return GuestNetworkMode.of(InstanceModel.settingsOf(instance));
     }
 
-    /**
-     * What the one read found: the guest's interfaces, or the key saying why there are none to show.
-     *
-     * @param missing null when {@code interfaces} is the answer
-     */
-    private record Addresses(@NonNull List<GuestAddressSupport.GuestInterface> interfaces, @Nullable String missing) {
-    }
-
-    private static @NonNull Addresses addressesOf(@NonNull Row instance) {
-        if (!InstanceModel.STATUS_RUNNING.equals(instance.get(InstanceModel.STATUS))) {
-            return new Addresses(List.of(), "network_not_running");
-        }
-        try {
-            InstanceService.Resolved resolved = new InstanceService().resolve(instance.get(InstanceModel.ID));
-            if (!(resolved.runtime() instanceof GuestAddressSupport support)) {
-                return new Addresses(List.of(), null);
-            }
-            return new Addresses(support.guestAddresses(resolved.spec().handle(), READ_TIMEOUT_MS), null);
-        } catch (Exception unreadable) {
-            Blast.log("NETWORK CARD: addresses of instance", instance.get(InstanceModel.ID), "unreadable:",
-                unreadable.getMessage());
-            return new Addresses(List.of(), "network_unreachable");
-        }
-    }
-
-    private static @NonNull List<WidgetFact> addressFacts(@NonNull Addresses read, @NonNull LocaleChain locales,
+    private static @NonNull List<WidgetFact> addressFacts(GuestAddresses.@NonNull Reading read,
+                                                          @NonNull LocaleChain locales,
                                                           @Nullable MessageResolver resolver) {
         String addresses = text("network_addresses", locales, resolver);
-        if (read.missing() != null) {
-            return List.of(WidgetFact.of(addresses, text(read.missing(), locales, resolver)));
-        }
         List<WidgetFact> facts = new ArrayList<>();
-        for (GuestAddressSupport.GuestInterface nic : read.interfaces()) {
-            Microcopy name = nic.network().isEmpty()
-                ? Microcopy.literal(nic.name())
-                : HohenheimMicrocopy.INSTANCE_OVERVIEW.of("network_interface").withArg("name", nic.name())
-                    .withArg("network", nic.network());
-            facts.add(WidgetFact.of(name.resolve(locales, resolver), nic.addresses().isEmpty()
-                ? text("network_no_address", locales, resolver) : String.join(", ", nic.addresses())));
+        for (GuestAddresses.Line line : GuestAddresses.lines(read)) {
+            Microcopy name = line.name();
+            facts.add(WidgetFact.of(name == null ? addresses : name.resolve(locales, resolver),
+                line.value().resolve(locales, resolver)));
         }
-        return facts.isEmpty() ? List.of(WidgetFact.of(addresses, text("network_no_address", locales, resolver)))
-            : facts;
+        return facts;
     }
 
     /** The "Connect to" facts of a guest reached on its own address: its lead, then its main NIC's addresses. */
-    private static @NonNull List<WidgetFact> connectFacts(@NonNull Addresses read, @NonNull LocaleChain locales,
+    private static @NonNull List<WidgetFact> connectFacts(GuestAddresses.@NonNull Reading read,
+                                                          @NonNull LocaleChain locales,
                                                           @Nullable MessageResolver resolver) {
         List<String> own = new ArrayList<>();
         for (GuestAddressSupport.GuestInterface nic : read.interfaces()) {
@@ -122,7 +88,8 @@ final class InstanceNetwork {
                 own.addAll(nic.addresses());
             }
         }
-        String value = read.missing() != null ? text(read.missing(), locales, resolver)
+        String missing = read.missing();
+        String value = missing != null ? text(missing, locales, resolver)
             : own.isEmpty() ? text("network_no_address", locales, resolver) : String.join(", ", own);
         return List.of(WidgetFact.of(text("connect_lan", locales, resolver), value));
     }

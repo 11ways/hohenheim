@@ -120,6 +120,9 @@ public final class InstanceOperationHandlers {
     /** The read lines saying what an app imported from a Proxmox backup took over from it and what not. */
     public static final String FROM_BACKUP = "from the backup";
 
+    /** The read line naming a running guest's addresses, as its server knows them now. */
+    public static final String ADDRESSES_LINE = "addresses";
+
     /**
      * The deploy trigger per surface: the trigger decides {@link DeployStartPolicy}, so a surface missing here fails
      * closed rather than guessing. The admin's placed instance actions ({@code InstanceActions}) are a person's
@@ -374,6 +377,15 @@ public final class InstanceOperationHandlers {
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
             volumeLines(apps, access).forEach((key, more) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));
+            // Its address, as its server knows it now (GuestAddresses, the read its page's Network card makes), for a
+            // running guest that is reached on its own address.
+            for (Row app : apps) {
+                if (InstanceModel.STATUS_RUNNING.equals(app.get(InstanceModel.STATUS)) && GuestAddresses.readable(app)) {
+                    lines.computeIfAbsent(String.valueOf((Object) app.get(InstanceModel.ID)),
+                        nothing -> new ArrayList<>()).add(new RecordReadLines.Line(ADDRESSES_LINE,
+                            access.text(GuestAddresses.said(GuestAddresses.of(app)))));
+                }
+            }
             // The devices of its server it holds, each by its code with its state, to whoever reads the app.
             HostDevices.appLines(apps, access).forEach((key, more) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));

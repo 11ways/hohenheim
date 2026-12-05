@@ -11,6 +11,7 @@ import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.task.ScheduleDeclaration;
 import be.elevenways.zenit.common.task.ScheduledTask;
 import be.elevenways.zenit.common.task.TaskContext;
+import be.elevenways.zenit.common.task.TaskStart;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.util.List;
@@ -65,10 +66,24 @@ public class ReconcileInstanceStatus extends ScheduledTask {
         // AIDEV-NOTE: boot AND cron since R12/R13 P11: after a reboot every record still claims what it ran, and the
         // crash policy's restart is this sweep's correction, so its first run is the first thing after start, never
         // the next two-minute tick; until it judged a record, that record's reads say it is coming back
-        // (InstanceStatusReconciler.comingBack).
+        // (InstanceStatusReconciler.comingBack). The boot run alone is not enough (W2, 2026-12-05): the task service
+        // shares one boot run among the starts of its boot window (zenit tasks.boot_claim_window_seconds, 300 s), and a
+        // deploy starts Hohenheim twice within seconds (daystrom: 21:35:37 and 21:35:58), so the second start's boot
+        // run is left out and the app read "coming back" until the next tick. Every start asks its own run
+        // (askAfterStart), which joins a boot run under way.
         return HohenheimRoles.schedulesWhen(
             List.of(ScheduleDeclaration.bootAndCron("*/2 * * * *")),
             HohenheimRoles.Role.INSTANCES);
+    }
+
+    /**
+     * This process's own first judgement of every record, asked by its start (ServerMain's instance recovery): a run
+     * started now, off the schedule, which no other start's boot run stands in for.
+     *
+     * @return what the task service answered; UNAVAILABLE where this node runs no instances or the type is paused
+     */
+    public static @NonNull TaskStart askAfterStart() {
+        return OffScheduleRuns.start(ID, "as this start's first judgement of every app");
     }
 
     @Override

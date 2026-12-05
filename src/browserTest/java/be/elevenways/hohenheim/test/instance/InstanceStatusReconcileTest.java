@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.model.StackServiceModel;
 import be.elevenways.hohenheim.server.cms.InstanceParts;
+import be.elevenways.hohenheim.server.instance.InstanceOperationHandlers;
 import be.elevenways.hohenheim.server.instance.ServerStarts;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.time.Pace;
@@ -32,6 +33,7 @@ import be.elevenways.hohenheim.server.database.DatabaseEngines;
 import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler;
 import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler.Verdict;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
+import be.elevenways.hohenheim.server.runtime.GuestAddressSupport;
 import be.elevenways.hohenheim.server.stack.StackInstances;
 import be.elevenways.hohenheim.server.stack.StackServiceKind;
 import be.elevenways.hohenheim.server.task.ReconcileInstanceStatus;
@@ -44,6 +46,11 @@ import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.task.ScheduleDeclaration;
 import be.elevenways.zenit.common.task.ScheduleKind;
+import be.elevenways.zenit.common.task.TaskStart;
+import be.elevenways.zenit.common.task.orm.SystemTaskModel;
+import be.elevenways.zenit.server.task.TaskRuntime;
+import be.elevenways.zenit.server.task.TaskSchedule;
+import be.elevenways.zenit.server.task.TaskService;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -435,7 +442,12 @@ class InstanceStatusReconcileTest {
     /**
      * The host-reboot case for {@code crash_policy restart}: while the host is down the sweep cannot ask and moves
      * nothing, and once it answers again the workload the reboot stopped is corrected and redeployed, never left
-     * in {@code error}. Devbox (2026-09-27) stayed down because its policy was {@code none} at the time.
+     * in {@code error}; after a Hohenheim start it reads coming back only until that start judged it, whose own run no
+     * other start's boot run stands in for, and its read names its address. Devbox (2026-09-27) stayed down because its
+     * policy was {@code none} at the time.
+     *
+     * AIDEV-NOTE: steps 7 and 8 run the task service and opt the reconcile task in (a test lane holds every type), so
+     * its two-minute tick may run there too; they read through the task service's own runs.
      */
     @Test
     void aRestartPolicyWorkloadComesBackOnceItsRebootedHostAnswersAgain() {
@@ -507,6 +519,60 @@ class InstanceStatusReconcileTest {
             //    fallback cron only.
             assertThat(new ReconcileInstanceStatus().schedules()).extracting(ScheduleDeclaration::kind)
                 .as("step 6: THE ASSERTION, it fires at boot").contains(ScheduleKind.BOOT_AND_CRON);
+
+            // 7. A deploy starts Hohenheim twice within seconds (daystrom 2026-12-05: 21:35:37 and 21:35:58), so the
+            //    second start's boot run falls in the task service's shared boot window and is left out: the app,
+            //    unjudged by this start, stays coming back. Red before W2: until the next two-minute tick. The task
+            //    service runs here as a start's does (a test lane holds every type until it is opted in; the opt-in
+            //    fires its own boot run, settled first).
+            boolean ours = !TaskRuntime.isRunning();
+            TaskService tasks = TaskRuntime.start(datasource);
+            AutoCloseable optedIn = tasks.isPaused(ReconcileInstanceStatus.ID)
+                ? TaskRuntime.optIn(ReconcileInstanceStatus.ID) : () -> { };
+            try {
+                assertThat(tasks.awaitIdle(Duration.ofSeconds(30))).as("step 7: the opt-in's run settled").isTrue();
+                Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(id))
+                    .assign(InstanceModel.STATUS_OBSERVED_AT, before).assign(InstanceModel.UPDATED_AT, before)
+                    .assign(InstanceModel.STARTED_AT, before).updateAll();
+                TaskSchedule schedule = tasks.schedulesForType(ReconcileInstanceStatus.ID.toString()).getFirst();
+                tasks.taskModel().find().where(SystemTaskModel.ID.eq(schedule.scheduleRow().get(SystemTaskModel.ID)))
+                    .assign(SystemTaskModel.LAST_BOOT_FIRED_AT, Now.instant()).updateAll();
+                schedule.fireBootNow();
+                assertThat(tasks.awaitIdle(Duration.ofSeconds(30))).as("step 7: the tasks settle").isTrue();
+                assertThat(InstanceStatusReconciler.comingBack(Models.get(InstanceModel.class).findById(id)))
+                    .as("step 7: the shared boot run was left out").isTrue();
+
+                // 8. This start asks its own judgement (its instance recovery, ServerMain): it runs whatever the boot
+                //    window says, and the app that never stopped reads running in seconds. STARTED, or RUNNING when
+                //    the two-minute tick happened to start one this joins.
+                assertThat(ReconcileInstanceStatus.askAfterStart()).as("step 8: this start's own run")
+                    .isIn(TaskStart.STARTED, TaskStart.RUNNING);
+                assertThat(tasks.awaitIdle(Duration.ofSeconds(30))).as("step 8: the run ended").isTrue();
+                assertThat(McpCalls.readLines(InstanceModel.MODEL_ID, id, TenantConduits.operator())
+                    .get(InstanceModel.STATUS.getName())).as("step 8: THE ASSERTION, it reads running")
+                    .isEqualTo(InstanceModel.STATUS_RUNNING);
+            } finally {
+                try {
+                    optedIn.close();
+                } catch (Exception unclosed) {
+                    throw new IllegalStateException(unclosed);
+                }
+                if (ours) {
+                    TaskRuntime.stop();
+                }
+            }
+
+            // 9. Its read names its address as its server knows it (a lease of its network: AP438 on lambik had no
+            //    guest agent), the read its page's Network card makes (GuestAddresses). Red before W2: no address.
+            FakeNativeDaemons.GUEST_INTERFACES.put(handle, List.of(new GuestAddressSupport.GuestInterface("eth0",
+                "incusbr0", List.of("10.151.239.212"), true)));
+            try {
+                assertThat(McpCalls.readLines(InstanceModel.MODEL_ID, id, TenantConduits.operator())
+                    .get(InstanceOperationHandlers.ADDRESSES_LINE)).as("step 9: THE ASSERTION, its address")
+                    .isEqualTo("eth0 on incusbr0: 10.151.239.212");
+            } finally {
+                FakeNativeDaemons.GUEST_INTERFACES.remove(handle);
+            }
         });
     }
 

@@ -59,8 +59,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * A VM's screen through the real console page, the real screen socket and the real SPICE path (Pepperglass against
  * a scripted SPICE server standing in for the VM): the viewer sees the screen and drives it, a second viewer only
- * watches until control is handed over, and a viewer whose grant is revoked loses the view; the socket admits exactly
- * the screen mode's audience; and through a faked Incus daemon, one console operation serves a VM's viewers up to the
+ * watches until control is handed over, a viewer whose grant is revoked loses the view, and a view whose console
+ * dropped comes back on Reconnect; the socket admits exactly the screen mode's audience; and through a faked Incus
+ * daemon, one console operation serves a VM's viewers up to the
  * cap and ends with the last of them or with a source that failed.
  *
  * @author Jelle De Loecker
@@ -149,6 +150,22 @@ class VmScreenJourneyTest extends HohenheimTestBase {
                 List.of(SCREEN, ScreenStatus.ACCESS_REVOKED.token()),
                 new Page.WaitForFunctionOptions().setTimeout(WAIT.toMillis()));
             awaitRole(page, "watcher");
+
+            // 6. The VM's console drops, as Hohenheim's restart drops it (its SPICE link ends): her view says so and
+            //    offers Reconnect, which, once the console is there again, draws the screen and gives her control
+            //    without reloading the page. (W2: "Reconnect did nothing until the page was reloaded".)
+            spice.close();
+            page.waitForFunction("selector => document.querySelector(selector)?.hasAttribute('data-screen-reconnect')",
+                SCREEN, new Page.WaitForFunctionOptions().setTimeout(WAIT.toMillis()));
+            try (ScriptedSpiceServer again = this.spice()) {
+                VmSpice.SEAM.install((serverName, handle, takeOver) -> VmSpice.Link.direct(
+                    SessionOptions.builder("127.0.0.1", again.port())));
+                page.evaluate("selector => document.querySelector(selector).getContext('2d')"
+                    + ".clearRect(0, 0, 8, 8)", SCREEN + " .pl-framebuffer-surface > canvas");
+                page.locator("hh-vm-screen .hh-vm-screen-reconnect").click();
+                awaitRole(page, "controller");
+                awaitGreen(page, "step 6: THE ASSERTION, Reconnect draws the VM's screen again");
+            }
         } finally {
             if (tenantContext != null) {
                 tenantContext.close();

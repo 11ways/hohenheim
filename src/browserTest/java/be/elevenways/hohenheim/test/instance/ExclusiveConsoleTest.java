@@ -4,8 +4,10 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.instance.ReadinessKind;
+import be.elevenways.hohenheim.model.InstanceDeviceModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
+import be.elevenways.hohenheim.server.instance.BootPrompt;
 import be.elevenways.hohenheim.server.instance.InstanceConsoles;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.protoblast.testsupport.time.Poll;
@@ -27,8 +29,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * An exclusive console (Incus admits one per instance, serial and VGA alike) is held only while something needs it:
  * a restart policy alone opens no watch on it, a viewer's session ends with its last viewer, a command sent with
- * nobody watching closes the console behind it, a readiness watch lets it go once the line is seen, and a stop command
- * opens it only for the stop, so the VM's screen and the operator's own console are not kept out.
+ * nobody watching closes the console behind it, a readiness watch lets it go once the line is seen, a stop command
+ * opens it only for the stop, and a start with install media in a drive watches it only for the disc's boot prompt,
+ * so the VM's screen and the operator's own console are not kept out.
  *
  * @author Jelle De Loecker
  * @since 0.2.0
@@ -161,6 +164,65 @@ class ExclusiveConsoleTest {
             Poll.until("step 2: the line on the second boot is seen, and the console let go", Duration.ofSeconds(10),
                 () -> InstanceModel.STATUS_RUNNING.equals(status(rebooting)) && after.isClosed());
         });
+    }
+
+    @Test
+    void aStartWithInstallMediaAnswersTheDiscsBootPromptOnceAndLetsTheConsoleGo() {
+        FakeNativeDaemons.exclusiveConsoles = true;
+        FakeNativeDaemons.deferredConsoles = true;
+        InstanceConsoles.overrideBootPromptWindowForTest(Duration.ofMillis(500));
+        try {
+            Db.run(datasource, () -> {
+                // 1. A machine with Windows install media in its drive starts: the console is watched for the disc's
+                //    prompt, nothing is typed yet, and the start says running (a prompt is no readiness line).
+                int instanceId = instanceRecord("boot-prompt");
+                Row drive = Models.get(InstanceDeviceModel.class).createEmptyRow();
+                drive.set(InstanceDeviceModel.INSTANCE_ID, instanceId);
+                drive.set(InstanceDeviceModel.TYPE, InstanceDeviceModel.TYPE_CDROM);
+                drive.set(InstanceDeviceModel.NAME, "cdrom");
+                drive.set(InstanceDeviceModel.SOURCE_MEDIA, "win11.iso");
+                Models.get(InstanceDeviceModel.class).save(drive);
+                new InstanceService().deploy(instanceId);
+                String handle = FakeNativeDaemons.handleOf(instanceId);
+                FakeNativeDaemons.ScriptedStream first = FakeNativeDaemons.CONSOLE_STREAMS.get(handle);
+                assertThat(first).as("step 1: the start watches the console for the prompt").isNotNull();
+                assertThat(first.stdinWrites()).as("step 1: nothing typed before the prompt").isEmpty();
+                assertThat(status(instanceId)).as("step 1: running").isEqualTo(InstanceModel.STATUS_RUNNING);
+
+                // 2. The firmware finds nothing on the empty root disk and reaches the disc, whose boot loader stands on
+                //    its prompt (the bytes daystrom's serial console showed, escapes included): one key answers it, and
+                //    the console is let go for the screen.
+                first.push("BdsDxe: failed to load Boot0003 \"UEFI QEMU NVMe Ctrl incus_root 1\": Not Found\r\n"
+                    + "BdsDxe: starting Boot0002 \"UEFI QEMU QEMU USB HARDDRIVE\"\r\n\u001b[2J\u001b[001;001H"
+                    + BootPrompt.WINDOWS_DISC.text());
+                first.push(".");
+                Poll.until("step 2: the prompt answered, and the console let go", Duration.ofSeconds(10),
+                    first::isClosed);
+                assertThat(first.stdinWrites()).as("step 2: THE ASSERTION, one key, once")
+                    .containsExactly(BootPrompt.WINDOWS_DISC.answer());
+                assertThat(InstanceConsoles.peek(instanceId)).as("step 2: the hub holds no session").isNull();
+
+                // 3. A start whose firmware is already past the prompt when the console opens (its log says the wait
+                //    timed out): no key goes in, and once the window passed without a prompt the console is let go.
+                FakeNativeDaemons.TAILS.put(handle, BootPrompt.WINDOWS_DISC.text() + "......\u001b[2J\u001b[001;001H"
+                    + "BdsDxe: failed to start Boot0002: Time out\r\n\r\n>>Start PXE over IPv4.");
+                new InstanceService().deploy(instanceId);
+                FakeNativeDaemons.ScriptedStream past = FakeNativeDaemons.CONSOLE_STREAMS.get(handle);
+                assertThat(past).as("step 3: a console of its own").isNotSameAs(first);
+                Poll.until("step 3: no prompt within the window, the console let go", Duration.ofSeconds(10),
+                    past::isClosed);
+                assertThat(past.stdinWrites()).as("step 3: THE ASSERTION, no key behind a prompt that is gone")
+                    .isEmpty();
+
+                // 4. The media taken out, a start opens no console at all: the restart policy alone needs none.
+                Models.get(InstanceDeviceModel.class).delete(drive.get(InstanceDeviceModel.ID));
+                new InstanceService().deploy(instanceId);
+                assertThat(FakeNativeDaemons.CONSOLE_STREAMS.get(handle)).as("step 4: no console opened")
+                    .isSameAs(past);
+            });
+        } finally {
+            InstanceConsoles.overrideBootPromptWindowForTest(null);
+        }
     }
 
     private static String status(int instanceId) {

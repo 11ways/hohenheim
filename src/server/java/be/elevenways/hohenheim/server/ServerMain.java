@@ -34,6 +34,7 @@ import be.elevenways.hohenheim.server.spamservice.SpamserviceApp;
 import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
 import be.elevenways.hohenheim.server.stack.StackInstances;
 import be.elevenways.hohenheim.server.stack.StackRuntime;
+import be.elevenways.hohenheim.server.task.ReconcileInstanceStatus;
 import be.elevenways.hohenheim.server.task.ServerHeartbeats;
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
 import be.elevenways.protoblast.common.Blast;
@@ -300,6 +301,9 @@ public class ServerMain {
         // (landed there: taken out of service here; not: here again), an arrival half landed here is taken back, and
         // the move staging an earlier process left is swept. Asks the master: off the boot thread.
         recover(AppMoves::recoverInterrupted);
+        // This start's own first judgement of every app, so an app that never stopped reads running in seconds: the
+        // task's boot run is shared with a start moments before (a deploy starts twice) and may be left out.
+        recover(ReconcileInstanceStatus::askAfterStart);
     }
 
     private static void recoverReleases() {
