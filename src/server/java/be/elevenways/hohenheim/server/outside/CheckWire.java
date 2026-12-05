@@ -5,6 +5,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -33,29 +34,68 @@ public final class CheckWire {
     public static @NonNull List<Map<String, Object>> targets(@NonNull List<CheckTarget> targets) {
         List<Map<String, Object>> sent = new ArrayList<>(targets.size());
         for (CheckTarget target : targets) {
-            Map<String, Object> one = new LinkedHashMap<>();
-            one.put("key", target.key());
-            one.put("kind", target.kind());
-            one.put("name", target.name());
-            one.put("address", target.address());
-            one.put("port", target.port());
-            one.put("expected_status", target.expectedStatus());
-            one.put("word", target.word());
-            one.put("method", target.method());
-            one.put("expected_address", target.expectedAddress());
-            one.put("slow_millis", target.slowMillis());
-            one.put("owner", target.owner());
-            one.put("owner_addresses", target.ownerAddresses());
+            sent.add(target(target));
+        }
+        return sent;
+    }
+
+    /**
+     * @return the asks as the body's {@code ask} list: each target with its {@code turn} (the one family it is asked
+     *         over first and alone) or its {@code families} (the only ones it is asked over); neither asks every family
+     */
+    static @NonNull List<Map<String, Object>> asks(@NonNull List<CheckRounds.Ask> asks) {
+        List<Map<String, Object>> sent = new ArrayList<>(asks.size());
+        for (CheckRounds.Ask ask : asks) {
+            Map<String, Object> one = target(ask.target());
+            if (ask.turn() != null) {
+                one.put("turn", ask.turn().token());
+            }
+            if (ask.families() != null) {
+                List<String> families = new ArrayList<>();
+                for (CheckFamily family : ask.families()) {
+                    families.add(family.token());
+                }
+                one.put("families", families);
+            }
             sent.add(one);
         }
         return sent;
     }
 
+    private static @NonNull Map<String, Object> target(@NonNull CheckTarget target) {
+        Map<String, Object> one = new LinkedHashMap<>();
+        one.put("key", target.key());
+        one.put("kind", target.kind());
+        one.put("name", target.name());
+        one.put("address", target.address());
+        one.put("port", target.port());
+        one.put("expected_status", target.expectedStatus());
+        one.put("word", target.word());
+        one.put("method", target.method());
+        one.put("expected_address", target.expectedAddress());
+        one.put("slow_millis", target.slowMillis());
+        one.put("owner", target.owner());
+        one.put("owner_addresses", target.ownerAddresses());
+        return one;
+    }
+
     /** @return the targets a body's {@code ask} list names; an unreadable one is left out */
     public static @NonNull List<CheckTarget> targetsOf(@Nullable Object list) {
         List<CheckTarget> targets = new ArrayList<>();
+        for (CheckRounds.Ask ask : asksOf(list)) {
+            targets.add(ask.target());
+        }
+        return targets;
+    }
+
+    /**
+     * @return the asks a body's {@code ask} list names, each with its turn or families; an unreadable one is left out,
+     *         and an unknown family token is dropped, so a target naming only unknown families is asked over none
+     */
+    static @NonNull List<CheckRounds.Ask> asksOf(@Nullable Object list) {
+        List<CheckRounds.Ask> asks = new ArrayList<>();
         if (!(list instanceof List<?> items)) {
-            return targets;
+            return asks;
         }
         for (Object item : items) {
             if (!(item instanceof Map<?, ?> one) || !(one.get("key") instanceof String key)
@@ -71,12 +111,23 @@ public final class CheckWire {
                     }
                 }
             }
-            targets.add(new CheckTarget(key, kind, name, text(one.get("address")), number(one.get("port")),
-                number(one.get("expected_status")), text(one.get("word")), text(one.get("method")), null, null,
-                text(one.get("expected_address")), null, number(one.get("slow_millis")), owner, ownerAddresses, null,
-                null, null));
+            Set<CheckFamily> families = null;
+            if (one.get("families") instanceof List<?> tokens) {
+                families = EnumSet.noneOf(CheckFamily.class);
+                for (Object token : tokens) {
+                    CheckFamily family = CheckFamily.forToken(text(token));
+                    if (family != null) {
+                        families.add(family);
+                    }
+                }
+            }
+            asks.add(new CheckRounds.Ask(new CheckTarget(key, kind, name, text(one.get("address")),
+                number(one.get("port")), number(one.get("expected_status")), text(one.get("word")),
+                text(one.get("method")), null, null, text(one.get("expected_address")), null,
+                number(one.get("slow_millis")), owner, ownerAddresses, null, null, null),
+                CheckFamily.forToken(text(one.get("turn"))), families));
         }
-        return targets;
+        return asks;
     }
 
     /** @return what an asker saw, as the answer's body: {@code name}, {@code self} and {@code seen} */

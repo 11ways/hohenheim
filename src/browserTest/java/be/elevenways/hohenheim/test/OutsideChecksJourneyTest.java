@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.test;
 import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.AttentionItem;
+import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.DnsRecordModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.NotificationChannelModel;
@@ -30,6 +31,7 @@ import be.elevenways.hohenheim.server.outside.CheckTargets;
 import be.elevenways.hohenheim.server.outside.CheckUnasked;
 import be.elevenways.hohenheim.server.outside.CheckWire;
 import be.elevenways.hohenheim.server.outside.ReportIns;
+import be.elevenways.hohenheim.server.proxy.AskProofs;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
 import be.elevenways.protoblast.common.Blast;
@@ -68,6 +70,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
@@ -77,28 +80,37 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * The checks from outside: each kind of ask against a real listener over both families, the one rule of a round over
  * three servers' sightings into the outage watch with its words, a thing that reports in and falls silent, what a
- * round counts, and a single server that asks itself.
+ * round counts, a single server that asks itself, three servers' real asks taking turns, and an ask that is no visit.
  *
  * AIDEV-NOTE: the network is the test's own OutboundNetwork: every example.be name resolves to one public-looking
  * IPv4 and one IPv6 address, the IPv4 one routed to this test's listener and the IPv6 one to a closed port, so a
- * family fails for real and nothing leaves the machine. Time is MOVED (Now.setOffset), never waited for; the webhook
+ * family fails for real and nothing leaves the machine; a turns.example.be name reaches a counting listener per
+ * family, a proxied.example.be name this test's proxy. Time is MOVED (Now.setOffset), never waited for; the webhook
  * counts the events and the administrator's inbox holds their words.
  *
  * @author Jelle De Loecker
@@ -111,6 +123,11 @@ class OutsideChecksJourneyTest {
 
     private static final InetAddress V4 = literal("93.184.216.201");
     private static final InetAddress V6 = literal("2a00:1450:4001:82a::2004");
+    /** Where every turns.example.be name points: each family to a listener of its own that counts what it is asked. */
+    private static final InetAddress TURNS_V4 = literal("93.184.216.210");
+    private static final InetAddress TURNS_V6 = literal("2a00:1450:4001:82a::2010");
+    /** Where every proxied.example.be name points: this test's running proxy. */
+    private static final InetAddress PROXIED = literal("93.184.216.220");
 
     private static SqlDatasource datasource;
     private static HttpServer site;
@@ -120,6 +137,12 @@ class OutsideChecksJourneyTest {
     private static OutboundNetwork previous;
     private static ProxyServer proxy;
     private static final List<String> BODIES = new CopyOnWriteArrayList<>();
+    /** What the turns listeners were asked: one entry per ask, "host family", and whether it carried a proof. */
+    private static final List<String> TURNS_ASKED = new CopyOnWriteArrayList<>();
+    private static final AtomicInteger TURNS_PROVED = new AtomicInteger();
+    /** The turns names the listeners answer 503 for, over both families. */
+    private static final Set<String> TURNS_FAILING = ConcurrentHashMap.newKeySet();
+    private static final List<HttpServer> TURNS = new ArrayList<>();
 
     private final List<Runnable> cleanup = new ArrayList<>();
     private Duration offset;
@@ -155,18 +178,29 @@ class OutsideChecksJourneyTest {
         }
         int sitePort = site.getAddress().getPort();
         int hookPort = receiver.getAddress().getPort();
+        int turns4 = turnsListener(CheckFamily.IPV4);
+        int turns6 = turnsListener(CheckFamily.IPV6);
         previous = OutboundNetwork.SEAM.require();
-        // Every example.be name has both families; the hook's name only IPv4. IPv4 reaches the listener, IPv6 nothing.
+        // Every example.be name has both families; the hook's name only IPv4. IPv4 reaches the listener, IPv6 nothing;
+        // a turns.example.be name reaches a counting listener per family, a proxied.example.be name the proxy.
         OutboundNetwork.SEAM.install(new OutboundNetwork(host -> {
             if (host.equals("hooks.example.be")) {
                 return new InetAddress[] {literal("93.184.216.202")};
+            }
+            if (host.endsWith(".turns.example.be")) {
+                return new InetAddress[] {TURNS_V4, TURNS_V6};
+            }
+            if (host.endsWith(".proxied.example.be")) {
+                return new InetAddress[] {PROXIED};
             }
             if (host.endsWith("example.be") && !host.startsWith("nosuch")) {
                 return new InetAddress[] {V4, V6};
             }
             throw new UnknownHostException(host);
         }, (address, port) -> new InetSocketAddress(InetAddress.getLoopbackAddress(),
-            address.getHostAddress().equals("93.184.216.202") ? hookPort : address.equals(V4) ? sitePort : closed),
+            address.getHostAddress().equals("93.184.216.202") ? hookPort : address.equals(V4) ? sitePort
+                : address.equals(TURNS_V4) ? turns4 : address.equals(TURNS_V6) ? turns6
+                : address.equals(PROXIED) ? ProxyTestSupport.httpPort(proxy) : closed),
             previous.tls()));
         Notifications.install(new NotificationDispatcher(Map.of(DeliveryChannel.WEBHOOK,
             List.of(TransportTypes.create("webhook://default", DsnOrigin.OPERATOR))), 1, true));
@@ -195,6 +229,7 @@ class OutsideChecksJourneyTest {
         OutboundNetwork.SEAM.install(previous);
         site.stop(0);
         receiver.stop(0);
+        TURNS.forEach(listener -> listener.stop(0));
         Db.run(datasource, () -> HardDeletes.where(Models.get(NotificationChannelModel.class),
             NotificationChannelModel.NAME.eq("outside-checks")));
     }
@@ -685,7 +720,284 @@ class OutsideChecksJourneyTest {
         });
     }
 
+    /**
+     * A round over three servers asks each address ONCE while it answers, counted at the listeners: Robbedoes leads,
+     * Kuifje and Gobelijn answer its ask call in this process; six addresses, three of each, so each has two askers
+     * (its own server never asks itself from outside) over two families. The turn goes round every asker and family;
+     * an address that stops answering is asked by everyone over everything in the SAME round and judged by the one
+     * rule; an asker that sees nothing makes no outage and is itself the finding, and only while it is.
+     */
+    @Test
+    void eachAddressIsAskedOnceARoundInTurnAndByEveryoneOnlyWhenItFails() {
+        this.offset = Now.offset();
+        // Its rounds are counted in the past: the asks store's periods only move forward, so rounds counted ahead of
+        // the clock would carry every later count of this JVM there.
+        later(Duration.ofMinutes(-40));
+        CheckAsker robbedoes = new CheckAsker("Robbedoes", EnumSet.allOf(CheckFamily.class), null);
+        CheckAsker kuifje = new CheckAsker("Kuifje", EnumSet.allOf(CheckFamily.class), null);
+        CheckAsker gobelijn = new CheckAsker("Gobelijn", EnumSet.allOf(CheckFamily.class), null);
+        List<CheckTarget> ofKuifje = List.of(turnsTarget("a1", "Kuifje"), turnsTarget("a2", "Kuifje"),
+            turnsTarget("a3", "Kuifje"));
+        List<CheckTarget> ofGobelijn = List.of(turnsTarget("a4", "Gobelijn"), turnsTarget("a5", "Gobelijn"),
+            turnsTarget("a6", "Gobelijn"));
+        AtomicBoolean gobelijnBlind = new AtomicBoolean();
+        List<CheckRounds.Peer> peers = List.of(
+            new CheckRounds.Peer("Kuifje", ofKuifje, body -> body.containsKey("ask")
+                ? CheckRounds.asks(body, kuifje, List.of()) : Map.of("taken", 0)),
+            new CheckRounds.Peer("Gobelijn", ofGobelijn, body -> !body.containsKey("ask") ? Map.of("taken", 0)
+                : gobelijnBlind.get() ? seesNothing("Gobelijn", body) : CheckRounds.asks(body, gobelijn, List.of())));
+        List<CheckTarget> all = new ArrayList<>(ofKuifje);
+        all.addAll(ofGobelijn);
+        String a1 = "a1.turns.example.be";
+
+        // 1. The first rounds after a start know nothing calm yet: every asker asks every address over both families,
+        //    as every round did before: 6 addresses x 2 askers x 2 families.
+        for (int minute = 0; minute < CheckRounds.CALM_AFTER; minute++) {
+            later(Duration.ofMinutes(1));
+            int from = TURNS_ASKED.size();
+            CheckRounds.Round round = CheckRounds.lead(robbedoes, List.of(), peers, null);
+            assertThat(TURNS_ASKED.size() - from).as("step 1: round %d asks everything", minute).isEqualTo(24);
+            assertThat(states(round, all)).as("step 1: all answer").containsOnly(CheckRule.State.ANSWERS);
+        }
+
+        // 2. Calm: each round costs exactly one ask per address, and over four rounds in a row each address was asked
+        //    by each of its askers over each family once: the turn goes round, nothing stored. Each ask of an own
+        //    address carries its proof.
+        Map<String, Set<String>> turns = new HashMap<>();
+        int provedBefore = TURNS_PROVED.get();
+        int askedBefore = TURNS_ASKED.size();
+        for (int minute = 0; minute < 4; minute++) {
+            later(Duration.ofMinutes(1));
+            int from = TURNS_ASKED.size();
+            CheckRounds.Round round = CheckRounds.lead(robbedoes, List.of(), peers, null);
+            assertThat(TURNS_ASKED.size() - from).as("step 2: round %d, one ask per address", minute).isEqualTo(6);
+            assertThat(states(round, all)).as("step 2: all answer").containsOnly(CheckRule.State.ANSWERS);
+            for (CheckRule.Sighting sighting : round.sightings()) {
+                sighting.answers().forEach((key, seen) -> seen.keySet().forEach(family ->
+                    turns.computeIfAbsent(key, any -> new HashSet<>()).add(sighting.asker() + " " + family)));
+            }
+        }
+        for (CheckTarget target : all) {
+            String other = target.owner().equals("Kuifje") ? "Gobelijn" : "Kuifje";
+            assertThat(turns.get(target.key())).as("step 2: %s took its turns", target.key())
+                .containsExactlyInAnyOrder("Robbedoes ipv4", "Robbedoes ipv6", other + " ipv4", other + " ipv6");
+        }
+        assertThat(TURNS_PROVED.get() - provedBefore).as("step 2: every ask proved itself")
+            .isEqualTo(TURNS_ASKED.size() - askedBefore);
+
+        // 3. a1 stops answering over both families: the ask in its turn fails, so in the SAME round its two askers
+        //    ask it over both families, and the one rule finds nothing answering, from both; the next round asks it
+        //    of everyone again.
+        TURNS_FAILING.add(a1);
+        for (int minute = 0; minute < 2; minute++) {
+            later(Duration.ofMinutes(1));
+            int from = TURNS_ASKED.size();
+            CheckRule.Verdict failing = CheckRounds.lead(robbedoes, List.of(), peers, null).verdicts()
+                .get(CheckTarget.addressKey(a1));
+            assertThat(failing.state()).as("step 3: minute %d, nothing answers (%s)", minute, failing)
+                .isEqualTo(CheckRule.State.NOTHING_ANSWERS);
+            assertThat(failing.askers()).as("step 3: judged on both its askers").containsExactly("Robbedoes",
+                "Gobelijn");
+            assertThat(askedOf(a1, from)).as("step 3: minute %d, by both over both", minute)
+                .containsExactlyInAnyOrder(a1 + " ipv4", a1 + " ipv4", a1 + " ipv6", a1 + " ipv6");
+        }
+
+        // 4. It answers again: asked by everyone until it answered so twice in a row, then once a round again.
+        TURNS_FAILING.remove(a1);
+        List<Integer> asksOfA1 = new ArrayList<>();
+        for (int minute = 0; minute < 3; minute++) {
+            later(Duration.ofMinutes(1));
+            int from = TURNS_ASKED.size();
+            assertThat(CheckRounds.lead(robbedoes, List.of(), peers, null).verdicts().get(CheckTarget.addressKey(a1))
+                .state()).as("step 4: minute %d, it answers", minute).isEqualTo(CheckRule.State.ANSWERS);
+            asksOfA1.add(askedOf(a1, from).size());
+        }
+        assertThat(asksOfA1).as("step 4: four, four, then one").containsExactly(4, 4, 1);
+
+        // 5. Gobelijn reaches nothing outside itself: an address whose turn is Gobelijn's is asked by Robbedoes too
+        //    in that round and answers, so no outage is made of Gobelijn's blindness, which is itself the finding.
+        //    Kuifje, which saw out, is never taken for blind, whether its turn came or not.
+        gobelijnBlind.set(true);
+        for (int minute = 0; minute < 4; minute++) {
+            later(Duration.ofMinutes(1));
+            CheckRounds.Round round = CheckRounds.lead(robbedoes, List.of(), peers, null);
+            assertThat(states(round, all)).as("step 5: minute %d, all still answer", minute)
+                .containsOnly(CheckRule.State.ANSWERS);
+            assertThat(CheckRounds.blindAskers()).as("step 5: minute %d, Kuifje sees out", minute)
+                .doesNotContain("Kuifje");
+        }
+        assertThat(CheckRounds.blindAskers()).as("step 5: Gobelijn is the finding").containsExactly("Gobelijn");
+
+        // 6. Gobelijn sees out again: the finding goes once Gobelijn asked and was answered.
+        gobelijnBlind.set(false);
+        for (int minute = 0; minute < 4; minute++) {
+            later(Duration.ofMinutes(1));
+            CheckRounds.lead(robbedoes, List.of(), peers, null);
+        }
+        assertThat(CheckRounds.blindAskers()).as("step 6: nobody is blind").isEmpty();
+    }
+
+    /**
+     * A check's own ask is no visit: the proxy that receives it answers it as any request, through the same route, but
+     * keeps it out of the site's traffic and access log when its proof verifies, and never hands the proof to the app.
+     * A request with the same user agent and no proof, a forged one, a stale one, one for another host and a replay
+     * of a spent one are ordinary requests: counted and logged.
+     */
+    @Test
+    void anAskThatProvesItselfIsNoVisitAndAnythingElseIs() throws Exception {
+        String accessPath = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Logging.ACCESS_PATH);
+        Boolean accessOn = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Logging.ACCESS_TO_FILE);
+        Path log = Files.createTempDirectory("hh-outside-asks").resolve("access.log");
+        List<String> upstreamSaw = new CopyOnWriteArrayList<>();
+        HttpServer upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        upstream.createContext("/", exchange -> {
+            upstreamSaw.add(exchange.getRequestURI().getPath() + " "
+                + exchange.getRequestHeaders().containsKey(AskProofs.HEADER));
+            byte[] body = "counted".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        upstream.start();
+        this.cleanup.add(() -> {
+            upstream.stop(0);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Logging.ACCESS_PATH, accessPath);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Logging.ACCESS_TO_FILE, accessOn);
+        });
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Logging.ACCESS_PATH, log.toString());
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Logging.ACCESS_TO_FILE, true);
+        String host = "counted.proxied.example.be";
+        int siteId = Db.supply(datasource, () -> {
+            Row counted = ProxyTestSupport.setupSite("hohenheim:address", "Counted", "outside-counted",
+                Map.of("forward_host", "127.0.0.1", "forward_port", upstream.getAddress().getPort()));
+            ProxyTestSupport.addDomain(counted, host, "exact", null, false);
+            this.cleanup.add(() -> HardDeletes.row(Models.get(SiteModel.class), counted));
+            return counted.get(SiteModel.ID);
+        });
+        proxy.reload();
+        Instant began = Now.instant();
+        long round = AskProofs.roundOf(began);
+        int port = ProxyTestSupport.httpPort(proxy);
+
+        // 1. Kuifje asks the site's own address in a round Robbedoes leads: it reaches the site as a visitor does and
+        //    the app answers it; so does a second ask proving itself.
+        CheckTarget own = new CheckTarget(CheckTarget.addressKey(host + "/asked"), "web", "Counted",
+            "http://" + host + "/asked", null, null, null, null, null, null, null, null, null, "Gobelijn", List.of(),
+            siteId, null, null);
+        CheckAsker asker = new CheckAsker("Kuifje", EnumSet.of(CheckFamily.IPV4), null)
+            .proving(AskProofs.leading(round));
+        assertThat(said(CheckKinds.WEB.ask(own, CheckFamily.IPV4, asker))).as("step 1: the ask is answered")
+            .isEqualTo("answered 200");
+        String proof = Objects.requireNonNull(AskProofs.leading(round)).proofFor(host);
+        assertThat(ProxyTestSupport.rawRequest(port, host, "/proved", "User-Agent: Zenit", AskProofs.HEADER + ": "
+            + proof)).as("step 1: a proved request is answered as any").contains(" 200 ");
+
+        // 2. The same user agent with no proof, a forged proof, a stale one, one minted for another host and the
+        //    spent proof again: each is answered, and each is a visit.
+        ProxyTestSupport.rawRequest(port, host, "/plain", "User-Agent: Zenit");
+        ProxyTestSupport.rawRequest(port, host, "/forged", "User-Agent: Zenit", AskProofs.HEADER + ": " + round
+            + ".AAAAAAAAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAA");
+        ProxyTestSupport.rawRequest(port, host, "/stale", "User-Agent: Zenit", AskProofs.HEADER + ": "
+            + Objects.requireNonNull(AskProofs.leading(round - 5)).proofFor(host));
+        ProxyTestSupport.rawRequest(port, host, "/elsewhere", "User-Agent: Zenit", AskProofs.HEADER + ": "
+            + Objects.requireNonNull(AskProofs.leading(round)).proofFor("other.proxied.example.be"));
+        ProxyTestSupport.rawRequest(port, host, "/replayed", "User-Agent: Zenit", AskProofs.HEADER + ": " + proof);
+
+        // 3. The site's traffic holds the five visits and neither ask: one more visit makes six, never eight.
+        String source = HohenheimTraffic.sourceOf(siteId);
+        TrafficFixtures.counted(source, 5, began);
+        ProxyTestSupport.rawRequest(port, host, "/last", "User-Agent: Zenit");
+        assertThat(TrafficFixtures.counted(source, 6, began).requests()).as("step 3: six visits, no ask")
+            .isEqualTo(6);
+
+        // 4. Its access log holds the same six lines, none of an ask.
+        List<String> lines = Poll.value("the access log holds six lines", Duration.ofSeconds(15), () -> {
+            try {
+                List<String> read = Files.exists(log) ? Files.readAllLines(log) : List.of();
+                return read.size() >= 6 ? read : null;
+            } catch (IOException unreadable) {
+                return null;
+            }
+        });
+        assertThat(lines).as("step 4: %s", lines).hasSize(6)
+            .noneMatch(line -> line.contains(" /asked ") || line.contains(" /proved "))
+            .anyMatch(line -> line.contains(" /plain ") && line.contains("\"Zenit\""))
+            .anyMatch(line -> line.contains(" /forged ")).anyMatch(line -> line.contains(" /stale "))
+            .anyMatch(line -> line.contains(" /elsewhere ")).anyMatch(line -> line.contains(" /replayed "));
+
+        // 5. The app answered every request, asks included, and never saw the proof.
+        assertThat(upstreamSaw).as("step 5: every request reached the app, never with a proof")
+            .containsExactlyInAnyOrder("/asked false", "/proved false", "/plain false", "/forged false",
+                "/stale false", "/elsewhere false", "/replayed false", "/last false");
+    }
+
     // -- fixtures --------------------------------------------------------------
+
+    /** @return the port of a listener that records each ask over the family and answers 200, or 503 when failing */
+    private static int turnsListener(CheckFamily family) throws Exception {
+        HttpServer listener = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        listener.createContext("/", exchange -> {
+            String host = exchange.getRequestHeaders().getFirst("Host");
+            TURNS_ASKED.add(host + " " + family.token());
+            if (exchange.getRequestHeaders().containsKey(AskProofs.HEADER)) {
+                TURNS_PROVED.incrementAndGet();
+            }
+            int status = TURNS_FAILING.contains(host) ? 503 : 200;
+            byte[] body = "turns".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(status, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        listener.start();
+        TURNS.add(listener);
+        return listener.getAddress().getPort();
+    }
+
+    /** @return an own address of {@code owner} at {@code <name>.turns.example.be}, as its master keeps it */
+    private static CheckTarget turnsTarget(String name, String owner) {
+        String host = name + ".turns.example.be";
+        return new CheckTarget(CheckTarget.addressKey(host), "web", name, "http://" + host + "/", null, null, null,
+            null, null, null, null, null, null, owner, List.of(), 1, null, null);
+    }
+
+    /** @return the states the round judged the targets in */
+    private static List<CheckRule.State> states(CheckRounds.Round round, List<CheckTarget> targets) {
+        List<CheckRule.State> states = new ArrayList<>();
+        for (CheckTarget target : targets) {
+            states.add(round.verdicts().get(target.key()).state());
+        }
+        return states;
+    }
+
+    /** @return the asks of {@code host} the turns listeners heard since the {@code from}-th ask */
+    private static List<String> askedOf(String host, int from) {
+        List<String> asked = new ArrayList<>();
+        for (String each : TURNS_ASKED.subList(from, TURNS_ASKED.size())) {
+            if (each.startsWith(host + " ")) {
+                asked.add(each);
+            }
+        }
+        return asked;
+    }
+
+    /**
+     * @return the answer of a server that reaches nothing outside itself: every target its master listed fails over
+     *         every family it was to be asked over, and nothing is dialled
+     */
+    private static Map<String, Object> seesNothing(String name, Map<String, Object> body) {
+        Map<String, Object> seen = new LinkedHashMap<>();
+        for (Object item : (List<?>) body.get("ask")) {
+            Map<?, ?> ask = (Map<?, ?>) item;
+            List<Object> families = ask.get("turn") != null ? List.of(ask.get("turn"))
+                : ask.get("families") instanceof List<?> listed ? List.copyOf(listed) : List.of("ipv4", "ipv6");
+            Map<String, Object> failed = new LinkedHashMap<>();
+            for (Object family : families) {
+                failed.put((String) family, Map.of("reason", CheckFailure.NO_ANSWER.token()));
+            }
+            seen.put((String) ask.get("key"), failed);
+        }
+        return Map.of("name", name, "self", List.of(), "seen", seen);
+    }
 
     private static CheckTarget web(String url, Integer status, String word) {
         return new CheckTarget("thing:" + UUID.randomUUID(), "web", url, url, null, status, word, null, null, null,

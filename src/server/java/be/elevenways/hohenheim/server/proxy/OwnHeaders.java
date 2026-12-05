@@ -17,7 +17,8 @@ import java.util.List;
  *
  * AIDEV-NOTE: no sender and no route keeps a member: a request from a linked server loses the family like any
  * visitor's. A trusted front's X-Hohenheim-Key is its credential, consumed by ProxyScheme and removed by
- * ForwardingHeaders itself, so it is neither the visitor's nor part of this pass.
+ * ForwardingHeaders itself, so it is neither the visitor's nor part of this pass; so is a check's ask whose
+ * X-Hohenheim-Ask proof verified (AskProofs): not a visitor's to log, removed by ForwardingHeaders too.
  *
  * AIDEV-NOTE: a request carrying no member (all normal traffic) costs the one pass and nothing else: no allocation,
  * no other lookup. Only a request that carries one is logged: once per site per minute at most
@@ -45,7 +46,8 @@ final class OwnHeaders {
         for (long cookie = headers.fastIterateNonEmpty(); cookie != -1L; cookie = headers.fiNextNonEmpty(cookie)) {
             HttpString name = headers.fiCurrent(cookie).getHeaderName();
             if (!isOwn(name)
-                    || (ProxyScheme.X_HOHENHEIM_KEY.equals(name) && ProxyScheme.isTrustedRemoteProxy(exchange))) {
+                    || (ProxyScheme.X_HOHENHEIM_KEY.equals(name) && ProxyScheme.isTrustedRemoteProxy(exchange))
+                    || (AskProofs.HEADER_NAME.equals(name) && AskProofs.wasProven(exchange))) {
                 continue;
             }
             if (names == null) {

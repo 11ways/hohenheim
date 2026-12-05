@@ -583,11 +583,15 @@ public class SiteDispatcher implements HttpHandler {
 
     /**
      * Gives the exchange's access log line and its traffic count the one owner the route's choice named, so the log
-     * and the totals cover the same answers under the same site.
+     * and the totals cover the same answers under the same site; a check's own ask that proves itself is neither
+     * (AskProofs), and is answered exactly as any request.
      *
      * @param siteId the site the answer belongs to, {@link AccessLog#NO_SITE} for a name nobody serves
      */
     private void answersFor(HttpServerExchange exchange, int siteId, String hostname, String clientIp) {
+        if (AskProofs.proven(exchange, hostname)) {
+            return;
+        }
         accessLog.logAccess(exchange, hostname, clientIp, siteId);
         ProxyTraffic.record(exchange, HohenheimTraffic.sourceOf(siteId), hostname, clientIp);
     }

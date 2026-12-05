@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.outside;
 
 import be.elevenways.protoblast.common.http.HttpMethod;
+import be.elevenways.hohenheim.server.proxy.AskProofs;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
@@ -42,7 +43,9 @@ import java.util.Map;
  * answer: nothing is fetched then, since whatever answers there is not that server. A server asking itself only
  * needs the name to resolve: it dials its own listener, so where the name points is the outside askers' to say.
  * Where the asking server serves the name's zone itself, the zone's own records say where an own address points, so
- * a record just repointed is seen at once, never only once a resolver forgot the old answer.
+ * a record just repointed is seen at once, never only once a resolver forgot the old answer. An ask of an own address
+ * of the cluster carries the round's proof (AskProofs), so the proxy that serves it counts and logs no visit; someone
+ * else's address never gets one.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -91,6 +94,10 @@ public final class WebCheck implements CheckKind {
         FetchRequest request = new FetchRequest(methodOf(target), url, Map.of(), null);
         if (target.headerName() != null && target.headerValue() != null) {
             request = request.withHeader(target.headerName(), target.headerValue());
+        }
+        String proof = asker.proofFor(target);
+        if (proof != null) {
+            request = request.withHeader(AskProofs.HEADER, proof);
         }
         Start start = new Start(target.word() != null);
         Now.Stopwatch watch = Now.stopwatch();

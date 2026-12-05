@@ -157,6 +157,8 @@ final class ForwardingHeaders {
         // through this listener today. Moving the strip later would make a privileged
         // endpoint publicly reachable -- a deliberate decision, never a side effect.
         requestHeaders.remove(X_HOHENHEIM_KEY);
+        // A check's proven ask is not a visitor's own header to log (OwnHeaders.scan skipped it): removed here.
+        requestHeaders.remove(AskProofs.HEADER_NAME);
 
         // Hop-by-hop hygiene, then strip the client-asserted forwarding family we do not own.
         // Both happen after custom rules and before the four canonical values are regenerated,

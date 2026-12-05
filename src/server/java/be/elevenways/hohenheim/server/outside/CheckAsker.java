@@ -2,6 +2,8 @@ package be.elevenways.hohenheim.server.outside;
 
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.net.Hostnames;
+import be.elevenways.hohenheim.server.proxy.AskProofs;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.protoblast.common.http.DefaultPorts;
 import be.elevenways.zenit.common.net.AddressScope;
@@ -77,15 +79,37 @@ public final class CheckAsker {
     private final @NonNull String name;
     private final @NonNull Set<CheckFamily> families;
     private final @Nullable Listener listener;
+    private final AskProofs.@Nullable Minter proofs;
 
     /**
      * @param families the families it may ask over
      * @param listener where it asks its own addresses; null asks none of them
      */
     public CheckAsker(@NonNull String name, @NonNull Set<CheckFamily> families, @Nullable Listener listener) {
+        this(name, families, listener, null);
+    }
+
+    private CheckAsker(@NonNull String name, @NonNull Set<CheckFamily> families, @Nullable Listener listener,
+                       AskProofs.@Nullable Minter proofs) {
         this.name = name;
         this.families = families.isEmpty() ? Set.of() : Collections.unmodifiableSet(EnumSet.copyOf(families));
         this.listener = listener;
+        this.proofs = proofs;
+    }
+
+    /** @return this asker proving its asks of the cluster's own addresses with {@code proofs}; null proves none */
+    public @NonNull CheckAsker proving(AskProofs.@Nullable Minter proofs) {
+        return new CheckAsker(this.name, this.families, this.listener, proofs);
+    }
+
+    /**
+     * @return the proof its ask of the target carries, null for none: a target that is no own address of the
+     *         cluster (someone else's site never gets one) or an asker that proves nothing
+     */
+    @Nullable String proofFor(@NonNull CheckTarget target) {
+        String host = WebCheck.hostOf(target.address());
+        return this.proofs == null || host == null || !target.clusterAddress() ? null
+            : this.proofs.proofFor(Hostnames.fromHostHeader(host));
     }
 
     /** @return its name, as the servers' list says it */

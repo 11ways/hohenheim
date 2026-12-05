@@ -32,6 +32,9 @@ public record CheckTarget(@NonNull String key, @NonNull String kind, @NonNull St
                           @Nullable Integer siteId, @Nullable UUID thingId, @Nullable Instant reportedAt,
                           @Nullable String askedFrom) {
 
+    /** The prefix of an own address's key. */
+    private static final String ADDRESS = "address:";
+
     public CheckTarget {
         ownerAddresses = List.copyOf(ownerAddresses);
     }
@@ -51,9 +54,18 @@ public record CheckTarget(@NonNull String key, @NonNull String kind, @NonNull St
     public boolean askedBy(@NonNull String asker) {
         return this.askedFrom == null || this.askedFrom.equals(asker);
     }
+
     /** @return the key of an own address ("films.example.be" and its path) */
     public static @NonNull String addressKey(@NonNull String address) {
-        return "address:" + address;
+        return ADDRESS + address;
+    }
+
+    /**
+     * @return whether it is an own address of a site of the cluster, whose ask proves itself to the proxy that serves
+     *         it (AskProofs); never a watched thing, which may be anyone's
+     */
+    public boolean clusterAddress() {
+        return this.key.startsWith(ADDRESS);
     }
 
     /** @return the key of a watched thing */

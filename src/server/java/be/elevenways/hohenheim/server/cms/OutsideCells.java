@@ -143,8 +143,21 @@ final class OutsideCells {
 
     /** @return what a row of marks says to a reader who cannot see it */
     static @NonNull Microcopy reading(int counted, int failed, int slow, @Nullable Instant last) {
-        return last == null ? HohenheimMicrocopy.OUTSIDE_CHECK.of("marks_reading_none")
-            : HohenheimMicrocopy.OUTSIDE_CHECK.of("marks_reading").withArg("count", counted)
+        return reading("marks_reading", "marks_reading_none", counted, failed, slow, last);
+    }
+
+    /**
+     * @return what one asking server's row of marks says, its span (the last hour) named by the sentence around it:
+     *         an asker asks in turns, so its count is its turns
+     */
+    static @NonNull Microcopy askerReading(int counted, int failed, int slow, @Nullable Instant last) {
+        return reading("asker_marks_reading", "asker_marks_reading_none", counted, failed, slow, last);
+    }
+
+    private static @NonNull Microcopy reading(@NonNull String some, @NonNull String none, int counted, int failed,
+                                              int slow, @Nullable Instant last) {
+        return last == null ? HohenheimMicrocopy.OUTSIDE_CHECK.of(none)
+            : HohenheimMicrocopy.OUTSIDE_CHECK.of(some).withArg("count", counted)
                 .withArg("failed", failed).withArg("slow", slow).withArg("last", last);
     }
 

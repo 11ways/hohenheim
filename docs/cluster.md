@@ -411,7 +411,9 @@ database, a workload from its kind) is not made on a linked server yet.
 
 Every proxy removes the whole `X-Hohenheim-*` family from every HTTP request it forwards, whoever sends it and on
 every route, a linked server included (a TLS passthrough site's traffic is never read, so nothing is removed there);
-only a trusted front's `X-Hohenheim-Key` is read first, as that front's credential.
+only a trusted front's `X-Hohenheim-Key` is read first, as that front's credential, and a check's `X-Hohenheim-Ask`
+proof, which keeps that ask out of the site's traffic and access log (`AskProofs`: per round, host and nonce, keyed by
+the master's round keys handed with the round's `ask` call, accepted once).
 
 ## Removing
 

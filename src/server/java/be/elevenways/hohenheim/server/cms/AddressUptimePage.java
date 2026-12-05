@@ -158,7 +158,7 @@ public final class AddressUptimePage implements RecordTab.Rendered<Row> {
                 slow += mark == MarkState.SLOW ? 1 : 0;
             }
             rows.add(new UptimeView.Asker(asker.getKey(), marks, HohenheimMicrocopy.OUTSIDE_CHECK.of("asker_reading")
-                .withArg("asker", asker.getKey()).withArg("reading", OutsideCells.reading(counted, failed, slow,
+                .withArg("asker", asker.getKey()).withArg("reading", OutsideCells.askerReading(counted, failed, slow,
                     last)).asString(conduit)));
         }
         return rows;
