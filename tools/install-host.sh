@@ -318,7 +318,7 @@ esac
 # them is missing (ServerPrograms' POOL step).
 POOL_MISSING="no"
 if [ "${#POOL_DRIVE_SERIALS[@]}" -gt 0 ] || [ "${#POOL_CONTROLLER_ADDRS[@]}" -gt 0 ]; then
-    for pool_command in mdadm sgdisk pvcreate mkfs.btrfs udevadm; do
+    for pool_command in mdadm sgdisk pvcreate mkfs.btrfs udevadm filefrag; do
         command -v "$pool_command" >/dev/null 2>&1 || POOL_MISSING="yes"
     done
 fi
@@ -553,7 +553,7 @@ TO_INSTALL="$BASE_MISSING"
 [ "$BTRFS_MISSING" = "no" ] || TO_INSTALL="$TO_INSTALL btrfs-progs"
 [ "$INCUS_MISSING" = "no" ] || TO_INSTALL="$TO_INSTALL incus swtpm"
 [ "$XFS_MISSING" = "no" ] || TO_INSTALL="$TO_INSTALL xfsprogs"
-[ "$POOL_MISSING" = "no" ] || TO_INSTALL="$TO_INSTALL mdadm gdisk lvm2 btrfs-progs udev"
+[ "$POOL_MISSING" = "no" ] || TO_INSTALL="$TO_INSTALL mdadm gdisk lvm2 btrfs-progs udev e2fsprogs"
 
 # AIDEV-NOTE: a Debian release past its long-term support is ARCHIVED: its indexes still
 # load, but the security pool no longer serves the packages they name, so an apt-get
@@ -650,9 +650,9 @@ if [ "$XFS_MISSING" = "yes" ]; then
     run apt-get install -y -qq xfsprogs
 fi
 if [ "$POOL_MISSING" = "yes" ]; then
-    info "installing a disk pool's tools: mdadm, gdisk, lvm2, btrfs-progs, udev"
+    info "installing a disk pool's tools: mdadm, gdisk, lvm2, btrfs-progs, udev, e2fsprogs"
     [ -n "$BASE_MISSING" ] || [ "$XFS_MISSING" = "yes" ] || run apt-get update -qq
-    run apt-get install -y -qq mdadm gdisk lvm2 btrfs-progs udev
+    run apt-get install -y -qq mdadm gdisk lvm2 btrfs-progs udev e2fsprogs
 fi
 
 # --- 3. Java runtime --------------------------------------------------------
@@ -1009,7 +1009,7 @@ MIN_OWNER_UID=100000
 MAX_OWNER_UID=4294967294
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=11
+HELPER_VERSION=12
 
 refuse() {
     printf 'hohenheim-helper: refused: %s\n' "$*" >&2
@@ -1037,8 +1037,14 @@ usage() {
     printf '       hohenheim-helper pool-part <pool> make|remove <part> <uuid> <serial>...\n' >&2
     printf '       hohenheim-helper pool-part <pool> fail|add <part> <uuid> <serial>\n' >&2
     printf '       hohenheim-helper pool-part <pool> swap <part> <uuid> <old serial> <new serial>\n' >&2
-    printf '       hohenheim-helper pool-volume <pool> make|extend <part> <uuid> | remove <part>:<uuid>...\n' >&2
+    printf '       hohenheim-helper pool-volume <pool> make|join <part> <uuid> | extend <part> <uuid> [<most bytes>]\n' >&2
+    printf '       hohenheim-helper pool-volume <pool> move <part> <uuid> [<part>:<uuid>...] | shrink <bytes>\n' >&2
+    printf '       hohenheim-helper pool-volume <pool> remove <part>:<uuid>...\n' >&2
     printf '       hohenheim-helper pool-read <pool> [<part>:<uuid>...]\n' >&2
+    printf '       hohenheim-helper pool-mend <pool> log <cursor>|- | file <root> <inode> <offset> | where <logical>\n' >&2
+    printf '       hohenheim-helper pool-mend <pool> read <part> <uuid> <offset> | write <part> <uuid> <offset>' >&2
+    printf ' <slot> <sha256> <page>\n' >&2
+    printf '       hohenheim-helper pool-check <pool> scrub | check <part> <uuid>\n' >&2
     exit 64
 }
 
@@ -1246,6 +1252,26 @@ pool_member_of() {
 pool_lock() {
     exec 9>"/run/hohenheim-pool-$1.lock" || refuse "the lock of pool $1 cannot be opened"
     flock -n 9 || refuse "another pool arm works on pool $1 now"
+    # Every LVM command of the arm inherits the lock's descriptor and would complain of it on each call.
+    export LVM_SUPPRESS_FD_WARNINGS=1
+}
+
+# Lets array $1 (a kernel name) go of a stripe a mend's write held still: the write's trap does it, and so does any
+# arm that holds the pool's lock afterwards, since only that write suspends and only under the lock; a write killed
+# before its trap ran (SIGKILL, the kernel's out-of-memory killer) would otherwise hold that stripe's writers forever.
+pool_resume() {
+    local sys="/sys/block/$1/md"
+    if [ "$(cat "$sys/suspend_hi" 2>/dev/null || echo 0)" != 0 ]; then
+        echo 9223372036854775807 > "$sys/suspend_lo"
+        echo 0 > "$sys/suspend_hi"
+        echo 0 > "$sys/suspend_lo"
+    fi
+}
+
+# Prints how many bytes of its device the Btrfs filesystem mounted at $1 uses: the device's size less its slack.
+pool_fs_size() {
+    btrfs device usage -b "$1" | awk '/Device size:/ && size == "" { size = $3 } /Device slack:/ && slack == "" { slack = $3 }
+        END { print size - slack }'
 }
 
 # Prints "<part> <device> <uuid>" for every array the kernel holds whose members' superblocks name it hoh-$1-p<part>,
@@ -1306,6 +1332,22 @@ pool_wipe_foreign() {
             wipefs --all --quiet "/dev/$p"
         fi
     done
+}
+
+# Prints "SLOT_<slot>=<node>" and "PAGE_<slot>=<base64>" for each in-sync member of array $1 (a kernel name): the 4 KiB
+# at member offset $2 of its data, read past every cache. A member being rebuilt, faulty or missing prints nothing.
+pool_pages() {
+    local n="$1" off="$2"
+    (set +f; for d in /sys/block/"$n"/md/dev-*; do
+        if [ ! -d "$d" ]; then continue; fi
+        slot="$(cat "$d/slot" 2>/dev/null || echo none)"
+        case "$slot" in ''|*[!0-9]*) continue ;; esac
+        case ",$(cat "$d/state" 2>/dev/null || true)," in *,in_sync,*) ;; *) continue ;; esac
+        node="${d##*/dev-}"
+        printf 'SLOT_%s=%s\n' "$slot" "$node"
+        printf 'PAGE_%s=%s\n' "$slot" "$(dd if="/dev/$node" bs=4096 count=1 iflag=direct status=none \
+            skip=$(( ($(cat "$d/offset") * 512 + off) / 4096 )) | base64 -w0)"
+    done)
 }
 
 # Sets PART to the kernel name of partition $1 of DISK_NAME, refusing one that is missing or not labelled $2.
@@ -2145,7 +2187,10 @@ case "$verb" in
         unit="/etc/systemd/system/srv-pool-$pool.mount"
         case "$action" in
             make|extend|join)
-                [ $# -eq 2 ] || usage
+                # extend may name the most bytes the volume may hold: a pool keeping a spare reserve stays below it.
+                [ $# -eq 2 ] || { [ "$action" = extend ] && [ $# -eq 3 ] && [[ "$3" =~ ^[1-9][0-9]{0,18}$ ]]; } \
+                    || usage
+                most="${3:-}"
                 pool_number "$1"
                 pool_uuid "$2"
                 md="$(pool_array "$pool" "$1" "$2")"
@@ -2180,7 +2225,16 @@ case "$verb" in
                 if [ "$(pvs --noheadings -o vg_name "$md" | tr -d '[:space:]')" != "$vg" ]; then
                     vgextend "$vg" "$md" >/dev/null
                 fi
-                if [ "$(vgs --noheadings -o vg_free_count "$vg" | tr -d '[:space:]')" != 0 ]; then
+                if [ -n "$most" ]; then
+                    extent="$(vgs --noheadings --units b --nosuffix -o vg_extent_size "$vg" | tr -d '[:space:]')"
+                    have="$(lvs --noheadings --units b --nosuffix -o lv_size "$vg/data" | tr -d '[:space:]')"
+                    free="$(vgs --noheadings --units b --nosuffix -o vg_free "$vg" | tr -d '[:space:]')"
+                    want=$(( most / extent * extent ))
+                    if [ "$want" -gt $(( have + free )) ]; then want=$(( have + free )); fi
+                    if [ "$want" -gt "$have" ]; then
+                        lvextend --size "${want}b" "$vg/data" >/dev/null
+                    fi
+                elif [ "$(vgs --noheadings -o vg_free_count "$vg" | tr -d '[:space:]')" != 0 ]; then
                     lvextend --extents +100%FREE "$vg/data" >/dev/null
                 fi
                 btrfs filesystem resize max "$mnt" >/dev/null
@@ -2194,13 +2248,22 @@ case "$verb" in
                 printf 'joined %s\n' "$md"
                 ;;
             move)
-                # A part's data moved by LVM onto the group's other parts in the background, then the part taken out
-                # of the group; asked again it says how far the move is ("moving <percent>") until "moved".
-                [ $# -eq 2 ] || usage
+                # A part's data moved by LVM onto the group's other parts in the background (onto the named ones only,
+                # where the caller names some), then the part taken out of the group; asked again it says how far the
+                # move is ("moving <percent>") until "moved".
+                [ $# -ge 2 ] || usage
                 pool_number "$1"
                 pool_uuid "$2"
                 md="$(pool_array "$pool" "$1" "$2")"
                 [ -n "$md" ] || refuse "part $1 of $pool is not assembled"
+                onto=()
+                for spec in "${@:3}"; do
+                    pool_spec "$spec"
+                    dest="$(pool_array "$pool" "$SPEC_PART" "$SPEC_UUID")"
+                    [ -n "$dest" ] || refuse "part $SPEC_PART of $pool is not assembled"
+                    [ "$dest" != "$md" ] || refuse "part $1 cannot be moved onto itself"
+                    onto+=("$dest")
+                done
                 # Whether the part is a physical volume is read from the device itself, never from a pvs that failed.
                 if pool_is_pv "$md"; then
                     group="$(pvs --noheadings -o vg_name "$md" | tr -d '[:space:]')"
@@ -2219,12 +2282,14 @@ case "$verb" in
                     | awk '$1 ~ /pvmove/ && !found { print $2; found = 1 }' || true)"
                 if [ -n "$moving" ]; then
                     # One cut by power or a restart goes on where it stood.
-                    pvmove -b >/dev/null 2>&1 || true
+                    pvmove -b 9>&- >/dev/null 2>&1 || true
                     printf 'moving %s\n' "$moving"
                     exit 0
                 fi
                 if [ "$(pvs --noheadings --units b --nosuffix -o pv_used "$md" | tr -d '[:space:]')" != 0 ]; then
-                    pvmove -b "$md" >/dev/null 2>&1 || refuse "LVM could not start moving part $1 of $pool"
+                    # The background move never holds the arm's lock (9>&-); LVM's own words say why it refused.
+                    moved="$(pvmove -b "$md" ${onto[@]+"${onto[@]}"} 9>&- 2>&1 >/dev/null)" \
+                        || refuse "LVM could not start moving part $1 of $pool: $(printf '%s' "$moved" | tail -n 1)"
                     printf 'moving 0.00\n'
                     exit 0
                 fi
@@ -2241,13 +2306,16 @@ case "$verb" in
                 size="$(lvs --noheadings --units b --nosuffix -o lv_size "$vg/data" | tr -d '[:space:]')"
                 [[ "$size" =~ ^[0-9]+$ ]] || refuse "the volume of $pool has no size LVM can read"
                 if [ "$size" -gt "$target" ]; then
-                    device="$(btrfs device usage -b "$mnt" | awk '/Device size:/ && !found { print $3; found = 1 }')"
+                    # AIDEV-NOTE: "Device size" is the block device's (the volume's); what the filesystem uses of it is
+                    # that less "Device slack" (the drill: a shrink Btrfs did read as none until the slack was taken).
+                    device="$(pool_fs_size "$mnt")"
                     if [ "$device" -gt "$target" ]; then
-                        btrfs filesystem resize "$target" "$mnt" >/dev/null 2>&1 \
-                            || refuse "the filesystem of $pool cannot shrink to $target bytes"
+                        resized="$(btrfs filesystem resize "$target" "$mnt" 2>&1)" \
+                            || refuse "the filesystem of $pool cannot shrink to $target bytes: $resized"
                     fi
-                    device="$(btrfs device usage -b "$mnt" | awk '/Device size:/ && !found { print $3; found = 1 }')"
-                    [ "$device" -le "$target" ] || refuse "the filesystem of $pool did not shrink to $target bytes"
+                    device="$(pool_fs_size "$mnt")"
+                    [ "$device" -le "$target" ] || refuse "the filesystem of $pool did not shrink to $target bytes: it" \
+                        "holds $device (${resized:-no resize ran})"
                     lvreduce --yes --force --size "${target}b" "$vg/data" >/dev/null
                 fi
                 printf 'shrunk %s\n' "$target"
@@ -2307,6 +2375,9 @@ case "$verb" in
         echo '@@md'
         while read -r k l u; do
             if [ -z "$k" ] || [ "${want[$k]:-}" != "$u" ]; then continue; fi
+            # The pool's lock free means no mend's write runs: a stripe still held is a dead write's, let go here, at
+            # the next look of the server's heartbeat. The lock is taken only for that look and never waited for.
+            (exec 9>"/run/hohenheim-pool-$pool.lock" && flock -n 9 && pool_resume "${l##*/}") 2>/dev/null || true
             n="${l##*/}"
             echo "@@array hoh-$pool-p$k"
             mdadm --detail --export "$l" 2>/dev/null || true
@@ -2316,6 +2387,7 @@ case "$verb" in
                 "$(cat "/sys/block/$n/md/sync_action" 2>/dev/null || true)" \
                 "$(cat "/sys/block/$n/md/sync_completed" 2>/dev/null || true)" \
                 "$(cat "/sys/block/$n/md/consistency_policy" 2>/dev/null || true)"
+            printf 'MISMATCH=%s\n' "$(cat "/sys/block/$n/md/mismatch_cnt" 2>/dev/null || true)"
             # Each member as md holds it: its slot (a number, none, journal) and its state flags. mdadm's export says
             # neither faulty nor which member is a copy's target, and drops a member whose disk is gone.
             (set +f; for d in /sys/block/"$n"/md/dev-*; do
@@ -2362,6 +2434,179 @@ case "$verb" in
         if mountpoint -q "$POOL_MOUNTS/$pool"; then
             btrfs inspect-internal min-dev-size "$POOL_MOUNTS/$pool" 2>/dev/null | awk 'NF { print $1 }' || true
         fi
+        ;;
+    pool-mend)
+        # The watcher's mending (design 2.3 G1, G2): the kernel's checksum complaints about the pool's volume since a
+        # journald cursor; a file's block mapped to Btrfs's logical address, that address to the volume's offset; the
+        # 4 KiB pages of one stripe of one of the pool's own arrays; and ONE page rewritten under md's suspend, only
+        # when the stripe is still exactly as it was read (its digest), read back after.
+        [ $# -ge 2 ] || usage
+        pool_name "$1"
+        pool="$1"
+        action="$2"
+        shift 2
+        mnt="$POOL_MOUNTS/$pool"
+        lv="/dev/hoh_$pool/data"
+        case "$action" in
+            log)
+                [ $# -eq 1 ] || usage
+                cursor_plain='^[A-Za-z0-9=;_-]{1,250}$'
+                [ "$1" = - ] || [[ "$1" =~ $cursor_plain ]] || refuse "'$1' is not a journal cursor"
+                [ -e "$lv" ] || exit 0
+                dm="$(basename "$(readlink -f "$lv")")"
+                # A cursor the journal no longer holds (rotated away) reads this boot again: never nothing forever.
+                since="--boot"
+                if [ "$1" != - ] && journalctl -k -n 0 --no-pager "--after-cursor=$1" >/dev/null 2>&1; then
+                    since="--after-cursor=$1"
+                fi
+                journalctl -k --no-pager -o cat --show-cursor "$since" 2>/dev/null \
+                    | awk -v d="(device $dm)" 'index($0, "-- cursor: ") == 1 { print "@@cursor " substr($0, 12); next }
+                        index($0, d) && (index($0, "csum failed") || index($0, "checksum error at logical")) { print }' \
+                    | tail -n 200 || true
+                ;;
+            file)
+                [ $# -eq 3 ] || usage
+                for number in "$@"; do
+                    [[ "$number" =~ ^[0-9]{1,19}$ ]] || refuse "'$number' is not a number"
+                done
+                mountpoint -q "$mnt" || refuse "$mnt is not mounted"
+                base="$mnt"
+                if [ "$1" != 5 ]; then
+                    sub="$(btrfs inspect-internal subvolid-resolve "$1" "$mnt" 2>/dev/null || true)"
+                    [ -n "$sub" ] || refuse "subvolume $1 of $pool is not known"
+                    base="$mnt/$sub"
+                fi
+                path="$(btrfs inspect-internal inode-resolve "$2" "$base" 2>/dev/null | sed -n 1p || true)"
+                case "$path" in
+                    "$mnt"/*) ;;
+                    *) refuse "inode $2 of $pool has no path" ;;
+                esac
+                printf 'PATH=%s\n' "${path#"$mnt"/}"
+                filefrag -v -- "$path" 2>/dev/null | awk -v off="$3" '
+                    /blocks of [0-9]+ bytes/ { match($0, /blocks of [0-9]+ bytes/); bs = substr($0, RSTART + 10, RLENGTH - 16) + 0
+                        print "BLOCKSIZE=" bs; next }
+                    /^ *[0-9]+: / && bs > 0 { line = $0; gsub(/\.\./, " ", line); gsub(/:/, " ", line); split(line, f, " ")
+                        b = int(off / bs); if (!found && f[2] + 0 <= b && b <= f[3] + 0) { print "EXTENT=" f[2] " " f[4] " " f[6]; found = 1 } }' \
+                    || true
+                ;;
+            where)
+                [ $# -eq 1 ] && [[ "$1" =~ ^[0-9]{1,19}$ ]] || usage
+                [ -e "$lv" ] || refuse "$lv does not exist"
+                btrfs inspect-internal dump-tree -t chunk "$lv" 2>/dev/null | awk -v l="$1" '
+                    /CHUNK_ITEM [0-9]+/ { match($0, /CHUNK_ITEM [0-9]+/); start = substr($0, RSTART + 11, RLENGTH - 11); len = ""; next }
+                    /^[ \t]*length [0-9]+ owner/ { len = $2; type = ""; for (i = 1; i <= NF; i++) if ($i == "type") type = $(i + 1); next }
+                    /^[ \t]*stripe 0 devid/ { if (!found && len != "" && start + 0 <= l + 0 && l + 0 < start + len) {
+                        print "CHUNK=" start " " len " " $NF " " type; found = 1 } }' || true
+                # LVM names a physical volume by whichever link it found (/dev/md/... or /dev/mdN): every device is
+                # said by its kernel name here, as @@arrays says the pool's arrays.
+                echo '@@pvs'
+                pvs --noheadings --units b --nosuffix -o pv_name,vg_name,pe_start 2>/dev/null \
+                    | awk -v g="hoh_$pool" '$2 == g { print $1, $3 }' | while read -r d s; do
+                        printf '%s %s\n' "$(readlink -f "$d")" "$s"
+                    done || true
+                echo '@@extent'
+                vgs --noheadings --units b --nosuffix -o vg_extent_size "hoh_$pool" 2>/dev/null || true
+                echo '@@segments'
+                lvs --noheadings --segments --units b --nosuffix -o seg_start,seg_size,seg_pe_ranges "hoh_$pool/data" \
+                    2>/dev/null | while read -r a b c; do
+                        case "$c" in /dev/*:*) printf '%s %s %s:%s\n' "$a" "$b" "$(readlink -f "${c%%:*}")" "${c#*:}" ;; esac
+                    done || true
+                echo '@@arrays'
+                pool_arrays "$pool" | while read -r k d u; do
+                    printf '%s %s %s %s %s %s\n' "$k" "$d" "$u" "$(cat "/sys/block/${d##*/}/md/raid_disks")" \
+                        "$(cat "/sys/block/${d##*/}/md/chunk_size")" "$(cat "/sys/block/${d##*/}/md/layout")"
+                done
+                ;;
+            read|write)
+                [ $# -ge 3 ] || usage
+                pool_number "$1"
+                pool_uuid "$2"
+                [[ "$3" =~ ^[0-9]{1,19}$ ]] && [ $(( $3 % 4096 )) -eq 0 ] || refuse "'$3' is not an offset of a page"
+                # A write holds the pool's lock before it finds the array: no other arm stops or remakes it meanwhile.
+                [ "$action" = read ] || pool_lock "$pool"
+                md="$(pool_array "$pool" "$1" "$2")"
+                [ -n "$md" ] || refuse "part $1 of $pool is not assembled"
+                n="${md##*/}"
+                [ "$(cat "/sys/block/$n/md/level")" = raid6 ] || refuse "$md is no RAID 6"
+                raid="$(cat "/sys/block/$n/md/raid_disks")"
+                chunk="$(cat "/sys/block/$n/md/chunk_size")"
+                # The page lies inside every member's data: md's component size, in KiB.
+                [ $(( $3 + 4096 )) -le $(( $(cat "/sys/block/$n/md/component_size") * 1024 )) ] \
+                    || refuse "offset $3 is past the data of $md's members"
+                if [ "$action" = read ]; then
+                    [ $# -eq 3 ] || usage
+                    printf 'RAID_DISKS=%s\nCHUNK=%s\nLAYOUT=%s\n' "$raid" "$chunk" "$(cat "/sys/block/$n/md/layout")"
+                    pool_pages "$n" "$3"
+                    exit 0
+                fi
+                [ $# -eq 6 ] || usage
+                [[ "$4" =~ ^[0-9]{1,3}$ ]] && [ "$4" -lt "$raid" ] || refuse "'$4' is not a slot of $md"
+                [[ "$5" =~ ^[0-9a-f]{64}$ ]] || refuse "'$5' is not a digest"
+                [[ "$6" =~ ^[A-Za-z0-9+/]{5462}==$ ]] || refuse "the page is not 4096 bytes in base64"
+                sys="/sys/block/$n/md"
+                lo=$(( $3 / chunk * chunk * (raid - 2) / 512 ))
+                hi=$(( lo + chunk * (raid - 2) / 512 ))
+                # md holds every write to the stripe while it is suspended; released whatever ends the arm, and by the
+                # next arm or look holding the lock when this one dies before its trap (pool_resume).
+                trap 'pool_resume "$n"' EXIT
+                echo "$lo" > "$sys/suspend_lo"
+                echo "$hi" > "$sys/suspend_hi"
+                pages="$(pool_pages "$n" "$3")"
+                [ "$(printf '%s\n' "$pages" | grep '^PAGE_' | sort -t_ -k2,2n | sha256sum | cut -c1-64)" = "$5" ] \
+                    || refuse "the stripe changed since it was read; nothing was written"
+                node="$(printf '%s\n' "$pages" | sed -n "s/^SLOT_$4=//p")"
+                [ -n "$node" ] || refuse "slot $4 of $md has no member in sync"
+                skip=$(( ($(cat "$sys/dev-$node/offset") * 512 + $3) / 4096 ))
+                printf '%s' "$6" | base64 -d | dd of="/dev/$node" bs=4096 count=1 seek="$skip" iflag=fullblock \
+                    oflag=direct conv=notrunc status=none
+                [ "$(dd if="/dev/$node" bs=4096 count=1 skip="$skip" iflag=direct status=none | base64 -w0)" = "$6" ] \
+                    || refuse "slot $4 of $md does not read back as written"
+                printf 'mended %s slot %s\n' "$md" "$4"
+                ;;
+            *) usage ;;
+        esac
+        ;;
+    pool-check)
+        # The standing checks (design 2.3 G2, G3): the pool's weekly scrub started in the background (its findings
+        # reach the kernel's log, which pool-mend reads), or one part's array check, never on a degraded part and never
+        # "repair": md only counts what does not match, and the watcher mends.
+        [ $# -ge 2 ] || usage
+        pool_name "$1"
+        pool="$1"
+        action="$2"
+        shift 2
+        pool_lock "$pool"
+        mnt="$POOL_MOUNTS/$pool"
+        case "$action" in
+            scrub)
+                [ $# -eq 0 ] || usage
+                [ "$(findmnt -n -o SOURCE "$mnt" 2>/dev/null || true)" = "/dev/mapper/hoh_$pool-data" ] \
+                    || refuse "$mnt is not the pool's mounted filesystem"
+                if btrfs scrub status "$mnt" 2>/dev/null | grep -q 'running'; then
+                    echo running
+                else
+                    btrfs scrub start "$mnt" >/dev/null 2>&1 || refuse "the scrub of $pool could not start"
+                    echo started
+                fi
+                ;;
+            check)
+                [ $# -eq 2 ] || usage
+                pool_number "$1"
+                pool_uuid "$2"
+                md="$(pool_array "$pool" "$1" "$2")"
+                [ -n "$md" ] || refuse "part $1 of $pool is not assembled"
+                sys="/sys/block/${md##*/}/md"
+                [ "$(cat "$sys/degraded")" = 0 ] || refuse "part $1 of $pool misses a member: no check now"
+                action_now="$(cat "$sys/sync_action")"
+                if [ "$action_now" = idle ]; then
+                    echo check > "$sys/sync_action"
+                    echo started
+                else
+                    echo "busy $action_now"
+                fi
+                ;;
+            *) usage ;;
+        esac
         ;;
     *)
         usage

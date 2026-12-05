@@ -133,7 +133,8 @@ public final class ProgramUses {
     /** @return what a disk pool runs */
     private static @NonNull List<ServerProgram> diskPoolPrograms() {
         List<ServerProgram> programs = new ArrayList<>(List.of(ServerPrograms.MDADM, ServerPrograms.SGDISK,
-            ServerPrograms.MKFS_BTRFS, ServerPrograms.BTRFS, ServerPrograms.UDEVADM, ServerPrograms.SYSTEMCTL));
+            ServerPrograms.MKFS_BTRFS, ServerPrograms.BTRFS, ServerPrograms.UDEVADM, ServerPrograms.SYSTEMCTL,
+            ServerPrograms.FILEFRAG));
         programs.addAll(ServerPrograms.LVM);
         return List.copyOf(programs);
     }

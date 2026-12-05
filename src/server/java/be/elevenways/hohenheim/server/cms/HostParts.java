@@ -177,6 +177,12 @@ public final class HostParts {
     /** Adds drives to a disk pool and grows it over them. */
     public static final Operation<Row, ?, Microcopy> ADD_POOL_DRIVES = DiskPoolActions.ADD;
 
+    /** Previews switching a disk pool's spare reserve; nothing is touched. */
+    public static final Operation<Row, ?, Microcopy> PREVIEW_POOL_RESERVE = DiskPoolActions.PREVIEW_RESERVE;
+
+    /** Switches a disk pool's spare reserve on or off. */
+    public static final Operation<Row, ?, Microcopy> SET_POOL_RESERVE = DiskPoolActions.SET_RESERVE;
+
     static {
         OperationHandlers.attach(DELETE)
             .availability(Availability.batch((servers, access) -> DeleteImpact.hostsInUse(servers))).handle(call -> {

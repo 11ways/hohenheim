@@ -2,6 +2,8 @@ package be.elevenways.hohenheim.server.host.pool;
 
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.model.DiskPoolModel;
+import be.elevenways.hohenheim.model.DiskPoolPartModel;
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -44,6 +46,9 @@ public final class DiskPoolWorks {
 
     /** Drives added to a pool and the pool grown over them, part by part (design 2.3 C). */
     public static final DiskPoolSteps.Work ADD = register(new Add());
+
+    /** A failed drive's parts made anew one narrower over the drives left, through the pool's reserve (N4). */
+    public static final DiskPoolSteps.Work ONTO_RESERVE = register(new OntoReserve());
 
     private DiskPoolWorks() {
     }
@@ -259,6 +264,75 @@ public final class DiskPoolWorks {
             return DiskPoolRun.words("pool_grown").withArg("name", run.name())
                 .withArg("drives", String.join(", ", run.plannedList("added")))
                 .withArg("usable", Objects.requireNonNullElse(pool.get(DiskPoolModel.BUILT_BYTES), 0L));
+        }
+    }
+
+    private static final class OntoReserve implements DiskPoolSteps.Work {
+
+        @Override public @NonNull Identifier id() { return HohenheimIds.id("onto_reserve"); }
+
+        @Override
+        public @NonNull List<String> stages() {
+            return List.of("build", "narrow", "let_go");
+        }
+
+        /**
+         * The parts not built yet built over the drives left first (room for the moves), then each built part the
+         * failed drive was in, the emptiest first: moved aside, made anew one narrower or given back; the drive last.
+         */
+        @Override
+        public @NonNull List<DiskPoolSteps.Step> steps(@NonNull DiskPoolRun run) {
+            List<DiskPoolSteps.Step> steps = new ArrayList<>();
+            for (String part : run.plannedList("build")) {
+                steps.add(new DiskPoolSteps.Step(DiskPoolKinds.BUILD, Integer.parseInt(part)));
+            }
+            for (Map<?, ?> part : DiskPoolKinds.widenedAll(run)) {
+                int number = ((Number) part.get("part")).intValue();
+                steps.add(new DiskPoolSteps.Step(DiskPoolKinds.NARROW_MOVE, number));
+                steps.add(new DiskPoolSteps.Step(Boolean.TRUE.equals(part.get("retire")) ? DiskPoolKinds.RETIRE
+                    : DiskPoolKinds.NARROW, number));
+            }
+            steps.add(new DiskPoolSteps.Step(DiskPoolKinds.LET_GO, 0));
+            return List.copyOf(steps);
+        }
+
+        /**
+         * Goes on while every drive the parts are made anew over is there; one more gone (a second failure during
+         * the rebuild) drops it where it stands: what it made anew is the pool's, the rest waits for a person.
+         */
+        @Override
+        public DiskPoolSteps.@NonNull Decision decide(DiskPoolSteps.@Nullable Step reached, @NonNull Map<?, ?> plan,
+                                                      @NonNull Collection<String> present) {
+            if (reached == null) {
+                return DiskPoolSteps.Decision.HOLD;
+            }
+            return present.containsAll(DiskPoolKinds.stringsOf(plan.get("survivors")))
+                ? DiskPoolSteps.Decision.FINISH : DiskPoolSteps.Decision.DROP;
+        }
+
+        @Override public boolean undoneOnFailure() { return false; }
+
+        @Override
+        public @NonNull Microcopy finished(@NonNull DiskPoolRun run) {
+            return DiskPoolRun.words("pool_reserve_rebuilt").withArg("name", run.name())
+                .withArg("failed", run.planned("failed"));
+        }
+
+        /**
+         * Joins back into the volume group every part a move emptied that was not made anew yet: dropped between its
+         * move and its remake, it would stay built and outside the pool's volume.
+         */
+        @Override
+        public @NonNull Microcopy dropped(@NonNull DiskPoolRun run) {
+            for (Map<?, ?> part : DiskPoolKinds.widenedAll(run)) {
+                int number = ((Number) part.get("part")).intValue();
+                String was = String.valueOf(part.get("was_uuid"));
+                if (was.equals(run.part(number).get(DiskPoolPartModel.ARRAY_UUID))
+                        && run.machine().arrays().get(number) != null) {
+                    run.arm(PrivilegedHelper.Verb.POOL_VOLUME, run.name(), "join", String.valueOf(number), was);
+                }
+            }
+            return DiskPoolRun.words("pool_reserve_dropped").withArg("name", run.name());
         }
     }
 }

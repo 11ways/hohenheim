@@ -10,9 +10,11 @@ import be.elevenways.zenit.common.orm.behaviour.HistoryBehaviour;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.DateTimeField;
 import be.elevenways.zenit.common.orm.field.Field;
+import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.field.LongField;
 import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.orm.field.TextField;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.ModelRef;
 import be.elevenways.zenit.common.orm.model.Schema;
@@ -84,6 +86,27 @@ public class DiskPoolModel extends Model {
     public static final StringField HEALTH = SCHEMA.addField(StringField.builder().name("health").nullable(true)
         .build());
 
+
+    /** Whether it keeps a spare reserve: free space a failed drive is rebuilt onto by itself; null is no. */
+    public static final BooleanField RESERVE = SCHEMA.addField(BooleanField.builder("reserve").nullable(true).build());
+
+    /** What the reserve lacked at the last look (the volume holds more than one failure leaves), 0 when kept. */
+    public static final LongField RESERVE_MISSING = SCHEMA.addField(LongField.builder().name("reserve_missing")
+        .byteSize(ByteUnit.BYTE).nullable(true).build());
+
+    /** Where its watcher stopped reading the kernel's log, journald's cursor; null before its first look. */
+    public static final StringField LOG_CURSOR = SCHEMA.addField(StringField.builder().name("log_cursor")
+        .nullable(true).build());
+
+    /**
+     * The blocks its watcher mended or found damaged in the last week, a JSON list of {@code file, part, member,
+     * mended, at}, newest last and bounded: what its attention item and its read say.
+     */
+    public static final TextField DAMAGE = SCHEMA.addField(TextField.builder().name("damage").nullable(true).build());
+
+    /** When its weekly scrub last started. */
+    public static final DateTimeField SCRUBBED_AT = SCHEMA.addField(DateTimeField.builder().name("scrubbed_at")
+        .nullable(true).build());
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 

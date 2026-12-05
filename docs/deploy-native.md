@@ -251,6 +251,7 @@ guest (a database dump, a workspace's own git) are no server's programs.
 | `sgdisk` | `gdisk` | pool | every server | making and keeping a disk pool |
 | `mkfs.btrfs` | `btrfs-progs` | pool | every server | making and keeping a disk pool |
 | `udevadm` | `udev` | pool | every server | making and keeping a disk pool |
+| `filefrag` | `e2fsprogs` | pool | every server | following a damaged block of a disk pool to its stripe |
 | `pvcreate` | `lvm2` | pool | every server | making and keeping a disk pool |
 | `pvremove` | `lvm2` | pool | every server | making and keeping a disk pool |
 | `vgcreate` | `lvm2` | pool | every server | making and keeping a disk pool |

@@ -94,6 +94,10 @@ public class DiskPoolPartModel extends Model {
     public static final TextField MEMBER_STATE = SCHEMA.addField(TextField.builder().name("member_state")
         .nullable(true).build());
 
+    /** When its monthly array check last started. */
+    public static final DateTimeField CHECKED_AT = SCHEMA.addField(DateTimeField.builder().name("checked_at")
+        .nullable(true).build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 

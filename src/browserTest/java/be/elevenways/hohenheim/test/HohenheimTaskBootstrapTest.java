@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.server.HohenheimSettingsBoot;
 import be.elevenways.hohenheim.server.task.BackupControlPlane;
 import be.elevenways.hohenheim.server.task.BackupDatabases;
 import be.elevenways.hohenheim.server.task.ReconcileEngineIsolation;
+import be.elevenways.hohenheim.server.task.CheckDiskPools;
 import be.elevenways.hohenheim.server.task.CheckForeignKeys;
 import be.elevenways.hohenheim.server.task.CleanOldInstanceLogs;
 import be.elevenways.hohenheim.server.task.CleanOrphanCertificates;
@@ -95,6 +96,7 @@ class HohenheimTaskBootstrapTest {
     private static final List<Class<? extends ScheduledTask>> PINNED = List.of(
         BackupControlPlane.class,
         BackupDatabases.class,
+        CheckDiskPools.class,
         CheckDnsDelegations.class,
         CheckForeignKeys.class,
         CleanOldInstanceLogs.class,

@@ -132,6 +132,9 @@ public final class ServerPrograms {
     /** Waiting for the kernel's devices of a disk pool to settle. */
     public static final ServerProgram UDEVADM = server("udevadm", "udev", InstallerStep.POOL);
 
+    /** Where a file's block lies in a disk pool's filesystem, for the watcher that mends it. */
+    public static final ServerProgram FILEFRAG = server("filefrag", "e2fsprogs", InstallerStep.POOL);
+
     /** A disk pool's mount at boot. */
     public static final ServerProgram SYSTEMCTL = server("systemctl", "systemd", InstallerStep.BASE);
 
@@ -152,7 +155,7 @@ public final class ServerPrograms {
         // audit of what the helper and the heartbeat run (ServerProgramsDriftTest).
         for (String command : List.of("base64", "basename", "cat", "chmod", "chown", "cp", "cut", "dd", "df",
                 "dirname", "head", "ls", "mkdir", "mktemp", "mv", "readlink", "rm", "rmdir", "sleep", "sort", "stat",
-                "sync", "timeout", "tr", "wc")) {
+                "sync", "timeout", "tr", "wc", "sha256sum", "tail")) {
             server(command, "coreutils", InstallerStep.DEBIAN);
         }
         for (String command : List.of("blkid", "findmnt", "flock", "lsblk", "mountpoint", "prlimit", "setpriv",

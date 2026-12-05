@@ -15,6 +15,7 @@ import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.operation.OperationSteps;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.command.CommandExecution;
+import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.server.operation.OperationCall;
 import be.elevenways.zenit.server.operation.OperationHandlers;
@@ -69,6 +70,11 @@ public final class DiskPoolActions {
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("disk_pool_confirm_name"))
         .help(HohenheimMicrocopy.HELP.of("disk_pool_confirm_name")).required().build();
 
+    /** Whether the pool keeps a spare reserve: free space a failed drive is rebuilt onto by itself. */
+    static final BooleanField KEEP = BooleanField.builder("reserve").defaultValue(true)
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("disk_pool_reserve"))
+        .help(HohenheimMicrocopy.HELP.of("disk_pool_reserve")).build();
+
     /**
      * @param name    the pool's name
      * @param drives  its drives, by serial
@@ -106,6 +112,13 @@ public final class DiskPoolActions {
     public record TakeApartAsked(@Nullable String name, @Nullable String typed) {
     }
 
+    /**
+     * @param name    the pool's name
+     * @param reserve whether it keeps a spare reserve
+     */
+    public record ReserveAsked(@Nullable String name, @Nullable Boolean reserve) {
+    }
+
     private static final OperationInput<Asked> INPUT = OperationInput.of(
         FormSpec.builder().add(NAME).add(DRIVES).add(CONFIRM).build(), Asked.class,
         values -> new Asked(values.get(NAME), values.get(DRIVES), values.get(CONFIRM)));
@@ -118,6 +131,10 @@ public final class DiskPoolActions {
         FormSpec.builder().add(NAME).add(CONFIRM_NAME).build(), TakeApartAsked.class,
         values -> new TakeApartAsked(values.get(NAME), values.get(CONFIRM_NAME)));
 
+
+    private static final OperationInput<ReserveAsked> RESERVE_INPUT = OperationInput.of(
+        FormSpec.builder().add(NAME).add(KEEP).build(), ReserveAsked.class,
+        values -> new ReserveAsked(values.get(NAME), values.get(KEEP)));
     /** Previews a pool of a server's drives: its plan, or every reason it is refused; nothing is touched. */
     public static final Operation<Row, Asked, Microcopy> PREVIEW = StorageAreaActions.onServer("preview_disk_pool")
         .input(INPUT)
@@ -181,6 +198,23 @@ public final class DiskPoolActions {
             .background(stages(DiskPoolWorks.ADD))
             .register();
 
+    /** Previews switching a pool's spare reserve: what it keeps aside, what is usable, what is missing; nothing moves. */
+    public static final Operation<Row, ReserveAsked, Microcopy> PREVIEW_RESERVE =
+        StorageAreaActions.onServer("preview_disk_pool_reserve")
+            .input(RESERVE_INPUT)
+            .result(Microcopy.class)
+            .facts(OperationFact.READ_ONLY)
+            .register();
+
+    /** Switches a pool's spare reserve on (its filesystem shrunk to what one failure leaves) or off. */
+    public static final Operation<Row, ReserveAsked, Microcopy> SET_RESERVE =
+        StorageAreaActions.onServer("set_disk_pool_reserve")
+            .input(RESERVE_INPUT)
+            .result(Microcopy.class)
+            .facts(OperationFact.DESTRUCTIVE)
+            .command(OperationCommand.perSubject().execution(CommandExecution.OUTSIDE_TRANSACTION))
+            .register();
+
     static {
         OperationHandlers.attach(PREVIEW).handle(call -> new DiskPools().preview(call.subject(),
             Objects.requireNonNull(call.input()).request(), HostShell.forHost(call.subject())));
@@ -215,9 +249,21 @@ public final class DiskPoolActions {
             call.reportOutcome(grown);
             return grown;
         });
+        OperationHandlers.attach(PREVIEW_RESERVE).handle(call -> reserve(call, true));
+        OperationHandlers.attach(SET_RESERVE).handle(call -> {
+            Microcopy set = reserve(call, false);
+            call.reportOutcome(set);
+            return set;
+        });
     }
 
     private DiskPoolActions() {
+    }
+
+    private static @NonNull Microcopy reserve(@NonNull OperationCall<Row, ReserveAsked> call, boolean preview) {
+        ReserveAsked asked = Objects.requireNonNull(call.input());
+        return new DiskPools().reserve(call.subject(), Objects.toString(asked.name(), "").trim(),
+            !Boolean.FALSE.equals(asked.reserve()), preview, HostShell.forHost(call.subject()));
     }
 
     /** @return an operation's progress reported on its run, a stop asked there ending it */

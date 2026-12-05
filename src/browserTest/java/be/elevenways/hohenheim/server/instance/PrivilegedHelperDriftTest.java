@@ -94,7 +94,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("11 f213604d24cb7f1e84e87a0310ca64cc1c119a0e9bd450cde9fa7e95a6a5ac5f");
+            .isEqualTo("12 2955155f12cea2dd4227a28c6eee8213b3257fbd879a1ed50dbef983211fe25f");
 
         // 7. The SMART read is one text: the helper's smart-health arm runs exactly the lines a root controller runs
         //    itself, so the two cannot drift apart (one waking sleeping drives, one dropping smartctl's status).
@@ -119,12 +119,17 @@ class PrivilegedHelperDriftTest {
             .as("step 9: the allowed disks are baked in by the installer")
             .contains("\nPOOL_DRIVES=(@POOL_DRIVES@)\n").contains("\nPOOL_CONTROLLERS=(@POOL_CONTROLLERS@)\n")
             .contains("\nPOOL_FAST='@POOL_FAST@'\n");
+        // A pool's work needs every pool arm level (0b, 2026-12-05): a helper is asked for the highest of them, which a
+        // server with a pool or a drive allowed one needs and one without is never asked for.
         for (PrivilegedHelper.Verb verb : List.of(PrivilegedHelper.Verb.POOL_CLAIM, PrivilegedHelper.Verb.POOL_JOURNAL,
-                PrivilegedHelper.Verb.POOL_PART, PrivilegedHelper.Verb.POOL_VOLUME, PrivilegedHelper.Verb.POOL_READ)) {
-            assertThat(verb.since()).as("step 9: %s takes what it does now since helper 11", verb.token())
-                .isEqualTo(11);
-            assertThat(PrivilegedHelper.needed()).as("step 9: a server without a pool is not asked for helper 11")
-                .isLessThan(verb.since());
+                PrivilegedHelper.Verb.POOL_PART, PrivilegedHelper.Verb.POOL_VOLUME, PrivilegedHelper.Verb.POOL_READ,
+                PrivilegedHelper.Verb.POOL_MEND, PrivilegedHelper.Verb.POOL_CHECK)) {
+            assertThat(verb.forPools()).as("step 9: %s is a pool arm", verb.token()).isTrue();
+            assertThat(verb.since()).as("step 9: %s is no newer than the pool's need", verb.token())
+                .isLessThanOrEqualTo(PrivilegedHelper.poolNeeded());
         }
+        assertThat(PrivilegedHelper.poolNeeded()).as("step 9: pool work asks for helper 12").isEqualTo(12);
+        assertThat(PrivilegedHelper.needed()).as("step 9: a server without a pool is not asked for it")
+            .isLessThan(PrivilegedHelper.poolNeeded());
     }
 }

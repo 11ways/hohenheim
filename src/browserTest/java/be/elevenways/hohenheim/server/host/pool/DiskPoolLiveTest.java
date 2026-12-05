@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.model.DiskPoolPartModel;
 import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
@@ -44,6 +45,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -54,7 +56,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * sparse disks of mixed sizes and one standing for the fast mirror, the REAL helper installed into it by
  * install-host.sh, and Hohenheim working on the pool through its host shell seam: made and restarted; two drives
  * pulled, one coming back; a failed drive replaced by a larger one with a power cut in the middle; a working drive
- * swapped in service; the pool taken apart; and a power cut before every step of a making.
+ * swapped in service; the pool taken apart; a power cut before every step of a making; a spare reserve taking a pulled
+ * drive by itself, and a second drive lost meanwhile; a silently damaged block mended, and one named damaged while a
+ * member of its part is missing.
  *
  * AIDEV-NOTE: nothing pool-related ever runs on the test server itself: every md, LVM, Btrfs and partitioning command
  * runs inside the machine through {@code incus exec}, which is how the drill hands Hohenheim's HostShell seam the
@@ -109,6 +113,9 @@ class DiskPoolLiveTest {
 
     /** The checksum of the file written into the pool; every row of its life reads it back unchanged. */
     private static String film;
+
+    /** The byte of the film whose block the mending rows damage: 20 MiB in, as E9 did. */
+    private static final long FILM_BYTE = 20L * 1024 * 1024;
 
     /**
      * The seconds of the class a row must end within: the test call ends at 600 s and about 140 s of it pass outside
@@ -691,6 +698,240 @@ class DiskPoolLiveTest {
         SECONDS.add("cut with d3 gone " + seconds(started));
     }
 
+    /**
+     * A spare reserve takes a pulled drive by itself: 1. switched on over the five drives. 2. d1 pulled: the look that
+     *    sees it starts the rebuild onto the reserve and moves the latch once. 3. The next contacts finish it without
+     *    anyone acting, no part ever two members short. 4. Every built part over the four drives left with its
+     *    journal, two drives may fail again, the reserve used up, the latch back at healthy, the film unchanged.
+     */
+    @Test
+    @Order(13)
+    void aSpareReserveRebuildsAPulledDriveByItself() {
+        long started = System.nanoTime();
+        withinTheCall("reserve failover", 200);
+        Db.run(APP.database(), () -> {
+            Row server = server();
+            requireFiveDrives(server);
+            DiskPools pools = new DiskPools(SMALL);
+
+            // 1. On.
+            String on = said(pools.reserve(server, "tank", true, false, shell));
+            System.out.println("DRILL FACT reserve on: " + on);
+            assertThat(on).as("step 1: on\n" + report(server)).startsWith("tank keeps a spare reserve of ");
+            List<String> left = new ArrayList<>(members(server));
+            left.remove(serial("d1"));
+
+            // 2. d1 pulled: the rebuild starts at this look; md's count of missing members sampled before every arm.
+            int[] mostMissing = {0};
+            shell.beforeArm = script -> {
+                for (String line : shell.run("cat /sys/block/md*/md/degraded 2>/dev/null", 30).text().split("\n")) {
+                    if (line.trim().matches("\\d")) {
+                        mostMissing[0] = Math.max(mostMissing[0], Integer.parseInt(line.trim()));
+                    }
+                }
+            };
+            try {
+                pull("d1");
+                pools.observe(server, shell);
+                assertThat(latch(server)).as("step 2: one alert\n" + report(server)).isEqualTo("degraded");
+
+                // 3. The next contacts finish it.
+                for (int contact = 0; contact < 12 && journalOf(server) != null; contact++) {
+                    List<Microcopy> settled = pools.settle(server, shell);
+                    System.out.println("DRILL FACT contact " + contact + ": "
+                        + (settled.isEmpty() ? "nothing settled" : said(settled.get(0))));
+                    settleArrays();
+                }
+            } finally {
+                shell.beforeArm = null;
+            }
+            String seen = "\n" + report(server);
+            assertThat(journalOf(server)).as("step 3: finished" + seen).isNull();
+            assertThat(mostMissing[0]).as("step 3: no part was ever two members short" + seen).isLessThanOrEqualTo(1);
+
+            // 4. Two drives may fail again over the four left.
+            pools.observe(server, shell);
+            PoolMachine machine = DiskPools.read(shell, "tank", arrays(server)).machine();
+            assertThat(machine.arrays()).as("step 4: parts built" + seen).isNotEmpty();
+            machine.arrays().forEach((part, array) -> {
+                assertThat(new TreeSet<>(array.members())).as("step 4: part " + part + seen)
+                    .isEqualTo(new TreeSet<>(left));
+                assertThat(array.journal()).as("step 4: part " + part + " journal" + seen).isTrue();
+                assertThat(array.degraded()).as("step 4: part " + part + " whole" + seen).isZero();
+            });
+            assertThat(health(server)).as("step 4: protected again" + seen).startsWith("healthy Healthy: two drives may"
+                + " fail. The reserve is used up: add a drive to have one again (");
+            assertThat(latch(server)).as("step 4: one alert again").isEqualTo("healthy");
+            requireFilm("rebuilt onto the reserve");
+        });
+        SECONDS.add("reserve failover " + seconds(started));
+    }
+
+    /**
+     * A second drive lost while the reserve takes the first: 1. on, d1 pulled, and d2 pulled while LVM moves the
+     *    first part aside. 2. The next contact drops the rebuild where it stands, the emptied part joined back. 3. No
+     *    drive may fail now, said at error level; the reserve says it takes one failed drive only; the film readable.
+     */
+    @Test
+    @Order(14)
+    void aSecondDriveLostDuringTheRebuildOntoTheReserveStopsIt() {
+        long started = System.nanoTime();
+        withinTheCall("a second drive during the reserve's rebuild", 200);
+        Db.run(APP.database(), () -> {
+            Row server = server();
+            requireFiveDrives(server);
+            DiskPools pools = new DiskPools(SMALL);
+            pools.reserve(server, "tank", true, false, shell);
+
+            // 1. d1 pulled; d2 pulled at the first move of the rebuild.
+            boolean[] pulled = {false};
+            shell.beforeArm = script -> {
+                if (!pulled[0] && script.contains("'move'")) {
+                    pulled[0] = true;
+                    pull("d2");
+                }
+            };
+            try {
+                pull("d1");
+                pools.observe(server, shell);
+            } finally {
+                shell.beforeArm = null;
+            }
+            assertThat(pulled[0]).as("step 1: d2 pulled during a move\n" + report(server)).isTrue();
+
+            // 2. Dropped where it stands.
+            String last = "";
+            for (int contact = 0; contact < 6 && journalOf(server) != null; contact++) {
+                List<Microcopy> settled = pools.settle(server, shell);
+                last = settled.isEmpty() ? "nothing settled" : said(settled.get(0));
+                shell.run("pvmove >/dev/null 2>&1; true", 300);
+            }
+            String seen = "\n" + report(server);
+            assertThat(last).as("step 2: dropped" + seen).isEqualTo("The rebuild of tank onto its reserve stopped: a"
+                + " second drive is gone. What it made anew stays; the rest waits for a person to replace a drive");
+            PoolMachine machine = DiskPools.read(shell, "tank", arrays(server)).machine();
+            assertThat(machine.groupFree()).as("step 2: every built part back in the volume group" + seen).isNotNull();
+            machine.arrays().forEach((part, array) -> assertThat(array.pvSize()).as("step 2: part " + part
+                + " is a volume of the pool" + seen).isNotNull());
+
+            // 3. What the pool says.
+            pools.observe(server, shell);
+            assertThat(health(server)).as("step 3: no drive may fail" + seen)
+                .startsWith("unprotected No drive may fail now: do not pull any drive. ")
+                .contains("The drive " + serial("d1") + " ").contains("The drive " + serial("d2") + " ")
+                .endsWith("The reserve takes one failed drive only: replace one of the missing drives and the other is"
+                    + " rebuilt onto the reserve by itself.");
+            assertThat(latch(server)).as("step 3: at error level").isEqualTo("unprotected");
+            requireFilm("a second drive lost during the reserve's rebuild");
+        });
+        SECONDS.add("second drive during the reserve's rebuild " + seconds(started));
+    }
+
+    /**
+     * A silently damaged block mended (E9's shape): 1. byte 20 MiB of the film followed down the watcher's own way
+     *    to one page of one member, which holds the film's bytes there. 2. That page overwritten with random bytes on
+     *    the member: a reader gets an error and the kernel names the block. 3. The next look mends it: the pool says
+     *    "1 block of film repaired", the member holds the film's bytes again, the film reads right.
+     */
+    @Test
+    @Order(15)
+    void aSilentlyDamagedBlockIsMendedAndTheFileReadsRight() {
+        long started = System.nanoTime();
+        withinTheCall("a damaged block mended", 120);
+        Db.run(APP.database(), () -> {
+            Row server = server();
+            requireHealthyPool(server);
+            requireNoReserve(server);
+
+            // 1. The way down.
+            DiskPoolMending.Place place = placeOfFilm(server);
+            String node = nodeOf(server, place, place.slot());
+            long at = memberByte(node, place);
+            String original = filmPage();
+            assertThat(memberPage(node, at)).as("step 1: the member holds the film's bytes at " + place).isEqualTo(
+                original);
+
+            // 2. Damaged: a reader gets an error, the kernel names the block.
+            damage(node, at);
+            HostShell.Result reader = shell.run("cat /srv/pool/tank/film > /dev/null", 120);
+            System.out.println("DRILL FACT reader of the damaged film: exit " + reader.exitCode() + " " + reader.text());
+            assertThat(shell.require("journalctl -k --no-pager -o cat | grep -c 'csum failed' || true", 30).trim())
+                .as("step 2: the kernel named it").isNotEqualTo("0");
+
+            // 3. Mended at the next look.
+            long looked = System.nanoTime();
+            new DiskPools(SMALL).observe(server, shell);
+            System.out.println("DRILL FACT the look that mended took " + seconds(looked));
+            String seen = "\n" + report(server);
+            assertThat(health(server)).as("step 3: said" + seen).contains("1 block of film repaired");
+            assertThat(memberPage(node, at)).as("step 3: the member holds the film's bytes again").isEqualTo(original);
+            requireFilm("mended");
+        });
+        SECONDS.add("damaged block mended " + seconds(started));
+    }
+
+    /**
+     * A block damaged while a member of its part is missing (E10's shape): 1. a drive of another slot pulled, the
+     *    block damaged. 2. The next look writes nothing and names the film damaged. 3. The drive back and rebuilt: the
+     *    parities now agree with the wrong block, the reader still gets an error, and the film is still named. The
+     *    film is written anew afterwards for the rows that follow.
+     */
+    @Test
+    @Order(16)
+    void aBlockDamagedWhileAMemberIsMissingIsNamedDamaged() {
+        long started = System.nanoTime();
+        withinTheCall("a damaged block named", 150);
+        Db.run(APP.database(), () -> {
+            Row server = server();
+            requireHealthyPool(server);
+            requireNoReserve(server);
+            DiskPools pools = new DiskPools(SMALL);
+            try {
+                // 1. Another member's drive pulled, then the block damaged.
+                DiskPoolMending.Place place = placeOfFilm(server);
+                String node = nodeOf(server, place, place.slot());
+                long at = memberByte(node, place);
+                String other = nodeOf(server, place, (place.slot() + 1) % place.disks());
+                String otherDisk = null;
+                for (String disk : DISKS.keySet()) {
+                    if (other.startsWith(node(disk))) {
+                        otherDisk = disk;
+                    }
+                }
+                assertThat(otherDisk).as("step 1: the drive of " + other).isNotNull();
+                pull(otherDisk);
+                pools.observe(server, shell);
+                damage(node, at);
+                String damaged = memberPage(node, at);
+                assertThat(shell.run("cat /srv/pool/tank/film > /dev/null", 120).ok()).as("step 1: the reader errs")
+                    .isFalse();
+
+                // 2. Nothing written; the film named.
+                pools.observe(server, shell);
+                String seen = "\n" + report(server);
+                assertThat(health(server)).as("step 2: named" + seen).contains("film is damaged: a block of it could"
+                    + " not be repaired while a drive is missing; copy it back from elsewhere");
+                assertThat(memberPage(node, at)).as("step 2: nothing written").isEqualTo(damaged);
+
+                // 3. The drive back and rebuilt: still wrong, still named.
+                rescan();
+                pools.observe(server, shell);
+                settleArrays();
+                pools.observe(server, shell);
+                assertThat(shell.run("cat /srv/pool/tank/film > /dev/null", 120).ok()).as("step 3: the reader still"
+                    + " errs").isFalse();
+                pools.observe(server, shell);
+                seen = "\n" + report(server);
+                assertThat(health(server)).as("step 3: still named" + seen).startsWith("healthy ")
+                    .contains("film is damaged");
+            } finally {
+                film = shell.require("rm -f /srv/pool/tank/film && head -c 52428800 /dev/urandom"
+                    + " > /srv/pool/tank/film && sync && sha256sum /srv/pool/tank/film | cut -c1-64", 300);
+            }
+        });
+        SECONDS.add("damaged block named " + seconds(started));
+    }
+
     // -- the pool's states ----------------------------------------------------------------------------------------
 
     /**
@@ -824,6 +1065,15 @@ class DiskPoolLiveTest {
                 .contains("btrfs"));
     }
 
+    /** Makes a healthy pool over all five drives: a reserve row's start, which a pool narrowed onto four cannot be. */
+    private static void requireFiveDrives(@NonNull Row server) {
+        rescan();
+        if (pool(server) != null && members(server).size() < POOL.size()) {
+            clean(server);
+        }
+        requireHealthyPool(server);
+    }
+
     /** Asserts the boot mounted the pool by itself: its mount unit active, the filesystem at its place. */
     private static void requireBootMounted(@NonNull String row) {
         HostShell.Result mounted = shell.run("findmnt -n -o SOURCE,FSTYPE /srv/pool/tank && systemctl is-active"
@@ -831,6 +1081,74 @@ class DiskPoolLiveTest {
         assertThat(mounted.ok()).as(row + ": the boot mounted the pool before any settle\n" + mounted.text()
             + "\n" + shell.run("cat /proc/mdstat; ls -l /etc/systemd/system/srv-pool-tank.mount"
             + " /etc/systemd/system/multi-user.target.wants/ 2>&1 | tail -n 8", 60).text()).isTrue();
+    }
+
+    /** Switches a reserve an earlier row left off: a row about mending must not start a rebuild onto it. */
+    private static void requireNoReserve(@NonNull Row server) {
+        if (Boolean.TRUE.equals(pool(server).get(DiskPoolModel.RESERVE))) {
+            new DiskPools(SMALL).reserve(server, "tank", false, false, shell);
+        }
+    }
+
+    /** @return where byte 20 MiB of the film lies, followed down by the watcher's own arms and arithmetic */
+    private static DiskPoolMending.@NonNull Place placeOfFilm(@NonNull Row server) {
+        String inode = shell.require("sync; stat -c %i /srv/pool/tank/film", 30).trim();
+        String file = DiskPools.arm(shell, PrivilegedHelper.Verb.POOL_MEND, "tank", "file", "5", inode,
+            String.valueOf(FILM_BYTE));
+        Map<String, String> said = new LinkedHashMap<>();
+        for (String line : file.split("\n")) {
+            int equals = line.indexOf('=');
+            if (equals > 0) {
+                said.putIfAbsent(line.substring(0, equals).trim(), line.substring(equals + 1).trim());
+            }
+        }
+        Long logical = DiskPoolMending.logicalOf(said, FILM_BYTE);
+        assertThat(logical).as("the film's extent at " + FILM_BYTE + ": " + file).isNotNull();
+        String where = DiskPools.arm(shell, PrivilegedHelper.Verb.POOL_MEND, "tank", "where", String.valueOf(logical));
+        System.out.println("DRILL FACT the way down from logical " + logical + ":\n" + where);
+        return DiskPoolMending.placeOf(where, logical, DiskPools.partsOf(pool(server)));
+    }
+
+    /** @return the kernel name of the in-sync member at {@code slot} of the place's part, as pool-mend read says */
+    private static @NonNull String nodeOf(@NonNull Row server, DiskPoolMending.@NonNull Place place, int slot) {
+        Row part = DiskPools.partsOf(pool(server)).stream()
+            .filter(row -> (int) row.get(DiskPoolPartModel.NUMBER) == place.part()).findFirst().orElseThrow();
+        String read = DiskPools.arm(shell, PrivilegedHelper.Verb.POOL_MEND, "tank", "read",
+            String.valueOf(place.part()), part.get(DiskPoolPartModel.ARRAY_UUID), String.valueOf(place.offset()));
+        for (String line : read.split("\n")) {
+            if (line.startsWith("SLOT_" + slot + "=")) {
+                return line.substring(line.indexOf('=') + 1).trim();
+            }
+        }
+        throw new AssertionError("slot " + slot + " of part " + place.part() + " has no member in sync: " + read);
+    }
+
+    /** @return the byte on member {@code node} where the place's page lies: md's data offset added */
+    private static long memberByte(@NonNull String node, DiskPoolMending.@NonNull Place place) {
+        return Long.parseLong(shell.require("md=$(ls /sys/class/block/" + node + "/holders | head -n 1);"
+            + " cat /sys/block/$md/md/dev-" + node + "/offset", 30).trim()) * 512 + place.offset();
+    }
+
+    /** @return the digest of the 4 KiB at byte {@code at} of member {@code node}, read past every cache */
+    private static @NonNull String memberPage(@NonNull String node, long at) {
+        return shell.require("dd if=/dev/" + node + " bs=4096 count=1 skip=" + at / 4096 + " iflag=direct status=none"
+            + " | sha256sum | cut -c1-64", 30).trim();
+    }
+
+    /** @return the digest of the film's 4 KiB at {@link #FILM_BYTE}, as written */
+    private static @NonNull String filmPage() {
+        return shell.require("dd if=/srv/pool/tank/film bs=4096 count=1 skip=" + FILM_BYTE / 4096 + " status=none"
+            + " | sha256sum | cut -c1-64", 30).trim();
+    }
+
+    /** Overwrites the 4 KiB at byte {@code at} of member {@code node} with random bytes, as E9 did, caches dropped. */
+    private static void damage(@NonNull String node, long at) {
+        shell.require("dd if=/dev/urandom of=/dev/" + node + " bs=4096 count=1 seek=" + at / 4096 + " oflag=direct"
+            + " conv=notrunc status=none && echo 3 > /proc/sys/vm/drop_caches", 30);
+    }
+
+    private static @Nullable Row journalOf(@NonNull Row server) {
+        return Models.get(DiskPoolJournalModel.class).findByPoolId(pool(server).get(DiskPoolModel.ID));
     }
 
     /** Takes the made pool apart and asserts nothing of it is left. */
@@ -901,7 +1219,8 @@ class DiskPoolLiveTest {
         }
         String token = pool.get(DiskPoolModel.HEALTH);
         return token + " " + said(DiskPools.healthWords(be.elevenways.hohenheim.server.host.StorageHealth
-            .ofToken(token), DiskPools.partsOf(pool), drives));
+            .ofToken(token), DiskPools.partsOf(pool), drives, DiskPools.moreWords(pool,
+            Models.get(DiskPoolJournalModel.class).findByPoolId(pool.get(DiskPoolModel.ID)))));
     }
 
     private static @Nullable String healthToken(@NonNull Row server) {
@@ -1047,8 +1366,21 @@ class DiskPoolLiveTest {
         /** How many calls holding {@link #cutAt} pass before the cut. */
         private int cutSkip;
 
+        /** Run before every helper arm with its script; never for the commands it runs itself. */
+        private Consumer<String> beforeArm;
+
+        private boolean hooking;
+
         @Override
         public @NonNull Result run(@NonNull String script, long timeoutSeconds) {
+            if (this.beforeArm != null && !this.hooking && script.contains("hohenheim-helper' pool-")) {
+                this.hooking = true;
+                try {
+                    this.beforeArm.accept(script);
+                } finally {
+                    this.hooking = false;
+                }
+            }
             try {
                 if (this.cutAt != null && script.contains(this.cutAt) && this.cutSkip-- <= 0) {
                     daystrom.hostCommand(120, "incus", "stop", "--force", vm);

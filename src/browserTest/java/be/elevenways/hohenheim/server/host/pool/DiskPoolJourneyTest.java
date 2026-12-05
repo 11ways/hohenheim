@@ -21,11 +21,13 @@ import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.validation.Violation;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.RecordReadLines;
+import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.zenit.test.support.ServedApp;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.Test;
@@ -102,8 +104,10 @@ class DiskPoolJourneyTest {
                     allowed.put(drive.get(HostDriveModel.IDENTITY), drive.get(HostDriveModel.POOL_ALLOWED));
                 }
                 assertThat(allowed).as("step 1: allowed by serial or controller, never otherwise")
-                    .containsExactlyEntriesOf(new TreeMap<>(Map.of("D1", true, "D2", true, "D3", true,
-                        "D4", true, "D5", true, "D6", true, "D7", false, "D8", false, "SYS", false)));
+                    .containsExactlyEntriesOf(new TreeMap<>(Map.ofEntries(Map.entry("D1", true),
+                        Map.entry("D2", true), Map.entry("D3", true), Map.entry("D4", true), Map.entry("D5", true),
+                        Map.entry("D6", true), Map.entry("D7", false), Map.entry("D8", false), Map.entry("D9", false),
+                        Map.entry("D10", false), Map.entry("D11", false), Map.entry("SYS", false))));
                 List<String> lines = readLines(server);
                 assertThat(lines).as("step 1: the read says it, the size as the label does")
                     .anySatisfy(line -> assertThat(line).startsWith("drive D6: ").contains(", 8 TB, ")
@@ -362,7 +366,7 @@ class DiskPoolJourneyTest {
             Arguments.of("a name that is none", new DiskPools.Request("Tank", TANK.drives(), TANK.confirmed()), SMALL,
                 null, "\"Tank\" is no pool name: a lowercase letter, then up to 15 lowercase letters or digits."),
             Arguments.of("a drive the server does not have", new DiskPools.Request("tank", List.of("D1", "D2", "D3",
-                "D4", "D5", "D9"), List.of("D5")), SMALL, null, SERVER + " has no drive with serial D9 now."),
+                "D4", "D5", "D12"), List.of("D5")), SMALL, null, SERVER + " has no drive with serial D12 now."),
             Arguments.of("a foreign array of the same name", TANK, SMALL, "foreign", "An array or partition named for"
                 + " pool tank that no record of this Hohenheim holds is on the server (p1"
                 + " (0badc0de:0badc0de:0badc0de:0badc0de) on md127); choose another name or take that disk out."),
@@ -370,7 +374,7 @@ class DiskPoolJourneyTest {
                 + ", so no disk pool can be made or changed there. Run the installer of this build on " + SERVER
                 + " again."),
             Arguments.of("a helper older than the pool", TANK, SMALL, PrivilegedHelper.TOO_OLD, "A disk pool needs the"
-                + " privileged helper of version 11 on this server; its page says how to bring it level."));
+                + " privileged helper of version 12 on this server; its page says how to bring it level."));
     }
 
     @ParameterizedTest(name = "{0}")
@@ -547,6 +551,149 @@ class DiskPoolJourneyTest {
         });
     }
 
+    /**
+     * A spare reserve over the user's shape: a lower slice of six drives and an upper one of four. 1. Made of five
+     *    drives and grown onto a sixth, every part built; the read costs the same statements with two parts as with
+     *    eight. 2. Refused in words while the pool is busy. 3. The reserve switched on: the filesystem gives back
+     *    what one failure would leave no room for. 4. A drive pulled: the rebuild onto the reserve starts by itself
+     *    at that look, and ONE alert says so. 5. The next contacts finish it: the parts of six made anew over five,
+     *    those of four (three left) emptied and given back, never one stopped before LVM let go of it; two drives may
+     *    fail again and the reserve is used up, said once more by one alert. 6. Off again: its space comes back.
+     *    7. On again over the five drives left, and D10 pulled: its rebuild onto the reserve starts. 8. D11 pulled
+     *    during it: the next contact drops the rebuild where it stands, nothing more is started, no drive may fail
+     *    now (one alert at error level), and the reserve says it takes one failed drive only.
+     */
+    @Test
+    void aSpareReserveRebuildsAFailedDriveByItself() {
+        Db.run(APP.database(), () -> {
+            Row server = server();
+            try {
+                Machine machine = new Machine();
+                for (String serial : List.of("D2", "D9", "D10", "D11")) {
+                    machine.allow(serial);
+                }
+                DiskPools pools = new DiskPools(SMALL);
+                String key = String.valueOf((Object) server.get(HostModel.ID));
+
+                // 1. Made over five drives (two parts built), grown onto D2: every part of both slices built.
+                pools.make(server, new DiskPools.Request("tank", List.of("D1", "D5", "D9", "D10", "D11"),
+                    List.of("D5")), machine, DiskPools.Progress.NONE);
+                Row pool = Models.get(DiskPoolModel.class).findNamed(server.get(HostModel.ID), "tank");
+                DatasourceProbe.Statements twoParts = readStatements(key);
+                new DiskPoolGrowth(pools).add(server, new DiskPools.Request("tank", List.of("D2"), List.of()),
+                    machine, DiskPools.Progress.NONE);
+                assertThat(members(pool).stream().map(List::size).toList()).as("step 1: six and four wide")
+                    .containsExactly(6, 6, 6, 6, 4, 4, 4, 4);
+                twoParts.requireFlat(readStatements(key), "step 1: the read costs the same with eight parts as with two");
+
+                // 3. On: what one failure leaves is kept, the rest given back by the filesystem first.
+                assertThat(said(pools.reserve(server, "tank", true, true, machine))).as("step 3: the preview")
+                    .startsWith("tank keeps a spare reserve of 4 GB: 2.4 GB of its 6.4 GB are usable")
+                    .endsWith("Its filesystem gives back 4 GB first.");
+                machine.calls.clear();
+                pools.reserve(server, "tank", true, false, machine);
+                assertThat(machine.calls).as("step 3: shrunk to what one failure leaves")
+                    .contains("pool-volume tank shrink 2403336192 @-");
+                assertThat(health(pool)).as("step 3: kept").isEqualTo("healthy Healthy: two drives may fail. A spare"
+                    + " reserve is kept: a failed drive is rebuilt onto it by itself.");
+
+                // 4. D9 pulled: the rebuild onto the reserve starts at once, the emptiest parts (the upper ones) first.
+                machine.pull("D9");
+                machine.calls.clear();
+                pools.observe(server, machine);
+                assertThat(machine.calls).as("step 4: started at this look")
+                    .contains("pool-volume tank move 5 U @narrow_move:5");
+                assertThat(health(pool)).as("step 4: rebuilding, one more may fail").isEqualTo("degraded Your data is"
+                    + " safe; one more drive may fail. The drive D9 is missing; its bay is not known. It is being"
+                    + " rebuilt onto its reserve by itself.");
+                assertThat(latch(server)).as("step 4: one alert").isEqualTo("degraded");
+
+                // 2. Busy meanwhile.
+                assertThatThrownBy(() -> pools.reserve(server, "tank", false, true, machine))
+                    .as("step 2: busy").isInstanceOf(Violations.class);
+
+                // 5. The next contacts finish it; nothing stopped while LVM still used it.
+                String last = "";
+                for (int contact = 0; contact < 20 && !last.startsWith("tank is rebuilt"); contact++) {
+                    List<Microcopy> settled = pools.settle(server, machine);
+                    last = settled.isEmpty() ? "nothing settled" : said(settled.get(0));
+                }
+                assertThat(last).as("step 5: finished").isEqualTo("tank is rebuilt onto its reserve without D9: two"
+                    + " drives may fail again");
+                assertThat(machine.calls).as("step 5: an upper part given back, a lower one made anew over five")
+                    .anySatisfy(call -> assertThat(call).startsWith("pool-part tank remove 5 U ").endsWith("@retire:5"))
+                    .anySatisfy(call -> assertThat(call).startsWith("pool-part tank make 1 U ").doesNotContain("D9")
+                        .endsWith("@narrow:1"));
+                List<String> order = new ArrayList<>();
+                for (String call : machine.calls) {
+                    if (call.matches("pool-(part|volume) tank (remove|move) 6 .*")) {
+                        order.add(call.replaceAll(" [A-Z0-9 ]*@", " @"));
+                    }
+                }
+                assertThat(order).as("step 5: part 6 leaves LVM before it is stopped")
+                    .containsSubsequence("pool-volume tank move @narrow_move:6", "pool-part tank remove @retire:6");
+                assertThat(members(pool)).as("step 5: no part lists D9")
+                    .allSatisfy(part -> assertThat(part).doesNotContain("D9"));
+                assertThat(health(pool)).as("step 5: protected again, the reserve used up")
+                    .startsWith("healthy Healthy: two drives may fail. The reserve is used up: add a drive to have one"
+                        + " again (");
+                assertThat(latch(server)).as("step 5: one alert again").isEqualTo("healthy");
+
+                // 6. Off: the space comes back.
+                machine.calls.clear();
+                assertThat(said(pools.reserve(server, "tank", false, false, machine))).as("step 6: off")
+                    .startsWith("tank keeps no spare reserve: ");
+                assertThat(machine.calls).as("step 6: the volume grows again")
+                    .anySatisfy(call -> assertThat(call).startsWith("pool-volume tank extend 4 U"));
+
+                // 7. On again over the five left; D10 pulled: its rebuild onto the reserve starts.
+                pools.reserve(server, "tank", true, false, machine);
+                machine.pull("D10");
+                pools.observe(server, machine);
+                assertThat(health(pool)).as("step 7: rebuilding").contains("It is being rebuilt onto its reserve by"
+                    + " itself.");
+
+                // 8. D11 pulled during it: dropped where it stands, nothing more started, no drive may fail now.
+                machine.pull("D11");
+                machine.calls.clear();
+                assertThat(said(pools.settle(server, machine).get(0))).as("step 8: dropped")
+                    .isEqualTo("The rebuild of tank onto its reserve stopped: a second drive is gone. What it made"
+                        + " anew stays; the rest waits for a person to replace a drive");
+                pools.observe(server, machine);
+                assertThat(machine.calls).as("step 8: no part made anew after the second loss")
+                    .noneSatisfy(call -> assertThat(call).matches("pool-part tank make .*"));
+                assertThat(Models.get(DiskPoolJournalModel.class).findByPoolId(pool.get(DiskPoolModel.ID)))
+                    .as("step 8: no rebuild open").isNull();
+                assertThat(health(pool)).as("step 8: what the pool says")
+                    .startsWith("unprotected No drive may fail now: do not pull any drive. ")
+                    .contains("The drive D10 is missing").contains("The drive D11 is missing")
+                    .endsWith("The reserve takes one failed drive only: replace"
+                        + " one of the missing drives and the other is rebuilt onto the reserve by itself.");
+                assertThat(latch(server)).as("step 8: one alert at error level").isEqualTo("unprotected");
+            } finally {
+                HardDeletes.row(Models.get(HostModel.class), server);
+            }
+        });
+    }
+
+    /**
+     * @return what the server read's pool lines cost, every statement named, read inside a request scope as every
+     *         read of a page or a tool is
+     *
+     * AIDEV-NOTE: outside a request the stored microcopy catalog validates once per resolved message
+     * (TranslationScope.ofRequest), which reads as one statement per part line that no request makes.
+     */
+    private static DatasourceProbe.@NonNull Statements readStatements(@NonNull String key) {
+        // Once first: what the read loads once per process (catalogs, the operator's grants) is not counted.
+        DiskPools.readLines(List.of(key), TenantConduits.operator());
+        DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Models.get(DiskPoolModel.class)
+            .getResolvedDatasource());
+        try (DatasourceProbe.Armed ignored = probe.measuringOnlyThisThread()) {
+            return probe.statementsOf(() -> TenantConduits.as(null,
+                () -> DiskPools.readLines(List.of(key), TenantConduits.operator())));
+        }
+    }
+
     /** @return the pool's health token and words, as recorded now */
     private static @NonNull String health(@NonNull Row pool) {
         Row now = Models.get(DiskPoolModel.class).findById(pool.get(DiskPoolModel.ID));
@@ -557,7 +704,8 @@ class DiskPoolJourneyTest {
         }
         String token = now.get(DiskPoolModel.HEALTH);
         return token + " " + said(DiskPools.healthWords(
-            be.elevenways.hohenheim.server.host.StorageHealth.ofToken(token), parts, drives));
+            be.elevenways.hohenheim.server.host.StorageHealth.ofToken(token), parts, drives, DiskPools.moreWords(now,
+                Models.get(DiskPoolJournalModel.class).findByPoolId(now.get(DiskPoolModel.ID)))));
     }
 
     /** @return each part's members as recorded now */
@@ -609,6 +757,9 @@ class DiskPoolJourneyTest {
           {"name": "sdf", "type": "disk", "size": 8001563222016, "serial": "D6", "rota": true},
           {"name": "sdg", "type": "disk", "size": 2147483648, "serial": "D7"},
           {"name": "sdh", "type": "disk", "size": 2147483648, "serial": "D8"},
+          {"name": "sdi", "type": "disk", "size": 3221225472, "serial": "D9"},
+          {"name": "sdj", "type": "disk", "size": 3221225472, "serial": "D10"},
+          {"name": "sdk", "type": "disk", "size": 3221225472, "serial": "D11"},
           {"name": "vda", "type": "disk", "size": 10737418240, "serial": "SYS", "children": [
             {"name": "vda1", "type": "part", "fstype": "ext4", "mountpoint": "/"}]}
         ]}
@@ -714,7 +865,8 @@ class DiskPoolJourneyTest {
 
         Machine() {
             String[][] all = {{"D1", "sda"}, {"D2", "sdb"}, {"D3", "sdc"}, {"D4", "sdd"}, {"D5", "sde"},
-                {"D6", "sdf"}, {"D7", "sdg"}, {"D8", "sdh"}, {"SYS", "vda"}};
+                {"D6", "sdf"}, {"D7", "sdg"}, {"D8", "sdh"}, {"D9", "sdi"},
+                {"D10", "sdj"}, {"D11", "sdk"}, {"SYS", "vda"}};
             for (String[] disk : all) {
                 this.disks.put(disk[0], disk[1]);
                 this.partitions.put(disk[0], new LinkedHashSet<>());
@@ -791,6 +943,8 @@ class DiskPoolJourneyTest {
                 case "pool-journal" -> this.journal(args);
                 case "pool-part" -> this.part(args);
                 case "pool-volume" -> this.volume(args);
+                // The kernel's log holds no checksum complaint here, and a check starts: the drill proves them.
+                case "pool-mend", "pool-check" -> new Result(0, "");
                 default -> new Result(64, "usage");
             };
         }
@@ -919,7 +1073,8 @@ class DiskPoolJourneyTest {
                 }
                 disks.append(disks.isEmpty() ? "" : ",\n").append("{\"name\": \"").append(node)
                     .append("\", \"type\": \"disk\", \"serial\": \"").append(serial).append("\", \"size\": ")
-                    .append(serial.equals("D5") ? "3221225472" : serial.equals("D6") ? "8001563222016"
+                    .append(List.of("D5", "D9", "D10", "D11").contains(serial) ? "3221225472"
+                        : serial.equals("D6") ? "8001563222016"
                         : serial.equals("SYS") ? "10737418240" : "2147483648")
                     .append(children.isEmpty() ? "" : ", \"children\": [" + children + "]").append('}');
             });

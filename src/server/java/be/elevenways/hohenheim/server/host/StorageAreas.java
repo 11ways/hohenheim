@@ -4,7 +4,9 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.model.DatabaseModel;
+import be.elevenways.hohenheim.model.DiskPoolModel;
 import be.elevenways.hohenheim.model.FolderMoveModel;
+import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
@@ -333,7 +335,8 @@ public final class StorageAreas {
 
     /**
      * @return the lowest privileged helper version that does every verb this controller calls of the server: the
-     *         one-area need, the areas' helper where folders may live beside the first area, and each area kind's own
+     *         one-area need, the areas' helper where folders may live beside the first area, each area kind's own,
+     *         and every disk pool arm where the server holds a pool or a drive root allowed one
      */
     public static int helperNeeded(@NonNull Row server) {
         int needed = PrivilegedHelper.needed();
@@ -344,6 +347,14 @@ public final class StorageAreas {
             if (area.kind() instanceof VolumeBackendKind kind) {
                 needed = Math.max(needed, kind.helperSince());
             }
+        }
+        // AIDEV-NOTE: the pool arms are optional to every other server, so a helper without them read "does all this
+        // Hohenheim asks" on a server with pool drives (Starfleet, 2026-12-05); here they count where pools may be.
+        int id = server.get(HostModel.ID);
+        if (Models.get(DiskPoolModel.class).find().where(DiskPoolModel.SERVER_ID.eq(id)).first() != null
+                || Models.get(HostDriveModel.class).find().where(HostDriveModel.SERVER_ID.eq(id))
+                    .where(HostDriveModel.POOL_ALLOWED.eq(true)).first() != null) {
+            needed = Math.max(needed, PrivilegedHelper.poolNeeded());
         }
         return needed;
     }
@@ -426,6 +437,20 @@ public final class StorageAreas {
      * @return the area given up
      */
     public static @NonNull Area unregister(@NonNull Row server, @NonNull String root) {
+        Area area = requireUnused(server, root);
+        Models.get(InstanceVolumeModel.class).find().where(InstanceVolumeModel.AREA_ID.eq(area.id()))
+            .assign(InstanceVolumeModel.AREA_ID, null).bypassBehaviours().updateAll();
+        Models.get(StorageAreaModel.class).find().where(StorageAreaModel.ID.eq(area.id())).delete();
+        return area;
+    }
+
+    /**
+     * Judges whether a registered area may be given up, changing nothing: what {@link #unregister} refuses, refused.
+     *
+     * @throws Violations as {@link #unregister} does
+     * @return the area
+     */
+    public static @NonNull Area requireUnused(@NonNull Row server, @NonNull String root) {
         Area area = named(server, root);
         if (area.first()) {
             throw Violations.ofField("area", root, HohenheimMicrocopy.VIOLATIONS.of("storage_area_first")
@@ -484,9 +509,6 @@ public final class StorageAreas {
             throw Violations.ofField("area", root, HohenheimMicrocopy.VIOLATIONS.of("storage_area_moving")
                 .withArg("area", area.words()));
         }
-        Models.get(InstanceVolumeModel.class).find().where(InstanceVolumeModel.AREA_ID.eq(area.id()))
-            .assign(InstanceVolumeModel.AREA_ID, null).bypassBehaviours().updateAll();
-        Models.get(StorageAreaModel.class).find().where(StorageAreaModel.ID.eq(area.id())).delete();
         return area;
     }
 

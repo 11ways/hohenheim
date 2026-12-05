@@ -403,12 +403,18 @@ table migration:be.elevenways.hohenheim@2026_12_04_000003
   op add_column:instances:restore_settled|string|null=true|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null
   op add_column:instances:restore_way_back|string|null=true|uniq=false|pk=false|auto=false|def=none|len=1024|prec=null,null
 table migration:be.elevenways.hohenheim@2026_12_04_000004
-  checksum 21afab4a5379818b25ea4b5c26de3e962eae0de11dff6d883f4cfe7afaedee15
+  checksum 584cefbc75dafe6e99eeb3518adf92356fdb7caa6aac7c9a174adff9ff19a5b7
   class be.elevenways.hohenheim.migration.M023_KeptDatabases
   name kept_databases
   op add_column:disk_pool_parts:array_uuid|string|null=true|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null
+  op add_column:disk_pool_parts:checked_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:disk_pool_parts:member_state|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:disk_pools:damage|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:disk_pools:health|string|null=true|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null
+  op add_column:disk_pools:log_cursor|string|null=true|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null
+  op add_column:disk_pools:reserve_missing|long|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:disk_pools:reserve|boolean|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:disk_pools:scrubbed_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:git_providers:held_by|json|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:git_providers:home_deleted_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:git_providers:home_name|string|null=true|uniq=false|pk=false|auto=false|def=none|len=100|prec=null,null

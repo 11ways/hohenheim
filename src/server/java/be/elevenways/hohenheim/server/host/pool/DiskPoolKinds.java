@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -124,6 +125,28 @@ public final class DiskPoolKinds {
     /** The volume and the filesystem grown over all the free space, last (C5). */
     public static final DiskPoolSteps.Kind GROW = declare("grow", "grow",
         (run, part) -> "grow hoh_" + run.name() + "/data and its filesystem over every part", DiskPoolKinds::grow);
+
+    /** A part a failed drive was in, its data moved onto the healthy parts where they hold it (N4). */
+    public static final DiskPoolSteps.Kind NARROW_MOVE = declare("narrow_move", "narrow",
+        (run, part) -> "move the data of " + run.array(part) + " onto the parts " + run.planned("failed")
+            + " is no member of where they hold it, else any, take it out of hoh_" + run.name(),
+        (run, part) -> move(run, part, true));
+
+    /** That part stopped and made anew one narrower over the drives left, then joined again (N4). */
+    public static final DiskPoolSteps.Kind NARROW = declare("narrow", "narrow",
+        (run, part) -> "make hoh-" + run.name() + "-p" + part + " anew as " + widened(run, part).get("uuid")
+            + " over " + String.join(" ", stringsOf(widened(run, part).get("members"))),
+        DiskPoolKinds::remake);
+
+    /** A part left with fewer than four drives: emptied by its move, stopped and given back, its row unbuilt (N4). */
+    public static final DiskPoolSteps.Kind RETIRE = declare("retire", "narrow",
+        (run, part) -> "stop hoh-" + run.name() + "-p" + part + " (" + widened(run, part).get("was_uuid")
+            + ") and give it back: too few drives are left for it", DiskPoolKinds::retire);
+
+    /** The failed drive leaves the pool's records, and is given back empty when it still answers (N4). */
+    public static final DiskPoolSteps.Kind LET_GO = declare("let_go", "let_go",
+        (run, part) -> run.planned("failed") + " leaves the pool's records, given back empty if it answers",
+        DiskPoolKinds::letGo);
 
     private DiskPoolKinds() {
     }
@@ -251,6 +274,12 @@ public final class DiskPoolKinds {
     private static @NonNull Microcopy release(@NonNull DiskPoolRun run, int unused) {
         String old = Objects.requireNonNull(run.planned("old"));
         String with = Objects.requireNonNull(run.planned("with"));
+        // The old drive is given back first: a records change before its arm ran would say a drive left the pool
+        // that still carries its partitions; repeated after a cut, the arm answers "untouched" and the records follow.
+        boolean present = run.machine().disks().containsKey(old);
+        if (present) {
+            run.arm(PrivilegedHelper.Verb.POOL_CLAIM, run.name(), old, "release");
+        }
         for (Row part : run.parts()) {
             if (DiskPools.membersOf(part).contains(old)) {
                 run.replaceMember(part.get(DiskPoolPartModel.NUMBER), old, with);
@@ -261,21 +290,27 @@ public final class DiskPoolKinds {
         Models.get(HostDriveModel.class).find().where(HostDriveModel.SERVER_ID.eq(serverId))
             .where(HostDriveModel.SERIAL.eq(with)).assign(HostDriveModel.POOL_ID, poolId)
             .assign(HostDriveModel.POOL_ROLE, DiskPools.Role.MEMBER.token()).updateAll();
-        Models.get(HostDriveModel.class).find().where(HostDriveModel.SERVER_ID.eq(serverId))
-            .where(HostDriveModel.SERIAL.eq(old)).assign(HostDriveModel.POOL_ID, null)
+        forgetDrive(run, old);
+        return DiskPoolRun.words(present ? "pool_step_released" : "pool_step_released_gone").withArg("serial", old);
+    }
+
+    /** The records of a drive that left the pool: it holds no role in it any more. */
+    private static void forgetDrive(@NonNull DiskPoolRun run, @NonNull String serial) {
+        Models.get(HostDriveModel.class).find().where(HostDriveModel.SERVER_ID.eq((int) run.server().get(HostModel.ID)))
+            .where(HostDriveModel.SERIAL.eq(serial)).assign(HostDriveModel.POOL_ID, null)
             .assign(HostDriveModel.POOL_ROLE, null).updateAll();
-        if (!run.machine().disks().containsKey(old)) {
-            return DiskPoolRun.words("pool_step_released_gone").withArg("serial", old);
-        }
-        run.arm(PrivilegedHelper.Verb.POOL_CLAIM, run.name(), old, "release");
-        return DiskPoolRun.words("pool_step_released").withArg("serial", old);
     }
 
     // -- adding drives and growing --------------------------------------------------------------------------------
 
     private static @NonNull Microcopy extend(@NonNull DiskPoolRun run, int part) {
-        run.arm(PrivilegedHelper.Verb.POOL_VOLUME, run.name(), "extend", String.valueOf(part),
-            run.array(part).split(":", 2)[1]);
+        List<String> args = new ArrayList<>(List.of(run.name(), "extend", String.valueOf(part),
+            run.array(part).split(":", 2)[1]));
+        if (Boolean.TRUE.equals(run.pool().get(DiskPoolModel.RESERVE))) {
+            // A pool keeping a reserve grows its volume only up to what one failure leaves.
+            args.add(String.valueOf(DiskPools.capBytes(run.parts(), run.machine())));
+        }
+        run.arm(PrivilegedHelper.Verb.POOL_VOLUME, args.toArray(String[]::new));
         return DiskPoolRun.words("pool_step_extended").withArg("number", part);
     }
 
@@ -329,11 +364,21 @@ public final class DiskPoolKinds {
     }
 
     private static @NonNull Microcopy move(@NonNull DiskPoolRun run, int number) {
+        return move(run, number, false);
+    }
+
+    /**
+     * @param steer whether the data goes onto the parts the failed drive of the plan is no member of, when their free
+     *              space holds it: moved onto a part that is itself degraded it would only be moved again
+     */
+    private static @NonNull Microcopy move(@NonNull DiskPoolRun run, int number, boolean steer) {
         if (!remade(run, number)) {
             String[] array = run.array(number).split(":", 2);
+            List<String> onto = steer ? healthyRoom(run, number) : List.of();
             run.await(unused -> {
-                String said = run.arm(PrivilegedHelper.Verb.POOL_VOLUME, run.name(), "move", array[0], array[1])
-                    .trim();
+                List<String> args = new ArrayList<>(List.of(run.name(), "move", array[0], array[1]));
+                args.addAll(onto);
+                String said = run.arm(PrivilegedHelper.Verb.POOL_VOLUME, args.toArray(String[]::new)).trim();
                 if (said.startsWith("moved")) {
                     return null;
                 }
@@ -346,11 +391,45 @@ public final class DiskPoolKinds {
         return DiskPoolRun.words("pool_step_moved").withArg("number", number);
     }
 
+    /**
+     * @return the built parts in the volume group the plan's failed drive is no member of, as {@code <part>:<uuid>},
+     *         when their free space holds what part {@code number} uses; none otherwise (LVM then takes any)
+     */
+    private static @NonNull List<String> healthyRoom(@NonNull DiskPoolRun run, int number) {
+        String failed = run.planned("failed");
+        PoolMachine machine = run.machine();
+        PoolMachine.Array moving = machine.arrays().get(number);
+        long needed = moving == null ? 0 : Objects.requireNonNullElse(moving.pvUsed(), 0L);
+        long free = 0;
+        List<String> onto = new ArrayList<>();
+        for (Row part : run.parts()) {
+            int other = part.get(DiskPoolPartModel.NUMBER);
+            PoolMachine.Array array = machine.arrays().get(other);
+            if (other == number || array == null || array.pvSize() == null || array.pvUsed() == null
+                    || DiskPools.membersOf(part).contains(failed)) {
+                continue;
+            }
+            free += array.pvSize() - array.pvUsed();
+            onto.add(DiskPools.arrayOf(part));
+        }
+        return free >= needed && !onto.isEmpty() ? onto : List.of();
+    }
+
     private static @NonNull Microcopy remake(@NonNull DiskPoolRun run, int number) {
         Map<?, ?> widened = widened(run, number);
         String uuid = String.valueOf(widened.get("uuid"));
         List<String> members = stringsOf(widened.get("members"));
         if (!remade(run, number)) {
+            // Every drive the part is made anew over must be there before the old array is stopped: one gone (a second
+            // failure during the rebuild onto a reserve) leaves the moved part as it was, back in the volume group.
+            List<String> gone = new ArrayList<>(members);
+            gone.removeAll(run.machine().disks().keySet());
+            if (!gone.isEmpty()) {
+                run.arm(PrivilegedHelper.Verb.POOL_VOLUME, run.name(), "join", String.valueOf(number),
+                    String.valueOf(widened.get("was_uuid")));
+                throw new IllegalStateException("part " + number + " cannot be made anew: " + String.join(", ", gone)
+                    + " is gone");
+            }
             // The new array's UUID and members are the part's before anything is touched: a cut from here on leaves
             // a part the records name by its new array, whatever of the old one the machine still holds.
             Row part = run.part(number);
@@ -365,6 +444,47 @@ public final class DiskPoolKinds {
         part(run, number);
         run.arm(PrivilegedHelper.Verb.POOL_VOLUME, run.name(), "join", String.valueOf(number), uuid);
         return DiskPoolRun.words("pool_step_remade").withArg("number", number).withArg("members", members.size());
+    }
+
+    private static @NonNull Microcopy retire(@NonNull DiskPoolRun run, int number) {
+        Map<?, ?> widened = widened(run, number);
+        if (!remade(run, number)) {
+            // The old array goes first and the row follows: a row naming the new UUID before the arm ran would leave
+            // the old array running under a UUID no record holds.
+            List<String> remove = new ArrayList<>(List.of(run.name(), "remove", String.valueOf(number),
+                String.valueOf(widened.get("was_uuid"))));
+            remove.addAll(stringsOf(widened.get("was_members")));
+            run.arm(PrivilegedHelper.Verb.POOL_PART, remove.toArray(String[]::new));
+            run.arm(PrivilegedHelper.Verb.POOL_JOURNAL, run.name(), "remove", String.valueOf(number));
+            Row part = run.part(number);
+            part.set(DiskPoolPartModel.ARRAY_UUID, String.valueOf(widened.get("uuid")));
+            part.set(DiskPoolPartModel.MEMBERS, Zenit.DRY.toJson(stringsOf(widened.get("members"))));
+            part.set(DiskPoolPartModel.BUILT, false);
+            part.set(DiskPoolPartModel.STATE, null);
+            part.set(DiskPoolPartModel.SYNC, null);
+            part.set(DiskPoolPartModel.JOURNAL_VOLUME, null);
+            part.set(DiskPoolPartModel.MEMBER_STATE, null);
+            Models.get(DiskPoolPartModel.class).save(part);
+        }
+        return DiskPoolRun.words("pool_step_retired").withArg("number", number);
+    }
+
+    private static @NonNull Microcopy letGo(@NonNull DiskPoolRun run, int unused) {
+        String failed = Objects.requireNonNull(run.planned("failed"));
+        PoolMachine.Disk disk = run.machine().disks().get(failed);
+        boolean emptied = false;
+        if (disk != null && disk.partitions().values().stream()
+                .anyMatch(label -> label.startsWith(DiskPools.PREFIX + run.name() + "-p"))) {
+            try {
+                run.arm(PrivilegedHelper.Verb.POOL_CLAIM, run.name(), failed, "release");
+                emptied = true;
+            } catch (IllegalStateException refused) {
+                // A failing drive may refuse to be wiped: it is out of every part already, and a person takes it out.
+                Blast.log("POOLS:", failed, "could not be emptied -", refused.getMessage());
+            }
+        }
+        forgetDrive(run, failed);
+        return DiskPoolRun.words(emptied ? "pool_step_let_go_emptied" : "pool_step_let_go").withArg("serial", failed);
     }
 
     /** @return whether part {@code number} is made anew already: its row names the new array */

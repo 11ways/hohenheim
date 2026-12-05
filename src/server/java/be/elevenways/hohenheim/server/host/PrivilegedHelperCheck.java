@@ -80,9 +80,9 @@ public final class PrivilegedHelperCheck {
                     "areas", String.join(", ", lacking), "command", command));
         }
         if (standing.level(needed)) {
-            // A helper that lacks nothing is no finding to act on: a newer text only drops what this Hohenheim no
-            // longer calls, or serves areas this server does not keep, so it is a quiet line with the command, never
-            // the attention list (R13: version 2 read "behind" a version 3 that only removed a verb).
+            // A helper that lacks nothing this server uses is no finding to act on: a newer text drops what this
+            // Hohenheim no longer calls or adds arms this server has no use for (disk pool arms count only where a pool
+            // or a drive allowed one is, StorageAreas.helperNeeded), so it is a quiet line with the command (R13).
             return HostPreflight.Check.of(NAME, HostPreflight.STATUS_PASS, false, standing.newerExists(needed)
                 ? PreflightFinding.HELPER_UPDATE_AVAILABLE.with("installed", standing.installed(), "newest",
                     PrivilegedHelper.VERSION, "command", command)

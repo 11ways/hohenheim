@@ -50,7 +50,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 11;
+    public static final int VERSION = 12;
 
     /**
      * The lowest helper version that keeps folders on more than one storage area: it confines each verb's path to the
@@ -215,23 +215,38 @@ public final class PrivilegedHelper {
          * and cut it into the pool's partitions, or leave one cut so as it is; release gives it back empty (since 11:
          * the UUID of each part's array, which no wipe touches).
          */
-        POOL_CLAIM("pool-claim", 11, false, true),
+        POOL_CLAIM("pool-claim", 11, false, true, true),
 
         /** {@code <pool> make <part> <MiB> | remove <part>}: a part's write journal on the fast group (since 11). */
-        POOL_JOURNAL("pool-journal", 11, false, true),
+        POOL_JOURNAL("pool-journal", 11, false, true, true),
 
         /**
          * {@code <pool> make|remove <part> <uuid> <serial>... | fail|add <part> <uuid> <serial> | swap <part> <uuid>
          * <old> <new>}: a part as RAID 6 with its journal, known by its UUID: made, assembled, a member taken out, one
          * added to be rebuilt, or one copied onto a new drive in service (since 11).
          */
-        POOL_PART("pool-part", 11, false, true),
+        POOL_PART("pool-part", 11, false, true, true),
 
-        /** {@code <pool> make|extend <part> <uuid> | remove <part>:<uuid>...}: the pool's volume, Btrfs, mount (11). */
-        POOL_VOLUME("pool-volume", 11, false, true),
+        /**
+         * {@code <pool> make|extend <part> <uuid> [<most bytes>] | join|move <part> <uuid> [<part>:<uuid>...] | shrink
+         * <bytes> | remove <part>:<uuid>...}: the pool's volume, Btrfs, mount; since 12 extend keeps the volume at
+         * most that large (a spare reserve) and a move goes onto the named parts.
+         */
+        POOL_VOLUME("pool-volume", 12, false, true, true),
 
         /** {@code <pool> [<part>:<uuid>...]}: what the machine holds of the pool, foreign arrays apart (since 11). */
-        POOL_READ("pool-read", 11, false, true);
+        POOL_READ("pool-read", 11, false, true, true),
+
+        /**
+         * {@code <pool> log <cursor> | file <root> <inode> <offset> | where <logical> | read <part> <uuid> <offset> |
+         * write <part> <uuid> <offset> <slot> <sha256> <page>}: the kernel's checksum complaints about the pool, a
+         * block mapped to one stripe of one part, its pages read, and one page rewritten when both parities name it
+         * (since 12).
+         */
+        POOL_MEND("pool-mend", 12, false, true, true),
+
+        /** {@code <pool> scrub | check <part> <uuid>}: the weekly scrub and a part's monthly array check (since 12). */
+        POOL_CHECK("pool-check", 12, false, true, true);
 
         private final String token;
         private final int since;
@@ -239,15 +254,27 @@ public final class PrivilegedHelper {
 
         private final boolean optional;
 
+        private final boolean forPools;
+
         Verb(@NonNull String token, int since) {
-            this(token, since, false, false);
+            this(token, since, false, false, false);
         }
 
         Verb(@NonNull String token, int since, boolean forAreas, boolean optional) {
+            this(token, since, forAreas, optional, false);
+        }
+
+        Verb(@NonNull String token, int since, boolean forAreas, boolean optional, boolean forPools) {
             this.token = token;
             this.since = since;
             this.forAreas = forAreas;
             this.optional = optional;
+            this.forPools = forPools;
+        }
+
+        /** @return whether a disk pool's work calls this verb: a server with a pool or a drive allowed one needs it */
+        public boolean forPools() {
+            return this.forPools;
         }
 
         public @NonNull String token() {
@@ -282,6 +309,20 @@ public final class PrivilegedHelper {
         int needed = 1;
         for (Verb verb : Verb.values()) {
             if (!verb.forAreas() && !verb.optional()) {
+                needed = Math.max(needed, verb.since());
+            }
+        }
+        return needed;
+    }
+
+    /**
+     * The lowest helper version that does every verb a disk pool's work calls: a server holding a pool or a drive
+     * root allowed one needs it ({@code StorageAreas.helperNeeded}), so its read never calls an older helper level.
+     */
+    public static int poolNeeded() {
+        int needed = 1;
+        for (Verb verb : Verb.values()) {
+            if (verb.forPools()) {
                 needed = Math.max(needed, verb.since());
             }
         }
@@ -508,8 +549,8 @@ public final class PrivilegedHelper {
      * of a disk root did not allow holds whoever calls.
      */
     public static @NonNull String pool(@NonNull HostShell shell, @NonNull Verb verb, @NonNull String... args) {
-        return guarded(shell.sudo(), verb.since(), verb, "{ printf '%s\\n' " + HostShell.quote(MISSING)
-            + " >&2; false; }", args);
+        return guarded(shell.sudo(), verb.forPools() ? poolNeeded() : verb.since(), verb,
+            "{ printf '%s\\n' " + HostShell.quote(MISSING) + " >&2; false; }", args);
     }
 
     private static @NonNull String guarded(@NonNull String prefix, int since, @NonNull Verb verb,

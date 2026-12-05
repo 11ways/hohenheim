@@ -10,6 +10,7 @@ import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeSet;
 
 /**
@@ -339,6 +340,78 @@ public final class DiskPoolPlanner {
         // Repairs run on the parts that hold data first, which the volume's order is.
         work.sort(Comparator.comparingInt(Work::part));
         return new Change(null, after, List.copyOf(work));
+    }
+
+    /**
+     * What a spare reserve costs a plan: the space a pool keeps free so a failed drive is rebuilt onto it by itself.
+     *
+     * AIDEV-NOTE: RAID 6 needs one member per drive and every drive that reaches a slice is a member of its parts, so
+     * no rebuilt member can go anywhere: a part that loses a drive is made anew one narrower over the drives left, its
+     * data moved through the free space first, and a part left with fewer than four drives is emptied and given back.
+     * So the reserve is the space the worst single failure takes away, plus the largest narrowed part (a move needs
+     * free space elsewhere as large as the part it empties), and it may exceed the biggest drive where a slice has
+     * only four or five members.
+     *
+     * @param usableMib  what the plan offers without a reserve
+     * @param keptMib    what it offers with one: the most its volume may hold
+     * @param reserveMib what the reserve sets aside
+     * @param worst      the drive whose failure takes the most
+     */
+    public record Reserve(long usableMib, long keptMib, long reserveMib, @Nullable String worst) {
+    }
+
+    /** @return the spare reserve of {@code plan}: nothing can be kept where one failure leaves no part */
+    public static @NonNull Reserve reserve(@NonNull Plan plan) {
+        return reserve(plan.parts());
+    }
+
+    /**
+     * @return the spare reserve of a pool of {@code parts}, every drive one of their members; a part with fewer than
+     *         four members (given back after a failure) offers nothing
+     */
+    public static @NonNull Reserve reserve(@NonNull List<Part> all) {
+        List<Part> parts = all.stream().filter(part -> part.members().size() >= LEAST_DRIVES).toList();
+        long usable = 0;
+        Set<String> drives = new LinkedHashSet<>();
+        for (Part part : parts) {
+            usable += part.usableMib();
+            drives.addAll(part.members());
+        }
+        long kept = Long.MAX_VALUE;
+        String worst = null;
+        for (String drive : drives) {
+            long after = 0;
+            long largest = 0;
+            for (Part part : parts) {
+                int members = part.members().size();
+                if (!part.members().contains(drive)) {
+                    after += part.usableMib();
+                } else if (members - 1 >= LEAST_DRIVES) {
+                    long narrowed = part.heightMib() * (members - 1 - PROTECTION);
+                    after += narrowed;
+                    largest = Math.max(largest, narrowed);
+                }
+            }
+            long left = Math.max(0, after - largest);
+            if (left < kept) {
+                kept = left;
+                worst = drive;
+            }
+        }
+        if (worst == null) {
+            kept = 0;
+        }
+        return new Reserve(usable, kept, usable - kept, worst);
+    }
+
+    /**
+     * @return what a part that loses {@code failed} becomes: its members without it, or null when fewer than four
+     *         remain and it is given back
+     */
+    public static @Nullable List<String> narrowed(@NonNull List<String> members, @NonNull String failed) {
+        List<String> left = new ArrayList<>(members);
+        left.remove(failed);
+        return left.size() >= LEAST_DRIVES ? List.copyOf(left) : null;
     }
 
     /** @return the part of {@code plan} over exactly that range, null for none */

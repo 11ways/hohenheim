@@ -69,10 +69,11 @@ public record PoolMachine(@NonNull Map<String, Disk> disks, @NonNull Map<Integer
      * @param faulty   the serials (or kernel names) of the members md marked faulty and still lists
      * @param pvSize   its size as a physical volume of LVM, null when it is none
      * @param pvUsed   what of that the pool's volume uses, null when it is none
+     * @param mismatch what md's last array check counted that did not match its parity, in sectors; null unread
      */
     public record Array(@NonNull String name, @Nullable String level, @NonNull List<String> members, boolean journal,
                         @Nullable String state, int degraded, @Nullable String sync, @NonNull List<String> faulty,
-                        @Nullable Long pvSize, @Nullable Long pvUsed) {
+                        @Nullable Long pvSize, @Nullable Long pvUsed, @Nullable Long mismatch) {
     }
 
     /** The prefix of the lines pool-read prints per member of an array: {@code MEMBER_<node>=<slot> <state>}. */
@@ -228,7 +229,8 @@ public record PoolMachine(@NonNull Map<String, Disk> disks, @NonNull Map<Integer
         return new Array(name, values.get("MD_LEVEL"), List.copyOf(bySlot.values()),
             journal || "journal".equals(values.get("CONSISTENCY")),
             values.get("ARRAY_STATE"), degraded != null && degraded.matches("\\d{1,3}") ? Integer.parseInt(degraded)
-                : 0, sync, List.copyOf(faulty), bytes(values.get("PV_SIZE")), bytes(values.get("PV_USED")));
+                : 0, sync, List.copyOf(faulty), bytes(values.get("PV_SIZE")), bytes(values.get("PV_USED")),
+            bytes(values.get("MISMATCH")));
     }
 
     private static @Nullable Long bytes(@Nullable String value) {

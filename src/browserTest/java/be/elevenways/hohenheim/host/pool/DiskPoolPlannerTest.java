@@ -121,6 +121,36 @@ class DiskPoolPlannerTest {
         }
     }
 
+    /**
+     * Each row: the drives (TB), usable without and with a spare reserve (GiB), and the drive whose failure costs the
+     * most. The user's server (2026-12-05): four of 20 and three of 8 keep only 31 TB, since the slice above 8 has four
+     * drives and is given back after a failure (a spare 20 TB drive set aside gives 32: the same, less one part); from
+     * eight drives on the reserve is the biggest drive plus one part to move through (21.25, 21.5, 21.75 TB).
+     */
+    static Stream<Arguments> reserves() {
+        return Stream.of(
+            Arguments.of("8, 8, 8, 8", 16384, 0, "d1"),
+            Arguments.of("14 x6", 57344, 42240, "d1"),
+            Arguments.of("20 x4, 8 x3", 65536, 31744, "d1"),
+            Arguments.of("20 x5, 8 x3", 86016, 64256, "d1"),
+            Arguments.of("20 x6, 8 x3", 106496, 84480, "d1"),
+            Arguments.of("20 x7, 8 x3", 126976, 104704, "d1"));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("reserves")
+    void aSpareReserveKeepsWhatTheWorstFailureLeaves(String sizes, long usableGib, long keptGib, String worst) {
+        DiskPoolPlanner.Reserve reserve = DiskPoolPlanner.reserve(DiskPoolPlanner.plan(drives("d", sizes)));
+
+        // 1. Usable without a reserve is the plan's own.
+        assertThat(reserve.usableMib() / 1024).as("step 1: usable").isEqualTo(usableGib);
+
+        // 2. With it, what the worst failure leaves less one narrowed part; set aside the difference.
+        assertThat(reserve.keptMib() / 1024).as("step 2: kept").isEqualTo(keptGib);
+        assertThat(reserve.reserveMib()).as("step 2: set aside").isEqualTo(reserve.usableMib() - reserve.keptMib());
+        assertThat(reserve.worst()).as("step 2: the costliest failure is of the biggest drive").isEqualTo(worst);
+    }
+
     /** Each row: the pool before, the change, the slices and usable and waiting TB after, and the work by kind. */
     static Stream<Arguments> changes() {
         return Stream.of(

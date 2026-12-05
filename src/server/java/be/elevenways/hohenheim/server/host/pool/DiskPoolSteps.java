@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.host.pool;
 
+import be.elevenways.hohenheim.model.DiskPoolJournalModel;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -75,6 +76,17 @@ public final class DiskPoolSteps {
 
         /** @return what it says once every step is done */
         @NonNull Microcopy finished(@NonNull DiskPoolRun run);
+
+        /**
+         * Tidies what dropping this work where it stood would leave (a settle decided {@link Decision#DROP}), before its
+         * journal goes.
+         *
+         * @return what the settle says
+         */
+        default @NonNull Microcopy dropped(@NonNull DiskPoolRun run) {
+            return DiskPoolRun.words("pool_settled_dropped").withArg("name", run.name())
+                .withArg("step", run.journal().get(DiskPoolJournalModel.STEP));
+        }
 
         /** @return the stored token: its id's path */
         default @NonNull String token() {

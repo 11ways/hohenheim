@@ -55,6 +55,10 @@ import java.util.List;
  * (git_providers.home_version) and when its home answered it deleted it (home_deleted_at), two nullable columns.
  * Where a stack comes back after its server started (lane px-guest2, 2026-12-05): stacks.start_order and
  * start_wait_seconds, two nullable columns, so every stored stack keeps coming back as before; down() drops them first.
+ * A pool's spare reserve (lane px-pool2, wave N4, 2026-12-05): whether it keeps one and what it lacks
+ * (disk_pools.reserve, reserve_missing), where its watcher stopped reading the kernel's log (log_cursor), the blocks
+ * it mended or found damaged lately (damage) and when its scrub and each part's array check last started
+ * (scrubbed_at, disk_pool_parts.checked_at): six nullable columns; down() drops them first.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -219,10 +223,29 @@ public final class M023_KeptDatabases extends HohenheimMigration {
             table.addColumn("start_order", ColumnType.INTEGER, column -> column.nullable(true));
             table.addColumn("start_wait_seconds", ColumnType.INTEGER, column -> column.nullable(true));
         });
+        // A pool's spare reserve, the blocks its watcher mended or found damaged, and its checks (lane px-pool2, N4).
+        builder.alterTable("disk_pools", table -> {
+            table.addColumn("reserve", ColumnType.BOOLEAN, column -> column.nullable(true));
+            table.addColumn("reserve_missing", ColumnType.LONG, column -> column.nullable(true));
+            table.addColumn("log_cursor", ColumnType.STRING, column -> column.nullable(true).maxLength(255));
+            table.addColumn("damage", ColumnType.TEXT, column -> column.nullable(true));
+            table.addColumn("scrubbed_at", ColumnType.DATETIME, column -> column.nullable(true));
+        });
+        builder.alterTable("disk_pool_parts", table ->
+            table.addColumn("checked_at", ColumnType.DATETIME, column -> column.nullable(true)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // A pool's spare reserve, its mended blocks and its checks (lane px-pool2, N4).
+        builder.alterTable("disk_pool_parts", table -> table.dropColumn("checked_at"));
+        builder.alterTable("disk_pools", table -> {
+            table.dropColumn("scrubbed_at");
+            table.dropColumn("damage");
+            table.dropColumn("log_cursor");
+            table.dropColumn("reserve_missing");
+            table.dropColumn("reserve");
+        });
         // Where a stack comes back after its server started (lane px-guest2, 2026-12-05).
         builder.alterTable("stacks", table -> {
             table.dropColumn("start_wait_seconds");
