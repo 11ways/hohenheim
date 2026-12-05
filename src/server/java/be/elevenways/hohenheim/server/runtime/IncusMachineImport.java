@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusTransport;
+import be.elevenways.hohenheim.server.instance.ProxmoxContainerConfig;
 import be.elevenways.hohenheim.server.util.Tar;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.async.ProgressSink;
@@ -36,6 +37,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -84,12 +86,10 @@ public final class IncusMachineImport {
      * @param path   its real path on the server, links resolved
      * @param format what it is
      * @param size   its size in bytes
+     * @param config the configuration a container archive carries first, null for a disk image
      */
-    public record Source(@NonNull String path, @NonNull Format format, long size) {
-    }
-
-    /** The room a vzdump configuration states its backed-up volumes take, null when it states none. */
-    record Stated(@Nullable Long bytes) {
+    public record Source(@NonNull String path, @NonNull Format format, long size,
+                         @Nullable ProxmoxContainerConfig config) {
     }
 
     /** The files Hohenheim imports, each the facts of how its kind reads it. */
@@ -236,14 +236,16 @@ public final class IncusMachineImport {
         // is refused naming the ones it does.
         IncusPools.Placed placed = IncusPools.placeOn(serverName, this.incus, pool);
         long total = placed.space().totalBytes();
+        ProxmoxContainerConfig config = format.makes() == IncusWorkloadType.CONTAINER
+            ? requireVzdump(format, real, serverName) : null;
         long need = size + switch (format.makes()) {
             case CONTAINER -> {
-                Stated stated = requireVzdump(format, real, serverName);
-                if (stated.bytes() == null) {
+                Long stated = Objects.requireNonNull(config).statedRoom();
+                if (stated == null) {
                     Blast.log("INCUS IMPORT:", real, "states no size in its vzdump configuration; its unpacked size"
                         + " is unknown and only the archive's own size is judged");
                 }
-                yield stated.bytes() == null ? size : stated.bytes();
+                yield stated == null ? size : stated;
             }
             case VIRTUAL_MACHINE -> {
                 long disk = HexFormat.fromHexDigitsToLong(head, 48, 64);
@@ -261,7 +263,7 @@ public final class IncusMachineImport {
         };
         IncusPools.requireRoom(placed, need, HohenheimMicrocopy.VIOLATIONS.of("import_no_room")
             .withArg("pool", placed.name()).withArg("server", serverName).withArg("path", real));
-        return new Source(real, format, size);
+        return new Source(real, format, size, config);
     }
 
     /** @return the refusal of a probe answer in a shape the probe never gives */
@@ -384,10 +386,10 @@ public final class IncusMachineImport {
      * the daemon's unpack of an operator's own file: only an installation operator may name one
      * (TenantWrites refuses image_origin imported to anyone else), so no tenant chooses what lands in a guest.
      *
-     * @return the room its configuration states the backed-up volumes take
+     * @return the configuration it carries, read through the one key table ({@link ProxmoxContainerConfig})
      */
-    private @NonNull Stated requireVzdump(@NonNull Format format, @NonNull String real, @NonNull String serverName)
-            throws IOException {
+    private @NonNull ProxmoxContainerConfig requireVzdump(@NonNull Format format, @NonNull String real,
+                                                          @NonNull String serverName) throws IOException {
         String script = (format == Format.ZSTD_TAR ? "command -v " + ServerPrograms.ZSTD.command()
             + " >/dev/null || { echo nozstd; exit 0; }\n" : "")
             + format.reader + " " + HostShell.quote(real) + " 2>/dev/null | head -c " + FIRST_ENTRY_BYTES
@@ -417,62 +419,7 @@ public final class IncusMachineImport {
         if (!VZDUMP_CONFIG.equals(name)) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("import_not_vzdump").withArg("path", real));
         }
-        return statedRoom(new String(config, StandardCharsets.UTF_8));
-    }
-
-    /**
-     * The room a vzdump configuration states: its {@code rootfs} and each mount point it backs up ({@code backup=1}),
-     * by their {@code size=}; null when the root filesystem states no size.
-     *
-     * AIDEV-NOTE: only the configuration's own section counts; a {@code [snapshot]} section after it repeats the
-     * volumes of an older state.
-     */
-    static @NonNull Stated statedRoom(@NonNull String config) {
-        Long root = null;
-        long mounts = 0;
-        for (String raw : config.split("\n")) {
-            String line = raw.trim();
-            if (line.startsWith("[")) {
-                break;
-            }
-            int colon = line.indexOf(':');
-            if (colon < 0) {
-                continue;
-            }
-            String key = line.substring(0, colon).trim();
-            String value = line.substring(colon + 1).trim();
-            if (key.equals("rootfs")) {
-                root = sizeOf(value);
-            } else if (key.matches("mp\\d+") && value.matches("(^|.*,)backup=1(,.*|$)")) {
-                Long mount = sizeOf(value);
-                mounts += mount == null ? 0 : mount;
-            }
-        }
-        return new Stated(root == null ? null : root + mounts);
-    }
-
-    /** @return the bytes a volume's {@code size=} option states (Proxmox's binary K, M, G, T), null for none */
-    private static @Nullable Long sizeOf(@NonNull String volume) {
-        for (String option : volume.split(",")) {
-            if (!option.startsWith("size=")) {
-                continue;
-            }
-            String text = option.substring(5).trim();
-            if (!text.matches("\\d+(\\.\\d+)?[KMGT]?")) {
-                return null;
-            }
-            char unit = Character.isLetter(text.charAt(text.length() - 1)) ? text.charAt(text.length() - 1) : 'B';
-            double number = Double.parseDouble(unit == 'B' ? text : text.substring(0, text.length() - 1));
-            int shift = switch (unit) {
-                case 'K' -> 10;
-                case 'M' -> 20;
-                case 'G' -> 30;
-                case 'T' -> 40;
-                default -> 0;
-            };
-            return (long) (number * (1L << shift));
-        }
-        return null;
+        return ProxmoxContainerConfig.parse(new String(config, StandardCharsets.UTF_8));
     }
 
     /** Copies exactly the file's judged size from the server into {@code out}, telling how far it is. */

@@ -9506,7 +9506,7 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "An alias on images.linuxcontainers.org (simplestreams), e.g. debian/13 or alpine/3.22. For an imported machine: the path of a Proxmox container backup (.tar.zst, .tar.gz or .tar) inside one of its server's storage areas.",
+      "text": "An alias on images.linuxcontainers.org (simplestreams), e.g. debian/13 or alpine/3.22. For an imported machine: the path of a Proxmox container backup (.tar.zst, .tar.gz or .tar) inside one of its server's storage areas. The settings that backup carries (memory, swap, cores, privileged, nesting, the card's MAC address, start order) are taken over unless set here, and the result says which were and which were not.",
       "scope": "help"
     }
   ],
@@ -24005,5 +24005,30 @@
   "asked_now": {"text": "{$label}: {$said}", "scope": "outside_check"},
   "asked_now_certificate": {"text": "Its certificate {$expiry}.", "scope": "outside_check"},
   "outside_read_asked_by_none": {"text": "No server asks it.", "scope": "outside_check"},
-  "outside_read_past": {"text": "{$count :integer} kept from the last year; list kind=outage of={$code} pages them, the newest first.", "scope": "outside_check"}
+  "outside_read_past": {"text": "{$count :integer} kept from the last year; list kind=outage of={$code} pages them, the newest first.", "scope": "outside_check"},
+  "imported_taken": {"text": "Taken over from the backup: {$setting} {$value}.", "scope": "instance"},
+  "imported_kept": {"text": "Not carried over: {$setting} {$value} from the backup, as this app sets its own.", "scope": "instance"},
+  "imported_value_bytes": {"text": "{$bytes :bytes}", "scope": "instance"},
+  "imported_value_none": {"text": "none", "scope": "instance"},
+  "imported_value_number": {"text": "{$number :number}", "scope": "instance"},
+  "imported_value_text": {"text": "{$text}", "scope": "instance"},
+  "imported_value_on": {"text": "on", "scope": "instance"},
+  "imported_value_off": {"text": "off", "scope": "instance"},
+  "imported_value_wait": {"text": "{$wait :duration style=hours precision=second}", "scope": "instance"},
+  "imported_value_mbit": {"text": "{$mbit :number} Mbit/s", "scope": "instance"},
+  "imported_said_no_setting": {"text": "Not carried over: {$line}; this app has no setting for it.", "scope": "instance"},
+  "imported_said_lxc": {"text": "Not carried over: the raw LXC line {$line}.", "scope": "instance"},
+  "imported_said_description": {"text": "Not carried over: its description \"{$text}\".", "scope": "instance"},
+  "imported_said_bridge": {"text": "Not carried over: the bridge {$bridge} its network card was on. Choose \"{$mode}\" for its {$network} setting to put it on this server's own network, where its MAC address keeps the address reserved for it.", "scope": "instance"},
+  "imported_said_address": {"text": "Not carried over: the address {$address} of its network card. Hohenheim writes no address into a guest: it keeps the address its own network configuration says.", "scope": "instance"},
+  "imported_said_gateway": {"text": "Not carried over: the gateway {$gateway} of its network card. Hohenheim writes no address into a guest: it keeps the gateway its own network configuration says.", "scope": "instance"},
+  "imported_said_vlan": {"text": "Not carried over: the VLAN tag {$tag} of its network card; this app is on no VLAN.", "scope": "instance"},
+  "imported_said_firewall": {"text": "Not carried over: the Proxmox firewall of its network card; its rules are not in the backup.", "scope": "instance"},
+  "imported_said_card_name": {"text": "Not carried over: the name {$name} of its network card; it is named eth0 here.", "scope": "instance"},
+  "imported_said_card": {"text": "Not carried over: the network card {$line}; only its first card is taken over.", "scope": "instance"},
+  "imported_said_mount": {"text": "Not carried over: the mount point {$line}; its files are not in the backup.", "scope": "instance"},
+  "imported_said_root_disk": {"text": "Not carried over: {$setting} {$size :bytes}; the imported machine's disk takes the room its files need, without a limit.", "scope": "instance"},
+  "imported_said_onboot": {"text": "Not carried over: it did not start with its Proxmox server; here it starts again with its server when it was running before.", "scope": "instance"},
+  "imported_said_cpu_time": {"text": "Not carried over: a CPU time limit of {$cpus :number} cores beside its {$cores :number} cores; its CPU limit is its cores.", "scope": "instance"},
+  "import_setting_operator": {"text": "The backup sets {$setting} to {$value}; only an administrator may create a machine with that setting.", "scope": "violations"}
 }

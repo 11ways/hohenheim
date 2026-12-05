@@ -63,6 +63,9 @@ import java.util.List;
  * nullable column (none: every server that can); down() drops it first.
  * The unit a pool's drives are counted in (lane px-pool3, wave N6, 2026-12-05): disk_pools.unit_mib, one nullable
  * column (null: a GiB); a part's slice is kept in MiB (slice_lo_mib, slice_hi_mib) so a drill's smaller unit fits.
+ * The configuration an app imported from a Proxmox backup carried (lane px-import2, wave C4, 2026-12-05):
+ * instances.imported_config, one nullable column (null: no backup configuration), so every stored app stays as it
+ * was; down() drops it first.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -243,10 +246,15 @@ public final class M023_KeptDatabases extends HohenheimMigration {
         // The unit a pool's drives are counted in, smaller than a GiB only for a drill (lane px-pool3, N6).
         builder.alterTable("disk_pools", table -> table.addColumn("unit_mib", ColumnType.LONG,
             column -> column.nullable(true)));
+        // The configuration an app imported from a Proxmox backup carried (lane px-import2, wave C4, 2026-12-05).
+        builder.alterTable("instances", table -> table.addColumn("imported_config", ColumnType.TEXT,
+            column -> column.nullable(true)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // The configuration an app imported from a Proxmox backup carried (lane px-import2, wave C4, 2026-12-05).
+        builder.alterTable("instances", table -> table.dropColumn("imported_config"));
         // The unit a pool's drives are counted in (lane px-pool3, N6).
         builder.alterTable("disk_pools", table -> table.dropColumn("unit_mib"));
         // The one server a watched thing is asked from (lane px-checks2, wave K8, 2026-12-05).

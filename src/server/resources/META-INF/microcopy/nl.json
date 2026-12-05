@@ -9506,7 +9506,7 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "Een alias op images.linuxcontainers.org (simplestreams), bijv. debian/13 of alpine/3.22. Voor een geimporteerde machine: het pad van een Proxmox-containerback-up (.tar.zst, .tar.gz of .tar) in een van de opslagruimtes van zijn server.",
+      "text": "Een alias op images.linuxcontainers.org (simplestreams), bijv. debian/13 of alpine/3.22. Voor een geimporteerde machine: het pad van een Proxmox-containerback-up (.tar.zst, .tar.gz of .tar) in een van de opslagruimtes van zijn server. De instellingen die de back-up meedraagt (geheugen, swap, cores, privileged, nesting, het MAC-adres van de kaart, startvolgorde) worden overgenomen tenzij ze hier gezet zijn, en het resultaat zegt welke wel en welke niet.",
       "scope": "help"
     }
   ],
@@ -24005,5 +24005,30 @@
   "asked_now": {"text": "{$label}: {$said}", "scope": "outside_check"},
   "asked_now_certificate": {"text": "Het certificaat {$expiry}.", "scope": "outside_check"},
   "outside_read_asked_by_none": {"text": "Geen server vraagt het.", "scope": "outside_check"},
-  "outside_read_past": {"text": "{$count :integer} bewaard uit het afgelopen jaar; list kind=outage of={$code} toont ze per pagina, de nieuwste eerst.", "scope": "outside_check"}
+  "outside_read_past": {"text": "{$count :integer} bewaard uit het afgelopen jaar; list kind=outage of={$code} toont ze per pagina, de nieuwste eerst.", "scope": "outside_check"},
+  "imported_taken": {"text": "Overgenomen uit de back-up: {$setting} {$value}.", "scope": "instance"},
+  "imported_kept": {"text": "Niet overgenomen: {$setting} {$value} uit de back-up, omdat deze app een eigen waarde heeft.", "scope": "instance"},
+  "imported_value_bytes": {"text": "{$bytes :bytes}", "scope": "instance"},
+  "imported_value_none": {"text": "geen", "scope": "instance"},
+  "imported_value_number": {"text": "{$number :number}", "scope": "instance"},
+  "imported_value_text": {"text": "{$text}", "scope": "instance"},
+  "imported_value_on": {"text": "aan", "scope": "instance"},
+  "imported_value_off": {"text": "uit", "scope": "instance"},
+  "imported_value_wait": {"text": "{$wait :duration style=hours precision=second}", "scope": "instance"},
+  "imported_value_mbit": {"text": "{$mbit :number} Mbit/s", "scope": "instance"},
+  "imported_said_no_setting": {"text": "Niet overgenomen: {$line}; deze app heeft er geen instelling voor.", "scope": "instance"},
+  "imported_said_lxc": {"text": "Niet overgenomen: de ruwe LXC-regel {$line}.", "scope": "instance"},
+  "imported_said_description": {"text": "Niet overgenomen: zijn beschrijving \"{$text}\".", "scope": "instance"},
+  "imported_said_bridge": {"text": "Niet overgenomen: de bridge {$bridge} waarop zijn netwerkkaart zat. Kies \"{$mode}\" voor zijn instelling {$network} om hem op het eigen netwerk van deze server te zetten, waar zijn MAC-adres het voor hem gereserveerde adres houdt.", "scope": "instance"},
+  "imported_said_address": {"text": "Niet overgenomen: het adres {$address} van zijn netwerkkaart. Hohenheim schrijft geen adres in een gast: hij houdt het adres dat zijn eigen netwerkconfiguratie zegt.", "scope": "instance"},
+  "imported_said_gateway": {"text": "Niet overgenomen: de gateway {$gateway} van zijn netwerkkaart. Hohenheim schrijft geen adres in een gast: hij houdt de gateway die zijn eigen netwerkconfiguratie zegt.", "scope": "instance"},
+  "imported_said_vlan": {"text": "Niet overgenomen: de VLAN-tag {$tag} van zijn netwerkkaart; deze app zit op geen VLAN.", "scope": "instance"},
+  "imported_said_firewall": {"text": "Niet overgenomen: de Proxmox-firewall van zijn netwerkkaart; zijn regels zitten niet in de back-up.", "scope": "instance"},
+  "imported_said_card_name": {"text": "Niet overgenomen: de naam {$name} van zijn netwerkkaart; hier heet ze eth0.", "scope": "instance"},
+  "imported_said_card": {"text": "Niet overgenomen: de netwerkkaart {$line}; alleen zijn eerste kaart wordt overgenomen.", "scope": "instance"},
+  "imported_said_mount": {"text": "Niet overgenomen: het koppelpunt {$line}; zijn bestanden zitten niet in de back-up.", "scope": "instance"},
+  "imported_said_root_disk": {"text": "Niet overgenomen: {$setting} {$size :bytes}; de schijf van de geimporteerde machine neemt de ruimte die zijn bestanden nodig hebben, zonder limiet.", "scope": "instance"},
+  "imported_said_onboot": {"text": "Niet overgenomen: hij startte niet mee met zijn Proxmox-server; hier start hij opnieuw met zijn server als hij daarvoor draaide.", "scope": "instance"},
+  "imported_said_cpu_time": {"text": "Niet overgenomen: een CPU-tijdlimiet van {$cpus :number} cores naast zijn {$cores :number} cores; zijn CPU-limiet is zijn aantal cores.", "scope": "instance"},
+  "import_setting_operator": {"text": "De back-up zet {$setting} op {$value}; alleen een beheerder mag een machine met die instelling aanmaken.", "scope": "violations"}
 }

@@ -873,6 +873,13 @@ public class InstanceModel extends Model {
         .build());
 
     /**
+     * The configuration a machine imported from a Proxmox container backup carried, its own section as the backup
+     * held it, so its read says what was taken over from it and what not (ProxmoxContainerConfig); null for any other.
+     */
+    public static final TextField IMPORTED_CONFIG = SCHEMA.addField(TextField.builder().name("imported_config")
+        .filterable(false).build());
+
+    /**
      * The columns only an operation holding the record's claim writes, through InstanceOperationGuard's fenced
      * statements: a configuration save of an existing record never carries them.
      *

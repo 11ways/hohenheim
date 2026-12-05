@@ -5,15 +5,19 @@ import be.elevenways.hohenheim.instance.ImageOrigin;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.StorageAreaModel;
+import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.incus.IncusClient;
+import be.elevenways.hohenheim.server.incus.IncusNetworkPolicy;
 import be.elevenways.hohenheim.server.instance.DeployFailure;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
+import be.elevenways.hohenheim.server.instance.InstanceOperationHandlers;
 import be.elevenways.hohenheim.server.instance.InstancePlacement;
 import be.elevenways.hohenheim.server.instance.SystemContainerKind;
 import be.elevenways.hohenheim.server.instance.VmKind;
+import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.IncusMachineImport;
@@ -23,12 +27,18 @@ import be.elevenways.hohenheim.server.util.Tar;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.McpCalls;
+import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.protoblast.common.async.ProgressSink;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
+import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
+import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.test.support.TestAccessContexts;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.Test;
@@ -36,6 +46,8 @@ import org.junit.jupiter.api.Test;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.math.BigDecimal;
+import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -44,6 +56,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.zip.GZIPOutputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -82,6 +95,7 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
         other.set(HostModel.INCUS_URL, "unix://" + area.resolve("no-daemon.sock"));
         Models.get(HostModel.class).save(other);
         int otherAreaId = HostFixtures.plantArea(otherId, "imports", area.toString(), HostFixtures.btrfs());
+        List<Integer> apps = new ArrayList<>();
         try {
             Path backup = vzdump(area.resolve("guest.tar.gz"), "./etc/vzdump/pct.conf", "arch: amd64\n");
             Path foreignTar = vzdump(area.resolve("other.tar.gz"), "./etc/hostname", "guest\n");
@@ -271,8 +285,171 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
             assertThat(daemon.importedImages).as("step 10: its image is left").hasSize(1);
             containers.destroy("imp-upload");
             assertNothingLeft(daemon, "imp-upload", "step 10");
+
+            // 11. A Proxmox container backup carries its own configuration: an assistant's create takes over into
+            //     every setting it leaves at its default what that configuration gives, a value it gives wins, and
+            //     its answer and the app's read then say per setting what was taken over and what not. The made
+            //     machine's definition on the daemon holds what was taken over. One table of configurations.
+            AccessContext operator = TenantConduits.operator();
+            McpHttpSession admin = McpCalls.presetSession(
+                Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME)),
+                URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME),
+                TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+            String hostCode = McpCalls.code(HostModel.MODEL_ID, hostId, operator);
+            String bridge = "Not carried over: the bridge vmbr0 its network card was on. Choose \"On the local"
+                + " network\" for its Network setting to put it on this server's own network, where its MAC address"
+                + " keeps the address reserved for it.";
+            Map<String, Object> privilegedNested = new LinkedHashMap<>();
+            privilegedNested.put("security.privileged", "true");
+            privilegedNested.put("security.nesting", "true");
+            privilegedNested.put("limits.memory", "4096MiB");
+            privilegedNested.put("limits.memory.swap", "2048MiB");
+            privilegedNested.put("limits.cpu", "4");
+            Map<String, Object> unprivilegedNested = new LinkedHashMap<>();
+            unprivilegedNested.put("security.privileged", null);
+            unprivilegedNested.put("security.nesting", "true");
+            unprivilegedNested.put("limits.memory", "2048MiB");
+            unprivilegedNested.put("limits.memory.swap", "512MiB");
+            unprivilegedNested.put("limits.cpu", "2");
+            Map<String, Object> plain = new LinkedHashMap<>();
+            plain.put("security.privileged", null);
+            plain.put("security.nesting", null);
+            plain.put("limits.memory", "1024MiB");
+            List<Imported> table = List.of(
+                // The owner's development machine (guest 104) scaled to the fake host: privileged (no unprivileged
+                // line), Docker inside (nesting), FUSE (no setting needed), its MAC, swap and raw LXC lines.
+                new Imported("guest-104", "#Arch development box with Docker\narch: amd64\ncores: 4\n"
+                    + "features: nesting=1,fuse=1\nhostname: archdev\nmemory: 4096\n"
+                    + "net0: name=eth0,bridge=vmbr0,hwaddr=BC:24:11:5E:7A:01,ip=dhcp,type=veth\nonboot: 1\n"
+                    + "ostype: archlinux\nrootfs: local-lvm:vm-104-disk-0,size=8G\nswap: 2048\n"
+                    + "lxc.cgroup2.devices.allow: c 10:229 rwm\n"
+                    + "lxc.mount.entry: /dev/fuse dev/fuse none bind,create=file 0 0\nlxc.cap.drop: \n",
+                    Map.of(), Map.of("memory_limit_mb", "4096", "swap_limit_mb", "2048", "cpu_limit", "4",
+                        "privileged", "true", "nesting", "true", "mac_address", "bc:24:11:5e:7a:01"),
+                    privilegedNested, "bc:24:11:5e:7a:01", List.of(
+                        "Taken over from the backup: CPU limit 4.",
+                        "Taken over from the backup: Run containers inside (nesting) on.",
+                        "Taken over from the backup: Maximum memory 4 GB.",
+                        "Taken over from the backup: MAC address bc:24:11:5e:7a:01.",
+                        "Taken over from the backup: Swap 2 GB.",
+                        "Taken over from the backup: Privileged container on.",
+                        "Not carried over: its description \"Arch development box with Docker\".",
+                        bridge,
+                        "Not carried over: Root disk 8 GB; the imported machine's disk takes the room its files need,"
+                            + " without a limit.",
+                        "Not carried over: the raw LXC line lxc.cgroup2.devices.allow: c 10:229 rwm.",
+                        "Not carried over: the raw LXC line lxc.mount.entry: /dev/fuse dev/fuse none"
+                            + " bind,create=file 0 0.",
+                        "Not carried over: the raw LXC line lxc.cap.drop:.")),
+                // An unprivileged dev container with nesting, a start order and a rate; the call gives its own
+                // memory, which wins over the backup's.
+                new Imported("dev", "arch: amd64\ncores: 2\nfeatures: keyctl=1,nesting=1\nhostname: matthias-dev\n"
+                    + "memory: 8192\nnet0: name=eth0,bridge=vmbr0,hwaddr=BC:24:11:5E:7A:02,ip=dhcp,rate=10,type=veth\n"
+                    + "ostype: debian\nrootfs: local-zfs:subvol-8000-disk-0,size=4G\nstartup: order=2,up=30,down=60\n"
+                    + "swap: 512\nunprivileged: 1\n",
+                    Map.of("memory_limit_mb", 2048), Map.of("memory_limit_mb", "2048", "swap_limit_mb", "512",
+                        "cpu_limit", "2", "privileged", "false", "nesting", "true", "mac_address", "bc:24:11:5e:7a:02",
+                        "network_limit_mbit", "80", "start_order", "2", "start_wait_seconds", "30"),
+                    unprivilegedNested, "bc:24:11:5e:7a:02", List.of(
+                        "Taken over from the backup: CPU limit 2.",
+                        "Taken over from the backup: Run containers inside (nesting) on.",
+                        "Taken over from the backup: MAC address bc:24:11:5e:7a:02.",
+                        "Taken over from the backup: Network limit 80 Mbit/s.",
+                        "Taken over from the backup: Start order 2.",
+                        "Taken over from the backup: Wait before the next 30s.",
+                        "Taken over from the backup: Swap 512 MB.",
+                        "Taken over from the backup: Privileged container off.",
+                        "Not carried over: Maximum memory 8 GB from the backup, as this app sets its own.",
+                        "Not carried over: features: keyctl=1; this app has no setting for it.",
+                        bridge,
+                        "Not carried over: Root disk 4 GB; the imported machine's disk takes the room its files need,"
+                            + " without a limit.",
+                        "Not carried over: startup: down=60; this app has no setting for it.")),
+                // A static address behind a firewall on a VLAN, a second card and a key no row names.
+                new Imported("web", "arch: amd64\nhostname: web\nmemory: 1024\n"
+                    + "net0: name=eth0,bridge=vmbr0,firewall=1,gw=10.47.0.1,hwaddr=BC:24:11:5E:7A:03,"
+                    + "ip=10.47.1.80/16,tag=20,type=veth\n"
+                    + "net1: name=eth1,bridge=vmbr1,hwaddr=BC:24:11:5E:7A:04,ip=dhcp,type=veth\n"
+                    + "nameserver: 10.47.0.2\nunprivileged: 1\nfrobnicate: 7\n[vzdump]\nmemory: 99999\n",
+                    Map.of(), Map.of("memory_limit_mb", "1024", "privileged", "false",
+                        "mac_address", "bc:24:11:5e:7a:03"),
+                    plain, "bc:24:11:5e:7a:03", List.of(
+                        "Taken over from the backup: Maximum memory 1 GB.",
+                        "Taken over from the backup: MAC address bc:24:11:5e:7a:03.",
+                        "Taken over from the backup: Privileged container off.",
+                        bridge,
+                        "Not carried over: the Proxmox firewall of its network card; its rules are not in the backup.",
+                        "Not carried over: the gateway 10.47.0.1 of its network card. Hohenheim writes no address into"
+                            + " a guest: it keeps the gateway its own network configuration says.",
+                        "Not carried over: the address 10.47.1.80/16 of its network card. Hohenheim writes no address"
+                            + " into a guest: it keeps the address its own network configuration says.",
+                        "Not carried over: the VLAN tag 20 of its network card; this app is on no VLAN.",
+                        "Not carried over: the network card net1: name=eth1,bridge=vmbr1,hwaddr=BC:24:11:5E:7A:04,"
+                            + "ip=dhcp,type=veth; only its first card is taken over.",
+                        "Not carried over: nameserver: 10.47.0.2; this app has no setting for it.",
+                        "Not carried over: frobnicate: 7; this app has no setting for it.")));
+            for (Imported row : table) {
+                String step = "step 11 (" + row.name() + ")";
+                Path file = vzdump(area.resolve(row.name() + ".tar.gz"), "./etc/vzdump/pct.conf", row.config());
+                Map<String, Object> arguments = new LinkedHashMap<>(Map.of("name", "imp-" + row.name() + "-"
+                    + McpCalls.letters(), "host", hostCode, "image", file.toString(), "image_origin",
+                    ImageOrigin.IMPORTED.key()));
+                arguments.putAll(row.given());
+                McpHttpSession.Answer made = admin.call("app_system_container_set", arguments);
+                assertThat(made.error()).as(step + ": made: " + made.text()).isFalse();
+                assertThat(List.of(made.text().split("\n"))).as(step + ": the create's answer says each setting")
+                    .containsSubsequence(row.lines());
+                int appId = McpCalls.keyOf(InstanceModel.MODEL_ID, McpCalls.codeIn(made.text(), "AP"));
+                apps.add(appId);
+                Map<String, Object> settings = InstanceModel.settingsOf(Models.get(InstanceModel.class)
+                    .findById(appId));
+                Map<String, String> held = new LinkedHashMap<>();
+                row.settings().keySet().forEach(key -> held.put(key, plain(settings.get(key))));
+                assertThat(held).as(step + ": the app's settings").isEqualTo(row.settings());
+                assertThat(McpCalls.readLinesNamed(InstanceModel.MODEL_ID, appId, operator,
+                    InstanceOperationHandlers.FROM_BACKUP)).as(step + ": the app's read says the same")
+                    .containsExactlyElementsOf(row.lines());
+                InstanceSpec machine = InstanceKinds.getHandler(SystemContainerKind.ID.toString()).specFor(appId,
+                    settings);
+                containers.create(machine);
+                Map<String, Object> defined = configOf(daemon, machine.handle());
+                row.definition().forEach((key, value) -> {
+                    if (value == null) {
+                        assertThat(defined).as(step + ": the definition has no " + key).doesNotContainKey(key);
+                    } else {
+                        assertThat(defined).as(step + ": the definition's " + key).containsEntry(key, value);
+                    }
+                });
+                @SuppressWarnings("unchecked")
+                Map<String, Object> nic = (Map<String, Object>) ((Map<String, Object>) daemon.instances
+                    .get(machine.handle()).get("devices")).get(IncusNetworkPolicy.NIC);
+                assertThat(nic.get("hwaddr")).as(step + ": eth0 keeps the backup's address").isEqualTo(row.mac());
+            }
+
+            // 12. A principal who may not set a privileged container, nesting or a MAC address is refused each of
+            //     them by name with the backup's value, before anything is uploaded or made.
+            int uploadsBefore = daemon.imageUploads;
+            int instancesBefore = daemon.instances.size();
+            Map<String, Object> asked = new LinkedHashMap<>();
+            asked.put("image", area.resolve("guest-104.tar.gz").toString());
+            asked.put(ImageOrigin.SETTING, ImageOrigin.IMPORTED.key());
+            Throwable refusedTenant = catchThrowable(() -> InstanceKinds.getHandler(SystemContainerKind.ID.toString())
+                .takeOverImported(host, asked, TestAccessContexts.withPermissions(
+                    HohenheimAccess.INSTANCES_CREATE.value())));
+            assertThat(refusedTenant).as("step 12: refused in words").isInstanceOf(Violations.class);
+            assertThat(((Violations) refusedTenant).all().stream().map(refusal -> operator.text(refusal.message()))
+                .toList()).as("step 12: each setting named with the backup's value").containsExactly(
+                    "The backup sets Run containers inside (nesting) to on; only an administrator may create a machine"
+                        + " with that setting.",
+                    "The backup sets MAC address to bc:24:11:5e:7a:01; only an administrator may create a machine with"
+                        + " that setting.",
+                    "The backup sets Privileged container to on; only an administrator may create a machine with that"
+                        + " setting.");
+            assertThat(daemon.imageUploads).as("step 12: nothing uploaded").isEqualTo(uploadsBefore);
+            assertThat(daemon.instances).as("step 12: nothing made").hasSize(instancesBefore);
         } finally {
             socket.close();
+            apps.forEach(app -> HardDeletes.byId(Models.get(InstanceModel.class), app));
             HardDeletes.byId(Models.get(StorageAreaModel.class), otherAreaId);
             HardDeletes.byId(Models.get(HostModel.class), otherId);
             HardDeletes.byId(Models.get(StorageAreaModel.class), areaId);
@@ -286,6 +463,22 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
         assertThat(daemon.instances).as(step + ": no instance left").doesNotContainKey(handle);
         assertThat(daemon.customVolumes).as(step + ": no volume left").isEmpty();
         assertThat(daemon.importedImages).as(step + ": no image left").isEmpty();
+    }
+
+    /**
+     * One configuration of the table: what a backup carries, what the create gives itself, and what the app holds,
+     * its machine's definition holds (null: no such key) and the create and the read say afterwards.
+     */
+    private record Imported(@NonNull String name, @NonNull String config, @NonNull Map<String, Object> given,
+                            @NonNull Map<String, String> settings, @NonNull Map<String, Object> definition,
+                            @NonNull String mac, @NonNull List<String> lines) {
+    }
+
+    /** @return a stored setting as text, a number without a trailing fraction of zeros */
+    private static @Nullable String plain(@Nullable Object value) {
+        return value instanceof Number number
+            ? new BigDecimal(String.valueOf(number)).stripTrailingZeros().toPlainString()
+            : value == null ? null : String.valueOf(value);
     }
 
     /** @return the daemon's stored config of {@code handle}, made writable in place */

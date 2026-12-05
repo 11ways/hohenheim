@@ -105,14 +105,24 @@ public final class McpCalls {
 
     /** @return what a read of the record by its code says beside its fields, line name to value, as a tool's read */
     public static Map<String, String> readLines(Identifier model, int id, AccessContext reader) {
-        RecordCodeOperations.Reading reading = OperationPipeline.invoke(OperationRequest.of(RecordCodeOperations.READ,
-                CmsPlacementSurface.ADMIN_ACTION).caller(reader)
-            .form(Map.of("ids", List.of(code(model, id, reader))))).value();
         Map<String, String> lines = new LinkedHashMap<>();
-        for (RecordReadLines.Line line : reading.records().getFirst().lines()) {
+        for (RecordReadLines.Line line : readLineList(model, id, reader)) {
             lines.put(line.name(), line.value());
         }
         return lines;
+    }
+
+    /** @return every value a read of the record by its code says under {@code name}, in the order it says them */
+    public static List<String> readLinesNamed(Identifier model, int id, AccessContext reader, String name) {
+        return readLineList(model, id, reader).stream().filter(line -> line.name().equals(name))
+            .map(RecordReadLines.Line::value).toList();
+    }
+
+    private static List<RecordReadLines.Line> readLineList(Identifier model, int id, AccessContext reader) {
+        RecordCodeOperations.Reading reading = OperationPipeline.invoke(OperationRequest.of(RecordCodeOperations.READ,
+                CmsPlacementSurface.ADMIN_ACTION).caller(reader)
+            .form(Map.of("ids", List.of(code(model, id, reader))))).value();
+        return List.copyOf(reading.records().getFirst().lines());
     }
 
     /** @return the first code of the kind an answer names */

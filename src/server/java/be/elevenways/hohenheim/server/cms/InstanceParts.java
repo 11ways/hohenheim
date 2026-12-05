@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimTemplateIds;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.app.PutOnlineReach;
+import be.elevenways.hohenheim.instance.ImageOrigin;
 import be.elevenways.hohenheim.instance.InstanceKindInfo;
 import be.elevenways.hohenheim.instance.InstanceKindRegistry;
 import be.elevenways.hohenheim.instance.InstanceOperations;
@@ -28,6 +29,7 @@ import be.elevenways.hohenheim.server.game.GamePackage;
 import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
+import be.elevenways.hohenheim.server.instance.ImportedSettings;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceDeclarations;
 import be.elevenways.hohenheim.server.instance.InstanceExposure;
@@ -104,6 +106,7 @@ import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.validation.Violation;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.OperationTold;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -926,15 +929,56 @@ public final class InstanceParts {
      * refusals are collected together, so an operator reads both sentences on one render; the write hook re-judges the
      * declarations inside the save. The UPDATE lane deliberately does not place: an edit carries whatever the operator
      * submitted, and moving a running workload is the migrate operation.
+     *
+     * AIDEV-NOTE: an imported machine first takes over what its own file says it was ({@link #takeOverImported}), so
+     * every surface creating one (the form, the assistant's tool) says it, as this create's told lines.
      */
     private static void place(@NonNull RowSave save) {
         Violations refused = new Violations();
         Integer placed = placedHostFor(save.values(), save.access(), refused);
+        ImportedSettings imported = placed == null ? null : takeOverImported(save, placed, refused);
         refused.addAll(InstanceDeclarations.judge(save.row(), null));
         if (!refused.isEmpty()) {
             throw refused;
         }
         save.row().set(InstanceModel.HOST_ID, placed);
+        if (imported != null) {
+            imported.lines().forEach(OperationTold::tell);
+        }
+    }
+
+    /**
+     * An imported machine takes over into the settings left at their defaults what its own file says it was, read on
+     * the server the placement chose, and is placed there again with them, so that server is judged for what it will
+     * run; the record keeps the file's configuration, so its read says the same lines again.
+     *
+     * @param refused where a refusal of the file, of a setting the caller may not set or of the new placement lands
+     * @return what was taken over, null for a create that imports no configuration or was refused
+     */
+    private static @Nullable ImportedSettings takeOverImported(@NonNull RowSave save, int placed,
+                                                               @NonNull Violations refused) {
+        Map<String, Object> settings = submittedSettings(save.values());
+        InstanceKindHandler handler = handlerOf(save.values());
+        Row server = Models.get(HostModel.class).findById(placed);
+        if (handler == null || server == null || !ImageOrigin.IMPORTED.key().equals(settings.get(ImageOrigin.SETTING))) {
+            return null;
+        }
+        ImportedSettings imported;
+        try {
+            imported = handler.takeOverImported(server.get(HostModel.NAME), settings, save.access());
+        } catch (Violations refusal) {
+            refused.addAll(refusal);
+            return null;
+        }
+        if (imported.config() == null) {
+            return null;
+        }
+        save.row().set(InstanceModel.IMPORTED_CONFIG, imported.config());
+        if (imported.settings().equals(settings)) {
+            return imported;
+        }
+        save.row().set(InstanceModel.SETTINGS, imported.settings());
+        return placedHostFor(placed, handler, imported.settings(), save.access(), refused) == null ? null : imported;
     }
 
     /**
@@ -949,12 +993,17 @@ public final class InstanceParts {
                                                    @NonNull Violations refused) {
         Integer requested = values.get(InstanceModel.HOST_ID.getName()) instanceof Number number
             ? number.intValue() : null;
-        InstanceKindHandler handler = InstanceKinds.getHandler(
-            values.get(InstanceModel.KIND.getName()) == null ? null
-                : String.valueOf(values.get(InstanceModel.KIND.getName())));
+        return placedHostFor(requested, handlerOf(values), submittedSettings(values), accessContext, refused);
+    }
+
+    /** {@link #placedHostFor(Map, AccessContext, Violations)} of a workload of these settings on its requested host. */
+    private static @Nullable Integer placedHostFor(@Nullable Integer requested, @Nullable InstanceKindHandler handler,
+                                                   @NonNull Map<String, Object> settings,
+                                                   @NonNull AccessContext accessContext,
+                                                   @NonNull Violations refused) {
         try {
             return InstancePlacement.forActor(accessContext, requested,
-                InstancePlacement.Workload.of(handler, submittedSettings(values)));
+                InstancePlacement.Workload.of(handler, settings));
         } catch (Violations placement) {
             for (Violation refusal : placement.all()) {
                 refused.addAll(Violations.ofField(
@@ -966,6 +1015,12 @@ public final class InstanceParts {
             }
             return null;
         }
+    }
+
+    /** @return the handler of the submitted kind, null for none */
+    private static @Nullable InstanceKindHandler handlerOf(@NonNull Map<String, Object> values) {
+        return InstanceKinds.getHandler(values.get(InstanceModel.KIND.getName()) == null ? null
+            : String.valueOf(values.get(InstanceModel.KIND.getName())));
     }
 
     /** The submitted per-kind settings, which price the workload; a SchemaField answers Object. */

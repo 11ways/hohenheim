@@ -116,6 +116,9 @@ public final class InstanceOperationHandlers {
     /** The read line saying an app, a database server or a database moves its named volumes first, and how. */
     public static final String MUST_MOVE = "must move";
 
+    /** The read lines saying what an app imported from a Proxmox backup took over from it and what not. */
+    public static final String FROM_BACKUP = "from the backup";
+
     /**
      * The deploy trigger per surface: the trigger decides {@link DeployStartPolicy}, so a surface missing here fails
      * closed rather than guessing. The admin's placed instance actions ({@code InstanceActions}) are a person's
@@ -373,6 +376,10 @@ public final class InstanceOperationHandlers {
             if (admin) {
                 IncusPools.guestLines(apps, access).forEach((key, line) ->
                     lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
+                // What a machine imported from a Proxmox backup took over from it and what not, to an operator: the
+                // same sentences its create said (ProxmoxContainerConfig), against its settings as they stand.
+                importedLines(apps, access).forEach((key, more) ->
+                    lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));
             }
             // A database it uses that does not serve (its server stopped or failed) is said, in the verdict's words.
             DatabasePower.appLines(apps, access).forEach((key, more) ->
@@ -443,6 +450,20 @@ public final class InstanceOperationHandlers {
             lines.put(String.valueOf((Object) app.get(InstanceModel.ID)), new RecordReadLines.Line("memory booked",
                 access.text(HohenheimMicrocopy.INSTANCE_STARTUP.of("memory_booked_unreserved")
                     .withArg("booked", ByteUnit.MEGABYTE.bytes(booked)))));
+        }
+        return lines;
+    }
+
+    /** @return per key of an app imported from a Proxmox backup, its sentences of that backup in the reader's words */
+    private static @NonNull Map<String, List<RecordReadLines.Line>> importedLines(@NonNull List<Row> apps,
+                                                                                 @NonNull AccessContext access) {
+        Map<String, List<RecordReadLines.Line>> lines = new HashMap<>();
+        for (Row app : apps) {
+            String config = app.get(InstanceModel.IMPORTED_CONFIG);
+            if (config == null) continue;
+            lines.put(String.valueOf((Object) app.get(InstanceModel.ID)), ProxmoxContainerConfig.parse(config)
+                .lines(InstanceModel.settingsOf(app)).stream()
+                .map(line -> new RecordReadLines.Line(FROM_BACKUP, access.text(line))).toList());
         }
         return lines;
     }

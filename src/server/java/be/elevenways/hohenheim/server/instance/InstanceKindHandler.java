@@ -22,6 +22,7 @@ import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.protoblast.common.annotation.BlastDiscoverable;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.security.AccessContext;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
@@ -641,6 +642,19 @@ public interface InstanceKindHandler extends InstanceKindInfo {
      * @throws Violations naming the host and the image it lacks
      */
     default void requireImageOn(@NonNull String serverName, @NonNull Map<String, Object> settings) {
+    }
+
+    /**
+     * Takes over into the settings a new imported machine leaves at their defaults what its own file says the machine
+     * was, read on {@code serverName}; the default takes nothing, as a disk image carries no configuration.
+     *
+     * @param caller who creates it, refused a setting only an administrator sets
+     * @throws Violations naming the file's fault, or each setting the file gives that the caller may not set
+     */
+    default @NonNull ImportedSettings takeOverImported(@NonNull String serverName,
+                                                       @NonNull Map<String, Object> settings,
+                                                       @NonNull AccessContext caller) {
+        return ImportedSettings.none(settings);
     }
 
     /**

@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
+import be.elevenways.hohenheim.server.instance.InstanceOperationHandlers;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.test.HardDeletes;
@@ -223,6 +224,108 @@ class IncusImportLiveTest extends HohenheimHttpTestBase {
         service.destroy(ctId);
         assertThat(remote.hostCommand("incus", "list", "-c", "n", "--format", "csv"))
             .as("step 5: deleted").doesNotContain(ctHandle);
+        HardDeletes.byId(Models.get(StorageAreaModel.class), areaId);
+    }
+
+    /**
+     * A Proxmox backup of the owner's development machine's shape (guest 104, scaled to the test host): privileged,
+     * Docker inside, a fixed MAC, a swap and a start order, imported by an assistant with no setting of its own.
+     */
+    @Test
+    void anImportedContainerKeepsTheSettingsItsBackupCarries() throws Exception {
+        Row host = Models.get(HostModel.class).findByName(HOST);
+        int hostId = host.get(HostModel.ID);
+        AccessContext operator = TenantConduits.operator();
+        McpHttpSession admin = McpCalls.presetSession(
+            Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME)),
+            URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME),
+            TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+        String hostCode = McpCalls.code(HostModel.MODEL_ID, hostId, operator);
+        String source = "pxa-src-" + McpCalls.letters();
+        String input = folder + "/pxa";
+        String mac = "bc:24:11:aa:c4:04";
+
+        // 1. The input, made on the host as wave C made its vzdump file: a throwaway pxa- container whose
+        //    /etc/vzdump/pct.conf has guest 104's shape, packed from its stopped rootfs with pct.conf first.
+        String script = "set -e\n"
+            + "before=$(incus image list -c f --format csv | sort)\n"
+            + "incus launch images:alpine/3.22 " + source + " >/dev/null\n"
+            + "for i in $(seq 60); do incus exec " + source + " -- true 2>/dev/null && break; sleep 1; done\n"
+            + "incus exec " + source + " -- sh -c 'mkdir -p /etc/vzdump && printf \"%s\\n\""
+            + " \"#guest 104 shape\" \"arch: amd64\" \"cores: 2\" \"features: nesting=1,fuse=1\""
+            + " \"hostname: pxa-archdev\" \"memory: 1024\""
+            + " \"net0: name=eth0,bridge=vmbr0,hwaddr=BC:24:11:AA:C4:04,ip=dhcp,type=veth\" \"onboot: 1\""
+            + " \"rootfs: local-lvm:vm-104-disk-0,size=2G\" \"startup: order=1,up=5\" \"swap: 512\""
+            + " \"lxc.cap.drop: \" > /etc/vzdump/pct.conf'\n"
+            + "incus stop " + source + "\n"
+            + "root=$(ls -d /var/lib/incus/storage-pools/*/containers/" + source + "/rootfs)\n"
+            + "mkdir -p " + input + "\n"
+            + "tar -C \"$root\" --numeric-owner -cf - ./etc/vzdump/pct.conf ./ | zstd -q -o " + input
+            + "/pxa-104.tar.zst\n"
+            + "incus delete -f " + source + "\n"
+            + "for f in $(incus image list -c f --format csv | sort | comm -13 <(echo \"$before\") -); do"
+            + " incus image delete $f || true; done\n"
+            + "ls -l " + input + "/pxa-104.tar.zst\n";
+        System.out.println("=== input:\n" + remote.hostCommand(600, "bash", "-c", quoted(script)));
+        int areaId = HostFixtures.plantArea(hostId, "imports-104", input, HostFixtures.btrfs());
+
+        // 2. An assistant imports it naming nothing but its name, server and file: the answer says what was taken
+        //    over and what not.
+        McpHttpSession.Answer made = admin.call("app_system_container_set", Map.of("name", "pxa-imported-104",
+            "host", hostCode, "image", input + "/pxa-104.tar.zst", "image_origin", "imported"));
+        System.out.println("=== create answer:\n" + made.text());
+        assertThat(made.error()).as("step 2: " + made.text()).isFalse();
+        assertThat(made.text()).as("step 2: what was taken over").contains(
+            "Taken over from the backup: Privileged container on.",
+            "Taken over from the backup: Run containers inside (nesting) on.",
+            "Taken over from the backup: MAC address " + mac + ".",
+            "Taken over from the backup: Maximum memory 1 GB.",
+            "Taken over from the backup: Swap 512 MB.",
+            "Taken over from the backup: CPU limit 2.",
+            "Taken over from the backup: Start order 1.",
+            "Not carried over: the raw LXC line lxc.cap.drop:.");
+        String code = McpCalls.codeIn(made.text(), "AP");
+        int appId = McpCalls.keyOf(InstanceModel.MODEL_ID, code);
+        APPS.add(appId);
+        deployed(admin, code, "step 2");
+        String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, appId);
+
+        // 3. The real instance holds what was taken over.
+        String shown = remote.hostCommand("incus", "config", "show", handle);
+        System.out.println("=== incus config show " + handle + ":\n" + shown);
+        assertThat(remote.hostCommand("incus", "config", "get", handle, "security.privileged"))
+            .as("step 3: privileged").isEqualTo("true");
+        assertThat(remote.hostCommand("incus", "config", "get", handle, "security.nesting"))
+            .as("step 3: nesting").isEqualTo("true");
+        assertThat(remote.hostCommand("incus", "config", "device", "get", handle, "eth0", "hwaddr"))
+            .as("step 3: the MAC on eth0").isEqualTo(mac);
+        assertThat(remote.hostCommand("incus", "config", "get", handle, "limits.memory"))
+            .as("step 3: the memory").isEqualTo("1024MiB");
+        assertThat(remote.hostCommand("incus", "config", "get", handle, "limits.memory.swap"))
+            .as("step 3: the swap").isEqualTo("512MiB");
+        assertThat(remote.hostCommand("incus", "config", "get", handle, "limits.cpu"))
+            .as("step 3: the cores").isEqualTo("2");
+        assertThat(remote.hostCommand("incus", "exec", handle, "--", "cat", "/sys/class/net/eth0/address"))
+            .as("step 3: the guest's card has the backup's address").isEqualTo(mac);
+
+        // 4. Docker runs a container inside it, once the guest has taken its address (the deploy does not wait for
+        //    the guest's own DHCP); what the package manager and dockerd say is printed whatever the outcome.
+        IncusClient incus = new HostService().incusClientFor(HOST);
+        assertThat(Poll.value("step 4: an address", Duration.ofSeconds(60), Duration.ofSeconds(2),
+            () -> LiveIncusHost.ipv4Of(incus, handle))).as("step 4: an address").isNotBlank();
+        String docker = remote.hostCommand(300, "incus", "exec", handle, "--", "sh", "-c", quoted(
+            "apk add -q docker 2>&1; (dockerd >/var/log/dockerd.log 2>&1 &);"
+                + " for i in $(seq 60); do docker info >/dev/null 2>&1 && break; sleep 1; done;"
+                + " docker run --rm hello-world 2>&1; tail -5 /var/log/dockerd.log; true"));
+        System.out.println("=== docker run hello-world:\n" + docker);
+        assertThat(docker).as("step 4: hello-world ran inside").contains("Hello from Docker!");
+
+        // 5. The app's read says the same lines afterwards.
+        assertThat(McpCalls.readLinesNamed(InstanceModel.MODEL_ID, appId, operator,
+            InstanceOperationHandlers.FROM_BACKUP)).as("step 5: the read")
+            .contains("Taken over from the backup: Privileged container on.",
+                "Taken over from the backup: MAC address " + mac + ".");
+        new InstanceService().destroy(appId);
         HardDeletes.byId(Models.get(StorageAreaModel.class), areaId);
     }
 
