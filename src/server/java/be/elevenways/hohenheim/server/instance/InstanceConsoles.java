@@ -20,6 +20,7 @@ import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.runtime.ConsoleStream;
 import be.elevenways.hohenheim.server.runtime.ConsoleStreamSupport;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.time.Pace;
@@ -512,23 +513,35 @@ public final class InstanceConsoles {
      * Console tab lists and the sweeper bounds; a run a console session already wrote down is not written twice.
      *
      * AIDEV-NOTE: best effort by design: a container that is not there (a first deploy) or a daemon that cannot answer
-     * keeps nothing and never fails the deploy that replaces it.
+     * keeps nothing, and a write of what it read that fails is logged and answered in words; it never throws, so it
+     * never fails the deploy or the move that replaces the container (S2: a failed write threw out of a move with the
+     * source alive and the copy made).
+     *
+     * @return why the output read could not be kept, for the run of a caller that says it; null when it was kept or
+     *         there was nothing to keep
      */
-    static void keepReplacedOutput(InstanceService.@NonNull Resolved resolved, int workloadId) {
-        if (!(resolved.runtime() instanceof ConsoleStreamSupport support)) return;
+    static @Nullable Microcopy keepReplacedOutput(InstanceService.@NonNull Resolved resolved, int workloadId) {
+        if (!(resolved.runtime() instanceof ConsoleStreamSupport support)) return null;
         String handle = resolved.spec().handle();
         String output;
         try {
             output = support.consoleTail(handle, MOST_TAIL_LINES);
         } catch (IOException | RuntimeException none) {
-            return;
+            return null;
         }
-        String kept = ConsoleRedaction.redactWhole(output, workloadId).strip();
-        if (kept.isEmpty()) return;
-        List<Row> newest = Models.get(InstanceLogModel.class).findByInstanceId(workloadId, 1);
-        String written = newest.isEmpty() ? null : newest.getFirst().get(InstanceLogModel.LOG_TEXT);
-        if (written != null && written.strip().endsWith(kept)) return;
-        InstanceConsoleLogs.sinkFor(workloadId, handle, Db.currentOrDefault()).flush(kept);
+        try {
+            String kept = ConsoleRedaction.redactWhole(output, workloadId).strip();
+            if (kept.isEmpty()) return null;
+            List<Row> newest = Models.get(InstanceLogModel.class).findByInstanceId(workloadId, 1);
+            String written = newest.isEmpty() ? null : newest.getFirst().get(InstanceLogModel.LOG_TEXT);
+            if (written != null && written.strip().endsWith(kept)) return null;
+            InstanceConsoleLogs.sinkFor(workloadId, handle, Db.currentOrDefault()).flush(kept);
+            return null;
+        } catch (RuntimeException unkept) {
+            Blast.log("CONSOLE: the last output of", handle, "could not be kept -", unkept.getMessage());
+            return HohenheimMicrocopy.INSTANCE.of("replaced_output_not_kept")
+                .withArg("reason", HohenheimViolations.reasonOf(unkept));
+        }
     }
 
     /**

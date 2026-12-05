@@ -238,7 +238,9 @@ class WordPressTemplateSeedTest extends HohenheimHttpTestBase {
         assertThat(templates.find().count()).as("step 2: nothing created").isEqualTo(before);
 
         // 3. Creating an instance from the template allocates the database on the
-        //    instance's host and attaches it under the declared prefix.
+        //    instance's host and attaches it under the declared prefix. The attachment is written in the database
+        //    row's own transaction, before its background provisioning takes the content lease (S1: it was written
+        //    after, and the link guard refused it as busy whenever the provisioning won the race).
         seeded.set(InstanceTemplateModel.APPROVED_AT, Now.instant());
         templates.save(seeded);
         int instanceId = new InstanceTemplates().createFromTemplate(

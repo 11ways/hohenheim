@@ -777,10 +777,10 @@ public final class InstanceOperationHandlers {
             throw Violations.ofField(InstanceOperations.TARGET_HOST.name(), null,
                 HohenheimMicrocopy.VIOLATIONS.of("migrate_target_required"));
         }
-        Microcopy poolMoved = new InstanceMigrations().migrateTo(instanceId(call), target, input.database_server());
-        if (poolMoved != null) {
-            // The guest is on another pool than it named: its own step (InstancePlacement.poolOnArrival).
-            call.reportStepDone(poolMoved);
+        // What the move says beside it, each its own step: another storage pool than the guest named
+        // (InstancePlacement.poolOnArrival), the old container's output it could not keep (InstanceConsoles).
+        for (Microcopy told : new InstanceMigrations().migrateTo(instanceId(call), target, input.database_server())) {
+            call.reportStepDone(told);
         }
         return target;
     }

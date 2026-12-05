@@ -286,10 +286,11 @@ public final class InstanceMigrations {
      * onto the target's shared database server of its kind, the named one where the target has several.
      *
      * @param databaseServerId the target's shared database server the caller named, null for none
-     * @return the words saying the guest landed on another storage pool than it named, null when it did not
+     * @return what the move's run says beside it, each its own step: the guest landed on another storage pool than it
+     *         named, the old container's last output could not be kept; empty when neither
      * @throws Violations naming the refusal or failure
      */
-    public @Nullable Microcopy migrateTo(int instanceId, int targetServerId, @Nullable Integer databaseServerId) {
+    public @NonNull List<Microcopy> migrateTo(int instanceId, int targetServerId, @Nullable Integer databaseServerId) {
         // Operator-only for the same reason restore-to-new is: this lane bypasses the
         // tenant creation funnel and decides placement -- both operator authorities.
         if (TenantWrites.isTenantOriginated()) {
@@ -300,8 +301,8 @@ public final class InstanceMigrations {
     }
 
     /** {@link #migrateTo}'s body; the caller holds the instance's operation lock. */
-    private @Nullable Microcopy migrateToLocked(int instanceId, int targetServerId,
-                                                @Nullable Integer databaseServerId) {
+    private @NonNull List<Microcopy> migrateToLocked(int instanceId, int targetServerId,
+                                                     @Nullable Integer databaseServerId) {
         Resolved resolved = this.instances.resolve(instanceId);
         // A destination may create the workload from its spec.
         resolved.requireImage();
@@ -374,27 +375,36 @@ public final class InstanceMigrations {
         // database busy with a dump, restore or another move refuses the move.
         DatabaseServerMoves databases = new DatabaseServerMoves(this.databaseService);
         DatabaseServerMoves.Plan plan = databases.plan(resolved.row(), targetServerId, databaseServerId);
+        Microcopy outputNotKept;
         try {
-            plan.holding(() -> {
-                moveHeld(instanceId, targetServerId, resolved, targetName, targetRuntime, transport, databases, plan,
-                    arrival);
-                return null;
-            });
+            outputNotKept = plan.holding(() -> moveHeld(instanceId, targetServerId, resolved, targetName,
+                targetRuntime, transport, databases, plan, arrival));
         } catch (IOException unexpected) {
             // moveHeld turns every failure of its own into a refusal; only the leases' IOException signature is left.
             throw HohenheimViolations.instanceRefusal("instance_migrate_failed", resolved.row(), unexpected);
         }
-        return arrival.told();
+        List<Microcopy> told = new ArrayList<>();
+        if (arrival.told() != null) {
+            told.add(arrival.told());
+        }
+        if (outputNotKept != null) {
+            told.add(outputNotKept);
+        }
+        return List.copyOf(told);
     }
 
     /**
      * {@link #migrateToLocked} past every refusal, holding the leases of the databases that move with the app: the
      * window, the copy and the handoff.
+     *
+     * @return why the source container's last output could not be kept, null when it was or there was none: never a
+     *         reason for the move to fail
      */
-    private void moveHeld(int instanceId, int targetServerId, @NonNull Resolved resolved, @NonNull String targetName,
-                          @NonNull InstanceRuntime targetRuntime, @NonNull Transport transport,
-                          @NonNull DatabaseServerMoves databases, DatabaseServerMoves.@NonNull Plan plan,
-                          InstancePlacement.@NonNull Arrival arrival) {
+    private @Nullable Microcopy moveHeld(int instanceId, int targetServerId, @NonNull Resolved resolved,
+                                         @NonNull String targetName, @NonNull InstanceRuntime targetRuntime,
+                                         @NonNull Transport transport, @NonNull DatabaseServerMoves databases,
+                                         DatabaseServerMoves.@NonNull Plan plan,
+                                         InstancePlacement.@NonNull Arrival arrival) {
         // The plan asked again under its leases: what changed since (an app attached, a name made on the target)
         // refuses before anything stops.
         databases.requireCurrent(plan, resolved.row());
@@ -462,6 +472,7 @@ public final class InstanceMigrations {
         }
         Path staging = InstanceBackups.stagingRoot().resolve("migrate-" + instanceId + "-"
             + UtcStamp.now());
+        Microcopy outputNotKept;
         try {
             InstanceConsoles.markStopExpected(instanceId);
             InstanceConsoles.closeSession(instanceId);
@@ -515,6 +526,10 @@ public final class InstanceMigrations {
             // The last refusal while the source still holds the app: a password changed while its database copied.
             databases.requireUnchanged(plan);
 
+            // The source container's last output is kept before it goes, as a redeploy keeps the run it replaces:
+            // the destination's container is a new one with no output of its own (S1, F52). Best effort: a write that
+            // fails is said in the move's run and the move goes on (S2).
+            outputNotKept = InstanceConsoles.keepReplacedOutput(resolved, instanceId);
             resolved.runtime().destroy(handle);
             if (resolved.liveStatus().state() != ContainerState.ABSENT) {
                 throw new IOException("Source copy of '" + handle + "' still exists on '"
@@ -578,6 +593,7 @@ public final class InstanceMigrations {
             databases.retireAll(resolved.row(), targetServerId);
             this.checkpoint.accept("databases_retired");
         }
+        return outputNotKept;
     }
 
     // -- drain -------------------------------------------------------------------

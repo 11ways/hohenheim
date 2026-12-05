@@ -10,6 +10,7 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceDeviceModel;
+import be.elevenways.hohenheim.model.InstanceLogModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.IncusPreflight;
@@ -159,9 +160,26 @@ class InstanceMigrationTest {
             assertThat(daemonOf(betaId).get(handle).running)
                 .as("step 4: a post-move stop lands on the destination daemon")
                 .isFalse();
+
+            // 5. (S1) Moved back while stopped: the container it ran in on beta goes, and its last output is kept
+            //    where the Console tab and a log read find it, as a redeploy keeps the run it replaces. Red before
+            //    S1: a move to another host lost it.
+            FakeNativeDaemons.TAILS.put(handle, "[mover] saved the world\n[mover] stopping\n");
+            try {
+                migrations.migrateTo(id, alphaId);
+            } finally {
+                FakeNativeDaemons.TAILS.remove(handle);
+            }
+            assertThat(daemonOf(betaId).containsKey(handle)).as("step 5: beta no longer holds it").isFalse();
+            List<Row> kept = Models.get(InstanceLogModel.class).findByInstanceId(id, 1);
+            assertThat(kept).as("step 5: THE ASSERTION, one episode kept its last output").hasSize(1);
+            assertThat((String) kept.getFirst().get(InstanceLogModel.LOG_TEXT))
+                .as("step 5: the lines it printed last").contains("[mover] saved the world")
+                .contains("[mover] stopping");
+
             service.destroy(id);
-            assertThat(daemonOf(betaId).containsKey(handle))
-                .as("step 4: a post-move destroy removes the destination workload")
+            assertThat(daemonOf(alphaId).containsKey(handle))
+                .as("step 5: a post-move destroy removes the moved workload")
                 .isFalse();
         });
     }
@@ -917,7 +935,7 @@ class InstanceMigrationTest {
                     service.deploy(id);
 
                     // 1. Onto a server holding the pool: kept, and nothing said.
-                    assertThat(migrations().migrateTo(id, holdingId, null)).as("step 1: nothing to say").isNull();
+                    assertThat(migrations().migrateTo(id, holdingId, null)).as("step 1: nothing to say").isEmpty();
                     assertThat(GuestStoragePool.declaredIn(InstanceModel.settingsOf(
                             Models.get(InstanceModel.class).findById(id))))
                         .as("step 1: the pool is kept").isEqualTo(FakeIncusTransport.SECOND_POOL);
@@ -926,8 +944,9 @@ class InstanceMigrationTest {
 
                     // 2. Onto a server whose Incus lacks it: imported naming no pool, the setting cleared with the
                     //    handoff, and the move says which pool it was and which it is now.
-                    Microcopy told = migrations().migrateTo(id, lackingId, null);
-                    assertThat(told).as("step 2: the move says the pool changed").isNotNull();
+                    List<Microcopy> said = migrations().migrateTo(id, lackingId, null);
+                    assertThat(said).as("step 2: the move says the pool changed, and only that").hasSize(1);
+                    Microcopy told = said.getFirst();
                     assertThat(told.key()).as("step 2: in its own words").isEqualTo("storage_pool_on_arrival");
                     assertThat(say(told)).as("step 2: naming the pool it was and the one it is now")
                         .contains(FakeIncusTransport.SECOND_POOL).contains("default-pool");
@@ -940,6 +959,9 @@ class InstanceMigrationTest {
                         .as("step 2: imported naming no pool, so on the daemon's default").isNull();
                 } finally {
                     service.destroy(id);
+                    // The destroy trashes the record, and a server keeping an app in its trash refuses its delete
+                    // (server_keeps_trash, 81ad6a76d): the record goes for good first.
+                    HardDeletes.byId(Models.get(InstanceModel.class), id);
                     Models.get(HostModel.class).delete(lackingId);
                     Models.get(HostModel.class).delete(holdingId);
                 }

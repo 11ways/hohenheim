@@ -696,8 +696,7 @@ public final class InstanceTemplates {
     private static void attachDeclaredDatabases(@NonNull Row template, @NonNull Row instance,
                                                 int serverId, @Nullable AccessContext ctx) {
         int instanceId = instance.get(InstanceModel.ID);
-        TemplateDatabases.link(instanceId, TemplateDatabases.allocate(template,
-            instance.get(InstanceModel.NAME), serverId, ctx));
+        TemplateDatabases.allocateAndLink(template, instance.get(InstanceModel.NAME), instanceId, serverId, ctx);
     }
 
     /**

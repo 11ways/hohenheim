@@ -116,8 +116,28 @@ public final class TemplateDatabases {
         return allocations;
     }
 
+    /**
+     * Allocates every declared database for the created instance and attaches each under its prefix, in one
+     * transaction.
+     *
+     * AIDEV-NOTE: the create's own first link is part of the create: it is written in the transaction that writes the
+     * database's row, so the database's background provisioning (scheduled after that commit, TenantDatabases.create)
+     * starts only once the link stands and never holds the content lease the link guard of later, foreign writers
+     * reads. Written apart, outside any transaction, the provisioning started first and the guard refused the
+     * create's own link as busy (WordPressTemplateSeedTest, flaky).
+     *
+     * @throws Violations every refusal of {@link #allocate}; nothing of the databases is left then
+     */
+    public static void allocateAndLink(@NonNull Row template, @NonNull String instanceName, int instanceId,
+                                       int serverId, @Nullable AccessContext ctx) {
+        Models.get(DatabaseModel.class).getResolvedDatasource().inTransaction(() -> {
+            link(instanceId, allocate(template, instanceName, serverId, ctx));
+            return null;
+        });
+    }
+
     /** Attach every allocation to the created instance under its prefix. */
-    public static void link(int instanceId, @NonNull List<Allocation> allocations) {
+    private static void link(int instanceId, @NonNull List<Allocation> allocations) {
         InstanceDatabaseModel links = Models.get(InstanceDatabaseModel.class);
         for (Allocation allocation : allocations) {
             Row link = links.createEmptyRow();

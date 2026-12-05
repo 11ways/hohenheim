@@ -751,7 +751,8 @@ public final class InstanceService {
         // Hohenheim, so no write after it can fail and leave a made guest with the daemon's own start (ServerStarts).
         InstanceSpec spec = declared.withControllerStarts(ServerStarts.ordersStarts(resolved.serverId()));
         // The run this create replaces keeps its last output where the Console tab and a log read of a missing
-        // container find it: a crashed run's log is never lost to its redeploy (F52).
+        // container find it: a crashed run's log is never lost to its redeploy (F52). Best effort: a write that fails
+        // is logged there and never fails this deploy, whose run has no step to say it in from here (S2).
         InstanceConsoles.keepReplacedOutput(resolved, instanceId);
         String handle = resolved.runtime().create(spec, this.progress);
         // Pin honesty, recorded from DAEMON truth right after create: the resolved image identity behind the mutable
