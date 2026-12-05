@@ -387,7 +387,8 @@ public final class ManagePanel extends Panel {
         // is INSTANCE_READERS, never the live-only INSTANCES: the archived lane keeps trashed rows
         // out of every pick and search, while a stored reference still names its trashed instance.
         // The status is projected as well: what an assistant's list and read say of an app. Its archived lane is
-        // offered, never read unasked: list kind=app show=archived names the apps in the Trash (InstanceParts.admin).
+        // offered, never read unasked: list kind=app show=archived names the apps in the Trash (InstanceParts.admin),
+        // for an operator the generated rows their owners left there too (TenantScopes.INSTANCE_READERS).
         RecordSourceRegistry.INSTANCE.override(RecordSource.of(InstanceModel.REF)
             .project(InstanceModel.NAME, InstanceModel.KIND, InstanceModel.STATUS)
             .search(InstanceModel.NAME)

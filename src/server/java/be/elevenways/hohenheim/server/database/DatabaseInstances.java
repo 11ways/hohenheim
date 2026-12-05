@@ -49,6 +49,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.Collection;
 
 /**
  * The wiring between the managed-DATABASE tier and the canonical runtime-resource
@@ -164,17 +165,15 @@ public final class DatabaseInstances {
         if (since == null) {
             return null;
         }
-        List<Row> kept = new ArrayList<>();
-        for (Row instance : Models.get(InstanceModel.class).find().onlyTrashed().noCache()
-                .where(InstanceModel.GENERATED_FOR_MODEL.eq(host.ownerModel().toString()))
-                .where(InstanceModel.GENERATED_FOR_ID.eq(host.ownerId()))
-                .orderBy(InstanceModel.ID, SortOrder.DESC).all()) {
-            Instant trashed = InstanceModel.SOFT_DELETE.trashedAt(instance);
-            if (trashed != null && !trashed.isBefore(since)) {
-                kept.add(instance);
-            }
+        List<Row> trashed = Models.get(InstanceModel.class).find().onlyTrashed().noCache()
+            .where(InstanceModel.GENERATED_FOR_MODEL.eq(host.ownerModel().toString()))
+            .where(InstanceModel.GENERATED_FOR_ID.eq(host.ownerId()))
+            .orderBy(InstanceModel.ID, SortOrder.DESC).all();
+        List<Integer> hosts = new ArrayList<>();
+        for (Row instance : trashed) {
+            hosts.add(instance.get(InstanceModel.HOST_ID));
         }
-        return onServer(kept, host.serverId());
+        return keptOf(trashed, since, host.serverId(), HostModel.canonicalHostIds(hosts));
     }
 
     /**
@@ -184,18 +183,81 @@ public final class DatabaseInstances {
      */
     public static boolean isKept(int instanceId) {
         Row instance = StoredRows.byId(Models.get(InstanceModel.class), instanceId);
-        if (instance == null || !InstanceModel.SOFT_DELETE.isTrashed(instance)
-                || !DatabaseModel.MODEL_ID.toString().equals(instance.get(InstanceModel.GENERATED_FOR_MODEL))
-                || instance.get(InstanceModel.GENERATED_FOR_ID) == null) {
-            return false;
+        return instance != null && keptAmong(List.of(instance)).contains(instanceId);
+    }
+
+    /**
+     * {@link #isKept} of many instances at once (the rows of a Trash page): one read of their databases and one of
+     * the engines those keep, whatever the count.
+     *
+     * @return the ids of the instances among these that a dedicated database kept in the trash keeps
+     */
+    public static @NonNull Set<Integer> keptAmong(@NonNull Collection<? extends Row> instances) {
+        Set<Integer> asked = new LinkedHashSet<>();
+        Set<Integer> owners = new LinkedHashSet<>();
+        for (Row instance : instances) {
+            if (InstanceModel.SOFT_DELETE.isTrashed(instance)
+                    && DatabaseModel.MODEL_ID.toString().equals(instance.get(InstanceModel.GENERATED_FOR_MODEL))
+                    && instance.get(InstanceModel.GENERATED_FOR_ID) instanceof Integer owner) {
+                asked.add(instance.get(InstanceModel.ID));
+                owners.add(owner);
+            }
         }
-        Row database = StoredRows.byId(Models.get(DatabaseModel.class),
-            (Integer) instance.get(InstanceModel.GENERATED_FOR_ID));
-        if (database == null || DatabaseModel.isShared(database)) {
-            return false;
+        if (asked.isEmpty()) {
+            return Set.of();
         }
-        Row kept = keptBy(EngineHost.dedicated(database));
-        return kept != null && Objects.equals(kept.get(InstanceModel.ID), instanceId);
+        Map<Integer, Row> databases = new LinkedHashMap<>();
+        for (Row database : Models.get(DatabaseModel.class).find().onlyTrashed().noCache()
+                .where(DatabaseModel.ID.in(List.copyOf(owners))).all()) {
+            if (!DatabaseModel.isShared(database)) {
+                databases.put(database.get(DatabaseModel.ID), database);
+            }
+        }
+        if (databases.isEmpty()) {
+            return Set.of();
+        }
+        Map<Integer, List<Row>> trashed = new HashMap<>();
+        List<Integer> hosts = new ArrayList<>();
+        for (Row instance : Models.get(InstanceModel.class).find().onlyTrashed().noCache()
+                .where(InstanceModel.GENERATED_FOR_MODEL.eq(DatabaseModel.MODEL_ID.toString()))
+                .where(InstanceModel.GENERATED_FOR_ID.in(List.copyOf(databases.keySet())))
+                .orderBy(InstanceModel.ID, SortOrder.DESC).all()) {
+            trashed.computeIfAbsent(instance.get(InstanceModel.GENERATED_FOR_ID), owner -> new ArrayList<>())
+                .add(instance);
+            hosts.add(instance.get(InstanceModel.HOST_ID));
+        }
+        for (Row database : databases.values()) {
+            hosts.add(database.get(DatabaseModel.HOST_ID));
+        }
+        Map<Integer, Integer> canonical = HostModel.canonicalHostIds(hosts);
+        Set<Integer> kept = new LinkedHashSet<>();
+        databases.forEach((id, database) -> {
+            Row engine = keptOf(trashed.getOrDefault(id, List.of()),
+                Objects.requireNonNull(DatabaseModel.SOFT_DELETE.trashedAt(database), "a trashed database"),
+                canonical.get((Integer) database.get(DatabaseModel.HOST_ID)), canonical);
+            if (engine != null && asked.contains((Integer) engine.get(InstanceModel.ID))) {
+                kept.add(engine.get(InstanceModel.ID));
+            }
+        });
+        return kept;
+    }
+
+    /**
+     * THE pick of a kept engine among the trashed instances its database owns (newest first): the newest on the
+     * database's server, trashed no earlier than the database itself.
+     *
+     * @param canonical each of their stored server ids to its canonical one
+     */
+    private static @Nullable Row keptOf(@NonNull List<Row> trashedNewestFirst, @NonNull Instant since, int serverId,
+                                        @NonNull Map<@Nullable Integer, Integer> canonical) {
+        for (Row instance : trashedNewestFirst) {
+            Instant trashed = InstanceModel.SOFT_DELETE.trashedAt(instance);
+            if (trashed != null && !trashed.isBefore(since)
+                    && Objects.equals(canonical.get((Integer) instance.get(InstanceModel.HOST_ID)), serverId)) {
+                return instance;
+            }
+        }
+        return null;
     }
 
     // -- lookups --------------------------------------------------------------

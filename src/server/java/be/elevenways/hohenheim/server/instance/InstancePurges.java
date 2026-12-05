@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.model.ArtifactOperationModel;
 import be.elevenways.hohenheim.model.ArtifactSourceModel;
 import be.elevenways.hohenheim.model.BuildHookModel;
 import be.elevenways.hohenheim.model.GameProxyBackendModel;
+import be.elevenways.hohenheim.model.GeneratedRowsHoldNoData;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceDeviceModel;
@@ -18,14 +19,20 @@ import be.elevenways.hohenheim.model.PreviewDeploymentModel;
 import be.elevenways.hohenheim.model.WebhookDeliveryModel;
 import be.elevenways.hohenheim.server.cluster.MoveForwards;
 import be.elevenways.hohenheim.server.database.CarriedDatabases;
+import be.elevenways.hohenheim.server.orm.GeneratedRows;
+import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.SubjectArity;
+import be.elevenways.zenit.common.orm.behaviour.SoftDeleteBehaviour;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.Field;
+import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.Applicability;
 import be.elevenways.zenit.server.operation.LifecycleMetadata;
 import be.elevenways.zenit.server.operation.ModelLifecycleOperations;
 import be.elevenways.zenit.server.operation.OperationCall;
@@ -33,7 +40,13 @@ import be.elevenways.zenit.server.operation.OperationTold;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * The Trash's verbs of an app: its restore, and its permanent delete, where its snapshots and folders with the data in
@@ -48,32 +61,127 @@ import java.util.List;
  *
  * AIDEV-NOTE: a restore brings back the record its delete trashed, stopped, and nothing its delete took (its container,
  * its database attachments, schedules and game addresses; its sites stay disabled): said in its answer, never left to
- * be found out. Both verbs take only an app a person made: a generated row is its owner's to bring back or delete.
+ * be found out. Only an app a person made comes back on its own: a generated row (a database's engine, a stack's
+ * service) comes back with its owner or not at all.
+ *
+ * AIDEV-NOTE: the delete for good takes every trashed row, generated ones too, but a generated row only where its owner
+ * leaves it ({@link #keptByOwner}): an owner that is gone; a live owner holding another live row of its own, so this
+ * one is a leftover; or a live owner whose model declares its rows hold none of its data ({@link
+ * GeneratedRowsHoldNoData}, a stack service). An owner in the trash keeps it (they come back together), and so does a
+ * live owner it is the only row of that holds its data (a database's engine). Found on Feeny 2026-12-06: the trashed
+ * engine and stack-service rows their owners left (instances 3 and 26 to 28) were listed nowhere and deletable by
+ * nothing, as the purge took only a person's apps.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 public final class InstancePurges {
 
+    /**
+     * Whether the Trash's delete for good applies: trashed, and not kept by its owner; judged for a Trash page in two
+     * reads per owning model.
+     */
+    private static final Applicability<Row> PURGEABLE = Applicability.batch((apps, access, source) -> {
+        Set<Integer> kept = keptByOwner(apps);
+        List<Boolean> verdicts = new ArrayList<>(apps.size());
+        for (Row app : apps) {
+            verdicts.add(InstanceModel.SOFT_DELETE.isTrashed(app)
+                && !kept.contains((Integer) app.get(InstanceModel.ID)));
+        }
+        return verdicts;
+    });
+
+    /**
+     * The generated rows among {@code apps} their owner keeps: an owner in the trash, or a live one this is the only
+     * row of while its rows hold its data. Per owning model one read of its rows (trashed included) and, where its
+     * rows hold data, one of the live rows it owns.
+     *
+     * @return their instance ids; an owner of a model this build does not know keeps its row, which is never deleted
+     *         on a guess
+     */
+    @SuppressWarnings("unchecked")
+    private static @NonNull Set<Integer> keptByOwner(@NonNull Collection<? extends Row> apps) {
+        Map<String, Set<Integer>> ownersByModel = new HashMap<>();
+        for (Row app : apps) {
+            String model = app.get(InstanceModel.GENERATED_FOR_MODEL);
+            Integer owner = app.get(InstanceModel.GENERATED_FOR_ID);
+            if (app.get(InstanceModel.GENERATED_BY) != null && model != null && owner != null) {
+                ownersByModel.computeIfAbsent(model, ignored -> new HashSet<>()).add(owner);
+            }
+        }
+        Map<String, Set<Integer>> keeping = new HashMap<>();
+        ownersByModel.forEach((token, ids) -> {
+            Identifier modelId = Identifier.tryParse(token);
+            Model model = modelId == null ? null : Models.get(modelId);
+            if (model == null) {
+                keeping.put(token, ids);
+                return;
+            }
+            // Every owning model is keyed by an integer id (GENERATED_FOR_ID), so its key field takes these as-is.
+            Field<Object, ?> key = (Field<Object, ?>) model.getPrimaryKeyField();
+            Set<Integer> live = new HashSet<>();
+            Set<Integer> owners = new HashSet<>();
+            for (Row owner : model.find().withTrashed().noCache().where(key.in(List.<Object>copyOf(ids))).all()) {
+                if (model.getPrimaryKeyValue(owner) instanceof Number id) {
+                    owners.add(id.intValue());
+                    if (!trashed(model, owner)) {
+                        live.add(id.intValue());
+                    }
+                }
+            }
+            Set<Integer> keeps = new HashSet<>(owners);
+            keeps.removeAll(live);
+            if (!(model instanceof GeneratedRowsHoldNoData) && !live.isEmpty()) {
+                Set<Integer> withLiveRow = new HashSet<>();
+                for (Row row : Models.get(InstanceModel.class).find().noCache()
+                        .where(InstanceModel.GENERATED_FOR_MODEL.eq(token))
+                        .where(InstanceModel.GENERATED_FOR_ID.in(List.copyOf(live))).all()) {
+                    withLiveRow.add(row.get(InstanceModel.GENERATED_FOR_ID));
+                }
+                for (Integer owner : live) {
+                    if (!withLiveRow.contains(owner)) {
+                        keeps.add(owner);
+                    }
+                }
+            }
+            keeping.put(token, keeps);
+        });
+        Set<Integer> kept = new HashSet<>();
+        for (Row app : apps) {
+            String model = app.get(InstanceModel.GENERATED_FOR_MODEL);
+            Integer owner = app.get(InstanceModel.GENERATED_FOR_ID);
+            if (model != null && owner != null && keeping.getOrDefault(model, Set.of()).contains(owner)) {
+                kept.add(app.get(InstanceModel.ID));
+            }
+        }
+        return kept;
+    }
+
+    /** @return whether {@code row} of {@code model} is in its trash; a model without one has none */
+    private static boolean trashed(@NonNull Model model, @NonNull Row row) {
+        SoftDeleteBehaviour trash = model.getSchema().getBehaviour(SoftDeleteBehaviour.class);
+        return trash != null && trash.isTrashed(row);
+    }
+
     /** Deletes a trashed app for good, from the trash: operator only, as every delete with data is. */
     public static final Operation<Row, Void, Integer> PURGE = ModelLifecycleOperations.declare(
         LifecycleMetadata.Role.PURGE, InstanceModel.REF, null, SubjectArity.ONE, HohenheimSources.OPERATOR,
-        InstancePurges::inTrash, null, null, InstancePurges::purge);
+        PURGEABLE, null, null, InstancePurges::purge);
 
     /** {@link #PURGE} of a selection of the Trash. */
     public static final Operation<Row, Void, Integer> PURGE_MANY = ModelLifecycleOperations.declare(
         LifecycleMetadata.Role.PURGE, InstanceModel.REF, null, SubjectArity.MANY, HohenheimSources.OPERATOR,
-        InstancePurges::inTrash, null, null, InstancePurges::purge);
+        PURGEABLE, null, null, InstancePurges::purge);
 
     /** Brings a trashed app back, stopped, from the Trash: operator only, as its permanent delete. */
     public static final Operation<Row, Void, Integer> RESTORE = ModelLifecycleOperations.declare(
         LifecycleMetadata.Role.RESTORE, InstanceModel.REF, null, SubjectArity.ONE, HohenheimSources.OPERATOR,
-        InstancePurges::inTrash, null, null, InstancePurges::restore);
+        InstancePurges::restorable, null, null, InstancePurges::restore);
 
     /** {@link #RESTORE} of a selection of the Trash. */
     public static final Operation<Row, Void, Integer> RESTORE_MANY = ModelLifecycleOperations.declare(
         LifecycleMetadata.Role.RESTORE, InstanceModel.REF, null, SubjectArity.MANY, HohenheimSources.OPERATOR,
-        InstancePurges::inTrash, null, null, InstancePurges::restore);
+        InstancePurges::restorable, null, null, InstancePurges::restore);
 
     private InstancePurges() {
     }
@@ -83,8 +191,8 @@ public final class InstancePurges {
         // The static initializer above does the work.
     }
 
-    /** @return whether the app is in the trash and a person's, so its Trash verbs apply */
-    private static boolean inTrash(@NonNull Row app) {
+    /** @return whether the app is in the trash and a person's, so it comes back on its own */
+    private static boolean restorable(@NonNull Row app) {
         return InstanceModel.SOFT_DELETE.isTrashed(app) && InstanceOperationHandlers.authored(app);
     }
 
@@ -100,6 +208,15 @@ public final class InstancePurges {
     }
 
     private static void purge(@NonNull Row app, @NonNull OperationCall<Row, Void> call) {
+        if (InstanceOperationHandlers.authored(app)) {
+            purgeRow(app, call);
+        } else {
+            // A generated row is removed only in the system's removal scope (GeneratedRows): its owner left it here.
+            GeneratedRows.sweeping(() -> purgeRow(app, call));
+        }
+    }
+
+    private static void purgeRow(@NonNull Row app, @NonNull OperationCall<Row, Void> call) {
         int id = app.get(InstanceModel.ID);
         // The databases a move to another server left with it go first: a delete for good removes them with it.
         List<String> databases;

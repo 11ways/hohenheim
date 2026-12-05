@@ -1702,9 +1702,18 @@ public final class InstanceService {
      */
     private static @NonNull List<String> removeNamedVolumes(@NonNull Row row,
                                                             @NonNull String serverName) {
-        Map<String, String> logical = InstanceSnapshots.logicalVolumes(row);
         InstanceKindHandler handler = InstanceKinds.handlerOf(row);
-        if (logical.isEmpty() || handler == null) {
+        if (handler == null) {
+            return List.of();
+        }
+        // A kind whose named volumes are its owner's (a stack service's, scoped to its stack) leaves them to the
+        // owner's own delete: a live sibling row mounts the same volumes.
+        boolean ownersVolumes = switch (handler.namedVolumes()) {
+            case KEPT -> true;
+            case MOVED, NONE -> false;
+        };
+        Map<String, String> logical = ownersVolumes ? Map.of() : InstanceSnapshots.logicalVolumes(row);
+        if (logical.isEmpty()) {
             return List.of();
         }
         InstanceRuntime runtime = handler.runtimeFor(serverName);

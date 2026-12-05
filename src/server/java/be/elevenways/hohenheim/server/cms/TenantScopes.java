@@ -149,15 +149,34 @@ public final class TenantScopes {
         InstanceModel::liveAuthored).andPerPrincipal(TenantScopes::viewableInstances);
 
     /**
-     * Who may READ an instance in any archived lane: {@link #INSTANCES} without its trash half, the instance model
-     * source's scope.
+     * Who may READ an instance in any archived lane, the instance model source's scope: {@link #INSTANCES} without its
+     * trash half, and for an operator the generated rows of the Instances list's Trash too.
      *
      * AIDEV-NOTE: on a record source the archived lane decides trash (a picker, a list and a search hop read live
      * rows only), while a stored reference reads both lanes under this scope: a backup of a trashed instance names
      * it, marked deleted, to whoever may read it, and never by a bare id.
+     *
+     * AIDEV-NOTE: a generated row is its owner's while it lives; one its owner left in the trash (a database's engine,
+     * a stack's service) is the operator's to delete for good, so the archived lane of {@code list kind=app} names it
+     * as the Instances list's Trash does (found on Feeny 2026-12-06: such rows were listed nowhere).
      */
-    public static final RowScope INSTANCE_READERS = RowScope.within(HohenheimIds.id("authored_instances"),
-        InstanceModel::authored).andPerPrincipal(TenantScopes::viewableInstances);
+    public static final RowScope INSTANCE_READERS = RowScope.within(HohenheimIds.id("readable_instances"),
+        TenantScopes::authoredOrLeftInTheTrash).andPerPrincipal(TenantScopes::readableInstances);
+
+    /** @return the authored instances in either lane, and the trashed rows the Instances list's Trash holds */
+    private static @NonNull Criteria authoredOrLeftInTheTrash() {
+        return Criteria.or(InstanceModel.authored(),
+            Criteria.and(InstanceModel.SOFT_DELETE.isTrashed(), InstanceParts.listedByOperator()));
+    }
+
+    /** @return {@link #viewableInstances}, narrowed to authored rows for anyone but an operator */
+    private static @Nullable Criteria readableInstances(@NonNull AccessContext ctx) {
+        Criteria viewable = viewableInstances(ctx);
+        if (HohenheimAccess.isAdmin(ctx)) {
+            return viewable;
+        }
+        return viewable == null ? InstanceModel.authored() : Criteria.and(InstanceModel.authored(), viewable);
+    }
 
     private static @Nullable Criteria viewableInstances(@NonNull AccessContext ctx) {
         return HohenheimAccess.instanceScope(ctx, HohenheimCapabilities.VIEW);

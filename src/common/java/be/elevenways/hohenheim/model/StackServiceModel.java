@@ -27,7 +27,7 @@ import java.util.Map;
  * from {@code depends_on} topologically. The container's DNS name on the stack
  * network is the service name.
  */
-public class StackServiceModel extends Model {
+public class StackServiceModel extends Model implements GeneratedRowsHoldNoData {
 
     public static final Identifier MODEL_ID = HohenheimIds.id("stack_service");
     /** The stack service model's reference: its class and MODEL_ID, resolved at first use. */

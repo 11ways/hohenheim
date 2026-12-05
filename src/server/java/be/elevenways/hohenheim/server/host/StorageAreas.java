@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -485,13 +486,14 @@ public final class StorageAreas {
         // delete for good frees it, never a cleared area that loses where their data is.
         List<String> kept = new ArrayList<>();
         if (!owners.isEmpty()) {
-            for (Row owner : Models.get(InstanceModel.class).find().onlyTrashed().noCache()
-                    .where(InstanceModel.ID.in(owners))
-                    .where(InstanceModel.HOST_ID.eq(server.get(HostModel.ID))).all()) {
-                int ownerId = owner.get(InstanceModel.ID);
+            List<Row> trashed = Models.get(InstanceModel.class).find().onlyTrashed().noCache()
+                .where(InstanceModel.ID.in(owners))
+                .where(InstanceModel.HOST_ID.eq(server.get(HostModel.ID))).all();
+            Set<Integer> keptEngines = DatabaseInstances.keptAmong(trashed);
+            for (Row owner : trashed) {
                 if (owner.get(InstanceModel.GENERATED_BY) == null) {
                     kept.add(String.valueOf((Object) owner.get(InstanceModel.NAME)));
-                } else if (DatabaseInstances.isKept(ownerId)) {
+                } else if (keptEngines.contains((Integer) owner.get(InstanceModel.ID))) {
                     Row database = StoredRows.byId(Models.get(DatabaseModel.class),
                         (Integer) owner.get(InstanceModel.GENERATED_FOR_ID));
                     kept.add(String.valueOf((Object) Objects.requireNonNull(database).get(DatabaseModel.NAME)));
