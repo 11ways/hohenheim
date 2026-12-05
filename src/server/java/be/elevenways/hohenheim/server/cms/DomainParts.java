@@ -237,15 +237,16 @@ public final class DomainParts {
         if (SiteDomainModel.HOSTNAME.getName().equals(column.name())) {
             return CheckTargets.shownName(thing);
         }
-        if (APP_COLUMN.equals(column.name())) {
-            // A thing asked from one server alone says which, where an app would stand.
+        if (SiteDomainModel.PATH.getName().equals(column.name())) {
+            // A thing asked from one server alone says which under its name, the title's second line, which never
+            // widens the list (board FO147 screen 1: the App cell says "Elsewhere" alone, so the list stays a table).
             String askedFrom = thing.get(WatchedThingModel.ASKED_FROM);
-            Microcopy elsewhere = askedFrom == null || askedFrom.isBlank()
-                ? HohenheimMicrocopy.OUTSIDE_CHECK.of("elsewhere")
-                : HohenheimMicrocopy.OUTSIDE_CHECK.of("elsewhere_asked_from").withArg("server", askedFrom);
-            Conduit conduit = RouteScope.currentConduit();
-            return RecordLinksCell.of(new RecordLink(conduit != null ? elsewhere.resolve(conduit)
-                : elsewhere.resolve(CmsSupport.currentReader(), null), null));
+            return askedFrom == null || askedFrom.isBlank() ? null
+                : HohenheimMicrocopy.OUTSIDE_CHECK.of("asked_from_line").withArg("server", askedFrom);
+        }
+        if (APP_COLUMN.equals(column.name())) {
+            // No app of this install serves it: the cell says where it is, in the quiet look of a cell naming none.
+            return RecordLinksCell.none(HohenheimMicrocopy.OUTSIDE_CHECK.of("elsewhere"));
         }
         if (CERTIFICATE_COLUMN.equals(column.name())) {
             // A watched https address says what its served certificate says, in an own address's words.
@@ -411,8 +412,7 @@ public final class DomainParts {
             .computed(Objects.requireNonNull(table.column(APP_COLUMN)), DomainParts::appCell)
             .computed(Objects.requireNonNull(table.column(REACH_COLUMN)), DomainParts::reachCell)
             .computed(Objects.requireNonNull(table.column(CERTIFICATE_COLUMN)), DomainParts::certificateCell);
-        for (String outside : List.of(OutsideCells.RECENT_COLUMN, OutsideCells.ANSWER_COLUMN,
-                OutsideCells.SHARE_COLUMN)) {
+        for (String outside : OutsideCells.COLUMNS) {
             // The one-record read; a page reads every row's at once (pageCells).
             list.computed(Objects.requireNonNull(table.column(outside)), (domain, request) ->
                 OutsideCells.of(List.of(domain), request.access()).apply(domain).of(outside));
@@ -592,7 +592,8 @@ public final class DomainParts {
 
     /**
      * The cells of a page of addresses read once for the page, never once per row: {@link #certificateCell} (their
-     * sites, the working names and the certificate rows) and what the checks from outside say (OutsideCells).
+     * sites, the working names and the certificate rows) and what the checks from outside say (OutsideCells). An
+     * outside cell the page read found nothing for is empty, never handed to the one-record read again.
      */
     private static @NonNull CellMapper<Row> pageCells(@NonNull List<Row> domains, @NonNull AccessContext access) {
         Conduit conduit = access.conduit();
@@ -602,7 +603,8 @@ public final class DomainParts {
         Function<Row, @Nullable StateLineCell> cells = httpsCells(domains, access, null);
         Function<Row, OutsideCells.Cells> outside = OutsideCells.of(domains, access);
         return (domain, column) -> CERTIFICATE_COLUMN.equals(column.name()) ? cells.apply(domain)
-            : outside.apply(domain).of(column.name());
+            : OutsideCells.COLUMNS.contains(column.name())
+            ? CellMapper.Computed.orEmpty(outside.apply(domain).of(column.name())) : null;
     }
 
     /**

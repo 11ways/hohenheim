@@ -23960,7 +23960,7 @@
   "asked_now_nobody": {"text": "geen server kon het vragen.", "scope": "outside_check"},
   "asked_now_lines": {"text": "{$first} {$then}", "scope": "outside_check"},
   "report_in_expected": {"text": "Voor het eerste bericht wordt niets verwacht. Daarna is een bericht dat meer dan {$grace :duration style=hours} te laat is een storing.", "scope": "outside_check"},
-  "elsewhere_asked_from": {"text": "Elders, gevraagd vanaf {$server}", "scope": "outside_check"},
+  "asked_from_line": {"text": "Gevraagd vanaf {$server}", "scope": "outside_check"},
   "asked_from": {"text": "Gevraagd vanaf", "scope": "watched_thing"},
   "asked_from_help": {"text": "De ene server die het vraagt; leeg: elke server die het kan.", "scope": "watched_thing"},
   "asked_from_every": {"text": "Elke server", "scope": "watched_thing"},

@@ -25,7 +25,7 @@ import be.elevenways.zenit.cms.common.action.ActionStyle;
 import be.elevenways.zenit.cms.common.resource.ListScope;
 import be.elevenways.zenit.common.edit.EditContext;
 import be.elevenways.zenit.common.edit.FieldOption;
-import be.elevenways.zenit.common.edit.FormSection;
+import be.elevenways.zenit.common.edit.FormRow;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.edit.FormStep;
 import be.elevenways.zenit.common.edit.Plain;
@@ -341,14 +341,12 @@ public final class WatchedThingParts {
     private static @NonNull FormSpec form() {
         FormSpec.Builder builder = FormSpec.builder();
         for (Field<?, ?> field : SETTINGS) {
-            // Each label says what its field is: the form says one quiet sentence, under the word and the status
-            // (board FO147 screen 5); the fields keep their own words for the tools.
+            // Each label says what its field is: the form says one quiet sentence, under the word and the status as a
+            // pair (board FO147 screen 5: FormRow.noted); the fields keep their own words for the tools.
             builder.add(field == WatchedThingModel.KIND ? kindChoice()
                 : field == WatchedThingModel.METHOD ? methodChoice()
                 : field == WatchedThingModel.RHYTHM_MINUTES ? rhythmChoice()
                 : field == WatchedThingModel.ASKED_FROM ? askerChoice()
-                : field == WatchedThingModel.EXPECTED_STATUS ? Plain.of(field).withContextHelp(context ->
-                    HohenheimMicrocopy.WATCHED_THING.of("watch_optional_note"))
                 : Plain.of(field).withContextHelp(QUIET));
         }
         String kind = WatchedThingModel.KIND.getInputName();
@@ -363,7 +361,8 @@ public final class WatchedThingParts {
             // A ping and a report are asked by the server that holds them alone: nothing to choose.
             .showWhen(WatchedThingModel.ASKED_FROM.getInputName(), kind, web, CheckKinds.PORT.token(),
                 CheckKinds.NAME.token())
-            .row(WatchedThingModel.WORD.getInputName(), WatchedThingModel.EXPECTED_STATUS.getInputName());
+            .row(FormRow.of(WatchedThingModel.WORD.getInputName(), WatchedThingModel.EXPECTED_STATUS.getInputName())
+                .noted(HohenheimMicrocopy.WATCHED_THING.of("watch_optional_note")));
         for (Field<?, ?> field : MORE) {
             if (field != WatchedThingModel.ENABLED) {
                 builder.showWhen(field.getInputName(), kind, web);

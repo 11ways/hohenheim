@@ -45,7 +45,7 @@ import java.util.function.Function;
  */
 public final class OutsideFigures {
 
-    /** The marks a list row shows: one per minute of the last half hour. */
+    /** The marks a list row shows: one per ask of the last half hour, the newest on the right (board FO147). */
     public static final int LIST_MARKS = 30;
 
     /** The minutes a page's row of marks per asking server covers. */
@@ -71,7 +71,7 @@ public final class OutsideFigures {
     /**
      * What a list row says of one watched address or thing.
      *
-     * @param marks        its last {@link #LIST_MARKS} minutes, oldest first
+     * @param marks        its asks of the last {@link #LIST_MARKS} minutes, oldest first, standing at the right end
      * @param last         the start of its newest counted minute, null when none was
      * @param answerMillis the newest counted minute's answer time, null when that minute had no answer
      * @param share        how much of the last {@link #SHARE_DAYS} days it answered, null when nothing was counted
@@ -150,7 +150,7 @@ public final class OutsideFigures {
             // The current minute stands at the right once its round was counted; until then the half hour before it.
             Instant start = counted.containsKey(minute) ? from.plus(Duration.ofMinutes(1)) : from;
             Map.Entry<Instant, TrafficTotals> newest = counted.lastEntry();
-            rows.put(key, new Row(marks(counted, start, LIST_MARKS, slowOf.apply(key)),
+            rows.put(key, new Row(newestRight(marks(counted, start, LIST_MARKS, slowOf.apply(key))),
                 newest == null ? null : newest.getKey(), newest == null ? null : answered(newest.getValue()),
                 share(days.get(key))));
         }
@@ -274,6 +274,26 @@ public final class OutsideFigures {
                 : at.times().countAbove(slow) > 0 ? MarkState.SLOW : MarkState.GOOD);
         }
         return marks;
+    }
+
+    /**
+     * The marks as a list row draws them: a mark is one ask, so the minutes nothing was asked in stand before the
+     * first, and the newest ask is the row's last mark however long ago it was (a thing asked once stands at the right
+     * end, never mid-row at its minute).
+     */
+    static @NonNull List<MarkState> newestRight(@NonNull List<MarkState> marks) {
+        List<MarkState> asked = new ArrayList<>(marks.size());
+        for (MarkState mark : marks) {
+            if (mark != MarkState.NONE) {
+                asked.add(mark);
+            }
+        }
+        List<MarkState> drawn = new ArrayList<>(marks.size());
+        for (int i = asked.size(); i < marks.size(); i++) {
+            drawn.add(MarkState.NONE);
+        }
+        drawn.addAll(asked);
+        return drawn;
     }
 
     /** @return how much of what was counted answered, null when nothing was */

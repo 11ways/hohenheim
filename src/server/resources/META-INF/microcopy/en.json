@@ -23960,7 +23960,7 @@
   "asked_now_nobody": {"text": "no server could ask it.", "scope": "outside_check"},
   "asked_now_lines": {"text": "{$first} {$then}", "scope": "outside_check"},
   "report_in_expected": {"text": "Nothing is expected before its first report. After that, a report more than {$grace :duration style=hours} late is an outage.", "scope": "outside_check"},
-  "elsewhere_asked_from": {"text": "Elsewhere, asked from {$server}", "scope": "outside_check"},
+  "asked_from_line": {"text": "Asked from {$server}", "scope": "outside_check"},
   "asked_from": {"text": "Asked from", "scope": "watched_thing"},
   "asked_from_help": {"text": "The one server that asks it; empty: every server that can.", "scope": "watched_thing"},
   "asked_from_every": {"text": "Every server", "scope": "watched_thing"},

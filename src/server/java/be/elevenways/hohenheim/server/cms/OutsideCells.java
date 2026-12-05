@@ -56,6 +56,9 @@ final class OutsideCells {
     /** How much of the last 30 days it answered. */
     static final String SHARE_COLUMN = "outside_share";
 
+    /** The three columns, in the order the list draws them. */
+    static final List<String> COLUMNS = List.of(RECENT_COLUMN, ANSWER_COLUMN, SHARE_COLUMN);
+
     /** One address's three cells; a pattern's are all null. */
     record Cells(@Nullable OutsideCell recent, @Nullable OutsideCell answer, @Nullable OutsideCell share) {
 

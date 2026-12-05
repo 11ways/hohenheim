@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.AttentionItem;
 import be.elevenways.hohenheim.model.DnsRecordModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.NotificationChannelModel;
+import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.SiteOutageModel;
 import be.elevenways.hohenheim.model.WatchedThingModel;
@@ -555,6 +556,16 @@ class OutsideChecksJourneyTest {
             admin.call("read", Map.of("codes", List.of(nasCode, oneCode)));
             DatasourceProbe.on(datasource).requireFlat(() -> admin.call("read", Map.of("codes", List.of(nasCode))),
                 () -> admin.call("read", Map.of("codes", List.of(nasCode, oneCode))), "step 2b: one thing or two");
+            // 2c. What an assistant reads of the shop's own address says the same, from its own asks: it answers,
+            //     all of 30 days, who asks it, and its app's past outages to page.
+            Row shopAddress = Objects.requireNonNull(Models.get(SiteDomainModel.class).find()
+                .where(SiteDomainModel.HOSTNAME.eq("shop.example.be")).first(), "step 2c: the shop's address");
+            String shopRead = admin.call("read", Map.of("codes", List.of(RecordCodes.codeUnjudged(
+                SiteDomainModel.MODEL_ID, String.valueOf(shopAddress.get(SiteDomainModel.ID)))))).text();
+            assertThat(shopRead).as("step 2c: %s", shopRead).contains("outside_answers: ")
+                .contains("outside_30_days: 100%").contains("outside_asked_by: " + LinkedServers.ownName())
+                .contains("outside_past_outages: 0 kept from the last year; list kind=outage of="
+                    + RecordCodes.codeUnjudged(SiteModel.MODEL_ID, String.valueOf(shop.get(SiteModel.ID))));
 
             // 3. The backup reports in at its route, its token in HTTP Basic auth; a wrong token and none are refused
             //    alike, and nothing is told by the path.

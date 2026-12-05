@@ -292,6 +292,10 @@ class OutsideChecksScreensJourneyTest extends HohenheimTestBase {
                 .assign(WatchedThingModel.ENABLED, false).updateAll();
             Models.get(WatchedThingModel.class).find().where(WatchedThingModel.NAME.eq("Nightly backup"))
                 .assign(WatchedThingModel.ENABLED, false).updateAll();
+            // A long address beside them, the one Starfleet showed broken mid-word (seen in the screenshot below).
+            // AIDEV-TODO: zenit-cms breaks a one-word title inside the word while its card holds no slack at full
+            // share (app.scss one-word title: --cms-title-share 0), so at 1500 it still wraps; the fix is that rule's.
+            domain(site, "microcopy.starfleet.life");
             // The asks store only moves forward (a stamp in a closed minute counts in the open one), so the NAS's
             // half hour is counted after everything above and the clock follows it.
             LocalDateTime later = END.plusMinutes(30);
@@ -299,6 +303,10 @@ class OutsideChecksScreensJourneyTest extends HohenheimTestBase {
                 count(store, CheckTarget.thingKey(nas), later.minusMinutes(29 - minute), 200, 412);
                 // A report is judged as answered at once: counted at 0 ms.
                 count(store, CheckTarget.thingKey(backup), later.minusMinutes(29 - minute), 200, 0);
+                // The mail port was asked once, a quarter of an hour ago.
+                if (minute == 14) {
+                    count(store, CheckTarget.thingKey(mail), later.minusMinutes(29 - minute), 200, 31);
+                }
             }
             moveTo(later);
             // The backup's job reported in just now (15:50), as its call to the report route stamps it.
@@ -306,14 +314,22 @@ class OutsideChecksScreensJourneyTest extends HohenheimTestBase {
             // The whole list, as the board draws it: a thing's name is no host name.
             navigateToAppAs("/admin/domains", session);
             waitForHydration();
+            // The scroll area decides table or cards once it measured the rows: two frames after hydration.
+            page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))");
+            Locator area = page.locator(".cms-table-scroll").first();
+            assertThat(area.getAttribute("data-pl-fit-stack"))
+                .as("step 6: at the board's width (1500) the list is a table, never cards: %s", widths()).isNull();
             Locator thing = page.locator("pl-table-row[data-row-key='" + CheckTarget.thingKey(nas) + "']");
             assertThat(thing.locator("pl-table-cell[data-column='hostname']").textContent()).as("step 6: its address")
                 .contains("nas.example.be");
             assertThat(thing.locator("pl-table-cell[data-column='app']").textContent().trim())
                 .as("step 6: Elsewhere").isEqualTo("Elsewhere");
-            assertThat(page.locator("pl-table-row[data-row-key='" + CheckTarget.thingKey(mail) + "'] pl-table-cell"
-                + "[data-column='app']").textContent().trim()).as("step 6: a thing one server asks says which")
-                .isEqualTo("Elsewhere, asked from " + own);
+            Locator mailRow = page.locator("pl-table-row[data-row-key='" + CheckTarget.thingKey(mail) + "']");
+            assertThat(mailRow.locator("pl-table-cell[data-column='app']").textContent().trim())
+                .as("step 6: Elsewhere, as every thing").isEqualTo("Elsewhere");
+            assertThat(mailRow.locator("pl-table-cell[data-column='hostname'] [data-cms-second-line]").textContent()
+                .trim()).as("step 6: a thing one server asks says which, under its name")
+                .isEqualTo("Asked from " + own);
             assertThat(states(thing.locator("pl-table-cell[data-column='outside_recent'] .mark")))
                 .as("step 6: its own asks").isEqualTo(List.of(Map.entry("good", 30)));
             assertThat(thing.locator("pl-table-cell[data-column='outside_answer']").textContent().trim())
@@ -326,6 +342,21 @@ class OutsideChecksScreensJourneyTest extends HohenheimTestBase {
                 .as("step 6: its address opens it (board FO147 screen 1: a link)").isEqualTo(1);
             assertThat(page.content()).as("step 6: the backup's address, once")
                 .contains("Nightly backup reports in when its job calls /api/report-in");
+            // 6a. Marks are asks, the newest on the right: the mail port asked once stands at the row's end.
+            assertThat(states(page.locator("pl-table-row[data-row-key='" + CheckTarget.thingKey(mail)
+                + "'] pl-table-cell"
+                + "[data-column='outside_recent'] .mark"))).as("step 6a: one ask, at the right end")
+                .isEqualTo(List.of(Map.entry("none", 29), Map.entry("good", 1)));
+            // 6b. A cell holding nothing draws nothing, so a stacked card prints no label over it (Cms.blankCell).
+            assertThat(thing.locator("pl-table-cell[data-column='points_here'], pl-table-cell[data-column='"
+                + "certificate']").evaluateAll("cells => cells.map(c => c.matches(':empty'))"))
+                .as("step 6b: the NAS's Points here and HTTPS are empty").isEqualTo(List.of(true, true));
+            // 6c. An address's title and a watched thing's are one kind of title, drawn alike (.cms-row-link).
+            String ownTitle = (String) cell(films, "hostname").locator(".cms-row-link").first()
+                .evaluate("l => getComputedStyle(l).color");
+            assertThat((String) thing.locator("pl-table-cell[data-column='hostname'] .cms-row-link").first()
+                .evaluate("l => getComputedStyle(l).color")).as("step 6c: the same colour as an address's title")
+                .isEqualTo(ownTitle);
             page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/outside-checks-elsewhere.png"))
                 .setFullPage(true));
             // The search box's own term: a thing's name is no host name, so no rule on the address column words it.
@@ -337,19 +368,24 @@ class OutsideChecksScreensJourneyTest extends HohenheimTestBase {
                 .as("step 6: found by its name alone").isEqualTo(List.of(CheckTarget.thingKey(nas)));
             assertThat(page.content()).as("step 6: and the address is never shown again")
                 .doesNotContain("reports in when its job calls");
-            // 6b. A typed rule on the address column finds a watched thing by its shown name, as the search box does;
+            // 6e. A typed rule on the address column finds a watched thing by its shown name, as the search box does;
             //     a rule the list cannot apply is said above the rows, never every row in silence.
             navigateToAppAs("/admin/domains" + listQuery("hostname contains \"Nightly backup\""), session);
             waitForHydration();
             assertThat(page.locator("pl-table-row[data-row-key]").evaluateAll(
                     "rows => rows.map(r => r.getAttribute('data-row-key'))"))
-                .as("step 6b: the rule finds the backup alone").isEqualTo(List.of(CheckTarget.thingKey(backup)));
+                .as("step 6e: the rule finds the backup alone").isEqualTo(List.of(CheckTarget.thingKey(backup)));
             navigateToAppAs("/admin/domains" + listQuery("zqxwv"), session);
             waitForHydration();
-            assertThat(page.locator("[data-cms-filter-dropped]").textContent()).as("step 6b: an unusable rule")
+            assertThat(page.locator("[data-cms-filter-dropped]").textContent()).as("step 6e: an unusable rule")
                 .contains("Nothing was filtered");
             navigateToAppAs("/admin/domains", session);
             waitForHydration();
+            // 6f. The offers of the watched things' rows (their change and remove) cost the statements of one thing
+            //     for three: a search showing the own addresses and the NAS alone (named by its address), or every row.
+            DatasourceProbe.on((SqlDatasource) Datasources.getDefault()).requireFlat(
+                () -> fetched("/admin/domains?" + FacetUrlState.TEXT_PARAM + "=example", session),
+                () -> fetched("/admin/domains", session), "step 6f: one watched thing or three");
 
             // 7. The form behind Watch something elsewhere opens on a web address (its address field shown), offers
             //    the kinds in their words and says Watch it; a target its outbound guard refuses is asked once as the
@@ -366,7 +402,13 @@ class OutsideChecksScreensJourneyTest extends HohenheimTestBase {
                 assertThat(dialog.innerText()).as("step 7: the kinds")
                     .contains("A web address").contains("A port").contains("A name").contains("Ping")
                     .contains("It reports in by itself");
-                assertThat(dialog.innerText()).as("step 7: one quiet sentence, no help under a field its label says")
+                assertThat(dialog.innerText()).as("step 7: one quiet sentence, no help under a field its label says"
+                        + " (the status field's line: %s)", dialog.evaluate("form => { const s = form.querySelector("
+                        + "\"[name='expected_status']\"); const chain = []; for (let e = s; e && e !== form;"
+                        + " e = e.parentElement) chain.push(e.tagName.toLowerCase() + (e.className ? '.'"
+                        + " + String(e.className).trim().replace(/\\s+/g, '.') : '')); return 'notes '"
+                        + " + form.querySelectorAll('[data-zf-row-note]').length + ', lines '"
+                        + " + form.querySelectorAll('.zf-row-line').length + ', chain ' + chain.join(' < '); }"))
                     .contains("Name, word and status are optional.")
                     .doesNotContain("What the list and the alerts call it instead of its address.");
                 assertThat(dialog.locator("input[name='address']").isVisible()).as("step 7: a web address, chosen")
@@ -381,6 +423,17 @@ class OutsideChecksScreensJourneyTest extends HohenheimTestBase {
                     .as("step 7: the kinds on one line").isEqualTo(1);
                 assertThat(dialog.locator(".zf-section-label").first().textContent().trim())
                     .as("step 7: the folded section's title").isEqualTo("More");
+                // "Asked from" opens on its empty choice, "Every server" (plumage's pl-select: the empty option is the
+                // chosen one while nothing is); the status is typed, never stepped; the one quiet sentence stands
+                // under the word and the status as a pair (FormRow.noted), not between a label and its field.
+                assertThat(dialog.locator("pl-select[name='asked_from'] .pl-select-value").textContent().trim())
+                    .as("step 7: asked from every server").isEqualTo("Every server");
+                Locator status = dialog.locator("pl-number-input[name='expected_status']");
+                assertThat((Boolean) status.evaluate("n => n.hasAttribute('steppers')")).as("step 7: no steppers")
+                    .isFalse();
+                assertThat((Boolean) dialog.locator("[data-zf-row-note]").evaluate("(note, field) =>"
+                        + " note.getBoundingClientRect().top >= field.getBoundingClientRect().bottom",
+                    status.elementHandle())).as("step 7: the sentence under the pair").isTrue();
                 dialog.locator("input[name='name']").fill("NAS");
                 dialog.locator("input[name='address']").fill("http://127.0.0.1/");
                 dialog.locator("input[name='address']").dispatchEvent("change");
@@ -567,6 +620,17 @@ class OutsideChecksScreensJourneyTest extends HohenheimTestBase {
     private Locator cell(Row domain, String column) {
         return page.locator("pl-table-row[data-row-key='" + domain.get(SiteDomainModel.ID) + "'] pl-table-cell"
             + "[data-column='" + column + "']");
+    }
+
+    /** @return what decides the list's table or cards: the scroll area's width and marks, each head's drawn width */
+    private String widths() {
+        return String.valueOf(page.evaluate("() => { const a = document.querySelector('.cms-table-scroll');"
+            + " if (!a) return 'no list'; const t = a.querySelector('pl-table');"
+            + " const heads = [...t.querySelectorAll('pl-table-head')].map(h => (h.dataset.column || h.className)"
+            + " + '=' + Math.round(h.getBoundingClientRect().width));"
+            + " return 'area ' + a.clientWidth + ', table ' + t.scrollWidth + ', marks '"
+            + " + [...a.attributes].map(x => x.name).filter(n => n.startsWith('data-pl')).join(' ')"
+            + " + ', heads ' + heads.join(', '); }"));
     }
 
     /** Reads a page under the session and requires it answered, a query count's unit of work. */

@@ -71,10 +71,10 @@ public class WatchedThingModel extends Model {
         .label(HohenheimMicrocopy.WATCHED_THING.of("thing_port"))
         .help(HohenheimMicrocopy.WATCHED_THING.of("thing_port_help")).build());
 
-    /** The only status a web check counts as an answer; none: any status below 500. */
+    /** The only status a web check counts as an answer; none: any status below 500. A code, typed, never stepped. */
     public static final IntegerField EXPECTED_STATUS = SCHEMA.addField(IntegerField.builder().name("expected_status")
         .label(HohenheimMicrocopy.WATCHED_THING.of("expected_status"))
-        .help(HohenheimMicrocopy.WATCHED_THING.of("expected_status_help")).build());
+        .help(HohenheimMicrocopy.WATCHED_THING.of("expected_status_help")).withoutSteppers().build());
 
     /** A word that must be on the page a web check reads; none: any page. */
     public static final StringField WORD = SCHEMA.addField(StringField.builder().name("word")
