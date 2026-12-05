@@ -18,6 +18,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -82,6 +83,17 @@ public interface HostShell {
     /** Run one snippet with {@code source} as its stdin; the result's text is stdout plus stderr. */
     default @NonNull Result runFeeding(@NonNull String script, @NonNull Path source, long timeoutSeconds) {
         return new Result(1, "this shell cannot stream a payload");
+    }
+
+    /**
+     * Run one snippet with {@code input} as its whole stdin: a credential a helper arm reads there reaches no
+     * argument, process list or log on the way.
+     *
+     * AIDEV-NOTE: a default that refuses, as {@link #runReading} does: a test's lambda shell stays a lambda, and a
+     * shell that answers it records what it was given.
+     */
+    default @NonNull Result runGiving(@NonNull String script, @NonNull String input, long timeoutSeconds) {
+        return new Result(1, "this shell cannot give a snippet its input");
     }
 
     /**
@@ -225,6 +237,18 @@ public interface HostShell {
             } catch (IOException failed) {
                 return new Result(1, String.valueOf(failed.getMessage()));
             }
+        }
+
+        @Override
+        public @NonNull Result runGiving(@NonNull String script, @NonNull String input, long timeoutSeconds) {
+            List<String> argv = argvFor(script);
+            if (argv.isEmpty()) {
+                return new Result(1, "no ssh lane could be built for this host");
+            }
+            return outcomeOf(Subprocess.of(argv)
+                .stdin(input.getBytes(StandardCharsets.UTF_8))
+                .mergeStderr()
+                .collectStdout(MAX_OUTPUT_CHARS), timeoutSeconds, false);
         }
 
         @Override

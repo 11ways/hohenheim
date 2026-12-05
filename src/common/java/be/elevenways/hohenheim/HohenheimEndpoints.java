@@ -1613,6 +1613,23 @@ public class HohenheimEndpoints {
         .cache(ResponseCachePolicy.noStore())
         .build();
 
+    // --- A server's own screen ---
+    /** A server screen link's token, the last segment of its address ({@code /screen/<token>}). */
+    public static final ParameterDefinition<String> SCREEN_TOKEN = ParameterDefinition.builder(String.class)
+        .name("token").identifier(HohenheimIds.id("screen_token")).stringResolver(value -> value).build();
+
+    /**
+     * The page a server's own screen opens: what its screen is chosen to show, for the kiosk browser holding the
+     * server's screen link, signed in or not, with no panel around it. The token IS the credential, judged by its
+     * handler (ServerScreenPages); a wrong, ended or expired one is not found.
+     */
+    public static final PageEndpoint SCREEN_PAGE = Endpoint.pageBuilder()
+        .identifier(HohenheimIds.id("server_screen"))
+        .addRoute(EndpointRoute.statics(HttpMethod.GET, "screen").addDelimiter().addParameter(SCREEN_TOKEN).build())
+        .authenticatesItself()
+        .cache(ResponseCachePolicy.noStore())
+        .build();
+
     // --- Interactive terminals ---
 
     /** How often a live terminal session's per-record manage grant is re-checked (revoked = 1008). */
@@ -1651,6 +1668,22 @@ public class HohenheimEndpoints {
             .addStatic("ws").addDelimiter().addStatic("instance-framebuffer")
             .addDelimiter().addParameter(INSTANCE_ID).build())
         .requiresLogin()
+        .revalidateEvery(TERMINAL_REVALIDATION_INTERVAL_MS)
+        .handler(session -> null) // Placeholder: set in HohenheimHandlers.init(), at the MODULES stage
+        .build();
+
+    /**
+     * A VM's live screen for a server's own screen showing it: watching only, admitted by the screen link its token
+     * is (VmScreens), so a kiosk browser signed in to nothing opens it; ended when the link ends or the server's
+     * screen no longer shows that app, at the next revalidation.
+     */
+    public static final WebSocketEndpoint SCREEN_FRAMEBUFFER = WebSocketEndpoint.builder()
+        .identifier(HohenheimIds.id("screen_framebuffer"))
+        .addRoute(EndpointRoute.builder().setMethod(HttpMethod.GET)
+            .addStatic("ws").addDelimiter().addStatic("screen-framebuffer")
+            .addDelimiter().addParameter(SCREEN_TOKEN).addDelimiter().addParameter(INSTANCE_ID).build())
+        .publiclyAccessible()
+        .authorizesInBand()
         .revalidateEvery(TERMINAL_REVALIDATION_INTERVAL_MS)
         .handler(session -> null) // Placeholder: set in HohenheimHandlers.init(), at the MODULES stage
         .build();

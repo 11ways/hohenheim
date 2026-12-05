@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.server.host.HostDevices;
 import be.elevenways.hohenheim.server.host.HostDisk;
 import be.elevenways.hohenheim.server.host.HostStorage;
 import be.elevenways.hohenheim.server.host.HostProbe;
+import be.elevenways.hohenheim.server.host.ServerScreens;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.hohenheim.server.stack.StackInstances;
@@ -430,6 +431,7 @@ public final class DockerReconciler {
                 Row server = Models.get(HostModel.class).findByName(serverName);
                 if (server != null) {
                     HostDevices.observe(server, null);
+                    ServerScreens.observe(server);
                 }
             } catch (Exception e) {
                 Blast.log("DOCKER RECONCILE: could not sweep server", serverName, "-", e.getMessage());

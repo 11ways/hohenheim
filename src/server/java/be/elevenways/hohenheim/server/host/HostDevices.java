@@ -900,6 +900,10 @@ public final class HostDevices {
         Map<Integer, String> appNames = appNames(held);
         List<DeviceView> views = new ArrayList<>();
         List<DeviceView> parts = new ArrayList<>();
+        // What the server's own screen shows and where it is chosen, read once whoever holds its card.
+        DeviceApp shownOnScreen = new DeviceApp(ServerScreens.chosen(server).words(name).resolve(locales, resolver),
+            CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.HOSTS, server.get(HostModel.ID),
+                HohenheimSlugs.Tab.SCREEN).toUrl());
         for (Held each : held) {
             Listed device = each.device();
             // A drive is said under Drives, above: what it holds is said there.
@@ -922,8 +926,14 @@ public final class HostDevices {
                 detail = HohenheimMicrocopy.SERVER_OVERVIEW.of(device.type().optional() ? "device_unplugged_detail"
                     : "device_gone_detail").withArg("since", since).withArg("app", holder).withArg("server", name);
             }
-            String holderText = apps.isEmpty() ? holderWords(name, each, appNames, reading).resolve(locales, resolver)
-                : "";
+            // The card the server draws its own screen on, while no app holds it: what that screen shows, a link to
+            // where it is chosen (board FO157 screen 6).
+            boolean ownScreen = apps.isEmpty() && device.held() == ServerHold.SCREEN && !reading.returnsAtRestart(device);
+            String holderText = !apps.isEmpty() ? ""
+                : ownScreen ? HohenheimMicrocopy.SERVER_OVERVIEW.of("device_held_screen_shows").withArg("server", name)
+                    .resolve(locales, resolver)
+                : holderWords(name, each, appNames, reading).resolve(locales, resolver);
+            DeviceApp screen = ownScreen ? shownOnScreen : null;
             Microcopy tail = apps.isEmpty() ? null : tailOf(name, device, reading);
             String together = tail == null ? null : tail.resolve(locales, resolver);
             DeviceView view = new DeviceView(kindWords(device).resolve(locales, resolver),
@@ -931,7 +941,7 @@ public final class HostDevices {
                 device.place(), holderText, apps, together, device.held() != null && apps.isEmpty(),
                 apps.isEmpty() && device.held() == null,
                 mark == null ? null : mark.resolve(locales, resolver),
-                detail == null ? null : detail.resolve(locales, resolver));
+                detail == null ? null : detail.resolve(locales, resolver), screen);
             (device.part() && apps.isEmpty() ? parts : views).add(view);
         }
         String apart = Boolean.FALSE.equals(reading.apart()) && !reading.settable()

@@ -1,0 +1,20 @@
+{#- A server's own screen showing a web address that answers with a video (ScreenShowsKinds): the video plays in a loop,
+    without sound and without a transport, filling the screen. -#}
+{% declare title: String %}
+{% declare address: String %}
+{% declare credential: String %}
+{% declare state: Live<ScreenGlassState> %}
+{% declare drawn: String %}
+{% declare here: String %}
+{% extend "plumage:standalone-frame" var:title=title %}
+
+{% block "main" %}
+<main data-hh-screen="video">
+    <hh-screen-glass state={% state %} drawn={% drawn %} here={% here %} credential={% credential %}>
+        <pl-kiosk always={% true %} tone="dark">
+            <pl-video data-hh-screen-picture src={% address %} loop={% true %} muted={% true %} autoplay={% true %}
+                      controls={% false %}></pl-video>
+        </pl-kiosk>
+    </hh-screen-glass>
+</main>
+{% /block %}

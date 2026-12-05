@@ -166,6 +166,24 @@ public final class ProgramUses {
     public static final ProgramUse DEVICE_NAMES = everywhere("device_names", List.of(ServerPrograms.LSPCI),
         server -> !HostModel.isIncus(server));
 
+    /**
+     * A server's own screen showing a page or nothing (ServerScreens): the compositor and the terminal switch, the
+     * browser for a page, the output switch for nothing; asked only where an operator chose it, never of every server
+     * with a display.
+     */
+    public static final ProgramUse SERVER_SCREEN = register(new Use("server_screen",
+        () -> List.of(ServerPrograms.CAGE, ServerPrograms.CHVT, ServerPrograms.FIREFOX, ServerPrograms.WLR_RANDR),
+        ProgramUses::screenPrograms));
+
+    /** @return the programs what the server's screen is chosen to show runs there */
+    private static @NonNull List<ServerProgram> screenPrograms(@NonNull Row server) {
+        return switch (ServerScreens.chosen(server).shows().helper()) {
+            case CONSOLE -> List.of();
+            case PAGE -> List.of(ServerPrograms.CAGE, ServerPrograms.CHVT, ServerPrograms.FIREFOX);
+            case NOTHING -> List.of(ServerPrograms.CAGE, ServerPrograms.CHVT, ServerPrograms.WLR_RANDR);
+        };
+    }
+
     /** @return whether an app on the server declares settings that make it run {@code program} */
     private static boolean anAppNeeds(@NonNull Row server, @NonNull ServerProgram program) {
         for (Row instance : Models.get(InstanceModel.class).find()

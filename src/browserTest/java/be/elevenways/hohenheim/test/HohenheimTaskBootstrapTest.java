@@ -34,6 +34,7 @@ import be.elevenways.hohenheim.server.task.RepairDatabaseLinks;
 import be.elevenways.hohenheim.server.task.RestartHungWorkloads;
 import be.elevenways.hohenheim.server.task.ResignDnssecZones;
 import be.elevenways.hohenheim.server.task.SecuritySweep;
+import be.elevenways.hohenheim.server.task.ShowServerScreens;
 import be.elevenways.hohenheim.server.task.SuperviseProxyListeners;
 import be.elevenways.hohenheim.server.task.UpdateSystemIpAddresses;
 import be.elevenways.hohenheim.server.task.UpdateSystemUsers;
@@ -120,6 +121,7 @@ class HohenheimTaskBootstrapTest {
         RunDriveSelfTests.class,
         ResignDnssecZones.class,
         SecuritySweep.class,
+        ShowServerScreens.class,
         SuperviseProxyListeners.class,
         UpdateSystemIpAddresses.class,
         UpdateSystemUsers.class,

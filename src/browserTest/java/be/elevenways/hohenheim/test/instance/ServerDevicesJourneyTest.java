@@ -8,7 +8,11 @@ import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceDeviceModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.cms.HostParts;
+import be.elevenways.hohenheim.server.cms.ServerScreenActions;
+import be.elevenways.hohenheim.server.cms.ServerScreenPages;
+import be.elevenways.hohenheim.server.cms.TrafficTvLinkLevel;
 import be.elevenways.hohenheim.server.host.HostDevices;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostShell;
@@ -17,6 +21,7 @@ import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.ProgramUses;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.host.ServerRestart;
+import be.elevenways.hohenheim.server.host.ServerScreens;
 import be.elevenways.hohenheim.server.incus.IncusClients;
 import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.InstanceService;
@@ -37,6 +42,7 @@ import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.model.UserPrincipal;
+import be.elevenways.zenit.auth.server.ShareLinks;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -47,7 +53,10 @@ import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.test.support.DatasourceProbe;
+import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.Page;
+import com.microsoft.playwright.Route;
+import com.microsoft.playwright.options.WaitForSelectorState;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
@@ -60,6 +69,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -77,7 +87,8 @@ import static org.assertj.core.api.Assertions.catchThrowableOfType;
  * devices; and the server read's queries flat as apps and devices grow. The screens of board FO157 (the server's
  * devices, the Add a device dialog, the app's Devices tab, the move that meets a held device) are drawn in the
  * journey's own browser at the board's width and kept as screenshots under build/. The real daemon's half is
- * IncusServerDevicesLiveTest.
+ * IncusServerDevicesLiveTest. A server's own screen (board screens 6 and 7) is the third journey: what it shows chosen
+ * by tool, its page opened signed out through its screen link and drawn in place, and its words on the glass.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -752,6 +763,231 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
         }
     }
 
+    @Test
+    void aServersOwnScreenShowsItsConsoleAPageOrNothingAsChosen() throws Exception {
+        AccessContext operator = TenantConduits.operator();
+        URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
+        McpHostServer mcp = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
+        McpHttpSession admin = McpCalls.presetSession(mcp, endpoint, TenantConduits.operatorUser().get(UserModel.ID),
+            "Test Admin");
+        HostShell.Shells shellsBefore = HostShell.SHELLS.installed();
+        HostShell.Shells real = HostShell.SHELLS.require();
+        List<Integer> apps = new ArrayList<>();
+        List<Integer> servers = new ArrayList<>();
+        BrowserContext signedOut = null;
+        try (FakeIncusSocket daemon = FakeIncusSocket.start()) {
+            daemon.daemon.resources = lambikResources();
+            int lambikId = socketHost(daemon, "screen");
+            servers.add(lambikId);
+            Machine lambik = Machine.lambik();
+            HostShell.SHELLS.install(server -> server != null && Objects.equals(server.get(HostModel.ID), lambikId)
+                ? lambik : real.of(server));
+            String name = PREFIX + "screen";
+            String code = McpCalls.code(HostModel.MODEL_ID, lambikId, operator);
+            int winId = app("screen-win", "hohenheim:vm", lambikId, Map.of(ImageOrigin.SETTING,
+                ImageOrigin.INSTALL_MEDIA.key()), daemon, "virtual-machine", apps);
+            status(winId, InstanceModel.STATUS_RUNNING);
+            String win = McpCalls.code(InstanceModel.MODEL_ID, winId, operator);
+
+            // 1. The heartbeat reads Lambik's devices and its screen through its helper: one read line says its display
+            //    and what it shows, its console until someone chooses; its graphics card's row on its page says the
+            //    same and links to where it is chosen (board FO157 screen 6, first list).
+            observe(lambikId);
+            ServerScreens.observe(server(lambikId));
+            assertThat(admin.call("read", Map.of("codes", List.of(code))).text()).as("step 1: Lambik's read")
+                .contains("screen: Built-in display, 5120 x 2880. Shows: its console")
+                .contains("Held by: " + name + "'s own screen");
+            assertThat(adminGet("/admin/hosts/" + lambikId + "/page/overview").body()).as("step 1: the card's row")
+                .contains(name + "'s own screen, which shows").contains("its console")
+                .contains("/admin/hosts/" + lambikId + "/page/screen");
+
+            // 2. Traffic, chosen by tool: a screen link is made for Lambik alone and its address given to the helper on
+            //    its stdin, never answered or read; the helper shows a page; the read says Traffic.
+            lambik.calls.clear();
+            McpHttpSession.Answer traffic = admin.call("server_set", Map.of("code", code, "screen", "traffic"));
+            assertThat(traffic.error()).as("step 2: chosen: " + traffic.text()).isFalse();
+            assertThat(shown(lambik)).as("step 2: the helper shows a page, once").containsExactly("screen-show page");
+            Matcher given = Pattern.compile("^https?://[^\\s]+/screen/(znsl_[A-Za-z0-9_-]+)\\n$")
+                .matcher(lambik.given.getFirst());
+            assertThat(given.find()).as("step 2: the page's address on stdin: " + lambik.given).isTrue();
+            String token = given.group(1);
+            String trafficRead = admin.call("read", Map.of("codes", List.of(code))).text();
+            assertThat(trafficRead).as("step 2: the read").contains("Shows: Traffic of every site")
+                .doesNotContain(token);
+            assertThat(traffic.text()).as("step 2: never answered").doesNotContain(token);
+            assertThat(screenLinks(lambikId)).as("step 2: one link, Lambik's").isEqualTo(1);
+
+            // 3. A wrong token and the TV page are the ordinary not-found; the screen's page, opened signed out, draws
+            //    Traffic as the TV page does, with no panel and no way into it.
+            assertThat(httpGet("/screen/znsl_nothing", null).statusCode()).as("step 3: a wrong token").isEqualTo(404);
+            assertThat(httpGet("/tv/" + token, null).statusCode()).as("step 3: the link opens no TV page")
+                .isEqualTo(404);
+            signedOut = page.context().browser().newContext();
+            Page glass = signedOut.newPage();
+            List<String> sockets = new CopyOnWriteArrayList<>();
+            glass.onWebSocket(socket -> sockets.add(socket.url()));
+            glass.setViewportSize(1500, 844);
+            glass.navigate(baseUrl() + "/screen/" + token);
+            glass.waitForSelector("[data-hh-screen='traffic'] hh-traffic-activity[tv]", WAIT);
+            assertThat(glass.locator("a[href*='/" + HohenheimSlugs.ADMIN + "']").count())
+                .as("step 3: no way into the panel").isZero();
+            glass.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/screen-traffic.png")));
+
+            // 4. The screen of an app, chosen by its code: between Hohenheim's own pictures the open page draws it in
+            //    place and nothing restarts; its socket admits that link for that app alone, watching.
+            lambik.calls.clear();
+            assertThat(admin.call("server_set", Map.of("code", code, "screen", win)).error()).as("step 4: chosen")
+                .isFalse();
+            assertThat(shown(lambik)).as("step 4: nothing restarts").isEmpty();
+            glass.waitForSelector("[data-hh-screen='app'] kvm-screen", WAIT);
+            String watched = "/ws/screen-framebuffer/" + token + "/" + winId;
+            glass.waitForCondition(() -> sockets.stream().anyMatch(url -> url.contains(watched)),
+                new Page.WaitForConditionOptions().setTimeout(15_000));
+            assertThat(sockets).as("step 4: its socket names the link and the app")
+                .anyMatch(url -> url.contains(watched));
+            assertThat(ServerScreenPages.watches(token, winId)).as("step 4: the link watches that app").isTrue();
+            assertThat(ServerScreenPages.watches(token, winId + 1)).as("step 4: and no other").isFalse();
+
+            // 5. The app stops: the page says so in the board's words, the server's name in the corner.
+            status(winId, InstanceModel.STATUS_STOPPED);
+            glass.waitForSelector("[data-hh-screen='words']", WAIT);
+            assertThat(glass.locator("[data-hh-screen-words]").textContent()).as("step 5: its words")
+                .contains(PREFIX + "screen-win is not running").contains("Its screen shows here as soon as it starts.")
+                .contains(name);
+            glass.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/screen-app-stopped.png")));
+
+            // 6. A web address that does not answer the server: asked from Lambik, the page says it cannot reach it
+            //    and that Lambik asks every minute; nothing restarts.
+            lambik.answers = "000 ";
+            lambik.calls.clear();
+            assertThat(admin.call("server_set", Map.of("code", code, "screen", "https://status.example.org/board"))
+                .error()).as("step 6: chosen").isFalse();
+            assertThat(shown(lambik)).as("step 6: nothing restarts").isEmpty();
+            glass.waitForFunction("() => document.body.innerText.includes('Cannot reach status.example.org')", null,
+                new Page.WaitForFunctionOptions().setTimeout(15_000));
+            assertThat(glass.locator("[data-hh-screen-words]").textContent()).as("step 6: its words")
+                .contains(name + " tries again every minute. It has not answered yet.");
+            glass.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/screen-unreachable.png")));
+
+            // 7. It answers with a video: the page plays it in a loop, silent. Then with a page: the browser opens it
+            //    itself. When it stops answering again, the helper starts the browser on the screen's page anew,
+            //    given no address.
+            lambik.answers = "200 video/mp4";
+            assertThat(ServerScreens.askNow(server(lambikId))).as("step 7: asked").isTrue();
+            glass.waitForSelector("[data-hh-screen='video'] pl-video[loop][muted]", WAIT);
+            glass.route("https://status.example.org/**", route -> route.fulfill(new Route.FulfillOptions()
+                .setContentType("text/html").setBody("<html><body>outside</body></html>")));
+            lambik.answers = "200 text/html";
+            ServerScreens.askNow(server(lambikId));
+            glass.waitForURL("https://status.example.org/board", new Page.WaitForURLOptions()
+                .setTimeout(15_000));
+            lambik.answers = "000 ";
+            lambik.calls.clear();
+            lambik.given.clear();
+            ServerScreens.askNow(server(lambikId));
+            assertThat(shown(lambik)).as("step 7: the browser started on the screen's page")
+                .containsExactly("screen-show page");
+            assertThat(lambik.given).as("step 7: with the address it keeps").containsExactly("");
+
+            // 8. Who chooses: a customer is refused; a helper 16 is refused in words naming version 17; a server
+            //    whose display is not connected says so; a missing program keeps the choice, needed and not shown,
+            //    until a read after its install shows it.
+            UUID customerId = ApiSupport.user(PREFIX + McpCalls.letters() + "@screen.test", "Screen Customer");
+            McpHttpSession customer = McpCalls.presetSession(mcp, endpoint, customerId, "Screen Customer");
+            assertThat(customer.call("server_set", Map.of("code", code, "screen", "nothing")).error())
+                .as("step 8: only an operator chooses").isTrue();
+            HostPreflight.storeCheck(server(lambikId), PrivilegedHelperCheck.NAME,
+                PrivilegedHelperCheck.of(new PrivilegedHelper.Standing(16), "level-it"));
+            McpHttpSession.Answer older = admin.call("server_set", Map.of("code", code, "screen", "nothing"));
+            assertThat(older.text()).as("step 8: a helper 16").contains("This needs version 17 of the privileged"
+                + " helper of " + name + ".");
+            HostPreflight.storeCheck(server(lambikId), PrivilegedHelperCheck.NAME,
+                PrivilegedHelperCheck.of(new PrivilegedHelper.Standing(17), "level-it"));
+            lambik.display = false;
+            ServerScreens.observe(server(lambikId));
+            assertThat(admin.call("server_set", Map.of("code", code, "screen", "nothing")).text())
+                .as("step 8: no display").contains("No display is connected to " + name);
+            lambik.display = true;
+            ServerScreens.observe(server(lambikId));
+            lambik.missing.add("wlr-randr");
+            lambik.calls.clear();
+            assertThat(admin.call("server_set", Map.of("code", code, "screen", "nothing")).error())
+                .as("step 8: kept").isFalse();
+            assertThat(shown(lambik)).as("step 8: not shown while wlr-randr is missing").isEmpty();
+            assertThat(ProgramUses.SERVER_SCREEN.neededOn(server(lambikId))).as("step 8: needed now")
+                .containsExactly(ServerPrograms.CAGE, ServerPrograms.CHVT, ServerPrograms.WLR_RANDR);
+            assertThat(screenLinks(lambikId)).as("step 8: nothing showing a page keeps no link").isZero();
+            assertThat(httpGet("/screen/" + token, null).statusCode()).as("step 8: its page ended").isEqualTo(404);
+            lambik.missing.clear();
+            ServerScreens.observe(server(lambikId));
+            assertThat(ServerScreens.applyWhereNotShown()).as("step 8: shown once read again").isPositive();
+            assertThat(shown(lambik)).as("step 8: switched off").containsExactly("screen-show nothing");
+            assertThat(admin.call("read", Map.of("codes", List.of(code))).text()).as("step 8: the read")
+                .contains("Shows: nothing: the screen is switched off");
+
+            // 9. Its console again: the unit stops. The Screen tab (board screen 6) and the card's row, at the board's
+            //    width.
+            lambik.calls.clear();
+            assertThat(admin.call("server_set", Map.of("code", code, "screen", "console")).error())
+                .as("step 9: chosen").isFalse();
+            assertThat(shown(lambik)).as("step 9: the console").containsExactly("screen-show console");
+            page.setViewportSize(1500, 900);
+            navigateToApp("/admin/hosts/" + lambikId + "/page/screen");
+            waitForHydration();
+            assertThat(page.locator("[data-hh-screen-display]").textContent()).as("step 9: its display")
+                .contains("Built-in display, 5120 x 2880");
+            assertThat(page.locator("[data-hh-screen-choose]").count()).as("step 9: the choice").isEqualTo(1);
+            page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/screen-choice.png"))
+                .setFullPage(true));
+            navigateToApp("/admin/hosts/" + lambikId + "/page/overview");
+            waitForHydration();
+            assertThat(page.locator("[data-device-screen]").getAttribute("href")).as("step 9: the row's link")
+                .endsWith("/admin/hosts/" + lambikId + "/page/screen");
+            page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/screen-devices-row.png"))
+                .setFullPage(true));
+        } finally {
+            if (signedOut != null) {
+                signedOut.close();
+            }
+            HostShell.SHELLS.restoreInstalled(shellsBefore);
+            for (int app : apps) {
+                HardDeletes.byId(Models.get(InstanceModel.class), app);
+            }
+            for (int server : servers) {
+                ServerScreenActions.end(server(server), operator);
+                HardDeletes.byId(Models.get(HostModel.class), server);
+            }
+        }
+    }
+
+    /** How long the screen's page may take to draw what it should. */
+    private static final Page.WaitForSelectorOptions WAIT = new Page.WaitForSelectorOptions()
+        .setState(WaitForSelectorState.ATTACHED).setTimeout(15_000);
+
+    /** @return the server's row as stored now */
+    private static Row server(int serverId) {
+        return Objects.requireNonNull(Models.get(HostModel.class).findById(serverId));
+    }
+
+    /** Sets an app's status as its runtime would. */
+    private static void status(int appId, String status) {
+        Row app = Objects.requireNonNull(Models.get(InstanceModel.class).findById(appId));
+        app.set(InstanceModel.STATUS, status);
+        Models.get(InstanceModel.class).save(app);
+    }
+
+    /** @return the helper's screen-show calls, in order */
+    private static List<String> shown(Machine machine) {
+        return machine.calls.stream().filter(call -> call.startsWith("screen-show")).toList();
+    }
+
+    /** @return how many live links were made for the server's screen */
+    private static long screenLinks(int serverId) {
+        String scope = TrafficTvLinkLevel.screenScope(serverId);
+        return ShareLinks.listAt(TrafficTvLinkLevel.SCREEN_LEVEL, ControllerIdentity.recordId()).stream()
+            .filter(link -> scope.equals(link.scope())).count();
+    }
+
     /**
      * A machine as its shell answers: the world-readable files the heartbeat reads (HostDevices.script), its programs,
      * and its privileged helper's arms, each call kept as {@code <arm> <arguments>} and done to its own state.
@@ -773,6 +1009,13 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
         boolean written;
         boolean running;
         boolean helper15;
+        /** What its own screen shows, as its screen-show arm left it, and whether a display is connected. */
+        String shows = "console";
+        boolean display = true;
+        /** What a page's address answers when the server asks it: an HTTP status and a content type. */
+        String answers = "200 text/html";
+        /** Each input a helper arm was given on its stdin, in order. */
+        final List<String> given = new ArrayList<>();
 
         private Machine(List<String> pci, String route, List<String> drm, int groups) {
             this.pci = pci;
@@ -810,7 +1053,16 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
         }
 
         @Override
+        public Result runGiving(String script, String input, long timeoutSeconds) {
+            this.given.add(input);
+            return this.run(script, timeoutSeconds);
+        }
+
+        @Override
         public Result run(String script, long timeoutSeconds) {
+            if (script.startsWith("curl -sS -L")) {
+                return new Result(0, this.answers);
+            }
             if (script.contains("@@apart")) {
                 return new Result(0, this.read());
             }
@@ -846,6 +1098,15 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
                     }
                 }
                 case "device-start" -> this.written = true;
+                case "screen-read" -> {
+                    return new Result(0, (this.display ? "display card0-eDP-1 connected 5120x2880\n"
+                        : "display card0-eDP-1 disconnected -\n") + "shows " + this.shows + "\nunit "
+                        + ("console".equals(this.shows) ? "inactive" : "active") + "\n");
+                }
+                case "screen-show" -> {
+                    this.shows = args.get(0);
+                    return new Result(0, "shows " + this.shows + "\n");
+                }
                 default -> {
                     return new Result(0, "restarting in 10 seconds\n");
                 }

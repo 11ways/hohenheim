@@ -133,7 +133,13 @@ public enum HohenheimRefusalReason implements DomainRefusal.Explained {
     DEVICE_REFUSED("device_refused", DomainRefusal.Recovery.NEVER, "This device of the server cannot be used here"),
 
     /** A restart of a server was refused by its privileged helper: the words carry what the helper said. */
-    SERVER_RESTART_REFUSED("server_restart_refused", DomainRefusal.Recovery.NEVER, "The server could not be restarted");
+    SERVER_RESTART_REFUSED("server_restart_refused", DomainRefusal.Recovery.NEVER, "The server could not be restarted"),
+
+    /**
+     * What a server's own screen shows could not be chosen: no display connected, a helper older than its arm, an
+     * address or record no screen shows. The words carry which.
+     */
+    SCREEN_REFUSED("screen_refused", DomainRefusal.Recovery.NEVER, "This server's screen cannot show that");
 
     static {
         DomainRefusals.declare(values());

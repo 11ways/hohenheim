@@ -1,0 +1,65 @@
+{% tag HhScreenGlass {
+    /* What a server's own screen shows, around the picture its page drew (ServerScreenPages, board FO157 screen 7):
+       the page follows its live part, presenting the screen link's token, and draws itself again in place when the
+       screen should show another of Hohenheim's pictures, or lets the browser open an outside address itself. Words
+       on the glass stand in the middle, the server's name in the corner under them. */
+    public required state: Live<ScreenGlassState>
+    public required drawn: String
+    public required here: String
+    public credential: String = null
+
+    private computed now: ScreenGlassState = state{:}.value
+
+    style {
+        display: block;
+
+        [data-hh-screen-words] {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-block-size: 100vh;
+            text-align: center;
+            font-size: max(var(--pl-font-size-md), 2vmin);
+        }
+
+        [data-hh-screen-corner] {
+            position: fixed;
+            inset-inline-start: var(--pl-space-xl);
+            inset-block-end: var(--pl-space-lg);
+            margin: 0;
+            color: var(--pl-color-text-muted);
+        }
+
+        [data-hh-screen-picture] {
+            display: block;
+            inline-size: 100%;
+            block-size: 100vh;
+        }
+    }
+
+    @mount
+    function start() {
+        Live.follow(this, &state, credential)
+        follow()
+    }
+
+    @watch(now, skipInitial: true)
+    function changed() {
+        follow()
+    }
+
+    function follow() {
+        if now.opens != null {
+            Browser.navigateTo(now.opens, true)
+        } else {
+            if now.drawn != drawn {
+                Browser.navigateTo(here, true)
+            }
+        }
+    }
+
+    template {
+        <slot></slot>
+    }
+} %}

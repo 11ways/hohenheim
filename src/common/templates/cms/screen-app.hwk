@@ -1,0 +1,20 @@
+{#- A server's own screen showing the screen of an app (ScreenShowsKinds): the virtual machine's live screen, watching
+    only, through the socket its screen link admits; no control of it is offered. -#}
+{% declare title: String %}
+{% declare endpoint: String %}
+{% declare label: String %}
+{% declare credential: String %}
+{% declare state: Live<ScreenGlassState> %}
+{% declare drawn: String %}
+{% declare here: String %}
+{% extend "plumage:standalone-frame" var:title=title %}
+
+{% block "main" %}
+<main data-hh-screen="app">
+    <hh-screen-glass state={% state %} drawn={% drawn %} here={% here %} credential={% credential %}>
+        <pl-kiosk always={% true %} tone="dark">
+            <kvm-screen data-hh-screen-picture endpoint={% endpoint %} label={% label %} remoteResize={% false %}></kvm-screen>
+        </pl-kiosk>
+    </hh-screen-glass>
+</main>
+{% /block %}

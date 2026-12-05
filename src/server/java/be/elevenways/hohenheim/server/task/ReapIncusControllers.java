@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.server.host.HostDevices;
 import be.elevenways.hohenheim.server.host.HostDisk;
 import be.elevenways.hohenheim.server.host.HostStorage;
 import be.elevenways.hohenheim.server.host.HostProbe;
+import be.elevenways.hohenheim.server.host.ServerScreens;
 import be.elevenways.hohenheim.server.incus.ControllerPresence;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusClients;
@@ -182,6 +183,8 @@ public class ReapIncusControllers extends ScheduledTask {
             HostStorage.read(name));
         // Its devices with the same contact, as its drives are (HostDevices).
         HostDevices.observe(server, incus);
+        // And what its own screen shows, through its helper (ServerScreens).
+        ServerScreens.observe(server);
 
         if (!reapingEnabled()) {
             return new HostOutcome(name, true, plan, List.of(), List.of(), List.of());

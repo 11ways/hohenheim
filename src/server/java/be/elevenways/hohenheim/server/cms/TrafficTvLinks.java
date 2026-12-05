@@ -322,8 +322,8 @@ public final class TrafficTvLinks {
         }
     }
 
-    /** @return every site a link may show, by name */
-    private static @NonNull List<FieldOption<String>> sites() {
+    /** @return every site a link or a server's screen may show, by name */
+    static @NonNull List<FieldOption<String>> sites() {
         List<FieldOption<String>> options = new ArrayList<>();
         for (Row site : Models.get(SiteModel.class).find().orderBy(SiteModel.NAME, SortOrder.ASC).all()) {
             options.add(FieldOption.of(String.valueOf((Object) site.get(SiteModel.ID)),

@@ -12,7 +12,7 @@
         <pl-table-cell nowrap={% true %}>{{ device.model }}</pl-table-cell>
         <pl-table-cell nowrap={% true %}>{{ device.place }}</pl-table-cell>
         <pl-table-cell>
-            {% if device.apps %}{% each device.apps as index, app %}{{ List.joiner(index, device.apps.size()) }}<a href={% app.href %} data-device-holder={% app.name %}>{{ app.name }}</a>{% /each %}{% if device.together != null %}{{ device.together }}{% /if %}{% if device.mark != null %} <pl-badge variant="warning" data-device-mark="1">{{ device.mark }}</pl-badge>{% /if %}{% elseif device.free %}<span class="text-muted">{{ device.holder }}</span>{% else %}{{ device.holder }}{% /if %}
+            {% if device.apps %}{% each device.apps as index, app %}{{ List.joiner(index, device.apps.size()) }}<a href={% app.href %} data-device-holder={% app.name %}>{{ app.name }}</a>{% /each %}{% if device.together != null %}{{ device.together }}{% /if %}{% if device.mark != null %} <pl-badge variant="warning" data-device-mark="1">{{ device.mark }}</pl-badge>{% /if %}{% elseif device.screen != null %}{{ device.holder }} <a href={% device.screen.href %} data-device-screen="1">{{ device.screen.name }}</a>{% elseif device.free %}<span class="text-muted">{{ device.holder }}</span>{% else %}{{ device.holder }}{% /if %}
         </pl-table-cell>
     </pl-table-row>
     {% if device.detail != null %}

@@ -88,9 +88,10 @@ write_file() {
 
 # THE table of every program this installer installs, as <step>:<package>:<command>: the base step on every run (a
 # package while one of its commands is missing), each other step with what asks for it (Docker, a btrfs place, an XFS
-# area, an Incus pool, a disk pool's drives). The package steps below read it, and so does the privileged helper's
-# programs-install arm, which gets it written in at install (@PROGRAM_PACKAGES@): Hohenheim installs a program a
-# server lacks by this same table. ServerProgramsDriftTest binds it to
+# area, an Incus pool, a disk pool's drives); the screen step never on a run of its own, only through the helper. The
+# package steps below read it, and so does the privileged helper's programs-install arm, which gets it written in at
+# install (@PROGRAM_PACKAGES@): Hohenheim installs a program a server lacks by this same table (a server's own screen
+# chosen to show a page or nothing asks for the screen step's). ServerProgramsDriftTest binds it to
 # be.elevenways.hohenheim.server.host.ServerPrograms both ways; a program that comes with Debian or with its storage
 # (ZFS) is never in it. Debian is the one distribution this installer supports, so a package is a Debian package.
 PROGRAM_PACKAGES="
@@ -108,6 +109,7 @@ pool:mdadm:mdadm pool:gdisk:sgdisk pool:lvm2:pvs pool:lvm2:pvcreate pool:lvm2:pv
 pool:lvm2:vgextend pool:lvm2:vgremove pool:lvm2:vgs pool:lvm2:lvcreate pool:lvm2:lvextend pool:lvm2:lvremove
 pool:lvm2:lvs pool:lvm2:pvmove pool:lvm2:vgreduce pool:lvm2:lvreduce pool:btrfs-progs:mkfs.btrfs pool:udev:udevadm
 pool:e2fsprogs:filefrag
+screen:cage:cage screen:firefox-esr:firefox-esr screen:kbd:chvt screen:wlr-randr:wlr-randr
 "
 
 # The packages of step $1 of PROGRAM_PACKAGES, each once, in the table's order, separated by spaces.
@@ -1128,9 +1130,18 @@ DEVICES_SCRIPT=/etc/initramfs-tools/scripts/init-top/hohenheim-devices-aside
 DEVICES_START=/etc/default/grub.d/hohenheim-devices.cfg
 DEVICES_START_PARAMETER=intel_iommu=on
 RESTART_UNIT=hohenheim-server-restart
+# What this machine's own screen shows (screen-show): the account its screen's session runs as, which can do nothing
+# else; the folder holding what a page opens (the account's alone); the unit, the script it runs, its PAM service and
+# the terminal of its own it draws on.
+SCREEN_USER=hohenheim-screen
+SCREEN_HOME=/var/lib/hohenheim-screen
+SCREEN_UNIT=hohenheim-screen
+SCREEN_SCRIPT=/usr/local/libexec/hohenheim/hohenheim-screen
+SCREEN_PAM=/etc/pam.d/hohenheim-screen
+SCREEN_TTY=tty7
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=16
+HELPER_VERSION=17
 
 refuse() {
     printf 'hohenheim-helper: refused: %s\n' "$*" >&2
@@ -1191,6 +1202,8 @@ usage() {
     printf '       hohenheim-helper device-aside add|remove <address> <vendor>:<device>\n' >&2
     printf '       hohenheim-helper device-start\n' >&2
     printf '       hohenheim-helper server-restart\n' >&2
+    printf '       hohenheim-helper screen-read\n' >&2
+    printf '       hohenheim-helper screen-show console|page|nothing < page address\n' >&2
     exit 64
 }
 
@@ -1675,6 +1688,138 @@ devices_script() {
         "done < $DEVICES_ASIDE" \
         '[ "$aside" = no ] || modprobe vfio-pci' \
         'exit 0'
+}
+
+# Writes $4 and a newline to the file $1 with mode $2, owned by $3 (user:group), through a temp file beside it.
+screen_file() {
+    devices_file "$1" "$2" "$4"
+    chown "$3" "$1"
+}
+
+# This machine's display connectors, one "display <connector> <status> <first mode, or ->" line each: the first mode
+# is the size it draws at.
+screen_displays() {
+    local connector mode
+    ( set +f
+    for connector in /sys/class/drm/card*-*; do
+        [ -r "$connector/status" ] || continue
+        mode="$(head -n 1 "$connector/modes" 2>/dev/null || true)"
+        printf 'display %s %s %s\n' "${connector##*/}" "$(cat "$connector/status")" "${mode:--}"
+    done )
+}
+
+# What this machine's screen shows as its unit says it: console unless the unit is enabled, and whether it runs now.
+screen_state() {
+    local shows=console unit
+    unit="$(systemctl is-active "$SCREEN_UNIT.service" 2>/dev/null || true)"
+    if systemctl is-enabled --quiet "$SCREEN_UNIT.service" 2>/dev/null && [ -f "$SCREEN_HOME/shows" ]; then
+        shows="$(cat "$SCREEN_HOME/shows")"
+    fi
+    printf 'shows %s\n' "$shows"
+    printf 'unit %s\n' "${unit:-inactive}"
+}
+
+# The script the screen's unit runs, its programs by the paths found now: as root before the compositor starts (the
+# key that restarts the machine switched off; for a page, Hohenheim asked first and an empty profile made), inside the
+# compositor as the screen's account (a page: the browser in kiosk mode, Hohenheim asked again every minute and the
+# unit ended when it does not answer; nothing: every output switched off), and as root after it stopped.
+screen_script() {
+    local curl="$1" firefox="$2" wlr="$3" chvt="$4"
+    printf '%s\n' '#!/bin/sh' \
+        '# Written by hohenheim-helper screen-show; do not edit: what this machine shows on its own screen.' \
+        'set -u' \
+        "home=$SCREEN_HOME" \
+        "profile=/run/$SCREEN_UNIT/profile" \
+        'shows="$(cat "$home/shows" 2>/dev/null || echo console)"' \
+        'case "${1:-}" in' \
+        '    prepare)' \
+        '        systemctl mask --runtime --quiet ctrl-alt-del.target' \
+        '        [ "$shows" = page ] || exit 0' \
+        "        $curl -fsS -o /dev/null --max-time 20 -K \"\$home/answer\" >/dev/null 2>&1 || exit 1" \
+        "        install -d -o $SCREEN_USER -g $SCREEN_USER -m 0700 \"\$profile\"" \
+        "        exec install -o $SCREEN_USER -g $SCREEN_USER -m 0600 \"\$home/user.js\" \"\$profile/user.js\"" \
+        '        ;;' \
+        '    run)' \
+        '        if [ "$shows" = nothing ]; then' \
+        '            sleep 1' \
+        "            for output in \$($wlr | awk '/^[^ ]/ { print \$1 }'); do $wlr --output \"\$output\" --off; done" \
+        '            exec sleep infinity' \
+        '        fi' \
+        "        $firefox --kiosk --no-remote --profile \"\$profile\" >/dev/null 2>&1 &" \
+        '        browser=$!' \
+        '        while sleep 60; do' \
+        '            kill -0 "$browser" 2>/dev/null || exit 1' \
+        "            $curl -fsS -o /dev/null --max-time 20 -K \"\$home/answer\" >/dev/null 2>&1 || { kill \"\$browser\"; exit 1; }" \
+        '        done' \
+        '        ;;' \
+        '    after)' \
+        '        systemctl unmask --runtime --quiet ctrl-alt-del.target' \
+        "        exec $chvt 1" \
+        '        ;;' \
+        'esac'
+}
+
+# The screen's unit: one compositor on a terminal of its own, through a login session of the screen's account (PAM),
+# the getty there replaced, reading no input device, so no key or pointer reaches what it shows; started again a
+# minute after it ended (Hohenheim not answering), and at every start of the machine while it is enabled.
+screen_unit() {
+    local cage="$1" chvt="$2"
+    printf '%s\n' '# Written by hohenheim-helper screen-show; do not edit: what this machine shows on its own screen.' \
+        '[Unit]' \
+        'Description=Hohenheim: what this machine shows on its own screen' \
+        'After=systemd-user-sessions.service network-online.target' \
+        'Wants=network-online.target' \
+        "Conflicts=getty@$SCREEN_TTY.service" \
+        "After=getty@$SCREEN_TTY.service" \
+        'StartLimitIntervalSec=0' \
+        '' \
+        '[Service]' \
+        'Type=simple' \
+        "User=$SCREEN_USER" \
+        "PAMName=$SCREEN_UNIT" \
+        "TTYPath=/dev/$SCREEN_TTY" \
+        'TTYReset=yes' \
+        'TTYVHangup=yes' \
+        'TTYVTDisallocate=yes' \
+        'StandardInput=tty-fail' \
+        'StandardOutput=null' \
+        'StandardError=journal' \
+        "UtmpIdentifier=$SCREEN_TTY" \
+        'UtmpMode=user' \
+        "RuntimeDirectory=$SCREEN_UNIT" \
+        'RuntimeDirectoryMode=0700' \
+        'Environment=WLR_BACKENDS=drm' \
+        'Environment=WLR_LIBINPUT_NO_DEVICES=1' \
+        'Environment=MOZ_ENABLE_WAYLAND=1' \
+        "Environment=HOME=/run/$SCREEN_UNIT" \
+        "ExecStartPre=+$SCREEN_SCRIPT prepare" \
+        "ExecStartPost=+$chvt ${SCREEN_TTY#tty}" \
+        "ExecStart=$cage -d -- $SCREEN_SCRIPT run" \
+        "ExecStopPost=+$SCREEN_SCRIPT after" \
+        'Restart=always' \
+        'RestartSec=60' \
+        '' \
+        '[Install]' \
+        'WantedBy=multi-user.target'
+}
+
+# The empty profile's settings a page opens with: its address as the start page (so it is on no command line), no
+# sound, nothing asked or shown at a first start, nothing restored, no updates.
+screen_profile() {
+    printf '%s\n' '// Written by hohenheim-helper screen-show; do not edit.' \
+        "user_pref(\"browser.startup.homepage\", \"$1\");" \
+        'user_pref("browser.startup.page", 1);' \
+        'user_pref("browser.startup.homepage_override.mstone", "ignore");' \
+        'user_pref("startup.homepage_welcome_url", "");' \
+        'user_pref("startup.homepage_welcome_url.additional", "");' \
+        'user_pref("browser.aboutwelcome.enabled", false);' \
+        'user_pref("browser.shell.checkDefaultBrowser", false);' \
+        'user_pref("browser.sessionstore.resume_from_crash", false);' \
+        'user_pref("datareporting.policy.dataSubmissionEnabled", false);' \
+        'user_pref("toolkit.telemetry.reportingpolicy.firstRun", false);' \
+        'user_pref("app.update.auto", false);' \
+        'user_pref("media.volume_scale", "0.0");' \
+        'user_pref("media.autoplay.default", 0);'
 }
 
 verb="${1:-}"
@@ -3030,6 +3175,94 @@ case "$verb" in
         fi
         systemctl is-active --quiet "$RESTART_UNIT.timer" || refuse "the restart is not scheduled; nothing was done"
         echo 'restarting in 10 seconds'
+        ;;
+    screen-read)
+        # Read only: this machine's display connectors, each connected or not with the size it draws at, what its own
+        # screen shows (console, page or nothing) and whether the unit that draws a page or keeps it dark runs now.
+        [ $# -eq 0 ] || usage
+        screen_displays
+        screen_state
+        ;;
+    screen-show)
+        # What this machine's own screen shows: its console (the unit stops and is disabled, the page's address
+        # forgotten), a page (one kiosk browser full screen on a terminal of its own, with an empty profile every
+        # start, silent; its address read from stdin, never an argument and never printed, and a page given none
+        # shows the one given before), or nothing (the same compositor holds the display with every output switched
+        # off). The account it runs as has no password, shell or home; the compositor reads no input device, so no key
+        # or pointer reaches a page, and the key that restarts the machine is switched off while the unit runs. Read
+        # back from the unit; a page whose Hohenheim does not answer from this machine fails its start and the console
+        # shows until it does.
+        [ $# -eq 1 ] || usage
+        shows="$1"
+        case "$shows" in console|page|nothing) ;; *) usage ;; esac
+        address=""
+        if [ "$shows" = page ]; then
+            IFS= read -r -n 4096 address || true
+            plain_address='^https?://[A-Za-z0-9._~:/?#@!$&()*+,;=%-]{1,4080}$'
+            if [ -n "$address" ] && ! [[ "$address" =~ $plain_address ]]; then
+                refuse "the page's address is no plain http or https address; nothing was done"
+            fi
+        fi
+        exec 7>/run/hohenheim-screen.lock || refuse "the lock of this machine's screen cannot be opened"
+        flock -w 60 7 || refuse "another change of this machine's screen works now; nothing was done"
+        if [ "$shows" = console ]; then
+            if systemctl is-enabled --quiet "$SCREEN_UNIT.service" 2>/dev/null \
+                    || systemctl is-active --quiet "$SCREEN_UNIT.service" 2>/dev/null; then
+                systemctl disable --now --quiet "$SCREEN_UNIT.service" \
+                    || refuse "the unit that draws on this machine's screen could not be stopped"
+            fi
+            rm -f "$SCREEN_HOME/user.js" "$SCREEN_HOME/answer"
+            screen_state
+            exit 0
+        fi
+        if [ "$shows" = page ] && [ -z "$address" ] && [ ! -s "$SCREEN_HOME/answer" ]; then
+            refuse "no page address was given, and none was given before; nothing was done"
+        fi
+        [ "$(screen_displays | awk '$3 == "connected"' | wc -l)" -gt 0 ] \
+            || refuse "no display is connected to this machine; nothing was done"
+        cage="$(command -v cage || true)"
+        [ -n "$cage" ] || refuse "cage is not installed, so nothing can draw on this machine's screen; nothing was done"
+        chvt="$(command -v chvt || true)"
+        [ -n "$chvt" ] || refuse "chvt is not installed, so this machine's screen cannot be switched; nothing was done"
+        curl="$(command -v curl || true)"
+        [ -n "$curl" ] || refuse "curl is not installed, so a page cannot ask its address; nothing was done"
+        firefox="$(command -v firefox-esr || true)"
+        [ "$shows" != page ] || [ -n "$firefox" ] \
+            || refuse "firefox-esr is not installed, so no page can be shown; nothing was done"
+        wlr="$(command -v wlr-randr || true)"
+        [ "$shows" != nothing ] || [ -n "$wlr" ] \
+            || refuse "wlr-randr is not installed, so the screen cannot be switched off; nothing was done"
+        if ! getent passwd "$SCREEN_USER" >/dev/null 2>&1; then
+            useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin \
+                "$SCREEN_USER" || refuse "the screen's account could not be made; nothing was done"
+        fi
+        for group in video render; do
+            if getent group "$group" >/dev/null 2>&1; then
+                usermod -a -G "$group" "$SCREEN_USER"
+            fi
+        done
+        install -d -o "$SCREEN_USER" -g "$SCREEN_USER" -m 0700 "$SCREEN_HOME"
+        if [ -n "$address" ]; then
+            screen_file "$SCREEN_HOME/user.js" 0600 "$SCREEN_USER:$SCREEN_USER" "$(screen_profile "$address")"
+            screen_file "$SCREEN_HOME/answer" 0600 "$SCREEN_USER:$SCREEN_USER" "url = \"$address\""
+        fi
+        devices_file "$SCREEN_HOME/shows" 0644 "$shows"
+        devices_file "$SCREEN_PAM" 0644 "$(printf '%s\n' \
+            '# Written by hohenheim-helper screen-show; do not edit: the session of the screen account, opened by its unit.' \
+            'auth     required pam_deny.so' \
+            'account  required pam_unix.so' \
+            'session  required pam_unix.so' \
+            'session  required pam_systemd.so')"
+        devices_file "$SCREEN_SCRIPT" 0755 "$(screen_script "$curl" "${firefox:-firefox-esr}" "${wlr:-wlr-randr}" "$chvt")"
+        devices_file "/etc/systemd/system/$SCREEN_UNIT.service" 0644 "$(screen_unit "$cage" "$chvt")"
+        systemctl daemon-reload
+        systemctl enable --quiet "$SCREEN_UNIT.service" || refuse "the screen's unit could not be enabled"
+        if ! systemctl restart "$SCREEN_UNIT.service" >/dev/null 2>&1; then
+            screen_state
+            refuse "the screen's unit did not start: for a page, Hohenheim did not answer from this machine; it tries again every minute"
+        fi
+        [ "$(cat "$SCREEN_HOME/shows")" = "$shows" ] || refuse "$SCREEN_HOME/shows does not read back as written"
+        screen_state
         ;;
     *)
         usage

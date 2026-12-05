@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 16;
+    public static final int VERSION = 17;
 
     /**
      * The list of cards a server leaves alone from its first moment, one {@code <address> <vendor>:<device>} per line,
@@ -297,7 +297,22 @@ public final class PrivilegedHelper {
         DEVICE_START("device-start", 16, false, true),
 
         /** Restarts the machine through systemd ten seconds on, read back from its timer; nothing else (since 16). */
-        SERVER_RESTART("server-restart", 16, false, true);
+        SERVER_RESTART("server-restart", 16, false, true),
+
+        /**
+         * Prints this machine's display connectors ({@code display <connector> <status> <first mode>}), what its own
+         * screen shows and whether the unit drawing on it runs ({@code shows}, {@code unit}). The heartbeat asks it
+         * only of a helper that answers it, so an older one leaves the screen's read unknown and lacks nothing else
+         * (since 17).
+         */
+        SCREEN("screen-read", 17, false, true),
+
+        /**
+         * {@code console|page|nothing}, a page's address on stdin: what the machine's own screen shows, its unit
+         * written, enabled and started or stopped, read back. Asked only by an operator's choice of what the screen
+         * shows, so an older helper refuses that in words (since 17).
+         */
+        SCREEN_SHOW("screen-show", 17, false, true);
 
         private final String token;
         private final int since;
@@ -359,10 +374,9 @@ public final class PrivilegedHelper {
         }
 
         /**
-         * @return whether only a read of the host's health, a disk pool's operation or an operator's install of missing
-         *         programs, card given whole or restart asks this verb: an older helper leaves the health unknown and
-         *         the others refused in words,
-         *         and no other work lacks it
+         * @return whether only a read of the host's health or screen, a disk pool's operation or an operator's install
+         *         of missing programs, card given whole, restart or choice of what the screen shows asks this verb: an
+         *         older helper leaves the read unknown and the others refused in words, and no other work lacks it
          */
         public boolean optional() {
             return this.optional;

@@ -1,0 +1,27 @@
+{#- A server's own screen saying in words why it shows no picture now (ScreenShowsKinds, board FO157 screen 7): an
+    address it cannot reach, an app that is not running; the server's name in the corner. -#}
+{% declare title: String %}
+{% declare heading: String %}
+{% declare lead: String %}
+{% declare server: String %}
+{% declare credential: String %}
+{% declare state: Live<ScreenGlassState> %}
+{% declare drawn: String %}
+{% declare here: String %}
+{% extend "plumage:standalone-frame" var:title=title %}
+
+{% block "main" %}
+<main data-hh-screen="words">
+    <hh-screen-glass state={% state %} drawn={% drawn %} here={% here %} credential={% credential %}>
+        <pl-kiosk always={% true %}>
+            <section data-hh-screen-words>
+                <pl-empty-state>
+                    <pl-empty-state-title><h2>{{ heading }}</h2></pl-empty-state-title>
+                    <pl-empty-state-description>{{ lead }}</pl-empty-state-description>
+                </pl-empty-state>
+                <p data-hh-screen-corner>{{ server }}</p>
+            </section>
+        </pl-kiosk>
+    </hh-screen-glass>
+</main>
+{% /block %}

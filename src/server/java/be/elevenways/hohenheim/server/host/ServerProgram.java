@@ -69,6 +69,12 @@ public interface ServerProgram {
         POOL("POOL", true),
 
         /**
+         * The compositor, the kiosk browser and their tools of a server whose own screen shows a page or nothing:
+         * never installed by the installer's run, only by Install what is missing once its screen was chosen.
+         */
+        SCREEN(null, true),
+
+        /**
          * Never installed: it comes with the storage it serves (a ZFS pool), which exists before the
          * installer runs; a ZFS place without its tools is refused.
          */

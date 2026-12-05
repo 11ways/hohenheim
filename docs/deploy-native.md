@@ -224,7 +224,7 @@ install only where their repositories are already set up (by the installer); a p
 
 "Controller" programs run only on the machine Hohenheim itself runs on; "every server" ones on each server through
 its own shell. Programs of Debian's required packages (`coreutils`, `util-linux`, `tar`, `grep`, `sed`, `mawk`,
-`dash`, `bash`, `gzip`) are on every Debian install and are not checked. Programs run inside an app's container or a
+`dash`, `bash`, `gzip`, `passwd`, `libc-bin`) are on every Debian install and are not checked. Programs run inside an app's container or a
 guest (a database dump, a workspace's own git) are no server's programs.
 
 | Program | Package | Installed | Runs on | What needs it |
@@ -282,11 +282,17 @@ guest (a database dump, a workspace's own git) are no server's programs.
 | `lsinitramfs` | `initramfs-tools-core` | incus | every server | a card given whole, left alone by the server |
 | `update-grub` | `grub2-common` | incus | every server | the kernel setting that keeps a card apart |
 | `lspci` | `pciutils` | base | every server | the names of its cards, on a server without Incus |
+| `cage` | `cage` | screen | every server | its own screen showing a page or nothing |
+| `firefox-esr` | `firefox-esr` | screen | every server | its own screen showing a page or nothing |
+| `chvt` | `kbd` | screen | every server | its own screen showing a page or nothing |
+| `wlr-randr` | `wlr-randr` | screen | every server | its own screen showing a page or nothing |
 
 "Installed" names the installer step: base on every run; docker with the instances, databases or stacks role;
 btrfs with a btrfs volume root, loop file or Incus pool; xfs with an XFS `--area`; incus with `--incus-pool`; pool
-with `--pool-drive` or `--pool-controller`, while one of the pool's tools is missing; with its storage never, as it
-comes with the ZFS pool made before the installer runs (a ZFS place without its tools is refused).
+with `--pool-drive` or `--pool-controller`, while one of the pool's tools is missing; screen never by the installer's
+run, only by Install what is missing once a server's own screen was chosen to show a page or nothing; with its
+storage never, as it comes with the ZFS pool made before the installer runs (a ZFS place without its tools is
+refused).
 
 ### The first administrator
 

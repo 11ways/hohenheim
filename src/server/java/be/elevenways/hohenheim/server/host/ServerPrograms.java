@@ -169,6 +169,18 @@ public final class ServerPrograms {
     /** The names of a server's cards from its own id database, where no Incus daemon names them. */
     public static final ServerProgram LSPCI = server("lspci", "pciutils", InstallerStep.BASE);
 
+    /** The kiosk compositor that draws a page on a server's own screen, or holds it switched off. */
+    public static final ServerProgram CAGE = server("cage", "cage", InstallerStep.SCREEN);
+
+    /** The browser a page on a server's own screen is shown in, in kiosk mode. */
+    public static final ServerProgram FIREFOX = server("firefox-esr", "firefox-esr", InstallerStep.SCREEN);
+
+    /** Switching a server's screen to the terminal its page is drawn on, and back to its console. */
+    public static final ServerProgram CHVT = server("chvt", "kbd", InstallerStep.SCREEN);
+
+    /** Switching every output of a server's screen off when it shows nothing. */
+    public static final ServerProgram WLR_RANDR = server("wlr-randr", "wlr-randr", InstallerStep.SCREEN);
+
     static {
         // Debian's required packages: every Debian install has them, so no server is asked for them; declared for the
         // audit of what the helper and the heartbeat run (ServerProgramsDriftTest).
@@ -183,6 +195,11 @@ public final class ServerPrograms {
         }
         server("sh", "dash", InstallerStep.DEBIAN);
         server("bash", "bash", InstallerStep.DEBIAN);
+        // The account of a server's own screen (the screen-show arm): made, given its groups, read.
+        server("useradd", "passwd", InstallerStep.DEBIAN);
+        server("usermod", "passwd", InstallerStep.DEBIAN);
+        server("getent", "libc-bin", InstallerStep.DEBIAN);
+        server("install", "coreutils", InstallerStep.DEBIAN);
         server("awk", "mawk", InstallerStep.DEBIAN);
         server("grep", "grep", InstallerStep.DEBIAN);
         server("sed", "sed", InstallerStep.DEBIAN);

@@ -55,6 +55,13 @@ public final class HohenheimTemplateIds {
     public static final Identifier TRAFFIC_REPORT = Identifier.of("hohenheim", "cms/traffic-report");
     public static final Identifier TRAFFIC_ACTIVITY = Identifier.of("hohenheim", "cms/traffic-activity");
     public static final Identifier TRAFFIC_TV = Identifier.of("hohenheim", "cms/traffic-tv");
+    /** A server's own screen (ServerScreenPages): Traffic, an app's screen, a looping video, or words. */
+    public static final Identifier SCREEN_TRAFFIC = Identifier.of("hohenheim", "cms/screen-traffic");
+    public static final Identifier SCREEN_APP = Identifier.of("hohenheim", "cms/screen-app");
+    public static final Identifier SCREEN_VIDEO = Identifier.of("hohenheim", "cms/screen-video");
+    public static final Identifier SCREEN_WORDS = Identifier.of("hohenheim", "cms/screen-words");
+    /** The tab where a server's screen is chosen (ServerScreenActions). */
+    public static final Identifier SERVER_SCREEN_CHOICE = Identifier.of("hohenheim", "cms/server-screen-choice");
     public static final Identifier SPAMSERVICE_OVERVIEW = Identifier.of("hohenheim", "cms/spamservice-overview");
     public static final Identifier SPAMSERVICE_REPUTATION = Identifier.of("hohenheim", "cms/spamservice-reputation");
     public static final Identifier SPAMSERVICE_SAMPLE_ANALYSIS =

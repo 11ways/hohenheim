@@ -1,6 +1,8 @@
 package be.elevenways.hohenheim.server.instance;
 
+import be.elevenways.hohenheim.server.cms.ScreenShowsKinds;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.ScreenShows;
 import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 
@@ -10,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
@@ -94,7 +97,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("16 f45c250ffbdc07497d71ce936db70e5f15133802c2773492e73a83145740e64d");
+            .isEqualTo("17 d161859c83203b6b02f788c6a11cb87f88ae4450ef7cb78c514aea0455870c69");
 
         // 7. The SMART read is one text: the helper's smart-health arm runs exactly the lines a root controller runs
         //    itself, so the two cannot drift apart (one waking sleeping drives, one dropping smartctl's status).
@@ -180,5 +183,29 @@ class PrivilegedHelperDriftTest {
             .as("step 12: a card the machine needs is refused by the helper's own reading before it writes")
             .contains("            card_not_needed \"$address\"\n        fi\n"
                 + "        exec 8>/run/hohenheim-devices.lock");
+
+        // 13. (P3) A server's own screen: two arms of helper 17, the read the heartbeat asks of a helper that answers it
+        //     and the operator's choice, both optional, so no server is told to bring its helper level for them and
+        //     no older helper's read is called older; a page's address is one rule on both sides, read from stdin and
+        //     judged before the arm's lock; the unit's compositor reads no input device.
+        for (PrivilegedHelper.Verb verb : List.of(PrivilegedHelper.Verb.SCREEN, PrivilegedHelper.Verb.SCREEN_SHOW)) {
+            assertThat(verb.since()).as("step 13: %s is since 17", verb.token()).isEqualTo(17);
+            assertThat(verb.optional()).as("step 13: %s is optional", verb.token()).isTrue();
+            assertThat(verb.heartbeat()).as("step 13: %s calls no helper older", verb.token()).isFalse();
+        }
+        assertThat(PrivilegedHelper.needed()).as("step 13: no server is asked for helper 17").isLessThan(17);
+        assertThat(body).as("step 13: the helper judges a page's address by ScreenShowsKinds.PLAIN_ADDRESS")
+            .contains("            plain_address='" + ScreenShowsKinds.PLAIN_ADDRESS + "'\n")
+            .as("step 13: and takes exactly the words of ScreenShows.Helper")
+            .contains("        case \"$shows\" in " + String.join("|", Arrays.stream(ScreenShows.Helper.values())
+                .map(ScreenShows.Helper::word).toList()) + ") ;; *) usage ;; esac\n");
+        int read = body.indexOf("            IFS= read -r -n 4096 address || true\n");
+        assertThat(read).as("step 13: the address is read from stdin").isPositive();
+        assertThat(read).as("step 13: before the arm's lock").isLessThan(body.indexOf(
+            "        exec 7>/run/hohenheim-screen.lock"));
+        assertThat(body).as("step 13: the compositor draws through the display alone, no input device")
+            .contains("'Environment=WLR_BACKENDS=drm'").contains("'Environment=WLR_LIBINPUT_NO_DEVICES=1'")
+            .as("step 13: the key that restarts the machine is switched off while the unit runs")
+            .contains("systemctl mask --runtime --quiet ctrl-alt-del.target");
     }
 }

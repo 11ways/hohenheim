@@ -55,7 +55,7 @@ public final class HostingRecordWrites {
         .settings(List.of(HostModel.NAME, HostModel.RUNTIME, HostModel.SSH_TARGET, HostModel.INCUS_URL,
             HostParts.INCUS_TRUST_TOKEN, HostModel.POSTURE, HostModel.PUBLIC_IPV4, HostModel.PUBLIC_IPV6,
             HostModel.LAN_PARENT))
-        .also(List.of(Plain.of(ACCEPT)), HostingRecordWrites::acceptance)
+        .also(List.of(Plain.of(ACCEPT), ServerScreenActions.SCREEN_ENTRY), HostingRecordWrites::alsoWritten)
         // Enrolling spends a trust token on the daemon, outside the receipt's transaction, as the panel's save does.
         .createsOutsideTransaction().changesAs(CmsCommands.EXTERNAL)
         .build();
@@ -101,6 +101,20 @@ public final class HostingRecordWrites {
         .build();
 
     private HostingRecordWrites() {
+    }
+
+    /**
+     * A server change's own steps, after its settings were written: a risk accepted, then what its own screen shows
+     * ({@link ServerScreenActions#fromTool}); each judged before either runs.
+     */
+    private static @NonNull Runnable alsoWritten(@NonNull Row host, OperationInput.@NonNull Values input,
+                                                 @NonNull Set<String> sent, @NonNull AccessContext caller) {
+        Runnable accepted = acceptance(host, input, sent, caller);
+        Runnable screen = ServerScreenActions.fromTool(host, input.get(ServerScreenActions.SCREEN), caller);
+        return () -> {
+            accepted.run();
+            screen.run();
+        };
     }
 
     /**

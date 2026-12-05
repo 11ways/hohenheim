@@ -1,0 +1,18 @@
+{#- A server's own screen showing Traffic (ScreenShowsKinds): the TV page's live picture of what is chosen, with no
+    panel around it and no way into the panel, its re-reads presenting the screen link's token (`credential`). -#}
+{% declare title: String %}
+{% declare view: ActivityView %}
+{% declare apps: Live<AppsSendingView> %}
+{% declare credential: String %}
+{% declare state: Live<ScreenGlassState> %}
+{% declare drawn: String %}
+{% declare here: String %}
+{% extend "plumage:standalone-frame" var:title=title %}
+
+{% block "main" %}
+<main data-hh-screen="traffic">
+    <hh-screen-glass state={% state %} drawn={% drawn %} here={% here %} credential={% credential %}>
+        <hh-traffic-activity tv view={% view %} apps={% apps %} credential={% credential %}></hh-traffic-activity>
+    </hh-screen-glass>
+</main>
+{% /block %}

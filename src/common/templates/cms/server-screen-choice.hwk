@@ -1,0 +1,28 @@
+{#- A server's Screen tab (ServerScreenActions, board FO157 screen 6): its display, what its own screen shows now, and the
+    choice of what it shows; where it cannot be chosen (no display, a helper older than its arms), why, in its place. -#}
+{% declare title: String %}
+{% declare head: RecordHeadState = null %}
+{% declare card: ServerScreenCard %}
+{% extend "zenitcms:shell" var:title=title %}
+
+{% block "main" %}
+<section class="cms-resource-list-page" data-hh-server-screen>
+    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    <pl-card data-hh-server-screen-card>
+        <pl-card-header>
+            <pl-card-title>{{ card.title }}</pl-card-title>
+            {% if card.display != null %}<pl-card-description data-hh-screen-display>{{ card.display }}</pl-card-description>{% /if %}
+        </pl-card-header>
+        <pl-card-content>
+            <p data-hh-screen-now>{{ card.shows }}</p>
+            {% if card.waits != null %}
+            <p data-hh-screen-waits>{{ card.waits }}</p>
+            {% /if %}
+            {% if card.form != null %}
+            <div data-hh-screen-choose>{% render "zenitcms:form/page-action" var:page=card.form %}</div>
+            {% /if %}
+            <p class="text-muted" data-hh-screen-note>{{ card.note }}</p>
+        </pl-card-content>
+    </pl-card>
+</section>
+{% /block %}

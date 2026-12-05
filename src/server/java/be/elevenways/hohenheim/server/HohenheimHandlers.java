@@ -117,6 +117,7 @@ public final class HohenheimHandlers {
         DeployLogHandler.init();
         TrafficActivityHandler.init();
         TrafficTvLinks.init();
+        ServerScreenPages.init();
     }
 
     // -----------------------------------------------------------------------

@@ -490,6 +490,21 @@ status" no
     expect "device-start takes no argument" "$OUT" "status 64"
     OUT="$(apart "$HELPER" server-restart now)"
     expect "server-restart takes no argument" "$OUT" "status 64"
+    # 2i. The arms of the server's own screen refuse what is no argument of theirs in words, and a page's address is
+    #     read from stdin and judged before the arm takes its lock or reads anything of the machine.
+    OUT="$(apart "$HELPER" screen-read now)"
+    expect "screen-read is a read without arguments" "$OUT" "status 64"
+    OUT="$(apart "$HELPER" screen-show slideshow)"
+    expect "screen-show knows console, page and nothing only" "$OUT" "screen-show console|page|nothing < page address"
+    OUT="$(apart "$HELPER" screen-show page https://status.example.org/board)"
+    expect "a page's address is never an argument" "$OUT" "status 64"
+    OUT="$(printf 'javascript:alert(1)\n' | apart "$HELPER" screen-show page)"
+    expect "a page's address that is no plain http(s) address is refused" "$OUT" \
+        "hohenheim-helper: refused: the page's address is no plain http or https address; nothing was done"
+    expect "with the helper's refusal status" "$OUT" "status 77"
+    OUT="$(printf 'https://status.example.org/"board\n' | apart "$HELPER" screen-show page)"
+    expect "a quote in a page's address is refused" "$OUT" "is no plain http or https address"
+    expect "and the refusal never says the address" "$OUT" "status.example.org" no
 fi
 
 # 3. Refusals.

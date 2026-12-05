@@ -68,7 +68,9 @@ import java.util.List;
  * was; down() drops it first.
  * A device of the server given to an app (lane px-devices, wave P1, 2026-12-05): instance_devices.host_device names
  * the device a given row holds as the server's read prints it, one nullable column (null: the app's own disk, network
- * card or install media), so every stored device stays as it was; down() drops it first of all.
+ * card or install media), so every stored device stays as it was; down() drops it right after the screen's.
+ * What a server's own screen is chosen to show (lane px-screen, wave P3, 2026-12-05): servers.screen, one nullable
+ * column (null: its console), so every stored server keeps showing its console; down() drops it before every other.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -258,10 +260,15 @@ public final class M023_KeptDatabases extends HohenheimMigration {
         // A device of the server given to an app (lane px-devices, wave P1, 2026-12-05).
         builder.alterTable("instance_devices", table -> table.addColumn("host_device", ColumnType.STRING,
             column -> column.nullable(true).maxLength(255)));
+        // What a server's own screen is chosen to show (lane px-screen, wave P3, 2026-12-05).
+        builder.alterTable("servers", table -> table.addColumn("screen", ColumnType.TEXT,
+            column -> column.nullable(true)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // What a server's own screen is chosen to show (lane px-screen, wave P3, 2026-12-05).
+        builder.alterTable("servers", table -> table.dropColumn("screen"));
         // A device of the server given to an app (lane px-devices, wave P1, 2026-12-05).
         builder.alterTable("instance_devices", table -> table.dropColumn("host_device"));
         // The configuration an app imported from a Proxmox backup carried (lane px-import2, wave C4, 2026-12-05).

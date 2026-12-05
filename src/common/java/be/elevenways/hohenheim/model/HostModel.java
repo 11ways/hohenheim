@@ -485,6 +485,14 @@ public class HostModel extends Model {
             .help(HohenheimMicrocopy.HELP.of("lan_parent"))
             .build());
 
+    /**
+     * What the server's own screen is chosen to show, spelled by the server-side vocabulary of what a screen shows
+     * ({@code ScreenShowsKinds}: a token, then a colon and its value where it takes one); null shows its console.
+     * Chosen by an operator alone; what the screen shows now is the server's read of its helper, never this.
+     */
+    public static final TextField SCREEN = SCHEMA.addField(
+        TextField.builder().name("screen").nullable(true).build());
+
     /** A Linux interface name: at most 15 characters, none of them a slash or whitespace. */
     private static final Pattern INTERFACE_NAME = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9_.:-]{0,14}$");
 

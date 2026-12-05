@@ -18,11 +18,13 @@ import java.util.List;
  * @param free     whether nothing holds it, said quietly
  * @param mark     the state of a held device the server no longer lists (not plugged in, gone), null for none
  * @param detail   since when and what that means for its app, the line under it; null for none
+ * @param screen   for the card the server draws its own screen on while no app holds it: what that screen shows, a
+ *                 link to where it is chosen after the holder's words; null for every other device
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 @HawkeyeClass
 public record DeviceView(String kind, String model, String place, String holder, List<DeviceApp> apps,
                          @Nullable String together, boolean quiet, boolean free, @Nullable String mark,
-                         @Nullable String detail) {
+                         @Nullable String detail, @Nullable DeviceApp screen) {
 }

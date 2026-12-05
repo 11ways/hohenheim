@@ -4,8 +4,11 @@ import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSources;
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.ControllerIdentityModel;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.server.host.ServerScreens;
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
 import be.elevenways.hohenheim.traffic.ActivityAsk;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -34,14 +37,18 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * The TV page's links as zenit-auth share links: a level of their own on this server's controller identity row, its
- * scope the {@link ActivityAsk} spelling of what a link shows (every site, or one), its address {@code /tv/<token>}.
+ * THE home of what is shown without a sign-in, as zenit-auth share links of two levels on this server's controller
+ * identity row: a TV link, its scope the {@link ActivityAsk} spelling of what it shows (every site, or one), its
+ * address {@code /tv/<token>}; and a server's own screen's link, its scope the server it is made for
+ * ({@link #screenScope}), showing what that server's screen is chosen to show, its address {@code /screen/<token>}.
  *
- * AIDEV-NOTE: no table of ours. The level's capability is one no grant holds (the model registers no
+ * AIDEV-NOTE: no table of ours. Each level's capability is one no grant holds (the model registers no
  * KnownCapabilities, so no access page is offered for it), minted only by the model's admin (an administrator,
- * {@link RecordCapabilityRules#admin}). The level is NOT reshown: no token is kept, so an address exists only in the
- * answer of its make (TrafficTvLinks parks it, shown once). Revoking announces the record (AuthAccessChanges), so an
- * open TV page's live link is asked again at once (TrafficActivityHandler).
+ * {@link RecordCapabilityRules#admin}). Neither level is reshown: no token is kept, so an address exists only in the
+ * answer of its make (TrafficTvLinks parks a TV link's, shown once; a screen link's goes to its server's helper
+ * alone). Revoking announces the record (AuthAccessChanges), so an open page's live link is asked again at once
+ * (TrafficActivityHandler). A screen link is on the controller identity's row rather than the server's: the server
+ * record carries no grant declaration, and one would change how every server is read and administered.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -58,6 +65,17 @@ public final class TrafficTvLinkLevel {
             ControllerIdentityModel.MODEL_ID, CAPABILITY, (conduit, link, token) -> urlFor(conduit, token))
         .scopedBy((actor, record) -> scopes());
 
+    /** The one capability a server's screen link confers: watching what that server's own screen shows. */
+    public static final String SCREEN_CAPABILITY = "watch_screen";
+
+    public static final ShareLinkLevel SCREEN_LEVEL = ShareLinkLevel.of(HohenheimIds.id("server_screen_link"),
+            ControllerIdentityModel.MODEL_ID, SCREEN_CAPABILITY,
+            (conduit, link, token) -> screenUrlFor(ExternalUrls.requesterBaseOrNull(conduit), token))
+        .scopedBy((actor, record) -> screenScopes());
+
+    /** The scope of a screen link before the server's id. */
+    private static final String SCREEN_SCOPE = "server:";
+
     private static boolean declared;
 
     private TrafficTvLinkLevel() {
@@ -71,6 +89,7 @@ public final class TrafficTvLinkLevel {
         RecordCapabilityRules.declare(ControllerIdentityModel.MODEL_ID,
             RecordCapabilityRules.create().admin(HohenheimSources.ADMIN_ACCESS));
         ShareLinks.declareLevel(LEVEL);
+        ShareLinks.declareLevel(SCREEN_LEVEL);
     }
 
     /** @return the address a TV link's holder opens, under the base the request reached this server at */
@@ -92,38 +111,81 @@ public final class TrafficTvLinkLevel {
         return scopes;
     }
 
-    /** @return the live TV link a token opens, null for a wrong, ended or expired token, or another level's */
-    public static @Nullable ShareLink open(@Nullable String token) {
-        return tvLinkOf(ShareLinks.resolve(token));
+    /** @return the scope of the screen link made for one server */
+    public static @NonNull String screenScope(int serverId) {
+        return SCREEN_SCOPE + serverId;
     }
 
-    /** @return whether the stored link is still a live TV link */
-    public static boolean live(@NonNull UUID linkId) {
-        return tvLinkOf(ShareLinks.bearer(linkId)) != null;
+    /** @return the server a screen link was made for, null for another link or a scope naming none */
+    public static @Nullable Integer serverOf(@NonNull ShareLink link) {
+        String scope = link.scope();
+        return isScreen(link) && scope != null && scope.startsWith(SCREEN_SCOPE)
+            ? RawValues.parsedInt(scope.substring(SCREEN_SCOPE.length())) : null;
+    }
+
+    /** @return the address a server's screen opens, under the base Hohenheim was reached at when it was chosen */
+    public static @NonNull String screenUrlFor(@Nullable String base, @NonNull String token) {
+        return (base == null ? "" : base) + HohenheimEndpoints.SCREEN_PAGE.with(HohenheimEndpoints.SCREEN_TOKEN,
+            token).toUrl();
+    }
+
+    /** @return what a screen link may be made for: each server by name */
+    private static @NonNull List<ShareLinkScope> screenScopes() {
+        List<ShareLinkScope> scopes = new ArrayList<>();
+        for (Row server : Models.get(HostModel.class).find().orderBy(HostModel.NAME, SortOrder.ASC).all()) {
+            scopes.add(new ShareLinkScope(screenScope(server.get(HostModel.ID)),
+                Microcopy.literal(server.get(HostModel.NAME))));
+        }
+        return scopes;
+    }
+
+    /** @return the live screen link a token opens, null for a wrong, ended or expired token, or another level's */
+    public static @Nullable ShareLink openScreen(@Nullable String token) {
+        LinkBearerPrincipal bearer = ShareLinks.resolve(token);
+        ShareLink link = bearer == null ? null : ShareLinks.linkOf(bearer);
+        return link != null && isScreen(link) ? link : null;
     }
 
     /**
-     * @return what the TV link a reader reads as shows, null for any other reader (an account, another link's bearer,
-     *         a link ended or expired since)
+     * @return the live link showing traffic a token opens (a TV link, or a screen link whose server's screen shows
+     *         traffic now), null for a wrong, ended or expired token, or one showing none
+     */
+    public static @Nullable ShareLink open(@Nullable String token) {
+        return trafficLinkOf(ShareLinks.resolve(token));
+    }
+
+    /** @return whether the stored link still shows traffic: a live TV link, or a screen link whose screen shows it */
+    public static boolean live(@NonNull UUID linkId) {
+        return trafficLinkOf(ShareLinks.bearer(linkId)) != null;
+    }
+
+    /**
+     * @return what the link a reader reads as shows of traffic, null for any other reader (an account, another link's
+     *         bearer, a link ended or expired since, a screen showing something else now)
      */
     public static @Nullable ActivityAsk showsTo(@NonNull AccessContext reader) {
-        ShareLink link = reader.principal() instanceof LinkBearerPrincipal bearer ? tvLinkOf(bearer) : null;
+        ShareLink link = reader.principal() instanceof LinkBearerPrincipal bearer ? trafficLinkOf(bearer) : null;
         return link == null ? null : shows(link);
     }
 
-    /** @return the reader a token's live TV link reads as, detached; null for a wrong, ended or expired token */
+    /**
+     * @return the reader a token's live TV link reads as, detached; null for a wrong, ended or expired token, and for
+     *         a screen link, which opens its own page alone
+     */
     public static @Nullable AccessContext holderOf(@Nullable String token) {
         LinkBearerPrincipal bearer = ShareLinks.resolve(token);
-        return tvLinkOf(bearer) == null ? null : AccessContext.detached(Objects.requireNonNull(bearer));
+        ShareLink link = trafficLinkOf(bearer);
+        return link == null || !isTv(link) ? null : AccessContext.detached(Objects.requireNonNull(bearer));
     }
 
     /**
-     * @return the live TV link a bearer holds, null for none, another level's, one ended or expired, or one of a site
-     *         in the trash
+     * @return the live link showing traffic a bearer holds, null for none, another level's, one ended or expired, one
+     *         of a site in the trash, or a screen link whose screen shows something else
      */
-    private static @Nullable ShareLink tvLinkOf(@Nullable LinkBearerPrincipal bearer) {
+    private static @Nullable ShareLink trafficLinkOf(@Nullable LinkBearerPrincipal bearer) {
         ShareLink link = bearer == null ? null : ShareLinks.linkOf(bearer);
-        return link != null && isTv(link) && !ofLiveSites(List.of(link)).isEmpty() ? link : null;
+        return link != null && (isTv(link) || isScreen(link)) && shows(link) != null
+            && !ofLiveSites(List.of(link)).isEmpty() ? link : null;
     }
 
     /**
@@ -162,8 +224,16 @@ public final class TrafficTvLinkLevel {
             : HohenheimTraffic.siteOf(Objects.requireNonNull(shows.value()));
     }
 
-    /** @return what a TV link shows: every site or one, null for a scope no TV link is made with */
+    /**
+     * @return what a link shows of traffic: a TV link's scope, a screen link's server's screen while it shows traffic;
+     *         null for a scope no TV link is made with, or a screen showing something else
+     */
     public static @Nullable ActivityAsk shows(@NonNull ShareLink link) {
+        if (isScreen(link)) {
+            Integer serverId = serverOf(link);
+            Row server = serverId == null ? null : Models.get(HostModel.class).findById(serverId);
+            return server == null ? null : ScreenShowsKinds.trafficOf(ServerScreens.chosen(server));
+        }
         return shows(link.scope());
     }
 
@@ -175,6 +245,12 @@ public final class TrafficTvLinkLevel {
 
     private static boolean isTv(@NonNull ShareLink link) {
         return CAPABILITY.equals(link.capability())
+            && ControllerIdentityModel.MODEL_ID.equals(link.record().model());
+    }
+
+    /** @return whether the link is a server's screen link */
+    public static boolean isScreen(@NonNull ShareLink link) {
+        return SCREEN_CAPABILITY.equals(link.capability())
             && ControllerIdentityModel.MODEL_ID.equals(link.record().model());
     }
 }

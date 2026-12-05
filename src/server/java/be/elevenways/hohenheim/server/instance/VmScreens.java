@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.ControllerScope;
+import be.elevenways.hohenheim.server.cms.ServerScreenPages;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.websocket.WebSocketSession;
@@ -18,6 +19,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.BiPredicate;
 
 /**
  * The screens of virtual machines on the console's screen socket: one zenit-kvm session per running VM, opened when its
@@ -47,13 +49,33 @@ public final class VmScreens {
     private VmScreens() {
     }
 
-    /** Puts the screens on their socket; called once while the handlers are installed. */
+    /**
+     * Puts the screens on their sockets; called once while the handlers are installed. A server's own screen watches
+     * one through a socket of its own, admitted by its screen link (ServerScreenPages.watches), watching only and
+     * sharing the VM's one session.
+     */
     public static void install() {
         ScreenEndpoint.on(HohenheimEndpoints.VM_FRAMEBUFFER, VmScreens::subject)
             .gate((principal, screen) -> InstanceOperationHandlers.offered(InstanceOperations.OPEN_FRAMEBUFFER,
                 principal, screen.instanceId()) ? ScreenAccess.CONTROL : ScreenAccess.NONE)
             .sessions(VmScreens::session)
             .install();
+        ScreenEndpoint.on(HohenheimEndpoints.SCREEN_FRAMEBUFFER, VmScreens::watched)
+            .gate((principal, screen) -> ServerScreenPages.watches(screen.token(), screen.instanceId())
+                ? ScreenAccess.WATCH : ScreenAccess.NONE)
+            .sessions(watched -> session(new Screen(watched.instanceId(), false)))
+            .install();
+    }
+
+    /** Which VM's screen a server's screen link watches, and the link's token, judged again at every revalidation. */
+    record Watched(int instanceId, @NonNull String token) {
+    }
+
+    /** @return the VM a screen socket's link watches, null when its token names no app it may watch */
+    private static @Nullable Watched watched(@NonNull WebSocketSession socket) {
+        String token = socket.getParameter(HohenheimEndpoints.SCREEN_TOKEN);
+        Integer instanceId = socket.getParameter(HohenheimEndpoints.INSTANCE_ID);
+        return token == null || instanceId == null ? null : new Watched(instanceId, token);
     }
 
     /** Which VM's screen a socket names, and whether its viewer asked to take a held console over. */

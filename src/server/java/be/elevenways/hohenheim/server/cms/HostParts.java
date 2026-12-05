@@ -34,6 +34,7 @@ import be.elevenways.hohenheim.server.host.HostProbe;
 import be.elevenways.hohenheim.server.host.IncusPools;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.ServerProgramCheck;
+import be.elevenways.hohenheim.server.host.ServerScreens;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.zenit.common.edit.OptionMeter;
@@ -194,6 +195,8 @@ public final class HostParts {
         OperationHandlers.attach(DELETE)
             .availability(Availability.batch((servers, access) -> DeleteImpact.hostsInUse(servers))).handle(call -> {
             IncusTrust.releaseAfterRemoval(call.subject());
+            // The server's screen link goes with it: a page still open on it stops at once.
+            ServerScreenActions.end(call.subject(), call.subjectAccess());
             Models.get(HostModel.class).delete(call.subject());
             HostOptions.refresh();
             return 1;
@@ -217,6 +220,7 @@ public final class HostParts {
             IncusPools.readLines(keys, access).forEach((key, pools) -> lines.merge(key, pools, both));
             HostDrives.readLines(keys, access).forEach((key, drives) -> lines.merge(key, drives, both));
             HostDevices.readLines(keys, access).forEach((key, devices) -> lines.merge(key, devices, both));
+            ServerScreens.readLines(keys, access).forEach((key, screen) -> lines.merge(key, screen, both));
             DiskPools.readLines(keys, access).forEach((key, pools) -> lines.merge(key, pools, both));
             ServerProgramCheck.readLines(keys, access).forEach((key, programs) -> lines.merge(key, programs, both));
             // Its install media, ready, in flight or ended, as its Install media tab draws them (HostMediaTab).
@@ -278,7 +282,8 @@ public final class HostParts {
             .actions(actions)
             .tabs(ResourceTabs.<Row>of(List.of(RecordOverview.<Row>fields(RecordOverview.SLUG,
                 HohenheimMicrocopy.SERVER.of("overview"))
-                    .withoutFields().widgets(HostOverviewState::widgets), new HostMediaTab()))
+                    .withoutFields().widgets(HostOverviewState::widgets), new HostMediaTab(),
+                new ServerScreenActions.Tab()))
                 .withHistory().historyInStrip().withContributions())
             .relatedPages(RelatedPage.toPeer(HohenheimSlugs.RECONCILE_FINDINGS)).build();
     }
