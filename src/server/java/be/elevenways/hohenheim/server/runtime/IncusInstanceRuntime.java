@@ -707,12 +707,71 @@ public final class IncusInstanceRuntime
             this.incus.changeState(handle, "start", -1, false);
         } catch (IncusClient.ApiException refused) {
             // "already running" is idempotent success (the converge path deploys over
-            // a running instance); every other refusal stays a refusal.
+            // a running instance); every other refusal stays a refusal, a machine's in its emulator's words.
             if (status(handle).state() != ContainerState.RUNNING) {
-                throw refused;
+                throw emulatorSaid(handle, refused);
             }
         }
         requireKernelIsolation(handle);
+    }
+
+    /** What the daemon's refusal of {@code "start"} {@link #emulatorSaid} reads as its emulator having exited. */
+    private static final String EMULATOR_EXITED = "Failed to run: forkqemu";
+
+    /** How many of the emulator's last non-blank log lines a failed start carries. */
+    private static final int EMULATOR_LINES = 5;
+
+    /** How much of the end of the emulator's log a failed start reads. */
+    private static final int EMULATOR_LOG_BYTES = 16 * 1024;
+
+    /** How long one of the emulator's lines a failed start carries may be; a longer one is cut. */
+    private static final int EMULATOR_LINE_CHARS = 200;
+
+    /** Thrown when the daemon could not start a virtual machine because its emulator exited, its last lines why. */
+    public static final class MachineDidNotStart extends IOException {
+
+        private final @NonNull String lastLines;
+
+        MachineDidNotStart(@NonNull String handle, @NonNull String lastLines, @NonNull IOException cause) {
+            super("virtual machine '" + handle + "' did not start: " + lastLines, cause);
+            this.lastLines = lastLines;
+        }
+
+        /** @return the emulator's last non-blank log lines, each cut to a bounded length, never empty: the host's own */
+        public @NonNull String lastLines() {
+            return this.lastLines;
+        }
+    }
+
+    /**
+     * A refused start of a virtual machine whose emulator exited, carrying the last lines of its {@code qemu.log}.
+     *
+     * AIDEV-NOTE: found 2026-12-06 (D1): Incus answers only "Failed to run: forkqemu ... exit status 1", so a failed
+     * start read as an unknown failure; the emulator's reason ("Address space limit ... phys-bits too low", "is not a
+     * valid device model name") is in its log. A log that cannot be read or says nothing leaves the refusal as it was.
+     *
+     * @return the refusal with its emulator's lines, or {@code refused} itself
+     */
+    private @NonNull IOException emulatorSaid(@NonNull String handle, IncusClient.@NonNull ApiException refused) {
+        if (this.type != IncusWorkloadType.VIRTUAL_MACHINE
+                || !String.valueOf(refused.getMessage()).contains(EMULATOR_EXITED)) {
+            return refused;
+        }
+        String log;
+        try {
+            log = this.incus.instanceLogTail(handle, "qemu.log", EMULATOR_LOG_BYTES);
+        } catch (IOException unread) {
+            Blast.log("INCUS: the emulator log of", handle, "could not be read -", unread.getMessage());
+            return refused;
+        }
+        List<String> lines = log.lines().map(String::strip).filter(line -> !line.isEmpty())
+            .map(line -> line.length() > EMULATOR_LINE_CHARS ? line.substring(0, EMULATOR_LINE_CHARS) + "..." : line)
+            .toList();
+        if (lines.isEmpty()) {
+            return refused;
+        }
+        String last = String.join("\n", lines.subList(Math.max(0, lines.size() - EMULATOR_LINES), lines.size()));
+        return new MachineDidNotStart(handle, last, refused);
     }
 
     /**

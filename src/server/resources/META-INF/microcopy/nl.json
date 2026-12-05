@@ -23077,6 +23077,10 @@
     "text": "de server kon de machine niet maken uit het geimporteerde bestand, dat beschadigd of onvolledig kan zijn. Er bleef niets van achter op de server",
     "scope": "violations"
   },
+  "deploy_failed_machine_start": {
+    "text": "de server kon haar virtuele machine niet starten: de emulator stopte meteen",
+    "scope": "violations"
+  },
   "import_source_control_character": {
     "text": "Het bestandspad bevat een stuurteken, zoals een regeleinde, dus server '{$server}' wordt er niet naar gevraagd. Geef het bestand een pad zonder stuurteken.",
     "scope": "violations"

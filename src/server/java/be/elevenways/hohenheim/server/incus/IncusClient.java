@@ -597,6 +597,28 @@ public class IncusClient {
         throw new IOException("unreachable");
     }
 
+    /**
+     * The last {@code maxBytes} of one of the instance's own log files ({@code GET /1.0/instances/<name>/logs/<file>}),
+     * such as a virtual machine's {@code qemu.log}; its first line may be cut.
+     *
+     * AIDEV-NOTE: measured on Incus 7.3 (Daystrom, 2026-12-06): a VM whose emulator exits at start is refused only as
+     * "Failed to run: forkqemu ... exit status 1"; the emulator's own reason is in {@code qemu.log}, which the next
+     * start rewrites. The daemon answers a suffix {@code Range} with 206 (measured there too); a whole answer is cut to
+     * its tail here as well.
+     */
+    public @NonNull String instanceLogTail(@NonNull String name, @NonNull String file, int maxBytes)
+            throws IOException {
+        Http11.Raw raw = this.transport.exchange("GET", "/1.0/instances/" + name + "/logs/" + file, null,
+            Map.of("Range", "bytes=-" + maxBytes), DEFAULT_TIMEOUT_MS);
+        if (raw.status() < 200 || raw.status() >= 300) {
+            envelopeOf(raw);   // throws the typed refusal
+            throw new IOException("unreachable");
+        }
+        byte[] body = raw.body();
+        int from = Math.max(0, body.length - maxBytes);
+        return new String(body, from, body.length - from, StandardCharsets.UTF_8);
+    }
+
     // -- exec -----------------------------------------------------------------
 
     /** One finished exec run: the process's exit code and its captured output. */

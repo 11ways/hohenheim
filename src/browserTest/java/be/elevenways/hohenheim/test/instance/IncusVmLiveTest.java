@@ -1,5 +1,8 @@
 package be.elevenways.hohenheim.test.instance;
 
+import be.elevenways.hohenheim.HohenheimViolations;
+import be.elevenways.hohenheim.model.DeployTrigger;
+import be.elevenways.hohenheim.server.cms.WorkloadErrors;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
@@ -601,6 +604,62 @@ class IncusVmLiveTest {
         });
     }
 
+    /**
+     * A machine its emulator cannot run says why in the emulator's own words, where Incus says only "Failed to run:
+     * forkqemu ... exit status 1": in the start's refusal, which the tool answers with, and in the stored reason its
+     * page and read show. The device it cannot have is an operator's own {@code raw.qemu.conf}, which every converge
+     * keeps.
+     */
+    @Test
+    void aMachineItsEmulatorCannotRunSaysWhy() {
+        Db.run(datasource, () -> {
+            Row host = Models.get(HostModel.class).findByName(HOST);
+            InstanceService service = new InstanceService();
+            Row row = Models.get(InstanceModel.class).createEmptyRow();
+            row.set(InstanceModel.NAME, "d1-vm-no-start");
+            row.set(InstanceModel.KIND, "hohenheim:vm");
+            row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", VM_IMAGE, "memory_limit_mb", 512)));
+            row.set(InstanceModel.HOST_ID, host.get(HostModel.ID));
+            Models.get(InstanceModel.class).save(row);
+            int id = row.get(InstanceModel.ID);
+            String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
+            try {
+                // 1. Deployed and stopped: a machine that ran.
+                assertThat(service.deploy(id).state()).as("step 1: the VM runs").isEqualTo(ContainerState.RUNNING);
+                service.stop(id);
+
+                // 2. An operator gives it a device its emulator does not have, at the daemon, once the daemon's own
+                //    work on the stopped machine lets it be changed (measured: "busy running a start operation").
+                IncusClient incus = new HostService().incusClientFor(HOST);
+                Poll.until("the daemon takes the operator's device", Duration.ofMillis(120_000), POLL_INTERVAL,
+                    () -> withOperatorDevice(incus, handle));
+
+                // 3. Its start is refused in the emulator's own words, never as an unknown failure.
+                Throwable refused = catchThrowable(() -> service.start(id, DeployTrigger.MANUAL));
+                assertThat(refused).as("step 3: the start is refused").isInstanceOf(Violations.class);
+                Microcopy reason = (Microcopy) ((Violations) refused).all().get(0).message().args().get("reason");
+                assertThat(reason.key()).as("step 3: said as a machine that did not start")
+                    .isEqualTo("deploy_failed_machine_start");
+                assertThat(HohenheimViolations.reasonOf(refused)).as("step 3: the refusal's words, which a customer may"
+                        + " read, never the host's own lines").contains("could not start its virtual machine")
+                    .doesNotContain("d1-no-such-device");
+
+                // 4. The record keeps that reason, which its page and its read show after "It never got to run."
+                Row failed = Models.get(InstanceModel.class).findById(id);
+                assertThat((String) failed.get(InstanceModel.STATUS)).as("step 4: error")
+                    .isEqualTo(InstanceModel.STATUS_ERROR);
+                WorkloadErrors.Reading reading = WorkloadErrors.readingOf(failed, true);
+                assertThat(reading.technical()).as("step 4: a technical line").isNotNull();
+                assertThat(TenantConduits.operator().text(reading.technical())).as("step 4: the emulator's words")
+                    .contains("'d1-no-such-device' is not a valid device model name");
+                assertThat(WorkloadErrors.readingOf(failed, false).technical())
+                    .as("step 4: a delegated reader is given the sentence only").isNull();
+            } finally {
+                remote.forceDelete(handle);
+            }
+        });
+    }
+
     /** A small Linux live system booting to a root shell on its serial console, fetched straight. */
     private static final String LIVE_ISO_URL =
         "https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/alpine-virt-3.25.0-x86_64.iso";
@@ -860,6 +919,26 @@ class IncusVmLiveTest {
     private static String infoOf(String handle) {
         try {
             return remote.instanceInfoOrError(handle);
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    /** @return whether the daemon took a QEMU device of an unknown model into the machine's own configuration */
+    @SuppressWarnings("unchecked")
+    private static boolean withOperatorDevice(IncusClient incus, String handle) {
+        Map<String, Object> definition = new LinkedHashMap<>(instanceOf(incus, handle));
+        Map<String, Object> config = new LinkedHashMap<>((Map<String, Object>) definition.get("config"));
+        config.put("raw.qemu.conf", "[device \"d1_missing\"]\ndriver = \"d1-no-such-device\"\n");
+        definition.put("config", config);
+        try {
+            incus.updateInstance(handle, definition);
+            return true;
+        } catch (IncusClient.ApiException busy) {
+            if (busy.isBusy() || String.valueOf(busy.getMessage()).contains("Instance is busy running")) {
+                return false;
+            }
+            throw new RuntimeException(busy);
         } catch (IOException e) {
             throw new RuntimeException(e);
         }

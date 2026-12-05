@@ -723,8 +723,11 @@ public final class InstanceService {
         // Fence first, ledger second: a fenced-out loser must not park the
         // winner's claims. Whatever the previous deploy held is unverifiable
         // for a still-fenced controller: park, never delete.
+        // The host's own lines (an emulator's) go to the stored detail only, which an operator alone reads.
+        String hostLines = DeployFailure.hostLinesOf(failure);
+        String reason = HohenheimViolations.reasonOf(refused);
         stampGuardedError(resolved, InstanceOperationGuard.startFailureOf(failure),
-            HohenheimViolations.reasonOf(refused));
+            hostLines == null ? reason : reason + "\n" + hostLines);
         PortLedger.releaseOwner(InstanceModel.MODEL_ID, instanceId);
         return refused;
     }

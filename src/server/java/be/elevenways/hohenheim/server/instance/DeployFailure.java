@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
+import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.IncusMachineImport;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.hohenheim.server.security.IsolationUnenforceable;
@@ -82,6 +83,13 @@ public enum DeployFailure {
     /** The container stopped as it started: its exit code and its last lines say why ({@link #reasonOf}). */
     EXITED("deploy_failed_exited", failure -> failure instanceof DockerClient.ContainerExitedException),
 
+    /**
+     * The daemon could not start a virtual machine because its emulator exited. Its last lines say why, but are the
+     * host's own: only its stored detail carries them ({@link #hostLinesOf}), which an operator alone reads.
+     */
+    MACHINE_DID_NOT_START("deploy_failed_machine_start",
+        failure -> failure instanceof IncusInstanceRuntime.MachineDidNotStart),
+
     /** The daemon published the container elsewhere than the host port Hohenheim holds for it, so it was stopped. */
     PUBLICATION_MISMATCH("deploy_failed_publication",
         failure -> failure instanceof PortPublications.PublicationMismatch),
@@ -135,7 +143,8 @@ public enum DeployFailure {
 
     /**
      * Why a deploy failed, in words: its member's, filled with what the failure itself tells (an exited container's
-     * exit code and last lines). THE reason every sentence about a failed deploy names.
+     * exit code and last lines). THE reason every sentence about a failed deploy names; it never carries the host's
+     * own lines ({@link #hostLinesOf}), since its reader may be the workload's customer.
      *
      * @return the words, unresolved
      */
@@ -148,6 +157,21 @@ public enum DeployFailure {
             }
         }
         return words;
+    }
+
+    /**
+     * The host's own lines a failure carries (a virtual machine's emulator's last log lines), kept only in the stored
+     * detail of the workload's failure, which an operator alone reads (WorkloadErrors).
+     *
+     * @return the lines, null when it carries none
+     */
+    public static @Nullable String hostLinesOf(@NonNull Throwable failure) {
+        for (Throwable link : chainOf(failure)) {
+            if (link instanceof IncusInstanceRuntime.MachineDidNotStart machine) {
+                return machine.lastLines();
+            }
+        }
+        return null;
     }
 
     /**

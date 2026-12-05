@@ -23077,6 +23077,10 @@
     "text": "the server could not make the machine from its imported file, which may be damaged or incomplete. Nothing of it was left on the server",
     "scope": "violations"
   },
+  "deploy_failed_machine_start": {
+    "text": "the server could not start its virtual machine: the emulator stopped at once",
+    "scope": "violations"
+  },
   "import_source_control_character": {
     "text": "The file path holds a control character, such as a line break, so server '{$server}' is not asked for it. Name the file by a path without one.",
     "scope": "violations"
