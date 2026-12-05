@@ -1,12 +1,20 @@
 package be.elevenways.hohenheim.test.instance;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
+import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.AttentionItem;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.instance.StartOrder;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.cms.InstanceParts;
+import be.elevenways.hohenheim.server.instance.ServerStarts;
+import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.cms.server.panel.PartsWrites;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.hohenheim.server.cms.InstanceAttention;
@@ -33,7 +41,9 @@ import org.junit.jupiter.api.Test;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -483,6 +493,216 @@ class InstanceStatusReconcileTest {
             assertThat(new ReconcileInstanceStatus().schedules()).extracting(ScheduleDeclaration::kind)
                 .as("step 6: THE ASSERTION, it fires at boot").contains(ScheduleKind.BOOT_AND_CRON);
         });
+    }
+
+    /**
+     * A server that started again brings its apps back in their start order, the Proxmox "start order" and "startup
+     * delay": the lowest first, each one's wait held before the next, every app without an order after them, an app
+     * its operator stopped left stopped, and a guest its daemon left to Hohenheim brought back whatever its crash
+     * policy and role. The decision to bring one back outlives the lane that holds it: until its turn the record keeps
+     * claiming its workload, so an interrupted lane (a stopping Hohenheim) loses nothing and the next sweep goes on
+     * from where it was, starting nothing twice. Saving away the last order gives the daemon its own start back.
+     */
+    @Test
+    void aStartedServerBringsItsAppsBackInTheirStartOrder() {
+        Db.run(datasource, () -> {
+            InstanceService service = new InstanceService();
+            String server = HostModel.nameOf(hostId);
+            FakeNativeDaemons.START_POLICIES.clear();
+            int first = startRecord("order-first", 1, 30, InstanceModel.CRASH_RESTART);
+            int second = startRecord("order-second", 2, 20, InstanceModel.CRASH_RESTART);
+            int left = startRecord("order-left", 3, null, InstanceModel.CRASH_NONE);
+            int loose = startRecord("order-loose", null, null, InstanceModel.CRASH_RESTART);
+            int candidate = startRecord("order-candidate", null, null, InstanceModel.CRASH_NONE);
+            int stopped = startRecord("order-stopped", 0, null, InstanceModel.CRASH_RESTART);
+            int crashed = startRecord("order-crashed", null, null, InstanceModel.CRASH_NONE);
+            List<Integer> mine = List.of(first, second, left, loose, candidate, stopped, crashed);
+            for (int id : mine) {
+                service.deploy(id);
+            }
+            service.stop(stopped);
+            // A release candidate (the role its crash policy never restarts) the daemon left to Hohenheim too.
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(candidate))
+                .assign(InstanceModel.RUNTIME_ROLE, InstanceModel.ROLE_CANDIDATE).updateAll();
+
+            // 1. Apps with an order run there, so every guest was made telling its daemon, in the create itself, to
+            //    leave its start to Hohenheim.
+            for (int id : mine) {
+                assertThat(FakeNativeDaemons.CONTROLLER_STARTS.get(FakeNativeDaemons.handleOf(id)))
+                    .as("step 1: app %s leaves its start to Hohenheim", id).isTrue();
+            }
+
+            // 2. The server went down and came back: every app is stopped, the ones with crash policy none among them
+            //    (and the candidate) stopped by their server as an Incus guest left to Hohenheim is. The sweep starts
+            //    the first in order and then holds its 30 s: nothing else has started, every app it will bring back
+            //    is DUE and still claims its workload (nothing of it written), the app ordered 0 stays down as its
+            //    operator left it, and the crash of an app with policy none is an error at once, as before.
+            FakeNativeDaemons.STARTS.clear();
+            for (int id : List.of(first, second, left, loose, candidate, crashed)) {
+                FakeNativeDaemons.daemonOf(hostId).get(FakeNativeDaemons.handleOf(id)).running = false;
+            }
+            FakeNativeDaemons.STOPPED_BY_SERVER.add(FakeNativeDaemons.handleOf(left));
+            FakeNativeDaemons.STOPPED_BY_SERVER.add(FakeNativeDaemons.handleOf(candidate));
+            List<Integer> due = List.of(second, left, loose, candidate);
+            try {
+                List<InstanceStatusReconciler.Outcome> swept = new InstanceStatusReconciler().sweep();
+                Poll.until("the first app in order started", Duration.ofSeconds(15), Poll.DEFAULT_INTERVAL,
+                    () -> startsOf(mine).contains(FakeNativeDaemons.handleOf(first)));
+                assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(1)))
+                    .as("step 2: the start order is still waiting").isFalse();
+                assertThat(startsOf(mine)).as("step 2: only the first started, its wait holds the rest")
+                    .containsExactly(FakeNativeDaemons.handleOf(first));
+                assertThat(verdictsOf(swept, due)).as("step 2: the rest is due in its order")
+                    .containsOnly(Verdict.DUE);
+                for (int id : due) {
+                    assertThat(statusOf(id)).as("step 2: app %s still claims its workload", id)
+                        .isEqualTo(InstanceModel.STATUS_RUNNING);
+                }
+                assertThat(statusOf(crashed)).as("step 2: a crash under policy none is an error")
+                    .isEqualTo(InstanceModel.STATUS_ERROR);
+
+                // 3. Another sweep while the lane waits hands nothing to a second lane: the same apps are due and
+                //    nothing more starts.
+                assertThat(verdictsOf(new InstanceStatusReconciler().sweep(), due))
+                    .as("step 3: still due, held by the waiting lane").containsOnly(Verdict.DUE);
+                assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(1)))
+                    .as("step 3: one lane, still waiting").isFalse();
+                assertThat(startsOf(mine)).as("step 3: nothing started twice or early")
+                    .containsExactly(FakeNativeDaemons.handleOf(first));
+
+                // 4. The lane is interrupted while it waits, as a stopping Hohenheim interrupts it: nothing is lost,
+                //    every app after it still claims its workload, and this process holds none of them any more, as a
+                //    restarted one holds none.
+                interruptTheStartOrder();
+                assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(15)))
+                    .as("step 4: the lane ended").isTrue();
+                assertThat(startsOf(mine)).as("step 4: nothing more started")
+                    .containsExactly(FakeNativeDaemons.handleOf(first));
+                for (int id : due) {
+                    assertThat(statusOf(id)).as("step 4: app %s still claims its workload", id)
+                        .isEqualTo(InstanceModel.STATUS_RUNNING);
+                }
+
+                // 5. The next sweep (a restarted Hohenheim's first) goes on from where it was: the first runs and is
+                //    confirmed, never started again; the second starts and holds its 20 s; then the guest its server
+                //    stopped (policy none, order 3), then the unordered app and the candidate together.
+                new InstanceStatusReconciler().sweep();
+                Poll.until("the second app in order started", Duration.ofSeconds(15), Poll.DEFAULT_INTERVAL,
+                    () -> startsOf(mine).contains(FakeNativeDaemons.handleOf(second)));
+                assertThat(startsOf(mine)).as("step 5: the second holds its wait")
+                    .containsExactly(FakeNativeDaemons.handleOf(first), FakeNativeDaemons.handleOf(second));
+                Now.setOffset(Duration.ofSeconds(21));
+                assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(15)))
+                    .as("step 5: the start order ran to its end").isTrue();
+            } finally {
+                Now.setOffset(Duration.ZERO);
+                FakeNativeDaemons.STOPPED_BY_SERVER.clear();
+            }
+            List<String> starts = startsOf(mine);
+            assertThat(starts.subList(0, 3)).as("step 5: lowest order first, each once")
+                .containsExactly(FakeNativeDaemons.handleOf(first), FakeNativeDaemons.handleOf(second),
+                    FakeNativeDaemons.handleOf(left));
+            assertThat(starts.subList(3, starts.size())).as("step 5: the unordered apps last, each once")
+                .containsExactlyInAnyOrder(FakeNativeDaemons.handleOf(loose), FakeNativeDaemons.handleOf(candidate));
+            for (int id : List.of(first, second, left, loose, candidate)) {
+                assertThat(statusOf(id)).as("step 5: app %s runs again", id).isEqualTo(InstanceModel.STATUS_RUNNING);
+            }
+            assertThat(statusOf(stopped)).as("step 5: the app its operator stopped stays stopped")
+                .isEqualTo(InstanceModel.STATUS_STOPPED);
+            assertThat(statusOf(crashed)).as("step 5: the crashed app stays in error")
+                .isEqualTo(InstanceModel.STATUS_ERROR);
+
+            // 6. Whether a server orders its starts is read in the same statements whatever its number of apps, a
+            //    release-shaped app read through the app above it included.
+            DatasourceProbe probe = DatasourceProbe.on(datasource);
+            List<DatasourceProbe.Statements> reads = new ArrayList<>();
+            releaseOf("order-release-a", first);
+            reads.add(probe.statementsOf(() -> ServerStarts.ordersStarts(hostId)));
+            startRecord("order-more-a", null, null, InstanceModel.CRASH_NONE);
+            int moreOrdered = startRecord("order-more-b", 4, null, InstanceModel.CRASH_NONE);
+            releaseOf("order-release-b", second);
+            reads.add(probe.statementsOf(() -> ServerStarts.ordersStarts(hostId)));
+            reads.get(0).requireFlat(reads.get(1), "step 6: flat as apps grow");
+
+            // 7. Every order saved away, the last one through the admin form: the daemon starts its guests again.
+            for (int id : List.of(first, second, left, moreOrdered)) {
+                Row row = Models.get(InstanceModel.class).findById(id);
+                Map<String, Object> settings = new LinkedHashMap<>(InstanceModel.settingsOf(row));
+                settings.remove(StartOrder.ORDER);
+                row.set(InstanceModel.SETTINGS, settings);
+                Models.get(InstanceModel.class).save(row);
+            }
+            Row last = Models.get(InstanceModel.class).findById(stopped);
+            Map<String, Object> cleared = new LinkedHashMap<>(InstanceModel.settingsOf(last));
+            cleared.put(StartOrder.ORDER, null);
+            Models.get(InstanceModel.class).getResolvedDatasource().withTransaction(transaction ->
+                PartsWrites.updateRow(InstanceParts.admin(), last, Map.of(InstanceModel.SETTINGS.getName(), cleared),
+                    AccessContext.anonymous()));
+            assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(15))).as("step 7: applied").isTrue();
+            assertThat(ServerStarts.ordersStarts(hostId)).as("step 7: no app there has an order").isFalse();
+            assertThat(FakeNativeDaemons.START_POLICIES).as("step 7: the daemon was given its own start back")
+                .last().isEqualTo(server + ": false");
+        });
+    }
+
+    /** A workload made for {@code ownerId}, as an application's running release is: it comes back by the owner's. */
+    private static void releaseOf(String name, int ownerId) {
+        int id = BackupLaneFixture.instanceRecord(name, hostId);
+        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(id))
+            .assign(InstanceModel.GENERATED_FOR_MODEL, InstanceModel.MODEL_ID.toString())
+            .assign(InstanceModel.GENERATED_FOR_ID, ownerId).updateAll();
+    }
+
+    /** @return the verdicts a sweep gave these records */
+    private static List<Verdict> verdictsOf(List<InstanceStatusReconciler.Outcome> outcomes, List<Integer> ids) {
+        List<Verdict> verdicts = new ArrayList<>();
+        for (InstanceStatusReconciler.Outcome outcome : outcomes) {
+            if (ids.contains(outcome.instanceId())) {
+                verdicts.add(outcome.verdict());
+            }
+        }
+        assertThat(verdicts).as("the sweep visited every one of " + ids).hasSize(ids.size());
+        return verdicts;
+    }
+
+    /** Interrupts the lane holding a server's ordered start, as a stopping runtime interrupts its background work. */
+    private static void interruptTheStartOrder() {
+        Thread lane = Poll.value("the lane of the ordered start", Duration.ofSeconds(5), Poll.DEFAULT_INTERVAL, () -> {
+            for (Map.Entry<Thread, StackTraceElement[]> thread : Thread.getAllStackTraces().entrySet()) {
+                for (StackTraceElement frame : thread.getValue()) {
+                    if (frame.getClassName().equals(ServerStarts.class.getName())
+                            && frame.getMethodName().equals("startInOrder")) {
+                        return thread.getKey();
+                    }
+                }
+            }
+            return null;
+        });
+        lane.interrupt();
+    }
+
+    /** An app on the fake server with this start order, wait and crash policy. */
+    private static int startRecord(String name, Integer order, Integer waitSeconds, String crashPolicy) {
+        int id = BackupLaneFixture.instanceRecord(name, hostId);
+        Row row = Models.get(InstanceModel.class).findById(id);
+        Map<String, Object> settings = new LinkedHashMap<>(InstanceModel.settingsOf(row));
+        settings.put(StartOrder.ORDER, order);
+        settings.put(StartOrder.WAIT, waitSeconds);
+        row.set(InstanceModel.SETTINGS, settings);
+        row.set(InstanceModel.CRASH_POLICY, crashPolicy);
+        Models.get(InstanceModel.class).save(row);
+        return id;
+    }
+
+    /** @return the starts the fake daemon took of these apps, in order */
+    private static List<String> startsOf(List<Integer> ids) {
+        List<String> handles = new ArrayList<>();
+        for (int id : ids) {
+            handles.add(FakeNativeDaemons.handleOf(id));
+        }
+        List<String> starts = new ArrayList<>(FakeNativeDaemons.STARTS);
+        starts.retainAll(handles);
+        return starts;
     }
 
     /**

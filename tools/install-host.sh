@@ -551,7 +551,7 @@ TO_INSTALL="$BASE_MISSING"
 [ -n "$JAVA_BIN" ] || TO_INSTALL="$TO_INSTALL temurin-$JAVA_MAJOR-jre"
 [ "$DOCKER_MISSING" = "no" ] || TO_INSTALL="$TO_INSTALL docker-ce"
 [ "$BTRFS_MISSING" = "no" ] || TO_INSTALL="$TO_INSTALL btrfs-progs"
-[ "$INCUS_MISSING" = "no" ] || TO_INSTALL="$TO_INSTALL incus"
+[ "$INCUS_MISSING" = "no" ] || TO_INSTALL="$TO_INSTALL incus swtpm"
 [ "$XFS_MISSING" = "no" ] || TO_INSTALL="$TO_INSTALL xfsprogs"
 [ "$POOL_MISSING" = "no" ] || TO_INSTALL="$TO_INSTALL mdadm gdisk lvm2 btrfs-progs udev"
 
@@ -781,6 +781,12 @@ Signed-By: /etc/apt/keyrings/zabbly.asc
         run apt-get update -qq
         run apt-get install -y -qq incus
         INCUS_CHANGED="yes"
+    fi
+    # A virtual machine's TPM is emulated by swtpm, one per guest that has one, which Incus runs; Debian ships it.
+    if command -v swtpm >/dev/null 2>&1; then
+        skip "swtpm already installed"
+    else
+        run apt-get install -y -qq swtpm
     fi
     if [ "$BTRFS_MISSING" = "yes" ] && ! command -v btrfs >/dev/null 2>&1; then
         run apt-get install -y -qq btrfs-progs

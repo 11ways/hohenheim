@@ -108,6 +108,8 @@ public final class StackParts {
             .add(StackModel.REGISTRY_USER)
             .add(StackModel.REGISTRY_PASSWORD)
             .add(StackModel.DESCRIPTION)
+            .add(StackModel.START_ORDER)
+            .add(StackModel.START_WAIT)
             .build();
         TableSpec<Row> table = TableSpec.<Row>builder()
             // The name becomes network/container/volume name segments, so it is copied often.

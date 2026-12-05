@@ -55,6 +55,12 @@ public final class InstanceKindFields {
     public static final String CPU_LIMIT = "cpu_limit";
 
     /**
+     * The swap in MiB a container may use beyond its memory limit; 0 forbids swap, absent leaves its runtime's own
+     * default (on Docker as much swap as its memory limit, on Incus none while a memory limit is set).
+     */
+    public static final String SWAP_LIMIT_MB = "swap_limit_mb";
+
+    /**
      * Whether the app opens on its Play page: its console with the address players type and its live gauges.
      *
      * AIDEV-NOTE: a template declares it in its settings baseline, so every app made from it does; absent or anything
@@ -124,6 +130,13 @@ public final class InstanceKindFields {
         return IntegerField.builder().name(MEMORY_RESERVED_MB)
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("memory_reserved"))
             .help(HohenheimMicrocopy.HELP.of("memory_reserved")).byteSize(ByteUnit.MEGABYTE).build();
+    }
+
+    /** @return the swap a container may use beyond its memory, empty by default ({@link #SWAP_LIMIT_MB}) */
+    public static @NonNull IntegerField swapLimit() {
+        return IntegerField.builder().name(SWAP_LIMIT_MB)
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of(SWAP_LIMIT_MB))
+            .help(HohenheimMicrocopy.HELP.of(SWAP_LIMIT_MB)).byteSize(ByteUnit.MEGABYTE).build();
     }
 
     public static @NonNull DoubleField cpuLimit() {

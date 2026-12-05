@@ -14,6 +14,11 @@ import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.host.StorageNeed;
+import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.ServerProgram;
+import be.elevenways.hohenheim.server.host.ServerPrograms;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.protoblast.common.annotation.BlastDiscoverable;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -561,6 +566,42 @@ public interface InstanceKindHandler extends InstanceKindInfo {
      */
     default @Nullable Object restartBound(@NonNull Map<String, Object> settings) {
         return null;
+    }
+
+    /**
+     * A program a setting of this kind runs on the workload's server, and what cannot happen without it.
+     *
+     * @param consequence the words after "so" when it is missing: "this machine cannot have a TPM"
+     */
+    record ProgramNeed(@NonNull ServerProgram program, @NonNull Microcopy consequence) {
+    }
+
+    /** @return the programs {@code settings} make the server run for this workload; none by default */
+    default @NonNull List<ProgramNeed> programsNeeded(@NonNull Map<String, Object> settings) {
+        return List.of();
+    }
+
+    /**
+     * Refuse a server whose shell says a program the settings need is not installed; a server whose shell does not
+     * answer refuses nothing here, and its deploy fails its own way.
+     *
+     * @throws Violations in the words of a missing program ({@link ServerPrograms#missingWords})
+     */
+    static void requireProgramsOn(@NonNull String serverName, @NonNull List<ProgramNeed> needs) {
+        if (needs.isEmpty()) {
+            return;
+        }
+        Row server = Models.get(HostModel.class).findByName(serverName);
+        if (server == null) {
+            return;
+        }
+        HostShell shell = HostShell.forHost(server);
+        for (ProgramNeed need : needs) {
+            if (ServerPrograms.missing(shell, need.program())) {
+                throw Violations.ofForm(ServerPrograms.missingWords(need.program(), ServerPrograms.nameOf(server),
+                    need.consequence()));
+            }
+        }
     }
 
     /**

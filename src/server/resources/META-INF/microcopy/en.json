@@ -13284,7 +13284,7 @@
     "scope": "form_section"
   },
   "limits_description": {
-    "text": "A new maximum memory or CPU limit applies when you save. On a Docker host the app restarts and is briefly down; on an Incus host it changes in place. A new reserved memory changes what its host books at once and restarts nothing; a running app on a Docker host gets it at its next deploy or restart.",
+    "text": "A new maximum memory, swap or CPU limit applies when you save. On a Docker host the app restarts and is briefly down; on an Incus host it changes in place. A new reserved memory changes what its host books at once and restarts nothing; a running app on a Docker host gets it at its next deploy or restart.",
     "scope": "form_section"
   },
   "deployment": {
@@ -23879,5 +23879,28 @@
   "git_connection_renew_not_holder": {"text": "{$server} never handed Git connection {$code} to this server, so it does not hand it again", "scope": "violations"},
   "git_connection_deleted_at_home": {"text": "Git connection {$name} ({$code}) was deleted on {$server}, so nothing builds from it here any more; give this app another connection", "scope": "violations"},
   "used_on_column": {"text": "Used on", "scope": "git_provider"},
-  "used_on": {"text": "Used on: {$servers}", "scope": "git_provider"}
+  "used_on": {"text": "Used on: {$servers}", "scope": "git_provider"},
+  "start_order": [
+    {"scope": "hohenheim_field", "text": "Start order"},
+    {"scope": "help", "text": "Where this app comes back after its server started, like a Proxmox guest's start order: a lower number starts first, apps with the same number one after another, and an app without one after every app that has one. Saving it restarts nothing; it counts the next time the server starts."}
+  ],
+  "start_wait_seconds": [
+    {"scope": "hohenheim_field", "text": "Wait before the next"},
+    {"scope": "help", "text": "How long to wait after this app came up before the next app in the start order starts, like a Proxmox guest's startup delay. Empty waits nothing. Saving it restarts nothing."}
+  ],
+  "swap_limit_mb": [
+    {"scope": "hohenheim_field", "text": "Swap"},
+    {"scope": "help", "text": "How much swap this container may use beyond its maximum memory, like a Proxmox container's swap; it needs a maximum memory. 0 allows none. Empty keeps what its server does by default: a Docker container may swap as much as its memory limit, a system container none. A system container takes a change at once; a running Docker container is made anew and is briefly down."}
+  ],
+  "tpm": [
+    {"scope": "hohenheim_field", "text": "TPM"},
+    {"scope": "help", "text": "Gives the machine a TPM 2.0, which Windows 11 asks for. What the machine stores in it stays across restarts, backups and copies, and a copy carries the same TPM. Turning it on or off on a running machine restarts it; turning it off erases what the machine stored in it. Its server needs swtpm, which the installer of this build installs."}
+  ],
+  "server_start": {"text": "When the server starts", "scope": "form_section"},
+  "server_start_description": {"text": "These count the next time the server starts; saving them restarts nothing.", "scope": "form_section"},
+  "so_tpm": {"text": "no virtual machine there can have a TPM", "scope": "host_program"},
+  "use_guest_tpm": {"text": "a virtual machine's TPM", "scope": "host_program"},
+  "refused_guest_tpm": {"text": "Its virtual machines with a TPM do not start", "scope": "host_program"},
+  "swap_without_memory_limit": {"text": "Swap needs a maximum memory: without one neither Docker nor Incus holds the container to it. Set a maximum memory, or leave Swap empty", "scope": "violations"},
+  "swap_below_zero": {"text": "Swap cannot be below 0; 0 allows no swap at all", "scope": "violations"}
 }

@@ -38,25 +38,33 @@ import java.util.Objects;
  * the Docker runtime does not, so a spec carrying {@code rootDiskGb} is refused by name.
  * Do not add a memoryMb-style {@code diskGb} member here to make the sentence true.
  */
-public record ResourceLimits(@Nullable Integer memoryMb, @Nullable Double cpus, @Nullable Integer reservedMb) {
+public record ResourceLimits(@Nullable Integer memoryMb, @Nullable Double cpus, @Nullable Integer reservedMb,
+                             @Nullable Integer swapMb) {
 
-    private static final ResourceLimits NONE = new ResourceLimits(null, null, null);
+    private static final ResourceLimits NONE = new ResourceLimits(null, null, null, null);
 
     public static ResourceLimits none() {
         return NONE;
     }
 
-    /** The caps alone, reserving the whole memory cap. */
+    /** The caps alone, reserving the whole memory cap and leaving swap to the runtime. */
     public static ResourceLimits of(@Nullable Integer memoryMb, @Nullable Double cpus) {
-        return new ResourceLimits(memoryMb, cpus, null);
+        return new ResourceLimits(memoryMb, cpus, null, null);
     }
 
-    /** Read the memory cap, CPU and memory reservation settings ({@link InstanceKindFields}). */
+    /** Read the memory cap, CPU, memory reservation and swap settings ({@link InstanceKindFields}). */
     public static ResourceLimits fromSettings(Map<String, Object> settings) {
         return new ResourceLimits(
             RawValues.positiveInt(settings.get(InstanceKindFields.MEMORY_LIMIT_MB)),
             RawValues.parsedDouble(settings.get(InstanceKindFields.CPU_LIMIT)),
-            RawValues.positiveInt(settings.get(InstanceKindFields.MEMORY_RESERVED_MB)));
+            RawValues.positiveInt(settings.get(InstanceKindFields.MEMORY_RESERVED_MB)),
+            swapOf(settings));
+    }
+
+    /** @return the declared swap in MB, 0 for none, null for none declared (the runtime's own default) */
+    private static @Nullable Integer swapOf(@NonNull Map<String, Object> settings) {
+        Integer swap = RawValues.parsedInt(settings.get(InstanceKindFields.SWAP_LIMIT_MB));
+        return swap == null ? null : Math.max(swap, 0);
     }
 
     /**
@@ -79,7 +87,8 @@ public record ResourceLimits(@Nullable Integer memoryMb, @Nullable Double cpus, 
             Objects.requireNonNullElse(RawValues.positiveInt(settings.get(InstanceKindFields.MEMORY_LIMIT_MB)),
                 defaultMemoryMb),
             RawValues.parsedDouble(settings.get(InstanceKindFields.CPU_LIMIT)),
-            RawValues.positiveInt(settings.get(InstanceKindFields.MEMORY_RESERVED_MB)));
+            RawValues.positiveInt(settings.get(InstanceKindFields.MEMORY_RESERVED_MB)),
+            swapOf(settings));
     }
 
     /**
@@ -125,6 +134,12 @@ public record ResourceLimits(@Nullable Integer memoryMb, @Nullable Double cpus, 
             hostConfig.put("Memory", ByteUnit.MEGABYTE.bytes(memoryMb));
             if (this.bookedMemoryMb() < memoryMb) {
                 hostConfig.put("MemoryReservation", ByteUnit.MEGABYTE.bytes(this.bookedMemoryMb()));
+            }
+            // AIDEV-NOTE: Docker's MemorySwap is memory PLUS swap; unset, the daemon allows as much swap as the memory
+            // cap (measured on daystrom 2026-12-05: -m 64m alone wrote memory.swap.max 67108864), so a declared 0 is
+            // the cap itself (swap.max 0) and only a declared amount is written. Without a cap Docker refuses it.
+            if (swapMb != null) {
+                hostConfig.put("MemorySwap", ByteUnit.MEGABYTE.bytes(memoryMb) + ByteUnit.MEGABYTE.bytes(swapMb));
             }
         }
         if (cpus != null && cpus > 0) {

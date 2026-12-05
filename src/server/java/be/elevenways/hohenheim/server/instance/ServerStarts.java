@@ -1,0 +1,354 @@
+package be.elevenways.hohenheim.server.instance;
+
+import be.elevenways.hohenheim.instance.StartOrder;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.StackModel;
+import be.elevenways.hohenheim.model.StackServiceModel;
+import be.elevenways.hohenheim.server.HandlerSupport;
+import be.elevenways.hohenheim.server.stack.StackRuntime;
+import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.protoblast.common.time.Pace;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.io.IOException;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * THE order in which the apps of one server come back after it started: those with a start order one after another,
+ * lowest first, each one's wait held after it came up, then every app without one, together, as before.
+ *
+ * AIDEV-NOTE: Hohenheim is the one starter. A Docker container is made with no restart policy, so only its crash
+ * policy brings it back (InstanceStatusReconciler). An Incus daemon starts every guest that ran when it went down by
+ * itself at its own start (measured on Incus 7.7 in a pxa- container on daystrom 2026-12-05: boot.autostart unset
+ * comes back), and its own order keys do not keep an unordered guest last (boot.autostart.priority 10 and 5 with a
+ * delay of 5 s started the unset guest 0.35 s BEFORE the priority-10 one, twice), so on a server where any app has an
+ * order every guest of this controller is made telling the daemon to leave its start to Hohenheim (boot.autostart
+ * false, InstanceSpec.controllerStarts), and the sweep brings back what the daemon stopped by going down
+ * (InstanceRuntime.stoppedByItsServer) whatever its crash policy, as the daemon would have. A server where no app has
+ * an order keeps the daemon's own start: nothing changes for it until an operator sets an order.
+ *
+ * AIDEV-NOTE: the decision to bring an app back outlives the process that took it. On a server that orders starts the
+ * sweep WRITES NOTHING for an app it will bring back (InstanceStatusReconciler, Verdict.DUE): the record keeps claiming
+ * its workload, so a later sweep (a Hohenheim restart, an interrupted lane) finds it again, and {@link #HELD} keeps
+ * this process from handing one record to two lanes. Its correction (status, history line, address handlers) is
+ * written at its own turn, under its claim, right before its bring-back on the same claim.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+public final class ServerStarts {
+
+    /** The records a lane of this process holds until their turn ended, so a sweep never hands one to two lanes. */
+    private static final Set<Integer> HELD = ConcurrentHashMap.newKeySet();
+
+    /** The servers a lane of this process brings back right now: one lane per server, so its order holds. */
+    private static final Set<Integer> LANES = ConcurrentHashMap.newKeySet();
+
+    private ServerStarts() {
+    }
+
+    /** @return whether a lane of this process holds the record until its turn ended */
+    static boolean holds(int instanceId) {
+        return HELD.contains(instanceId);
+    }
+
+    /** One app a sweep decided to bring back on a server that orders starts, nothing of it written yet. */
+    public record Due(int instanceId, int serverId, @NonNull String name, @NonNull Row record) {
+    }
+
+    /** Where one due app comes back, and the stack its workload is a service of. */
+    private record Placed(@NonNull Due due, StartOrder.@NonNull Place place, @Nullable Integer stackId,
+                          @Nullable Integer serviceId) {
+    }
+
+    /** Where a record comes back, and the stack and service a stack service's workload belongs to. */
+    private record Where(StartOrder.@NonNull Place place, @Nullable Integer stackId, @Nullable Integer serviceId) {
+    }
+
+    /** Ordered ones by their order and group, then by record. */
+    private static final Comparator<Placed> STARTS_FIRST = Comparator
+        .comparing(Placed::place, StartOrder.STARTS_FIRST).thenComparingInt(placed -> placed.due().instanceId());
+
+    /** Whether a server orders its starts, read once per server for one sweep. */
+    static final class Orders {
+
+        private final Map<Integer, Boolean> known = new HashMap<>();
+
+        /** @return whether any live app of the server comes back in a declared order */
+        boolean of(int serverId) {
+            return this.known.computeIfAbsent(serverId, ServerStarts::ordersStarts);
+        }
+    }
+
+    /**
+     * Bring back every due app, per server in its order: the ordered ones on one background lane that holds each
+     * one's wait, then the unordered ones together. A record another lane of this process holds is left to it, and so
+     * is a server whose lane still runs: what is due there now is not written, and the sweep after that lane ended
+     * brings it back, so one server's apps never run in two lanes beside each other's order.
+     */
+    static void start(@NonNull InstanceStatusReconciler reconciler, @NonNull List<Due> due) {
+        Map<Integer, List<Due>> dueByServer = new LinkedHashMap<>();
+        for (Due one : due) {
+            dueByServer.computeIfAbsent(one.serverId(), server -> new ArrayList<>()).add(one);
+        }
+        for (Map.Entry<Integer, List<Due>> server : dueByServer.entrySet()) {
+            if (!LANES.add(server.getKey())) {
+                continue;
+            }
+            List<Due> taken = new ArrayList<>();
+            try {
+                for (Due one : server.getValue()) {
+                    if (HELD.add(one.instanceId())) {
+                        taken.add(one);
+                    }
+                }
+                List<Placed> ordered = new ArrayList<>();
+                List<Placed> unordered = new ArrayList<>();
+                List<Row> records = new ArrayList<>();
+                taken.forEach(one -> records.add(one.record()));
+                List<Where> places = wheresOf(records);
+                for (int index = 0; index < taken.size(); index++) {
+                    Where where = places.get(index);
+                    Placed one = new Placed(taken.get(index), where.place(), where.stackId(), where.serviceId());
+                    (one.place().ordered() ? ordered : unordered).add(one);
+                }
+                ordered.sort(STARTS_FIRST);
+                int serverId = server.getKey();
+                HandlerSupport.inBackground(() -> {
+                    try {
+                        startInOrder(reconciler, ordered, unordered);
+                    } finally {
+                        LANES.remove(serverId);
+                    }
+                });
+            } catch (RuntimeException refused) {
+                // A lane that never started holds nothing: every record still claims its workload for the next sweep.
+                taken.forEach(one -> HELD.remove(one.instanceId()));
+                LANES.remove(server.getKey());
+                Blast.log("SERVER START: the start order of server", server.getKey(), "did not start -",
+                    refused.getMessage(), "- its apps still claim to run, so the next sweep brings them back");
+            }
+        }
+    }
+
+    /** The ordered apps one group after another, each group's wait after it, then the unordered ones together. */
+    private static void startInOrder(@NonNull InstanceStatusReconciler reconciler, @NonNull List<Placed> ordered,
+                                     @NonNull List<Placed> unordered) {
+        Set<Integer> pending = new LinkedHashSet<>();
+        ordered.forEach(one -> pending.add(one.due().instanceId()));
+        unordered.forEach(one -> pending.add(one.due().instanceId()));
+        try {
+            int index = 0;
+            while (index < ordered.size()) {
+                int end = index + 1;
+                while (end < ordered.size()
+                        && ordered.get(end).place().group().equals(ordered.get(index).place().group())) {
+                    end++;
+                }
+                List<Placed> group = ordered.subList(index, end);
+                takeTurns(reconciler, group, pending);
+                if (Thread.currentThread().isInterrupted()) {
+                    // Stopped inside a stack's dependency wait: what it did not hand over is left to the next sweep.
+                    throw new InterruptedException();
+                }
+                index = end;
+                int wait = group.get(group.size() - 1).place().waitSeconds();
+                if (wait > 0) {
+                    Pace.sleep(Duration.ofSeconds(wait));
+                }
+            }
+            for (Placed one : unordered) {
+                int id = one.due().instanceId();
+                HandlerSupport.inBackground(() -> {
+                    try {
+                        reconciler.takeTurn(id, null);
+                    } finally {
+                        HELD.remove(id);
+                    }
+                });
+                pending.remove(id);
+            }
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+            Blast.log("SERVER START: stopped while waiting; the", pending.size(), "apps after it still claim to run,"
+                + " so the next sweep brings them back in order");
+        } catch (RuntimeException failed) {
+            Blast.log("SERVER START: the ordered start ended -", failed.getMessage(), "- the", pending.size(),
+                "apps after it still claim to run, so the next sweep brings them back in order");
+        } finally {
+            // Nothing a lane did not take its turn for is lost: those records were never corrected, the next sweep
+            // finds them claiming their workload again.
+            HELD.removeAll(pending);
+        }
+    }
+
+    /**
+     * One group's turns: a stack's services in the order its own deploy starts them, through the stack's one home of
+     * that order (StackRuntime), any other app alone.
+     */
+    private static void takeTurns(@NonNull InstanceStatusReconciler reconciler, @NonNull List<Placed> group,
+                                  @NonNull Set<Integer> pending) {
+        Integer stackId = group.get(0).stackId();
+        if (stackId == null) {
+            for (Placed one : group) {
+                turn(reconciler, one.due().instanceId(), null, pending);
+            }
+            return;
+        }
+        Map<Integer, Integer> byService = new LinkedHashMap<>();
+        for (Placed one : group) {
+            byService.put(one.serviceId(), one.due().instanceId());
+        }
+        StackRuntime.get().inDependencyOrder(stackId, byService.keySet(),
+            (serviceId, held) -> turn(reconciler, byService.get(serviceId),
+                held == null ? null : new IllegalStateException(held.getMessage(), held), pending));
+    }
+
+    /** One app's turn, after which this process holds it no longer. */
+    private static void turn(@NonNull InstanceStatusReconciler reconciler, int instanceId,
+                             @Nullable RuntimeException keptDown, @NonNull Set<Integer> pending) {
+        try {
+            reconciler.takeTurn(instanceId, keptDown);
+        } catch (RuntimeException failed) {
+            Blast.log("SERVER START: the turn of instance", instanceId, "failed -", failed.getMessage());
+        } finally {
+            pending.remove(instanceId);
+            HELD.remove(instanceId);
+        }
+    }
+
+    /** @return whether any live app of the server comes back in a declared order, in at most four statements */
+    public static boolean ordersStarts(int serverId) {
+        List<Row> live = new ArrayList<>();
+        for (Row instance : Models.get(InstanceModel.class).find()
+                .where(InstanceModel.HOST_ID.eq(serverId)).all()) {
+            if (!InstanceModel.SOFT_DELETE.isTrashed(instance)) {
+                live.add(instance);
+            }
+        }
+        for (Where where : wheresOf(live)) {
+            if (where.place().ordered()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** @return where the record comes back ({@link #wheresOf}) */
+    public static StartOrder.@NonNull Place placeOf(@NonNull Row instance) {
+        return wheresOf(List.of(instance)).get(0).place();
+    }
+
+    /**
+     * Where each record comes back, in their order: by its own settings, or, for a workload made for a record above
+     * it, by that record's (an application's running release by the application's, a stack's service by its
+     * stack's); at most three reads whatever their number.
+     *
+     * AIDEV-NOTE: a workload made for any other record (a managed database's engine) has no order: none of those
+     * records declares one, so it comes back with the unordered apps as before.
+     */
+    private static @NonNull List<Where> wheresOf(@NonNull List<Row> instances) {
+        Set<Integer> ownerIds = new LinkedHashSet<>();
+        Set<Integer> serviceIds = new LinkedHashSet<>();
+        for (Row instance : instances) {
+            Identifier ownerModel = Identifier.tryParse(instance.get(InstanceModel.GENERATED_FOR_MODEL));
+            Integer ownerId = instance.get(InstanceModel.GENERATED_FOR_ID);
+            if (ownerId != null && InstanceModel.MODEL_ID.equals(ownerModel)) {
+                ownerIds.add(ownerId);
+            } else if (ownerId != null && StackServiceModel.MODEL_ID.equals(ownerModel)) {
+                serviceIds.add(ownerId);
+            }
+        }
+        Map<Integer, Row> owners = new HashMap<>();
+        if (!ownerIds.isEmpty()) {
+            for (Row owner : Models.get(InstanceModel.class).find()
+                    .where(InstanceModel.ID.in(List.copyOf(ownerIds))).all()) {
+                owners.put(owner.get(InstanceModel.ID), owner);
+            }
+        }
+        Map<Integer, Integer> stackOfService = new HashMap<>();
+        if (!serviceIds.isEmpty()) {
+            for (Row service : Models.get(StackServiceModel.class).find()
+                    .where(StackServiceModel.ID.in(List.copyOf(serviceIds))).all()) {
+                Integer stackId = service.get(StackServiceModel.STACK_ID);
+                if (stackId != null) {
+                    stackOfService.put(service.get(StackServiceModel.ID), stackId);
+                }
+            }
+        }
+        Map<Integer, Row> stacks = new HashMap<>();
+        if (!stackOfService.isEmpty()) {
+            for (Row stack : Models.get(StackModel.class).find()
+                    .where(StackModel.ID.in(List.copyOf(new LinkedHashSet<>(stackOfService.values())))).all()) {
+                stacks.put(stack.get(StackModel.ID), stack);
+            }
+        }
+        List<Where> wheres = new ArrayList<>();
+        for (Row instance : instances) {
+            Identifier ownerModel = Identifier.tryParse(instance.get(InstanceModel.GENERATED_FOR_MODEL));
+            Integer ownerId = instance.get(InstanceModel.GENERATED_FOR_ID);
+            if (ownerId != null && InstanceModel.MODEL_ID.equals(ownerModel)) {
+                Row owner = owners.get(ownerId);
+                wheres.add(new Where(StartOrder.of(owner == null ? Map.of() : InstanceModel.settingsOf(owner),
+                    "instance:" + ownerId), null, null));
+            } else if (ownerId != null && StackServiceModel.MODEL_ID.equals(ownerModel)) {
+                Integer stackId = stackOfService.get(ownerId);
+                Row stack = stackId == null ? null : stacks.get(stackId);
+                wheres.add(stack == null ? new Where(StartOrder.of(Map.of(), "stack-service:" + ownerId), null, null)
+                    : new Where(StartOrder.of((Object) stack.get(StackModel.START_ORDER),
+                        stack.get(StackModel.START_WAIT), "stack:" + stackId), stackId, ownerId));
+            } else if (ownerId != null) {
+                wheres.add(new Where(StartOrder.of(Map.of(), ownerModel + ":" + ownerId), null, null));
+            } else {
+                wheres.add(new Where(StartOrder.of(InstanceModel.settingsOf(instance),
+                    "instance:" + instance.get(InstanceModel.ID)), null, null));
+            }
+        }
+        return wheres;
+    }
+
+    /**
+     * Once a save that gave an app an order or took its order away has committed: the daemon of its server is told
+     * who starts its guests now, Hohenheim while any app there has an order, else the daemon itself.
+     *
+     * AIDEV-NOTE: an app's save only. A stack's save that gives it an order tells no daemon, and needs not: a stack's
+     * services are Docker containers only (StackServiceKind.runtimeFor), whose daemon starts nothing itself, so who
+     * starts them is already Hohenheim; were a stack's service ever an Incus guest, a stack's save would call this.
+     *
+     * @param stored the record before the save, null on a create
+     * @param saved  the record as the save leaves it
+     */
+    public static void applyAfterCommit(@Nullable Row stored, @NonNull Row saved) {
+        boolean before = stored != null && placeOf(stored).ordered();
+        boolean after = placeOf(saved).ordered();
+        Integer serverId = saved.get(InstanceModel.HOST_ID);
+        InstanceKindHandler kind = InstanceKinds.handlerOf(saved);
+        if (before == after || serverId == null || kind == null) {
+            return;
+        }
+        Models.get(InstanceModel.class).getResolvedDatasource().afterCommit(() ->
+            HandlerSupport.inBackgroundLogged("SERVER START: the start policy of server " + serverId, () -> {
+                try {
+                    InstanceService.runtimeFor(kind, HostModel.nameOf(serverId))
+                        .applyServerStartPolicy(ordersStarts(serverId));
+                } catch (IOException refused) {
+                    Blast.log("SERVER START: the daemon of server", serverId, "refused its start policy -",
+                        refused.getMessage());
+                }
+            }));
+    }
+}

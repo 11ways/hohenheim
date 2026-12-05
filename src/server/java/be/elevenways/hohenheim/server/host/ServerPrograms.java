@@ -144,6 +144,9 @@ public final class ServerPrograms {
         server("lvs", "lvm2", InstallerStep.POOL), server("pvmove", "lvm2", InstallerStep.POOL),
         server("vgreduce", "lvm2", InstallerStep.POOL), server("lvreduce", "lvm2", InstallerStep.POOL));
 
+    /** The TPM a virtual machine on an Incus server is given: Incus runs one swtpm per such guest. */
+    public static final ServerProgram SWTPM = server("swtpm", "swtpm", InstallerStep.INCUS);
+
     static {
         // Debian's required packages: every Debian install has them, so no server is asked for them; declared for the
         // audit of what the helper and the heartbeat run (ServerProgramsDriftTest).

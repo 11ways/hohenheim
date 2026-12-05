@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.HohenheimFormSections;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.instance.ConsoleKind;
 import be.elevenways.hohenheim.instance.GuestStoragePool;
+import be.elevenways.hohenheim.instance.StartOrder;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
@@ -136,6 +137,12 @@ public final class WorkspaceKind implements InstanceKindHandler {
     /** On an Incus server, the storage pool its disk is made on, chosen at create ({@link GuestStoragePool}). */
     public static final StringField STORAGE_POOL = SETTINGS_SCHEMA.addField(GuestStoragePool.field());
 
+    /** Where it comes back after its server started ({@link StartOrder}). */
+    public static final IntegerField START_ORDER = SETTINGS_SCHEMA.addField(StartOrder.orderField());
+
+    /** The wait after it came up before the next app starts ({@link StartOrder}). */
+    public static final IntegerField START_WAIT = SETTINGS_SCHEMA.addField(StartOrder.waitField());
+
     // What a person DECIDES when creating a workspace is where the code comes from, what
     // builds it, what starts it and which port it serves. Everything else has a working
     // default, so it folds -- in NAMED sections, because a fold whose header says "Build"
@@ -163,6 +170,7 @@ public final class WorkspaceKind implements InstanceKindHandler {
                 HOME_QUOTA_MB.getName(), ENVIRONMENT_VARIABLES.getName(),
                 MEMORY_RESERVED_MB.getName(), MEMORY_LIMIT_MB.getName(), CPU_LIMIT.getName(),
                 CONSOLE_KIND.getName(), STORAGE_POOL.getName())));
+        SETTINGS_SCHEMA.addSection(HohenheimFormSections.serverStart());
     }
 
     @Override public @NonNull Identifier typeId() { return ID; }

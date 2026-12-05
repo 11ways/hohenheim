@@ -39,6 +39,7 @@ import be.elevenways.hohenheim.server.instance.InstanceQuota;
 import be.elevenways.hohenheim.server.instance.InstanceResize;
 import be.elevenways.hohenheim.server.instance.InstanceTemplateHandlers;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.instance.ServerStarts;
 import be.elevenways.hohenheim.server.project.ProjectGuards;
 import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -989,6 +990,7 @@ public final class InstanceParts {
             InstanceResize.applyAfterCommit(instanceId, stored.get(InstanceModel.KIND),
                 InstanceResize.settingsOf(stored), InstanceResize.settingsOf(save.row()),
                 stored.get(InstanceModel.STATUS));
+            ServerStarts.applyAfterCommit(stored, save.row());
         }
     }
 

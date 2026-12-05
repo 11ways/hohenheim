@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.instance.GuestMacAddress;
 import be.elevenways.hohenheim.instance.GuestNetworkMode;
 import be.elevenways.hohenheim.instance.GuestStoragePool;
+import be.elevenways.hohenheim.instance.StartOrder;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.model.HostModel;
@@ -143,16 +144,26 @@ public final class SystemContainerKind implements InstanceKindHandler {
     /** The Incus storage pool its disks are made on, operator-only and chosen at create ({@link GuestStoragePool}). */
     public static final StringField STORAGE_POOL = SETTINGS_SCHEMA.addField(GuestStoragePool.field());
 
+    /** The swap it may use beyond its memory, the Proxmox container's swap ({@link InstanceKindFields#SWAP_LIMIT_MB}). */
+    public static final IntegerField SWAP_LIMIT_MB = SETTINGS_SCHEMA.addField(InstanceKindFields.swapLimit());
+
+    /** Where it comes back after its server started ({@link StartOrder}). */
+    public static final IntegerField START_ORDER = SETTINGS_SCHEMA.addField(StartOrder.orderField());
+
+    /** The wait after it came up before the next app starts ({@link StartOrder}). */
+    public static final IntegerField START_WAIT = SETTINGS_SCHEMA.addField(StartOrder.waitField());
+
     // A pet box is decided by its image, where that image comes from, what it carries and
     // whether it is privileged; the four ceilings all have "unset means unbounded" and
     // fold under one header. AIDEV-NOTE: after the fields -- membership is validated eagerly.
     static {
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.LIMITS,
             HohenheimFormSections.limitsNote(),
-            List.of(MEMORY_RESERVED_MB.getName(), MEMORY_LIMIT_MB.getName(), CPU_LIMIT.getName(),
-                ROOT_DISK_GB.getName(), NETWORK_LIMIT_MBIT.getName())));
+            List.of(MEMORY_RESERVED_MB.getName(), MEMORY_LIMIT_MB.getName(), SWAP_LIMIT_MB.getName(),
+                CPU_LIMIT.getName(), ROOT_DISK_GB.getName(), NETWORK_LIMIT_MBIT.getName())));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.NETWORK,
             IncusSpecs.NIC_SETTINGS));
+        SETTINGS_SCHEMA.addSection(HohenheimFormSections.serverStart());
     }
 
     @Override

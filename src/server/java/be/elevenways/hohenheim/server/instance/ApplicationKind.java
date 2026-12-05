@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.app.PutOnlineGroup;
 import be.elevenways.hohenheim.HohenheimFormSections;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.instance.ConsoleKind;
+import be.elevenways.hohenheim.instance.StartOrder;
 import be.elevenways.hohenheim.model.BuildOperationModel;
 import be.elevenways.hohenheim.server.docker.ReleaseKind;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
@@ -199,6 +200,12 @@ public final class ApplicationKind implements InstanceKindHandler {
 
     public static final DoubleField CPU_LIMIT = SETTINGS_SCHEMA.addField(InstanceKindFields.cpuLimit());
 
+    /** Where its running release comes back after its server started ({@link StartOrder}). */
+    public static final IntegerField START_ORDER = SETTINGS_SCHEMA.addField(StartOrder.orderField());
+
+    /** The wait after its release came up before the next app starts ({@link StartOrder}). */
+    public static final IntegerField START_WAIT = SETTINGS_SCHEMA.addField(StartOrder.waitField());
+
     // What a reader of a running app comes to change -- its variables per lane, and where the
     // code comes from with how it builds, deploys and previews -- stays open; the build and
     // deploy details and the runtime ceilings all have defaults, so they fold under headers
@@ -228,6 +235,7 @@ public final class ApplicationKind implements InstanceKindHandler {
             HohenheimFormSections.collapsed(HohenheimFormSections.RUNTIME, HohenheimFormSections.limitsNote(), List.of(
                 MEMORY_RESERVED_MB.getName(), MEMORY_LIMIT_MB.getName(), CPU_LIMIT.getName(),
                 CONSOLE_KIND.getName(), COMMAND.getName(), WORKDIR.getName())));
+        SETTINGS_SCHEMA.addSection(HohenheimFormSections.serverStart());
     }
 
     /** @return the pre-deploy command's time limit in seconds: the stored value clamped to its bounds, else 300 */

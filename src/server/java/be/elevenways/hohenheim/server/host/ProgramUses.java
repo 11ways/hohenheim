@@ -18,6 +18,8 @@ import be.elevenways.hohenheim.server.source.SiteSources;
 import be.elevenways.hohenheim.server.source.SshProviderKind;
 import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
+import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.registry.Registry;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -139,6 +141,27 @@ public final class ProgramUses {
     /** The installer itself and an operator's own look: nothing in Hohenheim runs them. */
     public static final ProgramUse OPERATOR = everywhere("operator", List.of(ServerPrograms.SQLITE3,
         ServerPrograms.GPG, ServerPrograms.UNZIP, ServerPrograms.DIG), server -> false);
+
+    /** A virtual machine given a TPM, on the server it runs on: what its kind says its settings need there. */
+    public static final ProgramUse GUEST_TPM = everywhere("guest_tpm", List.of(ServerPrograms.SWTPM),
+        server -> anAppNeeds(server, ServerPrograms.SWTPM));
+
+    /** @return whether an app on the server declares settings that make it run {@code program} */
+    private static boolean anAppNeeds(@NonNull Row server, @NonNull ServerProgram program) {
+        for (Row instance : Models.get(InstanceModel.class).find()
+                .where(InstanceModel.HOST_ID.eq(server.get(HostModel.ID))).all()) {
+            InstanceKindHandler kind = InstanceKinds.handlerOf(instance);
+            if (kind == null) {
+                continue;
+            }
+            for (InstanceKindHandler.ProgramNeed need : kind.programsNeeded(InstanceModel.settingsOf(instance))) {
+                if (need.program() == program) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
 
     private ProgramUses() {
     }

@@ -111,7 +111,8 @@ public final class InstanceResize {
         ResourceLimits oldLimits = ResourceLimits.fromSettings(old);
         ResourceLimits freshLimits = ResourceLimits.fromSettings(fresh);
         return Objects.equals(oldLimits.memoryMb(), freshLimits.memoryMb())
-            && Objects.equals(oldLimits.cpus(), freshLimits.cpus()) ? Apply.NONE : Apply.CEILINGS;
+            && Objects.equals(oldLimits.cpus(), freshLimits.cpus())
+            && Objects.equals(oldLimits.swapMb(), freshLimits.swapMb()) ? Apply.NONE : Apply.CEILINGS;
     }
 
     /** @return whether {@code status} means a workload is running the definition it was last given */

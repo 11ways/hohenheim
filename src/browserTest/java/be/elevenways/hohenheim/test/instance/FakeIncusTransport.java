@@ -339,6 +339,16 @@ public final class FakeIncusTransport implements IncusTransport {
                 "resources", Map.of("instances", List.of("/1.0/instances/" + name)))));
             return sync(Map.of("running", running));
         }
+        if ("GET".equals(method) && path.equals("/1.0/instances")) {
+            // The recursed listing a scan of the daemon's guests reads (IncusClient.instances).
+            List<Map<String, Object>> listed = new ArrayList<>();
+            this.instances.forEach((name, instance) -> {
+                Map<String, Object> one = new LinkedHashMap<>(instance);
+                one.putIfAbsent("name", name);
+                listed.add(one);
+            });
+            return sync(listed);
+        }
         if ("POST".equals(method) && path.equals("/1.0/instances")) {
             if (this.refuseNextCreate) {
                 this.refuseNextCreate = false;

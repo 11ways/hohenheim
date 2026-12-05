@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.app.PutOnlineGroup;
 import be.elevenways.hohenheim.app.PutOnlineReach;
 import be.elevenways.hohenheim.instance.ConsoleKind;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
+import be.elevenways.hohenheim.instance.StartOrder;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.ContainerSettings;
@@ -162,6 +163,15 @@ public final class DockerContainerKind implements InstanceKindHandler {
 
     public static final IntegerField STOP_GRACE = SETTINGS_SCHEMA.addField(InstanceKindFields.stopGrace());
 
+    /** The swap it may use beyond its memory, Docker's own {@code --memory-swap} ({@link InstanceKindFields}). */
+    public static final IntegerField SWAP_LIMIT_MB = SETTINGS_SCHEMA.addField(InstanceKindFields.swapLimit());
+
+    /** Where it comes back after its server started ({@link StartOrder}). */
+    public static final IntegerField START_ORDER = SETTINGS_SCHEMA.addField(StartOrder.orderField());
+
+    /** The wait after it came up before the next app starts ({@link StartOrder}). */
+    public static final IntegerField START_WAIT = SETTINGS_SCHEMA.addField(StartOrder.waitField());
+
     // Image, tag, command, port and what the container carries are the create decisions;
     // HOW the port is published and what it may consume have safe defaults and fold.
     // AIDEV-NOTE: after the fields -- Schema.addSection validates membership eagerly.
@@ -171,12 +181,14 @@ public final class DockerContainerKind implements InstanceKindHandler {
                 SRV_SERVICE.getName())));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.LIMITS,
             HohenheimFormSections.limitsNote(),
-            List.of(MEMORY_RESERVED_MB.getName(), MEMORY_LIMIT_MB.getName(), CPU_LIMIT.getName())));
+            List.of(MEMORY_RESERVED_MB.getName(), MEMORY_LIMIT_MB.getName(), SWAP_LIMIT_MB.getName(),
+                CPU_LIMIT.getName())));
         // The console shape has a working default (plain); a TUI workload opts in. A game opens on its Play page. How
         // it stops has a working default too (its stop signal, then the default grace).
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.RUNTIME,
             List.of(CONSOLE_KIND.getName(), PLAY_PAGE.getName(), GAME_PACKAGE.getName(), STOP_COMMAND.getName(),
                 STOP_GRACE.getName())));
+        SETTINGS_SCHEMA.addSection(HohenheimFormSections.serverStart());
     }
 
     @Override

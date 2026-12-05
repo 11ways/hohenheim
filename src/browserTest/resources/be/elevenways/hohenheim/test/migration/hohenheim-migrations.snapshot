@@ -403,7 +403,7 @@ table migration:be.elevenways.hohenheim@2026_12_04_000003
   op add_column:instances:restore_settled|string|null=true|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null
   op add_column:instances:restore_way_back|string|null=true|uniq=false|pk=false|auto=false|def=none|len=1024|prec=null,null
 table migration:be.elevenways.hohenheim@2026_12_04_000004
-  checksum b2797c44d9440f1fa349dafc69f38cef53a580d584ad6858a4316c139d31998e
+  checksum 21afab4a5379818b25ea4b5c26de3e962eae0de11dff6d883f4cfe7afaedee15
   class be.elevenways.hohenheim.migration.M023_KeptDatabases
   name kept_databases
   op add_column:disk_pool_parts:array_uuid|string|null=true|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null
@@ -430,6 +430,8 @@ table migration:be.elevenways.hohenheim@2026_12_04_000004
   op add_column:site_outages:reminded_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:site_outages:reported_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:site_outages:watched_thing_id|uuid|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:stacks:start_order|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:stacks:start_wait_seconds|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_index:disk_pool_journals:disk_pool_journals_pool(pool_id):unique
   op add_index:disk_pool_parts:disk_pool_parts_number(pool_id,number):unique
   op add_index:disk_pools:disk_pools_name(server_id,name):unique

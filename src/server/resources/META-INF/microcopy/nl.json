@@ -13284,7 +13284,7 @@
     "scope": "form_section"
   },
   "limits_description": {
-    "text": "Een nieuw maximaal geheugen of een nieuwe CPU-limiet geldt zodra u opslaat. Op een Docker-host herstart de app en is die even niet bereikbaar; op een Incus-host verandert ze ter plaatse. Een nieuw gereserveerd geheugen verandert meteen wat de host boekt en herstart niets; een draaiende app op een Docker-host krijgt het bij haar volgende deploy of herstart.",
+    "text": "Een nieuw maximaal geheugen, een nieuwe swap of een nieuwe CPU-limiet geldt zodra u opslaat. Op een Docker-host herstart de app en is die even niet bereikbaar; op een Incus-host verandert ze ter plaatse. Een nieuw gereserveerd geheugen verandert meteen wat de host boekt en herstart niets; een draaiende app op een Docker-host krijgt het bij haar volgende deploy of herstart.",
     "scope": "form_section"
   },
   "deployment": {
@@ -23879,5 +23879,28 @@
   "git_connection_renew_not_holder": {"text": "{$server} heeft Git-verbinding {$code} nooit aan deze server gegeven, dus geeft ze die niet opnieuw", "scope": "violations"},
   "git_connection_deleted_at_home": {"text": "Git-verbinding {$name} ({$code}) werd verwijderd op {$server}, dus hier bouwt niets er nog uit; geef deze app een andere verbinding", "scope": "violations"},
   "used_on_column": {"text": "Gebruikt op", "scope": "git_provider"},
-  "used_on": {"text": "Gebruikt op: {$servers}", "scope": "git_provider"}
+  "used_on": {"text": "Gebruikt op: {$servers}", "scope": "git_provider"},
+  "start_order": [
+    {"scope": "hohenheim_field", "text": "Startvolgorde"},
+    {"scope": "help", "text": "Wanneer deze app terugkomt nadat de server gestart is, zoals de startvolgorde van een Proxmox-gast: een lager getal start eerst, apps met hetzelfde getal na elkaar, en een app zonder getal na elke app die er een heeft. Opslaan herstart niets; het telt de volgende keer dat de server start."}
+  ],
+  "start_wait_seconds": [
+    {"scope": "hohenheim_field", "text": "Wachten voor de volgende"},
+    {"scope": "help", "text": "Hoe lang er gewacht wordt nadat deze app is opgestart, voordat de volgende app in de startvolgorde start, zoals de opstartvertraging van een Proxmox-gast. Leeg wacht niet. Opslaan herstart niets."}
+  ],
+  "swap_limit_mb": [
+    {"scope": "hohenheim_field", "text": "Swap"},
+    {"scope": "help", "text": "Hoeveel swap deze container mag gebruiken bovenop zijn maximale geheugen, zoals de swap van een Proxmox-container; er is een maximaal geheugen voor nodig. 0 staat geen swap toe. Leeg houdt wat de server standaard doet: een Docker-container mag evenveel swappen als zijn geheugenlimiet, een systeemcontainer niets. Een systeemcontainer neemt een wijziging meteen over; een draaiende Docker-container wordt opnieuw gemaakt en is even niet bereikbaar."}
+  ],
+  "tpm": [
+    {"scope": "hohenheim_field", "text": "TPM"},
+    {"scope": "help", "text": "Geeft de machine een TPM 2.0, waar Windows 11 om vraagt. Wat de machine erin bewaart, blijft behouden over herstarts, back-ups en kopies heen, en een kopie draagt dezelfde TPM. Zet u het aan of uit terwijl de machine draait, dan herstart ze; uitzetten wist wat de machine erin bewaarde. De server heeft swtpm nodig, dat de installer van deze build installeert."}
+  ],
+  "server_start": {"text": "Bij het starten van de server", "scope": "form_section"},
+  "server_start_description": {"text": "Dit telt de volgende keer dat de server start; opslaan herstart niets.", "scope": "form_section"},
+  "so_tpm": {"text": "kan daar geen virtuele machine een TPM hebben", "scope": "host_program"},
+  "use_guest_tpm": {"text": "de TPM van een virtuele machine", "scope": "host_program"},
+  "refused_guest_tpm": {"text": "Zijn virtuele machines met een TPM starten niet", "scope": "host_program"},
+  "swap_without_memory_limit": {"text": "Swap heeft een maximaal geheugen nodig: zonder dat houden Docker noch Incus de container eraan. Stel een maximaal geheugen in, of laat Swap leeg", "scope": "violations"},
+  "swap_below_zero": {"text": "Swap kan niet onder 0 liggen; 0 staat helemaal geen swap toe", "scope": "violations"}
 }

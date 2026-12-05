@@ -112,6 +112,11 @@ import java.util.Map;
  *                      the daemon's default profile names; a driver without pools refuses it by name
  * @param dataDisksGb   the data disks the record holds, device name to declared size in GB, in attach order: what a
  *                      create must find room for beside the root disk before anything is made
+ * @param tpm           whether a VM is given a TPM 2.0 that keeps its state with the guest; a driver or flavour without
+ *                      one refuses it by name
+ * @param controllerStarts whether its daemon leaves the guest's start after the daemon's own start to Hohenheim, which
+ *                      starts its server's apps in their start order (ServerStarts); a daemon that starts nothing
+ *                      itself (Docker: no restart policy is ever set) has nothing to leave
  */
 public record InstanceSpec(@NonNull String handle,
                            @NonNull String image,
@@ -141,7 +146,9 @@ public record InstanceSpec(@NonNull String handle,
                            boolean nesting,
                            boolean legacyBios,
                            @Nullable String storagePool,
-                           @NonNull Map<String, Integer> dataDisksGb) {
+                           @NonNull Map<String, Integer> dataDisksGb,
+                           boolean tpm,
+                           boolean controllerStarts) {
 
     /**
      * Every collection component is defensively copied, so a caller that keeps mutating the
@@ -240,6 +247,8 @@ public record InstanceSpec(@NonNull String handle,
         private boolean legacyBios;
         private @Nullable String storagePool;
         private @NonNull Map<String, Integer> dataDisksGb = Map.of();
+        private boolean tpm;
+        private boolean controllerStarts;
 
         private Builder(@NonNull String handle, @NonNull String image,
                         @NonNull ResourceLimits limits,
@@ -389,6 +398,18 @@ public record InstanceSpec(@NonNull String handle,
             return this;
         }
 
+        /** Whether a VM is given a TPM; see the record docblock. */
+        public @NonNull Builder tpm(boolean tpm) {
+            this.tpm = tpm;
+            return this;
+        }
+
+        /** Whether its daemon leaves its start to Hohenheim; see the record docblock. */
+        public @NonNull Builder controllerStarts(boolean controllerStarts) {
+            this.controllerStarts = controllerStarts;
+            return this;
+        }
+
         public @NonNull InstanceSpec build() {
             return new InstanceSpec(this.handle, this.image, this.command, this.env,
                 this.volumes, this.binds, this.publications, this.limits, this.hardening,
@@ -396,7 +417,7 @@ public record InstanceSpec(@NonNull String handle,
                 this.imageOrigin, this.secureBoot, this.guestAgent, this.tmpfs,
                 this.healthCheck, this.rootDiskGb, this.networkLimitMbit, this.runUser,
                 this.tty, this.workdir, this.home, this.networkMode, this.macAddress, this.nesting, this.legacyBios,
-                this.storagePool, this.dataDisksGb);
+                this.storagePool, this.dataDisksGb, this.tpm, this.controllerStarts);
         }
     }
 
@@ -427,7 +448,8 @@ public record InstanceSpec(@NonNull String handle,
             this.ownerLabels, this.cloudInitUserData, this.imageFingerprint, this.imageOrigin,
             this.secureBoot, this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
-            this.macAddress, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb);
+            this.macAddress, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb, this.tpm,
+            this.controllerStarts);
     }
 
     /** A copy carrying the record's pinned resolved image identity. */
@@ -437,7 +459,8 @@ public record InstanceSpec(@NonNull String handle,
             this.cloudInitUserData, fingerprint, this.imageOrigin, this.secureBoot,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
-            this.macAddress, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb);
+            this.macAddress, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb, this.tpm,
+            this.controllerStarts);
     }
 
     /** A copy made from this image instead: an image id the daemon holds, which a create never pulls. */
@@ -447,7 +470,8 @@ public record InstanceSpec(@NonNull String handle,
             this.cloudInitUserData, this.imageFingerprint, this.imageOrigin, this.secureBoot,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
-            this.macAddress, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb);
+            this.macAddress, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb, this.tpm,
+            this.controllerStarts);
     }
 
     /**
@@ -460,7 +484,18 @@ public record InstanceSpec(@NonNull String handle,
             this.cloudInitUserData, this.imageFingerprint, this.imageOrigin, this.secureBoot,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
-            this.macAddress, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb);
+            this.macAddress, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb, this.tpm,
+            this.controllerStarts);
+    }
+
+    /** A copy whose daemon leaves (or no longer leaves) its start to Hohenheim, as its server's start order says. */
+    public @NonNull InstanceSpec withControllerStarts(boolean starts) {
+        return new InstanceSpec(this.handle, this.image, this.command, this.env, this.volumes,
+            this.binds, this.publications, this.limits, this.hardening, this.ownerLabels,
+            this.cloudInitUserData, this.imageFingerprint, this.imageOrigin, this.secureBoot,
+            this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
+            this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
+            this.macAddress, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb, this.tpm, starts);
     }
 
     /** A copy made on this pool instead: the spec under which a guest lands on another server's default pool. */
@@ -470,7 +505,8 @@ public record InstanceSpec(@NonNull String handle,
             this.cloudInitUserData, this.imageFingerprint, this.imageOrigin, this.secureBoot,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
-            this.macAddress, this.nesting, this.legacyBios, pool, this.dataDisksGb);
+            this.macAddress, this.nesting, this.legacyBios, pool, this.dataDisksGb, this.tpm,
+            this.controllerStarts);
     }
 
     /** A copy holding these data disks: the spec of a restore whose disks were recorded after it was resolved. */
@@ -480,7 +516,8 @@ public record InstanceSpec(@NonNull String handle,
             this.cloudInitUserData, this.imageFingerprint, this.imageOrigin, this.secureBoot,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
-            this.macAddress, this.nesting, this.legacyBios, this.storagePool, disks);
+            this.macAddress, this.nesting, this.legacyBios, this.storagePool, disks, this.tpm,
+            this.controllerStarts);
     }
 
     /**
@@ -494,7 +531,8 @@ public record InstanceSpec(@NonNull String handle,
             this.cloudInitUserData, this.imageFingerprint, this.imageOrigin, this.secureBoot,
             this.guestAgent, this.tmpfs, null, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, false, this.workdir, this.home, this.networkMode,
-            this.macAddress, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb);
+            this.macAddress, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb, this.tpm,
+            this.controllerStarts);
     }
 
     /**
@@ -513,7 +551,8 @@ public record InstanceSpec(@NonNull String handle,
             this.cloudInitUserData, this.imageFingerprint, this.imageOrigin, this.secureBoot,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
-            null, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb);
+            null, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb, this.tpm,
+            this.controllerStarts);
     }
 
     private static @NonNull List<PortPublication> listOf(@Nullable PortPublication one) {

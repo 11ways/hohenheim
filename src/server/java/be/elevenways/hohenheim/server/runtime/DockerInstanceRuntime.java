@@ -1552,8 +1552,9 @@ public final class DockerInstanceRuntime
         // A sleep has nothing to probe: the image's own healthcheck would only report the sibling unhealthy.
         containerSpec.put("Healthcheck", Map.of("Test", List.of("NONE")));
         hostConfig.remove("MemoryReservation");
-        // A limit of 0 is the daemon's "unlimited", never a smaller one. (MemorySwap is ContainerHardening's to refuse:
-        // no spec sets it, so the daemon's default of twice the limit holds here as for the workload.)
+        // A limit of 0 is the daemon's "unlimited", never a smaller one. The workload's own swap (MemorySwap, memory
+        // plus swap) is dropped with its cap: the sibling keeps the daemon's default of as much swap as its own cap.
+        hostConfig.remove("MemorySwap");
         long memory = hostConfig.get("Memory") instanceof Number limit && limit.longValue() > 0
             ? Math.min(limit.longValue(), FILES_SIBLING_MEMORY_BYTES) : FILES_SIBLING_MEMORY_BYTES;
         hostConfig.put("Memory", memory);

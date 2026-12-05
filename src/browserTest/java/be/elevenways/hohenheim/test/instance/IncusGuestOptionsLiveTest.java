@@ -2,6 +2,8 @@ package be.elevenways.hohenheim.test.instance;
 
 import be.elevenways.hohenheim.instance.GuestMacAddress;
 import be.elevenways.hohenheim.instance.GuestNetworkMode;
+import be.elevenways.hohenheim.instance.InstanceKindFields;
+import be.elevenways.hohenheim.instance.StartOrder;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.ControllerScope;
@@ -9,6 +11,7 @@ import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.cms.InstanceParts;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.host.LiveIncusHost;
 import be.elevenways.hohenheim.test.live.LiveLane;
@@ -28,6 +31,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.regex.Matcher;
@@ -38,7 +42,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * A Proxmox container's settings carried over to a system container on the REAL remote Incus daemon: on the local
  * network with a fixed MAC, Docker running inside, given more memory and cores while it runs without a restart, and
- * restarted by Hohenheim when nesting or its MAC address change.
+ * restarted by Hohenheim when nesting or its MAC address change; and a guest's swap, start order and a VM's TPM.
  *
  * AIDEV-NOTE: the LAN half needs the host's uplink to pass a second MAC (see IncusLanGuestLiveTest); the guest's
  * DHCP lease is what apt and Docker Hub are reached through, so a guest without one skips by name. The MAC is a
@@ -179,6 +183,128 @@ class IncusGuestOptionsLiveTest {
                 remote.forceDelete(handle);
             }
         });
+    }
+
+    /**
+     * A Proxmox guest's swap, start order and TPM on the real daemon: the swap reaches the container's cgroup and
+     * changes in place, a server whose app has an order leaves its guests' start to Hohenheim, which brings back a
+     * guest its server stopped whatever its crash policy, and a VM's TPM is a TPM 2.0 inside the guest that a save
+     * takes away by a restart.
+     */
+    @Test
+    void aProxmoxGuestsSwapStartOrderAndTpmHoldOnIncus() {
+        Db.run(datasource, () -> {
+            Row host = Models.get(HostModel.class).findByName(HOST);
+            HostPreflight.runAndStore(HOST);
+            InstanceService service = new InstanceService();
+            Map<String, Object> boxSettings = new LinkedHashMap<>(Map.of("image", "alpine/3.22",
+                "memory_limit_mb", 128, InstanceKindFields.SWAP_LIMIT_MB, 64, StartOrder.ORDER, 1, StartOrder.WAIT, 5));
+            int box = record("start-order-live", "hohenheim:system_container", host.get(HostModel.ID), boxSettings);
+            String boxHandle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, box);
+            int vm = -1;
+            String vmHandle = null;
+            try {
+                // 1. Created with 64 MB of swap and a start order: the daemon holds the swap beside the memory, the
+                //    guest's cgroup may swap exactly that, and the daemon leaves the guest's start to Hohenheim.
+                service.deploy(box);
+                assertThat(host("incus", "config", "get", boxHandle, "limits.memory.swap")).as("step 1: the swap")
+                    .isEqualTo("64MiB");
+                assertThat(exec(boxHandle, "cat /sys/fs/cgroup/memory.swap.max")).as("step 1: in its cgroup")
+                    .isEqualTo(String.valueOf(64L * 1024 * 1024));
+                assertThat(host("incus", "config", "get", boxHandle, "boot.autostart"))
+                    .as("step 1: the daemon leaves its start to Hohenheim").isEqualTo("false");
+
+                // 2. No swap at all, saved as the form saves it while it runs: applied in place, the same process.
+                String pid = pidOf(boxHandle);
+                save(box, Map.of(InstanceKindFields.SWAP_LIMIT_MB, 0));
+                assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(60))).as("step 2: applied").isTrue();
+                assertThat(host("incus", "config", "get", boxHandle, "limits.memory.swap")).as("step 2: none")
+                    .isEqualTo("false");
+                assertThat(exec(boxHandle, "cat /sys/fs/cgroup/memory.swap.max")).as("step 2: in its cgroup")
+                    .isEqualTo("0");
+                assertThat(pidOf(boxHandle)).as("step 2: not restarted").isEqualTo(pid);
+
+                // 3. Its server went down with it running (the daemon's own record of that, as a clean host shutdown
+                //    leaves it with boot.autostart false: stopped, last_state RUNNING). Crash policy none, and still
+                //    the sweep brings it back, as the daemon would have.
+                Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(box))
+                    .assign(InstanceModel.CRASH_POLICY, InstanceModel.CRASH_NONE).updateAll();
+                host("incus", "stop", "--force", boxHandle);
+                host("incus", "config", "set", boxHandle, "volatile.last_state.power=RUNNING");
+                assertThat(new InstanceStatusReconciler().reconcile(box).verdict())
+                    .as("step 3: due in its server's start order, corrected at its turn")
+                    .isEqualTo(InstanceStatusReconciler.Verdict.DUE);
+                assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(120))).as("step 3: started")
+                    .isTrue();
+                assertThat(String.valueOf((Object) Models.get(InstanceModel.class).findById(box)
+                    .get(InstanceModel.STATUS))).as("step 3: running again").isEqualTo(InstanceModel.STATUS_RUNNING);
+                assertThat(remote.query("/1.0/instances/" + boxHandle + "/state")).as("step 3: on the daemon too")
+                    .contains("\"Running\"");
+
+                // 4. Its order saved away, the last on the server: the daemon starts its guests itself again.
+                save(box, Collections.singletonMap(StartOrder.ORDER, null));
+                assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(60))).as("step 4: applied").isTrue();
+                assertThat(host("incus", "config", "get", boxHandle, "boot.autostart"))
+                    .as("step 4: the daemon's own start").isEmpty();
+
+                // 5. A VM with a TPM: the daemon holds the device, and the guest sees a TPM 2.0.
+                vm = record("tpm-live", "hohenheim:vm", host.get(HostModel.ID), new LinkedHashMap<>(Map.of(
+                    "image", "debian/12", "memory_limit_mb", 512, "cpu_limit", 1.0, "tpm", true)));
+                vmHandle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, vm);
+                service.deploy(vm);
+                assertThat(host("incus", "config", "device", "get", vmHandle, "hohtpm", "type"))
+                    .as("step 5: the TPM device").isEqualTo("tpm");
+                String guest = vmHandle;
+                Poll.until("the guest agent of " + guest, Duration.ofSeconds(120), POLL_INTERVAL,
+                    () -> execOk(guest));
+                assertThat(exec(vmHandle, "cat /sys/class/tpm/tpm0/tpm_version_major")).as("step 5: a TPM 2.0")
+                    .isEqualTo("2");
+                System.out.println("=== " + vmHandle + " /dev: " + exec(vmHandle, "ls -l /dev/tpm0 /dev/tpmrm0"));
+
+                // 6. The TPM turned off while it runs: Hohenheim restarts it, and it comes back without the device.
+                save(vm, Map.of("tpm", false));
+                assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(180))).as("step 6: applied")
+                    .isTrue();
+                assertThat(host("incus", "config", "device", "list", vmHandle)).as("step 6: no TPM device")
+                    .doesNotContain("hohtpm");
+                assertThat(String.valueOf((Object) Models.get(InstanceModel.class).findById(vm)
+                    .get(InstanceModel.STATUS))).as("step 6: running again").isEqualTo(InstanceModel.STATUS_RUNNING);
+
+                // 7. Destroy removes both.
+                service.destroy(box);
+                service.destroy(vm);
+                assertThat(remote.query("/1.0/instances")).as("step 7: both are gone").doesNotContain(boxHandle)
+                    .doesNotContain(vmHandle);
+            } catch (IOException e) {
+                throw new RuntimeException(e);
+            } finally {
+                remote.forceDelete(boxHandle);
+                if (vmHandle != null) {
+                    remote.forceDelete(vmHandle);
+                }
+            }
+        });
+    }
+
+    /** @return the id of a new record of {@code kind} on the host */
+    private static int record(String name, String kind, int hostId, Map<String, Object> settings) {
+        Row row = Models.get(InstanceModel.class).createEmptyRow();
+        row.set(InstanceModel.NAME, name);
+        row.set(InstanceModel.KIND, kind);
+        row.set(InstanceModel.SETTINGS, settings);
+        row.set(InstanceModel.HOST_ID, hostId);
+        Models.get(InstanceModel.class).save(row);
+        return row.get(InstanceModel.ID);
+    }
+
+    /** @return whether a command runs inside {@code handle} yet (a VM's agent answers) */
+    private static boolean execOk(String handle) {
+        try {
+            remote.exec(handle, "true");
+            return true;
+        } catch (IOException notReady) {
+            return false;
+        }
     }
 
     private static int containerRecord(int hostId) {

@@ -138,7 +138,13 @@ public enum SpecFeature {
     STORAGE_POOL(
         spec -> spec.storagePool() != null,
         spec -> "disks on the storage pool " + spec.storagePool(),
-        "choosing the storage pool of a guest's disks is an incus capability");
+        "choosing the storage pool of a guest's disks is an incus capability"),
+
+    /** A TPM 2.0 for a virtual machine, its state kept with the guest. */
+    TPM(
+        InstanceSpec::tpm,
+        spec -> "a TPM",
+        "a TPM is an incus virtual-machine capability");
 
     private final @NonNull Predicate<InstanceSpec> requested;
     private final @NonNull Function<InstanceSpec, String> what;

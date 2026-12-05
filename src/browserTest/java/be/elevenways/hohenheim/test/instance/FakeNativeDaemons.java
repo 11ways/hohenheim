@@ -34,6 +34,7 @@ import be.elevenways.hohenheim.instance.DeviceType;
 import be.elevenways.hohenheim.instance.GuestMacAddress;
 import be.elevenways.hohenheim.instance.GuestStoragePool;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
+import be.elevenways.hohenheim.instance.StartOrder;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.hohenheim.server.runtime.WorkloadAttribution;
 import be.elevenways.hohenheim.server.runtime.WorkloadAttribution.WorkloadClaim;
@@ -71,6 +72,7 @@ import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -329,6 +331,21 @@ public final class FakeNativeDaemons {
      * thread and inside the operation that started it (a rival asking for the same record).
      */
     public static final AtomicReference<Runnable> DURING_START = new AtomicReference<>();
+
+    /** Every start the fake daemons took, as the handles in the order they were taken. */
+    public static final List<String> STARTS = new CopyOnWriteArrayList<>();
+
+    /**
+     * Handles whose daemon stopped them by going down and leaves their start to Hohenheim, as an Incus daemon told
+     * {@code boot.autostart} false keeps {@code volatile.last_state.power} RUNNING (InstanceRuntime.stoppedByItsServer).
+     */
+    public static final Set<String> STOPPED_BY_SERVER = ConcurrentHashMap.newKeySet();
+
+    /** Every start policy a fake daemon was told, as "server: true" (Hohenheim starts) or "server: false". */
+    public static final List<String> START_POLICIES = new CopyOnWriteArrayList<>();
+
+    /** Per handle, whether its last create or converge told the daemon to leave its start to Hohenheim. */
+    public static final Map<String, Boolean> CONTROLLER_STARTS = new ConcurrentHashMap<>();
 
     /** "host image" pairs whose runtime image the fake host has built; a journey adds and clears its own. */
     public static final Set<String> RUNTIME_IMAGES_BUILT = ConcurrentHashMap.newKeySet();
@@ -603,6 +620,7 @@ public final class FakeNativeDaemons {
         @Override
         public @NonNull String create(@NonNull InstanceSpec spec) throws IOException {
             OwnerLabels.Owner owner = ownerOf(spec);
+            CONTROLLER_STARTS.put(spec.handle(), spec.controllerStarts());
             FakeWorkload existing = this.daemon.get(spec.handle());
             if (existing != null) {
                 if (!owner.model().equals(existing.ownerModel)
@@ -634,7 +652,20 @@ public final class FakeNativeDaemons {
             }
             FakeWorkload workload = require(handle);
             workload.running = true;
+            STARTS.add(handle);
+            STOPPED_BY_SERVER.remove(handle);
             workload.oomKilled = false;   // a restart clears the daemon's kill flag
+        }
+
+        @Override
+        public boolean stoppedByItsServer(@NonNull String handle) {
+            FakeWorkload workload = this.daemon.get(handle);
+            return workload != null && !workload.running && STOPPED_BY_SERVER.contains(handle);
+        }
+
+        @Override
+        public void applyServerStartPolicy(boolean controllerStarts) {
+            START_POLICIES.add(this.serverName + ": " + controllerStarts);
         }
 
         @Override
@@ -1273,6 +1304,9 @@ public final class FakeNativeDaemons {
         /** The Git connection it builds from, declared as the Git-built kinds declare it, so a move carries it. */
         static final IntegerField GIT_CONNECTION = SETTINGS_SCHEMA.addField(
             GitProviderRefField.builder(GitSourceSchema.PROVIDER_ID).build());
+        /** Where it comes back after its server started, declared as every app kind declares it. */
+        static final IntegerField START_ORDER = SETTINGS_SCHEMA.addField(StartOrder.orderField());
+        static final IntegerField START_WAIT = SETTINGS_SCHEMA.addField(StartOrder.waitField());
 
         static void register() {
             // Each kind on its own: a warm host's registry can hold one of them without the others (the volume kinds

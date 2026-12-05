@@ -264,6 +264,7 @@ guest (a database dump, a workspace's own git) are no server's programs.
 | `pvmove` | `lvm2` | pool | every server | making and keeping a disk pool |
 | `vgreduce` | `lvm2` | pool | every server | making and keeping a disk pool |
 | `lvreduce` | `lvm2` | pool | every server | making and keeping a disk pool |
+| `swtpm` | `swtpm` | incus | every server | a virtual machine's TPM |
 
 "Installed" names the installer step: base on every run; docker with the instances, databases or stacks role;
 btrfs with a btrfs volume root, loop file or Incus pool; xfs with an XFS `--area`; incus with `--incus-pool`; pool

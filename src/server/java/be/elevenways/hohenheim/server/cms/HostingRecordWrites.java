@@ -81,7 +81,7 @@ public final class HostingRecordWrites {
         .settings(List.of(StackModel.NAME, StackModel.ENABLED))
         .link(HOST, HohenheimMicrocopy.HELP.of("stack_host_code"), StackModel.HOST_ID, HostModel.MODEL_ID, false)
         .settings(List.of(StackModel.REGISTRY_SERVER, StackModel.REGISTRY_USER, StackModel.REGISTRY_PASSWORD,
-            StackModel.DESCRIPTION))
+            StackModel.DESCRIPTION, StackModel.START_ORDER, StackModel.START_WAIT))
         // The rename and move gates ask the stack's worker how many containers it owns, outside the transaction.
         .changesAs(CmsCommands.EXTERNAL)
         .build();

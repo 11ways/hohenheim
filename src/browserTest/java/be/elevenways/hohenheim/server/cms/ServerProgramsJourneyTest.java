@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.server.cluster.ClusterJourneys;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostProbe;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.HostStorage;
@@ -22,6 +23,7 @@ import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Datasources;
 import be.elevenways.zenit.common.orm.datasource.Db;
@@ -29,6 +31,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.server.peer.PeerRecords;
 import be.elevenways.zenit.test.support.DatasourceProbe;
@@ -89,11 +92,15 @@ class ServerProgramsJourneyTest {
                 asked.add(script);
                 return new HostShell.Result(0, answer(missing));
             };
-            HostShell.SHELLS.install(server -> server != null && Objects.equals(server.get(HostModel.ID), localId)
+            // The Incus server step 7 adds answers through the same shell: one machine lacking what `missing` names.
+            Set<Integer> answeredHere = new LinkedHashSet<>(List.of(localId));
+            HostShell.SHELLS.install(server -> server != null && answeredHere.contains(server.get(HostModel.ID))
                 ? local : real.of(server));
             String own = LinkedServers.ownName();
             InstanceModel instances = Models.get(InstanceModel.class);
             Row app = instances.createEmptyRow();
+            Row vm = instances.createEmptyRow();
+            Row incus = hosts.createEmptyRow();
             UUID linked = null;
             try {
                 // 1. A heartbeat whose shell has no git: the page says it quietly, the read names its package and that
@@ -174,6 +181,52 @@ class ServerProgramsJourneyTest {
                 assertThat(facts(localId)).as("step 6: nothing on the page").isEmpty();
                 assertThat(read(localId)).as("step 6: the read says nothing is missing")
                     .containsExactly("programs: no program it needs or the installer always brings is missing");
+
+                // 7. A virtual machine on an Incus server of its is given a TPM while that machine lacks swtpm: the
+                //    save is refused in the words of the missing program before any deploy, nothing of the TPM is
+                //    stored, and nothing there needs swtpm yet.
+                missing.add("swtpm");
+                incus.set(HostModel.NAME, "programs-journey-incus");
+                incus.set(HostModel.RUNTIME, HostModel.RUNTIME_INCUS);
+                incus.set(HostModel.MODE, HostModel.MODE_LOCAL);
+                incus.set(HostModel.ADMISSION, HostModel.ADMISSION_ADMITTED);
+                incus.set(HostModel.POSTURE, HostModel.POSTURE_SHARED_CONTAINER);
+                hosts.save(incus);
+                HostFixtures.acknowledgePosture(incus);
+                HostPreflight.store("programs-journey-incus", new HostPreflight.Report(
+                    List.of(new HostPreflight.Check("daemon", HostPreflight.STATUS_PASS, true, "ok")),
+                    Map.of(HostPreflight.MEM_TOTAL_FACT, 65536L * 1024 * 1024), true, Now.instant(), null));
+                int incusId = incus.get(HostModel.ID);
+                answeredHere.add(incusId);
+                vm.set(InstanceModel.NAME, "programs-journey-vm");
+                vm.set(InstanceModel.KIND, "hohenheim:vm");
+                vm.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "debian/12",
+                    "memory_limit_mb", 256)));
+                vm.set(InstanceModel.HOST_ID, incusId);
+                instances.save(vm);
+                int vmId = vm.get(InstanceModel.ID);
+                Row withTpm = instances.findById(vmId);
+                Map<String, Object> tpm = new LinkedHashMap<>(InstanceModel.settingsOf(withTpm));
+                tpm.put("tpm", true);
+                withTpm.set(InstanceModel.SETTINGS, tpm);
+                Violations refusedTpm = catchThrowableOfType(Violations.class, () -> instances.save(withTpm));
+                assertThat((Object) refusedTpm).as("step 7: the TPM is refused").isNotNull();
+                assertThat(words(refusedTpm.all().get(0).message())).as("step 7: in the exact words")
+                    .isEqualTo("swtpm is not installed on programs-journey-incus, so no virtual machine there can"
+                        + " have a TPM. Run the installer of this build on programs-journey-incus again.");
+                assertThat(InstanceModel.settingsOf(instances.findById(vmId))).as("step 7: nothing of it is stored")
+                    .doesNotContainKey("tpm");
+                assertThat(ProgramUses.GUEST_TPM.neededOn(hosts.findById(incusId)))
+                    .as("step 7: nothing there needs swtpm yet").isEmpty();
+
+                // 8. With swtpm there the TPM is kept, and from then on that server needs swtpm: its heartbeat
+                //    raises it once it goes missing.
+                missing.remove("swtpm");
+                instances.save(withTpm);
+                assertThat(InstanceModel.settingsOf(instances.findById(vmId))).as("step 8: the TPM is kept")
+                    .containsEntry("tpm", true);
+                assertThat(ProgramUses.GUEST_TPM.neededOn(hosts.findById(incusId)))
+                    .as("step 8: the server needs swtpm for it").containsExactly(ServerPrograms.SWTPM);
             } finally {
                 HostShell.SHELLS.restoreInstalled(shellsBefore);
                 if (linked != null) {
@@ -182,6 +235,12 @@ class ServerProgramsJourneyTest {
                 }
                 if (app.get(InstanceModel.ID) != null) {
                     HardDeletes.byId(instances, app.get(InstanceModel.ID));
+                }
+                if (vm.get(InstanceModel.ID) != null) {
+                    HardDeletes.byId(instances, vm.get(InstanceModel.ID));
+                }
+                if (incus.get(HostModel.ID) != null) {
+                    HardDeletes.byId(hosts, incus.get(HostModel.ID));
                 }
                 localBefore.restore();
             }

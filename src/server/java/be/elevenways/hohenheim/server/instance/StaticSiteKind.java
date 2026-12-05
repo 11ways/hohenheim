@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.app.PutOnlineGroup;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
+import be.elevenways.hohenheim.instance.StartOrder;
 import be.elevenways.hohenheim.model.BuildOperationModel;
 import be.elevenways.hohenheim.server.build.StaticSiteBuilder;
 import be.elevenways.hohenheim.server.docker.ReleaseKind;
@@ -72,6 +73,12 @@ public final class StaticSiteKind implements InstanceKindHandler {
 
     public static final DoubleField CPU_LIMIT = SETTINGS_SCHEMA.addField(InstanceKindFields.cpuLimit());
 
+    /** Where its running release comes back after its server started ({@link StartOrder}). */
+    public static final IntegerField START_ORDER = SETTINGS_SCHEMA.addField(StartOrder.orderField());
+
+    /** The wait after its release came up before the next app starts ({@link StartOrder}). */
+    public static final IntegerField START_WAIT = SETTINGS_SCHEMA.addField(StartOrder.waitField());
+
     // AIDEV-NOTE: declared after the fields -- Schema.addSection validates membership against the fields so far.
     static {
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.open(HohenheimFormSections.SOURCE, List.of(
@@ -85,6 +92,7 @@ public final class StaticSiteKind implements InstanceKindHandler {
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.RUNTIME,
             HohenheimFormSections.limitsNote(), List.of(
             MEMORY_RESERVED_MB.getName(), MEMORY_LIMIT_MB.getName(), CPU_LIMIT.getName())));
+        SETTINGS_SCHEMA.addSection(HohenheimFormSections.serverStart());
     }
 
     /** Never runs itself: each deploy generates a release that serves the built output. */

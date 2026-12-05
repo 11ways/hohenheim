@@ -6,6 +6,7 @@ import be.elevenways.protoblast.common.i18n.wording.NounFact;
 import be.elevenways.zenit.common.orm.behaviour.HistoryBehaviour;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.instance.StartOrder;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.*;
@@ -112,6 +113,12 @@ public class StackModel extends Model {
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("description"))
         .help(HohenheimMicrocopy.HELP.of("stack_about"))
         .build());
+
+    /** Where the stack's services come back after its server started, as one ({@link StartOrder}). */
+    public static final IntegerField START_ORDER = SCHEMA.addField(StartOrder.orderField());
+
+    /** The wait after its last service came up before the next app starts ({@link StartOrder}). */
+    public static final IntegerField START_WAIT = SCHEMA.addField(StartOrder.waitField());
 
     public static final EnumField STATUS = SCHEMA.addField(EnumField.builder("status")
         .value(STATUS_INACTIVE, v -> v.displayName("Inactive")

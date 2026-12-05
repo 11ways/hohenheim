@@ -75,4 +75,24 @@ public interface InstanceRuntime {
         throw new IOException("This driver cannot change the ceilings of '" + spec.handle()
             + "' while it runs; a workload made anew carries them.");
     }
+
+    /**
+     * Whether the stopped workload was stopped by its server going down while it ran, and its daemon leaves its start
+     * to Hohenheim ({@link #applyServerStartPolicy}); false when the daemon cannot be asked.
+     *
+     * AIDEV-NOTE: false for a daemon that starts nothing itself (Docker: Hohenheim creates no container with a restart
+     * policy, so its crash policy alone brings one back).
+     */
+    default boolean stoppedByItsServer(@NonNull String handle) {
+        return false;
+    }
+
+    /**
+     * Make the daemon leave the start of this controller's workloads after its own start to Hohenheim, which starts
+     * them in their declared order, or start them itself again; a daemon that starts nothing itself has nothing to do.
+     *
+     * @throws IOException when the daemon refuses
+     */
+    default void applyServerStartPolicy(boolean controllerStarts) throws IOException {
+    }
 }

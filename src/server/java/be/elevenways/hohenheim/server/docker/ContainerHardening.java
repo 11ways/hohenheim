@@ -327,7 +327,9 @@ public final class ContainerHardening {
         "MemoryReservation", "the app's declared reservation as the cgroup soft limit below"
             + " that cap (ResourceLimits): it only tells the kernel what to reclaim first under"
             + " pressure, and can never raise what the workload may use.",
-        "NanoCpus", "the operator-configured cgroup cpu cap (ResourceLimits)."));
+        "NanoCpus", "the operator-configured cgroup cpu cap (ResourceLimits).",
+        "MemorySwap", "the operator-configured swap beside that memory cap (ResourceLimits): memory plus swap, so it"
+            + " can only bound what the workload may page out, never raise its memory."));
 
     /** {@link #PERMITTED_KEYS} folded once, because Go matches HostConfig fields case-insensitively. */
     private static final Set<String> PERMITTED_FOLDED = PERMITTED_KEYS.keySet().stream()

@@ -1,6 +1,8 @@
 package be.elevenways.hohenheim.test;
 
 import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.instance.InstanceKindFields;
+import be.elevenways.hohenheim.instance.StartOrder;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceDeviceModel;
@@ -135,6 +137,52 @@ class HohenheimCatalogToolsTest extends HohenheimHttpTestBase {
                 .as("step 3: on the Incus host").isEqualTo(incusId);
             assertThat(admin.call("app_system_container_set", Map.of("code", container, "memory_limit_mb", 1024))
                 .error()).as("step 3: the container's memory").isFalse();
+            // The start order, its wait and the swap ride every app kind's tool, the start order and wait the stack's
+            // too; sent empty by a tool or posted empty by the admin form, they store nothing, never empty text.
+            Map<String, Map<String, Object>> schemas = new LinkedHashMap<>();
+            for (Map<String, Object> listed : admin.tools()) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> properties = (Map<String, Object>) ((Map<?, ?>) listed.get("inputSchema"))
+                    .get("properties");
+                schemas.put(String.valueOf(listed.get("name")), properties);
+            }
+            for (String tool : List.of("app_application_set", "app_docker_container_set", "app_system_container_set",
+                    "app_vm_set", "app_static_site_set", "app_workspace_set", "stack_set")) {
+                assertThat(schemas.get(tool)).as("step 3: " + tool + " carries the start order and its wait")
+                    .containsKeys(StartOrder.ORDER, StartOrder.WAIT);
+            }
+            for (String tool : List.of("app_docker_container_set", "app_system_container_set")) {
+                assertThat(schemas.get(tool)).as("step 3: " + tool + " carries the swap")
+                    .containsKey(InstanceKindFields.SWAP_LIMIT_MB);
+            }
+            admin.call("app_system_container_set", Map.of("code", container, StartOrder.ORDER, "", StartOrder.WAIT,
+                "", InstanceKindFields.SWAP_LIMIT_MB, ""));
+            Map<String, Object> keptEmpty = InstanceModel.settingsOf(Models.get(InstanceModel.class)
+                .findById(containerId));
+            for (String setting : List.of(StartOrder.ORDER, StartOrder.WAIT, InstanceKindFields.SWAP_LIMIT_MB)) {
+                assertThat(keptEmpty.get(setting)).as("step 3: an empty " + setting + " by the tool stores nothing")
+                    .isNull();
+            }
+            McpHttpSession.Answer ordered = admin.call("app_system_container_set", Map.of("code", container,
+                StartOrder.ORDER, 2, StartOrder.WAIT, 30, InstanceKindFields.SWAP_LIMIT_MB, 256));
+            assertThat(ordered.error()).as("step 3: " + ordered.text()).isFalse();
+            assertThat(InstanceModel.settingsOf(Models.get(InstanceModel.class).findById(containerId)))
+                .as("step 3: the three as whole numbers").containsEntry(StartOrder.ORDER, 2)
+                .containsEntry(StartOrder.WAIT, 30).containsEntry(InstanceKindFields.SWAP_LIMIT_MB, 256);
+            String posted = PREFIX + "lxc-form-" + tag;
+            var form = adminPostForm("/admin/instances/new", "name=" + posted
+                + "&kind=hohenheim%3Asystem_container&server_id=" + incusId
+                + "&settings.image=images%3Adebian%2F12&settings.memory_limit_mb=512"
+                + "&settings.start_order=&settings.start_wait_seconds=&settings.swap_limit_mb=");
+            assertThat(form.statusCode()).as("step 3: the admin form's create saves: " + form.body()).isIn(302, 303);
+            Row formMade = Models.get(InstanceModel.class).find().where(InstanceModel.NAME.eq(posted)).first();
+            assertThat(formMade).as("step 3: made by the form").isNotNull();
+            cleanUp.push(() -> HardDeletes.byId(Models.get(InstanceModel.class), formMade.get(InstanceModel.ID)));
+            Map<String, Object> formSettings = InstanceModel.settingsOf(formMade);
+            for (String setting : List.of(StartOrder.ORDER, StartOrder.WAIT, InstanceKindFields.SWAP_LIMIT_MB)) {
+                assertThat(formSettings.get(setting)).as("step 3: an empty " + setting + " by the form stores nothing")
+                    .isNull();
+            }
             String cloudInit = "#cloud-config\npassword: vm-secret-" + tag;
             String vm = made(admin, "app_vm_set", Map.of("name", PREFIX + "vm-" + tag, "host", incus,
                 "image", "images:debian/12", "memory_limit_mb", 2048), "AP", "step 3");

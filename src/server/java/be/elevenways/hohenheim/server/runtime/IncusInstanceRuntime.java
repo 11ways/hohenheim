@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.runtime;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.ImageOrigin;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.host.IncusPools;
 import be.elevenways.hohenheim.server.incus.ControllerPresence;
@@ -192,7 +193,7 @@ public final class IncusInstanceRuntime
         SpecFeature.CLOUD_INIT, SpecFeature.ROOT_DISK_SIZE, SpecFeature.BANDWIDTH_LIMIT,
         SpecFeature.PREPARED_IMAGE, SpecFeature.INSTALL_MEDIA, SpecFeature.RUN_USER, SpecFeature.LOCAL_NETWORK,
         SpecFeature.FIXED_MAC, SpecFeature.NESTING, SpecFeature.IMPORTED_MACHINE,
-        SpecFeature.STORAGE_POOL));
+        SpecFeature.STORAGE_POOL, SpecFeature.TPM));
 
     @Override
     public @NonNull String create(@NonNull InstanceSpec spec) throws IOException {
@@ -215,6 +216,11 @@ public final class IncusInstanceRuntime
         if (spec.nesting() && this.type != IncusWorkloadType.CONTAINER) {
             throw new IOException("REFUSED to create '" + spec.handle() + "': nesting is a system container's"
                 + " setting, and a " + this.type.apiType() + " has no such switch.");
+        }
+        // A TPM is a VM's device; a system container shares the host kernel's.
+        if (spec.tpm() && this.type != IncusWorkloadType.VIRTUAL_MACHINE) {
+            throw new IOException("REFUSED to create '" + spec.handle() + "': a TPM is a virtual machine's setting,"
+                + " and a " + this.type.apiType() + " has no TPM of its own.");
         }
         // An imported machine's file is judged BEFORE anything lands on the daemon, the shared objects included, and
         // only for a workload that does not exist yet: a made one converges and never reads its file again. A made
@@ -330,6 +336,7 @@ public final class IncusInstanceRuntime
             devices.put(ROOT_DEVICE, this.devices.rootDevice(this.devices.poolFor(spec), spec.rootDiskGb()));
         }
         devices.putAll(IncusDefinitions.bindDevices(spec));
+        devices.putAll(IncusDefinitions.tpmDevices(spec));
         definition.put("devices", devices);
         definition.put("profiles", List.of("default"));
         if (machine != null) {
@@ -474,6 +481,58 @@ public final class IncusInstanceRuntime
         }
     }
 
+    // -- starts with the server -------------------------------------------------
+
+    /**
+     * A guest its daemon stopped by going down while it ran, and whose start the daemon leaves to Hohenheim: stopped,
+     * {@code boot.autostart} false and {@code volatile.last_state.power} RUNNING.
+     *
+     * AIDEV-NOTE: measured on an Incus in a pxa- container on daystrom 2026-12-05, its host restarted cleanly: a guest
+     * running at shutdown with {@code boot.autostart} unset came back by the daemon itself, one set false stayed
+     * stopped keeping last_state RUNNING, and one an operator stopped or that powered itself off kept last_state
+     * STOPPED and stayed stopped. Only the false one is answered here: an unset one the daemon brings back itself.
+     * A guest that died by itself is no such guest: measured on daystrom 2026-12-05 (Incus 7.3, boot.autostart false),
+     * a pxa- container whose init was killed from the host and a pxa- VM whose qemu was killed both read
+     * last_state STOPPED at once, so the reconciler's crash policy and flap guard still judge every real crash.
+     */
+    @Override
+    public boolean stoppedByItsServer(@NonNull String handle) {
+        try {
+            Map<String, Object> instance = this.incus.instance(handle);
+            Map<?, ?> config = instance.get("config") instanceof Map<?, ?> map ? map : Map.of();
+            return "Stopped".equalsIgnoreCase(String.valueOf(instance.get("status")))
+                && IncusDefinitions.CONTROLLER_STARTS.equals(config.get(IncusDefinitions.AUTOSTART_KEY))
+                && "RUNNING".equals(config.get(IncusDefinitions.LAST_POWER_KEY));
+        } catch (IOException unanswered) {
+            return false;
+        }
+    }
+
+    /**
+     * Tell the daemon to leave the start of every guest of this controller to Hohenheim, or to start them itself
+     * again; only a guest whose key differs is written, a key in place of no change ({@code boot.autostart} is taken
+     * by a running guest at once, measured: same pid before and after).
+     *
+     * AIDEV-NOTE: a guest of another controller sharing the daemon is never touched (its handle has another token),
+     * and only Hohenheim's own {@code false} is ever taken away, never an operator's other value.
+     */
+    @Override
+    public void applyServerStartPolicy(boolean controllerStarts) throws IOException {
+        String prefix = ControllerScope.kindPrefix(ControllerScope.KIND_INSTANCE);
+        for (Map<String, Object> instance : this.incus.instances()) {
+            String name = String.valueOf(instance.get("name"));
+            if (!name.startsWith(prefix) || IncusDefinitions.ownerOf(instance) == null) {
+                continue;
+            }
+            Map<?, ?> config = instance.get("config") instanceof Map<?, ?> map ? map : Map.of();
+            boolean leftToUs = IncusDefinitions.CONTROLLER_STARTS.equals(config.get(IncusDefinitions.AUTOSTART_KEY));
+            if (leftToUs == controllerStarts) {
+                continue;
+            }
+            this.incus.editInstance(name, (held, devices) -> IncusDefinitions.applyStartPolicy(held, controllerStarts));
+        }
+    }
+
     /**
      * Isolation AND the declared bandwidth ceiling, read back from the same instance
      * document -- one GET, so the rate check costs nothing on top of the ACL check.
@@ -512,6 +571,8 @@ public final class IncusInstanceRuntime
             applyNetworkDevices(spec, devices);
             devices.keySet().removeIf(IncusDefinitions::isBindDevice);
             devices.putAll(IncusDefinitions.bindDevices(spec));
+            devices.remove(IncusDefinitions.TPM_DEVICE);
+            devices.putAll(IncusDefinitions.tpmDevices(spec));
         });
     }
 

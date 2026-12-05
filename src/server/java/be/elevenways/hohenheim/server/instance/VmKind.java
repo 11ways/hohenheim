@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.instance.GuestNetworkMode;
 import be.elevenways.hohenheim.instance.GuestStoragePool;
 import be.elevenways.hohenheim.instance.ImageOrigin;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
+import be.elevenways.hohenheim.instance.StartOrder;
 import be.elevenways.hohenheim.instance.WorkloadIsolation;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -18,6 +19,7 @@ import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.game.GamePackages;
+import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.IncusMachineImport;
@@ -186,17 +188,45 @@ public final class VmKind implements InstanceKindHandler {
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("legacy_bios"))
             .help(HohenheimMicrocopy.HELP.of("legacy_bios")).build());
 
+    /**
+     * A TPM 2.0 the guest keeps its secrets in (Windows 11 asks for one), off by default.
+     *
+     * AIDEV-NOTE: Incus's {@code tpm} device, emulated by {@code swtpm} on the server (refused beforehand where it is
+     * missing, see {@link #programsNeeded}). Measured on daystrom 2026-12-05 (Incus 7.3, swtpm 0.10.2, a debian/12
+     * guest): the guest sees /dev/tpm0 (TPM 2.0, manufacturer IBM), and an NV index it wrote and its endorsement key
+     * were the same after a restart, after an export imported as a new instance (Hohenheim's backup and copy) and
+     * after an {@code incus copy}, since the state is a file of the instance ({@code tpm.tpm0/tpm2-00.permall}); a
+     * copy therefore carries the SAME TPM identity. The daemon refuses to add or remove the device while the VM runs,
+     * and removing it deletes that state.
+     */
+    public static final BooleanField TPM = SETTINGS_SCHEMA.addField(
+        BooleanField.builder("tpm").defaultValue(false)
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("tpm"))
+            .help(HohenheimMicrocopy.HELP.of("tpm")).build());
+
+    /** Where it comes back after its server started ({@link StartOrder}). */
+    public static final IntegerField START_ORDER = SETTINGS_SCHEMA.addField(StartOrder.orderField());
+
+    /** The wait after it came up before the next app starts ({@link StartOrder}). */
+    public static final IntegerField START_WAIT = SETTINGS_SCHEMA.addField(StartOrder.waitField());
+
+    /** What a TPM needs on the server, and what cannot happen without it. */
+    private static final ProgramNeed TPM_NEEDS = new ProgramNeed(ServerPrograms.SWTPM,
+        HohenheimMicrocopy.HOST_PROGRAM.of("so_tpm"));
+
     // A VM is SIZED when it is created, so memory, cores and disk stay visible -- this is
     // the one kind where the ceilings ARE the decision. What folds is the guest half:
     // a first-boot cloud-config nobody pastes while creating, and two image declarations
     // whose defaults suit every catalog image; and the ports, which "Put something online" asks.
     static {
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.GUEST,
-            List.of(CLOUD_INIT.getName(), SECURE_BOOT.getName(), GUEST_AGENT.getName(), LEGACY_BIOS.getName())));
+            List.of(CLOUD_INIT.getName(), SECURE_BOOT.getName(), GUEST_AGENT.getName(), LEGACY_BIOS.getName(),
+                TPM.getName())));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.NETWORK,
             IncusSpecs.NIC_SETTINGS));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.PORTS,
             List.of(PUBLISHED_PORTS.getName(), SRV_SERVICE.getName(), GAME_PACKAGE.getName())));
+        SETTINGS_SCHEMA.addSection(HohenheimFormSections.serverStart());
     }
 
     @Override
@@ -249,10 +279,19 @@ public final class VmKind implements InstanceKindHandler {
         return List.of(PUBLISHED_PORTS.getName(), NETWORK_MODE.getName());
     }
 
-    /** A VM takes another network mode or MAC address by a restart, which replugs its main NIC while it is off. */
+    /**
+     * A VM takes another network mode or MAC address by a restart, which replugs its main NIC while it is off, and a
+     * TPM turned on or off the same way: the daemon adds or removes that device only while the VM is stopped.
+     */
     @Override
     public @NonNull Object restartBound(@NonNull Map<String, Object> settings) {
-        return IncusSpecs.GuestNic.of(settings);
+        return List.of(IncusSpecs.GuestNic.of(settings), RawValues.isOn(settings, TPM));
+    }
+
+    /** A TPM is emulated by swtpm on the VM's server. */
+    @Override
+    public @NonNull List<ProgramNeed> programsNeeded(@NonNull Map<String, Object> settings) {
+        return RawValues.isOn(settings, TPM) ? List.of(TPM_NEEDS) : List.of();
     }
 
     /** IncusInstanceRuntime implements ImagePublishSupport (incus publish). */
@@ -291,6 +330,7 @@ public final class VmKind implements InstanceKindHandler {
             .secureBoot(secureBoot)
             .guestAgent(guestAgent)
             .legacyBios(RawValues.isOn(settings, LEGACY_BIOS))
+            .tpm(RawValues.isOn(settings, TPM))
             .publications(publicationsOf(settings))
             .binds(InstanceVolumes.declaredMounts(instanceId))
             .build();
@@ -349,6 +389,7 @@ public final class VmKind implements InstanceKindHandler {
                                    boolean declaresVolumes) {
         InstanceKindHandler.requireFolderStorageWhenDeclared(serverName, this.getLabel(), declaresVolumes);
         IncusSpecs.requireLanPlaceable(serverName, settings);
+        InstanceKindHandler.requireProgramsOn(serverName, programsNeeded(settings));
         IncusSpecs.requirePoolPlaceable(serverName, settings);
     }
 

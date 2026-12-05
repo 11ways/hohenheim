@@ -47,6 +47,7 @@ import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -856,6 +857,57 @@ public class StackRuntime {
                         + dependency.service() + "'");
                 }
             }
+        }
+    }
+
+    /**
+     * Hands these services of the stack to {@code start} in the order its deploy starts them, each once its declared
+     * dependencies reached their condition as a deploy waits for them, with null, or with why a dependency kept it
+     * down.
+     *
+     * AIDEV-NOTE: the one ordering of a stack's services (runDeployOnWorker's), which a server's ordered start follows
+     * (ServerStarts) instead of a second one. A stack whose dependency graph no longer resolves hands its services
+     * over in record order without waits, as its teardown resolves them: a broken graph never keeps a stack down after
+     * its server started. A service the records no longer enable (disabled since) is handed over last, without waits.
+     */
+    public void inDependencyOrder(int stackId, @NonNull Set<Integer> serviceIds,
+                                  @NonNull BiConsumer<Integer, @Nullable IOException> start) {
+        Row stack = scoped(() -> Models.get(StackModel.class).findById(stackId));
+        StackSpec spec = null;
+        boolean ordered = true;
+        if (stack != null) {
+            try {
+                spec = scoped(() -> StackSpec.fromRecords(stack));
+            } catch (IllegalStateException broken) {
+                spec = scoped(() -> StackSpec.fromRecordsUnordered(stack));
+                ordered = false;
+            }
+        }
+        Set<Integer> left = new LinkedHashSet<>(serviceIds);
+        if (spec != null) {
+            StackSpec resolved = spec;
+            for (StackSpec.ServiceSpec service : resolved.services()) {
+                if (!left.remove(service.serviceId())) {
+                    continue;
+                }
+                IOException keptDown = null;
+                if (ordered) {
+                    try {
+                        awaitDependencies(resolved, service, line -> Blast.log("STACK:", resolved.name(), "-", line));
+                    } catch (IOException dependency) {
+                        if (Thread.currentThread().isInterrupted()) {
+                            // Stopped while it waited (a stopping Hohenheim): no refusal of the service, which keeps
+                            // claiming its workload for the next sweep, and nothing after it is handed over.
+                            return;
+                        }
+                        keptDown = dependency;
+                    }
+                }
+                start.accept(service.serviceId(), keptDown);
+            }
+        }
+        for (int serviceId : left) {
+            start.accept(serviceId, null);
         }
     }
 

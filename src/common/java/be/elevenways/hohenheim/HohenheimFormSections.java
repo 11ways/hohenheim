@@ -2,6 +2,7 @@ package be.elevenways.hohenheim;
 
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.edit.FormSection;
+import be.elevenways.hohenheim.instance.StartOrder;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.util.ArrayList;
@@ -77,6 +78,9 @@ public final class HohenheimFormSections {
     /** The headers an address adds or removes on the way to the app and back to the visitor. */
     public static final String ADDRESS_HEADERS = "address_headers";
 
+    /** When the app comes back after its server started: its start order and the wait before the next. */
+    public static final String SERVER_START = "server_start";
+
     private HohenheimFormSections() {}
 
     /**
@@ -115,6 +119,12 @@ public final class HohenheimFormSections {
     /** @return the line under a limits section saying what saving a new memory or CPU limit does to a running app */
     public static @NonNull Microcopy limitsNote() {
         return HohenheimMicrocopy.FORM_SECTION.of("limits_description");
+    }
+
+    /** @return the folded section of an app's start order and wait, saying they apply the next time its server starts */
+    public static @NonNull FormSection serverStart() {
+        return collapsed(SERVER_START, HohenheimMicrocopy.FORM_SECTION.of("server_start_description"),
+            StartOrder.SETTINGS);
     }
 
     /** @return one list, so a section can name a shared group plus its own members */

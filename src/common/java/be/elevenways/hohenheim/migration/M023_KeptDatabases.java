@@ -53,6 +53,8 @@ import java.util.List;
  * nullable columns added after the pool's tables were born; down() drops them before everything else.
  * What a copy holds of its home's connection (lane px-git, C1d, 2026-12-04): the home's version of it
  * (git_providers.home_version) and when its home answered it deleted it (home_deleted_at), two nullable columns.
+ * Where a stack comes back after its server started (lane px-guest2, 2026-12-05): stacks.start_order and
+ * start_wait_seconds, two nullable columns, so every stored stack keeps coming back as before; down() drops them first.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -212,10 +214,20 @@ public final class M023_KeptDatabases extends HohenheimMigration {
             table.addColumn("home_version", ColumnType.STRING, column -> column.nullable(true).maxLength(128));
             table.addColumn("home_deleted_at", ColumnType.DATETIME, column -> column.nullable(true));
         });
+        // Where a stack comes back after its server started (lane px-guest2, 2026-12-05).
+        builder.alterTable("stacks", table -> {
+            table.addColumn("start_order", ColumnType.INTEGER, column -> column.nullable(true));
+            table.addColumn("start_wait_seconds", ColumnType.INTEGER, column -> column.nullable(true));
+        });
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // Where a stack comes back after its server started (lane px-guest2, 2026-12-05).
+        builder.alterTable("stacks", table -> {
+            table.dropColumn("start_wait_seconds");
+            table.dropColumn("start_order");
+        });
         // What a copy holds of its home's connection (C1d).
         builder.alterTable("git_providers", table -> {
             table.dropColumn("home_deleted_at");

@@ -74,6 +74,9 @@ public final class IncusDefinitions {
         }
         applyRunUser(spec, config);
         stampNetworkMode(spec, config);
+        // In the create's own definition and every converge, never a write after it: a refused write cannot leave a
+        // made guest behind with the daemon's own start (ServerStarts).
+        applyStartPolicy(config, spec.controllerStarts());
     }
 
     /** The config key of the daemon's nesting switch. */
@@ -107,12 +110,24 @@ public final class IncusDefinitions {
     static final String CPU_ALLOWANCE_KEY = "limits.cpu.allowance";
 
     /**
-     * The config keys {@link #applyLimits} writes, the memory and cpu ceilings and nothing else.
+     * The swap a container may use beyond its memory limit.
+     *
+     * AIDEV-NOTE: measured on daystrom 2026-12-05 (Incus 7.3, cgroup v2): with {@code limits.memory} set, the key
+     * unset, {@code true} and {@code false} all write memory.swap.max 0 (no swap at all), and an amount writes that
+     * amount ({@code 200MiB} -> 209715200), applied at once to a running container; without a memory limit
+     * memory.swap.max stays "max" whatever the key says. So only an amount (or {@code false} for none) is written, and
+     * an undeclared swap leaves the key off: the guest keeps what it had before the setting existed.
+     */
+    static final String SWAP_LIMIT_KEY = "limits.memory.swap";
+
+    /**
+     * The config keys {@link #applyLimits} writes, the memory, swap and cpu ceilings and nothing else.
      *
      * AIDEV-NOTE: not {@link #isManagedKey}'s {@code limits.} prefix: that one says the whole namespace is the
      * driver's (a converge drops a key the product does not declare), this one which keys an in-place update replaces.
      */
-    static final List<String> CEILING_KEYS = List.of(MEMORY_LIMIT_KEY, CPU_LIMIT_KEY, CPU_ALLOWANCE_KEY);
+    static final List<String> CEILING_KEYS = List.of(MEMORY_LIMIT_KEY, CPU_LIMIT_KEY, CPU_ALLOWANCE_KEY,
+        SWAP_LIMIT_KEY);
 
     /** Replace exactly the ceiling keys of {@code config} with {@code limits}; every other key stays as it is. */
     static void applyCeilings(@NonNull ResourceLimits limits, @NonNull Map<String, Object> config) {
@@ -171,6 +186,9 @@ public final class IncusDefinitions {
         if (limits.memoryMb() != null && limits.memoryMb() > 0) {
             config.put(MEMORY_LIMIT_KEY, limits.memoryMb() + "MiB");
         }
+        if (limits.swapMb() != null) {
+            config.put(SWAP_LIMIT_KEY, limits.swapMb() > 0 ? limits.swapMb() + "MiB" : "false");
+        }
         if (limits.cpus() != null && limits.cpus() > 0) {
             double cpus = limits.cpus();
             if (cpus == Math.floor(cpus)) {
@@ -182,6 +200,48 @@ public final class IncusDefinitions {
                 // and no ceiling at all, while "150ms/100ms" writes cpu.max "150000 100000".
                 config.put(CPU_ALLOWANCE_KEY, Math.round(cpus * 100) + "ms/100ms");
             }
+        }
+    }
+
+    /** The name of the TPM device this driver gives a VM that declares one. */
+    static final String TPM_DEVICE = "hohtpm";
+
+    /**
+     * The TPM device of {@code spec}: one {@code tpm} device while it declares one, none otherwise.
+     *
+     * AIDEV-NOTE: rewritten on every converge like the folders' disks; a device of the same name and body is no
+     * change to the daemon, and the restart that brings a turned TPM (InstanceKindHandler.restartBound) converges it
+     * while the VM is stopped, the only time the daemon adds or removes one (measured: "Device cannot be added when
+     * instance is running"). Removing it deletes the guest's TPM state with it.
+     */
+    static @NonNull Map<String, Object> tpmDevices(@NonNull InstanceSpec spec) {
+        if (!spec.tpm()) {
+            return Map.of();
+        }
+        Map<String, Object> device = new LinkedHashMap<>();
+        device.put("type", "tpm");
+        device.put("path", "/dev/tpm0");
+        return Map.of(TPM_DEVICE, device);
+    }
+
+    /** The config key that says whether the daemon starts a guest at its own start. */
+    static final String AUTOSTART_KEY = "boot.autostart";
+
+    /** The value of {@link #AUTOSTART_KEY} on a guest of a server whose apps Hohenheim starts in order. */
+    static final String CONTROLLER_STARTS = "false";
+
+    /** The daemon's own record of whether a guest ran when it last stopped: RUNNING, it went down with its host. */
+    static final String LAST_POWER_KEY = "volatile.last_state.power";
+
+    /**
+     * Write who starts the guest after its daemon started: Hohenheim ({@link #CONTROLLER_STARTS}) or, by taking only
+     * Hohenheim's own value away, the daemon itself again; an operator's other value stays.
+     */
+    static void applyStartPolicy(@NonNull Map<String, Object> config, boolean controllerStarts) {
+        if (controllerStarts) {
+            config.put(AUTOSTART_KEY, CONTROLLER_STARTS);
+        } else if (CONTROLLER_STARTS.equals(config.get(AUTOSTART_KEY))) {
+            config.remove(AUTOSTART_KEY);
         }
     }
 

@@ -725,8 +725,11 @@ public final class InstanceService {
      *
      * @return the container's handle
      */
-    @NonNull String createPrepared(@NonNull Resolved resolved, int instanceId, @NonNull InstanceSpec spec)
+    @NonNull String createPrepared(@NonNull Resolved resolved, int instanceId, @NonNull InstanceSpec declared)
             throws IOException {
+        // Where the server's apps come back in order, the daemon is told in the create itself to leave their start to
+        // Hohenheim, so no write after it can fail and leave a made guest with the daemon's own start (ServerStarts).
+        InstanceSpec spec = declared.withControllerStarts(ServerStarts.ordersStarts(resolved.serverId()));
         // The run this create replaces keeps its last output where the Console tab and a log read of a missing
         // container find it: a crashed run's log is never lost to its redeploy (F52).
         InstanceConsoles.keepReplacedOutput(resolved, instanceId);
@@ -1158,6 +1161,23 @@ public final class InstanceService {
         }
         Resolved resolved = resolve(instanceId);
         return resolved.liveStatus();
+    }
+
+    /**
+     * Whether the record's stopped workload was stopped by its server going down and its daemon leaves its start to
+     * Hohenheim ({@link InstanceRuntime#stoppedByItsServer}); false for an application, whose releases answer for
+     * themselves, and whenever it cannot be asked.
+     */
+    public boolean stoppedByItsServer(int instanceId) {
+        if (releaseManaged(instanceId)) {
+            return false;
+        }
+        try {
+            Resolved resolved = resolve(instanceId);
+            return resolved.runtime().stoppedByItsServer(resolved.spec().handle());
+        } catch (RuntimeException unresolved) {
+            return false;
+        }
     }
 
     /** Whether this record's kind deploys through the release engine instead of a driver. */

@@ -70,6 +70,7 @@ class SpecFeatureVocabularyDriftTest {
             case NESTING -> base().nesting(true);
             case IMPORTED_MACHINE -> base().imageOrigin(ImageOrigin.IMPORTED);
             case STORAGE_POOL -> base().storagePool("ssd");
+            case TPM -> base().tpm(true);
         }).build();
     }
 

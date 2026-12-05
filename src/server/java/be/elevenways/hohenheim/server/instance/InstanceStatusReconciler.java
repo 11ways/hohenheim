@@ -77,7 +77,54 @@ public final class InstanceStatusReconciler {
         FINISHED,
 
         /** A capture or restore an earlier process left ({@code capturing}/{@code restoring}): settled after it. */
-        SETTLED
+        SETTLED,
+
+        /**
+         * The daemon says it is down and it comes back in its server's start order: NOTHING is written until its turn,
+         * so the record keeps claiming its workload and a later sweep finds it again (ServerStarts).
+         */
+        DUE
+    }
+
+    /**
+     * What one pass does with an app it decided to bring back: a sweep on a server that orders starts leaves it to that
+     * order unwritten, any other sweep corrects it and queues its bring-back at once; an app's turn corrects it and
+     * brings it back on the claim the turn holds, or records why its stack kept it down.
+     */
+    private static final class Pass {
+
+        /** Which servers order their starts; null on an app's turn, which defers nothing. */
+        private final ServerStarts.@Nullable Orders orders;
+
+        /** What a sweep left to its server's start order. */
+        private final List<ServerStarts.Due> due = new ArrayList<>();
+
+        /** On a turn: why the app's stack kept it down (a dependency that never came up), or null. */
+        private final @Nullable RuntimeException keptDown;
+
+        /** On a turn: the bring-back it decided, run on the turn's claim. */
+        private @Nullable CrashRestart decided;
+
+        private Pass(ServerStarts.@Nullable Orders orders, @Nullable RuntimeException keptDown) {
+            this.orders = orders;
+            this.keptDown = keptDown;
+        }
+
+        static @NonNull Pass sweep() {
+            return new Pass(new ServerStarts.Orders(), null);
+        }
+
+        static @NonNull Pass turn(@Nullable RuntimeException keptDown) {
+            return new Pass(null, keptDown);
+        }
+
+        /**
+         * @return whether a sweep leaves this bring-back to its server's start order, written at its turn: on a server
+         *         that orders starts, or one a lane of this process already holds (never asked again here)
+         */
+        boolean defers(int serverId, int instanceId) {
+            return this.orders != null && (this.orders.of(serverId) || ServerStarts.holds(instanceId));
+        }
     }
 
     /**
@@ -124,9 +171,13 @@ public final class InstanceStatusReconciler {
             InstanceService.interruptedStatuses());
     }
 
-    /** Reconcile every record whose status claims a live workload, and finish every destroy a record was left in. */
+    /**
+     * Reconcile every record whose status claims a live workload, and finish every destroy a record was left in; the
+     * apps it decides to bring back come back in their server's order ({@link ServerStarts}).
+     */
     public @NonNull List<Outcome> sweep() {
         List<Outcome> outcomes = new ArrayList<>();
+        Pass pass = Pass.sweep();
         // A record another controller finished, or one deleted since, never reaches the sweep again: its count goes.
         this.instances.pruneUnfinishedDestroys();
         for (Row instance : Models.get(InstanceModel.class).find()
@@ -137,7 +188,7 @@ public final class InstanceStatusReconciler {
                 continue;
             }
             try {
-                outcomes.add(reconcile(id));
+                outcomes.add(reconcile(id, pass));
             } catch (RuntimeException failed) {
                 // One bad record must never end the sweep for the rest of the estate.
                 Blast.log("INSTANCE RECONCILE: could not reconcile instance", id, "-",
@@ -146,6 +197,7 @@ public final class InstanceStatusReconciler {
                     String.valueOf((Object) instance.get(InstanceModel.STATUS)), null));
             }
         }
+        ServerStarts.start(this, pass.due);
         return List.copyOf(outcomes);
     }
 
@@ -160,6 +212,26 @@ public final class InstanceStatusReconciler {
      * finished, and the borrowed HOST LEASE for a rival controller's work.
      */
     public @NonNull Outcome reconcile(int instanceId) {
+        Pass pass = Pass.sweep();
+        Outcome outcome = reconcile(instanceId, pass);
+        ServerStarts.start(this, pass.due);
+        return outcome;
+    }
+
+    /**
+     * An app's turn in its server's start order: observed again and, when the daemon still says it is down and it is
+     * still to come back, corrected and brought back on one claim, before the next app's turn; nothing else happens
+     * to a record that moved on meanwhile (an operator started or stopped it, it came up).
+     *
+     * @param keptDown why its stack kept it down (a dependency that never came up): its bring-back is refused in those
+     *                 words, as a refused restart is
+     */
+    @NonNull Outcome takeTurn(int instanceId, @Nullable RuntimeException keptDown) {
+        return reconcile(instanceId, Pass.turn(keptDown));
+    }
+
+    /** {@link #reconcile(int)} in {@code pass}. */
+    private @NonNull Outcome reconcile(int instanceId, @NonNull Pass pass) {
         Row instance = Models.get(InstanceModel.class).find()
             .where(InstanceModel.ID.eq(instanceId))
             .first();
@@ -200,9 +272,22 @@ public final class InstanceStatusReconciler {
         // The host lease is BORROWED, never seized (BootSettle's contract): a host a rival
         // controller holds is that controller's to reconcile, and one taken purely to
         // look is handed straight back.
-        boolean idle = this.instances.operations().runIfIdle(instanceId, () ->
+        boolean idle = this.instances.operations().runIfIdle(instanceId, () -> {
             ran[0] = BootSettle.underBorrowedHostLease(this.instances.leases(), serverId,
-                () -> outcome[0] = observeAndCorrect(instanceId, serverId, stored)));
+                () -> outcome[0] = observeAndCorrect(instanceId, serverId, stored, pass));
+            CrashRestart decided = pass.decided;
+            if (ran[0] && decided != null) {
+                // The turn's bring-back on the claim its correction was written under: no moment between the two
+                // where the record says stopped and nothing is bringing it back. The correction is the claim's staged
+                // outcome until settled, and the bring-back reads the record as it left it.
+                this.instances.operations().settle(instanceId);
+                if (pass.keptDown != null) {
+                    decided.refused(this.instances, instanceId, pass.keptDown);
+                } else {
+                    runWanted(this.instances, instanceId, decided.name(), decided);
+                }
+            }
+        });
         if (!idle || !ran[0]) {
             return new Outcome(instanceId, Verdict.SKIPPED, stored, null);
         }
@@ -211,7 +296,7 @@ public final class InstanceStatusReconciler {
 
     /** Ask the daemon under the held lease, then write only what it actually answered. */
     private @NonNull Outcome observeAndCorrect(int instanceId, int serverId,
-                                               @NonNull String stored) {
+                                               @NonNull String stored, @NonNull Pass pass) {
         InstanceStatus live;
         try {
             live = this.instances.liveStatus(instanceId);
@@ -248,11 +333,27 @@ public final class InstanceStatusReconciler {
         // are swept, and every operator-driven stop stamps `stopped` synchronously, so a
         // record still claiming a live workload the daemon says is gone died with nobody
         // watching. The crash policy decides what that becomes -- the SAME vocabulary the
-        // console watch enforces for supervised workloads, one lane later.
-        boolean restart = changed && InstanceModel.CRASH_RESTART
-            .equals(fresh.get(InstanceModel.CRASH_POLICY))
-            && InstanceModel.roleRestartsOnCrash(fresh.get(InstanceModel.RUNTIME_ROLE));
-        boolean flapping = restart && InstanceConsoles.flapExceeded(instanceId);
+        // console watch enforces for supervised workloads, one lane later. A guest its daemon
+        // stopped by going down and left to Hohenheim to start comes back whatever its crash
+        // policy, as the daemon itself would have brought it back (ServerStarts): every role
+        // that ever starts again, a release candidate included, since the daemon would have
+        // started it too. A guest that died by itself never answers stoppedByItsServer
+        // (measured: Incus rewrites its last state to STOPPED), so a real crash meets its
+        // crash policy and the flap guard below.
+        boolean startsWithServer = changed && this.instances.stoppedByItsServer(instanceId);
+        String role = fresh.get(InstanceModel.RUNTIME_ROLE);
+        boolean restart = changed && (startsWithServer ? InstanceModel.roleStartsAgain(role)
+            : InstanceModel.CRASH_RESTART.equals(fresh.get(InstanceModel.CRASH_POLICY))
+                && InstanceModel.roleRestartsOnCrash(role));
+        if (restart && pass.defers(serverId, instanceId)) {
+            // Left to its server's start order, and written at its turn: deciding it here and writing it now would
+            // leave a STOPPED record nothing finds again if this process ends before its turn. The flap guard counts
+            // it at its turn, once.
+            pass.due.add(new ServerStarts.Due(instanceId, serverId, String.valueOf((Object) fresh.get(
+                InstanceModel.NAME)), fresh));
+            return new Outcome(instanceId, Verdict.DUE, stored, state);
+        }
+        boolean flapping = restart && !startsWithServer && InstanceConsoles.flapExceeded(instanceId);
         boolean crashed = changed && (!restart || flapping);
         if (crashed) {
             // AIDEV-NOTE: `error`, not `stopped` -- an operator stop and an unobserved
@@ -309,7 +410,18 @@ public final class InstanceStatusReconciler {
         if (flapping) {
             InstanceConsoles.alertCrashLoop(instanceId, fresh.get(InstanceModel.NAME));
         } else if (restart) {
-            redeployCrashed(instanceId, serverId, fresh.get(InstanceModel.NAME));
+            CrashRestart bringBack = new CrashRestart(serverId, String.valueOf((Object) fresh.get(InstanceModel.NAME)),
+                Set.of(InstanceModel.STATUS_STOPPED), startsWithServer);
+            if (pass.orders == null) {
+                // An app's turn: brought back on the claim this correction holds (reconcile).
+                pass.decided = bringBack;
+            } else {
+                // The restart half of crash_policy = restart on a server without a start order, queued at once as
+                // before start orders existed: the queued job waits for this claim to leave.
+                Blast.log("INSTANCE RECONCILE: instance", instanceId, "died without an observed stop -",
+                    bringBack.what());
+                redeployInBackground(this.instances, instanceId, bringBack.name(), bringBack);
+            }
         }
         return new Outcome(instanceId, Verdict.CORRECTED, stored, state);
     }
@@ -330,19 +442,6 @@ public final class InstanceStatusReconciler {
     }
 
     /**
-     * The restart half of {@code crash_policy = restart} for UNWATCHED workloads: the
-     * console watch restarts a supervised crash the moment it exits, and this is the same
-     * decision taken at sweep cadence for a workload nothing was watching -- which is
-     * also what brings restart-policy workloads back after a host reboot (their records
-     * still claim {@code running}, the daemon says gone, the correction lands here).
-     */
-    private void redeployCrashed(int instanceId, int serverId, String name) {
-        Blast.log("INSTANCE RECONCILE: instance", instanceId,
-            "died without an observed stop; crash policy restart -> redeploying");
-        redeployInBackground(this.instances, instanceId, serverId, name, Set.of(InstanceModel.STATUS_STOPPED));
-    }
-
-    /**
      * Redeploys one workload in the background, as its crash policy's automatic restart: a refusal becomes the
      * record's ERROR cause ({@code WORKLOAD_RESTART_REFUSED}).
      *
@@ -351,7 +450,7 @@ public final class InstanceStatusReconciler {
      */
     static void redeployInBackground(@NonNull InstanceService instances, int instanceId, int serverId,
                                      @NonNull String name, @NonNull Set<String> from) {
-        redeployInBackground(instances, instanceId, name, new CrashRestart(serverId, name, from));
+        redeployInBackground(instances, instanceId, name, new CrashRestart(serverId, name, from, false));
     }
 
     /**
@@ -402,39 +501,52 @@ public final class InstanceStatusReconciler {
         });
     }
 
-    /** {@link #redeployInBackground}'s body on the pool's thread. */
+    /** {@link #redeployInBackground}'s body on the calling thread. */
     private static void redeployUnderClaim(@NonNull InstanceService instances, int instanceId, @NonNull String name,
                                            @NonNull BackgroundRedeploy redeploy) {
         try {
             // AIDEV-NOTE: the caller may still hold this record's claim when it queues the redeploy. The new thread
             // must wait for that claim to leave, then deploy re-entrantly under its own queued claim.
-            instances.operations().exclusive(instanceId, InstanceOperationLock.Contention.QUEUE, () -> {
-                Row current = Models.get(InstanceModel.class).findById(instanceId);
-                if (current == null || !redeploy.stillWanted(current)) {
-                    Blast.log("INSTANCE RECONCILE:", redeploy.what(), "of instance", name,
-                        "dropped: its status moved on while it waited");
-                    return;
-                }
-                try {
-                    redeploy.run(instances, instanceId);
-                } catch (RuntimeException refused) {
-                    Blast.log("INSTANCE RECONCILE:", redeploy.what(), "of instance", name, "refused:",
-                        refused.getMessage());
-                    redeploy.refused(instances, instanceId, refused);
-                }
-            });
+            instances.operations().exclusive(instanceId, InstanceOperationLock.Contention.QUEUE,
+                () -> runWanted(instances, instanceId, name, redeploy));
         } catch (RuntimeException refused) {
             Blast.log("INSTANCE RECONCILE:", redeploy.what(), "of instance", name, "refused:", refused.getMessage());
         }
     }
 
-    /** The crash policy's automatic restart: a deploy, its refusal the record's ERROR cause. */
-    private record CrashRestart(int serverId, @NonNull String name, @NonNull Set<String> from)
+    /** A redeploy on the record's claim the caller holds: decided again from a fresh read, run, a refusal recorded. */
+    private static void runWanted(@NonNull InstanceService instances, int instanceId, @NonNull String name,
+                                  @NonNull BackgroundRedeploy redeploy) {
+        Row current = Models.get(InstanceModel.class).findById(instanceId);
+        if (current == null || !redeploy.stillWanted(current)) {
+            Blast.log("INSTANCE RECONCILE:", redeploy.what(), "of instance", name,
+                "dropped: its status moved on while it waited");
+            return;
+        }
+        try {
+            redeploy.run(instances, instanceId);
+        } catch (RuntimeException refused) {
+            Blast.log("INSTANCE RECONCILE:", redeploy.what(), "of instance", name, "refused:",
+                refused.getMessage());
+            redeploy.refused(instances, instanceId, refused);
+        }
+    }
+
+    /**
+     * The restart half of {@code crash_policy = restart} for UNWATCHED workloads, and the start of a guest its server
+     * stopped by going down: a deploy, its refusal the record's ERROR cause. The console watch restarts a supervised
+     * crash the moment it exits, and this is the same decision taken at sweep cadence for a workload nothing was
+     * watching -- which is also what brings workloads back after a host reboot (their records still claim
+     * {@code running}, the daemon says gone, the correction lands here), in their server's order ({@link ServerStarts}).
+     *
+     * @param withServer whether its server stopped it by going down, rather than a crash
+     */
+    private record CrashRestart(int serverId, @NonNull String name, @NonNull Set<String> from, boolean withServer)
             implements BackgroundRedeploy {
 
         @Override
         public @NonNull String what() {
-            return "automatic restart";
+            return this.withServer ? "start after its server started" : "automatic restart";
         }
 
         @Override

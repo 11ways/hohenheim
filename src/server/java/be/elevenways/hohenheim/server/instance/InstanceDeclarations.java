@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.GuestMacAddress;
 import be.elevenways.hohenheim.instance.GuestStoragePool;
 import be.elevenways.hohenheim.instance.GuestNetworkMode;
+import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.HostModel;
@@ -22,6 +23,8 @@ import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
@@ -94,6 +97,8 @@ public final class InstanceDeclarations {
             RawValues.map(row.afterWrite(InstanceModel.SETTINGS, stored))));
         collect(refused, () -> requireOwnMacAddress(row, stored));
         collect(refused, () -> requirePoolOnIncus(row, stored));
+        collect(refused, () -> requireProgramsOnItsServer(row, stored));
+        collect(refused, () -> requireSwapBesideMemory(RawValues.map(row.afterWrite(InstanceModel.SETTINGS, stored))));
         if (stored != null) {
             // The form offers exactly InstanceKinds.kindChangesOf; this is the write's half of the same answer.
             collect(refused, () -> InstanceKinds.requireKindChange(stored,
@@ -108,6 +113,49 @@ public final class InstanceDeclarations {
             rule.run();
         } catch (Violations refused) {
             into.addAll(refused);
+        }
+    }
+
+    /**
+     * A write that gives a placed record a setting whose program its server lacks (a VM's TPM without swtpm) is
+     * refused in the words of the missing program, before the deploy that would fail on it; a record not placed yet is
+     * judged by its placement (InstanceKindHandler.requirePlaceableOn), a need it already had is not asked again.
+     */
+    static void requireProgramsOnItsServer(@NonNull Row row, @Nullable Row stored) {
+        InstanceKindHandler kind = InstanceKinds.getHandler(String.valueOf((Object) row.afterWrite(InstanceModel.KIND,
+            stored)));
+        Integer hostId = RawValues.parsedInt((Object) row.afterWrite(InstanceModel.HOST_ID, stored));
+        if (kind == null || hostId == null) {
+            return;
+        }
+        List<InstanceKindHandler.ProgramNeed> needs = new ArrayList<>(
+            kind.programsNeeded(RawValues.map(row.afterWrite(InstanceModel.SETTINGS, stored))));
+        if (stored != null && Objects.equals(stored.get(InstanceModel.HOST_ID), hostId)) {
+            needs.removeAll(kind.programsNeeded(InstanceModel.settingsOf(stored)));
+        }
+        InstanceKindHandler.requireProgramsOn(HostModel.nameOf(hostId), needs);
+    }
+
+    /**
+     * A swap is declared beside a maximum memory or not at all, and never below 0: refused in words before anything
+     * is stored, on both runtimes.
+     *
+     * AIDEV-NOTE: neither runtime can keep a swap without a memory cap. Docker's MemorySwap is memory plus swap and is
+     * only written inside the cap (ResourceLimits), so "0 allows none" would write nothing and leave the container
+     * free to swap; Incus writes limits.memory.swap but the kernel ignores it without a limit (measured on daystrom
+     * 2026-12-05: memory.swap.max stays "max"). An empty value is no declaration and is never judged.
+     */
+    static void requireSwapBesideMemory(@NonNull Map<String, Object> settings) {
+        Integer swap = RawValues.parsedInt(settings.get(InstanceKindFields.SWAP_LIMIT_MB));
+        if (swap == null) {
+            return;
+        }
+        String field = InstanceModel.SETTINGS.getName() + "." + InstanceKindFields.SWAP_LIMIT_MB;
+        if (swap < 0) {
+            throw Violations.ofField(field, swap, HohenheimMicrocopy.VIOLATIONS.of("swap_below_zero"));
+        }
+        if (RawValues.positiveInt(settings.get(InstanceKindFields.MEMORY_LIMIT_MB)) == null) {
+            throw Violations.ofField(field, swap, HohenheimMicrocopy.VIOLATIONS.of("swap_without_memory_limit"));
         }
     }
 

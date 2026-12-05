@@ -1,12 +1,14 @@
 package be.elevenways.hohenheim.test.instance;
 
 import be.elevenways.hohenheim.HohenheimFormSections;
+import be.elevenways.hohenheim.instance.StartOrder;
 import be.elevenways.hohenheim.source.GitPickerFormEntries;
 import be.elevenways.hohenheim.source.GitSourceSchema;
 import be.elevenways.hohenheim.server.database.DatabaseContainerKind;
 import be.elevenways.hohenheim.server.docker.ReleaseKind;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
+import be.elevenways.hohenheim.server.instance.StaticSiteKind;
 import be.elevenways.hohenheim.server.instance.SystemContainerKind;
 import be.elevenways.hohenheim.server.instance.VmKind;
 import be.elevenways.hohenheim.server.instance.WorkspaceKind;
@@ -107,18 +109,22 @@ class InstanceSettingsSectionTest {
             .as("step 1: the start section says what starts it and where it listens")
             .containsExactly("start_command", "container_port");
 
-        // 2. And the other fifteen sit in three folds that say what is inside them.
-        //    Three, not four: a collapsed bar costs as much height as three folded fields
-        //    save, so previews ride the deployment lane they belong to.
+        // 2. And the rest sit in four folds that say what is inside them: previews ride the deployment lane they
+        //    belong to (a collapsed bar costs as much height as three folded fields save), and the start order and
+        //    wait fold as one "When the server starts" on every app kind.
         assertThat(WorkspaceKind.SETTINGS_SCHEMA.getSections())
-            .as("step 2: two open sections, then three named folds, never one 'advanced' drawer")
+            .as("step 2: two open sections, then four named folds, never one 'advanced' drawer")
             .extracting(FormSection::id)
             .containsExactly(HohenheimFormSections.SOURCE, HohenheimFormSections.START,
-                HohenheimFormSections.BUILD, HohenheimFormSections.DEPLOYMENT, HohenheimFormSections.RUNTIME);
+                HohenheimFormSections.BUILD, HohenheimFormSections.DEPLOYMENT, HohenheimFormSections.RUNTIME,
+                HohenheimFormSections.SERVER_START);
         assertThat(WorkspaceKind.SETTINGS_SCHEMA.getSections())
             .as("step 2: the decisions are open, everything with a working default starts folded")
             .extracting(FormSection::startsCollapsed)
-            .containsExactly(false, false, true, true, true);
+            .containsExactly(false, false, true, true, true, true);
+        assertThat(sectionMembers(WorkspaceKind.SETTINGS_SCHEMA, HohenheimFormSections.SERVER_START))
+            .as("step 2: where it comes back after its server started folds on its own, as on every app kind")
+            .containsExactly(StartOrder.ORDER, StartOrder.WAIT);
         // The reserved memory sits beside its maximum (42977d74d).
         assertThat(sectionMembers(WorkspaceKind.SETTINGS_SCHEMA, HohenheimFormSections.RUNTIME))
             .as("step 2: the runtime fold carries the environment, every ceiling, the console shape and the"
@@ -140,10 +146,11 @@ class InstanceSettingsSectionTest {
         assertThat(ApplicationKind.SETTINGS_SCHEMA.getSections()).extracting(FormSection::id)
             .as("step 3: source and variables lead, the folds follow")
             .containsExactly(HohenheimFormSections.SOURCE, HohenheimFormSections.VARIABLES,
-                HohenheimFormSections.BUILD, HohenheimFormSections.DEPLOYMENT, HohenheimFormSections.RUNTIME);
+                HohenheimFormSections.BUILD, HohenheimFormSections.DEPLOYMENT, HohenheimFormSections.RUNTIME,
+                HohenheimFormSections.SERVER_START);
         assertThat(ApplicationKind.SETTINGS_SCHEMA.getSections()).extracting(FormSection::startsCollapsed)
             .as("step 3: the two decisions are open, the rest folded")
-            .containsExactly(false, false, true, true, true);
+            .containsExactly(false, false, true, true, true, true);
         assertThat(sectionMembers(ApplicationKind.SETTINGS_SCHEMA, HohenheimFormSections.SOURCE))
             .as("step 3: the source section carries the repository, the builder, the artifact and deploy-on-push")
             .containsExactly("repository_url", "provider_id", "repository", "branch", "builder", "image", "tag",
@@ -167,7 +174,8 @@ class InstanceSettingsSectionTest {
         assertThat(derived.sections()).extracting(FormSection::id)
             .as("step 4: the derived spec carries every declared section")
             .containsExactly(HohenheimFormSections.SOURCE, HohenheimFormSections.START,
-                HohenheimFormSections.BUILD, HohenheimFormSections.DEPLOYMENT, HohenheimFormSections.RUNTIME);
+                HohenheimFormSections.BUILD, HohenheimFormSections.DEPLOYMENT, HohenheimFormSections.RUNTIME,
+                HohenheimFormSections.SERVER_START);
         assertThat(derived.sectionOf("memory_limit_mb"))
             .as("step 4: and each member resolves to its section")
             .isNotNull()
@@ -200,6 +208,19 @@ class InstanceSettingsSectionTest {
             .containsExactly("image", "image_origin", "environment_variables", "privileged", "nesting", "storage_pool");
         assertThat(sectionMembers(SystemContainerKind.SETTINGS_SCHEMA, HohenheimFormSections.NETWORK))
             .containsExactly("network_mode", "mac_address");
+        assertThat(sectionMembers(SystemContainerKind.SETTINGS_SCHEMA, HohenheimFormSections.LIMITS))
+            .as("its swap sits beside its memory, as a Proxmox container's does")
+            .containsExactly("memory_reserved_mb", "memory_limit_mb", "swap_limit_mb", "cpu_limit", "root_disk_gb",
+                "network_limit_mbit");
+        assertThat(sectionMembers(DockerContainerKind.SETTINGS_SCHEMA, HohenheimFormSections.LIMITS))
+            .as("and a container's, Docker's --memory-swap")
+            .containsExactly("memory_reserved_mb", "memory_limit_mb", "swap_limit_mb", "cpu_limit");
+        for (Schema app : List.of(DockerContainerKind.SETTINGS_SCHEMA, SystemContainerKind.SETTINGS_SCHEMA,
+                VmKind.SETTINGS_SCHEMA, StaticSiteKind.SETTINGS_SCHEMA)) {
+            assertThat(sectionMembers(app, HohenheimFormSections.SERVER_START))
+                .as("every app kind folds its start order and wait the same way")
+                .containsExactly(StartOrder.ORDER, StartOrder.WAIT);
+        }
 
         // 3. A VM is SIZED when it is created, so the ceilings stay visible there and
         //    only the guest half folds -- the same fields, the opposite call, because
@@ -208,7 +229,7 @@ class InstanceSettingsSectionTest {
             .containsExactly("image", "memory_limit_mb", "memory_reserved_mb", "cpu_limit", "root_disk_gb",
                 "network_limit_mbit", "image_origin", "storage_pool");
         assertThat(sectionMembers(VmKind.SETTINGS_SCHEMA, HohenheimFormSections.GUEST))
-            .containsExactly("cloud_init", "secure_boot", "guest_agent", "legacy_bios");
+            .containsExactly("cloud_init", "secure_boot", "guest_agent", "legacy_bios", "tpm");
         assertThat(sectionMembers(VmKind.SETTINGS_SCHEMA, HohenheimFormSections.NETWORK))
             .containsExactly("network_mode", "mac_address");
 

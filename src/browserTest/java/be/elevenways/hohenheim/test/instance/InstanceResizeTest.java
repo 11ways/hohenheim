@@ -7,6 +7,8 @@ import be.elevenways.zenit.cms.server.panel.PartsWrites;
 import be.elevenways.hohenheim.server.cms.InstanceParts;
 import be.elevenways.hohenheim.instance.GuestMacAddress;
 import be.elevenways.hohenheim.instance.GuestNetworkMode;
+import be.elevenways.hohenheim.instance.InstanceKindFields;
+import be.elevenways.hohenheim.instance.StartOrder;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
@@ -18,6 +20,7 @@ import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceResize;
 import be.elevenways.hohenheim.server.instance.InstanceResize.Apply;
 import be.elevenways.hohenheim.server.instance.SystemContainerKind;
+import be.elevenways.hohenheim.server.instance.VmKind;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.IncusWorkloadType;
@@ -30,6 +33,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.validation.Violations;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -70,6 +74,7 @@ class InstanceResizeTest {
     private static final String DOCKER_KIND = "hohenheim:docker_container";
     private static final String SYSTEM_KIND = "hohenheim:system_container";
     private static final InstanceKindHandler SYSTEM_CONTAINER = new SystemContainerKind();
+    private static final InstanceKindHandler VM = new VmKind();
 
     private static SqlDatasource datasource;
 
@@ -126,7 +131,20 @@ class InstanceResizeTest {
             Arguments.of("nesting on, stopped", limits(512, null), with(limits(512, null), "nesting", true),
                 InstanceModel.STATUS_STOPPED, SYSTEM_CONTAINER, Apply.NONE),
             Arguments.of("nesting on, a kind without restart-bound settings", limits(512, null),
-                with(limits(512, null), "nesting", true), InstanceModel.STATUS_RUNNING, null, Apply.NONE));
+                with(limits(512, null), "nesting", true), InstanceModel.STATUS_RUNNING, null, Apply.NONE),
+            Arguments.of("swap given: a ceiling, in place on Incus", limits(512, null),
+                with(limits(512, null), InstanceKindFields.SWAP_LIMIT_MB, 256), InstanceModel.STATUS_RUNNING,
+                SYSTEM_CONTAINER, Apply.CEILINGS),
+            Arguments.of("swap forbidden: a ceiling too", with(limits(512, null), InstanceKindFields.SWAP_LIMIT_MB, 256),
+                with(limits(512, null), InstanceKindFields.SWAP_LIMIT_MB, 0), InstanceModel.STATUS_RUNNING,
+                SYSTEM_CONTAINER, Apply.CEILINGS),
+            Arguments.of("a start order and wait restart nothing", limits(512, null),
+                with(with(limits(512, null), StartOrder.ORDER, 2), StartOrder.WAIT, 30), InstanceModel.STATUS_RUNNING,
+                VM, Apply.NONE),
+            Arguments.of("a TPM turned on restarts a running VM", limits(512, null),
+                with(limits(512, null), "tpm", true), InstanceModel.STATUS_RUNNING, VM, Apply.RESTART),
+            Arguments.of("a TPM turned off on a stopped VM waits for its start", with(limits(512, null), "tpm", true),
+                limits(512, null), InstanceModel.STATUS_STOPPED, VM, Apply.NONE));
     }
 
     @ParameterizedTest(name = "{0}")
@@ -186,30 +204,57 @@ class InstanceResizeTest {
             update(container, carried);
             assertThat(this.applied).as("step 5: the defaults restart nothing; nesting and a MAC ask for a restart")
                 .containsExactly("CEILINGS " + container, "RESTART " + container);
+
+            // 6. A swap is declared beside a maximum memory or not at all, on both runtimes, and never below 0: each
+            //    is refused in words at the save and nothing of it is stored; beside the memory it is a ceiling.
+            this.applied.clear();
+            Map<String, Object> uncapped = with(with(limits(null, null), "nesting", true), GuestMacAddress.SETTING,
+                "BC:24:11:AA:00:05");
+            assertThat(refusalsOf(stopped, with(limits(null, null), InstanceKindFields.SWAP_LIMIT_MB, 128)))
+                .as("step 6: Docker, no maximum memory").contains("swap_without_memory_limit");
+            assertThat(refusalsOf(container, with(uncapped, InstanceKindFields.SWAP_LIMIT_MB, 128)))
+                .as("step 6: Incus, no maximum memory").contains("swap_without_memory_limit");
+            assertThat(refusalsOf(container, with(carried, InstanceKindFields.SWAP_LIMIT_MB, -1)))
+                .as("step 6: below 0, never read as none").containsExactly("swap_below_zero");
+            assertThat(memoryOf(stopped)).as("step 6: nothing of the refused save stored").isEqualTo(256);
+            assertThat(InstanceModel.settingsOf(Models.get(InstanceModel.class).findById(container)))
+                .as("step 6: nor of the others").doesNotContainKey(InstanceKindFields.SWAP_LIMIT_MB);
+            assertThat(this.applied).as("step 6: and nothing asked of the workloads").isEmpty();
+            update(container, with(carried, InstanceKindFields.SWAP_LIMIT_MB, 256));
+            assertThat(this.applied).as("step 6: beside the memory, a ceiling")
+                .containsExactly("CEILINGS " + container);
         });
 
-        // 6. THE RUNTIME'S FACT: an Incus system container updates ceilings in place; a VM is not claimed (not
+        // 7. THE RUNTIME'S FACT: an Incus system container updates ceilings in place; a VM is not claimed (not
         //    measured) and keeps the deploy lane.
         FakeIncusTransport daemon = new FakeIncusTransport();
         IncusInstanceRuntime lxc = new IncusInstanceRuntime(new IncusClient(daemon), Egress.OPEN,
             IncusWorkloadType.CONTAINER, null, null);
-        assertThat(lxc.updatesCeilingsInPlace()).as("step 6: a system container").isTrue();
+        assertThat(lxc.updatesCeilingsInPlace()).as("step 7: a system container").isTrue();
         assertThat(new IncusInstanceRuntime(new IncusClient(daemon), Egress.OPEN,
                 IncusWorkloadType.VIRTUAL_MACHINE, null, null).updatesCeilingsInPlace())
-            .as("step 6: a virtual machine").isFalse();
+            .as("step 7: a virtual machine").isFalse();
 
-        // 7. The in-place lane writes the ceiling keys and nothing else: nesting and the NIC stay as they are, and a
+        // 8. The in-place lane writes the ceiling keys and nothing else: nesting and the NIC stay as they are, and a
         //    fractional core count is a time quota (a percentage would only be a weight).
-        InstanceSpec before = containerSpec(new ResourceLimits(512, 1.0, null));
+        InstanceSpec before = containerSpec(new ResourceLimits(512, 1.0, null, null));
         lxc.create(before);
         Object nic = devicesOf(daemon, before.handle()).get("eth0");
-        lxc.updateCeilings(containerSpec(new ResourceLimits(1024, 1.5, null)));
+        lxc.updateCeilings(containerSpec(new ResourceLimits(1024, 1.5, null, 256)));
         Map<String, Object> config = configOf(daemon, before.handle());
-        assertThat(config).as("step 7: the new memory ceiling").containsEntry("limits.memory", "1024MiB")
-            .as("step 7: a hard quota of one and a half cores").containsEntry("limits.cpu.allowance", "150ms/100ms")
-            .as("step 7: the whole-core key is gone").doesNotContainKey("limits.cpu")
-            .as("step 7: nesting untouched").containsEntry("security.nesting", "true");
-        assertThat(devicesOf(daemon, before.handle()).get("eth0")).as("step 7: the NIC untouched").isEqualTo(nic);
+        assertThat(config).as("step 8: the new memory ceiling").containsEntry("limits.memory", "1024MiB")
+            .as("step 8: a hard quota of one and a half cores").containsEntry("limits.cpu.allowance", "150ms/100ms")
+            .as("step 8: the whole-core key is gone").doesNotContainKey("limits.cpu")
+            .as("step 8: nesting untouched").containsEntry("security.nesting", "true")
+            .as("step 8: the swap beside the memory, measured to apply at once").containsEntry("limits.memory.swap",
+                "256MiB");
+        lxc.updateCeilings(containerSpec(new ResourceLimits(1024, 1.5, null, 0)));
+        assertThat(configOf(daemon, before.handle())).as("step 8: no swap at all is the daemon's false")
+            .containsEntry("limits.memory.swap", "false");
+        lxc.updateCeilings(containerSpec(new ResourceLimits(1024, 1.5, null, null)));
+        assertThat(configOf(daemon, before.handle())).as("step 8: an undeclared swap leaves the key off, as before")
+            .doesNotContainKey("limits.memory.swap");
+        assertThat(devicesOf(daemon, before.handle()).get("eth0")).as("step 8: the NIC untouched").isEqualTo(nic);
     }
 
     // -- helpers --------------------------------------------------------------
@@ -269,6 +314,19 @@ class InstanceResizeTest {
         int id = row.get(InstanceModel.ID);
         this.instances.add(id);
         return id;
+    }
+
+    /** @return the message keys the save of these settings onto the stored record was refused with, none when kept */
+    private static List<String> refusalsOf(int instanceId, Map<String, Object> settings) {
+        Row row = Models.get(InstanceModel.class).findById(instanceId);
+        row.set(InstanceModel.SETTINGS, settings);
+        List<String> keys = new ArrayList<>();
+        try {
+            Models.get(InstanceModel.class).save(row);
+        } catch (Violations refused) {
+            refused.all().forEach(violation -> keys.add(violation.message().key()));
+        }
+        return keys;
     }
 
     /** The save as the admin form performs it: the stored row plus the submitted settings. */
