@@ -200,6 +200,10 @@ public final class InstanceDevicesPage implements RecordTab.Rendered<Row> {
                     goneBody = HohenheimMicrocopy.INSTANCE_DEVICE.of("gone_body").withArg("app", appName)
                         .withArg("since", gone).withArg("server", serverName);
                 }
+            } else if (listed != null && reading.waits(listed)) {
+                // A card its server leaves alone only from its next start reaches the app after that restart.
+                state = HohenheimMicrocopy.INSTANCE_DEVICE.of("row_after_restart").withArg("server", serverName)
+                    .asString(conduit);
             } else if (waits(device, type, holder, started)) {
                 // Given while it ran, it reaches the app at the start or restart its kind takes it at.
                 state = type.arrives(Objects.requireNonNull(holder)).waitWords().asString(conduit);

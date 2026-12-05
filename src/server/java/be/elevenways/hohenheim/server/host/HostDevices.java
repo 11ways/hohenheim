@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.model.InstanceDeviceModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.RecordNames;
 import be.elevenways.hohenheim.server.incus.IncusClient;
+import be.elevenways.hohenheim.server.incus.IncusClients;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.MessageResolver;
@@ -55,6 +56,12 @@ import java.util.TreeMap;
  * lists its graphics cards alone, from the same shell read: all a Docker app can hold of a server's devices besides a
  * device file, which is given by its path.
  *
+ * AIDEV-NOTE: the same shell read says what the server's own start does for its cards ({@link Prepared}: each
+ * function's driver, the cards set aside, the kernel setting written and running, the firmware's offer, GRUB), all
+ * world-readable as the service user (measured on Starfleet, Debian 11, and a Debian 13 machine, 2026-12-05; Debian
+ * 13's /boot/grub/grub.cfg is root's alone, so GRUB is read from /boot/grub and BOOT_IMAGE): no helper arm reads for
+ * it. What waits for a restart is derived from it ({@link Reading#waits}), never stored as a flag.
+ *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -68,6 +75,9 @@ public final class HostDevices {
 
     /** The read line saying a server cannot keep a card apart. */
     public static final String APART_LINE = "devices";
+
+    /** The read line saying the server must restart before an app gets its card. */
+    public static final String RESTART_LINE = "restart";
 
     /** The PCI class of a bridge: a part every machine is built from, listed behind the page's one quiet link. */
     private static final String BRIDGE_CLASS = "0x06";
@@ -137,11 +147,13 @@ public final class HostDevices {
      * @param path      a drive's path on the server, null for any other kind
      * @param files     a graphics card's device files (its render node first), what a Docker app is made with
      * @param held      why the server keeps it, null when it can be given
+     * @param ids       a card's {@code <vendor>:<device>} per address, in the order of {@code addresses}; what the
+     *                  server's start checks before it leaves a card alone
      */
     public record Listed(@NonNull String identity, @NonNull DeviceType type, @NonNull String model,
                          @NonNull String place, @Nullable String detail, @NonNull List<String> addresses,
                          @Nullable Integer group, @Nullable String path, @NonNull List<String> files,
-                         @Nullable ServerHold held) {
+                         @Nullable ServerHold held, @NonNull List<String> ids) {
 
         @NonNull Map<String, Object> toMap() {
             Map<String, Object> map = new LinkedHashMap<>();
@@ -155,6 +167,7 @@ public final class HostDevices {
             map.put("path", this.path);
             map.put("files", this.files);
             map.put("held", this.held == null ? null : this.held.token());
+            map.put("ids", this.ids);
             return map;
         }
 
@@ -166,7 +179,13 @@ public final class HostDevices {
             return new Listed(identity, type, Objects.toString(map.get("model"), ""),
                 Objects.toString(map.get("place"), ""), text(map.get("detail")), strings(map.get("addresses")),
                 map.get("group") instanceof Number group ? group.intValue() : null, text(map.get("path")),
-                strings(map.get("files")), ServerHold.ofToken(map.get("held")));
+                strings(map.get("files")), ServerHold.ofToken(map.get("held")), strings(map.get("ids")));
+        }
+
+        /** @return the card's {@code <vendor>:<device>} at one of its addresses, null where the read did not say */
+        public @Nullable String idsAt(@NonNull String address) {
+            int at = this.addresses.indexOf(address);
+            return at < 0 || at >= this.ids.size() || "-".equals(this.ids.get(at)) ? null : this.ids.get(at);
         }
 
         /** @return whether it is a part every machine is built from (a bridge), which the page keeps behind a link */
@@ -176,17 +195,72 @@ public final class HostDevices {
     }
 
     /**
+     * What a server's own start does for its cards, as its last read found it: the facts that say whether it can be
+     * made to keep a card apart, and what waits for its next start.
+     *
+     * @param intel   whether its processor is an Intel one, whose kernel keeps cards apart only with
+     *                {@link PrivilegedHelper#DEVICES_START_PARAMETER} on a Debian 11 kernel (Debian 13's does by
+     *                itself)
+     * @param offered whether its firmware offers to keep cards apart: it has the ACPI table that says so (DMAR, IVRS)
+     * @param grub    whether it started through GRUB, the one boot loader whose setting Hohenheim writes
+     * @param written whether the kernel setting is written for its next start
+     *                ({@link PrivilegedHelper#DEVICES_START_FILE})
+     * @param running whether its running kernel carries that setting
+     * @param aside   the cards it leaves alone from its first moment ({@link PrivilegedHelper#DEVICES_ASIDE_FILE}): the
+     *                ids written for each address
+     * @param drivers the driver of each PCI function now, by address; a function no driver holds is absent
+     */
+    public record Prepared(boolean intel, boolean offered, boolean grub, boolean written, boolean running,
+                           @NonNull Map<String, String> aside, @NonNull Map<String, String> drivers) {
+
+        /** What a read that predates these facts says: nothing prepared. */
+        static final Prepared NONE = new Prepared(false, false, false, false, false, Map.of(), Map.of());
+
+        public Prepared {
+            aside = Map.copyOf(aside);
+            drivers = Map.copyOf(drivers);
+        }
+
+        /** @return whether the kernel setting is written and the running kernel does not carry it yet */
+        public boolean settingWaits() {
+            return this.written && !this.running;
+        }
+
+        @NonNull Map<String, Object> toMap() {
+            Map<String, Object> map = new LinkedHashMap<>();
+            map.put("intel", this.intel);
+            map.put("offered", this.offered);
+            map.put("grub", this.grub);
+            map.put("written", this.written);
+            map.put("running", this.running);
+            map.put("aside", new TreeMap<>(this.aside));
+            map.put("drivers", new TreeMap<>(this.drivers));
+            return map;
+        }
+
+        static @NonNull Prepared fromMap(@Nullable Object stored) {
+            if (!(stored instanceof Map<?, ?> map)) {
+                return NONE;
+            }
+            return new Prepared(Boolean.TRUE.equals(map.get("intel")), Boolean.TRUE.equals(map.get("offered")),
+                Boolean.TRUE.equals(map.get("grub")), Boolean.TRUE.equals(map.get("written")),
+                Boolean.TRUE.equals(map.get("running")), texts(map.get("aside")), texts(map.get("drivers")));
+        }
+    }
+
+    /**
      * A server's devices as its last read found them.
      *
-     * @param apart   whether the server can keep a card apart from the rest of itself (it has IOMMU groups); null
-     *                when the read could not tell
-     * @param devices every device it lists, the parts every machine is built from among them
-     * @param gone    when each device an app holds was first missing from the read, by identity
-     * @param readAt  when it was read
-     * @param lost    each device an app holds that the read no longer lists, as an earlier read listed it
+     * @param apart    whether the server can keep a card apart from the rest of itself (it has IOMMU groups); null
+     *                 when the read could not tell
+     * @param devices  every device it lists, the parts every machine is built from among them
+     * @param gone     when each device an app holds was first missing from the read, by identity
+     * @param readAt   when it was read
+     * @param lost     each device an app holds that the read no longer lists, as an earlier read listed it
+     * @param prepared what its own start does for its cards
      */
     public record Reading(@Nullable Boolean apart, @NonNull List<Listed> devices, @NonNull Map<String, Instant> gone,
-                          @Nullable Instant readAt, @NonNull List<Listed> lost) {
+                          @Nullable Instant readAt, @NonNull List<Listed> lost, @NonNull Prepared prepared) {
 
         /** @return the device listed under {@code identity}, null when the read did not list it */
         public @Nullable Listed find(@NonNull String identity) {
@@ -211,9 +285,92 @@ public final class HostDevices {
             }
             return null;
         }
+
+        /**
+         * @return whether a card can be given whole on this server: it keeps cards apart now, or it will once the
+         *         kernel setting is written and it restarted (an Intel machine whose firmware offers it, started
+         *         through GRUB)
+         */
+        public boolean wholeCards() {
+            return Boolean.TRUE.equals(this.apart) || this.settable();
+        }
+
+        /** @return whether the kernel setting that keeps cards apart is what this server lacks, and can be had */
+        public boolean settable() {
+            return Boolean.FALSE.equals(this.apart) && this.prepared.intel() && this.prepared.offered()
+                && this.prepared.grub();
+        }
+
+        /**
+         * AIDEV-NOTE: THE fact "waits for a restart" of a card given whole, derived from the read, never a flag: a card
+         * the server leaves alone from its next start waits while the kernel setting it needs is written and not
+         * running, or while it is the card the server draws its own screen on and a driver of the server still holds it
+         * (Incus takes any other card from the server's driver at the machine's start, but not the one its console
+         * draws on). A card set aside that no driver of the server holds is ready.
+         *
+         * @return whether the card, set aside for the server's next start, waits for that start
+         */
+        public boolean waits(@NonNull Listed card) {
+            if (card.addresses().isEmpty() || !this.prepared.aside().containsKey(card.addresses().getFirst())) {
+                return false;
+            }
+            if (this.prepared.settingWaits()) {
+                return true;
+            }
+            String driver = this.prepared.drivers().get(card.addresses().getFirst());
+            return card.held() == ServerHold.SCREEN && driver != null && !VFIO.equals(driver);
+        }
+
+        /**
+         * @return whether a card given whole now would wait for the server's restart before its app gets it: the kernel
+         *         setting that keeps cards apart is not running yet, or it is the card the server draws its own screen
+         *         on and a driver of the server holds it ({@link #waits} once it is set aside)
+         */
+        public boolean wouldWait(@NonNull Listed card) {
+            if (card.addresses().isEmpty() || card.type() != DeviceType.GPU && card.type() != DeviceType.CARD) {
+                return false;
+            }
+            if (this.settable() && !this.prepared.running()) {
+                return true;
+            }
+            String driver = this.prepared.drivers().get(card.addresses().getFirst());
+            return card.held() == ServerHold.SCREEN && driver != null && !VFIO.equals(driver);
+        }
+
+        /**
+         * @return whether the card is on vfio-pci though no list keeps it there: taken back, the server's own driver
+         *         takes it again at its next start
+         */
+        public boolean returnsAtRestart(@NonNull Listed card) {
+            return !card.addresses().isEmpty() && !this.prepared.aside().containsKey(card.addresses().getFirst())
+                && VFIO.equals(this.prepared.drivers().get(card.addresses().getFirst()));
+        }
+
+        /**
+         * @return the other devices of the card's IOMMU group, which leave the server with it when it is given whole;
+         *         never a bridge, which VFIO needs no driver taken from and the server's own driver keeps [S11]
+         */
+        public @NonNull List<Listed> mates(@NonNull Listed card) {
+            List<Listed> mates = new ArrayList<>();
+            for (Listed mate : this.devices) {
+                if (card.group() != null && card.group().equals(mate.group())
+                        && !mate.identity().equals(card.identity()) && !mate.part()) {
+                    mates.add(mate);
+                }
+            }
+            return mates;
+        }
     }
 
+    /** The driver a card set aside is held by. */
+    static final String VFIO = "vfio-pci";
+
     // -- reading ------------------------------------------------------------------------------------------------------
+
+    /** Reads the server's devices now, through its Incus daemon where it has one ({@link #observe(Row, IncusClient)}).*/
+    public static void observe(@NonNull Row server) {
+        observe(server, HostModel.isIncus(server) ? IncusClients.forHost(server) : null);
+    }
 
     /**
      * Reads the server's devices now and keeps them on its row; a quarantined server, or one whose read fails, keeps
@@ -252,16 +409,28 @@ public final class HostDevices {
         return derive(server, resources, parts);
     }
 
-    /** @return the shell read of what the daemon's resources do not say; every file it reads is world-readable */
+    /**
+     * @return the shell read of what the daemon's resources do not say; every file it reads is world-readable (the
+     *         aside list and the kernel setting are written 0644 by the helper), so no helper arm reads for it
+     */
     static @NonNull String script() {
         return "echo '" + MARK + "apart'; ls /sys/kernel/iommu_groups 2>/dev/null | wc -l; "
             + "echo '" + MARK + "pci'; for d in /sys/bus/pci/devices/*; do [ -e \"$d\" ] || continue; "
             + "echo \"${d##*/} $(cat \"$d/class\" 2>/dev/null) $(cat \"$d/boot_vga\" 2>/dev/null || echo -)"
-            + " $(cat \"$d/vendor\" 2>/dev/null) $(cat \"$d/device\" 2>/dev/null)\"; done; "
+            + " $(cat \"$d/vendor\" 2>/dev/null) $(cat \"$d/device\" 2>/dev/null)"
+            + " $(if [ -e \"$d/driver\" ]; then basename \"$(readlink \"$d/driver\")\"; else echo -; fi)\"; done; "
             + "echo '" + MARK + "route'; awk '$2==\"00000000\" {print $1; exit}' /proc/net/route 2>/dev/null; "
             + "echo '" + MARK + "drm'; for r in /sys/class/drm/renderD* /sys/class/drm/card[0-9]*; do "
             + "[ -e \"$r/device\" ] || continue; case \"${r##*/}\" in *-*) continue;; esac; "
             + "echo \"${r##*/} $(basename \"$(readlink -f \"$r/device\")\")\"; done; "
+            + "echo '" + MARK + "cmdline'; cat /proc/cmdline 2>/dev/null; "
+            + "echo '" + MARK + "firmware'; for t in DMAR IVRS; do [ -e \"/sys/firmware/acpi/tables/$t\" ] && echo $t;"
+            + " done; "
+            + "echo '" + MARK + "cpu'; awk '$1==\"vendor_id\" {print $3; exit}' /proc/cpuinfo 2>/dev/null; "
+            + "echo '" + MARK + "grub'; [ -d /boot/grub ] && echo grub; "
+            + "echo '" + MARK + "aside'; cat " + PrivilegedHelper.DEVICES_ASIDE_FILE + " 2>/dev/null; "
+            + "echo '" + MARK + "start'; grep -o '" + PrivilegedHelper.DEVICES_START_PARAMETER + "' "
+            + PrivilegedHelper.DEVICES_START_FILE + " 2>/dev/null | head -n 1; "
             + "echo '" + MARK + "end'";
     }
 
@@ -279,9 +448,9 @@ public final class HostDevices {
         return parts;
     }
 
-    /** One PCI function as the shell read it: its class, whether the firmware drew on it, its ids. */
+    /** One PCI function as the shell read it: its class, whether the firmware drew on it, its ids, its driver now. */
     private record Function(@NonNull String address, @NonNull String pciClass, boolean bootVga,
-                            @Nullable String vendorId, @Nullable String productId) {
+                            @Nullable String vendorId, @Nullable String productId, @Nullable String driver) {
     }
 
     /** @return the devices the daemon's resources and the shell read say together; derived, never typed */
@@ -296,7 +465,8 @@ public final class HostDevices {
             String[] fields = line.split("\\s+");
             if (fields.length >= 3) {
                 functions.put(fields[0], new Function(fields[0], fields[1], "1".equals(fields[2]),
-                    fields.length > 3 ? hex(fields[3]) : null, fields.length > 4 ? hex(fields[4]) : null));
+                    fields.length > 3 ? hex(fields[3]) : null, fields.length > 4 ? hex(fields[4]) : null,
+                    fields.length > 5 && !"-".equals(fields[5]) ? fields[5] : null));
             }
         }
         String routeInterface = parts.getOrDefault("route", List.of()).stream().findFirst().orElse(null);
@@ -348,7 +518,7 @@ public final class HostDevices {
             String deviceId = text(disk.get("device_id"));
             listed.add(new Listed(identity, DeviceType.DRIVE, Objects.toString(text(disk.get("model")), node), node,
                 null, List.of(), null, deviceId == null ? "/dev/" + node : "/dev/disk/by-id/" + deviceId, List.of(),
-                holds.isEmpty() ? null : ServerHold.DRIVE));
+                holds.isEmpty() ? null : ServerHold.DRIVE, List.of()));
         }
         String reachedBy = null;
         for (Map<?, ?> card : maps(section(resources, "network", "cards"))) {
@@ -397,22 +567,31 @@ public final class HostDevices {
             List<String> files = new ArrayList<>();
             drmFiles.getOrDefault(first, List.of()).stream().sorted((left, right) ->
                 Boolean.compare(!left.contains("renderD"), !right.contains("renderD"))).forEach(files::add);
+            List<String> ids = new ArrayList<>();
+            for (String address : ordered) {
+                Function each = functions.get(address);
+                ids.add(each == null || each.vendorId() == null || each.productId() == null ? "-"
+                    : each.vendorId() + ":" + each.productId());
+            }
             cards.add(new Listed("pci:" + first, graphics ? DeviceType.GPU : DeviceType.CARD,
                 modelOf(device, function), shortAddress(first), graphics ? "graphics"
-                    : cardDetail(function == null ? null : function.pciClass()), ordered, group, null, files, held));
+                    : cardDetail(function == null ? null : function.pciClass()), ordered, group, null, files, held,
+                List.copyOf(ids)));
         }
-        // Everything in a group with a card the server keeps is kept too: a group leaves the server whole or not.
+        // Everything in a group with a card the server keeps is kept too: a group leaves the server whole or not. The
+        // card it draws its own screen on is one it can give up, so its group goes with it when it is given.
         Set<Integer> keptGroups = new LinkedHashSet<>();
         for (Listed card : cards) {
-            if (card.held() != null && card.group() != null) {
+            if (card.held() != null && card.held() != ServerHold.SCREEN && card.group() != null) {
                 keptGroups.add(card.group());
             }
         }
         List<Listed> devices = new ArrayList<>();
         for (Listed card : cards) {
-            boolean grouped = card.held() == null && card.group() != null && keptGroups.contains(card.group());
+            boolean grouped = (card.held() == null || card.held() == ServerHold.SCREEN) && card.group() != null
+                && keptGroups.contains(card.group());
             devices.add(grouped ? new Listed(card.identity(), card.type(), card.model(), card.place(), card.detail(),
-                card.addresses(), card.group(), card.path(), card.files(), ServerHold.GROUP) : card);
+                card.addresses(), card.group(), card.path(), card.files(), ServerHold.GROUP, card.ids()) : card);
         }
         // USB devices, known by maker, product and serial: two answering alike are one row and go together.
         Set<String> seen = new LinkedHashSet<>();
@@ -427,11 +606,37 @@ public final class HostDevices {
             if (seen.add(identity)) {
                 String place = "USB " + number(usb.get("bus_address")) + "-" + number(usb.get("device_address"));
                 devices.add(new Listed(identity, DeviceType.USB, Objects.toString(text(usb.get("product")),
-                    vendor + ":" + product), place, null, List.of(), null, null, List.of(), null));
+                    vendor + ":" + product), place, null, List.of(), null, null, List.of(), null, List.of()));
             }
         }
         devices.addAll(listed);
-        return new Reading(apart, devices, Map.of(), Now.instant(), List.of());
+        return new Reading(apart, devices, Map.of(), Now.instant(), List.of(), prepared(parts, functions));
+    }
+
+    /** @return what the server's own start does for its cards, from the shell read's parts */
+    private static @NonNull Prepared prepared(@NonNull Map<String, List<String>> parts,
+                                              @NonNull Map<String, Function> functions) {
+        String cmdline = String.join(" ", parts.getOrDefault("cmdline", List.of()));
+        List<String> words = List.of(cmdline.split("\\s+"));
+        List<String> firmware = parts.getOrDefault("firmware", List.of());
+        Map<String, String> aside = new LinkedHashMap<>();
+        for (String line : parts.getOrDefault("aside", List.of())) {
+            String[] fields = line.split("\\s+");
+            if (fields.length == 2) {
+                aside.put(fields[0], fields[1]);
+            }
+        }
+        Map<String, String> drivers = new LinkedHashMap<>();
+        functions.values().forEach(function -> {
+            if (function.driver() != null) {
+                drivers.put(function.address(), function.driver());
+            }
+        });
+        return new Prepared(parts.getOrDefault("cpu", List.of()).contains("GenuineIntel"),
+            firmware.contains("DMAR") || firmware.contains("IVRS"),
+            parts.getOrDefault("grub", List.of()).contains("grub") && cmdline.contains("BOOT_IMAGE="),
+            parts.getOrDefault("start", List.of()).contains(PrivilegedHelper.DEVICES_START_PARAMETER),
+            words.contains(PrivilegedHelper.DEVICES_START_PARAMETER), aside, drivers);
     }
 
     /** @return the identity a USB device is known by */
@@ -472,6 +677,7 @@ public final class HostDevices {
         gone.forEach((identity, since) -> missing.put(identity, since.toString()));
         kept.put("gone", missing);
         kept.put("lost", lost);
+        kept.put("prepared", reading.prepared().toMap());
         HostPreflight.recordKeyed(server, Map.of(KEY, kept), now);
         Models.get(HostModel.class).save(server);
     }
@@ -494,7 +700,8 @@ public final class HostDevices {
             });
         }
         return new Reading(kept.get("apart") instanceof Boolean apart ? apart : null, devices, gone,
-            HostPreflight.factMeasuredAt(server, KEY), listedOf(kept.get("lost")));
+            HostPreflight.factMeasuredAt(server, KEY), listedOf(kept.get("lost")),
+            Prepared.fromMap(kept.get("prepared")));
     }
 
     private static @NonNull List<Listed> listedOf(@Nullable Object stored) {
@@ -552,34 +759,63 @@ public final class HostDevices {
         return held;
     }
 
-    /** @return who holds the device, in words: the apps that hold it, the server and why, or that it is free */
+    /**
+     * @return who holds the device, in words: the apps that hold it (once the server has restarted, while the card
+     *         waits for that), the server and why, or that it is free (said with when the server uses it again, for a
+     *         card taken back that its own driver takes only at its next start)
+     */
     static @NonNull Microcopy holderWords(@NonNull String server, @NonNull Held held,
-                                          @NonNull Map<Integer, String> appNames) {
+                                          @NonNull Map<Integer, String> appNames, @NonNull Reading reading) {
         List<Microcopy> apps = new ArrayList<>();
         for (Row row : held.rows()) {
             apps.add(Microcopy.literal(appNames.getOrDefault(row.get(InstanceDeviceModel.INSTANCE_ID), "-")));
         }
         Listed device = held.device();
         if (!apps.isEmpty()) {
-            return device.held() == ServerHold.SCREEN
+            // One sentence per state, as before the page's tail existed: with the apps and the tail composed the read
+            // cost one statement more with holders than without (ServerDevicesJourneyTest step 11, 2026-12-05).
+            if (reading.waits(device)) {
+                return HohenheimMicrocopy.SERVER_OVERVIEW.of("device_held_after_restart")
+                    .withArg("apps", Microcopy.list(apps)).withArg("server", server);
+            }
+            return tailOf(server, device, reading) != null
                 ? HohenheimMicrocopy.SERVER_OVERVIEW.of("device_held_together").withArg("apps", Microcopy.list(apps))
                     .withArg("server", server)
                 : Microcopy.list(apps);
+        }
+        if (reading.returnsAtRestart(device)) {
+            return HohenheimMicrocopy.SERVER_OVERVIEW.of("device_free_after_restart").withArg("server", server);
         }
         return device.held() != null ? device.held().words(server)
             : HohenheimMicrocopy.SERVER_OVERVIEW.of("device_free");
     }
 
     /**
-     * @return why the device cannot be given whole to a virtual machine, null when it can: the server keeps it, or
-     *         it is a card on a server that cannot keep one apart
+     * @return what follows the apps that hold a device, as the page and the read say it: once the server has restarted,
+     *         for a card that waits for that; together with the server, for its own screen's card it shares; else
+     *         nothing
+     */
+    static @Nullable Microcopy tailOf(@NonNull String server, @NonNull Listed device, @NonNull Reading reading) {
+        if (reading.waits(device)) {
+            return HohenheimMicrocopy.SERVER_OVERVIEW.of("device_restart_tail").withArg("server", server);
+        }
+        boolean whole = !device.addresses().isEmpty()
+            && reading.prepared().aside().containsKey(device.addresses().getFirst());
+        return device.held() == ServerHold.SCREEN && !whole
+            ? HohenheimMicrocopy.SERVER_OVERVIEW.of("device_together_tail").withArg("server", server) : null;
+    }
+
+    /**
+     * @return why the device cannot be given whole to a virtual machine, null when it can: the server keeps it (all
+     *         but its own screen, which it gives up), or it is a card on a server that cannot keep one apart, not even
+     *         after the kernel setting and a restart
      */
     public static @Nullable Microcopy notWhole(@NonNull String server, @NonNull Listed device,
-                                               @Nullable Boolean apart) {
-        if (device.held() != null) {
+                                               @NonNull Reading reading) {
+        if (device.held() != null && device.held() != ServerHold.SCREEN) {
             return device.held().words(server);
         }
-        if ((device.type() == DeviceType.GPU || device.type() == DeviceType.CARD) && !Boolean.TRUE.equals(apart)) {
+        if ((device.type() == DeviceType.GPU || device.type() == DeviceType.CARD) && !reading.wholeCards()) {
             return HohenheimMicrocopy.SERVER_OVERVIEW.of("device_not_apart").withArg("server", server);
         }
         return null;
@@ -636,10 +872,10 @@ public final class HostDevices {
                 detail = HohenheimMicrocopy.SERVER_OVERVIEW.of(device.type().optional() ? "device_unplugged_detail"
                     : "device_gone_detail").withArg("since", since).withArg("app", holder).withArg("server", name);
             }
-            String holderText = apps.isEmpty() ? holderWords(name, each, appNames).resolve(locales, resolver) : "";
-            String together = !apps.isEmpty() && device.held() == ServerHold.SCREEN
-                ? HohenheimMicrocopy.SERVER_OVERVIEW.of("device_together_tail").withArg("server", name)
-                    .resolve(locales, resolver) : null;
+            String holderText = apps.isEmpty() ? holderWords(name, each, appNames, reading).resolve(locales, resolver)
+                : "";
+            Microcopy tail = apps.isEmpty() ? null : tailOf(name, device, reading);
+            String together = tail == null ? null : tail.resolve(locales, resolver);
             DeviceView view = new DeviceView(kindWords(device).resolve(locales, resolver), device.model(),
                 device.place(), holderText, apps, together, device.held() != null && apps.isEmpty(),
                 apps.isEmpty() && device.held() == null,
@@ -647,7 +883,7 @@ public final class HostDevices {
                 detail == null ? null : detail.resolve(locales, resolver));
             (device.part() && apps.isEmpty() ? parts : views).add(view);
         }
-        String apart = Boolean.FALSE.equals(reading.apart())
+        String apart = Boolean.FALSE.equals(reading.apart()) && !reading.settable()
             ? HohenheimMicrocopy.SERVER_OVERVIEW.of("devices_cannot_apart").withArg("server", name)
                 .resolve(locales, resolver) : null;
         return new DevicesView(HohenheimMicrocopy.SERVER_OVERVIEW.of("devices_lead").resolve(locales, resolver), apart,
@@ -680,8 +916,9 @@ public final class HostDevices {
     }
 
     /**
-     * The read lines of servers' devices: one per device (kind, model, place, holder, and why it cannot be given whole
-     * where it cannot), and one when the server cannot keep a card apart; three queries however many devices.
+     * The read lines of servers' devices: one when it must restart before an app gets a card, one when the server
+     * cannot keep a card apart, then one per device (kind, model, place, holder, and why it cannot be given whole
+     * where it cannot); three queries however many devices.
      */
     public static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
                                                                             @NonNull AccessContext access) {
@@ -719,21 +956,25 @@ public final class HostDevices {
             }
             String name = String.valueOf((Object) server.get(HostModel.NAME));
             List<RecordReadLines.Line> said = new ArrayList<>();
-            if (Boolean.FALSE.equals(reading.apart())) {
-                said.add(new RecordReadLines.Line(APART_LINE, access.text(HohenheimMicrocopy.SERVER_OVERVIEW
-                    .of("devices_cannot_apart").withArg("server", name))));
-            }
             Map<String, List<Row>> byIdentity = new LinkedHashMap<>();
             for (Row row : rowsByServer.getOrDefault(server.get(HostModel.ID), List.of())) {
                 byIdentity.computeIfAbsent(row.get(InstanceDeviceModel.HOST_DEVICE), unused -> new ArrayList<>())
                     .add(row);
             }
+            Restart restart = restartOf(reading, byIdentity, appNames);
+            if (restart != null) {
+                said.add(new RecordReadLines.Line(RESTART_LINE, access.text(restart.title(name))));
+            }
+            if (Boolean.FALSE.equals(reading.apart()) && !reading.settable()) {
+                said.add(new RecordReadLines.Line(APART_LINE, access.text(HohenheimMicrocopy.SERVER_OVERVIEW
+                    .of("devices_cannot_apart").withArg("server", name))));
+            }
             for (Listed device : reading.devices()) {
                 Held held = new Held(device, byIdentity.getOrDefault(device.identity(), List.of()));
-                Microcopy whole = notWhole(name, device, reading.apart());
+                Microcopy whole = notWhole(name, device, reading);
                 Microcopy line = HohenheimMicrocopy.SERVER_OVERVIEW.of("device_read_line")
                     .withArg("kind", kindWords(device)).withArg("model", device.model())
-                    .withArg("place", device.place()).withArg("holder", holderWords(name, held, appNames));
+                    .withArg("place", device.place()).withArg("holder", holderWords(name, held, appNames, reading));
                 said.add(new RecordReadLines.Line(READ_LINE + device.identity(), access.text(whole == null ? line
                     : HohenheimMicrocopy.SERVER_OVERVIEW.of("device_read_line_not_whole").withArg("line", line)
                         .withArg("why", whole))));
@@ -741,6 +982,96 @@ public final class HostDevices {
             lines.put(String.valueOf((Object) server.get(HostModel.ID)), said);
         }
         return lines;
+    }
+
+    /**
+     * What waits for a server's restart.
+     *
+     * @param apps     the apps whose given card waits for it, by name; none where only the kernel setting does
+     * @param screen   whether one such card is the one the server draws its own screen on
+     * @param graphics whether every such card is a graphics card
+     */
+    public record Restart(@NonNull List<String> apps, boolean screen, boolean graphics) {
+
+        /** @return the band's title and the read line: "Lambik must restart before Windows test gets its card" */
+        public @NonNull Microcopy title(@NonNull String server) {
+            return this.apps.isEmpty()
+                ? HohenheimMicrocopy.SERVER_OVERVIEW.of("restart_waits_setting").withArg("server", server)
+                : HohenheimMicrocopy.SERVER_OVERVIEW.of(this.graphics ? "restart_waits_graphics" : "restart_waits")
+                    .withArg("server", server)
+                    .withArg("apps", Microcopy.list(this.apps.stream().map(Microcopy::literal).toList()));
+        }
+
+        /** @return what the restart brings, and that nothing restarts by itself */
+        public @NonNull Microcopy body(@NonNull String server) {
+            return this.screen
+                ? HohenheimMicrocopy.SERVER_OVERVIEW.of("restart_waits_body_screen").withArg("server", server)
+                    .withArg("apps", Microcopy.list(this.apps.stream().map(Microcopy::literal).toList()))
+                : HohenheimMicrocopy.SERVER_OVERVIEW.of("restart_waits_body").withArg("server", server);
+        }
+    }
+
+    /**
+     * @return what waits for the server's restart, null when nothing does (or its devices were never read); two
+     *         queries
+     */
+    public static @Nullable Restart restartOf(@NonNull Row server) {
+        Reading reading = storedOf(server);
+        if (reading == null) {
+            return null;
+        }
+        List<Held> held = heldOn(server, reading);
+        Map<String, List<Row>> byIdentity = new LinkedHashMap<>();
+        held.forEach(each -> byIdentity.put(each.device().identity(), each.rows()));
+        return restartOf(reading, byIdentity, appNames(held));
+    }
+
+    private static @Nullable Restart restartOf(@NonNull Reading reading, @NonNull Map<String, List<Row>> byIdentity,
+                                               @NonNull Map<Integer, String> appNames) {
+        Set<String> apps = new LinkedHashSet<>();
+        boolean waits = reading.prepared().settingWaits();
+        boolean screen = false;
+        boolean graphics = true;
+        for (Listed device : reading.devices()) {
+            if (!reading.waits(device)) {
+                continue;
+            }
+            waits = true;
+            screen |= device.held() == ServerHold.SCREEN;
+            graphics &= device.type() == DeviceType.GPU;
+            for (Row row : byIdentity.getOrDefault(device.identity(), List.of())) {
+                apps.add(appNames.getOrDefault(row.get(InstanceDeviceModel.INSTANCE_ID), "-"));
+            }
+        }
+        return waits ? new Restart(List.copyOf(apps), screen, graphics) : null;
+    }
+
+    /** @return whether the card a given row names waits for its server's restart before its app gets it */
+    public static boolean waitsForRestart(@Nullable Reading reading, @NonNull String identity) {
+        Listed listed = reading == null ? null : reading.find(identity);
+        return listed != null && reading.waits(listed);
+    }
+
+    /** @return whether the server's last read found a card it can give whole, now or after the kernel setting */
+    public static boolean givesCardsWhole(@NonNull Row server) {
+        Reading reading = storedOf(server);
+        if (reading == null || !reading.wholeCards()) {
+            return false;
+        }
+        String name = String.valueOf((Object) server.get(HostModel.NAME));
+        for (Listed device : reading.devices()) {
+            if ((device.type() == DeviceType.GPU || device.type() == DeviceType.CARD)
+                    && notWhole(name, device, reading) == null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** @return whether a card given whole there needs the kernel setting that keeps cards apart, not written yet */
+    public static boolean needsKernelSetting(@NonNull Row server) {
+        Reading reading = storedOf(server);
+        return reading != null && reading.settable() && !reading.prepared().written();
     }
 
     /**
@@ -803,10 +1134,13 @@ public final class HostDevices {
         String serverName = server == null ? "-" : String.valueOf((Object) server.get(HostModel.NAME));
         Listed listed = reading == null ? null : reading.known(identity);
         Instant gone = reading == null ? null : reading.gone().get(identity);
-        Microcopy state = gone == null ? HohenheimMicrocopy.INSTANCE_DEVICE.of("given_state_given")
-            : type.optional() ? HohenheimMicrocopy.INSTANCE_DEVICE.of("given_state_unplugged").withArg("since", gone)
-            : HohenheimMicrocopy.INSTANCE_DEVICE.of("given_state_gone").withArg("since", gone)
-                .withArg("server", serverName);
+        Microcopy state = gone != null ? (type.optional()
+                ? HohenheimMicrocopy.INSTANCE_DEVICE.of("given_state_unplugged").withArg("since", gone)
+                : HohenheimMicrocopy.INSTANCE_DEVICE.of("given_state_gone").withArg("since", gone)
+                    .withArg("server", serverName))
+            : listed != null && reading.waits(listed)
+                ? HohenheimMicrocopy.INSTANCE_DEVICE.of("given_state_after_restart").withArg("server", serverName)
+            : HohenheimMicrocopy.INSTANCE_DEVICE.of("given_state_given");
         return HohenheimMicrocopy.INSTANCE_DEVICE.of("given_row_words")
             .withArg("kind", listed == null ? type.words() : kindWords(listed))
             .withArg("model", listed == null ? identity : listed.model()).withArg("server", serverName)
@@ -830,6 +1164,14 @@ public final class HostDevices {
             }
         }
         return maps;
+    }
+
+    private static @NonNull Map<String, String> texts(@Nullable Object value) {
+        Map<String, String> texts = new LinkedHashMap<>();
+        if (value instanceof Map<?, ?> map) {
+            map.forEach((key, text) -> texts.put(String.valueOf(key), String.valueOf(text)));
+        }
+        return texts;
     }
 
     private static @NonNull List<String> strings(@Nullable Object value) {

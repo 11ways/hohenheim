@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.host.CardsApart;
 import be.elevenways.hohenheim.server.host.HostDevices;
 import be.elevenways.hohenheim.server.instance.InstanceService.Resolved;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
@@ -221,9 +222,23 @@ public final class InstanceDevices {
         requireAbsentRow(instanceId, name);
         Row server = Models.get(HostModel.class).findById(resolved.serverId());
         Given given = given(resolved, server, type, device.trim());
+        if (server != null && !given.aside().isEmpty()) {
+            // A card given whole is left alone by its server from then on, also across its restarts: written, and the
+            // server read again, before the row exists, so a refusal leaves nothing given.
+            CardsApart.setAside(server, given.aside(), given.setting());
+            HostDevices.observe(server);
+            // The read just kept is on the stored row, never on the one loaded before it.
+            server = Models.get(HostModel.class).findById(resolved.serverId());
+        }
 
         Row row = newDevice(instanceId, type, name);
         row.set(InstanceDeviceModel.HOST_DEVICE, given.identity());
+        HostDevices.Reading reading = server == null ? null : HostDevices.storedOf(server);
+        if (HostDevices.waitsForRestart(reading, given.identity())) {
+            // Until its server restarted, the app runs as before: the row alone, which the start after it writes.
+            Models.get(InstanceDeviceModel.class).save(row);
+            return DeviceType.Arrival.AFTER_SERVER_RESTART;
+        }
         DeviceType.Arrival arrival = type.arrives(given.holder());
         // A virtual machine that is not running takes a card at once too: only a running one waits for its start.
         boolean now = arrival == DeviceType.Arrival.AT_ONCE || arrival == DeviceType.Arrival.NEXT_START
@@ -240,7 +255,7 @@ public final class InstanceDevices {
 
     /**
      * @return when the device row {@code deviceId} reaches its app, in words, null for a row that is no device of the
-     *         server or whose app is gone
+     *         server or whose app is gone: once its server has restarted, for a card that waits for that
      */
     public static @Nullable Microcopy arrivalOf(int deviceId) {
         Row row = Models.get(InstanceDeviceModel.class).findById(deviceId);
@@ -251,11 +266,25 @@ public final class InstanceDevices {
         Row app = Models.get(InstanceModel.class).findById(row.get(InstanceDeviceModel.INSTANCE_ID));
         InstanceKindHandler handler = app == null ? null : InstanceKinds.handlerOf(app);
         DeviceHolder holder = handler == null ? null : handler.deviceHolder();
-        return holder == null ? null : type.arrives(holder).words();
+        if (holder == null) {
+            return null;
+        }
+        Row server = Models.get(HostModel.class).findById(app.get(InstanceModel.HOST_ID));
+        if (server != null && HostDevices.waitsForRestart(HostDevices.storedOf(server),
+                Objects.toString(row.get(InstanceDeviceModel.HOST_DEVICE), ""))) {
+            return HohenheimMicrocopy.INSTANCE_DEVICE.of("arrives_after_server_restart")
+                .withArg("server", String.valueOf((Object) server.get(HostModel.NAME)));
+        }
+        return type.arrives(holder).words();
     }
 
-    /** A give that passed every check: what the row names, the kind of app it goes to, and what a driver writes. */
-    private record Given(@NonNull String identity, @NonNull DeviceHolder holder, @NonNull GivenDevice device) {
+    /**
+     * A give that passed every check: what the row names, the kind of app it goes to, what a driver writes, and for a
+     * card given whole the cards its server leaves alone for it (each address with its ids) and whether the kernel
+     * setting that keeps cards apart is written first.
+     */
+    private record Given(@NonNull String identity, @NonNull DeviceHolder holder, @NonNull GivenDevice device,
+                         @NonNull Map<String, String> aside, boolean setting) {
     }
 
     /** @return the device {@code device} names, checked for this app; refused in words otherwise */
@@ -279,7 +308,7 @@ public final class InstanceDevices {
                 throw refused(HohenheimMicrocopy.VIOLATIONS.of("device_file_path").withArg("path", device));
             }
             return new Given(device, Objects.requireNonNull(holder),
-                new GivenDevice(type, List.of(), null, null, null, device, true));
+                new GivenDevice(type, List.of(), null, null, null, device, true), Map.of(), false);
         }
         HostDevices.Reading reading = server == null ? null : HostDevices.storedOf(server);
         HostDevices.Listed listed = reading == null ? null : reading.find(device);
@@ -287,27 +316,28 @@ public final class InstanceDevices {
             throw refused(HohenheimMicrocopy.VIOLATIONS.of("device_not_listed").withArg("server", serverName)
                 .withArg("kind", type.words()).withArg("device", device));
         }
-        // The server's own screen is shared with the containers that use the server's drivers; never given whole.
-        if (listed.held() != null && !(shared && listed.held() == HostDevices.ServerHold.SCREEN)) {
+        // The server's own screen is given up: shared with the containers that use the server's drivers, or whole to a
+        // virtual machine, which the server then leaves it to from its next start. Everything else it keeps is kept.
+        if (listed.held() != null && listed.held() != HostDevices.ServerHold.SCREEN) {
             throw refused(HohenheimMicrocopy.VIOLATIONS.of("device_held_by_server").withArg("device", listed.model())
-                .withArg("why", HostDevices.notWhole(serverName, listed, reading.apart())));
+                .withArg("why", HostDevices.notWhole(serverName, listed, reading)));
         }
-        if (!shared && (type == DeviceType.GPU || type == DeviceType.CARD) && !Boolean.TRUE.equals(reading.apart())) {
-            throw refused(HohenheimMicrocopy.VIOLATIONS.of("device_whole_not_apart").withArg("device", listed.model())
-                .withArg("server", serverName));
+        boolean whole = !shared && (type == DeviceType.GPU || type == DeviceType.CARD);
+        if (whole && !reading.wholeCards()) {
+            // A machine that could keep it apart with the kernel setting, but does not start through GRUB, says so.
+            boolean noGrub = Boolean.FALSE.equals(reading.apart()) && reading.prepared().intel()
+                && reading.prepared().offered() && !reading.prepared().grub();
+            throw refused(HohenheimMicrocopy.VIOLATIONS.of(noGrub ? "device_whole_no_grub" : "device_whole_not_apart")
+                .withArg("device", listed.model()).withArg("server", serverName));
         }
         // A group leaves the server together or not at all: every other card of its group goes with a whole one, and a
         // card of its group held whole elsewhere holds this one too.
         List<String> addresses = new ArrayList<>(listed.addresses());
         Set<String> together = new HashSet<>(List.of(listed.identity()));
-        if (listed.group() != null) {
-            for (HostDevices.Listed mate : reading.devices()) {
-                if (!mate.identity().equals(listed.identity()) && listed.group().equals(mate.group())) {
-                    together.add(mate.identity());
-                    if (!shared) {
-                        addresses.addAll(mate.addresses());
-                    }
-                }
+        for (HostDevices.Listed mate : reading.mates(listed)) {
+            together.add(mate.identity());
+            if (!shared) {
+                addresses.addAll(mate.addresses());
             }
         }
         // One device, one holder: a whole holding beside any other of the same cards, a shared one beside a whole
@@ -331,8 +361,24 @@ public final class InstanceDevices {
                         InstanceModel.NAME))));
             }
         }
+        Map<String, String> aside = new LinkedHashMap<>();
+        if (whole) {
+            for (HostDevices.Listed card : reading.devices()) {
+                if (!together.contains(card.identity())) {
+                    continue;
+                }
+                for (String address : card.addresses()) {
+                    String ids = card.idsAt(address);
+                    if (ids == null) {
+                        throw refused(HohenheimMicrocopy.VIOLATIONS.of("device_ids_unknown")
+                            .withArg("device", card.model()).withArg("server", serverName));
+                    }
+                    aside.put(address, ids);
+                }
+            }
+        }
         return new Given(listed.identity(), Objects.requireNonNull(holder), givenDevice(type, listed.identity(),
-            addresses, listed.path(), shared));
+            addresses, listed.path(), shared), aside, whole && reading.settable() && !reading.prepared().written());
     }
 
     /** @return what a driver writes for a row: the identity carries a USB device's ids and a card's first address */
@@ -646,6 +692,10 @@ public final class InstanceDevices {
             throw Violations.ofForm(HohenheimViolations.instanceRefusalText("device_detach_failed", resolved.row(), e)
                 .withArg("device", name));
         }
+        // A card given whole goes back on the server's list before the row goes: refused, the row stays given.
+        if (type == DeviceType.GPU || type == DeviceType.CARD) {
+            releaseCards(resolved.serverId(), List.of((Integer) row.get(InstanceDeviceModel.ID)));
+        }
         // Hard delete: the remove-hook pairing releases the reservation.
         Models.get(InstanceDeviceModel.class).delete(row.get(InstanceDeviceModel.ID));
     }
@@ -700,8 +750,9 @@ public final class InstanceDevices {
                     String media = row.get(InstanceDeviceModel.SOURCE_MEDIA);
                     support.ensureCdrom(resolved.spec(), name, media == null ? "" : media);
                 };
-                case GPU, CARD, USB, DRIVE, DEVICE_FILE -> () -> support.ensureServerDevice(resolved.spec(), name,
-                    reconciled(resolved, type, Objects.toString(row.get(InstanceDeviceModel.HOST_DEVICE), "")));
+                case GPU, CARD, USB, DRIVE, DEVICE_FILE -> waitsForItsServer(resolved, type, row) ? () -> { }
+                    : () -> support.ensureServerDevice(resolved.spec(), name,
+                        reconciled(resolved, type, Objects.toString(row.get(InstanceDeviceModel.HOST_DEVICE), "")));
             };
             ensure.run();
         }
@@ -719,14 +770,50 @@ public final class InstanceDevices {
         HostDevices.Reading reading = server == null ? null : HostDevices.storedOf(server);
         HostDevices.Listed listed = reading == null ? null : reading.find(identity);
         List<String> addresses = new ArrayList<>(listed == null ? List.of() : listed.addresses());
-        if (listed != null && !shared && listed.group() != null) {
-            for (HostDevices.Listed mate : reading.devices()) {
-                if (!mate.identity().equals(identity) && listed.group().equals(mate.group())) {
-                    addresses.addAll(mate.addresses());
-                }
-            }
+        if (listed != null && !shared) {
+            reading.mates(listed).forEach(mate -> addresses.addAll(mate.addresses()));
         }
         return givenDevice(type, identity, addresses, listed == null ? null : listed.path(), shared);
+    }
+
+    /**
+     * @return whether the row is a card its server leaves alone only from its next start: until then the app starts
+     *         without it, as it ran before it was given
+     */
+    private static boolean waitsForItsServer(@NonNull Resolved resolved, @NonNull DeviceType type, @NonNull Row row) {
+        if (type != DeviceType.GPU && type != DeviceType.CARD) {
+            return false;
+        }
+        Row server = Models.get(HostModel.class).findById(resolved.serverId());
+        return server != null && HostDevices.waitsForRestart(HostDevices.storedOf(server),
+            Objects.toString(row.get(InstanceDeviceModel.HOST_DEVICE), ""));
+    }
+
+    /**
+     * Takes off the server's list of cards it leaves alone every card no other given row holds any more, once
+     * {@code without} no longer holds its own: its own driver takes it again at the server's next start.
+     *
+     * @param without the device row that is being taken back or forgotten
+     * @throws DomainRefusal {@code device_refused}, in the helper's words, when the server cannot be told
+     */
+    private static void releaseCards(int serverId, @NonNull Collection<Integer> without) {
+        Row server = Models.get(HostModel.class).findById(serverId);
+        HostDevices.Reading reading = server == null ? null : HostDevices.storedOf(server);
+        if (reading == null || reading.prepared().aside().isEmpty()) {
+            return;
+        }
+        Set<String> held = new HashSet<>();
+        for (Row other : HostDevices.givenRowsOn(List.of(serverId))) {
+            DeviceType otherType = DeviceType.parse(other.get(InstanceDeviceModel.TYPE));
+            HostDevices.Listed listed = reading.find(Objects.toString(other.get(InstanceDeviceModel.HOST_DEVICE), ""));
+            if (without.contains((Integer) other.get(InstanceDeviceModel.ID)) || listed == null
+                    || otherType != DeviceType.GPU && otherType != DeviceType.CARD) {
+                continue;
+            }
+            held.addAll(listed.addresses());
+            reading.mates(listed).forEach(mate -> held.addAll(mate.addresses()));
+        }
+        CardsApart.release(server, reading, held);
     }
 
     /** One daemon call a device operation makes. */
@@ -749,7 +836,16 @@ public final class InstanceDevices {
             return;
         }
         deleteVolumesOn(resolved.runtime(), resolved);
+        List<Integer> forgotten = new ArrayList<>();
+        rowsFor(instanceId).forEach(row -> forgotten.add(row.get(InstanceDeviceModel.ID)));
         forgetRows(instanceId);
+        try {
+            releaseCards(resolved.serverId(), forgotten);
+        } catch (DomainRefusal unreleased) {
+            // The app is gone either way: a card its server still leaves alone says so on the server's page.
+            Blast.log("INSTANCE: the cards instance", instanceId, "held stay set aside on its server -",
+                unreleased.getMessage());
+        }
     }
 
     /**

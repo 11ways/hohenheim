@@ -249,6 +249,14 @@ public final class HostOverviewState {
             bands.add(band(new WidgetTree(List.of(new WidgetInstance(HohenheimWidgets.HOST_DRIVES.id(), Map.of())
                 .withData(drivesView(server, drives, locales, resolver))))));
         }
+        // What waits for its restart, right above its devices (board FO157 screen 4): a fact its devices' read derives,
+        // shown while it holds and gone with the read after the restart; the restart itself is the record's own action.
+        HostDevices.Restart restart = HostDevices.restartOf(server);
+        if (restart != null) {
+            String name = String.valueOf((Object) server.get(HostModel.NAME));
+            bands.add(band(new WidgetTree(List.of(alert(AlertVariant.INFO, NoticeData.of(
+                restart.title(name).resolve(locales, resolver), restart.body(name).resolve(locales, resolver)))))));
+        }
         // Its devices under its drives, each with its one holder (board FO157 screen 1); one never read draws none.
         DevicesView devices = HostDevices.view(server, locales, resolver);
         if (devices != null) {

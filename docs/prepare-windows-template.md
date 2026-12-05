@@ -306,6 +306,36 @@ missing alias is refused by name rather than surfacing as a generic create failu
 update) refuse by name instead of waiting out the 600-second agent-ready window and
 reporting a timeout as if the guest were broken.
 
+## Windows 11, with a graphics card of the server
+
+Windows 11 asks more of a machine than Windows Server 2025: two cores, 4 GB of memory, 64 GB of disk, UEFI with
+Secure Boot, and a TPM 2.0. Every one of them is a value or a setting the virtual machine kind already has; there is
+no Windows 11 switch.
+
+| setting | value | why |
+| --- | --- | --- |
+| `tpm` | `true` | Windows 11 refuses to install without a TPM 2.0; Incus runs one `swtpm` per machine (the server needs the program, and the setting changes only while the machine is stopped) |
+| `secure_boot` | `true` | as for Windows Server: Microsoft-signed media |
+| `legacy_bios` | `false` | Windows 11 starts through UEFI only |
+| `cpu_limit` | `2` or more | the least Windows 11 installs on |
+| `memory_limit_mb` | `4096` or more | the least Windows 11 installs on |
+| `root_disk_gb` | `64` or more | the least Windows 11 installs on |
+
+Incus treats a guest as Windows (the clock in local time, its own handling of the guest's IOMMU) when the
+instance's `image.os` starts with `Windows`. Hohenheim writes no `image.os` itself: a machine made from a published
+image takes it from the image's `os` property, so publish the Windows 11 image of step 7 with
+`os="Windows 11"` among its properties. A machine installed from install media has no image to take it from (not
+measured here: check `incus config show <machine>` before relying on it).
+
+A graphics card of the server is given AFTER Windows is installed: install the card's driver over the Screen tab or
+remote desktop, and from then on the card's own outputs show the desktop while the Screen tab keeps its virtual
+display beside it (from memory; to be seen on the real machine). Give the card on the machine's Devices tab, or with
+`app_device_set kind=gpu device=pci:<address>`; the card the server draws its own screen on is given whole too, and
+then reaches the machine only after the server's restart, which its page asks (the server leaves that card alone
+from its next start; its built-in screen then belongs to the machine). A keyboard and a mouse at the machine itself
+are USB devices given the same way. A machine that holds a card of its server cannot move to another server until
+the card is taken back.
+
 ## What the product gives a Windows tenant, and what it does not
 
 - Provisioning from the prepared image under the quota ledger, with owner labels, the

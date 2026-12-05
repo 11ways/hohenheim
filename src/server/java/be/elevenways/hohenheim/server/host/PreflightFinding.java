@@ -97,6 +97,8 @@ public enum PreflightFinding {
     HELPER_READS_OLDER,
     /** A helper that does all a server needs, too old to install the programs it lacks: {@code action} is refused. */
     HELPER_INSTALL_OLDER(false, ServerPrograms.INSTALL_ACTION),
+    /** A helper that does all a server needs, too old to keep a card given whole apart: giving one is refused. */
+    HELPER_DEVICES_OLDER,
     VOLUME_ACCOUNTING_ON,
     VOLUME_ACCOUNTING_OFF;
 

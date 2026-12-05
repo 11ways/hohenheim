@@ -147,6 +147,21 @@ public final class ProgramUses {
     public static final ProgramUse GUEST_TPM = everywhere("guest_tpm", List.of(ServerPrograms.SWTPM),
         server -> anAppNeeds(server, ServerPrograms.SWTPM));
 
+    /**
+     * A card given whole to a virtual machine, left alone by the server from its first moment: offered where the
+     * server's last device read found a card it can give whole (HostDevices.givesCardsWhole).
+     */
+    public static final ProgramUse CARDS_APART = everywhere("cards_apart", List.of(ServerPrograms.UPDATE_INITRAMFS,
+        ServerPrograms.LSINITRAMFS, ServerPrograms.MODPROBE), HostDevices::givesCardsWhole);
+
+    /** The kernel setting that keeps a card apart, where the firmware offers it and the kernel does not use it yet. */
+    public static final ProgramUse KERNEL_SETTING = everywhere("kernel_setting", List.of(ServerPrograms.UPDATE_GRUB),
+        HostDevices::needsKernelSetting);
+
+    /** A restart of the server an operator asks, on every server. */
+    public static final ProgramUse SERVER_RESTART = everywhere("server_restart", List.of(ServerPrograms.SYSTEMD_RUN),
+        server -> true);
+
     /** @return whether an app on the server declares settings that make it run {@code program} */
     private static boolean anAppNeeds(@NonNull Row server, @NonNull ServerProgram program) {
         for (Row instance : Models.get(InstanceModel.class).find()

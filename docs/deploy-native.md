@@ -86,7 +86,7 @@ What each step does, in order:
    package, naming them; a host that already has every package runs on with a
    warning. It never repoints apt at archive.debian.org for you.
 2. **Base packages** -- `curl gnupg sqlite3 unzip nftables sudo dnsutils zstd smartmontools git openssh-client
-   iputils-ping openssl systemd e2fsprogs` plus `ca-certificates`, decided per COMMAND (`dig`, not the transitional
+   iputils-ping openssl systemd e2fsprogs kmod` plus `ca-certificates`, decided per COMMAND (`dig`, not the transitional
    `dnsutils` package name, which would reinstall on every run). An XFS `--area` without `xfs_quota` gets
    `xfsprogs` in the same step, and a server given `--pool-drive` or `--pool-controller` gets a disk pool's tools
    (`mdadm gdisk lvm2 btrfs-progs udev`) while one of them is missing.
@@ -276,6 +276,11 @@ guest (a database dump, a workspace's own git) are no server's programs.
 | `vgreduce` | `lvm2` | pool | every server | making and keeping a disk pool |
 | `lvreduce` | `lvm2` | pool | every server | making and keeping a disk pool |
 | `swtpm` | `swtpm` | incus | every server | a virtual machine's TPM |
+| `systemd-run` | `systemd` | base | every server | a restart of the server |
+| `modprobe` | `kmod` | base | every server | a card given whole, left alone by the server |
+| `update-initramfs` | `initramfs-tools` | incus | every server | a card given whole, left alone by the server |
+| `lsinitramfs` | `initramfs-tools-core` | incus | every server | a card given whole, left alone by the server |
+| `update-grub` | `grub2-common` | incus | every server | the kernel setting that keeps a card apart |
 
 "Installed" names the installer step: base on every run; docker with the instances, databases or stacks role;
 btrfs with a btrfs volume root, loop file or Incus pool; xfs with an XFS `--area`; incus with `--incus-pool`; pool

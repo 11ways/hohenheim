@@ -130,7 +130,10 @@ public enum HohenheimRefusalReason implements DomainRefusal.Explained {
      * device and why (it has a holder, this kind of app cannot hold it, the server cannot keep a card apart, it is
      * gone from the server).
      */
-    DEVICE_REFUSED("device_refused", DomainRefusal.Recovery.NEVER, "This device of the server cannot be used here");
+    DEVICE_REFUSED("device_refused", DomainRefusal.Recovery.NEVER, "This device of the server cannot be used here"),
+
+    /** A restart of a server was refused by its privileged helper: the words carry what the helper said. */
+    SERVER_RESTART_REFUSED("server_restart_refused", DomainRefusal.Recovery.NEVER, "The server could not be restarted");
 
     static {
         DomainRefusals.declare(values());

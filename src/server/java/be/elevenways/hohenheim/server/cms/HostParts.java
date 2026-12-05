@@ -187,6 +187,9 @@ public final class HostParts {
     /** Installs the programs a server lacks, as its page lists them, through its privileged helper. */
     public static final Operation<Row, Void, Microcopy> INSTALL_MISSING_PROGRAMS = ServerProgramActions.INSTALL;
 
+    /** Restarts a server, its apps coming back in their start order; {@code power} with the server's code. */
+    public static final Operation<Row, Void, Microcopy> RESTART_SERVER = ServerRestartActions.RESTART;
+
     static {
         OperationHandlers.attach(DELETE)
             .availability(Availability.batch((servers, access) -> DeleteImpact.hostsInUse(servers))).handle(call -> {
@@ -240,6 +243,7 @@ public final class HostParts {
         List<PanelAction<Row>> actions = new ArrayList<>(HostTrustActions.placed());
         actions.addAll(HostLifecycleActions.placed());
         actions.add(ServerProgramActions.placed());
+        actions.add(ServerRestartActions.placed());
         List<ResourceFieldBinding> bindings = new ArrayList<>();
         for (String identity : LOCAL_IMMUTABLE) bindings.add(ResourceFieldBinding.of(identity,
             FieldAccess.customRecordAware((access, record) -> local(record)

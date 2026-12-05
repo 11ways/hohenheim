@@ -150,6 +150,22 @@ public final class ServerPrograms {
     /** The TPM a virtual machine on an Incus server is given: Incus runs one swtpm per such guest. */
     public static final ServerProgram SWTPM = server("swtpm", "swtpm", InstallerStep.INCUS);
 
+    /** A restart of the server, scheduled through systemd by its privileged helper. */
+    public static final ServerProgram SYSTEMD_RUN = server("systemd-run", "systemd", InstallerStep.BASE);
+
+    /** Loading vfio-pci for a card set aside now. */
+    public static final ServerProgram MODPROBE = server("modprobe", "kmod", InstallerStep.BASE);
+
+    /** The rebuild of the initramfs that leaves a card given whole alone from the server's first moment. */
+    public static final ServerProgram UPDATE_INITRAMFS = server("update-initramfs", "initramfs-tools",
+        InstallerStep.INCUS);
+
+    /** Reading back what an initramfs carries. */
+    public static final ServerProgram LSINITRAMFS = server("lsinitramfs", "initramfs-tools-core", InstallerStep.INCUS);
+
+    /** GRUB's configuration with the kernel setting that keeps a card apart. */
+    public static final ServerProgram UPDATE_GRUB = server("update-grub", "grub2-common", InstallerStep.INCUS);
+
     static {
         // Debian's required packages: every Debian install has them, so no server is asked for them; declared for the
         // audit of what the helper and the heartbeat run (ServerProgramsDriftTest).

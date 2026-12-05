@@ -57,7 +57,19 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 15;
+    public static final int VERSION = 16;
+
+    /**
+     * The list of cards a server leaves alone from its first moment, one {@code <address> <vendor>:<device>} per line,
+     * written by {@link Verb#DEVICE_ASIDE} mode 0644: the service reads it as itself ({@code HostDevices}).
+     */
+    public static final String DEVICES_ASIDE_FILE = "/etc/hohenheim/devices-aside";
+
+    /** GRUB's drop-in {@link Verb#DEVICE_START} writes, mode 0644, read by the service as itself. */
+    public static final String DEVICES_START_FILE = "/etc/default/grub.d/hohenheim-devices.cfg";
+
+    /** The kernel setting {@link Verb#DEVICE_START} writes: an Intel processor's kernel keeps cards apart with it. */
+    public static final String DEVICES_START_PARAMETER = "intel_iommu=on";
 
     /**
      * The lowest helper version that keeps folders on more than one storage area: it confines each verb's path to the
@@ -267,7 +279,25 @@ public final class PrivilegedHelper {
          * helper refuses that in words and lacks nothing else (since 15: a helper 13 or 14 called by the service on
          * its own machine met a read-only /usr and installed nothing).
          */
-        PROGRAMS_INSTALL("programs-install", 15, false, true);
+        PROGRAMS_INSTALL("programs-install", 15, false, true),
+
+        /**
+         * {@code add|remove <address> <vendor>:<device>}: the list of cards the server leaves alone from its first
+         * moment, the initramfs hook and script that leave each to vfio-pci before any driver loads, and the
+         * distribution's rebuild of every initramfs, read back; a card no driver holds goes to vfio-pci at once. Asked
+         * only by an operator giving a card whole, so an older helper refuses that in words (since 16).
+         */
+        DEVICE_ASIDE("device-aside", 16, false, true),
+
+        /**
+         * The kernel setting ({@link #DEVICES_START_PARAMETER}) an Intel machine whose firmware offers to keep cards
+         * apart needs, as GRUB's drop-in ({@link #DEVICES_START_FILE}) read back from GRUB's configuration; a machine
+         * not started through GRUB is refused in words (since 16).
+         */
+        DEVICE_START("device-start", 16, false, true),
+
+        /** Restarts the machine through systemd ten seconds on, read back from its timer; nothing else (since 16). */
+        SERVER_RESTART("server-restart", 16, false, true);
 
         private final String token;
         private final int since;
@@ -330,7 +360,8 @@ public final class PrivilegedHelper {
 
         /**
          * @return whether only a read of the host's health, a disk pool's operation or an operator's install of missing
-         *         programs asks this verb: an older helper leaves the health unknown and the others refused in words,
+         *         programs, card given whole or restart asks this verb: an older helper leaves the health unknown and
+         *         the others refused in words,
          *         and no other work lacks it
          */
         public boolean optional() {

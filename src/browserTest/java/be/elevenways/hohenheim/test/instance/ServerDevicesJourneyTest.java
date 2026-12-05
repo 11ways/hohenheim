@@ -3,12 +3,20 @@ package be.elevenways.hohenheim.test.instance;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.instance.DeviceType;
 import be.elevenways.hohenheim.instance.ImageOrigin;
+import be.elevenways.hohenheim.instance.StartOrder;
 import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceDeviceModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.server.cms.HostParts;
 import be.elevenways.hohenheim.server.host.HostDevices;
+import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
+import be.elevenways.hohenheim.server.host.ProgramUses;
+import be.elevenways.hohenheim.server.host.ServerPrograms;
+import be.elevenways.hohenheim.server.host.ServerRestart;
 import be.elevenways.hohenheim.server.incus.IncusClients;
 import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.InstanceService;
@@ -23,17 +31,21 @@ import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.model.UserPrincipal;
+import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import com.microsoft.playwright.Page;
 import org.junit.jupiter.api.Test;
@@ -42,13 +54,18 @@ import java.net.URI;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.assertj.core.api.Assertions.catchThrowableOfType;
 
 /**
  * A server's devices given to an app, one journey through the real Incus client lane on a fake daemon: the office
@@ -143,7 +160,7 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
                 .contains("device pci:0000:01:00.0: Graphics card, with its sound output, Radeon Pro 5700 XT, at"
                     + " 01:00. Held by: Free")
                 .contains("device pci:0000:00:02.0: Graphics card, UHD Graphics 630, at 00:02. Held by: " + officeName
-                    + "'s own screen. Not given whole: " + officeName + "'s own screen")
+                    + "'s own screen").doesNotContain("Not given whole: " + officeName + "'s own screen")
                 .contains("device pci:0000:02:00.0: Disk controller, NVMe SSD Controller, at 02:00. Held by: "
                     + officeName + " itself: its own disk is behind it")
                 .contains("device pci:0000:03:00.0: Network card, Wireless adapter, at 03:00. Held by: Free")
@@ -245,7 +262,8 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             // 5a. Board screen 2 and 3: the machine's Devices tab lists its devices in one list, the card waiting for
             //     its next start, each given row with its Take back and the one line saying a device is not data.
             //     Add a device opens the ONE dialog on the server's own devices: the three choices, the devices this
-            //     machine can hold with what happens, the server's screen refused in words, the one quiet sentence.
+            //     machine can hold with what happens, the server's screen refused while containers share it, the one
+            //     quiet sentence.
             //     Picking the keyboard gives it at once.
             String devicesTab = "/admin/instances/" + vmId + "/page/devices";
             page.setViewportSize(1440, 900);
@@ -272,7 +290,7 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             assertThat(offered).as("step 5a: what the machine can hold of its server")
                 .contains("Wireless adapter. " + PREFIX + "win gets it at its next start.")
                 .contains("Keyboard. " + PREFIX + "win gets it at once.")
-                .contains("UHD Graphics 630. Not for this app: " + officeName + "'s own screen.")
+                .contains("UHD Graphics 630. Not for this app: held by " + PREFIX + "films and " + PREFIX + "photos.")
                 .doesNotContain("Device file").doesNotContain("Host bridge");
             assertThat(page.locator(DIALOG).textContent()).as("step 5a: the one quiet sentence")
                 .contains("A virtual machine brings its own drivers, so it takes a device whole.");
@@ -306,8 +324,9 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
                 .as("step 6: a card is not for a container").startsWith(PREFIX + "films cannot hold a device of this"
                     + " kind: Controller or card. A container uses the server's own drivers.");
             assertThat(words(() -> devices.give(otherId, DeviceType.GPU, "screen", "pci:0000:00:02.0")))
-                .as("step 6: the server's own screen is never given whole")
-                .isEqualTo("UHD Graphics 630 cannot be given: " + officeName + "'s own screen");
+                .as("step 6: the server's own screen, shared with containers, is not given whole beside them")
+                .isEqualTo("UHD Graphics 630 is held by " + PREFIX + "films. A device has one holder: take it back"
+                    + " there first");
             assertThat(words(() -> devices.give(otherId, DeviceType.CARD, "lan", "pci:0000:04:00.0")))
                 .as("step 6: nor the card it is reached over")
                 .isEqualTo("Ethernet 10G cannot be given: " + officeName + " itself: it is reached over it");
@@ -457,6 +476,369 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
                 HardDeletes.byId(Models.get(HostModel.class), server);
             }
         }
+    }
+
+    @Test
+    void aServerIsPreparedForAWholeCardAndRestartsOnlyWhenAsked() throws Exception {
+        AccessContext operator = TenantConduits.operator();
+        URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
+        McpHostServer mcp = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
+        McpHttpSession admin = McpCalls.presetSession(mcp, endpoint, TenantConduits.operatorUser().get(UserModel.ID),
+            "Test Admin");
+        HostShell.Shells shellsBefore = HostShell.SHELLS.installed();
+        HostShell.Shells real = HostShell.SHELLS.require();
+        List<Integer> apps = new ArrayList<>();
+        List<Integer> servers = new ArrayList<>();
+        try (FakeIncusSocket lambikDaemon = FakeIncusSocket.start();
+             FakeIncusSocket nolanDaemon = FakeIncusSocket.start()) {
+            lambikDaemon.daemon.resources = lambikResources();
+            nolanDaemon.daemon.resources = nolanResources();
+            int lambikId = socketHost(lambikDaemon, "lambik");
+            int nolanId = socketHost(nolanDaemon, "nolan");
+            servers.addAll(List.of(lambikId, nolanId));
+            drive(lambikId, "C02D4270PN5T", "[{\"kind\":\"system\"}]");
+            Machine lambik = Machine.lambik();
+            Machine nolan = Machine.nolan();
+            Map<Integer, Machine> machines = Map.of(lambikId, lambik, nolanId, nolan);
+            HostShell.SHELLS.install(server -> server != null && machines.containsKey(server.get(HostModel.ID))
+                ? machines.get(server.get(HostModel.ID)) : real.of(server));
+            String lambikName = PREFIX + "lambik";
+            String nolanName = PREFIX + "nolan";
+            String lambikCode = McpCalls.code(HostModel.MODEL_ID, lambikId, operator);
+            int winId = app("win", "hohenheim:vm", lambikId, Map.of(ImageOrigin.SETTING, ImageOrigin.INSTALL_MEDIA
+                .key(), StartOrder.ORDER, 1), lambikDaemon, "virtual-machine", apps);
+            int buildId = app("build", "hohenheim:system_container", lambikId, Map.of("image", "images:debian/12",
+                StartOrder.ORDER, 2), null, null, apps);
+            int statusId = app("status", "hohenheim:system_container", lambikId, Map.of("image", "images:debian/12"),
+                null, null, apps);
+            for (int id : List.of(winId, buildId, statusId)) {
+                Row running = Objects.requireNonNull(Models.get(InstanceModel.class).findById(id));
+                running.set(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING);
+                Models.get(InstanceModel.class).save(running);
+            }
+            String win = McpCalls.code(InstanceModel.MODEL_ID, winId, operator);
+            InstanceDevices devices = new InstanceDevices();
+
+            // 1. Lambik draws its own screen on its only graphics card, and keeps cards apart: the card is no longer
+            //    "not given whole", Lambik needs the programs that leave a card alone from its start, and a helper 15
+            //    says, in the board's words, that giving a card needs version 16.
+            observe(lambikId);
+            Row lambikRow = Objects.requireNonNull(Models.get(HostModel.class).findById(lambikId));
+            assertThat(admin.call("read", Map.of("codes", List.of(lambikCode))).text())
+                .as("step 1: the screen's card can be given")
+                .contains("device pci:0000:01:00.0: Graphics card, with its sound output, Radeon Pro 5700 XT, at 01:00."
+                    + " Held by: " + lambikName + "'s own screen")
+                .doesNotContain("Not given whole: " + lambikName + "'s own screen").doesNotContain("restart: ")
+                .doesNotContain("devices: ");
+            assertThat(ProgramUses.CARDS_APART.neededOn(lambikRow)).as("step 1: what leaves a card alone is needed")
+                .containsExactly(ServerPrograms.UPDATE_INITRAMFS, ServerPrograms.LSINITRAMFS, ServerPrograms.MODPROBE);
+            assertThat(operator.text(Objects.requireNonNull(PrivilegedHelperCheck.of(new PrivilegedHelper.Standing(15),
+                    "level-it", PrivilegedHelper.needed(), List.of(), 0, 0, HostDevices.givesCardsWhole(lambikRow)
+                        ? PrivilegedHelper.Verb.DEVICE_ASIDE.since() : 0).found()).words()))
+                .as("step 1: a helper 15 is said as too old for giving a card")
+                .isEqualTo("Its privileged helper is version 15, which does all else this Hohenheim asks of it, but"
+                    + " giving a card to an app needs version 16: that is refused until it is level. Bring it level"
+                    + " with: level-it");
+
+            // 2. With that helper 15 the give is refused in its words, before any row: no arm of the helper ran.
+            lambik.helper15 = true;
+            assertThat(words(() -> devices.give(winId, DeviceType.GPU, "gpu", "pci:0000:01:00.0")))
+                .as("step 2: an older helper refuses").isEqualTo(lambikName + " could not leave the card alone: "
+                    + PrivilegedHelper.TOO_OLD);
+            assertThat(rows(winId)).as("step 2: nothing given").isEmpty();
+            lambik.helper15 = false;
+
+            // 3. Without update-initramfs on Lambik the give is refused by the one missing-program refusal, naming
+            //    Install what is missing; the helper is not asked.
+            lambik.missing.add("update-initramfs");
+            lambik.calls.clear();
+            assertThat(words(() -> devices.give(winId, DeviceType.GPU, "gpu", "pci:0000:01:00.0")))
+                .as("step 3: a missing program refuses").isEqualTo("update-initramfs is not installed on " + lambikName
+                    + ", so no card can be left alone from the moment " + lambikName + " starts. Install it with"
+                    + " Install what is missing on the page of " + lambikName + ".");
+            assertThat(lambik.calls).as("step 3: the helper was not asked").isEmpty();
+            lambik.missing.clear();
+
+            // 4. Given by tool: the card and its sound output are set aside for Lambik's next start, each by its ids,
+            //    and the answer says the card waits for that restart; the machine's definition does not hold it yet.
+            McpHttpSession.Answer given = admin.call("app_device_set", Map.of("app", win, "kind", "gpu", "name",
+                "gpu", "device", "pci:0000:01:00.0"));
+            assertThat(given.error()).as("step 4: given: " + given.text()).isFalse();
+            assertThat(given.text()).as("step 4: it waits for the restart")
+                .contains("reaches: once " + lambikName + " has restarted");
+            assertThat(lambik.calls).as("step 4: the helper's exact calls").containsExactly(
+                "device-aside add 0000:01:00.0 1002:731f", "device-aside add 0000:01:00.1 1002:ab38");
+            assertThat(definition(lambikDaemon, winId)).as("step 4: the machine runs as before")
+                .doesNotContainKeys("gpu", "gpu--1");
+
+            // 5. What waits is a fact of Lambik, said by tool, on the card's row, on the app and as the band of its
+            //    page above Devices, in the board's words.
+            assertThat(admin.call("read", Map.of("codes", List.of(lambikCode))).text())
+                .as("step 5: Lambik's read").contains("restart: " + lambikName + " must restart before " + PREFIX
+                    + "win gets its graphics card")
+                .contains("Held by: " + PREFIX + "win, once " + lambikName + " has restarted");
+            assertThat(admin.call("read", Map.of("codes", List.of(win))).text()).as("step 5: the app's read")
+                .contains("Graphics card, with its sound output Radeon Pro 5700 XT, of " + lambikName + ": after "
+                    + lambikName + "'s restart");
+            assertThat(adminGet("/admin/hosts/" + lambikId + "/page/overview").body()).as("step 5: the band")
+                .contains("must restart before " + PREFIX + "win gets its graphics card")
+                .contains("its built-in screen then belongs to " + PREFIX + "win. Nothing restarts by itself.")
+                .contains("Restart " + lambikName);
+
+            // 6. The restart, asked: what it means names the apps and the order they come back in; a non-operator is
+            //    refused by tool; the operator's power with Lambik's code restarts it through the helper and answers
+            //    what it started.
+            assertThat(operator.text(ServerRestart.question(lambikRow))).as("step 6: the dialog's words")
+                .isEqualTo("3 apps run on " + lambikName + ". They are stopped, " + lambikName + " restarts, and they"
+                    + " come back in their start order: " + PREFIX + "win and " + PREFIX + "build, then together: "
+                    + PREFIX + "status. " + lambikName + " and its apps cannot be reached for a few minutes.");
+            UUID customerId = ApiSupport.user(PREFIX + McpCalls.letters() + "@restart.test", "Restart Customer");
+            lambik.calls.clear();
+            Throwable tenant = catchThrowable(() -> OperationPipeline.invoke(OperationRequest.of(
+                    HostParts.RESTART_SERVER, CmsPlacementSurface.ADMIN_ACTION)
+                .caller(AccessContext.of(TenantConduits.stubFor(new UserPrincipal(customerId, "Restart Customer"))))
+                .subjectKeys(List.of(String.valueOf(lambikId))).invocation(Uuids.v7())).run());
+            assertThat(tenant).as("step 6: only an operator restarts a server").isInstanceOf(DomainRefusal.class);
+            HostPreflight.storeCheck(Objects.requireNonNull(Models.get(HostModel.class).findById(lambikId)),
+                PrivilegedHelperCheck.NAME, PrivilegedHelperCheck.of(new PrivilegedHelper.Standing(15), "level-it"));
+            DomainRefusal older = catchThrowableOfType(DomainRefusal.class, () -> OperationPipeline.invoke(
+                OperationRequest.of(HostParts.RESTART_SERVER, CmsPlacementSurface.ADMIN_ACTION).caller(operator)
+                    .subjectKeys(List.of(String.valueOf(lambikId))).invocation(Uuids.v7())).run());
+            assertThat(older).as("step 6: a helper 15 is refused before anything runs").isNotNull();
+            assertThat(operator.text(older.shown())).as("step 6: in words naming the version")
+                .startsWith("This needs version 16 of the privileged helper of " + lambikName + ". Its privileged"
+                    + " helper is version 15");
+            assertThat(lambik.calls).as("step 6: nothing restarted").isEmpty();
+            HostPreflight.storeCheck(Objects.requireNonNull(Models.get(HostModel.class).findById(lambikId)),
+                PrivilegedHelperCheck.NAME, PrivilegedHelperCheck.of(new PrivilegedHelper.Standing(16), "level-it"));
+            McpHttpSession.Answer restarted = admin.call("power", Map.of("code", lambikCode, "action", "restart"));
+            assertThat(restarted.error()).as("step 6: restarted: " + restarted.text()).isFalse();
+            assertThat(restarted.text()).as("step 6: it answers what it started")
+                .contains(lambikName + " restarts in 10 seconds. Its 3 apps stop and come back in their start order: "
+                    + PREFIX + "win and " + PREFIX + "build, then together: " + PREFIX + "status.");
+            assertThat(lambik.calls).as("step 6: through the helper, once").containsExactly("server-restart");
+
+            // 7. Lambik started again with the card left alone from its first moment: the fact no longer holds, so
+            //    the band, the read line and the waiting words are gone.
+            lambik.restart();
+            observe(lambikId);
+            assertThat(admin.call("read", Map.of("codes", List.of(lambikCode))).text())
+                .as("step 7: nothing waits").doesNotContain("restart: ").doesNotContain("once " + lambikName)
+                .contains("Held by: " + PREFIX + "win");
+            assertThat(admin.call("read", Map.of("codes", List.of(win))).text()).as("step 7: given")
+                .contains("Radeon Pro 5700 XT, of " + lambikName + ": given");
+            assertThat(adminGet("/admin/hosts/" + lambikId + "/page/overview").body()).as("step 7: no band")
+                .doesNotContain("must restart before");
+
+            // 8. Taken back: the card and its sound output leave the list, and Lambik says when it uses the card
+            //    again.
+            lambik.calls.clear();
+            devices.detach(winId, "gpu");
+            assertThat(lambik.calls).as("step 8: off the list").containsExactly(
+                "device-aside remove 0000:01:00.0 1002:731f", "device-aside remove 0000:01:00.1 1002:ab38");
+            assertThat(admin.call("read", Map.of("codes", List.of(lambikCode))).text()).as("step 8: free again")
+                .contains("Radeon Pro 5700 XT, at 01:00. Held by: Free; " + lambikName + " uses it again once it has"
+                    + " restarted");
+
+            // 9. A card no driver of Lambik holds is set aside and taken by vfio-pci at once: nothing waits.
+            lambik.calls.clear();
+            assertThat(devices.give(winId, DeviceType.CARD, "sata", "pci:0000:05:00.0"))
+                .as("step 9: at the machine's next start, as any card").isEqualTo(DeviceType.Arrival.NEXT_START);
+            assertThat(lambik.calls).as("step 9: set aside").containsExactly("device-aside add 0000:05:00.0 8086:a352");
+            assertThat(admin.call("read", Map.of("codes", List.of(lambikCode))).text()).as("step 9: nothing waits")
+                .doesNotContain("restart: ");
+            devices.detach(winId, "sata");
+
+            // 10. Nolan keeps no card apart yet, though its firmware offers it: started otherwise than through GRUB
+            //     a card is refused in words; started through GRUB the kernel setting is written first, and the card
+            //     waits for Nolan's restart.
+            int guestId = app("guest", "hohenheim:vm", nolanId, Map.of(ImageOrigin.SETTING, ImageOrigin.INSTALL_MEDIA
+                .key()), nolanDaemon, "virtual-machine", apps);
+            nolan.grub = false;
+            observe(nolanId);
+            assertThat(words(() -> devices.give(guestId, DeviceType.CARD, "xhci", "pci:0000:00:07.0")))
+                .as("step 10: no GRUB").isEqualTo("USB controller cannot be given whole: " + nolanName + " keeps a"
+                    + " card apart only with a kernel setting, and it does not start through GRUB, the one boot loader"
+                    + " Hohenheim writes that setting for");
+            nolan.grub = true;
+            observe(nolanId);
+            Row nolanRow = Objects.requireNonNull(Models.get(HostModel.class).findById(nolanId));
+            assertThat(ProgramUses.KERNEL_SETTING.neededOn(nolanRow)).as("step 10: the setting's program is needed")
+                .containsExactly(ServerPrograms.UPDATE_GRUB);
+            String nolanCode = McpCalls.code(HostModel.MODEL_ID, nolanId, operator);
+            assertThat(admin.call("read", Map.of("codes", List.of(nolanCode))).text())
+                .as("step 10: it can, with the setting").doesNotContain("devices: ");
+            assertThat(devices.give(guestId, DeviceType.CARD, "xhci", "pci:0000:00:07.0"))
+                .as("step 10: after Nolan's restart").isEqualTo(DeviceType.Arrival.AFTER_SERVER_RESTART);
+            assertThat(nolan.calls).as("step 10: the setting first, then the card")
+                .containsExactly("device-start", "device-aside add 0000:00:07.0 1b36:000d");
+            assertThat(admin.call("read", Map.of("codes", List.of(nolanCode))).text()).as("step 10: the fact")
+                .contains("restart: " + nolanName + " must restart before " + PREFIX + "guest gets its card");
+        } finally {
+            HostShell.SHELLS.restoreInstalled(shellsBefore);
+            for (int app : apps) {
+                rows(app).forEach(row -> HardDeletes.row(Models.get(InstanceDeviceModel.class), row));
+                HardDeletes.byId(Models.get(InstanceModel.class), app);
+            }
+            for (int server : servers) {
+                HardDeletes.byId(Models.get(HostModel.class), server);
+            }
+        }
+    }
+
+    /**
+     * A machine as its shell answers: the world-readable files the heartbeat reads (HostDevices.script), its programs,
+     * and its privileged helper's arms, each call kept as {@code <arm> <arguments>} and done to its own state.
+     */
+    private static final class Machine implements HostShell {
+
+        private static final Pattern CALL = Pattern.compile(Pattern.quote(PrivilegedHelper.PATH)
+            + "' ([a-z-]+)((?: '[^']*')*)");
+
+        final List<String> pci;
+        final String route;
+        final List<String> drm;
+        final int groups;
+        final Map<String, String> drivers = new LinkedHashMap<>();
+        final Map<String, String> aside = new LinkedHashMap<>();
+        final Set<String> missing = new LinkedHashSet<>();
+        final List<String> calls = new ArrayList<>();
+        boolean grub = true;
+        boolean written;
+        boolean running;
+        boolean helper15;
+
+        private Machine(List<String> pci, String route, List<String> drm, int groups) {
+            this.pci = pci;
+            this.route = route;
+            this.drm = drm;
+            this.groups = groups;
+            for (String line : pci) {
+                String[] fields = line.split(" ");
+                if (!"-".equals(fields[5])) {
+                    this.drivers.put(fields[0], fields[5]);
+                }
+            }
+        }
+
+        /** The office machine: its one graphics card drives its screen, with its sound output; IOMMU groups. */
+        static Machine lambik() {
+            return new Machine(List.of("0000:00:00.0 0x060000 - 0x8086 0x3e30 -",
+                "0000:01:00.0 0x030000 1 0x1002 0x731f amdgpu", "0000:01:00.1 0x040300 - 0x1002 0xab38 snd_hda_intel",
+                "0000:02:00.0 0x010802 - 0x144d 0xa808 nvme", "0000:04:00.0 0x020000 - 0x8086 0x15f3 igb",
+                "0000:05:00.0 0x010601 - 0x8086 0xa352 -"), "enp4s0",
+                List.of("renderD128 0000:01:00.0", "card0 0000:01:00.0"), 5);
+        }
+
+        /** An Intel machine whose firmware offers to keep cards apart and whose kernel does not yet. */
+        static Machine nolan() {
+            return new Machine(List.of("0000:00:02.0 0x030000 1 0x1234 0x1111 bochs-drm",
+                "0000:00:06.0 0x020000 - 0x8086 0x10d3 e1000e", "0000:00:07.0 0x0c0330 - 0x1b36 0x000d xhci_hcd"),
+                "ens6", List.of("card0 0000:00:02.0"), 0);
+        }
+
+        /** The machine started again: its kernel carries what was written, every card set aside is on vfio-pci. */
+        void restart() {
+            this.running = this.written;
+            this.aside.keySet().forEach(address -> this.drivers.put(address, "vfio-pci"));
+        }
+
+        @Override
+        public Result run(String script, long timeoutSeconds) {
+            if (script.contains("@@apart")) {
+                return new Result(0, this.read());
+            }
+            if (script.contains("for c in")) {
+                StringBuilder said = new StringBuilder();
+                Matcher named = Pattern.compile("'([^']+)'").matcher(script);
+                while (named.find()) {
+                    said.append(this.missing.contains(named.group(1)) ? "missing " : "present ").append(named.group(1))
+                        .append('\n');
+                }
+                return new Result(0, said.toString());
+            }
+            Matcher call = CALL.matcher(script);
+            if (!call.find()) {
+                return new Result(0, "");
+            }
+            if (this.helper15) {
+                return new Result(1, PrivilegedHelper.TOO_OLD);
+            }
+            List<String> args = new ArrayList<>();
+            Matcher arg = Pattern.compile("'([^']*)'").matcher(call.group(2));
+            while (arg.find()) {
+                args.add(arg.group(1));
+            }
+            this.calls.add((call.group(1) + " " + String.join(" ", args)).trim());
+            switch (call.group(1)) {
+                case "device-aside" -> {
+                    if ("add".equals(args.get(0))) {
+                        this.aside.put(args.get(1), args.get(2));
+                        this.drivers.putIfAbsent(args.get(1), "vfio-pci");
+                    } else {
+                        this.aside.remove(args.get(1));
+                    }
+                }
+                case "device-start" -> this.written = true;
+                default -> {
+                    return new Result(0, "restarting in 10 seconds\n");
+                }
+            }
+            return new Result(0, "");
+        }
+
+        private String read() {
+            List<String> lines = new ArrayList<>(List.of("@@apart", String.valueOf(this.groups), "@@pci"));
+            for (String line : this.pci) {
+                String[] fields = line.split(" ");
+                lines.add(String.join(" ", fields[0], fields[1], fields[2], fields[3], fields[4],
+                    this.drivers.getOrDefault(fields[0], "-")));
+            }
+            lines.addAll(List.of("@@route", this.route, "@@drm"));
+            lines.addAll(this.drm);
+            lines.addAll(List.of("@@cmdline", "BOOT_IMAGE=/boot/vmlinuz root=UUID=0aa4 ro quiet"
+                + (this.running ? " " + PrivilegedHelper.DEVICES_START_PARAMETER : ""), "@@firmware", "DMAR", "@@cpu",
+                "GenuineIntel", "@@grub"));
+            if (this.grub) {
+                lines.add("grub");
+            }
+            lines.add("@@aside");
+            this.aside.forEach((address, ids) -> lines.add(address + " " + ids));
+            lines.add("@@start");
+            if (this.written) {
+                lines.add(PrivilegedHelper.DEVICES_START_PARAMETER);
+            }
+            lines.addAll(List.of("@@end", ""));
+            return String.join("\n", lines);
+        }
+    }
+
+    /** Lambik as its daemon lists it: one graphics card with its sound output, its disk's controller, two cards. */
+    private static Map<String, Object> lambikResources() {
+        return Map.of(
+            "gpu", Map.of("cards", List.of(Map.of("pci_address", "0000:01:00.0"))),
+            "pci", Map.of("devices", List.of(
+                pci("0000:00:00.0", "Host bridge", 0), pci("0000:01:00.0", "Radeon Pro 5700 XT", 1),
+                pci("0000:01:00.1", "Navi 10 HDMI Audio", 1), pci("0000:02:00.0", "NVMe SSD Controller", 2),
+                pci("0000:04:00.0", "Ethernet 10G", 3), pci("0000:05:00.0", "SATA controller", 4))),
+            "usb", Map.of("devices", List.of()),
+            "storage", Map.of("disks", List.of(Map.of("id", "nvme0n1", "type", "nvme", "serial", "C02D4270PN5T",
+                "model", "APPLE SSD", "device_id", "nvme-APPLE_SSD_C02D4270PN5T",
+                "device_path", "pci-0000:02:00.0-nvme-1"))),
+            "network", Map.of("cards", List.of(Map.of("pci_address", "0000:04:00.0",
+                "ports", List.of(Map.of("id", "enp4s0"))))));
+    }
+
+    /** Nolan as its daemon lists it: every group 0, as a kernel that keeps nothing apart reports them. */
+    private static Map<String, Object> nolanResources() {
+        return Map.of(
+            "gpu", Map.of("cards", List.of(Map.of("pci_address", "0000:00:02.0"))),
+            "pci", Map.of("devices", List.of(pci("0000:00:02.0", "Display", 0), pci("0000:00:06.0", "Ethernet", 0),
+                pci("0000:00:07.0", "USB controller", 0))),
+            "usb", Map.of("devices", List.of()),
+            "storage", Map.of("disks", List.of()),
+            "network", Map.of("cards", List.of(Map.of("pci_address", "0000:00:06.0",
+                "ports", List.of(Map.of("id", "ens6"))))));
     }
 
     // -- fixtures -----------------------------------------------------------------------------------------------------

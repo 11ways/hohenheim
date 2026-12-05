@@ -94,7 +94,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("15 9b2412b00d2f98162e1967c21856e8a62e5582b163e4b76157fbec1046e92139");
+            .isEqualTo("16 f45c250ffbdc07497d71ce936db70e5f15133802c2773492e73a83145740e64d");
 
         // 7. The SMART read is one text: the helper's smart-health arm runs exactly the lines a root controller runs
         //    itself, so the two cannot drift apart (one waking sleeping drives, one dropping smartctl's status).
@@ -159,5 +159,26 @@ class PrivilegedHelperDriftTest {
         }
         assertThat(PrivilegedHelper.heartbeatWanted()).as("step 11: a heartbeat's drive reads want helper 9")
             .isEqualTo(9);
+
+        // 12. (P2) A card given whole and a restart of the server: three arms of helper 16, each asked only by an
+        //     operator's act, so no server is told to bring its helper level for them; the files the heartbeat reads as
+        //     the service user are the very ones the helper writes, with the kernel setting it writes.
+        for (PrivilegedHelper.Verb verb : List.of(PrivilegedHelper.Verb.DEVICE_ASIDE,
+                PrivilegedHelper.Verb.DEVICE_START, PrivilegedHelper.Verb.SERVER_RESTART)) {
+            assertThat(verb.since()).as("step 12: %s is since 16", verb.token()).isEqualTo(16);
+            assertThat(verb.optional()).as("step 12: %s is an operator's act", verb.token()).isTrue();
+        }
+        assertThat(PrivilegedHelper.needed()).as("step 12: no server is asked for helper 16").isLessThan(16);
+        assertThat(body).as("step 12: the helper writes the aside list the heartbeat reads")
+            .contains("\nDEVICES_ASIDE=" + PrivilegedHelper.DEVICES_ASIDE_FILE + "\n")
+            .as("step 12: and the kernel setting's drop-in")
+            .contains("\nDEVICES_START=" + PrivilegedHelper.DEVICES_START_FILE + "\n")
+            .as("step 12: with the setting itself")
+            .contains("\nDEVICES_START_PARAMETER=" + PrivilegedHelper.DEVICES_START_PARAMETER + "\n")
+            .as("step 12: each file it writes readable by the service user")
+            .contains("devices_file \"$DEVICES_ASIDE\" 0644 ").contains("devices_file \"$DEVICES_START\" 0644 ")
+            .as("step 12: a card the machine needs is refused by the helper's own reading before it writes")
+            .contains("            card_not_needed \"$address\"\n        fi\n"
+                + "        exec 8>/run/hohenheim-devices.lock");
     }
 }

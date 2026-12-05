@@ -421,6 +421,16 @@ public final class ServerStarts {
     }
 
     /**
+     * @return where each record comes back, in their order ({@link #wheresOf}), at most three reads: what a restart of
+     *         their server says before it is asked (ServerRestart), read here so it is this home's order
+     */
+    public static @NonNull List<StartOrder.Place> placesOf(@NonNull List<Row> instances) {
+        List<StartOrder.Place> places = new ArrayList<>();
+        wheresOf(instances).forEach(where -> places.add(where.place()));
+        return places;
+    }
+
+    /**
      * Where each record comes back, in their order: by its own settings, or, for a workload made for a record above
      * it, by that record's (an application's running release by the application's, a stack's service by its
      * stack's); at most three reads whatever their number.

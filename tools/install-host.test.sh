@@ -474,6 +474,22 @@ status 0"
     expect "with the helper's refusal status" "$OUT" "status 77"
     expect "and answers no verb" "$OUT" "$HELPER_SAYS
 status" no
+    # 2h. The arms that prepare a machine for a card given whole and restart it refuse what is no argument of theirs
+    #     in words, before they read or write anything of the machine.
+    OUT="$(apart "$HELPER" device-aside add 01:00.0 1002:731f)"
+    expect "device-aside refuses an address that is no full PCI address" "$OUT" \
+        "hohenheim-helper: refused: '01:00.0' is not a PCI address"
+    expect "with the helper's refusal status" "$OUT" "status 77"
+    OUT="$(apart "$HELPER" device-aside add 0000:01:00.0 1002-731f)"
+    expect "device-aside refuses ids that are no <vendor>:<device>" "$OUT" \
+        "hohenheim-helper: refused: '1002-731f' is not <vendor>:<device>"
+    OUT="$(apart "$HELPER" device-aside keep 0000:01:00.0 1002:731f)"
+    expect "device-aside knows add and remove only" "$OUT" "usage: hohenheim-helper"
+    expect "and says how it is called" "$OUT" "device-aside add|remove <address> <vendor>:<device>"
+    OUT="$(apart "$HELPER" device-start now)"
+    expect "device-start takes no argument" "$OUT" "status 64"
+    OUT="$(apart "$HELPER" server-restart now)"
+    expect "server-restart takes no argument" "$OUT" "status 64"
 fi
 
 # 3. Refusals.

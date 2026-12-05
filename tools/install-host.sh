@@ -97,11 +97,13 @@ PROGRAM_PACKAGES="
 base:curl:curl base:gnupg:gpg base:sqlite3:sqlite3 base:unzip:unzip base:nftables:nft base:sudo:sudo
 base:dnsutils:dig base:zstd:zstd base:smartmontools:smartctl base:git:git base:openssh-client:ssh
 base:openssh-client:ssh-keygen base:openssh-client:ssh-keyscan base:iputils-ping:ping base:openssl:openssl
-base:systemd:journalctl base:systemd:systemctl base:e2fsprogs:chattr base:e2fsprogs:lsattr
+base:systemd:journalctl base:systemd:systemctl base:e2fsprogs:chattr base:e2fsprogs:lsattr base:systemd:systemd-run
+base:kmod:modprobe
 docker:docker-ce:dockerd docker:docker-ce-cli:docker
 btrfs:btrfs-progs:btrfs
 xfs:xfsprogs:xfs_quota xfs:xfsprogs:xfs_io
-incus:incus:incus incus:swtpm:swtpm
+incus:incus:incus incus:swtpm:swtpm incus:initramfs-tools:update-initramfs incus:initramfs-tools-core:lsinitramfs
+incus:grub2-common:update-grub
 pool:mdadm:mdadm pool:gdisk:sgdisk pool:lvm2:pvs pool:lvm2:pvcreate pool:lvm2:pvremove pool:lvm2:vgcreate
 pool:lvm2:vgextend pool:lvm2:vgremove pool:lvm2:vgs pool:lvm2:lvcreate pool:lvm2:lvextend pool:lvm2:lvremove
 pool:lvm2:lvs pool:lvm2:pvmove pool:lvm2:vgreduce pool:lvm2:lvreduce pool:btrfs-progs:mkfs.btrfs pool:udev:udevadm
@@ -875,6 +877,24 @@ Signed-By: /etc/apt/keyrings/zabbly.asc
     else
         run apt-get install -y -qq "$(package_of swtpm)"
     fi
+    # A card given whole to a virtual machine is left alone from the machine's first moment by its initramfs, and
+    # where its kernel needs it by a GRUB setting (the privileged helper's device-aside and device-start); Debian ships
+    # both, so these lines only bring back what a minimal install left out.
+    if command -v update-initramfs >/dev/null 2>&1; then
+        skip "update-initramfs already installed"
+    else
+        run apt-get install -y -qq "$(package_of update-initramfs)"
+    fi
+    if command -v lsinitramfs >/dev/null 2>&1; then
+        skip "lsinitramfs already installed"
+    else
+        run apt-get install -y -qq "$(package_of lsinitramfs)"
+    fi
+    if command -v update-grub >/dev/null 2>&1; then
+        skip "update-grub already installed"
+    else
+        run apt-get install -y -qq "$(package_of update-grub)"
+    fi
     if [ "$BTRFS_MISSING" = "yes" ] && ! command -v btrfs >/dev/null 2>&1; then
         run apt-get install -y -qq $(step_packages btrfs)
     fi
@@ -1099,9 +1119,18 @@ POOL_MOUNTS=/srv/pool
 FIRST_PROJECT_ID=99999
 MIN_OWNER_UID=100000
 MAX_OWNER_UID=4294967294
+# The cards this machine leaves alone from its first moment (device-aside), one "<address> <vendor>:<device>" per
+# line, which the initramfs's own script below reads at boot; the hook that carries it into the initramfs, that script,
+# the kernel setting device-start writes for an Intel processor, and the unit a restart of the machine is scheduled as.
+DEVICES_ASIDE=/etc/hohenheim/devices-aside
+DEVICES_HOOK=/etc/initramfs-tools/hooks/hohenheim-devices-aside
+DEVICES_SCRIPT=/etc/initramfs-tools/scripts/init-top/hohenheim-devices-aside
+DEVICES_START=/etc/default/grub.d/hohenheim-devices.cfg
+DEVICES_START_PARAMETER=intel_iommu=on
+RESTART_UNIT=hohenheim-server-restart
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=15
+HELPER_VERSION=16
 
 refuse() {
     printf 'hohenheim-helper: refused: %s\n' "$*" >&2
@@ -1159,6 +1188,9 @@ usage() {
     printf ' <slot> <sha256> <page>\n' >&2
     printf '       hohenheim-helper pool-check <pool> scrub | check <part> <uuid>\n' >&2
     printf '       hohenheim-helper programs-install <program>...\n' >&2
+    printf '       hohenheim-helper device-aside add|remove <address> <vendor>:<device>\n' >&2
+    printf '       hohenheim-helper device-start\n' >&2
+    printf '       hohenheim-helper server-restart\n' >&2
     exit 64
 }
 
@@ -1553,6 +1585,96 @@ program_package() {
         fi
     done
     refuse "'$1' is no program Hohenheim installs"
+}
+
+# Refuses $1 unless it is a PCI address, domain:bus:slot.function as the kernel writes it.
+pci_address() {
+    local plain='^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$'
+    [[ "$1" =~ $plain ]] || refuse "'$1' is not a PCI address"
+}
+
+# Refuses a card this machine needs for itself, by its own reading and never its caller's: the card its default route
+# leaves by, a card a disk of a mounted filesystem is behind, or a card in the IOMMU group of one of those.
+card_not_needed() {
+    local address="$1" group="" iface source disk path endpoint
+    local needed=()
+    if [ -e "/sys/bus/pci/devices/$address/iommu_group" ]; then
+        group="$(readlink -f "/sys/bus/pci/devices/$address/iommu_group")"
+    fi
+    for iface in $(awk '$2 == "00000000" { print $1 }' /proc/net/route || true); do
+        if [ -e "/sys/class/net/$iface/device" ]; then
+            needed+=("$(readlink -f "/sys/class/net/$iface/device")")
+        fi
+    done
+    # Every disk a mounted filesystem of this machine lies on (its root, a pool, an area), by findmnt without the
+    # btrfs subvolume suffix: the controller it is behind stays the machine's.
+    for source in $(findmnt -rnvo SOURCE 2>/dev/null | grep '^/dev/' | sort -u || true); do
+        for disk in $(lsblk -nrso NAME,TYPE "$source" 2>/dev/null | awk '$2 == "disk" { print $1 }' || true); do
+            needed+=("$(readlink -f "/sys/class/block/$disk")")
+        done
+    done
+    for path in ${needed[@]+"${needed[@]}"}; do
+        case "$path/" in
+            */"$address"/*) refuse "$address is a card this machine needs for itself (its network or a disk it has mounted); nothing was done" ;;
+        esac
+        endpoint="$(printf '%s\n' "$path" | tr '/' '\n' \
+            | grep -E '^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$' | tail -n 1 || true)"
+        if [ -n "$group" ] && [ -n "$endpoint" ] && [ -e "/sys/bus/pci/devices/$endpoint/iommu_group" ] \
+                && [ "$(readlink -f "/sys/bus/pci/devices/$endpoint/iommu_group")" = "$group" ]; then
+            refuse "$address shares its IOMMU group with $endpoint, which this machine needs for itself; nothing was done"
+        fi
+    done
+}
+
+# Writes $3 and a newline to the root-owned file $1 with mode $2, through a temp file beside it; one that already
+# holds it is left as it is.
+devices_file() {
+    local path="$1" mode="$2" body="$3" tmp
+    if [ -f "$path" ] && [ "$(cat "$path")" = "$body" ]; then
+        return 0
+    fi
+    mkdir -p "$(dirname "$path")"
+    tmp="$(mktemp "$(dirname "$path")/.hohenheim.XXXXXX")"
+    printf '%s\n' "$body" > "$tmp"
+    chmod "$mode" "$tmp"
+    mv -f "$tmp" "$path"
+}
+
+# The initramfs hook device-aside writes: it carries the list of cards set aside, and vfio-pci, into every initramfs.
+devices_hook() {
+    printf '%s\n' '#!/bin/sh' \
+        '# Written by hohenheim-helper device-aside; do not edit: it carries the cards this machine leaves alone, and' \
+        '# vfio-pci, into the initramfs.' \
+        'PREREQ=""' \
+        'prereqs() { echo "$PREREQ"; }' \
+        'case "$1" in prereqs) prereqs; exit 0 ;; esac' \
+        '. /usr/share/initramfs-tools/hook-functions' \
+        "[ -s $DEVICES_ASIDE ] || exit 0" \
+        "mkdir -p \"\${DESTDIR}$(dirname "$DEVICES_ASIDE")\"" \
+        "cp $DEVICES_ASIDE \"\${DESTDIR}$DEVICES_ASIDE\"" \
+        'manual_add_modules vfio-pci'
+}
+
+# The initramfs script device-aside writes: in init-top, before udev starts (by name) and so before any driver of a
+# card loads, each listed card whose maker and model still match is set to be taken by vfio-pci alone.
+devices_script() {
+    printf '%s\n' '#!/bin/sh' \
+        '# Written by hohenheim-helper device-aside; do not edit: before any driver loads, every card of the list whose' \
+        '# maker and model still match is left to vfio-pci alone.' \
+        'PREREQ=""' \
+        'prereqs() { echo "$PREREQ"; }' \
+        'case "$1" in prereqs) prereqs; exit 0 ;; esac' \
+        "[ -r $DEVICES_ASIDE ] || exit 0" \
+        'aside=no' \
+        'while read -r address ids; do' \
+        '    dev="/sys/bus/pci/devices/$address"' \
+        '    [ -w "$dev/driver_override" ] || continue' \
+        '    [ "$(cat "$dev/vendor"):$(cat "$dev/device")" = "0x${ids%%:*}:0x${ids#*:}" ] || continue' \
+        '    echo vfio-pci > "$dev/driver_override"' \
+        '    aside=yes' \
+        "done < $DEVICES_ASIDE" \
+        '[ "$aside" = no ] || modprobe vfio-pci' \
+        'exit 0'
 }
 
 verb="${1:-}"
@@ -2784,6 +2906,130 @@ case "$verb" in
                 echo "failed $program $(printf '%s\n' "$said" | awk 'NF { last = $0 } END { print last }')"
             fi
         done
+        ;;
+    device-aside)
+        # The cards this machine leaves alone from its first moment, each one a virtual machine is given whole: the
+        # list, the initramfs hook and script that set driver_override=vfio-pci for every listed card whose maker and
+        # model still match before any driver loads, then the distribution's own rebuild of every initramfs, each read
+        # back. A card no driver holds now goes to vfio-pci at once; one a driver holds keeps it until the machine
+        # restarts. A card this machine needs for itself is refused by its own reading (card_not_needed). remove takes
+        # a card off the list: the machine's own driver takes it again at its next start.
+        [ $# -eq 3 ] || usage
+        aside_action="$1"
+        address="$2"
+        ids="$3"
+        case "$aside_action" in add|remove) ;; *) usage ;; esac
+        pci_address "$address"
+        plain_ids='^[0-9a-f]{4}:[0-9a-f]{4}$'
+        [[ "$ids" =~ $plain_ids ]] || refuse "'$ids' is not <vendor>:<device>"
+        [ -d /etc/initramfs-tools/scripts ] \
+            || refuse "this machine does not build its initramfs with initramfs-tools, so no card can be left alone from its start; nothing was done"
+        command -v update-initramfs >/dev/null 2>&1 \
+            || refuse "update-initramfs is not installed, so no card can be left alone from the moment this machine starts; nothing was done"
+        command -v lsinitramfs >/dev/null 2>&1 \
+            || refuse "lsinitramfs is not installed, so what the initramfs carries cannot be read back; nothing was done"
+        dev="/sys/bus/pci/devices/$address"
+        if [ "$aside_action" = add ]; then
+            [ -e "$dev" ] || refuse "this machine has no PCI device at $address; nothing was done"
+            [ "$(cat "$dev/vendor"):$(cat "$dev/device")" = "0x${ids%%:*}:0x${ids#*:}" ] \
+                || refuse "the card at $address is no $ids; nothing was done"
+            card_not_needed "$address"
+        fi
+        exec 8>/run/hohenheim-devices.lock || refuse "the lock of the cards set aside cannot be opened"
+        flock -w 120 8 || refuse "another change of the cards set aside works on this machine now; nothing was done"
+        kept=""
+        if [ -f "$DEVICES_ASIDE" ]; then
+            kept="$(awk -v a="$address" 'NF == 2 && $1 != a' "$DEVICES_ASIDE")"
+        fi
+        if [ "$aside_action" = add ]; then
+            kept="$(printf '%s\n%s %s\n' "$kept" "$address" "$ids" | awk 'NF == 2' | sort -u)"
+        fi
+        devices_file "$DEVICES_ASIDE" 0644 "$kept"
+        devices_file "$DEVICES_HOOK" 0755 "$(devices_hook)"
+        devices_file "$DEVICES_SCRIPT" 0755 "$(devices_script)"
+        if ! said="$(update-initramfs -u -k all 2>&1)"; then
+            refuse "the list of cards set aside was written, but update-initramfs failed, so the next start does not read it yet: $(printf '%s\n' "$said" | awk 'NF { last = $0 } END { print last }')"
+        fi
+        [ "$(cat "$DEVICES_ASIDE")" = "$kept" ] || refuse "$DEVICES_ASIDE does not read back as written"
+        images="$(set +f; ls -1 /boot/initrd.img-* 2>/dev/null || true)"
+        [ -n "$images" ] || refuse "no initramfs is found under /boot after its rebuild"
+        for image in $images; do
+            listed="$(lsinitramfs "$image" 2>/dev/null)" \
+                || refuse "the list of cards set aside was written, but $image cannot be read back with lsinitramfs"
+            case "$listed" in
+                *"scripts/init-top/hohenheim-devices-aside"*) ;;
+                *) refuse "$image does not carry the script that leaves the cards alone" ;;
+            esac
+            if [ -n "$kept" ]; then
+                case "$listed" in
+                    *"${DEVICES_ASIDE#/}"*) ;;
+                    *) refuse "$image does not carry the list of cards set aside" ;;
+                esac
+            fi
+            printf 'image %s\n' "$image"
+        done
+        if [ "$aside_action" = add ]; then
+            if ! printf 'vfio-pci\n' 2>/dev/null > "$dev/driver_override"; then
+                printf 'unbound %s its driver override cannot be written now; it is left alone from the next start\n' \
+                    "$address"
+            elif [ ! -e "$dev/driver" ]; then
+                if ! modprobe vfio-pci 2>/dev/null \
+                        || ! printf '%s\n' "$address" 2>/dev/null > /sys/bus/pci/drivers_probe; then
+                    printf 'unbound %s vfio-pci could not take it now\n' "$address"
+                fi
+            fi
+        elif [ -e "$dev/driver_override" ]; then
+            printf '\n' > "$dev/driver_override"
+        fi
+        driver=none
+        if [ -e "$dev/driver" ]; then
+            driver="$(basename "$(readlink -f "$dev/driver")")"
+        fi
+        printf '%s\n' "$kept" | awk 'NF == 2 { print "aside " $1 " " $2 }'
+        printf 'driver %s %s\n' "$address" "$driver"
+        ;;
+    device-start)
+        # The kernel setting an Intel processor's machine needs to keep a card apart, written as a drop-in of GRUB's
+        # own defaults and read back from the configuration GRUB's own update writes; it takes effect at the machine's
+        # next start. A machine that does not start through GRUB, has no Intel processor (AMD's keeps cards apart
+        # unless switched off) or whose firmware offers no DMAR table is refused in words before anything is written.
+        [ $# -eq 0 ] || usage
+        grep -q 'BOOT_IMAGE=' /proc/cmdline && [ -f /boot/grub/grub.cfg ] \
+            || refuse "this machine does not start through GRUB, so the kernel setting that keeps a card apart cannot be written; nothing was done"
+        command -v update-grub >/dev/null 2>&1 \
+            || refuse "update-grub is not installed, so the kernel setting that keeps a card apart cannot be written; nothing was done"
+        grep -q '^vendor_id[[:space:]]*: GenuineIntel' /proc/cpuinfo \
+            || refuse "this machine's processor is no Intel one, whose kernel keeps a card apart unless its firmware switches that off; nothing was done"
+        [ -e /sys/firmware/acpi/tables/DMAR ] \
+            || refuse "this machine's firmware offers no way to keep a card apart (it has no DMAR table): switch it on there first; nothing was done"
+        devices_file "$DEVICES_START" 0644 "$(printf '%s\n' \
+            '# Written by hohenheim-helper device-start; do not edit: the kernel setting that keeps a card apart.' \
+            "GRUB_CMDLINE_LINUX=\"\${GRUB_CMDLINE_LINUX} $DEVICES_START_PARAMETER\"")"
+        if ! said="$(update-grub 2>&1)"; then
+            refuse "the kernel setting was written, but update-grub failed, so the next start does not carry it yet: $(printf '%s\n' "$said" | awk 'NF { last = $0 } END { print last }')"
+        fi
+        grep -q "$DEVICES_START_PARAMETER" /boot/grub/grub.cfg \
+            || refuse "the configuration update-grub wrote does not carry $DEVICES_START_PARAMETER"
+        printf 'written %s\n' "$DEVICES_START_PARAMETER"
+        if grep -qw "$DEVICES_START_PARAMETER" /proc/cmdline; then
+            echo 'running yes'
+        else
+            echo 'running no'
+        fi
+        ;;
+    server-restart)
+        # Restarts this machine through systemd, nothing else: ten seconds on, so whoever asked hears the answer before
+        # the machine goes, read back from the timer systemd keeps for it. A restart already scheduled is the one asked.
+        # The timer's accuracy is a second: at systemd's default minute it waited 52 s (pxa-p2, 2026-12-05).
+        [ $# -eq 0 ] || usage
+        if ! systemctl is-active --quiet "$RESTART_UNIT.timer"; then
+            systemctl reset-failed "$RESTART_UNIT.timer" "$RESTART_UNIT.service" >/dev/null 2>&1 || true
+            systemd-run --quiet --unit="$RESTART_UNIT" --description="Hohenheim: restart this machine" \
+                --on-active=10 --timer-property=AccuracySec=1s "$(command -v systemctl)" reboot >/dev/null 2>&1 \
+                || refuse "systemd could not schedule the restart; nothing was done"
+        fi
+        systemctl is-active --quiet "$RESTART_UNIT.timer" || refuse "the restart is not scheduled; nothing was done"
+        echo 'restarting in 10 seconds'
         ;;
     *)
         usage

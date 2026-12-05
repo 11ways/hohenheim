@@ -70,7 +70,18 @@ public final class PrivilegedHelperCheck {
     public static HostPreflight.@Nullable Check of(PrivilegedHelper.@Nullable Standing standing,
                                                    @NonNull String command, int needed,
                                                    @NonNull List<String> lacking) {
-        return of(standing, command, needed, lacking, 0, 0);
+        return of(standing, command, needed, lacking, 0, 0, 0);
+    }
+
+    /**
+     * @param reads    the helper version the server's heartbeat reads want, 0 for none
+     * @param installs the helper version its Install what is missing needs, 0 when nothing installable is missing
+     * @return the check, null where it says nothing (a root shell)
+     */
+    public static HostPreflight.@Nullable Check of(PrivilegedHelper.@Nullable Standing standing,
+                                                   @NonNull String command, int needed,
+                                                   @NonNull List<String> lacking, int reads, int installs) {
+        return of(standing, command, needed, lacking, reads, installs, 0);
     }
 
     /**
@@ -82,15 +93,16 @@ public final class PrivilegedHelperCheck {
      *
      * @param reads    the helper version the server's heartbeat reads want, 0 for none
      * @param installs the helper version its Install what is missing needs, 0 when nothing installable is missing
+     * @param cards    the helper version giving a card whole needs, 0 where the server has no card it can give whole
      * @return the check, null where it says nothing (a root shell)
      */
     public static HostPreflight.@Nullable Check of(PrivilegedHelper.@Nullable Standing standing,
                                                    @NonNull String command, int needed,
-                                                   @NonNull List<String> lacking, int reads, int installs) {
+                                                   @NonNull List<String> lacking, int reads, int installs, int cards) {
         if (standing == null) {
             return null;
         }
-        int wanted = Math.max(needed, Math.max(reads, installs));
+        int wanted = Math.max(Math.max(needed, cards), Math.max(reads, installs));
         if (standing.level(needed) && !lacking.isEmpty()) {
             // A helper as new as needed that lost an area (an install run by hand without its --area) refuses every
             // folder verb there: said like an older one, with the command that names every area again.
@@ -101,6 +113,11 @@ public final class PrivilegedHelperCheck {
         if (standing.level(needed) && !standing.level(installs)) {
             return HostPreflight.Check.of(NAME, HostPreflight.STATUS_WARN, false,
                 PreflightFinding.HELPER_INSTALL_OLDER.with("installed", standing.installed(), "needed", installs,
+                    "command", command));
+        }
+        if (standing.level(needed) && !standing.level(cards)) {
+            return HostPreflight.Check.of(NAME, HostPreflight.STATUS_WARN, false,
+                PreflightFinding.HELPER_DEVICES_OLDER.with("installed", standing.installed(), "needed", cards,
                     "command", command));
         }
         if (standing.level(needed) && !standing.level(reads)) {
@@ -153,7 +170,7 @@ public final class PrivilegedHelperCheck {
             case HELPER_LEVEL, HELPER_UPDATE_AVAILABLE, HELPER_READS_OLDER -> true;
             case HELPER_MISSING, HELPER_UNGRANTED, HELPER_INSTALL_OLDER -> false;
             // An older helper, or a level one installed without some of its areas, installs as its version allows.
-            case HELPER_OLDER, HELPER_WITHOUT_AREAS -> {
+            case HELPER_OLDER, HELPER_WITHOUT_AREAS, HELPER_DEVICES_OLDER -> {
                 Integer installed = RawValues.parsedInt(HostPreflight.storedFindingArg(server, NAME, "installed"));
                 yield installed != null && installed >= PrivilegedHelper.Verb.PROGRAMS_INSTALL.since();
             }
@@ -170,6 +187,24 @@ public final class PrivilegedHelperCheck {
                  LAN_PARENT_MANAGED, LAN_PARENT_UNSUPPORTED, LAN_PARENT_DOWN, LAN_PARENT_UNREADABLE,
                  VOLUME_ACCOUNTING_ON, VOLUME_ACCOUNTING_OFF -> false;
         };
+    }
+
+    /**
+     * Why an operator's work through one verb of the helper cannot run on a server, read from its helper's stored
+     * check: refused before anything runs where the helper is missing, not granted or older than the verb.
+     *
+     * @return the words, null where its helper does the verb or the server keeps no check of one (a root shell, whose
+     *         helper's own guard says it where it is missing)
+     */
+    public static @Nullable Microcopy verbRefusal(@NonNull Row server, PrivilegedHelper.@NonNull Verb verb) {
+        Microcopy helper = HostPreflight.storedFinding(server, NAME);
+        if (helper == null) {
+            return null;
+        }
+        Integer installed = RawValues.parsedInt(HostPreflight.storedFindingArg(server, NAME, "installed"));
+        return installed != null && installed >= verb.since() ? null
+            : HohenheimMicrocopy.HOST_CHECK.of("helper_verb_refused").withArg("server", ServerPrograms.nameOf(server))
+                .withArg("needed", verb.since()).withArg("helper", helper);
     }
 
     /** @return the command that brings this server's helper level, run on the controller's machine */
@@ -193,7 +228,8 @@ public final class PrivilegedHelperCheck {
             HostPreflight.Check check = of(standing, levelCommand(server), needed,
                 standing != null && standing.level(needed) ? lacking(shell, server) : List.of(),
                 PrivilegedHelper.heartbeatWanted(), ServerProgramCheck.installable(server).isEmpty() ? 0
-                    : PrivilegedHelper.Verb.PROGRAMS_INSTALL.since());
+                    : PrivilegedHelper.Verb.PROGRAMS_INSTALL.since(),
+                HostDevices.givesCardsWhole(server) ? PrivilegedHelper.Verb.DEVICE_ASIDE.since() : 0);
             Row fresh = Models.get(HostModel.class).findByName(name);
             if (fresh != null) {
                 HostPreflight.storeCheck(fresh, NAME, check);

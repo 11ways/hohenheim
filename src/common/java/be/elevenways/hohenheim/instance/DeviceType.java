@@ -76,7 +76,13 @@ public enum DeviceType {
         NEXT_START,
 
         /** At its next restart: a container is given its devices when it is made. */
-        NEXT_RESTART;
+        NEXT_RESTART,
+
+        /**
+         * Once its server has restarted: a card given whole that its server's own driver holds until then (its own
+         * screen's), or that needs the kernel setting written for that start; the app runs as before meanwhile.
+         */
+        AFTER_SERVER_RESTART;
 
         /** @return when it reaches the app, in words */
         public @NonNull Microcopy words() {
@@ -84,6 +90,7 @@ public enum DeviceType {
                 case AT_ONCE -> "arrives_at_once";
                 case NEXT_START -> "arrives_next_start";
                 case NEXT_RESTART -> "arrives_next_restart";
+                case AFTER_SERVER_RESTART -> "arrives_after_restart";
             });
         }
 
@@ -93,6 +100,7 @@ public enum DeviceType {
                 case AT_ONCE -> "waits_at_once";
                 case NEXT_START -> "waits_next_start";
                 case NEXT_RESTART -> "waits_next_restart";
+                case AFTER_SERVER_RESTART -> "waits_after_restart";
             });
         }
     }

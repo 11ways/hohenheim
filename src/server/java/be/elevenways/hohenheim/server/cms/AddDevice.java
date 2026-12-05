@@ -252,8 +252,7 @@ public final class AddDevice {
                         || reading.find(device.identity()) == null) {
                     continue;
                 }
-                options.add(option(device, holding, holder, each.rows(), names, reading.apart(), serverName,
-                    appName));
+                options.add(option(device, holding, holder, each.rows(), names, reading, serverName, appName));
             }
         }
         if (DeviceType.DEVICE_FILE.holding(holder) != DeviceType.Holding.NONE) {
@@ -268,14 +267,15 @@ public final class AddDevice {
     private static @NonNull FieldOption<String> option(HostDevices.@NonNull Listed device,
                                                        DeviceType.@NonNull Holding holding,
                                                        @NonNull DeviceHolder holder, @NonNull List<Row> rows,
-                                                       @NonNull Map<Integer, String> names, @Nullable Boolean apart,
+                                                       @NonNull Map<Integer, String> names,
+                                                       HostDevices.@NonNull Reading reading,
                                                        @NonNull String server, @NonNull String app) {
         FieldOption<String> option = FieldOption.of(device.identity(), HostDevices.kindWords(device));
         boolean shared = holding == DeviceType.Holding.SHARED;
         Microcopy refused = shared
             ? device.held() != null && device.held() != HostDevices.ServerHold.SCREEN
-                ? HostDevices.notWhole(server, device, apart) : null
-            : HostDevices.notWhole(server, device, apart);
+                ? HostDevices.notWhole(server, device, reading) : null
+            : HostDevices.notWhole(server, device, reading);
         List<Microcopy> others = new ArrayList<>();
         for (Row row : rows) {
             others.add(Microcopy.literal(names.getOrDefault(row.get(InstanceDeviceModel.INSTANCE_ID), "-")));
@@ -295,6 +295,12 @@ public final class AddDevice {
             with.addAll(others);
             happens = HohenheimMicrocopy.INSTANCE_DEVICE.of("add_shared_lead").withArg("app", app)
                 .withArg("with", Microcopy.list(with)).withArg("arrival", arrival);
+        } else if (reading.wouldWait(device)) {
+            // Given whole, it reaches the app only once its server restarted (its own screen's card, or the kernel
+            // setting that keeps cards apart): the dialog says so in the board's words.
+            happens = HohenheimMicrocopy.INSTANCE_DEVICE.of(device.held() == HostDevices.ServerHold.SCREEN
+                    ? "add_whole_after_restart_screen" : "add_whole_after_restart").withArg("app", app)
+                .withArg("server", server);
         } else {
             happens = HohenheimMicrocopy.INSTANCE_DEVICE.of("add_whole_lead").withArg("app", app)
                 .withArg("arrival", arrival);

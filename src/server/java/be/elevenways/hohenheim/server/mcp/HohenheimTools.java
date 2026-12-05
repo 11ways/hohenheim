@@ -217,6 +217,8 @@ public final class HohenheimTools extends McpToolCollection {
             .route(InstanceOperations.STOP, HohenheimMcpAnswers::power, ACTION, "stop")
             .route(InstanceOperations.RESTART, HohenheimMcpAnswers::power, ACTION, "restart")
             .route(StackOperations.STOP, null, ACTION, "stop")
+            // A server (SR3) only restarts, as its page asks it: the apps that stop and the order they come back in.
+            .route(HostParts.RESTART_SERVER, HohenheimMcpAnswers::said, ACTION, "restart")
             .build();
         // An app's backup answers its run at once, as a database's does: a whole backup outlasts a tool call (R11 P3).
         McpHostTool backUp = McpCodeTool.builder("back_up", words("mcp_tool_back_up"), writes())
