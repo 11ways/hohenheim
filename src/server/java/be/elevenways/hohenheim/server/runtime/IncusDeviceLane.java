@@ -402,10 +402,13 @@ final class IncusDeviceLane {
     static final String FUNCTION_SEPARATOR = "--";
 
     /**
-     * AIDEV-NOTE: a card's functions are ONE row, yet Incus's {@code gpu} device hands a virtual machine only the
-     * first function of its slot (it rebinds the others and leaves them unused), so every further function (a
-     * graphics card's sound output) is a {@code pci} device of its own named {@code <row>--<n>}: written, read back,
-     * taken back and copied as part of its row, never as a row of its own ({@link #importedDevices}).
+     * AIDEV-NOTE: a card's functions are ONE row. A {@code pci} device hands a virtual machine exactly the one
+     * address it names, so every further function of a card given as one is a {@code pci} device of its own named
+     * {@code <row>--<n>}: written, read back, taken back and copied as part of its row, never as a row of its own
+     * ({@link #importedDevices}). A {@code gpu} device is different: Incus itself hands the machine every member of
+     * the card's IOMMU group that shares its slot (its sound output), so those are NOT written again; written twice,
+     * the start fails with "vfio 0000:03:00.1: device is already attached" (seen on lambik, Incus 7.3, 2026-12-05).
+     * A group mate in ANOTHER slot is still a device of its own.
      */
     void ensureServerDevice(@NonNull InstanceSpec spec, @NonNull String deviceName, @NonNull GivenDevice device)
             throws IOException {
@@ -438,9 +441,14 @@ final class IncusDeviceLane {
         written.put(deviceName, main);
         // A whole card's further functions go with it; a shared graphics card is the server's and stays whole there.
         if (!device.shared() && (device.type() == DeviceType.GPU || device.type() == DeviceType.CARD)) {
+            String slot = slotOf(device.addresses().getFirst());
             for (int index = 1; index < device.addresses().size(); index++) {
+                String address = device.addresses().get(index);
+                if (device.type() == DeviceType.GPU && slot.equals(slotOf(address))) {
+                    continue;
+                }
                 written.put(deviceName + FUNCTION_SEPARATOR + index,
-                    new LinkedHashMap<>(Map.of("type", "pci", "address", device.addresses().get(index))));
+                    new LinkedHashMap<>(Map.of("type", "pci", "address", address)));
             }
         }
         this.incus.editInstance(spec.handle(), (config, devices) -> {
@@ -450,6 +458,12 @@ final class IncusDeviceLane {
         for (String name : written.keySet()) {
             requireDevicePresent(spec.handle(), name);
         }
+    }
+
+    /** @return a PCI address without its function: {@code 0000:03:00} of {@code 0000:03:00.1} */
+    static @NonNull String slotOf(@NonNull String address) {
+        int dot = address.lastIndexOf('.');
+        return dot < 0 ? address : address.substring(0, dot);
     }
 
     /**

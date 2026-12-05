@@ -235,11 +235,12 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             devices.give(vmId, DeviceType.CARD, "sata", "pci:0000:05:00.0");
             assertThat(definition(office, vmId)).as("step 3: the machine's definition").containsAllEntriesOf(Map.of(
                 "gpu", Map.of("type", "gpu", "gputype", "physical", "pci", "0000:01:00.0"),
-                "gpu--1", Map.of("type", "pci", "address", "0000:01:00.1"),
                 "key", Map.of("type", "usb", "vendorid", "096e", "productid", "0006", "serial", "KEY1",
                     "required", "false"),
                 "spare", Map.of("type", "disk", "source", "/dev/disk/by-id/ata-Portable_SSD_S7KXNS0W401182"),
                 "sata", Map.of("type", "pci", "address", "0000:05:00.0")));
+            assertThat(definition(office, vmId)).as("step 3: the card's sound output shares its slot, which the gpu"
+                + " device brings by itself: written again, the machine would not start").doesNotContainKey("gpu--1");
             devices.give(filmsId, DeviceType.GPU, "screen", "pci:0000:00:02.0");
             devices.give(photosId, DeviceType.GPU, "screen", "pci:0000:00:02.0");
             devices.give(filmsId, DeviceType.DEVICE_FILE, "meter", "/dev/ttyS0");
