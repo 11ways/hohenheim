@@ -214,9 +214,19 @@ final class IncusDeviceLane {
                 + "' from " + current + "GiB to " + sizeGb + "GiB: a root disk can only"
                 + " grow. Create a smaller workload and migrate the data instead.");
         }
-        // The pool the root disk already lives on stays its pool: a resize never moves it.
-        String livePool = poolOf(this.incus.instance(spec.handle()), ROOT_DEVICE);
-        putDevice(spec.handle(), ROOT_DEVICE, rootDevice(spec, livePool != null ? livePool : poolFor(spec), sizeGb));
+        // The pool the root disk already lives on stays its pool: a resize never moves it. Only the size (and the bus
+        // the spec says) changes: what else the device carries, its boot priority above the media's, stays.
+        String pool = poolOf(this.incus.instance(spec.handle()), ROOT_DEVICE);
+        Map<String, Object> fresh = rootDevice(spec, pool != null ? pool : poolFor(spec), sizeGb);
+        this.incus.editInstance(spec.handle(), (config, devices) -> {
+            Map<String, Object> root = new LinkedHashMap<>();
+            if (devices.get(ROOT_DEVICE) instanceof Map<?, ?> existing) {
+                existing.forEach((key, value) -> root.put(String.valueOf(key), value));
+            }
+            root.putAll(fresh);
+            applyBus(root, diskBus(spec.guestDrivers()));
+            devices.put(ROOT_DEVICE, root);
+        });
         Integer actual = rootDiskGb(spec);
         if (actual == null || actual != sizeGb) {
             throw new IOException("Resize of the root disk of '" + spec.handle() + "' to "

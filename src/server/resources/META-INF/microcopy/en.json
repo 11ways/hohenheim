@@ -9957,7 +9957,7 @@
     "scope": "server_media"
   },
   "media_fetch_started": {
-    "text": "Fetching '{$name}' in the background; its progress shows on this tab",
+    "text": "Fetching '{$name}' in the background; it is among the server's install media once it is in",
     "scope": "server_media"
   },
   "fetches_title": {
@@ -24198,5 +24198,15 @@
   "backup_last_failed_detail": {"text": "{$at :datetime}: {$reason}; the last backup that succeeded was taken {$good :datetime}", "scope": "database_overview"},
   "backup_last_failed_never": {"text": "{$at :datetime}: {$reason}; no backup of it has succeeded yet", "scope": "database_overview"},
   "mcp_tool_app_restore": {"text": "Brings an app (AP12) out of the trash, stopped; administrators only. What its delete took stays gone: its container, its database attachments and its schedules; its addresses stay switched off until you switch them on. Deploy it to run it again. Refused for an app that is not in the trash, or one another record made.", "scope": "hohenheim"},
-  "mcp_code_app_restore": {"text": "The app in the trash (AP12) to bring back.", "scope": "hohenheim"}
+  "mcp_code_app_restore": {"text": "The app in the trash (AP12) to bring back.", "scope": "hohenheim"},
+  "add_path_lead": {"scope": "instance_device", "text": "Its path on {$server}."},
+  "give_to": {"scope": "instance_device", "text": "Give it to {$app}"},
+  "wait_title": {"scope": "instance_device", "text": "Its card waits for a restart of {$server}"},
+  "wait_title_graphics": {"scope": "instance_device", "text": "Its graphics card waits for a restart of {$server}"},
+  "wait_body": {"scope": "instance_device", "text": "Until then {$app} runs as before."},
+  "wait_link": {"scope": "instance_device", "text": "The page of {$server} asks for the restart."},
+  "device_model_unnamed": {"scope": "server_overview", "text": "{$ids} (no name known)"},
+  "device_read_line_file": {"scope": "server_overview", "text": "{$kind}, {$model}. Held by: {$holder}"},
+  "use_device_names": {"scope": "host_program", "text": "the names of its cards"},
+  "refused_device_names": {"scope": "host_program", "text": "Its cards are listed by their numbers alone"}
 }

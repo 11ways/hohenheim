@@ -169,6 +169,7 @@ public final class InstanceDevicesPage implements RecordTab.Rendered<Row> {
         Microcopy goneTitle = null;
         Microcopy goneBody = null;
         boolean holdsGiven = false;
+        Microcopy waitTitle = null;
         for (Row device : rows) {
             DeviceType type = DeviceType.parse(device.get(InstanceDeviceModel.TYPE));
             if (type == null) {
@@ -201,9 +202,14 @@ public final class InstanceDevicesPage implements RecordTab.Rendered<Row> {
                         .withArg("since", gone).withArg("server", serverName);
                 }
             } else if (listed != null && reading.waits(listed)) {
-                // A card its server leaves alone only from its next start reaches the app after that restart.
+                // A card its server leaves alone only from its next start reaches the app after that restart: its row
+                // says so, and the band above the list says where the restart is asked (board FO157 screen 3).
                 state = HohenheimMicrocopy.INSTANCE_DEVICE.of("row_after_restart").withArg("server", serverName)
                     .asString(conduit);
+                if (waitTitle == null) {
+                    waitTitle = HohenheimMicrocopy.INSTANCE_DEVICE.of(type == DeviceType.GPU ? "wait_title_graphics"
+                        : "wait_title").withArg("server", serverName);
+                }
             } else if (waits(device, type, holder, started)) {
                 // Given while it ran, it reaches the app at the start or restart its kind takes it at.
                 state = type.arrives(Objects.requireNonNull(holder)).waitWords().asString(conduit);
@@ -217,8 +223,8 @@ public final class InstanceDevicesPage implements RecordTab.Rendered<Row> {
                         delete.disabledReason(), delete.menuGroup());
                 }
             }
-            devices.add(new DeviceRowView(kind, null, null, "", listed == null ? identity : listed.model(),
-                serverName, serverTarget, state, badge, takeBack));
+            devices.add(new DeviceRowView(kind, null, null, "", (listed == null ? Microcopy.literal(identity)
+                : listed.modelWords()).asString(conduit), serverName, serverTarget, state, badge, takeBack));
         }
         Map<String, Object> vars = new HashMap<>();
         vars.put("title", CmsSupport.pageTitle(conduit, HohenheimMicrocopy.INSTANCE_DEVICE, appName));
@@ -228,6 +234,12 @@ public final class InstanceDevicesPage implements RecordTab.Rendered<Row> {
         vars.put("canEdit", canEdit);
         vars.put("goneTitle", goneTitle == null ? null : goneTitle.asString(conduit));
         vars.put("goneBody", goneBody == null ? null : goneBody.asString(conduit));
+        vars.put("waitTitle", waitTitle == null ? null : waitTitle.asString(conduit));
+        vars.put("waitBody", waitTitle == null ? null : HohenheimMicrocopy.INSTANCE_DEVICE.of("wait_body")
+            .withArg("app", appName).asString(conduit));
+        vars.put("waitLink", waitTitle == null ? null : HohenheimMicrocopy.INSTANCE_DEVICE.of("wait_link")
+            .withArg("server", serverName).asString(conduit));
+        vars.put("serverTarget", serverTarget);
         // A device is not data: the one line under the list says so, only while the app holds one.
         vars.put("notData", holdsGiven ? HohenheimMicrocopy.INSTANCE_DEVICE.of("not_data").withArg("app", appName)
             .withArg("server", serverName).asString(conduit) : null);

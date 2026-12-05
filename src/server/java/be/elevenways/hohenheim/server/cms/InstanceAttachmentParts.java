@@ -158,6 +158,11 @@ public final class InstanceAttachmentParts {
      * The device form: its instance is the fixed parent (shown, never edited), and its detail entries DERIVE from the
      * type facts ({@link DeviceType#details()}, the vocabulary the Devices tab's columns read): a detail some offered
      * type means is an entry, shown only while the picked type means it.
+     *
+     * AIDEV-NOTE: the kinds of a device of the server and their host_device entry stay in this form because it IS
+     * app_device_set's write (PanelRecordWrites.created posts through ResourceWrites.create, which refuses an entry the
+     * form lacks); the panel gives one through Add a device (AddDevice). Taking them off the drawn page needs the
+     * resource's writes to be operations (ResourceForm.toolOnly applies only to those), measured 2026-12-05.
      */
     private static @NonNull FormSpec deviceForm(@NonNull Predicate<DeviceType> offered) {
         Predicate<DeviceType> formable = type -> !type.ownAttachAction() && offered.test(type);

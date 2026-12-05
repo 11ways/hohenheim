@@ -33,6 +33,7 @@ import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -41,6 +42,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * The devices of a server an app can be given (graphics cards, other cards, USB devices, whole drives), read on the
@@ -52,9 +55,10 @@ import java.util.TreeMap;
  * behind, a drive that holds anything, and on a server that can keep a card apart everything in the same IOMMU group
  * as one of those). An Incus server is read from its daemon's {@code GET /1.0/resources} plus one shell read of what
  * the resources do not say (the IOMMU groups, {@code boot_vga}, the default route, the class of each card): every file
- * it reads is world-readable, so the service reads it as itself, no helper arm. A server without Incus (Docker only)
  * lists its graphics cards alone, from the same shell read: all a Docker app can hold of a server's devices besides a
- * device file, which is given by its path.
+ * device file, which is given by its path. A card's name comes from the daemon, else from the machine's own id
+ * database through {@code lspci} (ServerPrograms.LSPCI, installed by Install what is missing like any program); a card
+ * neither names is listed by its numbers with words saying no name is known ({@link Listed#modelWords}).
  *
  * AIDEV-NOTE: the same shell read says what the server's own start does for its cards ({@link Prepared}: each
  * function's driver, the cards set aside, the kernel setting written and running, the firmware's offer, GRUB), all
@@ -83,6 +87,12 @@ public final class HostDevices {
     private static final String BRIDGE_CLASS = "0x06";
 
     private static final String MARK = "@@";
+
+    /** One quoted field of an {@code lspci -mm} line. */
+    private static final Pattern QUOTED = Pattern.compile("\"([^\"]*)\"");
+
+    /** The name {@code lspci} gives a device its id database does not know: its own number. */
+    private static final Pattern UNKNOWN_NAME = Pattern.compile("Device [0-9a-fA-F]{4}");
 
     private HostDevices() {
     }
@@ -149,11 +159,13 @@ public final class HostDevices {
      * @param held      why the server keeps it, null when it can be given
      * @param ids       a card's {@code <vendor>:<device>} per address, in the order of {@code addresses}; what the
      *                  server's start checks before it leaves a card alone
+     * @param named     whether {@code model} is a name the hardware or the machine's id database gives; false where it
+     *                  is the device's numbers alone
      */
     public record Listed(@NonNull String identity, @NonNull DeviceType type, @NonNull String model,
                          @NonNull String place, @Nullable String detail, @NonNull List<String> addresses,
                          @Nullable Integer group, @Nullable String path, @NonNull List<String> files,
-                         @Nullable ServerHold held, @NonNull List<String> ids) {
+                         @Nullable ServerHold held, @NonNull List<String> ids, boolean named) {
 
         @NonNull Map<String, Object> toMap() {
             Map<String, Object> map = new LinkedHashMap<>();
@@ -168,6 +180,7 @@ public final class HostDevices {
             map.put("files", this.files);
             map.put("held", this.held == null ? null : this.held.token());
             map.put("ids", this.ids);
+            map.put("named", this.named);
             return map;
         }
 
@@ -176,10 +189,24 @@ public final class HostDevices {
             if (type == null || !(map.get("identity") instanceof String identity)) {
                 return null;
             }
+            // A read kept before names were judged said a name wherever it had one: it reads as named.
             return new Listed(identity, type, Objects.toString(map.get("model"), ""),
                 Objects.toString(map.get("place"), ""), text(map.get("detail")), strings(map.get("addresses")),
                 map.get("group") instanceof Number group ? group.intValue() : null, text(map.get("path")),
-                strings(map.get("files")), ServerHold.ofToken(map.get("held")), strings(map.get("ids")));
+                strings(map.get("files")), ServerHold.ofToken(map.get("held")), strings(map.get("ids")),
+                !Boolean.FALSE.equals(map.get("named")));
+        }
+
+        /** @return its model as a page, a dialog and a read say it: its name, else its numbers, no name known */
+        public @NonNull Microcopy modelWords() {
+            return this.named ? Microcopy.literal(this.model)
+                : HohenheimMicrocopy.SERVER_OVERVIEW.of("device_model_unnamed").withArg("ids", this.model);
+        }
+
+        /** @return a device file an app holds, as the server's page and read list it: known by its path */
+        static @NonNull Listed file(@NonNull String path) {
+            return new Listed(path, DeviceType.DEVICE_FILE, path, "", null, List.of(), null, path, List.of(), null,
+                List.of(), true);
         }
 
         /** @return the card's {@code <vendor>:<device>} at one of its addresses, null where the read did not say */
@@ -217,8 +244,10 @@ public final class HostDevices {
         static final Prepared NONE = new Prepared(false, false, false, false, false, Map.of(), Map.of());
 
         public Prepared {
-            aside = Map.copyOf(aside);
-            drivers = Map.copyOf(drivers);
+            // In address order, never Map.copyOf's: the helper is called per card in this order, a card's first
+            // function before its others, the same on every run.
+            aside = Collections.unmodifiableMap(new TreeMap<>(aside));
+            drivers = Collections.unmodifiableMap(new TreeMap<>(drivers));
         }
 
         /** @return whether the kernel setting is written and the running kernel does not carry it yet */
@@ -431,6 +460,7 @@ public final class HostDevices {
             + "echo '" + MARK + "aside'; cat " + PrivilegedHelper.DEVICES_ASIDE_FILE + " 2>/dev/null; "
             + "echo '" + MARK + "start'; grep -o '" + PrivilegedHelper.DEVICES_START_PARAMETER + "' "
             + PrivilegedHelper.DEVICES_START_FILE + " 2>/dev/null | head -n 1; "
+            + "echo '" + MARK + "names'; lspci -D -mm 2>/dev/null; "
             + "echo '" + MARK + "end'";
     }
 
@@ -477,6 +507,7 @@ public final class HostDevices {
                 drmFiles.computeIfAbsent(fields[1], unused -> new ArrayList<>()).add("/dev/dri/" + fields[0]);
             }
         }
+        Map<String, String> names = namesOf(parts.getOrDefault("names", List.of()));
 
         Map<String, Map<?, ?>> pciDevices = new TreeMap<>();
         for (Map<?, ?> device : maps(section(resources, "pci", "devices"))) {
@@ -516,9 +547,10 @@ public final class HostDevices {
                 systemControllers.add(controller);
             }
             String deviceId = text(disk.get("device_id"));
-            listed.add(new Listed(identity, DeviceType.DRIVE, Objects.toString(text(disk.get("model")), node), node,
+            String model = text(disk.get("model"));
+            listed.add(new Listed(identity, DeviceType.DRIVE, Objects.toString(model, node), node,
                 null, List.of(), null, deviceId == null ? "/dev/" + node : "/dev/disk/by-id/" + deviceId, List.of(),
-                holds.isEmpty() ? null : ServerHold.DRIVE, List.of()));
+                holds.isEmpty() ? null : ServerHold.DRIVE, List.of(), model != null));
         }
         String reachedBy = null;
         for (Map<?, ?> card : maps(section(resources, "network", "cards"))) {
@@ -573,10 +605,12 @@ public final class HostDevices {
                 ids.add(each == null || each.vendorId() == null || each.productId() == null ? "-"
                     : each.vendorId() + ":" + each.productId());
             }
+            String name = nameOf(device, names.get(first));
+            String model = name != null ? name : numbersOf(device, function);
             cards.add(new Listed("pci:" + first, graphics ? DeviceType.GPU : DeviceType.CARD,
-                modelOf(device, function), shortAddress(first), graphics ? "graphics"
+                model, shortAddress(first), graphics ? "graphics"
                     : cardDetail(function == null ? null : function.pciClass()), ordered, group, null, files, held,
-                List.copyOf(ids)));
+                List.copyOf(ids), name != null || "-".equals(model)));
         }
         // Everything in a group with a card the server keeps is kept too: a group leaves the server whole or not. The
         // card it draws its own screen on is one it can give up, so its group goes with it when it is given.
@@ -591,7 +625,8 @@ public final class HostDevices {
             boolean grouped = (card.held() == null || card.held() == ServerHold.SCREEN) && card.group() != null
                 && keptGroups.contains(card.group());
             devices.add(grouped ? new Listed(card.identity(), card.type(), card.model(), card.place(), card.detail(),
-                card.addresses(), card.group(), card.path(), card.files(), ServerHold.GROUP, card.ids()) : card);
+                card.addresses(), card.group(), card.path(), card.files(), ServerHold.GROUP, card.ids(), card.named())
+                : card);
         }
         // USB devices, known by maker, product and serial: two answering alike are one row and go together.
         Set<String> seen = new LinkedHashSet<>();
@@ -605,8 +640,9 @@ public final class HostDevices {
             String identity = usbIdentity(vendor, product, serial);
             if (seen.add(identity)) {
                 String place = "USB " + number(usb.get("bus_address")) + "-" + number(usb.get("device_address"));
-                devices.add(new Listed(identity, DeviceType.USB, Objects.toString(text(usb.get("product")),
-                    vendor + ":" + product), place, null, List.of(), null, null, List.of(), null, List.of()));
+                String named = text(usb.get("product"));
+                devices.add(new Listed(identity, DeviceType.USB, Objects.toString(named, vendor + ":" + product),
+                    place, null, List.of(), null, null, List.of(), null, List.of(), named != null));
             }
         }
         devices.addAll(listed);
@@ -739,7 +775,8 @@ public final class HostDevices {
 
     /**
      * @return the server's devices, each with the rows that hold it, in one more query than the reading's; a device an
-     *         app holds that the read no longer lists comes last, as an earlier read listed it
+     *         app holds that the read no longer lists comes last, as an earlier read listed it, then the device files
+     *         apps hold, by path
      */
     public static @NonNull List<Held> heldOn(@NonNull Row server, @NonNull Reading reading) {
         Map<String, List<Row>> byIdentity = new LinkedHashMap<>();
@@ -756,7 +793,20 @@ public final class HostDevices {
                 held.add(new Held(device, rows));
             }
         }
+        held.addAll(filesHeld(byIdentity));
         return held;
+    }
+
+    /** @return each device file the rows name, with every row that holds it: no read lists them, the rows do */
+    private static @NonNull List<Held> filesHeld(@NonNull Map<String, List<Row>> byIdentity) {
+        List<Held> files = new ArrayList<>();
+        byIdentity.forEach((path, rows) -> {
+            if (path != null && !rows.isEmpty()
+                    && DeviceType.parse(rows.getFirst().get(InstanceDeviceModel.TYPE)) == DeviceType.DEVICE_FILE) {
+                files.add(new Held(Listed.file(path), rows));
+            }
+        });
+        return files;
     }
 
     /**
@@ -876,7 +926,8 @@ public final class HostDevices {
                 : "";
             Microcopy tail = apps.isEmpty() ? null : tailOf(name, device, reading);
             String together = tail == null ? null : tail.resolve(locales, resolver);
-            DeviceView view = new DeviceView(kindWords(device).resolve(locales, resolver), device.model(),
+            DeviceView view = new DeviceView(kindWords(device).resolve(locales, resolver),
+                device.modelWords().resolve(locales, resolver),
                 device.place(), holderText, apps, together, device.held() != null && apps.isEmpty(),
                 apps.isEmpty() && device.held() == null,
                 mark == null ? null : mark.resolve(locales, resolver),
@@ -973,11 +1024,18 @@ public final class HostDevices {
                 Held held = new Held(device, byIdentity.getOrDefault(device.identity(), List.of()));
                 Microcopy whole = notWhole(name, device, reading);
                 Microcopy line = HohenheimMicrocopy.SERVER_OVERVIEW.of("device_read_line")
-                    .withArg("kind", kindWords(device)).withArg("model", device.model())
+                    .withArg("kind", kindWords(device)).withArg("model", device.modelWords())
                     .withArg("place", device.place()).withArg("holder", holderWords(name, held, appNames, reading));
                 said.add(new RecordReadLines.Line(READ_LINE + device.identity(), access.text(whole == null ? line
                     : HohenheimMicrocopy.SERVER_OVERVIEW.of("device_read_line_not_whole").withArg("line", line)
                         .withArg("why", whole))));
+            }
+            // The device files its apps hold: known by their paths, at no place.
+            for (Held file : filesHeld(byIdentity)) {
+                said.add(new RecordReadLines.Line(READ_LINE + file.device().identity(), access.text(
+                    HohenheimMicrocopy.SERVER_OVERVIEW.of("device_read_line_file")
+                        .withArg("kind", kindWords(file.device())).withArg("model", file.device().model())
+                        .withArg("holder", holderWords(name, file, appNames, reading)))));
             }
             lines.put(String.valueOf((Object) server.get(HostModel.ID)), said);
         }
@@ -1143,7 +1201,8 @@ public final class HostDevices {
             : HohenheimMicrocopy.INSTANCE_DEVICE.of("given_state_given");
         return HohenheimMicrocopy.INSTANCE_DEVICE.of("given_row_words")
             .withArg("kind", listed == null ? type.words() : kindWords(listed))
-            .withArg("model", listed == null ? identity : listed.model()).withArg("server", serverName)
+            .withArg("model", listed == null ? Microcopy.literal(identity) : listed.modelWords())
+            .withArg("server", serverName)
             .withArg("state", state);
     }
 
@@ -1220,16 +1279,43 @@ public final class HostDevices {
         return value.startsWith("0x") ? value.substring(2) : value;
     }
 
-    private static @NonNull String modelOf(@Nullable Map<?, ?> device, @Nullable Function function) {
+    /** @return a card's name: the daemon's, else the machine's id database's ({@code lspci}); null when none knows */
+    private static @Nullable String nameOf(@Nullable Map<?, ?> device, @Nullable String fromIds) {
         String product = device == null ? null : text(device.get("product"));
-        if (product != null) {
-            return product;
-        }
+        return product != null ? product : fromIds;
+    }
+
+    /** @return a card's {@code <vendor>:<device>} numbers, "-" when the read said none */
+    private static @NonNull String numbersOf(@Nullable Map<?, ?> device, @Nullable Function function) {
         String vendor = device != null && text(device.get("vendor_id")) != null ? text(device.get("vendor_id"))
             : function == null ? null : function.vendorId();
         String id = device != null && text(device.get("product_id")) != null ? text(device.get("product_id"))
             : function == null ? null : function.productId();
         return vendor == null ? "-" : vendor + ":" + id;
+    }
+
+    /**
+     * @return each PCI function's name by its address, from {@code lspci -D -mm} lines ({@code 0000:00:02.0 "VGA
+     *         compatible controller" "Intel Corporation" "UHD Graphics 630" ...}); a function its id database does
+     *         not know ({@code "Device 3e92"}) has none
+     */
+    static @NonNull Map<String, String> namesOf(@NonNull List<String> lines) {
+        Map<String, String> names = new LinkedHashMap<>();
+        for (String line : lines) {
+            int space = line.indexOf(' ');
+            if (space < 0) {
+                continue;
+            }
+            List<String> quoted = new ArrayList<>();
+            Matcher field = QUOTED.matcher(line);
+            while (field.find()) {
+                quoted.add(field.group(1).trim());
+            }
+            if (quoted.size() >= 3 && !quoted.get(2).isEmpty() && !UNKNOWN_NAME.matcher(quoted.get(2)).matches()) {
+                names.put(line.substring(0, space), quoted.get(2));
+            }
+        }
+        return names;
     }
 
     /** @return what kind of card a PCI class says it is, as its words' key ends: network, controller, sound, usb */

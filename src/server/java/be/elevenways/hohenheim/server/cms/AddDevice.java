@@ -26,6 +26,7 @@ import be.elevenways.zenit.common.edit.EditContext;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.edit.OptionSource;
+import be.elevenways.zenit.common.edit.Plain;
 import be.elevenways.zenit.common.edit.Select;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationCommand;
@@ -92,21 +93,26 @@ public final class AddDevice {
     static final StringField DEVICE = StringField.builder("device")
         .label(HohenheimMicrocopy.INSTANCE_DEVICE.of("add_which")).required().build();
 
-    /** A device file's path on the server. */
+    /** A device file's path on the server; the example is a path, never words. */
     static final StringField PATH = StringField.builder("path")
-        .label(HohenheimMicrocopy.INSTANCE_DEVICE.of("add_path")).required().build();
+        .label(HohenheimMicrocopy.INSTANCE_DEVICE.of("add_path")).placeholder("/dev/ttyUSB0").monospace().required()
+        .build();
 
+    // The server's devices are the rows of one list, a ring leading each, every row with its own sentence; the three
+    // choices above it stay cards (board FO157 screen 2). A device file's path stands right under that list, saying
+    // whose path it is.
     private static final FormSpec FORM = FormSpec.builder()
         .add(Select.of(GIVE).options(OptionSource.dynamic(AddDevice::choices))
             .presentation(Select.Presentation.CARDS).build())
         .add(InstanceDeviceModel.NAME)
         .add(InstanceDeviceModel.SIZE_GB)
         .add(Select.of(DEVICE).options(OptionSource.dynamic(AddDevice::devices))
-            .presentation(Select.Presentation.CARDS)
+            .presentation(Select.Presentation.ROWS)
             .help(record -> record instanceof Row app && holderOf(app) != null
                 ? Objects.requireNonNull(holderOf(app)).words() : null)
             .build())
-        .add(PATH)
+        .add(Plain.of(PATH).withHelp(record -> record instanceof Row app
+            ? HohenheimMicrocopy.INSTANCE_DEVICE.of("add_path_lead").withArg("server", serverName(app)) : null))
         .showWhen(InstanceDeviceModel.NAME.getName(), GIVE.getName(), DISK, NIC)
         .showWhen(InstanceDeviceModel.SIZE_GB.getName(), GIVE.getName(), DISK)
         .showWhen(DEVICE.getName(), GIVE.getName(), SERVER)
@@ -156,8 +162,8 @@ public final class AddDevice {
     }
 
     /**
-     * @return the Devices tab's Add a device, its dialog titled by the app; the tab offers it where the dialog has a
-     *         choice for the reader
+     * @return the Devices tab's Add a device, its dialog titled by the app and opened wide, so the three choices stand
+     *         on one line and the server's devices read as one list; its button gives to the app by name
      */
     static @NonNull PanelAction<Row> action() {
         return PanelAction.<Row, Integer>places(ADD, ActionPlacement.ROW, (request, deviceId) -> {
@@ -173,14 +179,24 @@ public final class AddDevice {
                     ? SERVER : String.valueOf(offered.getFirst().value());
                 return Map.of(GIVE.getName(), first);
             })
-            .confirmation(dialog(HohenheimMicrocopy.INSTANCE_DEVICE.of("add_device")))
-            .dynamicConfirmation(app -> dialog(Microcopy.literal(String.valueOf((Object) app.get(InstanceModel.NAME)))))
+            .inWideDialog()
+            .confirmation(dialog(HohenheimMicrocopy.INSTANCE_DEVICE.of("add_device"),
+                HohenheimMicrocopy.INSTANCE_DEVICE.of("add_confirm")))
+            .dynamicConfirmation(app -> {
+                String name = String.valueOf((Object) app.get(InstanceModel.NAME));
+                return dialog(Microcopy.literal(name),
+                    HohenheimMicrocopy.INSTANCE_DEVICE.of("give_to").withArg("app", name));
+            })
             .build();
     }
 
-    private static @NonNull ConfirmationSpec dialog(@NonNull Microcopy body) {
-        return ConfirmationSpec.of(HohenheimMicrocopy.INSTANCE_DEVICE.of("add_device"),
-            HohenheimMicrocopy.INSTANCE_DEVICE.of("add_confirm"), body, ActionStyle.DEFAULT);
+    /**
+     * @param confirm the button: "Give it to Windows test", whichever choice is taken; a dialog's button is drawn
+     *                once, as it opens
+     */
+    private static @NonNull ConfirmationSpec dialog(@NonNull Microcopy body, @NonNull Microcopy confirm) {
+        return ConfirmationSpec.of(HohenheimMicrocopy.INSTANCE_DEVICE.of("add_device"), confirm, body,
+            ActionStyle.DEFAULT);
     }
 
     /** @return whether the dialog has any choice for this reader on this app */
@@ -223,7 +239,8 @@ public final class AddDevice {
     /**
      * @return the server's devices this kind of app can hold, each with its model and what happens when it is given
      *         (or, refused, why), the device file last; a kind it cannot hold is left out, which the entry's one quiet
-     *         sentence explains. Two queries however many devices.
+     *         sentence explains, and so is what the server keeps for itself (its disk's controller, the card it is
+     *         reached over, a drive in use): its own page says why. Two queries however many devices.
      */
     static @NonNull List<FieldOption<String>> devices(@NonNull EditContext context) {
         List<FieldOption<String>> options = new ArrayList<>();
@@ -248,7 +265,8 @@ public final class AddDevice {
                 DeviceType.Holding holding = device.type().holding(holder);
                 boolean mine = each.rows().stream()
                     .anyMatch(row -> Objects.equals(row.get(InstanceDeviceModel.INSTANCE_ID), appId));
-                if (holding == DeviceType.Holding.NONE || device.part() || mine
+                boolean itsOwn = device.held() != null && device.held() != HostDevices.ServerHold.SCREEN;
+                if (holding == DeviceType.Holding.NONE || device.part() || mine || itsOwn
                         || reading.find(device.identity()) == null) {
                     continue;
                 }
@@ -285,7 +303,7 @@ public final class AddDevice {
         }
         if (refused != null) {
             return option.disabledBecause(HohenheimMicrocopy.INSTANCE_DEVICE.of("add_device_refused")
-                .withArg("model", device.model()).withArg("why", refused));
+                .withArg("model", device.modelWords()).withArg("why", refused));
         }
         Microcopy arrival = device.type().arrives(holder).words();
         Microcopy happens;
@@ -306,7 +324,7 @@ public final class AddDevice {
                 .withArg("arrival", arrival);
         }
         return option.withDescription(HohenheimMicrocopy.INSTANCE_DEVICE.of("add_device_lead")
-            .withArg("model", device.model()).withArg("happens", happens));
+            .withArg("model", device.modelWords()).withArg("happens", happens));
     }
 
     /** @return whether every row holding the device holds it shared, by its kind of app's facts */

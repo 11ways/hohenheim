@@ -9957,7 +9957,7 @@
     "scope": "server_media"
   },
   "media_fetch_started": {
-    "text": "'{$name}' wordt op de achtergrond opgehaald; de voortgang staat op dit tabblad",
+    "text": "'{$name}' wordt op de achtergrond opgehaald; het staat bij de installatiemedia van de server zodra het binnen is",
     "scope": "server_media"
   },
   "fetches_title": {
@@ -24198,5 +24198,15 @@
   "backup_last_failed_detail": {"text": "{$at :datetime}: {$reason}; de laatste geslaagde backup is van {$good :datetime}", "scope": "database_overview"},
   "backup_last_failed_never": {"text": "{$at :datetime}: {$reason}; er is nog geen backup van gelukt", "scope": "database_overview"},
   "mcp_tool_app_restore": {"text": "Haalt een app (AP12) gestopt uit de prullenbak; alleen beheerders. Wat haar verwijdering meenam, blijft weg: haar container, haar databasekoppelingen en haar planningen; haar adressen blijven uitgeschakeld tot u ze inschakelt. Rol ze uit om ze weer te laten draaien. Geweigerd voor een app die niet in de prullenbak zit, of een die een ander record maakte.", "scope": "hohenheim"},
-  "mcp_code_app_restore": {"text": "De app in de prullenbak (AP12) om terug te halen.", "scope": "hohenheim"}
+  "mcp_code_app_restore": {"text": "De app in de prullenbak (AP12) om terug te halen.", "scope": "hohenheim"},
+  "add_path_lead": {"scope": "instance_device", "text": "Het pad ervan op {$server}."},
+  "give_to": {"scope": "instance_device", "text": "Geef het aan {$app}"},
+  "wait_title": {"scope": "instance_device", "text": "Zijn kaart wacht op een herstart van {$server}"},
+  "wait_title_graphics": {"scope": "instance_device", "text": "Zijn grafische kaart wacht op een herstart van {$server}"},
+  "wait_body": {"scope": "instance_device", "text": "Tot dan draait {$app} zoals voorheen."},
+  "wait_link": {"scope": "instance_device", "text": "De pagina van {$server} vraagt om de herstart."},
+  "device_model_unnamed": {"scope": "server_overview", "text": "{$ids} (naam onbekend)"},
+  "device_read_line_file": {"scope": "server_overview", "text": "{$kind}, {$model}. In handen van: {$holder}"},
+  "use_device_names": {"scope": "host_program", "text": "de namen van zijn kaarten"},
+  "refused_device_names": {"scope": "host_program", "text": "Zijn kaarten staan er alleen met hun nummers"}
 }

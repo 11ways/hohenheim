@@ -166,6 +166,9 @@ public final class ServerPrograms {
     /** GRUB's configuration with the kernel setting that keeps a card apart. */
     public static final ServerProgram UPDATE_GRUB = server("update-grub", "grub2-common", InstallerStep.INCUS);
 
+    /** The names of a server's cards from its own id database, where no Incus daemon names them. */
+    public static final ServerProgram LSPCI = server("lspci", "pciutils", InstallerStep.BASE);
+
     static {
         // Debian's required packages: every Debian install has them, so no server is asked for them; declared for the
         // audit of what the helper and the heartbeat run (ServerProgramsDriftTest).

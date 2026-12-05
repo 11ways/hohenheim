@@ -162,6 +162,10 @@ public final class ProgramUses {
     public static final ProgramUse SERVER_RESTART = everywhere("server_restart", List.of(ServerPrograms.SYSTEMD_RUN),
         server -> true);
 
+    /** The names of its cards, on a server without an Incus daemon to name them (HostDevices). */
+    public static final ProgramUse DEVICE_NAMES = everywhere("device_names", List.of(ServerPrograms.LSPCI),
+        server -> !HostModel.isIncus(server));
+
     /** @return whether an app on the server declares settings that make it run {@code program} */
     private static boolean anAppNeeds(@NonNull Row server, @NonNull ServerProgram program) {
         for (Row instance : Models.get(InstanceModel.class).find()

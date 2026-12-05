@@ -1,7 +1,8 @@
 {#- Move tab on an instance: to another host of its server (the cold move; every eligible candidate
     carries the migrate operation's own form preset with that host, so its confirmation names BOTH
     the source and the destination) and, on a cluster's master, to another server (one preset form
-    per server that can take it now, FO119 screen 9). -#}
+    per server that can take it now, FO119 screen 9). What a move would lose stands first: an app
+    holding devices of its server is refused before any destination (FO157 screen 5). -#}
 {% declare title: String %}
 {% declare instanceName: String %}
 {% declare instanceId: Integer %}
@@ -23,6 +24,23 @@
 {% block "main" %}
 <section class="cms-resource-list-page hh-instance-migrate">
     {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+
+    {% if devicesTitle != null %}
+    {#- A device of its server stays with its server (board FO157 screen 5): the refusal leads the page, where the
+        servers would stand, with the way to the tab that takes them back. -#}
+    <pl-card class="hh-overview-card" data-move-devices="1">
+        <pl-card-header>
+            <pl-card-title>{{ t("to_another_server", scope: "instance_migrate") }}</pl-card-title>
+        </pl-card-header>
+        <pl-card-content>
+            <pl-alert variant="warning">
+                <pl-alert-title>{{ devicesTitle }}</pl-alert-title>
+                <pl-alert-description>{{ devicesBody }}</pl-alert-description>
+            </pl-alert>
+            {% if devicesTarget != null %}<p><pl-button variant="secondary" use:Zenit.route={% devicesTarget %} data-move-open-devices="1">{{ t("move_open_devices", scope: "instance_migrate") }}</pl-button></p>{% /if %}
+        </pl-card-content>
+    </pl-card>
+    {% /if %}
 
     <pl-card class="hh-overview-card">
         <pl-card-header>
@@ -99,22 +117,8 @@
     </pl-card>
     {% /if %}
 
-    {% if devicesTitle != null %}
-    {#- A device of its server stays with its server (board FO157 screen 5): the refusal where the servers would
-        stand, and the way to the tab that takes them back. -#}
-    <pl-card class="hh-overview-card" data-move-devices="1">
-        <pl-card-header>
-            <pl-card-title>{{ t("to_another_server", scope: "instance_migrate") }}</pl-card-title>
-        </pl-card-header>
-        <pl-card-content>
-            <pl-alert variant="warning">
-                <pl-alert-title>{{ devicesTitle }}</pl-alert-title>
-                <pl-alert-description>{{ devicesBody }}</pl-alert-description>
-            </pl-alert>
-            {% if devicesTarget != null %}<p><pl-button variant="secondary" use:Zenit.route={% devicesTarget %} data-move-open-devices="1">{{ t("move_open_devices", scope: "instance_migrate") }}</pl-button></p>{% /if %}
-        </pl-card-content>
-    </pl-card>
-    {% elseif servers %}
+    {% if devicesTitle == null %}
+    {% if servers %}
     <pl-card class="hh-overview-card" data-move-servers="1">
         <pl-card-header>
             <pl-card-title>{{ t("to_another_server", scope: "instance_migrate") }}</pl-card-title>
@@ -156,6 +160,7 @@
             <pl-card-description>{{ t("move_server_from_master", scope: "instance_migrate", master: master) }}</pl-card-description>
         </pl-card-header>
     </pl-card>
+    {% /if %}
     {% /if %}
 </section>
 {% /block %}

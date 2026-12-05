@@ -1,8 +1,9 @@
 {#- Devices tab on an instance (board FO157 screen 3): its made and given devices in ONE list (a disk by its name
     and size, linking into its own page; a device of its server by its model, of that server, with where it waits,
     since when it is not plugged in or that it is gone, and its Take back), the one Add a device dialog in the
-    heading, the one line under the list saying a device is not data, and the install-media section (operator only):
-    what is in the drive with its detach, or the ISO pick of the record's host with its attach on one line, and the
+    heading, the band saying a card waits for its server's restart, the one line under the list saying a device is
+    not data, and the install-media section (operator only): what is in the drive with its detach, or the ISO pick of
+    the record's host with its attach on one line, and the
     host's media as a quiet link. -#}
 {% declare title: String %}
 {% declare instanceId: Integer %}
@@ -12,6 +13,10 @@
 {% declare goneTitle: String = null %}
 {% declare goneBody: String = null %}
 {% declare notData: String = null %}
+{% declare waitTitle: String = null %}
+{% declare waitBody: String = null %}
+{% declare waitLink: String = null %}
+{% declare serverTarget: RouteTarget = null %}
 {% declare mediaSection: Boolean = false %}
 {% declare mediaForm: PageFormState = null %}
 {% declare detachMediaForm: PageFormState = null %}
@@ -29,6 +34,14 @@
     <pl-alert variant="warning" data-devices-gone="1">
         <pl-alert-title>{{ goneTitle }}</pl-alert-title>
         <pl-alert-description>{{ goneBody }}</pl-alert-description>
+    </pl-alert>
+    {% /if %}
+    {% if waitTitle != null %}
+    {#- A given card waits for its server's restart (board FO157 screen 3): what it means for the app, and the page
+        that asks for the restart. -#}
+    <pl-alert variant="info" data-devices-wait="1">
+        <pl-alert-title>{{ waitTitle }}</pl-alert-title>
+        <pl-alert-description>{{ waitBody }}{% if serverTarget != null %} <a use:Zenit.route={% serverTarget %} data-devices-wait-server="1">{{ waitLink }}</a>{% else %} {{ waitLink }}{% /if %}</pl-alert-description>
     </pl-alert>
     {% /if %}
     {#- The devices table is its own section under its own heading, the Add a device in that heading's actions, so

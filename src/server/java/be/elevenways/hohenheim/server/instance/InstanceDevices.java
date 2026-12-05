@@ -329,7 +329,8 @@ public final class InstanceDevices {
         // The server's own screen is given up: shared with the containers that use the server's drivers, or whole to a
         // virtual machine, which the server then leaves it to from its next start. Everything else it keeps is kept.
         if (listed.held() != null && listed.held() != HostDevices.ServerHold.SCREEN) {
-            throw refused(HohenheimMicrocopy.VIOLATIONS.of("device_held_by_server").withArg("device", listed.model())
+            throw refused(HohenheimMicrocopy.VIOLATIONS.of("device_held_by_server")
+                .withArg("device", listed.modelWords())
                 .withArg("why", HostDevices.notWhole(serverName, listed, reading)));
         }
         boolean whole = !shared && (type == DeviceType.GPU || type == DeviceType.CARD);
@@ -338,7 +339,7 @@ public final class InstanceDevices {
             boolean noGrub = Boolean.FALSE.equals(reading.apart()) && reading.prepared().intel()
                 && reading.prepared().offered() && !reading.prepared().grub();
             throw refused(HohenheimMicrocopy.VIOLATIONS.of(noGrub ? "device_whole_no_grub" : "device_whole_not_apart")
-                .withArg("device", listed.model()).withArg("server", serverName));
+                .withArg("device", listed.modelWords()).withArg("server", serverName));
         }
         // A group leaves the server together or not at all: every other card of its group goes with a whole one, and a
         // card of its group held whole elsewhere holds this one too.
@@ -366,7 +367,8 @@ public final class InstanceDevices {
                 && otherType.holding(otherHolder) == DeviceType.Holding.SHARED;
             boolean twice = appId == other.get(InstanceDeviceModel.INSTANCE_ID) && listed.identity().equals(named);
             if (!shared || !otherShared || twice) {
-                throw refused(HohenheimMicrocopy.VIOLATIONS.of("device_held_by_app").withArg("device", listed.model())
+                throw refused(HohenheimMicrocopy.VIOLATIONS.of("device_held_by_app")
+                    .withArg("device", listed.modelWords())
                     .withArg("holder", holderApp == null ? "-" : String.valueOf((Object) holderApp.get(
                         InstanceModel.NAME))));
             }
@@ -381,7 +383,7 @@ public final class InstanceDevices {
                     String ids = card.idsAt(address);
                     if (ids == null) {
                         throw refused(HohenheimMicrocopy.VIOLATIONS.of("device_ids_unknown")
-                            .withArg("device", card.model()).withArg("server", serverName));
+                            .withArg("device", card.modelWords()).withArg("server", serverName));
                     }
                     aside.put(address, ids);
                 }
@@ -513,7 +515,7 @@ public final class InstanceDevices {
             HostDevices.Listed listed = reading == null ? null : reading.known(identity);
             held.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_held_device")
                 .withArg("kind", listed == null ? type.words() : HostDevices.kindWords(listed))
-                .withArg("model", listed == null ? identity : listed.model()));
+                .withArg("model", listed == null ? Microcopy.literal(identity) : listed.modelWords()));
         }
         if (held.isEmpty()) {
             return null;

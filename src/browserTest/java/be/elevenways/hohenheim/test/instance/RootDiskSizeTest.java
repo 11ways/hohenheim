@@ -116,6 +116,20 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
                     .as("step 4: carrying the declared size").isEqualTo("20GiB");
             });
 
+        // 4a. Growing the stopped machine's root disk changes its size alone: the boot priority it carries above its
+        //     install media's (ensureCdrom's stamp) and its pool stay on the device, never rewritten away.
+        Map<String, Object> stored = daemon.instances.get(PREFIX + "vm");
+        Map<String, Object> storedDevices = new LinkedHashMap<>(asMap(stored.get("devices")));
+        Map<String, Object> stamped = new LinkedHashMap<>(asMap(storedDevices.get("root")));
+        stamped.put("boot.priority", "10");
+        storedDevices.put("root", stamped);
+        stored.put("devices", storedDevices);
+        daemon.instanceStatus = "Stopped";
+        incus.resizeRootDisk(spec(PREFIX + "vm", 25), 25);
+        assertThat(asMap(asMap(daemon.instances.get(PREFIX + "vm").get("devices")).get("root")))
+            .as("step 4a: grown, its boot priority and pool kept")
+            .containsEntry("size", "25GiB").containsEntry("boot.priority", "10").containsEntry("pool", "default-pool");
+
         // 4b. The deploy left this controller ATTRIBUTABLE on the shared daemon: the
         //     presence marker rides the same deploy that mints the isolation ACL, so an
         //     ephemeral controller's shared leftovers can later be judged departed
@@ -302,6 +316,12 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
     private static Map<String, Object> devicesOf(FakeIncusTransport daemon) {
         assertThat(daemon.lastCreateBody).as("a create reached the daemon").isNotNull();
         return (Map<String, Object>) daemon.lastCreateBody.get("devices");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> asMap(Object value) {
+        assertThat(value).as("a map on the daemon").isInstanceOf(Map.class);
+        return (Map<String, Object>) value;
     }
 
     private static String violationKeyOf(Throwable thrown) {
