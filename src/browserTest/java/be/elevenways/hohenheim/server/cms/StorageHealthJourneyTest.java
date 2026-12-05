@@ -1030,7 +1030,8 @@ class StorageHealthJourneyTest {
      */
     private static String inventory(boolean withCcc) {
         String ccc = !withCcc ? "" : """
-              {"name": "sdc", "type": "disk", "size": 8001563222016, "serial": "WD-CCC", "wwn": "0x50014ee2b1c2d3e5",
+              {"name": "sdc", "type": "disk", "size": 8001563222016, "serial": "WD-CCC",
+               "wwn": "nvme.106b-433032303334353031303430304e583255-4150504c4520535344204150313032344e-00000001",
                "model": "WDC WD80EFZZ-68BTXN0", "rota": true, "phy-sec": 4096, "log-sec": 512, "fstype": null,
                "label": null, "mountpoint": null},
             """;

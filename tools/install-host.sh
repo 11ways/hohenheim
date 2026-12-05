@@ -812,8 +812,14 @@ else
         # on 2026-12-04.
         INCUS_BASE="https://pkgs.zabbly.com/incus/stable"
         ZABBLY_FINGERPRINT="4EFC590696CB15B87C73A3AD82CC8797C838DCFD"
-        curl -fsI "$INCUS_BASE/dists/$CODENAME/Release" >/dev/null 2>&1 \
-            || fail "Zabbly publishes no Incus for Debian '$CODENAME' (no $INCUS_BASE/dists/$CODENAME/Release, or it did not answer); nothing about Incus was changed. Run this on a Debian release Zabbly publishes, or install Incus yourself and run this again."
+        # A dry run on a host that has no curl yet (an earlier step of this plan installs it) cannot ask: it says what
+        # the real run asks instead of failing the plan it was run to show.
+        if [ "$DRY_RUN" = "yes" ] && ! command -v curl >/dev/null 2>&1; then
+            printf '   PLAN: ask %s/dists/%s/Release whether Zabbly publishes Incus for this Debian release; refuse when it does not\n' "$INCUS_BASE" "$CODENAME"
+        else
+            curl -fsI "$INCUS_BASE/dists/$CODENAME/Release" >/dev/null 2>&1 \
+                || fail "Zabbly publishes no Incus for Debian '$CODENAME' (no $INCUS_BASE/dists/$CODENAME/Release, or it did not answer); nothing about Incus was changed. Run this on a Debian release Zabbly publishes, or install Incus yourself and run this again."
+        fi
         INCUS_SUITE="$CODENAME"
         info "installing incus from the Zabbly stable repo ($INCUS_SUITE)"
         if [ "$DRY_RUN" = "yes" ] && [ -z "${INSTALL_HOST_DRY_RUN_ZABBLY_KEY:-}" ]; then

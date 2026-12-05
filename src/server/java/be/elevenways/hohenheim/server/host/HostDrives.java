@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.host.StorageHealthSource.Answer;
+import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.MessageResolver;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -361,7 +362,15 @@ public final class HostDrives {
                 changed |= put(row, HostDriveModel.POOL_ALLOWED, drive.allowed());
             }
             if (changed) {
-                drives.save(row);
+                // AIDEV-NOTE: one drive whose row the store refuses (a value longer than its column, as the 88
+                // character WWN of an Apple NVMe drive was at 64) never stops the reading of the others, the
+                // heartbeat or an admission that waits on it: it is logged by name and the reading goes on.
+                try {
+                    drives.save(row);
+                } catch (RuntimeException refused) {
+                    Blast.log("HOST DRIVES: drive", drive.identity(), "of server", serverId, "was not recorded:",
+                        refused.getMessage());
+                }
             }
         }
         for (Row row : rows.values()) {

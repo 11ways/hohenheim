@@ -93,7 +93,10 @@ public final class M023_KeptDatabases extends HohenheimMigration {
                 column -> column.nullable(false).references("servers", "id").onDelete(ForeignKeyAction.CASCADE));
             table.addColumn("identity", ColumnType.STRING, column -> column.nullable(false).maxLength(191));
             table.addColumn("serial", ColumnType.STRING, column -> column.nullable(true).maxLength(128));
-            table.addColumn("wwn", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
+            // AIDEV-NOTE: 255, not 64: the kernel's WWN of an NVMe drive spells its serial and model in hex
+            // ("nvme.106b-<40 hex>-<40 hex>-00000001" is 88 characters, and may reach about 140). An install that
+            // made the column at 64 is widened by the open migration's reconcile (a varchar only lengthened).
+            table.addColumn("wwn", ColumnType.STRING, column -> column.nullable(true).maxLength(255));
             table.addColumn("model", ColumnType.STRING, column -> column.nullable(true).maxLength(128));
             table.addColumn("size_bytes", ColumnType.LONG, column -> column.nullable(true));
             table.addColumn("logical_sector", ColumnType.INTEGER, column -> column.nullable(true));
