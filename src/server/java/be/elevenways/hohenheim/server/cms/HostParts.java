@@ -28,6 +28,7 @@ import be.elevenways.hohenheim.host.HostStatusCell;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.host.HostAdmission;
 import be.elevenways.hohenheim.server.host.DiskSpace;
+import be.elevenways.hohenheim.server.host.HostDevices;
 import be.elevenways.hohenheim.server.host.HostDisk;
 import be.elevenways.hohenheim.server.host.HostProbe;
 import be.elevenways.hohenheim.server.host.IncusPools;
@@ -212,6 +213,7 @@ public final class HostParts {
             StorageAreas.readLines(keys, access).forEach((key, areas) -> lines.merge(key, areas, both));
             IncusPools.readLines(keys, access).forEach((key, pools) -> lines.merge(key, pools, both));
             HostDrives.readLines(keys, access).forEach((key, drives) -> lines.merge(key, drives, both));
+            HostDevices.readLines(keys, access).forEach((key, devices) -> lines.merge(key, devices, both));
             DiskPools.readLines(keys, access).forEach((key, pools) -> lines.merge(key, pools, both));
             ServerProgramCheck.readLines(keys, access).forEach((key, programs) -> lines.merge(key, programs, both));
             return lines;

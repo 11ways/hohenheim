@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.HohenheimRoles;
+import be.elevenways.hohenheim.server.host.HostDevices;
 import be.elevenways.hohenheim.server.host.HostDisk;
 import be.elevenways.hohenheim.server.host.HostStorage;
 import be.elevenways.hohenheim.server.host.HostProbe;
@@ -179,6 +180,8 @@ public class ReapIncusControllers extends ScheduledTask {
         // past the freshness bound and silently stopped taking new apps (nightstrom on daystrom, 2026-10-12).
         HostProbe.recordSuccess(name, memoryReadingOf(name, incus), HostDisk.measure(name), null,
             HostStorage.read(name));
+        // Its devices with the same contact, as its drives are (HostDevices).
+        HostDevices.observe(server, incus);
 
         if (!reapingEnabled()) {
             return new HostOutcome(name, true, plan, List.of(), List.of(), List.of());

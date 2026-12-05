@@ -146,6 +146,9 @@ public final class FakeIncusTransport implements IncusTransport {
     /** The longest deadline any exchange was given: what a capped client's reads are held to. */
     public volatile long longestTimeoutMs;
 
+    /** What {@code GET /1.0/resources} answers (the machine's cards, USB devices, disks), null for no such route. */
+    public volatile Map<String, Object> resources;
+
     @Override
     public Http11.Raw exchange(String method, String pathAndQuery, String jsonBody,
                                long timeoutMs) throws IOException {
@@ -373,6 +376,17 @@ public final class FakeIncusTransport implements IncusTransport {
                 return error(500, "Instance \"" + asked + "\" already exists");
             }
             Map<String, Object> stored = new LinkedHashMap<>(body);
+            // A copy holds its source's devices under the body's overrides, as the daemon makes it.
+            if (body.get("source") instanceof Map<?, ?> source && "copy".equals(source.get("type"))
+                    && this.instances.get(String.valueOf(source.get("source"))) instanceof Map<?, ?> original
+                    && original.get("devices") instanceof Map<?, ?> carried) {
+                Map<String, Object> devices = new LinkedHashMap<>();
+                carried.forEach((key, value) -> devices.put(String.valueOf(key), value));
+                if (body.get("devices") instanceof Map<?, ?> overrides) {
+                    overrides.forEach((key, value) -> devices.put(String.valueOf(key), value));
+                }
+                stored.put("devices", devices);
+            }
             stored.put("architecture", "x86_64");
             stored.put("ephemeral", false);
             stored.put("description", "");
@@ -456,6 +470,9 @@ public final class FakeIncusTransport implements IncusTransport {
         }
         if ("GET".equals(method) && path.equals("/1.0")) {
             return sync(Map.of("api_version", "1.0", "environment", Map.of("architectures", List.of("x86_64"))));
+        }
+        if ("GET".equals(method) && path.equals("/1.0/resources") && this.resources != null) {
+            return sync(this.resources);
         }
         if ("DELETE".equals(method) && path.startsWith("/1.0/images/")) {
             return this.importedImages.remove(path.substring("/1.0/images/".length())) == null

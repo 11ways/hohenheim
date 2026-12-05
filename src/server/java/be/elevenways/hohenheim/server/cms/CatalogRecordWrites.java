@@ -24,17 +24,20 @@ public final class CatalogRecordWrites {
     /** The argument naming the app a device is attached to. */
     public static final String APP = "app";
 
-    /** The argument naming a device's kind, a disk or a network card. */
+    /** The argument naming a device's kind: a disk, a network card, or a device of the server. */
     public static final String KIND = "kind";
 
-    /** A disk or network card of an app: made once under its app, only a disk's size changing after. */
+    /**
+     * A disk or network card of an app, or a device of its server given to it: made once under its app, only a disk's
+     * size changing after.
+     */
     public static final PanelRecordWrites DEVICES = PanelRecordWrites.of("device", InstanceDeviceModel.MODEL_ID,
             InstanceAttachmentOperations.DEVICE, InstanceDeviceModel.ID, HohenheimSlugs.INSTANCE_DEVICES)
         // The app is the device's fixed parent: the device is attached under it, as from that app's Devices tab.
         .parent(APP, HohenheimMicrocopy.HELP.of("device_app"), InstanceDeviceModel.INSTANCE_ID,
             InstanceModel.MODEL_ID)
         .createOnlyByWord(KIND, InstanceDeviceModel.TYPE)
-        .createOnly(List.of(InstanceDeviceModel.NAME))
+        .createOnly(List.of(InstanceDeviceModel.NAME, InstanceDeviceModel.HOST_DEVICE))
         .settings(List.of(InstanceDeviceModel.SIZE_GB))
         // Attaching and resizing reach the host's daemon under its lease, outside the receipt's transaction.
         .createsOutsideTransaction().changesAs(CmsCommands.EXTERNAL)

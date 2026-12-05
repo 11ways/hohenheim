@@ -143,6 +143,10 @@ public final class HohenheimWidgets {
     public static final DisplayWidget HOST_DRIVES = register("host_drives", HohenheimTemplateIds.WIDGET_HOST_DRIVES,
         HohenheimMicrocopy.SERVER_OVERVIEW.of("drives_heading"), "hard-drive");
 
+    /** A server's devices under its drives (board FO157 screen 1): kind, model, place and who holds each. */
+    public static final DisplayWidget HOST_DEVICES = register("host_devices", HohenheimTemplateIds.WIDGET_HOST_DEVICES,
+        HohenheimMicrocopy.SERVER_OVERVIEW.of("devices_heading"), "microchip");
+
     private HohenheimWidgets() {
     }
 

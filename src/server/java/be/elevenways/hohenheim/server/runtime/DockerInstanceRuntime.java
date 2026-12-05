@@ -2153,6 +2153,15 @@ public final class DockerInstanceRuntime
         if (!mounts.isEmpty()) {
             hostConfig.put("Mounts", mounts);
         }
+        // A device of the server given to the app (a device file, a shared graphics card's own files) is made into the
+        // container at its create: Docker gives a container its devices then and never after.
+        if (!spec.deviceFiles().isEmpty()) {
+            List<Map<String, Object>> devices = new ArrayList<>();
+            for (String path : spec.deviceFiles()) {
+                devices.add(Map.of("PathOnHost", path, "PathInContainer", path, "CgroupPermissions", "rwm"));
+            }
+            hostConfig.put("Devices", devices);
+        }
         spec.limits().applyTo(hostConfig);
         containerSpec.put("HostConfig", hostConfig);
         return containerSpec;

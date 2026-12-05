@@ -6,6 +6,7 @@ import be.elevenways.zenit.common.validation.Violations;
 import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;
+import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -48,7 +49,14 @@ class DeviceTypeVocabularyDriftTest {
             .as("step 3: only a disk owns a daemon volume").isTrue();
         assertThat(DeviceType.CDROM.operatorOnly() && !DeviceType.DISK.operatorOnly()
                 && !DeviceType.NIC.operatorOnly())
-            .as("step 3: only install media is operator-only").isTrue();
+            .as("step 3: of the app's own devices only install media is operator-only").isTrue();
+        // A device of the server is an operator's, charges nothing, owns no volume and is never kept by a copy.
+        for (DeviceType type : DeviceType.values()) {
+            assertThat(List.of(type.operatorOnly() || !type.fromServer(),
+                    type.charge() == DeviceType.QuotaCharge.NONE || !type.fromServer(),
+                    !type.ownsVolume() || !type.fromServer(), type.keptByCopy() != type.fromServer()))
+                .as("step 3: the facts of %s", type.token()).containsOnly(true);
+        }
 
         // 4. An unknown or absent token is NO member, and require() refuses it by name.
         assertThat(DeviceType.parse("floppy")).as("step 4: an unknown token parses to null").isNull();

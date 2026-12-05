@@ -1117,6 +1117,8 @@ public final class InstanceMigrations {
                 case CDROM -> HohenheimViolations.instanceRefusalText("migrate_install_media_present",
                         resolved.row(), null)
                     .withArg("media", String.join(", ", InstanceDevices.installMediaOf(instanceId)));
+                // A device of its server stays with its server.
+                case GPU, CARD, USB, DRIVE, DEVICE_FILE -> InstanceDevices.heldDevicesLoss(resolved.row());
             };
             if (refusal != null) {
                 return refusal;

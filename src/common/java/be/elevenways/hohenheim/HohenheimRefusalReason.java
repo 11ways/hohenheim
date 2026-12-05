@@ -123,7 +123,14 @@ public enum HohenheimRefusalReason implements DomainRefusal.Explained {
      * cannot happen and that the installer brings it (ServerPrograms.refusal).
      */
     HOST_PROGRAM_MISSING("host_program_missing", DomainRefusal.Recovery.NEVER,
-        "A program this needs is not installed on the server");
+        "A program this needs is not installed on the server"),
+
+    /**
+     * A device of the server cannot be given to the app, or the app cannot start without one: the words say which
+     * device and why (it has a holder, this kind of app cannot hold it, the server cannot keep a card apart, it is
+     * gone from the server).
+     */
+    DEVICE_REFUSED("device_refused", DomainRefusal.Recovery.NEVER, "This device of the server cannot be used here");
 
     static {
         DomainRefusals.declare(values());

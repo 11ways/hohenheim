@@ -38,6 +38,7 @@ import be.elevenways.hohenheim.server.files.InstanceFileOperations;
 import be.elevenways.hohenheim.server.game.GameActions;
 import be.elevenways.hohenheim.server.game.GamePackage;
 import be.elevenways.hohenheim.server.game.GamePackages;
+import be.elevenways.hohenheim.server.host.HostDevices;
 import be.elevenways.hohenheim.server.host.IncusPools;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
@@ -371,6 +372,9 @@ public final class InstanceOperationHandlers {
             backupLines(apps, access).forEach((key, line) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
             volumeLines(apps, access).forEach((key, more) ->
+                lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));
+            // The devices of its server it holds, each by its code with its state, to whoever reads the app.
+            HostDevices.appLines(apps, access).forEach((key, more) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));
             // The storage pool a guest's disks are on, to an operator: only an operator chooses it (IncusPools).
             if (admin) {

@@ -349,6 +349,12 @@ public final class InstanceApi {
                     case CDROM -> {
                         return unknownDeviceType(conduit, type);
                     }
+                    // A device of the server is an operator's act on the app's Devices tab or by app_device_set; the
+                    // automation API is an app owner's lane.
+                    case GPU, CARD, USB, DRIVE, DEVICE_FILE -> {
+                        return ApiConduits.refusal(conduit, Violations.ofField("type", type,
+                            HohenheimMicrocopy.VIOLATIONS.of("device_given_by_operator").withArg("type", type)));
+                    }
                 }
             } catch (Violations refused) {
                 return ApiConduits.refusal(conduit, refused);

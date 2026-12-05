@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.PreviewDeploymentModel;
 import be.elevenways.hohenheim.model.ProtectedPathModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.SiteRedirectModel;
+import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -25,8 +26,8 @@ import java.util.Map;
 /**
  * What an app holds that a move between servers does not take along, refused in words before anything of the move
  * starts, each naming the thing and what to do: its environment grouping, its schedules, build hooks and live
- * previews, its sites' redirects and protected paths, and its being made by another record here.
- *
+ * previews, the devices of its server it holds, its sites' redirects and protected paths, and its being made by
+ * another record here.
  * AIDEV-NOTE: what a move does take along is carried (its folders, settings, variables, files, sites, addresses,
  * certificates, databases and Git connections); what depends on the server it goes to (a backup target by name) is
  * judged there, at the ticket, also before anything stops (AppMoveReceiver.receive); a template link, which binds
@@ -80,6 +81,11 @@ final class MoveLosses {
                 PreviewDeploymentModel.STATUS_RUNNING))).count();
         if (previews > 0) {
             return words("move_server_keeps_previews", name).withArg("count", previews);
+        }
+        // A device of its server stays with its server: taken back first, the app is given the other's there.
+        Microcopy devices = InstanceDevices.heldDevicesLoss(app);
+        if (devices != null) {
+            return devices;
         }
         List<Integer> sites = new ArrayList<>();
         for (Row site : Models.get(SiteModel.class).find().noCache().where(SiteModel.INSTANCE_ID.eq(appId)).all()) {

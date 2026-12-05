@@ -403,7 +403,7 @@ table migration:be.elevenways.hohenheim@2026_12_04_000003
   op add_column:instances:restore_settled|string|null=true|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null
   op add_column:instances:restore_way_back|string|null=true|uniq=false|pk=false|auto=false|def=none|len=1024|prec=null,null
 table migration:be.elevenways.hohenheim@2026_12_04_000004
-  checksum f53e3608048490543de2a7f2ba6b9d2e589e99316be8e021aefdcfe16d88ca57
+  checksum af8b6c8509f6aecdd1128f28794ec308897dd37cd6e92bc5021b5153b1e94790
   class be.elevenways.hohenheim.migration.M023_KeptDatabases
   name kept_databases
   op add_column:disk_pool_parts:array_uuid|string|null=true|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null
@@ -422,6 +422,7 @@ table migration:be.elevenways.hohenheim@2026_12_04_000004
   op add_column:git_providers:home_token|string|null=true|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null
   op add_column:git_providers:home_version|string|null=true|uniq=false|pk=false|auto=false|def=none|len=128|prec=null,null
   op add_column:git_providers:landed_with|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:instance_devices:host_device|string|null=true|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null
   op add_column:instances:imported_config|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:managed_databases:deleted_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:server_drives:pool_allowed|boolean|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null

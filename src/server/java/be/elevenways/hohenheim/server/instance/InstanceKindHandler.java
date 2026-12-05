@@ -3,6 +3,8 @@ package be.elevenways.hohenheim.server.instance;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.app.PutOnlineReach;
+import be.elevenways.hohenheim.instance.DeviceHolder;
+import be.elevenways.hohenheim.instance.DeviceType;
 import be.elevenways.hohenheim.instance.InstanceKindInfo;
 import be.elevenways.hohenheim.instance.NamedVolumeSettings;
 import be.elevenways.hohenheim.instance.WorkloadIsolation;
@@ -261,6 +263,16 @@ public interface InstanceKindHandler extends InstanceKindInfo {
      */
     default boolean supportsDevices() {
         return false;
+    }
+
+    /**
+     * What kind of app this kind is to a device of its server, or null for one given none; what it holds of each kind
+     * of device is the fact {@link DeviceType#holding}, and the Devices tab shows wherever this is not null.
+     *
+     * AIDEV-NOTE: default null, the {@link #supportsDevices()} stance: a kind that forgets to declare is given nothing.
+     */
+    default @Nullable DeviceHolder deviceHolder() {
+        return null;
     }
 
     /**

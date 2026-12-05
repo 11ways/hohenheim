@@ -236,10 +236,10 @@ public final class InstanceAttachmentParts {
                 .scopeVerifiedBeforeWrite()
                 .ownsWriteEnvelope(ResourceVerb.CREATE, ResourceVerb.UPDATE, ResourceVerb.DELETE)
                 .build())
-            // Detach DELETES the backing volume at the daemon, so the confirmation says that in so many words.
-            .deleteConfirmation(DeleteConfirmation.of(ConfirmationSpec.verb(
-                HohenheimMicrocopy.INSTANCE_DEVICE.of("detach"),
-                HohenheimMicrocopy.INSTANCE_DEVICE.of("detach_confirm"), ActionStyle.DESTRUCTIVE)))
+            // Detach DELETES the backing volume at the daemon, so the confirmation says that in so many words; a
+            // device of the server deletes nothing: taking it back says what it does instead.
+            .deleteConfirmation(DeleteConfirmation.<Row>of(detachSpec(null))
+                .forRow((device, request) -> detachSpec(DeviceType.parse(device.get(InstanceDeviceModel.TYPE)))))
             // AIDEV-NOTE: the SAME capability InstanceDevices asks as the first statement of every mutator, asked
             // earlier so the surface stops offering what the funnel will refuse. Read stays WIDER on purpose: seeing
             // that a disk exists on an instance you may view is not authority to change it.
@@ -248,6 +248,15 @@ public final class InstanceAttachmentParts {
                 .update(null, (device, access) -> InstanceDevices.mayChangeDevicesOf(access,
                     device.get(InstanceDeviceModel.INSTANCE_ID)))
                 .build());
+    }
+
+    /** @return the delete dialog of a device of {@code type}: its disk's data goes, a device of the server goes back */
+    private static @NonNull ConfirmationSpec detachSpec(@Nullable DeviceType type) {
+        return type != null && type.fromServer()
+            ? ConfirmationSpec.verb(HohenheimMicrocopy.INSTANCE_DEVICE.of("take_back"),
+                HohenheimMicrocopy.INSTANCE_DEVICE.of("take_back_confirm"), ActionStyle.DEFAULT)
+            : ConfirmationSpec.verb(HohenheimMicrocopy.INSTANCE_DEVICE.of("detach"),
+                HohenheimMicrocopy.INSTANCE_DEVICE.of("detach_confirm"), ActionStyle.DESTRUCTIVE);
     }
 
     /**
@@ -286,6 +295,10 @@ public final class InstanceAttachmentParts {
             // The form's select never offers it (ownAttachAction): install media is attached by its own operation.
             case CDROM -> throw new IllegalStateException("install media is attached through "
                 + "attach_install_media, never the device form");
+            // A device of the server, named as its read prints it or by its path; operator-only (InstanceDevices.give).
+            case GPU, CARD, USB, DRIVE, DEVICE_FILE -> devices.give(instanceId, DeviceType.require(values.get(
+                    InstanceDeviceModel.TYPE.getName())), name,
+                String.valueOf(values.getOrDefault(InstanceDeviceModel.HOST_DEVICE.getName(), "")));
         }
         History.event(Models.get(InstanceModel.class), instanceId, Change.fact(HohenheimActivityAction.DEVICE_ATTACHED,
             Map.of(HohenheimActivityAction.DEVICE_KEY, name)));

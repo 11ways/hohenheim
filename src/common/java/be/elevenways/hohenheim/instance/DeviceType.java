@@ -12,7 +12,8 @@ import java.util.List;
 
 /**
  * THE vocabulary of an instance device row's {@code type}, with what each member charges
- * and how the daemon treats it as facts on the member.
+ * and how the daemon treats it as facts on the member: the app's own disks, network cards and install media, and
+ * the devices of the server given to an app ({@link #fromServer}).
  *
  * AIDEV-NOTE: the stored tokens stay the {@link InstanceDeviceModel} constants (the
  * column's declared enum values), and {@code DeviceTypeVocabularyDriftTest} binds the two
@@ -34,7 +35,58 @@ public enum DeviceType {
     NIC(InstanceDeviceModel.TYPE_NIC, QuotaCharge.NIC_SLOT, false, false, false, List.of()),
 
     /** Operator-published install media; charges nothing and owns no volume. Attached through its own action. */
-    CDROM(InstanceDeviceModel.TYPE_CDROM, QuotaCharge.NONE, false, true, true, List.of(DeviceDetail.SOURCE_MEDIA));
+    CDROM(InstanceDeviceModel.TYPE_CDROM, QuotaCharge.NONE, false, true, true, List.of(DeviceDetail.SOURCE_MEDIA)),
+
+    /** The server's graphics card with every function of its slot (its sound output): whole, or shared. */
+    GPU(InstanceDeviceModel.TYPE_GPU, QuotaCharge.NONE, false, true, false, List.of(DeviceDetail.HOST_DEVICE)),
+
+    /** Any other card of the server (a disk controller, a network card): whole, to a virtual machine. */
+    CARD(InstanceDeviceModel.TYPE_CARD, QuotaCharge.NONE, false, true, false, List.of(DeviceDetail.HOST_DEVICE)),
+
+    /** A USB device of the server, known by its maker, product and serial, never its port. */
+    USB(InstanceDeviceModel.TYPE_USB, QuotaCharge.NONE, false, true, false, List.of(DeviceDetail.HOST_DEVICE)),
+
+    /** A whole drive of the server, given as a block device to a virtual machine. */
+    DRIVE(InstanceDeviceModel.TYPE_DRIVE, QuotaCharge.NONE, false, true, false, List.of(DeviceDetail.HOST_DEVICE)),
+
+    /** A device file of the server by its path: the escape for anything else, containers only. */
+    DEVICE_FILE(InstanceDeviceModel.TYPE_DEVICE_FILE, QuotaCharge.NONE, false, true, false,
+        List.of(DeviceDetail.HOST_DEVICE));
+
+    /** How an app holds a device of a kind: all to itself, beside the server and other apps, or not at all. */
+    public enum Holding {
+
+        /** The app alone: no other app and not the server may use it meanwhile. */
+        WHOLE,
+
+        /** Beside the server and every other app sharing it. */
+        SHARED,
+
+        /** Not at all: this kind of app cannot hold it. */
+        NONE
+    }
+
+    /** When a device given to an app reaches it. */
+    public enum Arrival {
+
+        /** At once, running or not. */
+        AT_ONCE,
+
+        /** At its next start: a running virtual machine takes it only from its firmware on. */
+        NEXT_START,
+
+        /** At its next restart: a container is given its devices when it is made. */
+        NEXT_RESTART;
+
+        /** @return when it reaches the app, in words */
+        public @NonNull Microcopy words() {
+            return HohenheimMicrocopy.INSTANCE_DEVICE.of(switch (this) {
+                case AT_ONCE -> "arrives_at_once";
+                case NEXT_START -> "arrives_next_start";
+                case NEXT_RESTART -> "arrives_next_restart";
+            });
+        }
+    }
 
     /** The owner-quota bucket a device of a type is charged to. */
     public enum QuotaCharge {
@@ -105,6 +157,89 @@ public enum DeviceType {
             case DISK -> HohenheimMicrocopy.INSTANCE_DEVICE.of("attach_disk_title");
             case NIC -> HohenheimMicrocopy.INSTANCE_DEVICE.of("attach_nic_title");
             case CDROM -> HohenheimMicrocopy.INSTANCE_DEVICE.of("attach_media_title");
+            case GPU, CARD, USB, DRIVE, DEVICE_FILE -> HohenheimMicrocopy.INSTANCE_DEVICE.of("give_device_title");
+        };
+    }
+
+    /** @return the kind in words, as the device form's type labels it */
+    public @NonNull Microcopy words() {
+        return HohenheimMicrocopy.INSTANCE_DEVICE.of(switch (this) {
+            case DISK -> "disk";
+            case NIC -> "nic";
+            case CDROM -> "cdrom";
+            case GPU -> "kind_gpu";
+            case CARD -> "kind_card";
+            case USB -> "kind_usb";
+            case DRIVE -> "kind_drive";
+            case DEVICE_FILE -> "kind_device_file";
+        });
+    }
+
+    /** @return whether a row of this type names a device of the app's server, which the server read lists */
+    public boolean fromServer() {
+        return switch (this) {
+            case DISK, NIC, CDROM -> false;
+            case GPU, CARD, USB, DRIVE, DEVICE_FILE -> true;
+        };
+    }
+
+    /**
+     * @return how a kind of app holds a device of this type; NONE refuses the give in {@link DeviceHolder#words}
+     */
+    public @NonNull Holding holding(@NonNull DeviceHolder holder) {
+        return switch (this) {
+            case DISK, NIC -> holder == DeviceHolder.PROGRAM_CONTAINER ? Holding.NONE : Holding.WHOLE;
+            case CDROM, CARD, DRIVE -> holder == DeviceHolder.VIRTUAL_MACHINE ? Holding.WHOLE : Holding.NONE;
+            case GPU -> holder == DeviceHolder.VIRTUAL_MACHINE ? Holding.WHOLE : Holding.SHARED;
+            case USB -> holder == DeviceHolder.PROGRAM_CONTAINER ? Holding.NONE : Holding.WHOLE;
+            case DEVICE_FILE -> holder == DeviceHolder.VIRTUAL_MACHINE ? Holding.NONE : Holding.SHARED;
+        };
+    }
+
+    /**
+     * @return when a device of this type given to a kind of app reaches it: a container made by Docker at its next
+     *         restart, an Incus container at once, a virtual machine at once except a card, which Incus adds to a
+     *         machine only before it starts (no hotplug of a graphics card for a virtual machine)
+     */
+    public @NonNull Arrival arrives(@NonNull DeviceHolder holder) {
+        return switch (holder) {
+            case PROGRAM_CONTAINER -> Arrival.NEXT_RESTART;
+            case SYSTEM_CONTAINER -> Arrival.AT_ONCE;
+            case VIRTUAL_MACHINE -> switch (this) {
+                case GPU, CARD -> Arrival.NEXT_START;
+                case DISK, NIC, CDROM, USB, DRIVE, DEVICE_FILE -> Arrival.AT_ONCE;
+            };
+        };
+    }
+
+    /**
+     * @return whether an app whose device of this type is gone from its server still starts: a USB device is
+     *         optional (Incus {@code required=false}), any other gone device refuses the start, naming it
+     */
+    public boolean optional() {
+        return switch (this) {
+            case USB -> true;
+            case DISK, NIC, CDROM, GPU, CARD, DRIVE, DEVICE_FILE -> false;
+        };
+    }
+
+    /**
+     * @return whether a copy, or a restore as a new app, keeps a row of this type: a device of the server has one
+     *         holder, so the copy starts without it
+     */
+    public boolean keptByCopy() {
+        return !this.fromServer();
+    }
+
+    /** @return the Incus device type a row of this type is written as */
+    public @NonNull String incusType() {
+        return switch (this) {
+            case DISK, CDROM, DRIVE -> "disk";
+            case NIC -> "nic";
+            case GPU -> "gpu";
+            case CARD -> "pci";
+            case USB -> "usb";
+            case DEVICE_FILE -> "unix-char";
         };
     }
 

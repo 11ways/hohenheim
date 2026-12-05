@@ -2,32 +2,41 @@ package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
+import be.elevenways.hohenheim.instance.DeviceHolder;
 import be.elevenways.hohenheim.instance.DeviceType;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceDeviceModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.HohenheimCapabilities;
+import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.host.HostDevices;
 import be.elevenways.hohenheim.server.instance.InstanceService.Resolved;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.DeviceAttachSupport;
+import be.elevenways.hohenheim.server.runtime.GivenDevice;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -188,6 +197,257 @@ public final class InstanceDevices {
         return name;
     }
 
+    /**
+     * Give a device of the instance's server to it: a graphics card, another card, a USB device or a whole drive
+     * named as the server's read prints it, or a device file by its path. OPERATOR-ONLY: it reaches past the app's
+     * own boundary into its server. One device has one holder: a device the server keeps or another app holds is
+     * refused in words, as is a kind this kind of app cannot hold and a whole card on a server that cannot keep one
+     * apart. A give that reaches the app at once is written to its daemon now; one that waits for its next start or
+     * restart is the row alone, which that start's reconcile writes.
+     *
+     * @param device what the server's read prints for it, or a device file's path
+     * @return when the device reaches the app
+     * @throws Violations {@code instance_not_permitted}, {@code device_exists}, {@code device_attach_failed}, plus
+     *                    the model's invariants
+     * @throws DomainRefusal {@code device_refused}, in the words of why
+     */
+    public DeviceType.@NonNull Arrival give(int instanceId, @NonNull DeviceType type, @NonNull String name,
+                                            @NonNull String device) {
+        HohenheimAccess.requireOperatorOperation();
+        HohenheimAccess.requireOperationCapability(instanceId, DEVICE_CAPABILITY);
+        Resolved resolved = this.instances.resolve(instanceId);
+        InstanceOperationGuard.requireOperable(resolved.row());
+        this.instances.leases().requireFence(resolved.serverId());
+        requireAbsentRow(instanceId, name);
+        Row server = Models.get(HostModel.class).findById(resolved.serverId());
+        Given given = given(resolved, server, type, device.trim());
+
+        Row row = newDevice(instanceId, type, name);
+        row.set(InstanceDeviceModel.HOST_DEVICE, given.identity());
+        DeviceType.Arrival arrival = type.arrives(given.holder());
+        // A virtual machine that is not running takes a card at once too: only a running one waits for its start.
+        boolean now = arrival == DeviceType.Arrival.AT_ONCE || arrival == DeviceType.Arrival.NEXT_START
+            && resolved.liveStatus().state() != ContainerState.RUNNING;
+        if (!now || !(resolved.runtime() instanceof DeviceAttachSupport support)) {
+            // It reaches the app at its next start or restart, whose reconcile (or create) writes it.
+            Models.get(InstanceDeviceModel.class).save(row);
+            return arrival;
+        }
+        this.attach(new Target(resolved, support), row, name,
+            () -> support.ensureServerDevice(resolved.spec(), name, given.device()));
+        return arrival;
+    }
+
+    /**
+     * @return when the device row {@code deviceId} reaches its app, in words, null for a row that is no device of the
+     *         server or whose app is gone
+     */
+    public static @Nullable Microcopy arrivalOf(int deviceId) {
+        Row row = Models.get(InstanceDeviceModel.class).findById(deviceId);
+        DeviceType type = row == null ? null : DeviceType.parse(row.get(InstanceDeviceModel.TYPE));
+        if (type == null || !type.fromServer()) {
+            return null;
+        }
+        Row app = Models.get(InstanceModel.class).findById(row.get(InstanceDeviceModel.INSTANCE_ID));
+        InstanceKindHandler handler = app == null ? null : InstanceKinds.handlerOf(app);
+        DeviceHolder holder = handler == null ? null : handler.deviceHolder();
+        return holder == null ? null : type.arrives(holder).words();
+    }
+
+    /** A give that passed every check: what the row names, the kind of app it goes to, and what a driver writes. */
+    private record Given(@NonNull String identity, @NonNull DeviceHolder holder, @NonNull GivenDevice device) {
+    }
+
+    /** @return the device {@code device} names, checked for this app; refused in words otherwise */
+    private static @NonNull Given given(@NonNull Resolved resolved, @Nullable Row server, @NonNull DeviceType type,
+                                       @NonNull String device) {
+        String app = String.valueOf((Object) resolved.row().get(InstanceModel.NAME));
+        String serverName = server == null ? "-" : String.valueOf((Object) server.get(HostModel.NAME));
+        DeviceHolder holder = resolved.handler().deviceHolder();
+        if (!type.fromServer()) {
+            throw refused(HohenheimMicrocopy.VIOLATIONS.of("device_not_of_server").withArg("kind", type.words()));
+        }
+        DeviceType.Holding holding = holder == null ? DeviceType.Holding.NONE : type.holding(holder);
+        if (holding == DeviceType.Holding.NONE) {
+            throw refused(HohenheimMicrocopy.VIOLATIONS.of("device_kind_not_held").withArg("app", app)
+                .withArg("kind", type.words()).withArg("why", holder == null
+                    ? HohenheimMicrocopy.INSTANCE_DEVICE.of("holder_none") : holder.words()));
+        }
+        boolean shared = holding == DeviceType.Holding.SHARED;
+        if (type == DeviceType.DEVICE_FILE) {
+            if (!device.startsWith("/dev/") || device.contains("..")) {
+                throw refused(HohenheimMicrocopy.VIOLATIONS.of("device_file_path").withArg("path", device));
+            }
+            return new Given(device, Objects.requireNonNull(holder),
+                new GivenDevice(type, List.of(), null, null, null, device, true));
+        }
+        HostDevices.Reading reading = server == null ? null : HostDevices.storedOf(server);
+        HostDevices.Listed listed = reading == null ? null : reading.find(device);
+        if (listed == null || listed.type() != type) {
+            throw refused(HohenheimMicrocopy.VIOLATIONS.of("device_not_listed").withArg("server", serverName)
+                .withArg("kind", type.words()).withArg("device", device));
+        }
+        // The server's own screen is shared with the containers that use the server's drivers; never given whole.
+        if (listed.held() != null && !(shared && listed.held() == HostDevices.ServerHold.SCREEN)) {
+            throw refused(HohenheimMicrocopy.VIOLATIONS.of("device_held_by_server").withArg("device", listed.model())
+                .withArg("why", HostDevices.notWhole(serverName, listed, reading.apart())));
+        }
+        if (!shared && (type == DeviceType.GPU || type == DeviceType.CARD) && !Boolean.TRUE.equals(reading.apart())) {
+            throw refused(HohenheimMicrocopy.VIOLATIONS.of("device_whole_not_apart").withArg("device", listed.model())
+                .withArg("server", serverName));
+        }
+        // A group leaves the server together or not at all: every other card of its group goes with a whole one, and a
+        // card of its group held whole elsewhere holds this one too.
+        List<String> addresses = new ArrayList<>(listed.addresses());
+        Set<String> together = new HashSet<>(List.of(listed.identity()));
+        if (listed.group() != null) {
+            for (HostDevices.Listed mate : reading.devices()) {
+                if (!mate.identity().equals(listed.identity()) && listed.group().equals(mate.group())) {
+                    together.add(mate.identity());
+                    if (!shared) {
+                        addresses.addAll(mate.addresses());
+                    }
+                }
+            }
+        }
+        // One device, one holder: a whole holding beside any other of the same cards, a shared one beside a whole
+        // one, or the same device twice in one app is refused.
+        int appId = resolved.row().get(InstanceModel.ID);
+        for (Row other : HostDevices.givenRowsOn(List.of(resolved.serverId()))) {
+            Object named = other.get(InstanceDeviceModel.HOST_DEVICE);
+            if (!together.contains(named)) {
+                continue;
+            }
+            Row holderApp = Models.get(InstanceModel.class).findById(other.get(InstanceDeviceModel.INSTANCE_ID));
+            InstanceKindHandler handler = holderApp == null ? null : InstanceKinds.handlerOf(holderApp);
+            DeviceHolder otherHolder = handler == null ? null : handler.deviceHolder();
+            DeviceType otherType = DeviceType.parse(other.get(InstanceDeviceModel.TYPE));
+            boolean otherShared = otherHolder != null && otherType != null
+                && otherType.holding(otherHolder) == DeviceType.Holding.SHARED;
+            boolean twice = appId == other.get(InstanceDeviceModel.INSTANCE_ID) && listed.identity().equals(named);
+            if (!shared || !otherShared || twice) {
+                throw refused(HohenheimMicrocopy.VIOLATIONS.of("device_held_by_app").withArg("device", listed.model())
+                    .withArg("holder", holderApp == null ? "-" : String.valueOf((Object) holderApp.get(
+                        InstanceModel.NAME))));
+            }
+        }
+        return new Given(listed.identity(), Objects.requireNonNull(holder), givenDevice(type, listed.identity(),
+            addresses, listed.path(), shared));
+    }
+
+    /** @return what a driver writes for a row: the identity carries a USB device's ids and a card's first address */
+    private static @NonNull GivenDevice givenDevice(@NonNull DeviceType type, @NonNull String identity,
+                                                    @NonNull List<String> addresses, @Nullable String path,
+                                                    boolean shared) {
+        String[] usb = identity.split(":", 4);
+        return switch (type) {
+            case USB -> new GivenDevice(type, List.of(), usb.length > 1 ? usb[1] : null, usb.length > 2 ? usb[2] : null,
+                usb.length > 3 ? usb[3] : null, null, false);
+            case GPU, CARD -> new GivenDevice(type, addresses.isEmpty()
+                ? List.of(identity.substring(identity.indexOf(':') + 1)) : addresses, null, null, null, null, shared);
+            case DRIVE, DEVICE_FILE -> new GivenDevice(type, List.of(), null, null, null,
+                path != null ? path : identity, shared);
+            case DISK, NIC, CDROM -> throw new IllegalStateException("a " + type.token() + " is no device of a server");
+        };
+    }
+
+    /** @return the refusal of a device in {@code words} */
+    private static @NonNull DomainRefusal refused(@NonNull Microcopy words) {
+        return new DomainRefusal(HohenheimRefusalReason.DEVICE_REFUSED, "device refused", words);
+    }
+
+    /**
+     * The device files a container made by Docker is created with: each device file the app holds, and each shared
+     * graphics card's own files as its server's read named them.
+     *
+     * @return host paths, in the order the rows were given
+     */
+    public static @NonNull List<String> deviceFilesOf(int instanceId) {
+        List<String> files = new ArrayList<>();
+        Row server = null;
+        HostDevices.Reading reading = null;
+        for (Row row : devicesOf(instanceId)) {
+            DeviceType type = DeviceType.parse(row.get(InstanceDeviceModel.TYPE));
+            String identity = row.get(InstanceDeviceModel.HOST_DEVICE);
+            if (type == DeviceType.DEVICE_FILE && identity != null) {
+                files.add(identity);
+            } else if (type == DeviceType.GPU && identity != null) {
+                if (server == null) {
+                    Row app = Models.get(InstanceModel.class).findById(instanceId);
+                    Integer serverId = app == null ? null : app.get(InstanceModel.HOST_ID);
+                    server = serverId == null ? null : Models.get(HostModel.class).findById(serverId);
+                    reading = server == null ? null : HostDevices.storedOf(server);
+                }
+                HostDevices.Listed listed = reading == null ? null : reading.find(identity);
+                if (listed != null) {
+                    files.addAll(listed.files());
+                }
+            }
+        }
+        return files;
+    }
+
+    /**
+     * Refuses the start of an app a device of whose server is gone from it, naming the device and since when; a gone
+     * USB device is optional and starts nothing refused. Asked before any start ({@code requireDeployAdmitted}).
+     *
+     * @throws DomainRefusal {@code device_refused}, naming the device
+     */
+    public static void requirePresent(int instanceId) {
+        Row server = null;
+        HostDevices.Reading reading = null;
+        for (Row row : devicesOf(instanceId)) {
+            DeviceType type = DeviceType.parse(row.get(InstanceDeviceModel.TYPE));
+            String identity = row.get(InstanceDeviceModel.HOST_DEVICE);
+            if (type == null || !type.fromServer() || type.optional() || identity == null) {
+                continue;
+            }
+            if (server == null) {
+                Row app = Models.get(InstanceModel.class).findById(instanceId);
+                Integer serverId = app == null ? null : app.get(InstanceModel.HOST_ID);
+                server = serverId == null ? null : Models.get(HostModel.class).findById(serverId);
+                reading = server == null ? null : HostDevices.storedOf(server);
+            }
+            Instant since = reading == null ? null : reading.gone().get(identity);
+            if (since != null) {
+                Row app = Models.get(InstanceModel.class).findById(instanceId);
+                throw refused(HohenheimMicrocopy.VIOLATIONS.of("device_gone_start").withArg("app",
+                        app == null ? "-" : String.valueOf((Object) app.get(InstanceModel.NAME)))
+                    .withArg("device", HostDevices.rowWords(row, server, reading)));
+            }
+        }
+    }
+
+    /**
+     * @return the words refusing a move of {@code app} to another server while it holds devices of its own, naming
+     *         them; null when it holds none
+     */
+    public static @Nullable Microcopy heldDevicesLoss(@NonNull Row app) {
+        int appId = app.get(InstanceModel.ID);
+        List<Microcopy> held = new ArrayList<>();
+        Row server = null;
+        HostDevices.Reading reading = null;
+        for (Row row : devicesOf(appId)) {
+            DeviceType type = DeviceType.parse(row.get(InstanceDeviceModel.TYPE));
+            if (type == null || !type.fromServer()) {
+                continue;
+            }
+            if (server == null) {
+                Integer serverId = app.get(InstanceModel.HOST_ID);
+                server = serverId == null ? null : Models.get(HostModel.class).findById(serverId);
+                reading = server == null ? null : HostDevices.storedOf(server);
+            }
+            held.add(HostDevices.rowWords(row, server, reading));
+        }
+        if (held.isEmpty()) {
+            return null;
+        }
+        return HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_holds_devices")
+            .withArg("name", String.valueOf((Object) app.get(InstanceModel.NAME)))
+            .withArg("server", server == null ? "-" : String.valueOf((Object) server.get(HostModel.NAME)))
+            .withArg("devices", Microcopy.list(held));
+    }
+
     /** @return whether the instance has install media in a drive (a cdrom row) */
     public static boolean hasInstallMedia(int instanceId) {
         return withInstallMedia(List.of(instanceId)).contains(instanceId);
@@ -287,9 +547,14 @@ public final class InstanceDevices {
             throws IOException {
         List<Row> rows = new ArrayList<>();
         for (NativeSnapshotSupport.ImportedDevice device : devices) {
+            // A device of the server has one holder: the copy, or the app restored as new, starts without it.
+            if (!device.type().keptByCopy()) {
+                continue;
+            }
             Row row = newDevice(instanceId, device.type(), device.name());
             switch (device.type()) {
                 case CDROM -> row.set(InstanceDeviceModel.SOURCE_MEDIA, device.source());
+                case GPU, CARD, USB, DRIVE, DEVICE_FILE -> row.set(InstanceDeviceModel.HOST_DEVICE, device.source());
                 case NIC -> {
                 }
                 case DISK -> {
@@ -330,7 +595,10 @@ public final class InstanceDevices {
      * @throws Violations {@code device_not_found}, {@code device_detach_failed}
      */
     public void detach(int instanceId, @NonNull String name) {
-        Target target = this.target(instanceId);
+        Row given = rowOf(instanceId, name);
+        DeviceType givenType = given == null ? null : DeviceType.parse(given.get(InstanceDeviceModel.TYPE));
+        // A device of the server taken back from a container Docker made leaves it at its next restart: the row alone.
+        Target target = givenType != null && givenType.fromServer() ? this.reach(instanceId) : this.target(instanceId);
         Resolved resolved = target.resolved();
         DeviceAttachSupport support = target.support();
 
@@ -351,7 +619,9 @@ public final class InstanceDevices {
             HohenheimAccess.requireOperatorOperation();
         }
         try {
-            support.removeDevice(resolved.spec(), name, type != null && type.ownsVolume());
+            if (support != null) {
+                support.removeDevice(resolved.spec(), name, type != null && type.ownsVolume());
+            }
         } catch (IOException e) {
             throw Violations.ofForm(HohenheimViolations.instanceRefusalText("device_detach_failed", resolved.row(), e)
                 .withArg("device", name));
@@ -386,13 +656,21 @@ public final class InstanceDevices {
         if (rows.isEmpty()) {
             return;
         }
-        DeviceAttachSupport support = requireSupport(resolved);
+        DeviceAttachSupport support = resolved.runtime() instanceof DeviceAttachSupport attaches ? attaches : null;
         for (Row row : rows) {
             String name = row.get(InstanceDeviceModel.NAME);
+            DeviceType type = DeviceType.require(row.get(InstanceDeviceModel.TYPE));
+            if (support == null) {
+                // A container Docker makes is made with the server's devices it holds (InstanceSpec.deviceFiles).
+                if (type.fromServer()) {
+                    continue;
+                }
+                throw unsupported(resolved);
+            }
             // Exhaustive over the vocabulary, and a token that is no member REFUSES the
             // deploy by name: the old else-branch ensured a NIC for anything it did not
             // recognize, so a mistyped row came back as a network interface.
-            DaemonStep ensure = switch (DeviceType.require(row.get(InstanceDeviceModel.TYPE))) {
+            DaemonStep ensure = switch (type) {
                 case DISK -> () -> {
                     Integer size = row.get(InstanceDeviceModel.SIZE_GB);
                     support.ensureDisk(resolved.spec(), name, size == null ? 1 : size);
@@ -402,9 +680,33 @@ public final class InstanceDevices {
                     String media = row.get(InstanceDeviceModel.SOURCE_MEDIA);
                     support.ensureCdrom(resolved.spec(), name, media == null ? "" : media);
                 };
+                case GPU, CARD, USB, DRIVE, DEVICE_FILE -> () -> support.ensureServerDevice(resolved.spec(), name,
+                    reconciled(resolved, type, Objects.toString(row.get(InstanceDeviceModel.HOST_DEVICE), "")));
             };
             ensure.run();
         }
+    }
+
+    /**
+     * @return what a driver writes for a given row at a start: as the server's read lists the device now, else as the
+     *         row names it (a USB device unplugged is written by its ids, optional)
+     */
+    private static @NonNull GivenDevice reconciled(@NonNull Resolved resolved, @NonNull DeviceType type,
+                                                   @NonNull String identity) {
+        DeviceHolder holder = resolved.handler().deviceHolder();
+        boolean shared = holder != null && type.holding(holder) == DeviceType.Holding.SHARED;
+        Row server = Models.get(HostModel.class).findById(resolved.serverId());
+        HostDevices.Reading reading = server == null ? null : HostDevices.storedOf(server);
+        HostDevices.Listed listed = reading == null ? null : reading.find(identity);
+        List<String> addresses = new ArrayList<>(listed == null ? List.of() : listed.addresses());
+        if (listed != null && !shared && listed.group() != null) {
+            for (HostDevices.Listed mate : reading.devices()) {
+                if (!mate.identity().equals(identity) && listed.group().equals(mate.group())) {
+                    addresses.addAll(mate.addresses());
+                }
+            }
+        }
+        return givenDevice(type, identity, addresses, listed == null ? null : listed.path(), shared);
     }
 
     /** One daemon call a device operation makes. */
@@ -491,7 +793,12 @@ public final class InstanceDevices {
         if (resolved.runtime() instanceof DeviceAttachSupport support) {
             return support;
         }
-        throw HohenheimViolations.instanceRefusal("devices_unsupported", resolved.row(), null);
+        throw unsupported(resolved);
+    }
+
+    /** @return the refusal of a device operation on a runtime that attaches none */
+    private static @NonNull Violations unsupported(@NonNull Resolved resolved) {
+        return HohenheimViolations.instanceRefusal("devices_unsupported", resolved.row(), null);
     }
 
     private static boolean workloadAbsent(@NonNull Resolved resolved) {
@@ -504,8 +811,11 @@ public final class InstanceDevices {
         Models.get(InstanceDeviceModel.class).save(row);
     }
 
-    /** The resolved instance and its device support, once every check a device operation makes first passed. */
-    private record Target(@NonNull Resolved resolved, @NonNull DeviceAttachSupport support) {}
+    /**
+     * The resolved instance and its device support, once every check a device operation makes first passed; no
+     * support for a runtime that is made with its devices (Docker), whose given rows alone change.
+     */
+    private record Target(@NonNull Resolved resolved, @Nullable DeviceAttachSupport support) {}
 
     /**
      * The checks every device operation makes first: config on the instance, an operable record, a runtime that
@@ -518,6 +828,15 @@ public final class InstanceDevices {
         DeviceAttachSupport support = requireSupport(resolved);
         this.instances.leases().requireFence(resolved.serverId());
         return new Target(resolved, support);
+    }
+
+    /** {@link #target} for a device of the server, whose runtime may be one made with its devices. */
+    private @NonNull Target reach(int instanceId) {
+        HohenheimAccess.requireOperationCapability(instanceId, DEVICE_CAPABILITY);
+        Resolved resolved = this.instances.resolve(instanceId);
+        InstanceOperationGuard.requireOperable(resolved.row());
+        this.instances.leases().requireFence(resolved.serverId());
+        return new Target(resolved, resolved.runtime() instanceof DeviceAttachSupport support ? support : null);
     }
 
     private static @NonNull Row newDevice(int instanceId, @NonNull DeviceType type, @NonNull String name) {

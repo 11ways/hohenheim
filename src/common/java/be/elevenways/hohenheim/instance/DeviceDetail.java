@@ -20,7 +20,10 @@ public enum DeviceDetail {
     SIZE_GB(InstanceDeviceModel.SIZE_GB),
 
     /** The ISO volume an install-media drive holds. */
-    SOURCE_MEDIA(InstanceDeviceModel.SOURCE_MEDIA);
+    SOURCE_MEDIA(InstanceDeviceModel.SOURCE_MEDIA),
+
+    /** The device of the server a given row names, as the server's read prints it (a path for a device file). */
+    HOST_DEVICE(InstanceDeviceModel.HOST_DEVICE);
 
     private final Field<?, ?> field;
 

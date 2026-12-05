@@ -322,6 +322,95 @@ final class IncusDeviceLane {
         requireDevicePresent(spec.handle(), deviceName);
     }
 
+    /** What separates a card row's further functions from the row's own device name: {@code gpu--1}. */
+    static final String FUNCTION_SEPARATOR = "--";
+
+    /**
+     * AIDEV-NOTE: a card's functions are ONE row, yet Incus's {@code gpu} device hands a virtual machine only the
+     * first function of its slot (it rebinds the others and leaves them unused), so every further function (a
+     * graphics card's sound output) is a {@code pci} device of its own named {@code <row>--<n>}: written, read back,
+     * taken back and copied as part of its row, never as a row of its own ({@link #importedDevices}).
+     */
+    void ensureServerDevice(@NonNull InstanceSpec spec, @NonNull String deviceName, @NonNull GivenDevice device)
+            throws IOException {
+        Map<String, Map<String, Object>> written = new LinkedHashMap<>();
+        Map<String, Object> main = new LinkedHashMap<>();
+        main.put("type", device.type().incusType());
+        switch (device.type()) {
+            case GPU -> {
+                main.put("gputype", "physical");
+                main.put("pci", device.addresses().getFirst());
+            }
+            case CARD -> main.put("address", device.addresses().getFirst());
+            case USB -> {
+                main.put("vendorid", device.vendorId());
+                main.put("productid", device.productId());
+                if (device.serial() != null && !device.serial().isBlank()) {
+                    main.put("serial", device.serial());
+                }
+                // Optional: the workload starts and runs without it, and gets it back when it is plugged in again.
+                main.put("required", "false");
+            }
+            case DRIVE -> main.put("source", device.path());
+            case DEVICE_FILE -> {
+                main.put("source", device.path());
+                main.put("path", device.path());
+            }
+            case DISK, NIC, CDROM -> throw new IOException("A " + device.type().token() + " is the app's own device,"
+                + " never one of its server's");
+        }
+        written.put(deviceName, main);
+        // A whole card's further functions go with it; a shared graphics card is the server's and stays whole there.
+        if (!device.shared() && (device.type() == DeviceType.GPU || device.type() == DeviceType.CARD)) {
+            for (int index = 1; index < device.addresses().size(); index++) {
+                written.put(deviceName + FUNCTION_SEPARATOR + index,
+                    new LinkedHashMap<>(Map.of("type", "pci", "address", device.addresses().get(index))));
+            }
+        }
+        this.incus.editInstance(spec.handle(), (config, devices) -> {
+            devices.keySet().removeIf(name -> String.valueOf(name).startsWith(deviceName + FUNCTION_SEPARATOR));
+            devices.putAll(written);
+        });
+        for (String name : written.keySet()) {
+            requireDevicePresent(spec.handle(), name);
+        }
+    }
+
+    /**
+     * @return the kind of a device of the server an instance definition holds under {@code name} as
+     *         {@link #ensureServerDevice} writes it, null for any other device and for a card's further function
+     */
+    static @Nullable DeviceType givenTypeOf(@NonNull String name, @NonNull Map<?, ?> device) {
+        if (name.contains(FUNCTION_SEPARATOR)) {
+            return null;
+        }
+        return switch (String.valueOf(device.get("type"))) {
+            case "gpu" -> DeviceType.GPU;
+            case "pci" -> DeviceType.CARD;
+            case "usb" -> DeviceType.USB;
+            case "unix-char" -> DeviceType.DEVICE_FILE;
+            case "disk" -> device.get("path") == null && device.get("pool") == null
+                && device.get("source") instanceof String source && source.startsWith("/") ? DeviceType.DRIVE : null;
+            default -> null;
+        };
+    }
+
+    /**
+     * Takes every device of the server a copy, or a restore as a new app, carried out of its definition (a card's
+     * further functions with it): a device of the server has one holder, and the copy starts without it.
+     */
+    static void dropServerDevices(@NonNull Map<String, Object> devices) {
+        List<String> rows = new ArrayList<>();
+        devices.forEach((name, device) -> {
+            if (device instanceof Map<?, ?> keys && givenTypeOf(name, keys) instanceof DeviceType type
+                    && !type.keptByCopy()) {
+                rows.add(name);
+            }
+        });
+        devices.keySet().removeIf(name -> rows.stream().anyMatch(row -> name.equals(row)
+            || name.startsWith(row + FUNCTION_SEPARATOR)));
+    }
+
     /**
      * The modelled devices of an instance definition, read back by the import: an extra NIC (any NIC but the managed
      * {@link IncusNetworkPolicy#NIC}), install media (the shape {@link #ensureCdrom} writes: a disk with a source
@@ -342,6 +431,10 @@ final class IncusDeviceLane {
                     if (!IncusNetworkPolicy.NIC.equals(name)) {
                         imported.add(new NativeSnapshotSupport.ImportedDevice(name, DeviceType.NIC, null));
                     }
+                } else if (givenTypeOf(name, device) instanceof DeviceType given) {
+                    imported.add(new NativeSnapshotSupport.ImportedDevice(name, given,
+                        given == DeviceType.DRIVE || given == DeviceType.DEVICE_FILE
+                            ? Texts.stringOrNull(device.get("source")) : null));
                 } else if ("disk".equals(device.get("type")) && device.get("path") == null
                         && device.get("source") instanceof String source && !source.isBlank()) {
                     imported.add(new NativeSnapshotSupport.ImportedDevice(name,
@@ -396,8 +489,12 @@ final class IncusDeviceLane {
             instance = null;   // workload gone: only the volume can remain
         }
         if (instance != null && instance.get("devices") instanceof Map<?, ?> devices
-                && devices.get(deviceName) != null) {
-            this.incus.editInstance(spec.handle(), (config, current) -> current.remove(deviceName));
+                && devices.keySet().stream().anyMatch(name -> String.valueOf(name).equals(deviceName)
+                    || String.valueOf(name).startsWith(deviceName + FUNCTION_SEPARATOR))) {
+            // A card row's further functions go with it.
+            this.incus.editInstance(spec.handle(), (config, current) -> current.keySet().removeIf(name ->
+                String.valueOf(name).equals(deviceName)
+                    || String.valueOf(name).startsWith(deviceName + FUNCTION_SEPARATOR)));
         }
         if (hasVolume) {
             deleteVolumes(spec, List.of(deviceName));

@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceQuotaModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.ProjectModel;
+import be.elevenways.hohenheim.server.RecordNames;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.project.ProjectAllowances;
@@ -635,9 +636,9 @@ public final class ProjectAllowanceParts {
             templateIds.addAll(allowance.templates());
             hostIds.addAll(allowance.hosts());
         });
-        Map<Integer, String> templateNames = names(InstanceTemplateModel.class, InstanceTemplateModel.ID,
+        Map<Integer, String> templateNames = RecordNames.byId(InstanceTemplateModel.class, InstanceTemplateModel.ID,
             InstanceTemplateModel.NAME, templateIds);
-        Map<Integer, String> hostNames = names(HostModel.class, HostModel.ID, HostModel.NAME, hostIds);
+        Map<Integer, String> hostNames = RecordNames.byId(HostModel.class, HostModel.ID, HostModel.NAME, hostIds);
         Map<Integer, ProjectAllowances.Offer> offers = ProjectAllowances.offersOf(projects, allowances);
         Map<String, String> buckets = new LinkedHashMap<>();
         for (Row project : projects) {
@@ -714,18 +715,5 @@ public final class ProjectAllowanceParts {
             said.add(names.getOrDefault(id, "#" + id));
         }
         return String.join(", ", said);
-    }
-
-    private static @NonNull Map<Integer, String> names(@NonNull Class<? extends Model> model,
-                                                       @NonNull Field<Integer, ?> id, @NonNull Field<String, ?> name,
-                                                       @NonNull Set<Integer> ids) {
-        Map<Integer, String> names = new LinkedHashMap<>();
-        if (ids.isEmpty()) {
-            return names;
-        }
-        for (Row row : Models.get(model).find().where(id.in(new ArrayList<>(ids))).all()) {
-            names.put(row.get(id), String.valueOf((Object) row.get(name)));
-        }
-        return names;
     }
 }

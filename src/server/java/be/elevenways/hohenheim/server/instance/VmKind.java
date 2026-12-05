@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.app.PutOnlineGroup;
 import be.elevenways.hohenheim.app.PutOnlineReach;
+import be.elevenways.hohenheim.instance.DeviceHolder;
 import be.elevenways.hohenheim.instance.GuestMacAddress;
 import be.elevenways.hohenheim.instance.GuestNetworkMode;
 import be.elevenways.hohenheim.instance.GuestStoragePool;
@@ -256,6 +257,10 @@ public final class VmKind implements InstanceKindHandler {
     /** IncusInstanceRuntime implements DeviceAttachSupport; the Docker driver does not. */
     @Override
     public boolean supportsDevices() { return true; }
+
+    /** Its own drivers: it takes a device of its server whole. */
+    @Override
+    public @NonNull DeviceHolder deviceHolder() { return DeviceHolder.VIRTUAL_MACHINE; }
 
     /** The one kind with firmware to boot an ISO: the driver's ensureCdrom is VM-only. */
     @Override

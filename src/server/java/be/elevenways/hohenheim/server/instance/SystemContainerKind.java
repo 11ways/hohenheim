@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.instance.DeviceHolder;
 import be.elevenways.hohenheim.instance.GuestMacAddress;
 import be.elevenways.hohenheim.instance.GuestNetworkMode;
 import be.elevenways.hohenheim.instance.GuestStoragePool;
@@ -213,6 +214,10 @@ public final class SystemContainerKind implements InstanceKindHandler {
     /** IncusInstanceRuntime implements DeviceAttachSupport; the Docker driver does not. */
     @Override
     public boolean supportsDevices() { return true; }
+
+    /** The server's drivers: it shares the graphics card and takes USB devices and device files. */
+    @Override
+    public @NonNull DeviceHolder deviceHolder() { return DeviceHolder.SYSTEM_CONTAINER; }
 
     /** Its main NIC and its nesting switch reach a running container only by a restart (measured, see NESTING). */
     @Override

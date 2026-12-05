@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.app.PutOnlineGroup;
 import be.elevenways.hohenheim.app.PutOnlineReach;
 import be.elevenways.hohenheim.instance.ConsoleKind;
+import be.elevenways.hohenheim.instance.DeviceHolder;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.instance.StartOrder;
 import be.elevenways.hohenheim.ports.PublishedPort;
@@ -229,6 +230,10 @@ public final class DockerContainerKind implements InstanceKindHandler {
     /** A published container port is exposable through a site's {@code instance} upstream. */
     @Override public boolean supportsSiteUpstream() { return true; }
 
+    /** Made by Docker with the server's device files: a shared graphics card and device files, at its next restart. */
+    @Override
+    public @NonNull DeviceHolder deviceHolder() { return DeviceHolder.PROGRAM_CONTAINER; }
+
     /** A container that publishes ports of its own is a service reached on them; any other is a website. */
     @Override
     public @NonNull PutOnlineReach reachOf(@NonNull Map<String, Object> settings) {
@@ -259,6 +264,7 @@ public final class DockerContainerKind implements InstanceKindHandler {
     public @NonNull InstanceSpec specFor(int instanceId, @NonNull Map<String, Object> settings) {
         return ContainerSettings.spec(instanceId, settings, defaultFootprintMb(settings), HARDENING)
             .binds(InstanceVolumes.declaredMounts(instanceId))
+            .deviceFiles(InstanceDevices.deviceFilesOf(instanceId))
             .publications(publicationsOf(settings))
             .build();
     }

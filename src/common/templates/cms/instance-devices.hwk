@@ -29,8 +29,8 @@
             <h2>{{ t("plural", scope: "instance_device") }}</h2>
             {% if canEdit %}
             <pl-section-header-actions>
-                <pl-button variant="primary" use:Zenit.route={% addDiskTarget %} id="add-disk-link">{{ t("add_disk", scope: "instance_device") }}</pl-button>
-                <pl-button use:Zenit.route={% addNicTarget %} id="add-nic-link">{{ t("add_nic", scope: "instance_device") }}</pl-button>
+                {% if addDiskTarget %}<pl-button variant="primary" use:Zenit.route={% addDiskTarget %} id="add-disk-link">{{ t("add_disk", scope: "instance_device") }}</pl-button>{% /if %}
+                {% if addNicTarget %}<pl-button use:Zenit.route={% addNicTarget %} id="add-nic-link">{{ t("add_nic", scope: "instance_device") }}</pl-button>{% /if %}
             </pl-section-header-actions>
             {% /if %}
         </pl-section-header>

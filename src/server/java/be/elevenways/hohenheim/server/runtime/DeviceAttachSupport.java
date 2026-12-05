@@ -65,6 +65,21 @@ public interface DeviceAttachSupport {
                      @NonNull String mediaVolume) throws IOException;
 
     /**
+     * Ensure a device of the server is given to the workload under {@code deviceName}, read-back verified: a card
+     * with every function {@code device} names, a USB device by its maker, product and serial (optional: the workload
+     * runs without it), a whole drive or a device file by its path on the server.
+     *
+     * AIDEV-NOTE: a default that refuses by name, so a driver that attaches only its own disks and network cards (a
+     * test's in-memory daemon) says it gives none of the server's instead of seeming to.
+     *
+     * @throws IOException when the daemon refuses it, or the workload's flavour cannot hold this kind
+     */
+    default void ensureServerDevice(@NonNull InstanceSpec spec, @NonNull String deviceName,
+                                    @NonNull GivenDevice device) throws IOException {
+        throw new IOException("This server's driver gives no device of the server to '" + spec.handle() + "'");
+    }
+
+    /**
      * Detach one device and delete its backing volume when one exists, VERIFIED:
      * confirmed removed or observed absent, the destroy contract.
      *

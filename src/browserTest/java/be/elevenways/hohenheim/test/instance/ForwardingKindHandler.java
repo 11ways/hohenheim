@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.server.host.StorageNeed;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.app.PutOnlineGroup;
 import be.elevenways.hohenheim.app.PutOnlineReach;
+import be.elevenways.hohenheim.instance.DeviceHolder;
 import be.elevenways.hohenheim.instance.WorkloadIsolation;
 import be.elevenways.hohenheim.server.game.GamePackage;
 import be.elevenways.hohenheim.server.instance.GitSourceLane;
@@ -81,6 +82,7 @@ public abstract class ForwardingKindHandler implements InstanceKindHandler {
     }
 
     @Override public boolean supportsDevices() { return this.real.supportsDevices(); }
+    @Override public @Nullable DeviceHolder deviceHolder() { return this.real.deviceHolder(); }
     @Override public boolean supportsInstallMedia() { return this.real.supportsInstallMedia(); }
     @Override public boolean supportsTemplateCapture() { return this.real.supportsTemplateCapture(); }
 

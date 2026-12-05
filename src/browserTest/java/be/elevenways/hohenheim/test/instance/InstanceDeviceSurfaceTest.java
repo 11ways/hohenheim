@@ -529,10 +529,18 @@ class InstanceDeviceSurfaceTest extends HohenheimTestBase {
         assertThat(missing.body())
             .as("step 4: by name").contains("device_not_found");
 
-        HttpResponse<String> unknownType = apiPost("/api/v1/instances/" + instanceId
+        // A graphics card is a device of the server now, given by an operator (app_device_set, the Devices tab):
+        // this owner's lane refuses it in those words, and a token that is no member stays unknown.
+        HttpResponse<String> serverDevice = apiPost("/api/v1/instances/" + instanceId
             + "/devices", "type=gpu&name=" + NAME_PREFIX + "gpu");
+        assertThat(serverDevice.statusCode())
+            .as("step 4: a device of the server is not this lane's").isEqualTo(422);
+        assertThat(serverDevice.body())
+            .as("step 4: and says who gives it").contains("device_given_by_operator");
+        HttpResponse<String> unknownType = apiPost("/api/v1/instances/" + instanceId
+            + "/devices", "type=fpga&name=" + NAME_PREFIX + "fpga");
         assertThat(unknownType.statusCode())
-            .as("step 4: the device vocabulary is closed at disk and nic").isEqualTo(422);
+            .as("step 4: the device vocabulary stays closed").isEqualTo(422);
         assertThat(unknownType.body())
             .as("step 4: and says which value it rejected")
             .contains("device_type_unknown");

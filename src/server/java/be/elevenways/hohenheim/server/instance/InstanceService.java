@@ -342,6 +342,9 @@ public final class InstanceService {
         // whole variable family and the workload would boot without credentials looking
         // healthy.
         InstanceDatabaseLinks.requireReady(instanceId);
+        // A device of its server the app holds and the server no longer has refuses the start, naming it, before
+        // anything is stopped or made (a gone USB device is optional and refuses nothing).
+        InstanceDevices.requirePresent(instanceId);
     }
 
     /** {@link #deploy(int, DeployTrigger)}'s body, bringing it up as {@code bring} says; the caller holds the lock. */

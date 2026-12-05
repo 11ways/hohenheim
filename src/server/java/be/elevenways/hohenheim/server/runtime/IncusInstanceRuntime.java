@@ -1201,6 +1201,13 @@ public final class IncusInstanceRuntime
         this.devices.ensureCdrom(spec, deviceName, mediaVolume);
     }
 
+    /** A card's further functions are written with it ({@link IncusDeviceLane#ensureServerDevice}). */
+    @Override
+    public void ensureServerDevice(@NonNull InstanceSpec spec, @NonNull String deviceName,
+                                   @NonNull GivenDevice device) throws IOException {
+        this.devices.ensureServerDevice(spec, deviceName, device);
+    }
+
     @Override
     public void removeDevice(@NonNull InstanceSpec spec, @NonNull String deviceName,
                              boolean hasVolume) throws IOException {

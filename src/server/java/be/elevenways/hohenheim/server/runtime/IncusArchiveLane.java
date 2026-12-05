@@ -231,9 +231,12 @@ final class IncusArchiveLane {
             reidentify.apply(config, devices);
             IncusDefinitions.stampNetworkMode(spec, config);
             this.runtime.applyNetworkDevices(spec, devices);
+            // A device of the server the backup's machine held stays with its holder: the new app starts without it.
+            IncusDeviceLane.dropServerDevices(devices);
         });
         this.runtime.verifyIsolated(spec);
-        // Read off the SAME definition the import landed (the edits above touch config and network devices only).
+        // Read off the SAME definition the import landed (the edits above touch config, network devices and the
+        // server's devices only, which the rows never take: DeviceType.keptByCopy).
         return IncusDeviceLane.importedDevices(existing);
     }
 
@@ -543,6 +546,8 @@ final class IncusArchiveLane {
             this.runtime.applyNetworkDevices(spec, definition);
             definition.keySet().removeIf(IncusDefinitions::isBindDevice);
             definition.putAll(IncusDefinitions.bindDevices(spec));
+            // A device of the server the source holds stays its own: the copy starts without it.
+            IncusDeviceLane.dropServerDevices(definition);
         });
         if (this.type == IncusWorkloadType.CONTAINER && this.incus.fileExists(spec.handle(), MACHINE_ID)) {
             this.incus.writeFile(spec.handle(), MACHINE_ID, "", "0444");

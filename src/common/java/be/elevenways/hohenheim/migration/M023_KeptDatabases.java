@@ -66,6 +66,9 @@ import java.util.List;
  * The configuration an app imported from a Proxmox backup carried (lane px-import2, wave C4, 2026-12-05):
  * instances.imported_config, one nullable column (null: no backup configuration), so every stored app stays as it
  * was; down() drops it first.
+ * A device of the server given to an app (lane px-devices, wave P1, 2026-12-05): instance_devices.host_device names
+ * the device a given row holds as the server's read prints it, one nullable column (null: the app's own disk, network
+ * card or install media), so every stored device stays as it was; down() drops it first of all.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -252,10 +255,15 @@ public final class M023_KeptDatabases extends HohenheimMigration {
         // The configuration an app imported from a Proxmox backup carried (lane px-import2, wave C4, 2026-12-05).
         builder.alterTable("instances", table -> table.addColumn("imported_config", ColumnType.TEXT,
             column -> column.nullable(true)));
+        // A device of the server given to an app (lane px-devices, wave P1, 2026-12-05).
+        builder.alterTable("instance_devices", table -> table.addColumn("host_device", ColumnType.STRING,
+            column -> column.nullable(true).maxLength(255)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // A device of the server given to an app (lane px-devices, wave P1, 2026-12-05).
+        builder.alterTable("instance_devices", table -> table.dropColumn("host_device"));
         // The configuration an app imported from a Proxmox backup carried (lane px-import2, wave C4, 2026-12-05).
         builder.alterTable("instances", table -> table.dropColumn("imported_config"));
         // The unit a pool's drives are counted in (lane px-pool3, N6).

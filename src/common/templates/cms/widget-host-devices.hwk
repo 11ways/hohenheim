@@ -1,0 +1,34 @@
+{# A server's devices under its drives (board FO157 screen 1): kind, model, place and who holds each; the one sentence
+   saying it cannot keep a card apart where it cannot. A device the server keeps and no app holds recedes. #}
+{% declare widget: WidgetInstance %}
+{% declare data: DevicesView = null %}
+
+{% if data %}
+<pl-card class="widget hh-overview-card hh-devices">
+    <pl-card-header>
+        <pl-card-title>{{ t("devices_heading", scope: "server_overview") }}</pl-card-title>
+        <pl-card-description>{{ data.lead }}</pl-card-description>
+    </pl-card-header>
+    <pl-card-content>
+        {% if data.apart %}<p id="devices-cannot-apart">{{ data.apart }}</p>{% /if %}
+        <pl-table>
+            <pl-table-header><pl-table-row>
+                <pl-table-head columnWidth="fit">{{ t("devices_device", scope: "server_overview") }}</pl-table-head>
+                <pl-table-head columnWidth="fit">{{ t("devices_model", scope: "server_overview") }}</pl-table-head>
+                <pl-table-head columnWidth="fit">{{ t("devices_place", scope: "server_overview") }}</pl-table-head>
+                <pl-table-head columnWidth="fill">{{ t("devices_held_by", scope: "server_overview") }}</pl-table-head>
+            </pl-table-row></pl-table-header>
+            <pl-table-body>
+                {% each data.devices as device %}
+                <pl-table-row inactive={% device.quiet %}>
+                    <pl-table-cell nowrap={% true %}>{{ device.kind }}</pl-table-cell>
+                    <pl-table-cell nowrap={% true %}>{{ device.model }}</pl-table-cell>
+                    <pl-table-cell nowrap={% true %}>{{ device.place }}</pl-table-cell>
+                    <pl-table-cell>{{ device.holder }}</pl-table-cell>
+                </pl-table-row>
+                {% /each %}
+            </pl-table-body>
+        </pl-table>
+    </pl-card-content>
+</pl-card>
+{% /if %}

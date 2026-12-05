@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
+import be.elevenways.hohenheim.server.host.HostDevices;
 import be.elevenways.hohenheim.server.host.HostDisk;
 import be.elevenways.hohenheim.server.host.HostStorage;
 import be.elevenways.hohenheim.server.host.HostProbe;
@@ -425,6 +426,11 @@ public final class DockerReconciler {
                 // dashboard warns on stay honest without a second per-host probe loop.
                 HostProbe.recordSuccess(serverName, infoOf(client, serverName), HostDisk.measure(serverName),
                     freeNetworksOf(client, serverName), HostStorage.read(serverName));
+                // A server without Incus lists its graphics cards, all of its devices a Docker app can hold.
+                Row server = Models.get(HostModel.class).findByName(serverName);
+                if (server != null) {
+                    HostDevices.observe(server, null);
+                }
             } catch (Exception e) {
                 Blast.log("DOCKER RECONCILE: could not sweep server", serverName, "-", e.getMessage());
                 HostProbe.recordFailure(serverName,

@@ -21,6 +21,7 @@ import be.elevenways.hohenheim.model.InstanceDeviceModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.host.HostDevices;
 import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
@@ -32,6 +33,7 @@ import be.elevenways.zenit.cms.common.panel.PanelRequest;
 import be.elevenways.zenit.cms.common.resource.RecordTab;
 import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.result.ActionResult;
 import be.elevenways.zenit.common.result.RenderTemplateResult;
 import be.elevenways.zenit.common.routing.RouteTarget;
@@ -87,7 +89,8 @@ public final class InstanceDevicesPage implements RecordTab.Rendered<Row> {
     @Override public @NonNull Microcopy lead() { return HohenheimMicrocopy.INSTANCE_DEVICE.of("lead"); }
 
     /**
-     * Kinds whose driver can attach devices only; the tab hides AND 404s for the rest.
+     * Kinds that hold devices only (their own disks and network cards, or devices of their server); the tab hides AND
+     * 404s for the rest.
      *
      * AIDEV-NOTE: the InstanceFramebufferPage shape, for the same reason. Without it a
      * DOCKER instance rendered this tab plus Add-disk and Add-NIC buttons whose every POST
@@ -95,13 +98,21 @@ public final class InstanceDevicesPage implements RecordTab.Rendered<Row> {
      * implement {@code DeviceAttachSupport} and {@code InstanceDevices.requireSupport}
      * refuses before anything else runs. An affordance that can only refuse is worse than
      * an absent one: it reads as a broken product rather than as a tier that does not have
-     * the feature. The predicate is DECLARED on the kind
-     * ({@code InstanceKindHandler.supportsDevices}) rather than spelled as a kind list
-     * here, so a later kind answers for itself.
+     * the feature. The predicates are DECLARED on the kind ({@code supportsDevices} for the tab with its disk and
+     * network card buttons, {@code InstanceKindHandler.deviceHolder} for a kind given devices of its server alone)
+     * rather than spelled as a kind list here, so a later kind answers for itself: a Docker container app shows the
+     * tab once it holds a device of its server, never with those two buttons.
      */
     @Override
     public boolean visibleFor(@NonNull Row record, @NonNull AccessContext access) {
-        return attachesDevices(record);
+        InstanceKindHandler handler = InstanceKinds.handlerOf(record);
+        if (handler == null) {
+            return false;
+        }
+        // A kind given only devices of its server shows the tab once it holds one: until then it has nothing to show
+        // and nothing to add here.
+        return handler.supportsDevices() || handler.deviceHolder() != null
+            && !new InstanceDevices().rowsFor(record.get(InstanceModel.ID)).isEmpty();
     }
 
     /** @return whether the instance's kind attaches disks and NICs, which its backups then carry as data disks */
@@ -123,6 +134,9 @@ public final class InstanceDevicesPage implements RecordTab.Rendered<Row> {
         String panel = request.panelSlug();
 
         List<Row> rows = new InstanceDevices().rowsFor(instanceId);
+        Integer hostId = instance.get(InstanceModel.HOST_ID);
+        Row server = hostId == null ? null : Models.get(HostModel.class).findById(hostId);
+        HostDevices.Reading reading = server == null ? null : HostDevices.storedOf(server);
         List<DeviceDetail> columns = detailColumns(rows);
         List<Map<String, Object>> devices = new ArrayList<>();
         for (Row device : rows) {
@@ -137,7 +151,10 @@ public final class InstanceDevicesPage implements RecordTab.Rendered<Row> {
             entry.put("typeColorSet", colors.colorSet());
             List<String> details = new ArrayList<>();
             for (DeviceDetail detail : columns) {
-                details.add(detailText(type, detail, device, conduit));
+                // A device of the server is said as its server's read says it: its kind, model, server and state.
+                details.add(detail == DeviceDetail.HOST_DEVICE && type != null && type.fromServer()
+                    ? HostDevices.rowWords(device, server, reading).asString(conduit)
+                    : detailText(type, detail, device, conduit));
             }
             entry.put("details", details);
             entry.put("editTarget", CmsRoutes.detail(panel, HohenheimSlugs.INSTANCE_DEVICES,
@@ -163,10 +180,11 @@ public final class InstanceDevicesPage implements RecordTab.Rendered<Row> {
         // AIDEV-NOTE: gated on the SAME boolean the template's {% if %} uses. A declared
         // template variable is serialized into the hydration payload whether or not any
         // element renders it, so an ungated target would publish an editor route to a
-        // viewer who may not edit (the certificates-request leak the site Domains tab hit).
-        vars.put("addDiskTarget", canEdit
+        // A kind given only devices of its server (a container Docker makes) attaches no disk or network card.
+        boolean attaches = attachesDevices(instance);
+        vars.put("addDiskTarget", canEdit && attaches
             ? newDeviceTarget(panel, DeviceType.DISK, instanceId) : null);
-        vars.put("addNicTarget", canEdit
+        vars.put("addNicTarget", canEdit && attaches
             ? newDeviceTarget(panel, DeviceType.NIC, instanceId) : null);
         // Install media is OPERATOR-ONLY and VM-only, one ISO at a time: an empty drive offers the attach (its form
         // the ISO pick of this record's host), a drive holding one offers the detach. Each is drawn exactly where its

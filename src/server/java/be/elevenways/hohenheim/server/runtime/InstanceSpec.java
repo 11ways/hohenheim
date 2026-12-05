@@ -117,6 +117,9 @@ import java.util.Map;
  * @param controllerStarts whether its daemon leaves the guest's start after the daemon's own start to Hohenheim, which
  *                      starts its server's apps in their start order (ServerStarts); a daemon that starts nothing
  *                      itself (Docker: no restart policy is ever set) has nothing to leave
+ * @param deviceFiles   the server's device files a container is made with (a device file, a shared graphics card's
+ *                      own files), host paths in the order its device rows were given; a driver that gives devices
+ *                      after the create (Incus) reads its rows instead and ignores these
  */
 public record InstanceSpec(@NonNull String handle,
                            @NonNull String image,
@@ -148,7 +151,8 @@ public record InstanceSpec(@NonNull String handle,
                            @Nullable String storagePool,
                            @NonNull Map<String, Integer> dataDisksGb,
                            boolean tpm,
-                           boolean controllerStarts) {
+                           boolean controllerStarts,
+                           @NonNull List<String> deviceFiles) {
 
     /**
      * Every collection component is defensively copied, so a caller that keeps mutating the
@@ -168,6 +172,7 @@ public record InstanceSpec(@NonNull String handle,
         ownerLabels = copyOrdered(ownerLabels);
         tmpfs = copyOrdered(tmpfs);
         dataDisksGb = copyOrdered(dataDisksGb);
+        deviceFiles = List.copyOf(deviceFiles);
     }
 
     private static <V> @NonNull Map<String, V> copyOrdered(@NonNull Map<String, V> values) {
@@ -249,6 +254,7 @@ public record InstanceSpec(@NonNull String handle,
         private @NonNull Map<String, Integer> dataDisksGb = Map.of();
         private boolean tpm;
         private boolean controllerStarts;
+        private @NonNull List<String> deviceFiles = List.of();
 
         private Builder(@NonNull String handle, @NonNull String image,
                         @NonNull ResourceLimits limits,
@@ -410,6 +416,12 @@ public record InstanceSpec(@NonNull String handle,
             return this;
         }
 
+        /** The server's device files the workload is made with; see the record docblock. */
+        public @NonNull Builder deviceFiles(@NonNull List<String> deviceFiles) {
+            this.deviceFiles = deviceFiles;
+            return this;
+        }
+
         public @NonNull InstanceSpec build() {
             return new InstanceSpec(this.handle, this.image, this.command, this.env,
                 this.volumes, this.binds, this.publications, this.limits, this.hardening,
@@ -417,7 +429,7 @@ public record InstanceSpec(@NonNull String handle,
                 this.imageOrigin, this.secureBoot, this.guestAgent, this.tmpfs,
                 this.healthCheck, this.rootDiskGb, this.networkLimitMbit, this.runUser,
                 this.tty, this.workdir, this.home, this.networkMode, this.macAddress, this.nesting, this.legacyBios,
-                this.storagePool, this.dataDisksGb, this.tpm, this.controllerStarts);
+                this.storagePool, this.dataDisksGb, this.tpm, this.controllerStarts, this.deviceFiles);
         }
     }
 
@@ -449,7 +461,7 @@ public record InstanceSpec(@NonNull String handle,
             this.secureBoot, this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
             this.macAddress, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb, this.tpm,
-            this.controllerStarts);
+            this.controllerStarts, this.deviceFiles);
     }
 
     /** A copy carrying the record's pinned resolved image identity. */
@@ -460,7 +472,7 @@ public record InstanceSpec(@NonNull String handle,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
             this.macAddress, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb, this.tpm,
-            this.controllerStarts);
+            this.controllerStarts, this.deviceFiles);
     }
 
     /** A copy made from this image instead: an image id the daemon holds, which a create never pulls. */
@@ -471,7 +483,7 @@ public record InstanceSpec(@NonNull String handle,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
             this.macAddress, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb, this.tpm,
-            this.controllerStarts);
+            this.controllerStarts, this.deviceFiles);
     }
 
     /**
@@ -485,7 +497,7 @@ public record InstanceSpec(@NonNull String handle,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
             this.macAddress, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb, this.tpm,
-            this.controllerStarts);
+            this.controllerStarts, this.deviceFiles);
     }
 
     /** A copy whose daemon leaves (or no longer leaves) its start to Hohenheim, as its server's start order says. */
@@ -495,7 +507,8 @@ public record InstanceSpec(@NonNull String handle,
             this.cloudInitUserData, this.imageFingerprint, this.imageOrigin, this.secureBoot,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
-            this.macAddress, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb, this.tpm, starts);
+            this.macAddress, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb, this.tpm, starts,
+            this.deviceFiles);
     }
 
     /** A copy made on this pool instead: the spec under which a guest lands on another server's default pool. */
@@ -506,7 +519,7 @@ public record InstanceSpec(@NonNull String handle,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
             this.macAddress, this.nesting, this.legacyBios, pool, this.dataDisksGb, this.tpm,
-            this.controllerStarts);
+            this.controllerStarts, this.deviceFiles);
     }
 
     /** A copy holding these data disks: the spec of a restore whose disks were recorded after it was resolved. */
@@ -517,7 +530,7 @@ public record InstanceSpec(@NonNull String handle,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
             this.macAddress, this.nesting, this.legacyBios, this.storagePool, disks, this.tpm,
-            this.controllerStarts);
+            this.controllerStarts, this.deviceFiles);
     }
 
     /**
@@ -532,7 +545,7 @@ public record InstanceSpec(@NonNull String handle,
             this.guestAgent, this.tmpfs, null, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, false, this.workdir, this.home, this.networkMode,
             this.macAddress, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb, this.tpm,
-            this.controllerStarts);
+            this.controllerStarts, this.deviceFiles);
     }
 
     /**
@@ -552,7 +565,7 @@ public record InstanceSpec(@NonNull String handle,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
             null, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb, this.tpm,
-            this.controllerStarts);
+            this.controllerStarts, this.deviceFiles);
     }
 
     private static @NonNull List<PortPublication> listOf(@Nullable PortPublication one) {

@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.GitProviderModel;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceDeviceModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
@@ -18,6 +19,7 @@ import be.elevenways.hohenheim.server.cms.SitePortMoves;
 import be.elevenways.hohenheim.server.cms.SiteRegistrationTokens;
 import be.elevenways.hohenheim.server.game.GameAsk;
 import be.elevenways.hohenheim.server.game.GameAsks;
+import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.tls.CertificateOrderBudget;
 import be.elevenways.hohenheim.site.SitePortsMoved;
 import be.elevenways.hohenheim.source.GitProviderOperations;
@@ -249,6 +251,16 @@ final class HohenheimMcpAnswers {
         String code = RecordCodes.codes(HostModel.MODEL_ID, List.of(String.valueOf(host)), context.access())
             .get(String.valueOf(host));
         return code == null ? response : response.line("host: " + code);
+    }
+
+    /**
+     * A new device's code, and for a device of the server when it reaches the app: at once, at its next start, at its
+     * next restart.
+     */
+    static @NonNull McpResponse deviceMade(@NonNull McpToolContext context, @Nullable Integer key) {
+        McpResponse response = made(context, InstanceDeviceModel.MODEL_ID, key);
+        Microcopy reaches = key == null ? null : InstanceDevices.arrivalOf(key);
+        return reaches == null ? response : response.line("reaches: " + context.access().text(reaches));
     }
 
     /** @return an answer naming a new record by its code and kind ({@code GC3 (git connection)}); empty for none */

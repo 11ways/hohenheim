@@ -92,6 +92,7 @@ public final class HohenheimTemplateIds {
     public static final Identifier WIDGET_JOIN_CODE = Identifier.of("hohenheim", "cms/widget-join-code");
     public static final Identifier WIDGET_REMEMBERED = Identifier.of("hohenheim", "cms/widget-remembered");
     public static final Identifier WIDGET_HOST_DRIVES = Identifier.of("hohenheim", "cms/widget-host-drives");
+    public static final Identifier WIDGET_HOST_DEVICES = Identifier.of("hohenheim", "cms/widget-host-devices");
     /** A linked server's page of the names its master remembers of one kind. */
     public static final Identifier LINKED_SERVER_REMEMBERED =
         Identifier.of("hohenheim", "cms/linked-server-remembered");

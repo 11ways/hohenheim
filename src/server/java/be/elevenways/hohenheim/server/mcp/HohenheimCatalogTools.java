@@ -35,6 +35,7 @@ final class HohenheimCatalogTools {
     private static final String SCRIPT = "script";
     private static final String APPROVED = "approved";
     private static final String FROM_APP = "from_app";
+    private static final String DEVICE = "device";
 
     private HohenheimCatalogTools() {
     }
@@ -53,8 +54,10 @@ final class HohenheimCatalogTools {
         McpHostTool deviceSet = McpCodeTool.builder("app_device_set", HohenheimTools.words("mcp_tool_app_device_set"),
                 HohenheimTools.writes())
             .code(HohenheimTools.words("mcp_code_app_device_set"))
-            .creates(CatalogRecordWrites.DEVICES.create(), null, List.of(CatalogRecordWrites.APP,
-                CatalogRecordWrites.KIND, InstanceDeviceModel.NAME.getInputName()),
+            // A device of the server is named as the server's read prints it, or by its path.
+            .argument(InstanceDeviceModel.HOST_DEVICE.getInputName(), DEVICE)
+            .creates(CatalogRecordWrites.DEVICES.create(), HohenheimMcpAnswers::deviceMade,
+                List.of(CatalogRecordWrites.APP, CatalogRecordWrites.KIND, InstanceDeviceModel.NAME.getInputName()),
                 HohenheimTools.words("device_thing"))
             .route(CatalogRecordWrites.DEVICES.change(), HohenheimMcpAnswers::changed)
             .build();

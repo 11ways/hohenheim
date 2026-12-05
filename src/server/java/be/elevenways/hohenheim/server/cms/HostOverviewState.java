@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HostTrustLane;
 import be.elevenways.hohenheim.WorkloadTier;
 import be.elevenways.hohenheim.HohenheimWidgets;
+import be.elevenways.hohenheim.host.DevicesView;
 import be.elevenways.hohenheim.host.DriveView;
 import be.elevenways.hohenheim.host.DrivesView;
 import be.elevenways.hohenheim.host.HostCapacityView;
@@ -21,6 +22,7 @@ import be.elevenways.hohenheim.host.WorkloadView;
 import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.host.DiskSpace;
+import be.elevenways.hohenheim.server.host.HostDevices;
 import be.elevenways.hohenheim.server.host.HostDisk;
 import be.elevenways.hohenheim.server.host.HostDrives;
 import be.elevenways.hohenheim.server.host.StorageHealth;
@@ -246,6 +248,12 @@ public final class HostOverviewState {
         if (!drives.isEmpty()) {
             bands.add(band(new WidgetTree(List.of(new WidgetInstance(HohenheimWidgets.HOST_DRIVES.id(), Map.of())
                 .withData(drivesView(server, drives, locales, resolver))))));
+        }
+        // Its devices under its drives, each with its one holder (board FO157 screen 1); one never read draws none.
+        DevicesView devices = HostDevices.view(server, locales, resolver);
+        if (devices != null) {
+            bands.add(band(new WidgetTree(List.of(new WidgetInstance(HohenheimWidgets.HOST_DEVICES.id(), Map.of())
+                .withData(devices)))));
         }
 
         List<TrustLaneView> lanes = trustLanes(server);
