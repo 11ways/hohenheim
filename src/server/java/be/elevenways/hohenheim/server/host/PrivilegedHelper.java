@@ -391,6 +391,12 @@ public final class PrivilegedHelper {
      * Asks the helper of the server a shell reaches for its version, and whether sudo lets this controller run it: a
      * helper sudo refuses answers with the version its file declares, read without it.
      *
+     * AIDEV-NOTE: a granted helper that does not answer {@link Verb#HELPER_VERSION} (its call failed, or it predates the
+     * verb) is read from the {@code HELPER_VERSION} its file declares, as the ungranted one is. Only a file this
+     * controller reads that declares none reads as version 1. A file it cannot read is no version: sed's complaint
+     * reaches the answer (HostShell merges stderr into the text), which then matches nothing, so this throws "did not
+     * say" and the server keeps its last answer; the page never says an older number than the one installed.
+     *
      * @return null for a root shell, which needs no helper and says nothing of one
      * @throws IllegalStateException when the server gave no answer: an unreachable server is no missing helper
      */
@@ -399,10 +405,10 @@ public final class PrivilegedHelper {
             return null;
         }
         String helper = HostShell.quote(PATH);
+        String declared = "sed -n 's/^HELPER_VERSION=\\([0-9]*\\)$/\\1/p' " + helper + " | head -n 1";
         HostShell.Result result = shell.run("if [ -x " + helper + " ]; then if sudo -n -l " + helper
             + " >/dev/null 2>&1; then echo \"$(sudo -n " + helper + " " + Verb.HELPER_VERSION.token()
-            + " 2>/dev/null || echo 1) 1\"; else echo \"$(sed -n 's/^HELPER_VERSION=\\([0-9]*\\)$/\\1/p' " + helper
-            + " | head -n 1) 0\"; fi; else echo '0 1'; fi");
+            + " 2>/dev/null || " + declared + ") 1\"; else echo \"$(" + declared + ") 0\"; fi; else echo '0 1'; fi");
         String answer = result.text().trim();
         if (!result.ok() || !answer.matches("(\\d{1,6})? ?[01]")) {
             throw new IllegalStateException("the server did not say which helper it has: " + answer);

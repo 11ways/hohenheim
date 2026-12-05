@@ -219,10 +219,13 @@ public final class InstanceOperationHandlers {
             .availability(Availability.keyed((Row instance) -> instance.get(InstanceModel.ID),
                 InstanceOperationHandlers::deployRefusals))
             .handle(call -> {
+                InstanceService.Deployed[] deployed = new InstanceService.Deployed[1];
                 DeployFailure.inRun(call, call.subject(),
-                    () -> new InstanceService().reportingTo(call.progress())
-                        .deploy(instanceId(call), triggerOf(call.surface())));
-                call.reportStepDone(HohenheimMicrocopy.DEPLOYMENTS.of("deploy_done"));
+                    () -> deployed[0] = new InstanceService().reportingTo(call.progress())
+                        .deployTelling(instanceId(call), triggerOf(call.surface())));
+                // A deploy that changed nothing says so and why, never "Deployed" (S1).
+                Microcopy unchanged = deployed[0] == null ? null : deployed[0].unchanged();
+                call.reportStepDone(unchanged != null ? unchanged : HohenheimMicrocopy.DEPLOYMENTS.of("deploy_done"));
                 return null;
             });
         // One ISO per machine through its record: a drive that holds one is emptied (the detach) before another goes in.

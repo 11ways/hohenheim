@@ -66,9 +66,12 @@ public class ReapIncusControllers extends ScheduledTask {
                               @NonNull List<String> errors) {
     }
 
+    /** The task's catalog id: the Incus servers' heartbeat ({@link ServerHeartbeats}). */
+    public static final Identifier ID = HohenheimIds.id("reap_incus_controllers");
+
     @Override
     public @NonNull Identifier id() {
-        return HohenheimIds.id("reap_incus_controllers");
+        return ID;
     }
 
     @Override
@@ -84,11 +87,12 @@ public class ReapIncusControllers extends ScheduledTask {
     @Override
     public @NonNull List<ScheduleDeclaration> schedules() {
         // Every 15 minutes: the cadence is what keeps our own stamp inside
-        // ControllerPresence.REFRESH_AFTER (30 minutes) with a missed run to spare. Boot
-        // included -- a controller that was down must re-announce itself before it is
-        // judged, not on the hour.
+        // ControllerPresence.REFRESH_AFTER (30 minutes) with a missed run to spare. A controller that was down
+        // re-announces itself before it is judged, not on the hour: its first run after a start is asked by the boot
+        // once its recovery settled (ServerMain's "first heartbeat" step), never as a boot fire, which ran before that
+        // recovery: this sweep is the Incus servers' heartbeat, and a heartbeat settles their disk pools (S2).
         return HohenheimRoles.schedulesWhen(
-            List.of(ScheduleDeclaration.bootAndCron("*/15 * * * *")),
+            List.of(ScheduleDeclaration.fallback("*/15 * * * *")),
             HohenheimRoles.Role.INSTANCES);
     }
 

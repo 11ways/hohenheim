@@ -25,9 +25,12 @@ import java.util.Map;
  */
 public class ReconcileDockerResources extends ScheduledTask {
 
+    /** The task's catalog id: the Docker servers' heartbeat ({@link ServerHeartbeats}). */
+    public static final Identifier ID = HohenheimIds.id("reconcile_docker_resources");
+
     @Override
     public @NonNull Identifier id() {
-        return HohenheimIds.id("reconcile_docker_resources");
+        return ID;
     }
 
     @Override
@@ -42,9 +45,11 @@ public class ReconcileDockerResources extends ScheduledTask {
 
     @Override
     public @NonNull List<ScheduleDeclaration> schedules() {
-        // Hourly (not boot-and-cron: a boot sweep would hit every inventoried
-        // daemon on every start, tests included). The sweep is a handful of list
-        // calls per daemon. Gated on every role that runs containers it attributes.
+        // Hourly. This sweep is the Docker servers' heartbeat, which reads their storage, drives and programs; its
+        // first
+        // run after a start is asked by the boot once its recovery settled (ServerMain's "first heartbeat" step), never
+        // as a boot fire: a boot fire runs before that recovery (S2), see ServerHeartbeats. The sweep is a handful of
+        // list calls per daemon. Gated on every role that runs containers it attributes.
         return HohenheimRoles.schedulesWhen(
             List.of(ScheduleDeclaration.fallback("41 * * * *")),
             HohenheimRoles.Role.STACKS, HohenheimRoles.Role.DATABASES, HohenheimRoles.Role.PROXY,

@@ -34,7 +34,9 @@ import be.elevenways.hohenheim.server.spamservice.SpamserviceApp;
 import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
 import be.elevenways.hohenheim.server.stack.StackInstances;
 import be.elevenways.hohenheim.server.stack.StackRuntime;
+import be.elevenways.hohenheim.server.task.ServerHeartbeats;
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
+import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
@@ -45,7 +47,9 @@ import be.elevenways.zenit.server.task.TaskRuntime;
 import be.elevenways.zenit.server.task.TaskService;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * Server entry point for Hohenheim: {@code ServerZenitRuntime.run} over {@link HohenheimHost}, then {@link #bootSteps};
@@ -63,9 +67,24 @@ public class ServerMain {
     /**
      * The boot's recovery sweeps: a runtime member, so the runtime's stop lets a sweep still writing its settle
      * finish before the datasource closes.
+     *
+     * AIDEV-NOTE: once the runtime's stop ended its pools (ServerZenitRuntime.cleanup stops the runtime pools BEFORE it
+     * closes the owned resources, where this class's stop steps wait for {@link #STEPS}), {@code BOOT_RECOVERY.get()}
+     * throws IllegalStateException ("JobRunner group ... is stopped", JobRunnerGroup.Member.get):
+     * a boot step still holding {@link #STEPS} then submits to a stopped pool and throws. {@link HostStep#start} logs
+     * that as the step's failure, and the next step is not started because the runtime is no longer ready.
      */
     private static final JobRunnerGroup.Member BOOT_RECOVERY =
         RuntimeJobs.GROUP.member("hohenheim-boot-recovery", JobRunnerGroup.StopMode.DRAIN);
+
+    /** The recovery sweeps this boot queued and their ends: the first heartbeat waits for all of them. */
+    private static final List<CompletableFuture<Void>> RECOVERING = new ArrayList<>();
+
+    /**
+     * Held by each boot step while it starts and by the stop while its steps run: a stop waits for the step starting,
+     * and no step starts once the stop began.
+     */
+    private static final Object STEPS = new Object();
 
     public static void main(String[] args) {
         // THE process entry point declares the system identity: the command lines, the boot
@@ -74,14 +93,43 @@ public class ServerMain {
         ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.BOOT, () -> start(args));
     }
 
+    /** Boots the runtime, then starts the boot steps ({@link #startSteps}). */
     private static void start(String[] args) {
         if (ServerZenitRuntime.run(args, HostConsole.SYSTEM, new HohenheimHost())) {
-            bootSteps().forEach(HostStep::start);
+            startSteps(bootSteps());
         }
     }
 
     /**
-     * What Hohenheim starts once HTTP accepts, in order; a step that throws ends the boot thread as it always did.
+     * Starts the steps one by one while the runtime is ready; a step that fails is logged and the next one still
+     * starts, as a stop's steps do.
+     *
+     * AIDEV-NOTE: a stop can come while the steps start (a deploy's restart a minute into the boot, Starfleet
+     * 2026-12-04 17:08): its steps ran, the datasource closed, and the boot thread went on to start DNS (whose
+     * secondary replication threw "has no datasource") and SFTP. The steps start under {@link #STEPS}, each only while
+     * {@link ServerZenitRuntime#isReady}, and the stop's steps run under it too, registered first of all. So no step
+     * may wait on anything slow (a stop waits for it): the privileged helper's ask, two shell calls of up to 20 s, is
+     * no step but the first heartbeat's work (S2).
+     */
+    static void startSteps(@NonNull List<HostStep> steps) {
+        synchronized (RECOVERING) {
+            RECOVERING.clear();
+        }
+        for (HostStep step : steps) {
+            synchronized (STEPS) {
+                if (!ServerZenitRuntime.isReady()) {
+                    Blast.log("HOHENHEIM: the server is stopping; boot step", step.name(), "and those after it not"
+                        + " started");
+                    return;
+                }
+                step.start();
+            }
+        }
+    }
+
+    /**
+     * What Hohenheim starts once HTTP accepts, in order; a step that throws is logged and the next one starts
+     * ({@link HostStep#start}).
      *
      * The secret-normalization hooks (the site enable invariant, dyndns token hashing) are no step here: they install
      * via the discovered HohenheimWriteHooks ZenitModule at the MODULES stage, BEFORE the HTTP server binds. (Dyndns
@@ -89,13 +137,13 @@ public class ServerMain {
      */
     static @NonNull List<HostStep> bootSteps() {
         return List.of(
+            // First: the stop is registered before any step starts, so a stop during the boot waits for the step
+            // starting and stops what started (start's doc).
+            HostStep.always("shutdown registration", ServerMain::registerShutdown),
             // Stacks: prove the Docker daemon is reachable, loudly, before anything
             // trusts it (a missing socket used to degrade completely silently); a
             // node without the stacks role never constructs a DockerClient here.
             HostStep.always("docker probe", DockerHealth::probeAtBoot),
-            // Whether this machine's privileged helper does what this jar asks of it: a deploy swaps the jar and never
-            // the helper, so the server's page and the attention list say a missing or older one from the start.
-            HostStep.always("privileged helper", PrivilegedHelperCheck::askLocal),
             HostStep.on(HohenheimRoles.Role.STACKS, "stack recovery",
                 "stack runtime not started, interrupted-deploy sweep skipped", ServerMain::recoverStacks),
             HostStep.on(HohenheimRoles.Role.DATABASES, "database adoption",
@@ -106,15 +154,13 @@ public class ServerMain {
             // instance (deploy_in_progress). Settled beside the release recovery but on no role: builds run wherever
             // the deploy funnel runs, and the instance's operation claim (not this process's roles) proves a row dead.
             // Virtual thread: the claim may wait out a rival controller's live build.
-            HostStep.always("build recovery",
-                () -> BOOT_RECOVERY.get().fireAndForget(SandboxedBuilds::recoverInterrupted)),
+            HostStep.always("build recovery", () -> recover(SandboxedBuilds::recoverInterrupted)),
             // A controller killed mid-dump leaves its dump row UPLOADING and possibly a committed artifact; the same
             // process-start fence as the backup settle.
             HostStep.on(HohenheimRoles.Role.DATABASES, "database dump recovery",
-                () -> BOOT_RECOVERY.get().fireAndForget(DatabaseBackups::recoverInterrupted)),
+                () -> recover(DatabaseBackups::recoverInterrupted)),
             HostStep.on(HohenheimRoles.Role.PROXY, "release recovery",
                 "release recovery skipped, no sites are served here", ServerMain::recoverReleases),
-            HostStep.always("shutdown registration", ServerMain::registerShutdown),
             // The spam service it uses: its own app put online for a former child process, then the connection, which
             // retries in the background; never hold HTTP/proxy/DNS startup on its answer.
             HostStep.on(HohenheimRoles.Role.FIREWALL, "spamservice", "spam service connection not booted",
@@ -126,7 +172,10 @@ public class ServerMain {
             // SFTP to app files, when the operator turned it on: the Files tab's third lane, on
             // every node that serves the Files tab. A failure to bind is kept for the dashboard's
             // attention band, never a refused boot.
-            HostStep.always("sftp server", HohenheimSftp::startIfEnabled));
+            HostStep.always("sftp server", HohenheimSftp::startIfEnabled),
+            // The servers' first reading after the start (S1): the helper of this machine asked, then every heartbeat
+            // this node runs, once every recovery queued above ended; it holds up no step and no stop (S2).
+            HostStep.always("first heartbeat", ServerMain::askFirstHeartbeat));
     }
 
     /**
@@ -183,12 +232,12 @@ public class ServerMain {
         // a common reason for the restart -- must never hold the proxy, DNS and
         // security engine off the wire for it. A monitor tick racing the sweep
         // is safe: both serialize on the per-stack worker.
-        BOOT_RECOVERY.get().fireAndForget(() -> StackRuntime.get().resetInterruptedDeploys());
+        recover(() -> StackRuntime.get().resetInterruptedDeploys());
         // The documented migration of the stack lowering onto instances: a stack whose
         // services own no instances is re-deployed under the contract onto its
         // EXISTING volumes, and its pre-lowering containers are retired one by one
         // (only where the daemon still attributes them to that stack). Idempotent.
-        BOOT_RECOVERY.get().fireAndForget(StackInstances::adoptExisting);
+        recover(StackInstances::adoptExisting);
     }
 
     private static void adoptDatabases() {
@@ -200,7 +249,7 @@ public class ServerMain {
         // which its next start demands. First of all, every record a stopped controller
         // left provisioning goes back to the provisioning pool, which adoption leaves alone.
         // Virtual thread: it does live daemon work per record.
-        BOOT_RECOVERY.get().fireAndForget(() -> {
+        recover(() -> {
             new DatabaseService().recoverInterruptedProvisioning();
             DatabaseInstances.adoptExisting();
             new DatabaseService().repairRedisPasswords();
@@ -224,7 +273,7 @@ public class ServerMain {
         // books the destination, a rollback closes the window) with hookless writes, and the
         // reconcile reads migrate_reserved_mb as truth: run concurrently, it could correct a
         // bucket mid-move. Still off the boot thread, like every other daemon-touching settle here.
-        BOOT_RECOVERY.get().fireAndForget(() -> {
+        recover(() -> {
             try {
                 InstanceMigrations.recoverInterrupted();
             } finally {
@@ -237,8 +286,8 @@ public class ServerMain {
         // payload nothing reclaims. Both settles fence on the process start time,
         // so rows written by THIS process (live operations) are never touched.
         // Virtual threads: both do target/daemon I/O.
-        BOOT_RECOVERY.get().fireAndForget(InstanceBackups::recoverInterrupted);
-        BOOT_RECOVERY.get().fireAndForget(() -> new InstanceSnapshots().recoverInterrupted());
+        recover(InstanceBackups::recoverInterrupted);
+        recover(() -> new InstanceSnapshots().recoverInterrupted());
         // A controller killed mid-capture or mid-restore leaves the INSTANCE ROW
         // stamped capturing/restoring, and only the in-process outcome paths clear
         // those -- so the record refused deploy, stop, backup and snapshot forever
@@ -246,11 +295,11 @@ public class ServerMain {
         // above; the capture lane settles from daemon truth, an interrupted restore
         // settles to error because the payload may be half-written. Virtual thread:
         // it asks the daemon per record.
-        BOOT_RECOVERY.get().fireAndForget(InstanceService::recoverInterrupted);
+        recover(InstanceService::recoverInterrupted);
         // A move between servers a stop interrupted: an app leaving here is settled with the server it was going to
         // (landed there: taken out of service here; not: here again), an arrival half landed here is taken back, and
         // the move staging an earlier process left is swept. Asks the master: off the boot thread.
-        BOOT_RECOVERY.get().fireAndForget(AppMoves::recoverInterrupted);
+        recover(AppMoves::recoverInterrupted);
     }
 
     private static void recoverReleases() {
@@ -259,7 +308,7 @@ public class ServerMain {
         // never replaced), a half-flipped switch is completed and a lost drain is
         // finished. Virtual thread for the same reason as the stack sweep: it
         // does live daemon work and must never hold the listeners off the wire.
-        BOOT_RECOVERY.get().fireAndForget(() -> {
+        recover(() -> {
             ArtifactDeploys.recoverInterrupted();
             ReleaseEngine.recoverInterrupted();
             // After the recovery it depends on: what serves is settled, so the containers taking their image from an
@@ -268,6 +317,56 @@ public class ServerMain {
         });
         // Preview lifetimes are one-shot record schedules: a deadline missed
         // while down fires at the framework sweeper's next pass, no boot sweep.
+    }
+
+    /** Queues one recovery sweep of this boot on {@link #BOOT_RECOVERY}; its failure is logged when it ends. */
+    private static void recover(@NonNull Runnable sweep) {
+        CompletableFuture<Void> ended = BOOT_RECOVERY.get().runAsync(sweep);
+        ended.whenComplete((done, failed) -> {
+            if (failed != null) {
+                Blast.log("HOHENHEIM: a boot recovery sweep failed -", failed);
+            }
+        });
+        synchronized (RECOVERING) {
+            RECOVERING.add(ended);
+        }
+    }
+
+    /**
+     * Asks the first heartbeat once every recovery sweep this boot queued ended, on {@link #BOOT_RECOVERY}: the step
+     * itself waits for nothing.
+     *
+     * AIDEV-NOTE: a heartbeat run before that recovery settled reads a server half settled: the Docker reconcile's
+     * ReleaseEngine.dropVanishedKept destroys a kept release whose container the daemon no longer has while
+     * ReleaseEngine.recoverInterrupted has not yet finished the release operation a stop interrupted (a drain or a
+     * switch naming that release), and the storage reading's DiskPools.observe settles an interrupted disk-pool
+     * operation from its journal (finishes or takes it apart) beside the recovery's own daemon and database work. S1
+     * fired the Docker heartbeat at boot, before that recovery; the first run is asked here instead (S2).
+     */
+    private static void askFirstHeartbeat() {
+        CompletableFuture<?>[] sweeps;
+        synchronized (RECOVERING) {
+            sweeps = RECOVERING.toArray(new CompletableFuture<?>[0]);
+        }
+        CompletableFuture.allOf(sweeps).whenComplete((done, failed) -> {
+            try {
+                BOOT_RECOVERY.get().fireAndForget(ServerMain::firstHeartbeat);
+            } catch (IllegalStateException stopped) {
+                Blast.log("HOHENHEIM: the first heartbeat was not asked: the server is stopping");
+            }
+        });
+    }
+
+    /** The servers' first reading after the start: this machine's helper, then every heartbeat this node runs. */
+    private static void firstHeartbeat() {
+        ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.BOOT, () -> {
+            if (!ServerZenitRuntime.isReady()) {
+                Blast.log("HOHENHEIM: the first heartbeat was not asked: the server is stopping");
+                return;
+            }
+            PrivilegedHelperCheck.askLocal();
+            ServerHeartbeats.askAll();
+        });
     }
 
     private static void startProxy() {
@@ -308,7 +407,11 @@ public class ServerMain {
      */
     private static void registerShutdown() {
         ServerZenitRuntime.registerOwnedResource(() -> ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.SHUTDOWN,
-            () -> stopSteps().forEach(HostStep::stop)));
+            () -> {
+                synchronized (STEPS) {
+                    stopSteps().forEach(HostStep::stop);
+                }
+            }));
     }
 
     private static void drainBanWriter() {

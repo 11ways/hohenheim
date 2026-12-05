@@ -30,6 +30,7 @@ import be.elevenways.hohenheim.server.security.TenantNetworkRanges;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.hohenheim.server.stack.StackInstances;
 import be.elevenways.hohenheim.server.stack.StackRuntime;
+import be.elevenways.hohenheim.server.task.IsolationFindings;
 import be.elevenways.hohenheim.server.task.VerifyWorkloadIsolation;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.zenit.common.orm.datasource.Db;
@@ -52,6 +53,7 @@ import java.util.Map;
 import org.junit.jupiter.api.Tag;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The reboot-window sweep against a REAL daemon and a REAL kernel: every Docker tier's
@@ -355,36 +357,73 @@ class VerifyWorkloadIsolationTest {
                 assertThat(isRunning(docker, container))
                     .as("step 3: the stack keeps running").isTrue();
 
+                // 3b. (S1, S2) This server's own stop killed the read (exit 143), then the repair (exit 137): that one
+                //     verdict is dropped and the sweep judges nothing after it, so nothing is contained, no error is
+                //     said and the stack keeps running; the next start's sweep judges. Red before S1: Starfleet cut two
+                //     apps off during a deploy's restart. Step 3 is the same read failing while the server is NOT
+                //     stopping: still a finding.
+                NftRunner kernel = netns.nftRunner();
+                WorkloadNetworkPolicy.overrideForTest(new WorkloadNetworkPolicy(
+                    (args, stdin) -> new NftRunner.Result(143, "", "Terminated"), () -> true));
+                assertThat(VerifyWorkloadIsolation.sweep(() -> true))
+                    .as("step 3b: a read the stop killed judges nothing")
+                    .allSatisfy(cut -> {
+                        assertThat(cut.contained()).isEmpty();
+                        assertThat(cut.errors()).isEmpty();
+                    });
+                WorkloadNetworkPolicy.overrideForTest(new WorkloadNetworkPolicy(
+                    (args, stdin) -> "list".equals(args.get(0)) ? kernel.run(args, stdin)
+                        : new NftRunner.Result(137, "", "Killed"), () -> true));
+                assertThat(VerifyWorkloadIsolation.sweep(() -> true))
+                    .as("step 3b: a repair the stop killed judges nothing")
+                    .allSatisfy(cut -> {
+                        assertThat(cut.contained()).isEmpty();
+                        assertThat(cut.errors()).isEmpty();
+                    });
+                assertThat(isRunning(docker, container))
+                    .as("step 3b: THE ASSERTION, nothing was cut off: the stack keeps running").isTrue();
+
                 // 4. Diverged AND unrepairable: reads answer truthfully (the chains are
-                //    gone), every write is refused. The sweep must STOP the stack.
+                //    gone), every write is refused. The sweep must STOP the stack. (S2) This server's stop begins right
+                //    after the first refusal: the workload it stopped before is said (outcome and published findings),
+                //    and only the link whose refusal came after the stop began is left unjudged.
                 NftRunner real = netns.nftRunner();
                 WorkloadNetworkPolicy.overrideForTest(new WorkloadNetworkPolicy(
                     (args, stdin) -> "list".equals(args.get(0))
                         ? real.run(args, stdin)
                         : new NftRunner.Result(1, "", "injected write failure"),
                     () -> true));
-                VerifyWorkloadIsolation.HostOutcome contained =
-                    VerifyWorkloadIsolation.sweep().get(0);
+                int[] refusals = {0};
+                List<VerifyWorkloadIsolation.HostOutcome> cutAfterOne =
+                    VerifyWorkloadIsolation.sweep(() -> ++refusals[0] > 1);
+                VerifyWorkloadIsolation.HostOutcome contained = cutAfterOne.get(0);
                 assertThat(contained.errors())
                     .as("step 4: the refused repair is on the record")
-                    .anySatisfy(error -> assertThat(error)
+                    .singleElement().satisfies(error -> assertThat(error)
                         .contains("injected write failure"));
                 // There is no bespoke stack containment: the
                 // service's OWN workload network is contained by the INSTANCE lane (which
                 // stops the workload) and the shared stack network is a link, contained
                 // by severing it. Both are named, and the workload really stops.
                 assertThat(contained.contained())
-                    .as("step 4: the stack service's workload was stopped by name")
-                    .anySatisfy(action -> assertThat(action)
+                    .as("step 4: the stack service's workload was stopped by name, before the stop began")
+                    .singleElement().satisfies(action -> assertThat(action)
                         .contains("stopped instance").contains(container));
-                assertThat(contained.contained())
-                    .as("step 4: and the shared stack network was severed by name")
-                    .anySatisfy(action -> assertThat(action)
-                        .contains("severed link network")
-                        .contains(StackInstances.networkHandle(stackName)));
                 assertThat(isRunning(docker, container))
                     .as("step 4: the stack's container is genuinely STOPPED at the daemon")
                     .isFalse();
+                assertThatThrownBy(() -> VerifyWorkloadIsolation.report(cutAfterOne).publish())
+                    .as("step 4: THE ASSERTION, the containment the cut sweep made is published")
+                    .isInstanceOfSatisfying(IsolationFindings.IsolationUnresolved.class, published ->
+                        assertThat(published.findings()).anySatisfy(line -> assertThat(line)
+                            .contains("stopped instance").contains(container)));
+                // 4b. The next sweep, the server not stopping: the link left unjudged is severed by name.
+                VerifyWorkloadIsolation.HostOutcome severed = VerifyWorkloadIsolation.sweep().get(0);
+                assertThat(severed.contained())
+                    .as("step 4b: the shared stack network was severed by name")
+                    .anySatisfy(action -> assertThat(action)
+                        .contains("severed link network")
+                        .contains(StackInstances.networkHandle(stackName)));
             });
         } finally {
             WorkloadNetworkPolicy.overrideForTest(netns != null

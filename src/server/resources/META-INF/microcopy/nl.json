@@ -15400,6 +15400,18 @@
     "text": "Uitgerold",
     "scope": "deployments"
   },
+  "deploy_unchanged": {
+    "text": "Niets veranderd: {$name} draait deze image al met deze instellingen, dus hij is niet herstart",
+    "scope": "deployments"
+  },
+  "deploy_unchanged_commit": {
+    "text": "Niets veranderd: {$name} draait commit {$commit} al met deze instellingen, dus hij is niet herstart",
+    "scope": "deployments"
+  },
+  "deploy_pinned": {
+    "text": "Niets veranderd: {$name} blijft op de release waarnaar hij werd teruggedraaid, die al draait, dus hij is niet herstart; een uitrol waar iemand om vraagt, rolt zijn huidige bron weer uit",
+    "scope": "deployments"
+  },
   "deploy_step": {
     "text": "Uitrollen, achter de gezondheidscontrole waar een release serveert",
     "scope": "deployments"
@@ -18436,8 +18448,9 @@
   "finding_helper_missing": {"text": "Hij heeft geen bevoorrechte helper, dus zijn mappen, momentopnames en firewallwerk lopen alleen via brede sudo-toelatingen of helemaal niet. Installeer hem met: {$command}", "scope": "host_check"},
   "finding_volume_accounting_on": {"text": "Zijn btrfs-volumemap {$root} telt wat elke map bevat, dus een groottelimiet wordt daartegen afgewogen.", "scope": "host_check"},
   "finding_volume_accounting_off": {"text": "Zijn btrfs-volumemap {$root} telt nog niets, dus hoeveel een map bevat is niet bekend en een groottelimiet daaronder wordt geweigerd tot het bekend is. Zet het aan met: {$command}", "scope": "host_check"},
-  "finding_helper_older": {"text": "Zijn bevoorrechte helper is versie {$installed}, ouder dan versie {$needed} die deze Hohenheim ervan vraagt: wat alleen de nieuwere kan, wordt geweigerd tot hij bij is. Werk hem bij met: {$command}", "scope": "host_check"},
+  "finding_helper_older": {"text": "Zijn bevoorrechte helper is versie {$installed}, ouder dan versie {$needed}, de oudste die alles doet wat deze Hohenheim ervan vraagt; het installatieprogramma van deze build brengt versie {$newest}. Wat alleen een nieuwere kan, wordt geweigerd tot hij bij is. Werk hem bij met: {$command}", "scope": "host_check"},
   "finding_helper_ungranted": {"text": "Zijn bevoorrechte helper staat op de server, maar sudo laat deze Hohenheim hem niet uitvoeren: zijn sudoers-toelating ontbreekt, dus wat de helper nodig heeft, wordt geweigerd. Geef de toelating met: {$command}", "scope": "host_check"},
+  "helper_level_reading_again": {"text": "Wordt opnieuw gelezen nu zijn bevoorrechte helper bij is: wat de vorige lezing niet kon zien, staat hier zodra deze lezing klaar is.", "scope": "host_check"},
   "finding_nft_refused": {
     "text": "nftables weigerde een firewallwijziging: {$error}",
     "scope": "host_check"
@@ -22528,6 +22541,7 @@
   "start_running": {"text": "Het draait al", "scope": "instance"},
   "power_not_running": {"text": "Het draait niet", "scope": "instance"},
   "container_made_again": {"text": "Zijn container is opnieuw gemaakt van de image die hij draaide, op de hostpoorten die hij heeft.", "scope": "instance"},
+  "replaced_output_not_kept": {"text": "De laatste uitvoer van zijn oude container kon niet bewaard worden: {$reason}", "scope": "instance"},
   "power_could_not_check": {"text": "Zijn server kon niet gevraagd worden of het draait, dus gold de opgeslagen toestand: er is niets gedaan.", "scope": "instance"},
   "play_page": [{"text": "Speelpagina", "scope": "hohenheim_field"}, {"text": "Opent de app op zijn speelpagina: zijn console, het adres dat spelers typen en zijn live meters. Een spelsjabloon zet dit aan.", "scope": "help"}],
   "save_instance_startup": {"text": "{$actor} wijzigde hoe {$subject} start", "scope": "hohenheim", "target": "happened"},

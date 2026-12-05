@@ -15400,6 +15400,18 @@
     "text": "Deployed",
     "scope": "deployments"
   },
+  "deploy_unchanged": {
+    "text": "Nothing changed: {$name} already runs this image with these settings, so it was not restarted",
+    "scope": "deployments"
+  },
+  "deploy_unchanged_commit": {
+    "text": "Nothing changed: {$name} already runs commit {$commit} with these settings, so it was not restarted",
+    "scope": "deployments"
+  },
+  "deploy_pinned": {
+    "text": "Nothing changed: {$name} stays on the release it was rolled back to, which already runs, so it was not restarted; a deploy a person asks for releases its current source again",
+    "scope": "deployments"
+  },
   "deploy_step": {
     "text": "Deploy, behind the health gate where a release serves",
     "scope": "deployments"
@@ -18436,8 +18448,9 @@
   "finding_helper_missing": {"text": "It has no privileged helper, so its folders, snapshots and firewall work run only through broad sudo grants or not at all. Install it with: {$command}", "scope": "host_check"},
   "finding_volume_accounting_on": {"text": "Its btrfs volume root {$root} counts what each folder holds, so a size limit is judged against it.", "scope": "host_check"},
   "finding_volume_accounting_off": {"text": "Its btrfs volume root {$root} counts nothing yet, so how much a folder holds is not known and a size limit below it would be refused until it is. Switch it on with: {$command}", "scope": "host_check"},
-  "finding_helper_older": {"text": "Its privileged helper is version {$installed}, older than the version {$needed} this Hohenheim asks of it: what only the newer one can do is refused until it is level. Bring it level with: {$command}", "scope": "host_check"},
+  "finding_helper_older": {"text": "Its privileged helper is version {$installed}, older than version {$needed}, the oldest that does all this Hohenheim asks of it; the installer of this build brings version {$newest}. What only a newer one can do is refused until it is level. Bring it level with: {$command}", "scope": "host_check"},
   "finding_helper_ungranted": {"text": "Its privileged helper is installed, but sudo does not let this Hohenheim run it: its sudoers grant is missing, so what needs the helper is refused. Grant it with: {$command}", "scope": "host_check"},
+  "helper_level_reading_again": {"text": "Being read again now that its privileged helper is level: what the last reading could not see shows here once this reading is done.", "scope": "host_check"},
   "finding_nft_refused": {
     "text": "nftables refused a firewall change: {$error}",
     "scope": "host_check"
@@ -22528,6 +22541,7 @@
   "start_running": {"text": "It is running already", "scope": "instance"},
   "power_not_running": {"text": "It is not running", "scope": "instance"},
   "container_made_again": {"text": "Its container was made again from the image it ran, on the host ports it holds.", "scope": "instance"},
+  "replaced_output_not_kept": {"text": "The last output of its old container could not be kept: {$reason}", "scope": "instance"},
   "power_could_not_check": {"text": "Its server could not be asked whether it runs, so its stored state was taken: nothing was done.", "scope": "instance"},
   "play_page": [{"text": "Play page", "scope": "hohenheim_field"}, {"text": "Opens the app on its Play page: its console, the address players type and its live gauges. A game template declares it.", "scope": "help"}],
   "save_instance_startup": {"text": "{$actor} changed how {$subject} starts", "scope": "hohenheim", "target": "happened"},

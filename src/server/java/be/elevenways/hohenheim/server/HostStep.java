@@ -32,14 +32,25 @@ record HostStep(@NonNull String name, HohenheimRoles.@Nullable Role role, @Nulla
         return new HostStep(name, role, skipped, work);
     }
 
-    /** Runs the step of a boot; what it throws ends the boot. */
+    /**
+     * Runs the step of a boot, logging instead of propagating whatever it throws, as {@link #stop} does: the boot
+     * thread goes on to the next step, never out of the boot with an uncaught throw (S2).
+     */
     void start() {
-        if (this.enabled()) {
+        if (!this.enabled()) {
+            if (this.skipped != null) {
+                Blast.slog("hohenheim.role_disabled", Map.of(
+                    "role", this.role.token(),
+                    "skipped", this.skipped));
+            }
+            return;
+        }
+        try {
             this.work.run();
-        } else if (this.skipped != null) {
-            Blast.slog("hohenheim.role_disabled", Map.of(
-                "role", this.role.token(),
-                "skipped", this.skipped));
+        } catch (RuntimeException | Error failed) {
+            Blast.slog("hohenheim.boot_step_failed", Map.of(
+                "step", this.name,
+                "error", String.valueOf(failed)));
         }
     }
 

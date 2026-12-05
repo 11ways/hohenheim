@@ -31,8 +31,6 @@ import be.elevenways.zenit.common.task.ScheduleDeclaration;
 import be.elevenways.zenit.common.task.ScheduledTask;
 import be.elevenways.zenit.common.task.TaskContext;
 import be.elevenways.zenit.common.task.TaskStart;
-import be.elevenways.zenit.server.task.TaskRuntime;
-import be.elevenways.zenit.server.task.TaskService;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -43,6 +41,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 
 /**
  * The reconciler that closes the Docker tiers' reboot window: every policied workload
@@ -159,6 +158,8 @@ public class VerifyWorkloadIsolation extends ScheduledTask {
 
     @Override
     public void executor(TaskContext ctx) {
+        // A sweep this server's own stop cut short still says everything it did before the cut (S2): what it repaired
+        // or cut off is said as always, only the verdict the stop killed is dropped (sweep's note).
         report(sweep()).publish(ctx);
     }
 
@@ -171,16 +172,8 @@ public class VerifyWorkloadIsolation extends ScheduledTask {
      * home) is logged and changes nothing else.
      */
     public static void sweepNow() {
-        TaskService tasks = TaskRuntime.service();
-        if (tasks == null || tasks.isPaused(ID)) {
-            return;
-        }
-        try {
-            if (tasks.startOrJoin(ID.toString(), null) == TaskStart.RUNNING) {
-                Blast.log(SWEEP, "was already running when the public ports changed; its next run applies them");
-            }
-        } catch (RuntimeException refused) {
-            Blast.log(SWEEP, "did not start after the public ports changed -", refused.getMessage());
+        if (OffScheduleRuns.start(ID, "after the public ports changed") == TaskStart.RUNNING) {
+            Blast.log(SWEEP, "was already running when the public ports changed; its next run applies them");
         }
     }
 
@@ -209,6 +202,21 @@ public class VerifyWorkloadIsolation extends ScheduledTask {
 
     /** Sweep every non-Incus host's workloads plus this controller's processes. */
     public static @NonNull List<HostOutcome> sweep() {
+        return sweep(IsolationFindings::serverStopping);
+    }
+
+    /**
+     * {@link #sweep()}, asking {@code stopping} whether this server's own stop has begun each time a kernel read or a
+     * repair fails: one that has drops that one verdict and judges no further workload or host.
+     *
+     * AIDEV-NOTE: a service stop kills the helper a read or a repair runs as (exit 143, 137): that failure is the stop,
+     * not the kernel, and a sweep that judged it cut apps off during a deploy's restart (Starfleet 2026-12-04). A kill
+     * from outside while the server is not stopping stays the finding it always was. Everything the sweep did before
+     * the cut stays in the cut host's outcome and is published (S2): a workload it already cut off is stopped after the
+     * restart too, and only this sweep's findings say why. The cut host is kept among the planned ones, so its
+     * destination accounting stands as it was.
+     */
+    public static @NonNull List<HostOutcome> sweep(@NonNull BooleanSupplier stopping) {
         Map<Integer, List<Expected>> inventory = new LinkedHashMap<>();
         Map<Integer, List<String>> inventoryErrors = new LinkedHashMap<>();
         collectInstances(inventory, inventoryErrors);
@@ -216,14 +224,20 @@ public class VerifyWorkloadIsolation extends ScheduledTask {
 
         List<HostOutcome> outcomes = new ArrayList<>();
         Set<Integer> planned = new HashSet<>();
+        IsolationFindings.StopCut cut = new IsolationFindings.StopCut(stopping);
         for (Integer serverId : allKeys(inventory, inventoryErrors)) {
             Row server = Models.get(HostModel.class).findById(serverId);
             if (server != null && HostModel.isIncus(server)) {
                 continue;   // the Incus tier has its own kernel-truth sweep
             }
-            outcomes.add(sweepHost(serverId,
-                inventory.getOrDefault(serverId, List.of()),
-                inventoryErrors.getOrDefault(serverId, List.of()), planned));
+            outcomes.add(sweepHost(serverId, inventory.getOrDefault(serverId, List.of()),
+                inventoryErrors.getOrDefault(serverId, List.of()), planned, cut));
+            if (cut.happened()) {
+                planned.add(serverId);
+                Blast.log(SWEEP, "stopped judging at", HostModel.nameOf(serverId),
+                    "- this server is stopping; what it did before is said");
+                break;
+            }
         }
         AppDestinations.retain(planned);
         return List.copyOf(outcomes);
@@ -237,10 +251,12 @@ public class VerifyWorkloadIsolation extends ScheduledTask {
      * isolation chains are checked exactly as before and an accounting failure only reaches the dashboard.
      *
      * @param planned grows by the host when its destination plan is published
+     * @param cut     whether this server's own stop cut the sweep short; a host it cut keeps what was done before
      */
     private static @NonNull HostOutcome sweepHost(int serverId, @NonNull List<Expected> expected,
                                                   @NonNull List<String> inventoryErrors,
-                                                  @NonNull Set<Integer> planned) {
+                                                  @NonNull Set<Integer> planned,
+                                                  IsolationFindings.@NonNull StopCut cut) {
         String name = HostModel.nameOf(serverId);
         WorkloadNetworkPolicy policy = WorkloadNetworkPolicy.forHost(name);
         if (!policy.isEnabled()) {
@@ -291,6 +307,9 @@ public class VerifyWorkloadIsolation extends ScheduledTask {
             try {
                 enforcedNow = policy.isEnforced(network, item.egress());
             } catch (IOException unreadable) {
+                if (cut.cuts()) {
+                    break;
+                }
                 // An unreadable kernel is "unverifiable", never "unenforced": nothing
                 // is contained on a host that merely refuses to answer.
                 errors.add(item.workload() + ": kernel unreadable, isolation"
@@ -305,6 +324,9 @@ public class VerifyWorkloadIsolation extends ScheduledTask {
                 policy.apply(network, item.egress());
                 repaired.add(item.workload());
             } catch (IOException unrepairable) {
+                if (cut.cuts()) {
+                    break;
+                }
                 // The declared refusal: observed diverged and unrepairable means the
                 // workload does not stay reachable.
                 errors.add(item.workload() + ": " + unrepairable.getMessage());
@@ -316,11 +338,13 @@ public class VerifyWorkloadIsolation extends ScheduledTask {
                 }
             }
         }
-        try {
-            AppDestinations.reconcile(policy, planner.build());
-            planned.add(serverId);
-        } catch (RuntimeException unplanned) {
-            Blast.log(SWEEP, "could not plan the destination accounting of", name, "-", unplanned.getMessage());
+        if (!cut.happened()) {
+            try {
+                AppDestinations.reconcile(policy, planner.build());
+                planned.add(serverId);
+            } catch (RuntimeException unplanned) {
+                Blast.log(SWEEP, "could not plan the destination accounting of", name, "-", unplanned.getMessage());
+            }
         }
         return new HostOutcome(name, true, List.copyOf(enforced), List.copyOf(repaired),
             List.copyOf(contained), List.copyOf(errors));

@@ -12,6 +12,8 @@ import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostProbe;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.HostStorage;
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.ProgramUses;
 import be.elevenways.hohenheim.server.host.ServerProgram;
 import be.elevenways.hohenheim.server.host.ServerProgramCheck;
@@ -19,6 +21,7 @@ import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.source.GitCheckout;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
@@ -227,6 +230,74 @@ class ServerProgramsJourneyTest {
                     .containsEntry("tpm", true);
                 assertThat(ProgramUses.GUEST_TPM.neededOn(hosts.findById(incusId)))
                     .as("step 8: the server needs swtpm for it").containsExactly(ServerPrograms.SWTPM);
+
+                // 9. (S1, S2) Its privileged helper was older when the last heartbeat read git missing; the helper is
+                //    brought level by hand and git installed. The next read of the server asks the helper again and
+                //    finds it level, and it never reads the programs itself: that is the heartbeat's work (shell
+                //    calls, drives written, a disk pool settled), which a page read must not do (S2).
+                missing.clear();
+                missing.add("git");
+                heartbeat(local);
+                Runnable older = () -> HostPreflight.storeCheck(hosts.findById(localId), PrivilegedHelperCheck.NAME,
+                    PrivilegedHelperCheck.of(new PrivilegedHelper.Standing(1),
+                        PrivilegedHelperCheck.levelCommand(hosts.findById(localId))));
+                older.run();
+                missing.clear();
+                HostShell levelled = new HostShell() {
+                    @Override
+                    public HostShell.Result run(String script, long timeoutSeconds) {
+                        if (script.contains(PrivilegedHelper.Verb.HELPER_VERSION.token())) {
+                            return new HostShell.Result(0, PrivilegedHelper.VERSION + " 1");
+                        }
+                        return local.run(script, timeoutSeconds);
+                    }
+
+                    @Override
+                    public boolean elevated() {
+                        return false;
+                    }
+                };
+                HostShell.SHELLS.install(server -> server != null && Objects.equals(server.get(HostModel.ID), localId)
+                    ? levelled : real.of(server));
+                //    9a. Through the server's registered read: the helper reads level; this served app runs no task
+                //        service, so no heartbeat could be asked and the read promises no fresh reading.
+                Map<String, String> after = McpCalls.readLines(HostModel.MODEL_ID, localId, TenantConduits.operator());
+                assertThat(after.get(PrivilegedHelperCheck.READ_LINE)).as("step 9a: the helper is read level")
+                    .contains("version " + PrivilegedHelper.VERSION).doesNotContain("older");
+                assertThat(after).as("step 9a: no heartbeat to ask here, so no fresh reading is promised")
+                    .doesNotContainKey(PrivilegedHelperCheck.READING_AGAIN_LINE);
+                assertThat(read(localId)).as("step 9a: THE ASSERTION, the read did not read the programs itself")
+                    .anyMatch(line -> line.startsWith("program git: not installed (package git)"));
+                //    9b. Older again, read where a heartbeat can be asked: it asks exactly this server's heartbeat
+                //        once, and says the fresh reading is on its way.
+                older.run();
+                List<Integer> heartbeats = new ArrayList<>();
+                Map<String, List<RecordReadLines.Line>> asking = PrivilegedHelperCheck.readLines(
+                    List.of(String.valueOf(localId)), TenantConduits.operator(), server -> {
+                        heartbeats.add(server.get(HostModel.ID));
+                        return true;
+                    });
+                assertThat(heartbeats).as("step 9b: the heartbeat of this server was asked, once")
+                    .containsExactly(localId);
+                assertThat(asking.get(String.valueOf(localId))).extracting(line -> line.name() + ": " + line.value())
+                    .as("step 9b: the read says the helper is level and the fresh reading is on its way")
+                    .contains(PrivilegedHelperCheck.READING_AGAIN_LINE + ": Being read again now that its"
+                        + " privileged helper is level: what the last reading could not see shows here once this"
+                        + " reading is done.");
+                //    9c. The heartbeat runs (as its task does): git is no longer missing, and the next read asks no
+                //        heartbeat and promises nothing, as the helper's stored check now passes.
+                heartbeat(local);
+                assertThat(read(localId)).as("step 9c: the heartbeat read the programs with the level helper")
+                    .containsExactly("programs: no program it needs or the installer always brings is missing");
+                Map<String, List<RecordReadLines.Line>> settled = PrivilegedHelperCheck.readLines(
+                    List.of(String.valueOf(localId)), TenantConduits.operator(), server -> {
+                        heartbeats.add(server.get(HostModel.ID));
+                        return true;
+                    });
+                assertThat(heartbeats).as("step 9c: no second heartbeat asked").hasSize(1);
+                assertThat(settled.get(String.valueOf(localId))).extracting(RecordReadLines.Line::name)
+                    .as("step 9c: and no fresh reading promised").containsExactly(PrivilegedHelperCheck.READ_LINE);
+                HostPreflight.storeCheck(hosts.findById(localId), PrivilegedHelperCheck.NAME, null);
             } finally {
                 HostShell.SHELLS.restoreInstalled(shellsBefore);
                 if (linked != null) {

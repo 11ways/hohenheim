@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.host;
 
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.protoblast.common.Blast;
@@ -17,6 +18,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 
 /**
  * The host check that says whether a server's privileged helper does what this controller asks of it: asked at start
@@ -90,7 +92,7 @@ public final class PrivilegedHelperCheck {
             ? PreflightFinding.HELPER_MISSING.with("command", command)
             : standing.ungranted() ? PreflightFinding.HELPER_UNGRANTED.with("command", command)
             : PreflightFinding.HELPER_OLDER.with("installed", standing.installed(), "needed", needed,
-                "command", command);
+                "newest", PrivilegedHelper.VERSION, "command", command);
         return HostPreflight.Check.of(NAME, HostPreflight.STATUS_WARN, false, found);
     }
 
@@ -138,13 +140,24 @@ public final class PrivilegedHelperCheck {
         return lacking;
     }
 
-    /** The boot's question: the helper of the controller's own machine. */
+    /**
+     * The boot's question: the helper of the controller's own machine; never throws, a database or shell failure is
+     * logged and the server keeps its last answer.
+     */
     public static void askLocal() {
-        Row local = Models.get(HostModel.class).findById(HostModel.localHostId());
-        if (local != null) {
-            askAndStore(local);
+        try {
+            Row local = Models.get(HostModel.class).findById(HostModel.localHostId());
+            if (local != null) {
+                askAndStore(local);
+            }
+        } catch (RuntimeException unasked) {
+            Blast.log("HOSTS: could not ask the privileged helper of this controller's machine -",
+                unasked.getMessage());
         }
     }
+
+    /** The name of a server read's line saying its storage and programs are being read again. */
+    public static final String READING_AGAIN_LINE = "storage and programs";
 
     /** The name of a server read's line saying what its helper does. */
     public static final String READ_LINE = "privileged helper";
@@ -155,10 +168,20 @@ public final class PrivilegedHelperCheck {
      * ({@code capacity.facts_max_age_hours}, {@link HostPreflight#measuredRecently}), was never asked (F37: the read
      * said the answer of the last start), or did not pass: a helper installed since is read at once, never after the
      * facts' age (R14 P1: the read said "no privileged helper" after its install until admission was run).
-     * @return per server key its line; a root controller's server says nothing of a helper
+     *
+     * AIDEV-NOTE: a helper this ask finds level where the stored check said it was not (an older, missing or ungranted
+     * one; never a server that was never asked) asks {@code askHeartbeat} for that server's heartbeat to run now, and
+     * the read says its storage, drives and programs are being read again: what the last heartbeat read with the older
+     * helper ("not known: the privileged helper ... is missing or too old", no drives, no programs) is not kept past
+     * the next heartbeat (S1, Starfleet 2026-12-04: an hour). The read never reads them itself: that is a heartbeat's
+     * work, shell calls of up to 20 s that write the drives and may settle a disk pool, never a page's (S2).
+     *
+     * @param askHeartbeat asks the heartbeat of a server to run now; whether a run of it is under way
+     * @return per server key its lines; a root controller's server says nothing of a helper
      */
     public static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
-                                                                            @NonNull AccessContext access) {
+                                                                            @NonNull AccessContext access,
+                                                                            @NonNull Predicate<Row> askHeartbeat) {
         List<Integer> ids = new ArrayList<>();
         for (String key : keys) {
             Integer id = RawValues.parsedInt(key);
@@ -173,16 +196,26 @@ public final class PrivilegedHelperCheck {
         for (Row server : Models.get(HostModel.class).find().where(HostModel.ID.in(ids)).all()) {
             Row read = server;
             Instant asked = HostPreflight.storedCheckAt(server, NAME);
-            if (asked == null || !HostPreflight.measuredRecently(asked)
-                    || !HostPreflight.storedPassed(server, NAME)) {
+            boolean wasNotLevel = asked != null && !HostPreflight.storedPassed(server, NAME);
+            boolean readingAgain = false;
+            if (asked == null || wasNotLevel || !HostPreflight.measuredRecently(asked)) {
                 askAndStore(server);
                 Row fresh = Models.get(HostModel.class).findById(server.get(HostModel.ID));
                 read = fresh == null ? server : fresh;
+                readingAgain = wasNotLevel && fresh != null && HostPreflight.storedPassed(fresh, NAME)
+                    && askHeartbeat.test(fresh);
             }
+            List<RecordReadLines.Line> said = new ArrayList<>();
             Microcopy finding = HostPreflight.storedFinding(read, NAME);
             if (finding != null) {
-                lines.put(String.valueOf((Object) server.get(HostModel.ID)),
-                    List.of(new RecordReadLines.Line(READ_LINE, access.text(finding))));
+                said.add(new RecordReadLines.Line(READ_LINE, access.text(finding)));
+            }
+            if (readingAgain) {
+                said.add(new RecordReadLines.Line(READING_AGAIN_LINE,
+                    access.text(HohenheimMicrocopy.HOST_CHECK.of("helper_level_reading_again"))));
+            }
+            if (!said.isEmpty()) {
+                lines.put(String.valueOf((Object) server.get(HostModel.ID)), List.copyOf(said));
             }
         }
         return lines;

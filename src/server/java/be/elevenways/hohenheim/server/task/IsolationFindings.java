@@ -7,6 +7,8 @@ import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.common.task.TaskContext;
+import be.elevenways.zenit.server.ServerLifecycleState;
+import be.elevenways.zenit.server.ServerZenitRuntime;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -14,6 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 
 /**
  * The OPERATOR-REACHABLE half of both isolation sweeps: what they found, published where a
@@ -121,6 +124,43 @@ public final class IsolationFindings {
     /** @return why a host cannot be checked: nothing reads the firewall of the machine its daemon runs on */
     public static @NonNull Microcopy noFirewallLane() {
         return HohenheimMicrocopy.ISOLATION_FINDING.of("no_firewall_lane");
+    }
+
+    /**
+     * @return whether this server's own stop has begun (its runtime drains): a kernel read or a repair that fails now
+     *         was most likely ended by the stop, which kills the helper it runs as, so it is no verdict
+     */
+    public static boolean serverStopping() {
+        return ServerZenitRuntime.getState() == ServerLifecycleState.DRAINING;
+    }
+
+    /**
+     * Whether this server's own stop cut one sweep short: a kernel read or a repair that failed after the stop began
+     * was most likely ended by it, so that one verdict is dropped and no further host is judged, while everything the
+     * sweep did before (a repair, a workload cut off) stays in its outcome and is said as always.
+     */
+    public static final class StopCut {
+
+        private final @NonNull BooleanSupplier stopping;
+        private boolean cut;
+
+        /** @param stopping whether this server's own stop has begun, asked at each failure */
+        public StopCut(@NonNull BooleanSupplier stopping) {
+            this.stopping = stopping;
+        }
+
+        /** @return whether the failure in hand came after this server's stop began: its verdict is dropped */
+        public boolean cuts() {
+            if (this.stopping.getAsBoolean()) {
+                this.cut = true;
+            }
+            return this.cut;
+        }
+
+        /** @return whether a failure cut the sweep short */
+        public boolean happened() {
+            return this.cut;
+        }
     }
 
     /**

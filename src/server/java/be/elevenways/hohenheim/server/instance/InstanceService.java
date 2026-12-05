@@ -245,9 +245,29 @@ public final class InstanceService {
      * permissive classification. The word survives only where the deploy is RECORDED.
      */
     public @NonNull InstanceStatus deploy(int instanceId, @NonNull DeployTrigger trigger) {
+        return deployTelling(instanceId, trigger).status();
+    }
+
+    /**
+     * What one deploy did: the status it left, and why nothing changed when it changed nothing.
+     *
+     * @param unchanged the words saying nothing changed (a release-managed app whose serving release already runs its
+     *                  source and settings, left running); null for a deploy that deployed or started something
+     */
+    public record Deployed(@NonNull InstanceStatus status, @Nullable Microcopy unchanged) {
+    }
+
+    /**
+     * {@link #deploy(int, DeployTrigger)}, answering whether it changed anything: what a deploy run tells its caller.
+     *
+     * AIDEV-NOTE: only a release-managed app can be left as it was: its converge reuses the serving release when the
+     * source and settings are the same (ApplicationReleases.convergeLocked). Every other kind's Deploy makes its
+     * container anew and starts it, the redeploy the person asked for, so it never says "nothing changed" (S1).
+     */
+    public @NonNull Deployed deployTelling(int instanceId, @NonNull DeployTrigger trigger) {
         // Before the claim on purpose: a move starting after this check holds the claim (MoveWork.waitsOut).
         if (MoveWork.waitsOut(liveRow(instanceId), trigger)) {
-            return liveStatus(instanceId);
+            return new Deployed(liveStatus(instanceId), null);
         }
         return operation(instanceId, () -> deployNow(instanceId, trigger, Bring.RENEW));
     }
@@ -275,14 +295,14 @@ public final class InstanceService {
             // An app in a move starts only as that move's step (the landing's first start).
             MoveWork.require(row);
             if (row == null || !WorkspaceBuilds.deploysSource(row)) {
-                return deployNow(instanceId, trigger, Bring.START);
+                return deployNow(instanceId, trigger, Bring.START).status();
             }
             if (!InstanceModel.STATUS_CREATED.equals(row.get(InstanceModel.STATUS))) {
                 admitDeploy(instanceId, trigger, Bring.START);
                 return deployWorkloadNow(instanceId, trigger, null, false, Bring.START);
             }
             try {
-                return deployNow(instanceId, trigger, Bring.START);
+                return deployNow(instanceId, trigger, Bring.START).status();
             } catch (RuntimeException failed) {
                 if (liveStatus(instanceId).state() == ContainerState.RUNNING) {
                     stop(instanceId);
@@ -299,7 +319,7 @@ public final class InstanceService {
      * @throws Violations naming why it did not come back
      */
     public @NonNull InstanceStatus bringUp(int instanceId) {
-        return operation(instanceId, () -> deployNow(instanceId, DeployTrigger.SYSTEM, Bring.START));
+        return operation(instanceId, () -> deployNow(instanceId, DeployTrigger.SYSTEM, Bring.START).status());
     }
 
     /**
@@ -328,7 +348,7 @@ public final class InstanceService {
     }
 
     /** {@link #deploy(int, DeployTrigger)}'s body, bringing it up as {@code bring} says; the caller holds the lock. */
-    private @NonNull InstanceStatus deployNow(int instanceId, @NonNull DeployTrigger trigger, @NonNull Bring bring) {
+    private @NonNull Deployed deployNow(int instanceId, @NonNull DeployTrigger trigger, @NonNull Bring bring) {
         // Above the fold, so all three lanes and every surface -- row action, automation
         // API, schedule chain -- answer the same way.
         admitDeploy(instanceId, trigger, bring);
@@ -341,15 +361,15 @@ public final class InstanceService {
             // A new release refused while the prior one kept serving is a deploy that did not happen: said so,
             // never answered as the status of the release that still serves.
             if (release.refused() != null) throw release.refused();
-            return release.status();
+            return new Deployed(release.status(), release.unchanged());
         }
         // The workspace's own fold, on exactly the same terms: WorkspaceBuilds stays THE
         // mechanism and brings the workload up through deployWorkload below, so this is a
         // branch and never a second deploy path.
         if (WorkspaceBuilds.deploysSource(liveRow(instanceId))) {
-            return new WorkspaceBuilds(this).deploy(instanceId, null, null, trigger).status();
+            return new Deployed(new WorkspaceBuilds(this).deploy(instanceId, null, null, trigger).status(), null);
         }
-        return deployWorkloadNow(instanceId, trigger, null, false, bring);
+        return new Deployed(deployWorkloadNow(instanceId, trigger, null, false, bring), null);
     }
 
     /**

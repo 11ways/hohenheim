@@ -159,8 +159,10 @@ class HostCheckAndAdmitJourneyTest extends HohenheimTestBase {
             PrivilegedHelperCheck.of(new PrivilegedHelper.Standing(1), command));
         Row behind = Models.get(HostModel.class).findById(host.get(HostModel.ID));
         assertThat(say(HostPreflight.storedFinding(behind, PrivilegedHelperCheck.NAME), EN))
-            .as("step 5: THE ASSERTION, the page's finding says it is older and how to bring it level")
-            .contains("version 1, older than the version " + PrivilegedHelper.needed()).contains(command);
+            .as("step 5: THE ASSERTION, the page's finding says it is older, the version this build brings and how to"
+                + " bring it level (S1: it named only the oldest version that would do, never this build's)")
+            .contains("version 1, older than version " + PrivilegedHelper.needed())
+            .contains("the installer of this build brings version " + PrivilegedHelper.VERSION).contains(command);
         String title = "The privileged helper on check-journey does not do what this Hohenheim asks of it";
         assertThat(AttentionCollector.hosts()).as("step 5: and the attention list says so")
             .anySatisfy(item -> assertThat(say(item.title(), EN)).isEqualTo(title));
@@ -191,11 +193,11 @@ class HostCheckAndAdmitJourneyTest extends HohenheimTestBase {
         assertThat(say(PrivilegedHelperCheck.of(new PrivilegedHelper.Standing(PrivilegedHelper.needed() - 1),
                 command).found().words(), EN))
             .as("step 5a: one a verb needs more of is older than what that verb needs")
-            .contains("older than the version " + PrivilegedHelper.needed());
+            .contains("older than version " + PrivilegedHelper.needed());
         assertThat(say(PrivilegedHelperCheck.of(new PrivilegedHelper.Standing(PrivilegedHelper.needed()), command,
                 PrivilegedHelper.AREAS_SINCE).found().words(), EN))
             .as("step 5a: a server keeping folders on further areas needs the areas' helper, and says so")
-            .contains("older than the version " + PrivilegedHelper.AREAS_SINCE);
+            .contains("older than version " + PrivilegedHelper.AREAS_SINCE);
         //     A helper as new as that which was installed again without an area (an installer run by hand without its
         //     --area) is no level helper: said in words with the roots it lost and the command naming them, and the
         //     attention list says it too.

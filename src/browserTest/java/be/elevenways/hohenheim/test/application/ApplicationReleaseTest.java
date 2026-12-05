@@ -165,6 +165,22 @@ class ApplicationReleaseTest {
                 assertThat(daemon.isRunning(FakeDockerDaemon.handleOf(firstId)))
                     .as("step 1: the release container really runs at the daemon").isTrue();
 
+                // 1b. (S1) Deployed again with nothing changed: the release that serves keeps serving, is not started
+                //     again, and the deploy says so in words, naming why: the same image and settings.
+                List<String> actsBefore = daemon.callsFor(FakeDockerDaemon.handleOf(firstId));
+                assertThat(actsBefore).as("step 1b: the first deploy's acts on its release are recorded").isNotEmpty();
+                InstanceService.Deployed again = new InstanceService().deployTelling(applicationId,
+                    DeployTrigger.MANUAL);
+                assertThat(ApplicationReleases.ownedServing(applicationId).get(InstanceModel.ID))
+                    .as("step 1b: the same release serves").isEqualTo(firstId);
+                assertThat(daemon.callsFor(FakeDockerDaemon.handleOf(firstId)))
+                    .as("step 1b: and nothing was done to it: not stopped, made anew or started again")
+                    .isEqualTo(actsBefore);
+                assertThat(again.unchanged()).as("step 1b: THE ASSERTION, the deploy says nothing changed").isNotNull();
+                assertThat(MicrocopyText.say(again.unchanged()))
+                    .isEqualTo("Nothing changed: shop already runs this image with these settings, so it was not"
+                        + " restarted");
+
                 // 2. READINESS: the release published a loopback port and the health gate
                 //    round-tripped against it (the fake really listens).
                 assertThat(first.status().publishedPort())
@@ -324,12 +340,17 @@ class ApplicationReleaseTest {
                     .as("step 4: the host still books one release of the application").isEqualTo(booked);
 
                 // 5. The rollback stands against a plain converge, and a person pressing Deploy lifts it: the
-                //    rejected source is released again instead of the button doing nothing.
-                ApplicationReleases.converge(applicationId, Map.of());
+                //    rejected source is released again instead of the button doing nothing. (S2) The plain converge
+                //    restarts nothing and says so in its own words, never "Deployed".
+                ApplicationReleases.Release pinned = ApplicationReleases.converge(applicationId, Map.of());
                 assertThat(ApplicationReleases.storedSettings(ApplicationReleases.ownedServing(applicationId))
                         .get("image"))
                     .as("step 5: a plain converge keeps the rolled-back release")
                     .isEqualTo(FakeDockerDaemon.digestOf("fake/app:v1"));
+                assertThat(pinned.unchanged()).as("step 5: THE ASSERTION, it says why nothing changed").isNotNull();
+                assertThat(MicrocopyText.say(pinned.unchanged()))
+                    .isEqualTo("Nothing changed: full stays on the release it was rolled back to, which already runs,"
+                        + " so it was not restarted; a deploy a person asks for releases its current source again");
                 ApplicationDeploys.deploy(applicationId, null, null, DeployTrigger.MANUAL);
                 assertThat(ApplicationReleases.storedSettings(ApplicationReleases.ownedServing(applicationId))
                         .get("image"))

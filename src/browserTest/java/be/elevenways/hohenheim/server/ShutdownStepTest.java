@@ -9,7 +9,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
- * The controller's shutdown steps are independent: one that throws is logged and the next
+ * The controller's boot and shutdown steps are independent: one that throws is logged and the next
  * still runs.
  *
  * AIDEV-NOTE: the steps used to share one lambda, so a throwing proxy stop skipped the
@@ -44,17 +44,30 @@ class ShutdownStepTest {
         HostStep.always("after", () -> ran.add("after")).stop();
         assertThat(ran).as("step 3: every step ran, in order")
             .containsExactly("failing", "erroring", "after");
+
+        // 4. (S2) A boot step that throws is contained the same way, so the boot thread goes on to the next step and
+        //    never ends with an uncaught throw: a step still holding the step lock when the stop ended the runtime
+        //    pools submits to a stopped pool, which throws (ServerMain.BOOT_RECOVERY's note).
+        Throwable booted = catchThrowable(() -> HostStep.always("submits to a stopped pool", () -> {
+            ran.add("submits to a stopped pool");
+            throw new IllegalStateException("JobRunner group 'runtime' is stopped: takes no new work");
+        }).start());
+        assertThat(booted).as("step 4: the boot step's failure did not escape it").isNull();
+        HostStep.always("next boot step", () -> ran.add("next boot step")).start();
+        assertThat(ran).as("step 4: and the boot step after it still started")
+            .endsWith("submits to a stopped pool", "next boot step");
     }
 
     @Test
     void theDeclaredOrderIsThePinnedOrder() {
-        // 1. Boot: the recoveries are queued first, the stop is registered before the first managed child can start,
-        //    and the ingress opens last.
+        // 1. Boot: the stop is registered first, so a stop during the boot waits for the step starting and no step
+        //    starts after it (S1, Starfleet 2026-12-04); the recoveries are queued next, the ingress opens after them,
+        //    and the first heartbeat (the helper's ask among it) is asked last, waiting for nothing (S2).
         assertThat(ServerMain.bootSteps()).extracting(HostStep::name)
             .as("step 1: the steps after the boot stages")
-            .containsExactly("docker probe", "privileged helper", "stack recovery", "database adoption",
-                "instance recovery", "build recovery", "database dump recovery", "release recovery",
-                "shutdown registration", "spamservice", "proxy listeners", "dns", "sftp server");
+            .containsExactly("shutdown registration", "docker probe", "stack recovery", "database adoption",
+                "instance recovery", "build recovery", "database dump recovery", "release recovery", "spamservice",
+                "proxy listeners", "dns", "sftp server", "first heartbeat");
 
         // 2. Stop: the ingress first, so no viewer subscribes to the stats streams after it; what it counted is written
         //    next (traffic totals, 4bc90ff59), then what it feeds, then the workers; an open maintenance window ends

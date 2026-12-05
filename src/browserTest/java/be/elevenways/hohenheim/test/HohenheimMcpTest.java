@@ -1162,10 +1162,25 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
                 .doesNotContainPattern("(?m)^Host: ");
             settle("step 6");
             daemon.answerNextOneShot(0, "migrated\n");
+            // (S2) A stop asked the moment the first release's container runs, while the first deploy still holds the
+            // app: what the operator is told, and what the app ends as.
+            List<String> stopAsked = new ArrayList<>();
+            daemon.duringNextStart(() -> {
+                McpHttpSession.Answer stopping = admin.call("power", Map.of("code", shopCode, "action", "stop"));
+                stopAsked.add((stopping.error() ? "refused: " : "done: ") + stopping.text());
+            });
             assertThat(followed(admin, startedRun(admin, "deploy", shopCode, "step 6"), "step 6").text())
                 .as("step 6: the first release serves").contains("status: " + OperationRunStatus.SUCCEEDED
                     .storageKey());
+            assertThat(stopAsked).as("step 6: the stop asked mid-deploy is refused in words naming the deploy")
+                .singleElement().satisfies(said -> assertThat(said).startsWith("refused: ").contains("still running")
+                    .contains("try again when it has finished"));
             Row first = Objects.requireNonNull(ApplicationReleases.ownedServing(shopId), "step 6: one serves");
+            // The application record itself keeps its authored status; what runs is its release.
+            assertThat(List.of(Models.get(InstanceModel.class).findById(shopId).get(InstanceModel.STATUS),
+                    first.get(InstanceModel.STATUS)))
+                .as("step 6: neither the app nor its release ends in error: the release runs")
+                .containsExactly(InstanceModel.STATUS_CREATED, InstanceModel.STATUS_RUNNING);
             // Printed behind a terminal: its escape sequences never reach the answer, which is text.
             daemon.print(FakeDockerDaemon.handleOf(first.get(InstanceModel.ID)),
                 "\u001b[?1049h\u001b[?1h\u001b=\u001b[32mlistening on 8080\u001b[0m\n");
@@ -1179,6 +1194,15 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
                 assertThat(powered.error()).as("step 6: power " + action + ": " + powered.text()).isFalse();
             }
             settle("step 6");
+
+            // 6a. (S2) Its command, where it enters: a quote it never closes is refused in words, and nothing is
+            //     stored (the release engine's copy of it is checked nowhere else and needs no check).
+            McpHttpSession.Answer unclosed = admin.call("app_application_set", Map.of("code", shopCode,
+                "command", "worker --queue 'mail"));
+            assertThat(unclosed.error()).as("step 6a: " + unclosed.text()).isTrue();
+            assertThat(unclosed.text()).as("step 6a: in words").contains("never closes");
+            assertThat(RawValues.map(Models.get(InstanceModel.class).findById(shopId).get(InstanceModel.SETTINGS))
+                .get("command")).as("step 6a: nothing stored").isNull();
 
             // 7. Its next version's pre-deploy command fails: it does not take over from the release serving.
             Row serving = Objects.requireNonNull(ApplicationReleases.ownedServing(shopId), "step 7: one serves");

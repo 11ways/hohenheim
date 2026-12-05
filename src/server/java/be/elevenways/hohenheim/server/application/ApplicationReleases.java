@@ -39,6 +39,7 @@ import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.server.source.SiteSources;
 import be.elevenways.hohenheim.server.util.EnvVars;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.QueryBuilder;
@@ -95,14 +96,29 @@ public final class ApplicationReleases {
     /**
      * The outcome of one convergence pass: the release instance and its live status.
      *
-     * @param refused why the new release never took over while the prior one kept serving (its pre-deploy command or
-     *                its health gate refused it); null when the pass deployed what it was asked to
+     * AIDEV-NOTE: "these settings" in the unchanged words is true because the source fingerprint
+     * (ReleaseEngine.sourceFingerprint) hashes the resolved settings, which carry the app's variables and its attached
+     * databases' injected variables, credentials included (resolvedSettings: InstanceVariables.applyToSettings with
+     * DatabaseEnvInjection.envForInstance), and folds each database link's status and last change; a changed one makes
+     * a new release, never this answer.
+     *
+     * @param refused   why the new release never took over while the prior one kept serving (its pre-deploy command or
+     *                  its health gate refused it); null when the pass deployed what it was asked to
+     * @param unchanged why nothing changed, in words: the release that serves already runs this source with these
+     *                  settings, or a roll back pins the app to the release it runs, and it was left running, never
+     *                  restarted; null for a pass that deployed or started one
      */
-    public record Release(int instanceId, @NonNull InstanceStatus status, @Nullable RuntimeException refused) {
+    public record Release(int instanceId, @NonNull InstanceStatus status, @Nullable RuntimeException refused,
+                          @Nullable Microcopy unchanged) {
 
         /** A pass that deployed what it was asked to. */
         public Release(int instanceId, @NonNull InstanceStatus status) {
-            this(instanceId, status, null);
+            this(instanceId, status, null, null);
+        }
+
+        /** A pass whose new release was refused while the prior one kept serving. */
+        public Release(int instanceId, @NonNull InstanceStatus status, @Nullable RuntimeException refused) {
+            this(instanceId, status, refused, null);
         }
     }
 
@@ -270,7 +286,7 @@ public final class ApplicationReleases {
                         reusableStatus(docker, servingId, storedSettings(serving));
                     if (live != null) {
                         ReleaseEngine.requireHealthy(live, storedSettings(serving), serverId);
-                        return new Release(servingId, live);
+                        return new Release(servingId, live, null, unchangedWords(applicationName, serving));
                     }
                     // The immutable image and encrypted variable snapshot still represent
                     // this source; restarting needs neither a checkout nor a rebuild.
@@ -291,7 +307,9 @@ public final class ApplicationReleases {
                         if (live != null) {
                             ReleaseEngine.requireHealthy(live, storedSettings(serving),
                                 HostModel.canonicalHostId(serving.get(InstanceModel.HOST_ID)));
-                            return new Release(servingId, live);
+                            // Nothing restarted: said in its own words, never "Deployed" (S2).
+                            return new Release(servingId, live, null, HohenheimMicrocopy.DEPLOYMENTS
+                                .of("deploy_pinned").withArg("name", applicationName));
                         }
                     }
                     InstanceStatus restarted = new InstanceService().deploy(servingId);
@@ -892,6 +910,21 @@ public final class ApplicationReleases {
      */
     public static @NonNull String storedCommit(@NonNull Row instance) {
         return instance.get(InstanceModel.SETTINGS) instanceof Map<?, ?> map ? trimmed(map.get("commit_sha")) : "";
+    }
+
+    /** How many characters of a commit the words of an unchanged deploy name, as a short commit reads. */
+    private static final int SHORT_COMMIT = 12;
+
+    /**
+     * @return why a deploy that found {@code serving} already running this source and these settings changed nothing:
+     *         its commit when it names one, else its image
+     */
+    private static @NonNull Microcopy unchangedWords(@NonNull String applicationName, @NonNull Row serving) {
+        String commit = storedCommit(serving);
+        return commit.isEmpty()
+            ? HohenheimMicrocopy.DEPLOYMENTS.of("deploy_unchanged").withArg("name", applicationName)
+            : HohenheimMicrocopy.DEPLOYMENTS.of("deploy_unchanged_commit").withArg("name", applicationName)
+                .withArg("commit", commit.substring(0, Math.min(SHORT_COMMIT, commit.length())));
     }
 
     public static @NonNull Map<String, Object> storedSettings(@NonNull Row instance) {

@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.task;
 
+import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.HostModel;
@@ -96,6 +97,8 @@ public class VerifyIncusIsolation extends ScheduledTask {
 
     @Override
     public void executor(TaskContext ctx) {
+        // A sweep this server's own stop cut short still says everything it did before the cut (S2):
+        // VerifyWorkloadIsolation#sweep's note.
         report(sweep()).publish(ctx);
     }
 
@@ -139,18 +142,29 @@ public class VerifyIncusIsolation extends ScheduledTask {
         }
 
         List<HostOutcome> outcomes = new ArrayList<>();
+        IsolationFindings.StopCut cut = new IsolationFindings.StopCut(IsolationFindings::serverStopping);
         for (Map.Entry<Integer, List<Row>> entry : byServer.entrySet()) {
             Row server = Models.get(HostModel.class).findById(entry.getKey());
             if (server == null || !HostModel.isIncus(server)) {
                 continue;
             }
-            outcomes.add(sweepHost(server, entry.getValue()));
+            outcomes.add(sweepHost(server, entry.getValue(), cut));
+            if (cut.happened()) {
+                Blast.log(SWEEP, "stopped judging at", HostModel.nameOf(entry.getKey()),
+                    "- this server is stopping; what it did before is said");
+                break;
+            }
         }
         return List.copyOf(outcomes);
     }
 
-    private static @NonNull HostOutcome sweepHost(@NonNull Row server,
-                                                  @NonNull List<Row> instances) {
+    /**
+     * @param cut whether this server's own stop cut the sweep short: a kernel read or a repair failing after it began
+     *            drops that verdict and judges no further workload, and what was done before is kept
+     *            ({@link VerifyWorkloadIsolation#sweep}'s note)
+     */
+    private static @NonNull HostOutcome sweepHost(@NonNull Row server, @NonNull List<Row> instances,
+                                                  IsolationFindings.@NonNull StopCut cut) {
         String name = String.valueOf((Object) server.get(HostModel.NAME));
         IncusKernelIsolation isolation;
         try {
@@ -183,6 +197,9 @@ public class VerifyIncusIsolation extends ScheduledTask {
                 // the device, and a workload still unnameable afterwards is stopped.
                 diverged = true;
             } catch (IOException unreadable) {
+                if (cut.cuts()) {
+                    break;
+                }
                 errors.add(handle + ": " + unreadable.getMessage());
                 continue;
             }
@@ -194,6 +211,9 @@ public class VerifyIncusIsolation extends ScheduledTask {
                 isolation.enforce(handle);
                 repaired.add(handle);
             } catch (IOException unrepairable) {
+                if (cut.cuts()) {
+                    break;
+                }
                 // The declared refusal: unisolated and unrepairable means not reachable.
                 errors.add(handle + ": " + unrepairable.getMessage());
                 try {

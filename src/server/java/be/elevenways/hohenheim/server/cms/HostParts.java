@@ -40,6 +40,7 @@ import be.elevenways.protoblast.common.typed.CoreTypes;
 import be.elevenways.zenit.cms.common.action.PanelAction;
 import be.elevenways.zenit.cms.common.panel.NavGroup;
 import be.elevenways.hohenheim.server.incus.IncusTrust;
+import be.elevenways.hohenheim.server.task.ServerHeartbeats;
 import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
 import be.elevenways.zenit.cms.common.resource.DeleteConfirmation;
 import be.elevenways.zenit.cms.common.resource.ListChrome;
@@ -184,14 +185,16 @@ public final class HostParts {
             HostOptions.refresh();
             return 1;
         });
-        // A server's read says what its privileged helper does, asked again when its answer is stale (F37),
-        // its storage areas: kind, what each offers, its room (StorageAreas), and on an Incus server its storage
+        // A server's read says what its privileged helper does, asked again when its answer is stale (F37), and asks
+        // the server's heartbeat to read it again when that helper became level (ServerHeartbeats; the read never reads
+        // it itself), its storage areas: kind, what each offers, its room (StorageAreas), and on an Incus server its
+        // storage
         // pools with their driver and room, read from the daemon now (IncusPools), its drives as the storage sweep
         // last read them (HostDrives), its disk pools as the machine last told them (DiskPools) and the programs its
         // last check did not find (ServerProgramCheck). One registration per model.
         RecordReadLines.register(HostModel.MODEL_ID, HostParts.class, (keys, access) -> {
             Map<String, List<RecordReadLines.Line>> lines = new LinkedHashMap<>(PrivilegedHelperCheck.readLines(keys,
-                access));
+                access, ServerHeartbeats::askNow));
             BinaryOperator<List<RecordReadLines.Line>> both = (helper, more) -> {
                 List<RecordReadLines.Line> joined = new ArrayList<>(helper);
                 joined.addAll(more);
