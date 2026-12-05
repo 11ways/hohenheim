@@ -168,14 +168,15 @@ final class OutsideCells {
         if (unasked != null) {
             return OutsideCell.words(unasked.shortWords(), true);
         }
-        Double millis = row.answerMillis();
-        if (millis != null) {
-            return OutsideCell.words(answerTime(millis), false);
-        }
-        // A thing that reports in answers in no time: its row says when it last reported.
+        // A thing that reports in answers in no time (its asks are counted at 0 ms): its row says when it last
+        // reported instead, as the board's "Reported 02:04".
         Instant reported = outage == null ? null : outage.get(SiteOutageModel.REPORTED_AT);
-        return reported == null ? null : OutsideCell.words(HohenheimMicrocopy.OUTSIDE_CHECK.of("answer_reported")
-            .withArg("at", reported), false);
+        if (reported != null) {
+            return OutsideCell.words(HohenheimMicrocopy.OUTSIDE_CHECK.of("answer_reported").withArg("at", reported),
+                false);
+        }
+        Double millis = row.answerMillis();
+        return millis == null ? null : OutsideCell.words(answerTime(millis), false);
     }
 
     /** @return an answer time in the reader's words ("84 ms") */

@@ -10,10 +10,12 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * THE reasons an ask got no answer, each with its long words (the alert's text), its short words (a list's "Answers
  * in" cell) and the status it is counted under in the asks store.
  *
- * AIDEV-NOTE: a failure is counted as {@code 5RF}: R the reason's digit, F the family's (0 for a kind asked over no
- * family), so every failure lands in the 5xx class and reads back exactly, and none can be a status a web server
- * answers with (those stop at 511). An error page or a wrong status is counted as its reason, its status kept in the
- * outage's detail.
+ * AIDEV-NOTE: a failure is counted as {@code 1RF}+1000: R the reason's digit, F the family's (0 for a kind asked over
+ * no family), four digits no web status can be, so it lands in the asks store's OTHER class and reads back exactly.
+ * Counts stored before 2026-12-05 hold the old {@code 5RF} (510 to 582, in the server error class), which overlapped
+ * real web statuses 510 and 511: both still read back ({@link #ofStatus}) and both classes count as failed, which
+ * holds no answer since a web answer is never counted at 500 or above ({@link #countedAnswer}). An error page or a
+ * wrong status is counted as its reason, its status kept in the outage's detail.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -66,9 +68,15 @@ public enum CheckFailure {
         return this.name().toLowerCase(Locale.ROOT);
     }
 
+    /** The first status of the engine's own failures; below it, every counted status is a web status. */
+    public static final int FIRST_STATUS = 1000;
+
+    /** The first status the failures were counted under before they moved past every web status (5RF). */
+    private static final int LEGACY_FIRST = 500;
+
     /** @return the status this failure over {@code family} (null: none) is counted under */
     public int status(@Nullable CheckFamily family) {
-        return 500 + this.digit * 10 + (family == null ? 0 : family.digit());
+        return FIRST_STATUS + this.digit * 10 + (family == null ? 0 : family.digit());
     }
 
     /**
@@ -114,10 +122,14 @@ public enum CheckFailure {
         return null;
     }
 
-    /** @return the failure a counted status stands for, null for an answer's status */
+    /** @return the failure a counted status stands for, its old 5RF count included; null for an answer's status */
     public static @Nullable CheckFailure ofStatus(int status) {
+        int base = status >= FIRST_STATUS ? FIRST_STATUS : status >= LEGACY_FIRST ? LEGACY_FIRST : -1;
+        if (base < 0) {
+            return null;
+        }
         for (CheckFailure failure : values()) {
-            if (status / 10 == 50 + failure.digit) {
+            if ((status - base) / 10 == failure.digit) {
                 return failure;
             }
         }

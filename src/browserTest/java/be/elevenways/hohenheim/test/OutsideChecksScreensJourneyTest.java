@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.SiteOutageModel;
 import be.elevenways.hohenheim.model.WatchedThingModel;
+import be.elevenways.hohenheim.server.ServerMain;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.notification.SiteOutages;
 import be.elevenways.hohenheim.server.outside.CheckFailure;
@@ -13,6 +14,7 @@ import be.elevenways.hohenheim.server.outside.CheckFamily;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.outside.CheckRounds;
 import be.elevenways.hohenheim.server.outside.CheckTarget;
+import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
@@ -31,6 +33,7 @@ import be.elevenways.zenit.traffic.common.TrafficHit;
 import be.elevenways.zenit.traffic.server.TrafficStore;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
+import com.microsoft.playwright.TimeoutError;
 import org.junit.jupiter.api.Test;
 
 import java.nio.file.Path;
@@ -42,6 +45,7 @@ import java.time.ZoneId;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -81,10 +85,10 @@ class OutsideChecksScreensJourneyTest extends HohenheimTestBase {
             TrafficFixtures.countUnder(cleanUp, "outside-" + tag);
             moveTo(FIRST);
             TrafficStore store = Objects.requireNonNull(HohenheimTraffic.store(HohenheimTraffic.Counted.ASKS));
-            Row site = site("Films " + tag, cleanUp);
-            Row films = domain(site, "films-" + tag + ".example.be");
-            Row down = domain(site, "down-" + tag + ".example.be");
-            Row six = domain(site, "six-" + tag + ".example.be");
+            Row site = site("Jellyfin", cleanUp);
+            Row films = domain(site, "films.example.be");
+            Row down = domain(site, "down.example.be");
+            Row six = domain(site, "six.example.be");
             String filmsKey = key(films);
 
             // The rounds: ten a day from 20-12-2026, one failed on 09-01 and two on 02-03; one an hour from 13-03 16:30
@@ -126,7 +130,7 @@ class OutsideChecksScreensJourneyTest extends HohenheimTestBase {
             outage(cleanUp, closed(site, null, insideFrom, insideFrom.plusSeconds(8 * 60 + 2)));
 
             // 1. The list says who asks (this server is linked to no other) and adds its three columns.
-            String list = "/admin/domains" + listQuery("hostname contains \"" + tag + "\"");
+            String list = "/admin/domains" + listQuery("hostname contains \".example.be\"");
             String html = httpGet(list, session).body();
             assertThat(html).as("step 1: the single server's sentence above the rows")
                 .contains("Nothing asks these addresses from outside: this server is linked to no other.");
@@ -170,10 +174,10 @@ class OutsideChecksScreensJourneyTest extends HohenheimTestBase {
 
             // 3. A page of six addresses costs the statements and the files of a page of one.
             for (int i = 0; i < 3; i++) {
-                Row more = domain(site, "more" + i + "-" + tag + ".example.be");
+                Row more = domain(site, "extra" + i + ".example.be");
                 count(store, key(more), END.minusMinutes(1), 200, 40);
             }
-            String one = "/admin/domains" + listQuery("hostname contains \"films-" + tag + "\"");
+            String one = "/admin/domains" + listQuery("hostname contains \"films.example.be\"");
             DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Datasources.getDefault());
             probe.requireFlat(() -> fetched(one, session), () -> fetched(list, session), "step 3: one address or six");
             long before = store.fileReads();
@@ -201,8 +205,10 @@ class OutsideChecksScreensJourneyTest extends HohenheimTestBase {
                 films.get(SiteDomainModel.ID), HohenheimSlugs.Tab.UPTIME).toUrl();
             navigateToAppAs(uptime, session);
             waitForHydration();
-            assertThat(page.content()).as("step 4: the certificate, quietly, in the lead")
-                .contains("The certificate is valid for another 65 days, until");
+            assertThat(page.content()).as("step 4: the lead in the board's sentences, the certificate quietly in it")
+                .contains("Serves Jellyfin.")
+                .contains("HTTPS works: the certificate is valid for another 65 days, until")
+                .doesNotContain("Address of Jellyfin");
             assertThat(page.locator("[data-hh-uptime-asked]").textContent())
                 .as("step 4: who asks, since when").startsWith("Asked from outside every minute by");
             assertThat(page.locator("[data-hh-uptime-asker]").evaluateAll(
@@ -243,7 +249,7 @@ class OutsideChecksScreensJourneyTest extends HohenheimTestBase {
             assertThat(outages.nth(0).textContent()).as("step 4: the newest, from outside")
                 .contains("23m8s").contains("No answer from outside: the name points to 203.0.113.9");
             assertThat(outages.nth(1).textContent()).as("step 4: the inside reading's")
-                .contains("8m2s").contains("Films " + tag + " itself did not answer");
+                .contains("8m2s").contains("Jellyfin itself did not answer");
             page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/outside-checks-uptime.png"))
                 .setFullPage(true));
 
@@ -272,37 +278,55 @@ class OutsideChecksScreensJourneyTest extends HohenheimTestBase {
                     McpHostServers.routed(HohenheimMcpModule.SERVER_NAME)), URI.create("http://localhost:" + APP.port()
                     + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME), TenantConduits.operatorUser().get(UserModel.ID),
                 "Operator");
-            UUID nas = watched(cleanUp, operator.call("watch_set", Map.of("kind", "web", "name", "NAS " + tag,
-                "address", "https://nas-" + tag + ".example.be/", "word", "Synology")), "step 6: the NAS");
-            watched(cleanUp, operator.call("watch_set", Map.of("kind", "reports_in", "name", "Backup " + tag,
-                "rhythm_minutes", 1440)), "step 6: the backup");
+            UUID nas = watched(cleanUp, operator.call("watch_set", Map.of("kind", "web",
+                "address", "https://nas.example.be/", "word", "Synology")), "step 6: the NAS");
+            UUID backup = watched(cleanUp, operator.call("watch_set", Map.of("kind", "reports_in",
+                "name", "Nightly backup", "rhythm_minutes", 1440)), "step 6: the backup");
+            UUID mail = watched(cleanUp, operator.call("watch_set", Map.of("kind", "port", "name", "Mail",
+                "address", "mail.example.be", "port", 25, "asked_from", own)), "step 6: a port one server asks");
             // Switched off, as the sites are, so no running round asks them while the test counts their asks.
-            Models.get(WatchedThingModel.class).find().where(WatchedThingModel.NAME.in(List.of("NAS " + tag,
-                "Backup " + tag))).assign(WatchedThingModel.ENABLED, false).updateAll();
+            Models.get(WatchedThingModel.class).find().where(WatchedThingModel.ID.in(List.of(nas, mail)))
+                .assign(WatchedThingModel.ENABLED, false).updateAll();
+            Models.get(WatchedThingModel.class).find().where(WatchedThingModel.NAME.eq("Nightly backup"))
+                .assign(WatchedThingModel.ENABLED, false).updateAll();
             // The asks store only moves forward (a stamp in a closed minute counts in the open one), so the NAS's
             // half hour is counted after everything above and the clock follows it.
             LocalDateTime later = END.plusMinutes(30);
             for (int minute = 0; minute < 30; minute++) {
                 count(store, CheckTarget.thingKey(nas), later.minusMinutes(29 - minute), 200, 412);
+                // A report is judged as answered at once: counted at 0 ms.
+                count(store, CheckTarget.thingKey(backup), later.minusMinutes(29 - minute), 200, 0);
             }
             moveTo(later);
-            navigateToAppAs(list, session);
+            // The backup's job reported in just now (15:50), as its call to the report route stamps it.
+            SiteOutages.reported(backup);
+            // The whole list, as the board draws it: a thing's name is no host name.
+            navigateToAppAs("/admin/domains", session);
             waitForHydration();
             Locator thing = page.locator("pl-table-row[data-row-key='" + CheckTarget.thingKey(nas) + "']");
-            assertThat(thing.locator("pl-table-cell[data-column='hostname']").textContent()).as("step 6: its name")
-                .contains("NAS " + tag);
+            assertThat(thing.locator("pl-table-cell[data-column='hostname']").textContent()).as("step 6: its address")
+                .contains("nas.example.be");
             assertThat(thing.locator("pl-table-cell[data-column='app']").textContent().trim())
                 .as("step 6: Elsewhere").isEqualTo("Elsewhere");
+            assertThat(page.locator("pl-table-row[data-row-key='" + CheckTarget.thingKey(mail) + "'] pl-table-cell"
+                + "[data-column='app']").textContent().trim()).as("step 6: a thing one server asks says which")
+                .isEqualTo("Elsewhere, asked from " + own);
             assertThat(states(thing.locator("pl-table-cell[data-column='outside_recent'] .mark")))
                 .as("step 6: its own asks").isEqualTo(List.of(Map.entry("good", 30)));
             assertThat(thing.locator("pl-table-cell[data-column='outside_answer']").textContent().trim())
                 .as("step 6: its answer time").matches("41[12](\\.\\d)? ms");
+            assertThat(page.locator("pl-table-row[data-row-key='" + CheckTarget.thingKey(backup) + "'] pl-table-cell"
+                + "[data-column='outside_answer']").textContent().trim())
+                .as("step 6: a thing that reports in says when it last did, never 0 ms").isEqualTo("Reported 15:50");
+            assertThat(thing.locator("pl-table-cell[data-column='hostname'] button[data-cms-row-opener='"
+                + CheckTarget.thingKey(nas) + "']").count())
+                .as("step 6: its address opens it (board FO147 screen 1: a link)").isEqualTo(1);
             assertThat(page.content()).as("step 6: the backup's address, once")
-                .contains("Backup " + tag + " reports in when its job calls /api/report-in");
+                .contains("Nightly backup reports in when its job calls /api/report-in");
             page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/outside-checks-elsewhere.png"))
                 .setFullPage(true));
             // The search box's own term: a thing's name is no host name, so no rule on the address column words it.
-            navigateToAppAs("/admin/domains?" + FacetUrlState.TEXT_PARAM + "=NAS+" + tag, session);
+            navigateToAppAs("/admin/domains?" + FacetUrlState.TEXT_PARAM + "=nas.example", session);
             waitForHydration();
             page.waitForCondition(() -> cell(films, "outside_recent").count() == 0);
             assertThat(page.locator("pl-table-row[data-row-key]").evaluateAll(
@@ -311,18 +335,104 @@ class OutsideChecksScreensJourneyTest extends HohenheimTestBase {
             assertThat(page.content()).as("step 6: and the address is never shown again")
                 .doesNotContain("reports in when its job calls");
 
-            // 7. The form behind Watch something elsewhere offers the kinds in their words and says Watch it.
-            page.locator("[data-cms-cluster-header] [data-cms-cluster-links] pl-button")
-                .filter(new Locator.FilterOptions().setHasText("Watch something elsewhere")).click();
-            Locator dialog = page.locator("form[data-cms-action-input]:visible");
-            dialog.waitFor();
-            assertThat(dialog.innerText()).as("step 7: the kinds")
-                .contains("A web address").contains("A port").contains("A name").contains("Ping")
-                .contains("It reports in by itself");
-            assertThat(page.locator("pl-button:visible").filter(new Locator.FilterOptions().setHasText("Watch it"))
-                .count()).as("step 7: the button says what it does").isEqualTo(1);
-            page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/outside-checks-watch.png"))
-                .setFullPage(true));
+            // 7. The form behind Watch something elsewhere opens on a web address (its address field shown), offers
+            //    the kinds in their words and says Watch it; a target its outbound guard refuses is asked once as the
+            //    answers change, and says so, nothing added (the validation-only lane). A declared public address
+            //    gives this server a family to ask over, as OutsideChecksJourneyTest step 0c does.
+            long things = Models.get(WatchedThingModel.class).find().count();
+            try (PointedNames declared = new PointedNames("pointed.example.be", "198.51.100.77")) {
+                page.locator("[data-cms-cluster-header] [data-cms-cluster-links] pl-button")
+                    .filter(new Locator.FilterOptions().setHasText("Watch something elsewhere")).click();
+                Locator dialog = page.locator("form[data-cms-action-input]:visible");
+                dialog.waitFor();
+                // The dialog fetches its form when it opens: the kinds stand once it arrived (or a failure said why).
+                page.waitForCondition(() -> !dialog.innerText().contains("Loading the form"));
+                assertThat(dialog.innerText()).as("step 7: the kinds")
+                    .contains("A web address").contains("A port").contains("A name").contains("Ping")
+                    .contains("It reports in by itself");
+                assertThat(dialog.innerText()).as("step 7: one quiet sentence, no help under a field its label says")
+                    .contains("Name, word and status are optional.")
+                    .doesNotContain("What the list and the alerts call it instead of its address.");
+                assertThat(dialog.locator("input[name='address']").isVisible()).as("step 7: a web address, chosen")
+                    .isTrue();
+                assertThat(page.locator("pl-button:visible").filter(new Locator.FilterOptions().setHasText("Watch it"))
+                    .count()).as("step 7: the button says what it does").isEqualTo(1);
+                dialog.locator("input[name='name']").fill("NAS");
+                dialog.locator("input[name='address']").fill("http://127.0.0.1/");
+                dialog.locator("input[name='address']").dispatchEvent("change");
+                Locator asked = dialog.locator("[data-cms-action-input-summary]");
+                try {
+                    page.waitForCondition(() -> !asked.textContent().isBlank());
+                } catch (TimeoutError nothingSaid) {
+                    // Read below: an empty summary says so in the assertion itself.
+                }
+                assertThat(asked.textContent().trim()).as("step 7: asked just now, refused")
+                    .isEqualTo("Cannot be asked from here: not a public address");
+                assertThat(Models.get(WatchedThingModel.class).find().count()).as("step 7: nothing added")
+                    .isEqualTo(things);
+                page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/outside-checks-watch.png"))
+                    .setFullPage(true));
+                page.keyboard().press("Escape");
+            }
+
+            // 7b. A watched thing's row opens the same form for a change (the board draws it no page): its stored
+            //     settings in it, its header's secret not sent back; saved, the thing holds the new name.
+            page.locator("button[data-cms-row-opener='" + CheckTarget.thingKey(nas) + "']").click();
+            Locator change = page.locator("form[data-cms-action-input]:visible");
+            change.waitFor();
+            page.waitForCondition(() -> !change.innerText().contains("Loading the form"));
+            assertThat(change.locator("input[name='address']").inputValue()).as("step 7b: its stored address")
+                .isEqualTo("https://nas.example.be/");
+            change.locator("input[name='name']").fill("NAS");
+            page.locator("[data-cms-confirm-ok]:visible").click();
+            page.waitForCondition(() -> "NAS".equals(Models.get(WatchedThingModel.class).find().noCache()
+                .where(WatchedThingModel.ID.eq(nas)).first().get(WatchedThingModel.NAME)));
+            assertThat(Models.get(WatchedThingModel.class).find().noCache().where(WatchedThingModel.ID.eq(nas))
+                .first().get(WatchedThingModel.WORD)).as("step 7b: the rest kept").isEqualTo("Synology");
+
+            // 8. Down from outside while up inside (board FO147 screen 2): the app's page says it once, in the
+            //    alert's words, in its health band (a red names the verdict the band met instead).
+            site.set(SiteModel.ENABLED, true);
+            Models.get(SiteModel.class).save(site);
+            assertThat(Models.get(SiteModel.class).find().noCache().where(SiteModel.ID.eq(site.get(SiteModel.ID)))
+                .first().get(SiteModel.ENABLED)).as("step 8: the site is switched on").isTrue();
+            Row told = open(key(films), films, at(14, 31)).withReason(CheckFailure.POINTS_ELSEWHERE, "203.0.113.9")
+                .row();
+            told.set(SiteOutageModel.DOWN_ALERTED_AT, at(14, 34));
+            told.set(SiteOutageModel.ASKED_BY, "Robbedoes, Kuifje");
+            outage(cleanUp, new Outage(told));
+            String app = CmsRoutes.open(HohenheimSlugs.ADMIN, HohenheimSlugs.SITES, site.get(SiteModel.ID)).toUrl();
+            ProxyServer previous = ServerMain.getProxyServer();
+            try {
+                // 8a. No proxy runs here, so the server's own check of the site says nothing: the notice stands
+                //     without the sentence that it answers inside.
+                navigateToAppAs(app, session);
+                waitForHydration();
+                assertThat(healthSaid()).as("step 8a: the notice, in the alert's words")
+                    .contains("Visitors cannot reach films.example.be")
+                    .contains("Robbedoes and Kuifje have had no answer from films.example.be since")
+                    .contains("the name points to 203.0.113.9, not to " + own + ".")
+                    .doesNotContain("itself");
+                // 8b. A proxy routes the site and its own check says it answers: the server itself answers it.
+                ProxyServer proxy = ProxyTestSupport.startProxy();
+                ServerMain.adoptProxyServer(proxy);
+                try {
+                    navigateToAppAs(app, session);
+                    waitForHydration();
+                    assertThat(healthSaid()).as("step 8b: the notice, the server itself answering")
+                        .contains("Visitors cannot reach films.example.be")
+                        .contains("the name points to 203.0.113.9, not to " + own + ".")
+                        .contains("On " + own + " itself Jellyfin answers.");
+                    page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/outside-checks-down.png"))
+                        .setFullPage(true));
+                } finally {
+                    proxy.stop();
+                }
+            } finally {
+                ServerMain.adoptProxyServer(previous);
+                site.set(SiteModel.ENABLED, false);
+                Models.get(SiteModel.class).save(site);
+            }
         } finally {
             while (!cleanUp.isEmpty()) {
                 cleanUp.pop().run();
@@ -383,10 +493,10 @@ class OutsideChecksScreensJourneyTest extends HohenheimTestBase {
         return id;
     }
 
-    /** @return a switched-off site, so no running round asks its names */
+    /** @return a switched-off site, so no running round asks its names; on, it serves nothing, an empty answer */
     private static Row site(String name, Deque<Runnable> cleanUp) {
         Row site = ProxyTestSupport.setupSite("hohenheim:static", name, "outside-" + McpCalls.letters(),
-            Map.<String, Object>of("root_path", "/tmp"));
+            new LinkedHashMap<>());
         site.set(SiteModel.ENABLED, false);
         Models.get(SiteModel.class).save(site);
         cleanUp.push(() -> HardDeletes.row(Models.get(SiteModel.class), site));
@@ -446,6 +556,13 @@ class OutsideChecksScreensJourneyTest extends HohenheimTestBase {
 
     private String figure(String key) {
         return page.locator("[data-hh-uptime-figure='" + key + "']").textContent();
+    }
+
+    /** @return what the record's health band says, or that the page draws none and what its main part says */
+    private String healthSaid() {
+        Locator band = page.locator("[data-cms-record-health]");
+        return band.count() == 1 ? band.textContent()
+            : band.count() + " health bands; the page says: " + page.locator("body").innerText();
     }
 
     /** @return the marks as runs of one state and their length, oldest first */

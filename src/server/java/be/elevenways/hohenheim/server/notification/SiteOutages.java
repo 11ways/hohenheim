@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.SiteOutageModel;
 import be.elevenways.hohenheim.server.application.ApplicationUpstreams;
 import be.elevenways.hohenheim.server.cms.AppStates;
+import be.elevenways.hohenheim.server.outside.CheckFailure;
 import be.elevenways.hohenheim.server.outside.CheckFamily;
 import be.elevenways.hohenheim.server.outside.CheckKind;
 import be.elevenways.hohenheim.server.outside.CheckKinds;
@@ -510,19 +511,49 @@ public final class SiteOutages {
     /** @return the alert's text: who asked, since when, why, and what its own server saw of it */
     private static @NonNull Microcopy downBody(@NonNull CheckTarget target, CheckRule.@NonNull Verdict verdict,
                                               @NonNull Instant since) {
-        Microcopy reason = verdict.reason() == null ? HohenheimMicrocopy.OUTSIDE_CHECK.of("reason_unknown")
-            : verdict.reason().reason(verdict.detail(), target.owner());
-        boolean itself = verdict.itself() && target.siteId() != null;
-        CheckFamily family = verdict.family();
+        return body(verdict.askers(), target.shownAddress(), since, verdict.reason(), verdict.detail(),
+            verdict.family(), verdict.itself() && target.siteId() != null, target.owner(), target.name());
+    }
+
+    /**
+     * The words an outside outage of an own address was told in, read back from its open row: the app's page says
+     * them once, as the alert did (board FO147 screen 2).
+     *
+     * @param server the server that serves the address
+     * @param name   what it serves, by name
+     * @param itself whether that server itself is answered by it now
+     * @return null for a row no outage was told of
+     */
+    public static @Nullable Microcopy toldWords(@NonNull Row outage, @NonNull String server, @NonNull String name,
+                                                boolean itself) {
+        Instant since = outage.get(SiteOutageModel.DOWN_SINCE);
+        String address = outage.get(SiteOutageModel.ADDRESS);
+        if (since == null || outage.get(SiteOutageModel.DOWN_ALERTED_AT) == null || address == null) {
+            return null;
+        }
+        String askedBy = outage.get(SiteOutageModel.ASKED_BY);
+        List<String> askers = askedBy == null || askedBy.isBlank() ? List.of() : List.of(askedBy.split(", "));
+        return body(askers, address, since, CheckFailure.forToken(outage.get(SiteOutageModel.REASON)),
+            outage.get(SiteOutageModel.DETAIL), CheckFamily.forToken(outage.get(SiteOutageModel.FAMILY)), itself,
+            server, name);
+    }
+
+    /** @return who asked, since when, why, and, for an own address, that its own server answers it */
+    private static @NonNull Microcopy body(@NonNull List<String> askers, @NonNull String address,
+                                           @NonNull Instant since, @Nullable CheckFailure failure,
+                                           @Nullable String detail, @Nullable CheckFamily family, boolean itself,
+                                           @NonNull String server, @NonNull String name) {
+        Microcopy reason = failure == null ? HohenheimMicrocopy.OUTSIDE_CHECK.of("reason_unknown")
+            : failure.reason(detail, server);
         if (family == null) {
             return HohenheimMicrocopy.OUTSIDE_CHECK.of(itself ? "down_body_itself" : "down_body")
-                .withArg("count", verdict.askers().size()).withArg("askers", askersOf(verdict.askers()))
-                .withArg("address", target.shownAddress()).withArg("since", since).withArg("reason", reason)
-                .withArg("server", target.owner()).withArg("name", target.name());
+                .withArg("count", askers.size()).withArg("askers", askersOf(askers))
+                .withArg("address", address).withArg("since", since).withArg("reason", reason)
+                .withArg("server", server).withArg("name", name);
         }
         CheckFamily other = family == CheckFamily.IPV4 ? CheckFamily.IPV6 : CheckFamily.IPV4;
-        return HohenheimMicrocopy.OUTSIDE_CHECK.of("down_body_family").withArg("count", verdict.askers().size())
-            .withArg("askers", askersOf(verdict.askers())).withArg("address", target.shownAddress())
+        return HohenheimMicrocopy.OUTSIDE_CHECK.of("down_body_family").withArg("count", askers.size())
+            .withArg("askers", askersOf(askers)).withArg("address", address)
             .withArg("family", family.label()).withArg("other", other.label()).withArg("since", since)
             .withArg("reason", reason);
     }

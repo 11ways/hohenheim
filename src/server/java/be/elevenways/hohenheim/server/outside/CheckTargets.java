@@ -246,6 +246,16 @@ public final class CheckTargets {
         return target.named() ? target.name() : target.shownAddress();
     }
 
+    /**
+     * A thing not stored (the watch form's values, written to a row never saved) as the round would ask it, held by
+     * this server with its header's value.
+     *
+     * @return null for one of a kind this build does not know
+     */
+    public static @Nullable CheckTarget trial(@NonNull String server, @NonNull Row thing) {
+        return thing(server, List.of(), thing, true);
+    }
+
     /** @return the thing as a target, null for one of a kind this build does not know */
     private static @Nullable CheckTarget thing(@NonNull String server, @NonNull List<String> owned, @NonNull Row thing,
                                                boolean holds) {
@@ -256,19 +266,21 @@ public final class CheckTargets {
         }
         String address = thing.get(WatchedThingModel.ADDRESS);
         String name = thing.get(WatchedThingModel.NAME);
+        String askedFrom = thing.get(WatchedThingModel.ASKED_FROM);
         return new CheckTarget(CheckTarget.thingKey(id), kind,
             name != null && !name.isBlank() ? name : Objects.requireNonNullElse(address, kind), address,
             thing.get(WatchedThingModel.PORT), thing.get(WatchedThingModel.EXPECTED_STATUS),
             thing.get(WatchedThingModel.WORD), thing.get(WatchedThingModel.METHOD),
             thing.get(WatchedThingModel.HEADER_NAME), holds ? thing.get(WatchedThingModel.HEADER_VALUE) : null,
             thing.get(WatchedThingModel.EXPECTED_ADDRESS), thing.get(WatchedThingModel.RHYTHM_MINUTES),
-            thing.get(WatchedThingModel.SLOW_MILLIS), server, List.of(), null, id, null);
+            thing.get(WatchedThingModel.SLOW_MILLIS), server, List.of(), null, id, null,
+            askedFrom == null || askedFrom.isBlank() ? null : askedFrom);
     }
 
     private static @NonNull CheckTarget withReport(@NonNull CheckTarget target, @NonNull Instant at) {
         return new CheckTarget(target.key(), target.kind(), target.name(), target.address(), target.port(),
             target.expectedStatus(), target.word(), target.method(), target.headerName(), target.headerValue(),
             target.expectedAddress(), target.rhythmMinutes(), target.slowMillis(), target.owner(),
-            target.ownerAddresses(), target.siteId(), target.thingId(), at);
+            target.ownerAddresses(), target.siteId(), target.thingId(), at, target.askedFrom());
     }
 }

@@ -58,10 +58,16 @@ public final class CheckRounds {
     private static final JobRunnerGroup.Member ASKS =
         RuntimeJobs.GROUP.member("hh-outside-asks", JobRunnerGroup.StopMode.DRAIN, ASKS_AT_ONCE);
 
-    /** The askers the last round found blind over every family they asked: each is itself the finding. */
+    /**
+     * The askers the last round found blind over every family they asked: each is itself the finding. On a server
+     * that leads, every asker; on a managed server, itself alone, as its master told it.
+     */
     private static volatile @NonNull Set<String> blind = Set.of();
 
-    /** Why each target the last round could not ask at all was not asked, by key; none for one asked or nothing wrong. */
+    /**
+     * Why each target the last round could not ask at all was not asked, by key; none for one asked or nothing wrong.
+     * On a managed server, its own targets', as its master told it.
+     */
     private static volatile @NonNull Map<String, CheckUnasked> unasked = Map.of();
 
     private CheckRounds() {
@@ -117,7 +123,7 @@ public final class CheckRounds {
         peers.values().forEach(all::addAll);
         List<CheckRule.Sighting> sightings = new ArrayList<>();
         sightings.add(ask(asker, all));
-        sightings.addAll(remote(managed, names, all));
+        sightings.addAll(remote(managed, names, all, true));
         return judged(asker, own, peers, managed, all, sightings, dispatcher);
     }
 
@@ -173,6 +179,7 @@ public final class CheckRounds {
                 blindNow.add(sighting.asker());
             }
         }
+        Set<String> wasBlind = blind;
         blind = Set.copyOf(blindNow);
         Map<String, CheckRule.Verdict> verdicts = new LinkedHashMap<>();
         Map<String, CheckUnasked> unaskedNow = new LinkedHashMap<>();
@@ -186,13 +193,26 @@ public final class CheckRounds {
         }
         unasked = Map.copyOf(unaskedNow);
         SiteOutages.outside(own, verdictsOf(own, verdicts), dispatcher);
-        for (Map.Entry<String, List<CheckTarget>> peer : peers.entrySet()) {
-            Row server = managed.get(peer.getKey());
-            List<CheckRule.Verdict> theirs = verdictsOf(peer.getValue(), verdicts);
-            if (server != null && !theirs.isEmpty()) {
+        for (Map.Entry<String, Row> server : managed.entrySet()) {
+            String name = String.valueOf((Object) server.getValue().get(LinkedServerModel.NAME));
+            List<CheckTarget> theirTargets = peers.getOrDefault(server.getKey(), List.of());
+            List<CheckRule.Verdict> theirs = verdictsOf(theirTargets, verdicts);
+            boolean blindChanged = blindNow.contains(name) || wasBlind.contains(name);
+            if (!theirs.isEmpty() || blindChanged) {
+                // The facts of the round that concern it ride the verdicts' own call: its own targets' reasons for
+                // not being asked, and whether it is itself blind, so its own panel says both.
                 Map<String, Object> body = new LinkedHashMap<>();
                 body.put("verdicts", CheckWire.verdicts(theirs));
-                OutsideAsks.ask(server, body);
+                Map<String, Object> why = new LinkedHashMap<>();
+                for (CheckTarget target : theirTargets) {
+                    CheckUnasked reason = unaskedNow.get(target.key());
+                    if (reason != null) {
+                        why.put(target.key(), reason.token());
+                    }
+                }
+                body.put("unasked", why);
+                body.put("blind", blindNow.contains(name));
+                OutsideAsks.ask(server.getValue(), body);
             }
         }
         count(all, verdicts, Now.instant());
@@ -224,6 +244,27 @@ public final class CheckRounds {
             CheckAsker.Listener.of(proxy)), proxy == null ? null : proxy.getDispatcher());
     }
 
+    /**
+     * Asks one target once now, as a round would: from this server and, where it leads, from each server it manages
+     * that may ask it. Nothing is judged, counted, kept or told: the watch form's "Asked just now".
+     *
+     * @return every asker's sighting, this server's first; empty when none may ask it
+     */
+    public static @NonNull List<CheckRule.Sighting> askNow(@NonNull CheckTarget target) {
+        ProxyServer proxy = ServerMain.getProxyServer();
+        CheckAsker asker = new CheckAsker(LinkedServers.ownName(), CheckAsker.ownFamilies(),
+            CheckAsker.Listener.of(proxy));
+        Map<String, String> names = new LinkedHashMap<>();
+        Map<String, Row> managed = LinkedServers.master() == null ? managed(names) : Map.of();
+        List<CheckRule.Sighting> sightings = new ArrayList<>();
+        CheckRule.Sighting own = ask(asker, List.of(target));
+        if (!own.answers().isEmpty()) {
+            sightings.add(own);
+        }
+        sightings.addAll(remote(managed, names, List.of(target), false));
+        return sightings;
+    }
+
     /** {@link #answer(Map)} as {@code asker}. */
     static @NonNull Map<String, Object> answer(@NonNull Map<String, Object> body, @NonNull CheckAsker asker,
                                                @Nullable SiteDispatcher dispatcher) {
@@ -232,16 +273,40 @@ public final class CheckRounds {
         if (!verdicts.isEmpty()) {
             SiteOutages.outside(own, verdicts, dispatcher);
         }
+        if (body.containsKey("verdicts")) {
+            told(body);
+        }
         if (!body.containsKey("ask")) {
             return Map.of("taken", verdicts.size());
         }
         List<CheckTarget> targets = new ArrayList<>(CheckWire.targetsOf(body.get("ask")));
-        for (CheckTarget target : own) {
-            if (asker.asksItself(target) || target.askedByOwnerOnly()) {
-                targets.add(target);
+        // Outside a round (the watch form's "Asked just now") its master asks only what it sent.
+        if (!Boolean.FALSE.equals(body.get("own"))) {
+            for (CheckTarget target : own) {
+                if (asker.asksItself(target) || target.askedByOwnerOnly()) {
+                    targets.add(target);
+                }
             }
         }
         return CheckWire.sighting(ask(asker, targets));
+    }
+
+    /**
+     * Keeps the facts of the round its master told this managed server with its verdicts: why its own targets could
+     * not be asked, and whether it is itself blind; a body from a build that tells neither keeps nothing.
+     */
+    private static void told(@NonNull Map<String, Object> body) {
+        Map<String, CheckUnasked> why = new LinkedHashMap<>();
+        if (body.get("unasked") instanceof Map<?, ?> reasons) {
+            for (Map.Entry<?, ?> reason : reasons.entrySet()) {
+                CheckUnasked known = CheckUnasked.forToken(reason.getValue());
+                if (reason.getKey() instanceof String key && known != null) {
+                    why.put(key, known);
+                }
+            }
+        }
+        unasked = Map.copyOf(why);
+        blind = Boolean.TRUE.equals(body.get("blind")) ? Set.of(LinkedServers.ownName()) : Set.of();
     }
 
     /**
@@ -256,7 +321,8 @@ public final class CheckRounds {
         for (CheckTarget target : targets) {
             CheckKind kind = CheckKinds.get(target.kind());
             boolean owner = asker.name().equals(target.owner());
-            if (kind == null || (target.askedByOwnerOnly() && !owner) || answers.containsKey(target.key())) {
+            if (kind == null || (target.askedByOwnerOnly() && !owner) || !target.askedBy(asker.name())
+                    || answers.containsKey(target.key())) {
                 continue;
             }
             Map<String, CheckAnswer> seen = new ConcurrentHashMap<>();
@@ -295,21 +361,33 @@ public final class CheckRounds {
         }
     }
 
-    /** @return what each managed server saw, asked at the same time; a server that could not be heard is absent */
+    /**
+     * @param round whether this is a round, in which each server also asks its own addresses and the things only it
+     *              asks; false asks only {@code all}, and a server none of them falls to is not called
+     * @return what each managed server saw, asked at the same time; a server that could not be heard is absent
+     */
     private static @NonNull List<CheckRule.Sighting> remote(@NonNull Map<String, Row> managed,
                                                            @NonNull Map<String, String> names,
-                                                           @NonNull List<CheckTarget> all) {
+                                                           @NonNull List<CheckTarget> all, boolean round) {
         List<CompletableFuture<CheckRule.Sighting>> calls = new ArrayList<>();
         for (Map.Entry<String, Row> server : managed.entrySet()) {
             String name = names.get(server.getKey());
             List<CheckTarget> theirs = new ArrayList<>();
             for (CheckTarget target : all) {
-                if (!target.owner().equals(name) && !target.askedByOwnerOnly()) {
+                // A server asks no target it owns unless that target names it as its one asker.
+                if ((!target.owner().equals(name) || name.equals(target.askedFrom())) && !target.askedByOwnerOnly()
+                        && target.askedBy(name)) {
                     theirs.add(target);
                 }
             }
+            if (!round && theirs.isEmpty()) {
+                continue;
+            }
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("ask", CheckWire.targets(theirs));
+            if (!round) {
+                body.put("own", false);
+            }
             try {
                 calls.add(ASKS.get().callAsync(() -> {
                     Map<String, Object> answer = OutsideAsks.ask(server.getValue(), body);

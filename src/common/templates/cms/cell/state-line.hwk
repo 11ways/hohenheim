@@ -1,9 +1,11 @@
 {#- THE state cell: the answer as a badge, and the lines that explain it underneath (an address's "Points here", a
-    certificate's state, a ban, a site's HTTPS). Blank when the column has no answer for the row. -#}
+    certificate's state, a ban, a site's HTTPS). Blank when the column has no answer for the row. A plain cell
+    (cms/cell/state-words) says its answer as a word without a badge: a list where most rows are fine. -#}
 {% declare value: StateLineCell %}
+{% declare plain: Boolean = false %}
 {% if value != null %}
 <span class="hh-state-line" attr:data-state={% value.state %}>
-    {% if value.label != null %}<pl-badge variant={% value.variant %}>{{ value.label }}</pl-badge>{% /if %}
+    {% if value.label != null and plain %}<span class="hh-state-line-word">{{ value.label }}</span>{% elseif value.label != null %}<pl-badge variant={% value.variant %}>{{ value.label }}</pl-badge>{% /if %}
     {% if value.detail != null %}<span class="hh-state-line-detail hh-state-line-why">{{ value.detail }}</span>{% /if %}
     {% if value.url != null %}
     <a class="hh-state-line-detail" href={% value.url %} data-state-link>{{ value.link }}</a>

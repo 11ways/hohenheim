@@ -20,6 +20,7 @@ import java.util.UUID;
  * @param siteId          the site an own address belongs to, on its own server; null for a watched thing
  * @param thingId         the watched thing; null for an own address
  * @param reportedAt      when a report-in thing last reported, read by the server that holds it; null elsewhere
+ * @param askedFrom       the one server that asks it, by name; null for every server that can
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -28,12 +29,28 @@ public record CheckTarget(@NonNull String key, @NonNull String kind, @NonNull St
                           @Nullable String method, @Nullable String headerName, @Nullable String headerValue,
                           @Nullable String expectedAddress, @Nullable Integer rhythmMinutes,
                           @Nullable Integer slowMillis, @NonNull String owner, @NonNull List<String> ownerAddresses,
-                          @Nullable Integer siteId, @Nullable UUID thingId, @Nullable Instant reportedAt) {
+                          @Nullable Integer siteId, @Nullable UUID thingId, @Nullable Instant reportedAt,
+                          @Nullable String askedFrom) {
 
     public CheckTarget {
         ownerAddresses = List.copyOf(ownerAddresses);
     }
 
+    /** A target every server that can asks. */
+    public CheckTarget(@NonNull String key, @NonNull String kind, @NonNull String name, @Nullable String address,
+                       @Nullable Integer port, @Nullable Integer expectedStatus, @Nullable String word,
+                       @Nullable String method, @Nullable String headerName, @Nullable String headerValue,
+                       @Nullable String expectedAddress, @Nullable Integer rhythmMinutes,
+                       @Nullable Integer slowMillis, @NonNull String owner, @NonNull List<String> ownerAddresses,
+                       @Nullable Integer siteId, @Nullable UUID thingId, @Nullable Instant reportedAt) {
+        this(key, kind, name, address, port, expectedStatus, word, method, headerName, headerValue, expectedAddress,
+            rhythmMinutes, slowMillis, owner, ownerAddresses, siteId, thingId, reportedAt, null);
+    }
+
+    /** @return whether the asker of this name asks it: every one where none is named */
+    public boolean askedBy(@NonNull String asker) {
+        return this.askedFrom == null || this.askedFrom.equals(asker);
+    }
     /** @return the key of an own address ("films.example.be" and its path) */
     public static @NonNull String addressKey(@NonNull String address) {
         return "address:" + address;

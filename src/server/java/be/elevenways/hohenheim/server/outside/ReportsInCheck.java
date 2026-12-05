@@ -66,13 +66,16 @@ public final class ReportsInCheck implements CheckKind {
             return CheckAnswer.NOT_ASKED;
         }
         Duration every = Duration.ofMinutes(rhythm);
-        Duration grace = every.dividedBy(10);
-        if (grace.compareTo(LEAST_GRACE) < 0) {
-            grace = LEAST_GRACE;
-        }
+        Duration grace = grace(rhythm);
         return Now.instant().isAfter(last.plus(every).plus(grace))
             ? new CheckAnswer.Failed(CheckFailure.NO_REPORT, null)
             : new CheckAnswer.Answered(CheckFailure.ANSWERED, 0);
+    }
+
+    /** @return how late past its rhythm a report may come before it is an outage: a tenth, at least two minutes */
+    public static @NonNull Duration grace(int rhythmMinutes) {
+        Duration grace = Duration.ofMinutes(rhythmMinutes).dividedBy(10);
+        return grace.compareTo(LEAST_GRACE) < 0 ? LEAST_GRACE : grace;
     }
 
     @Override

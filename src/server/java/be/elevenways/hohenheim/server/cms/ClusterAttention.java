@@ -65,8 +65,9 @@ public final class ClusterAttention {
      * Adds one item per asking server the last round of checks from outside heard nothing back from, over every
      * family it asked: its asks count for nothing until it sees out again (CheckRounds).
      *
-     * AIDEV-NOTE: the leader's own memory of its last round, so the item is on the server that leads (the master, or a
-     * server linked to nothing) and gone a minute after the asker sees out again, or after a restart until a round.
+     * AIDEV-NOTE: the memory of the last round: on the server that leads (the master, or a server linked to nothing)
+     * every blind asker, on a managed server itself alone as its master told it with the round's verdicts; gone a
+     * minute after the asker sees out again, or after a restart until a round.
      */
     public static void blindAskers(@NonNull List<AttentionItem> items) {
         for (String asker : CheckRounds.blindAskers()) {

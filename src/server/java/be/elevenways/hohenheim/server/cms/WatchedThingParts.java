@@ -6,7 +6,11 @@ import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.activity.OperationSentences;
 import be.elevenways.hohenheim.model.WatchedThingModel;
 import be.elevenways.hohenheim.server.notification.SiteOutages;
+import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.outside.AskedNow;
 import be.elevenways.hohenheim.server.outside.CheckKinds;
+import be.elevenways.hohenheim.server.outside.CheckRounds;
+import be.elevenways.hohenheim.server.outside.CheckTarget;
 import be.elevenways.hohenheim.server.outside.CheckTargets;
 import be.elevenways.hohenheim.server.outside.ReportIns;
 import be.elevenways.hohenheim.server.outside.ReportsInCheck;
@@ -18,12 +22,16 @@ import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
 import be.elevenways.zenit.cms.common.action.PanelAction;
 import be.elevenways.zenit.cms.common.action.ActionStyle;
 import be.elevenways.zenit.cms.common.resource.ListScope;
+import be.elevenways.zenit.common.edit.EditContext;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.zenit.common.edit.FormSection;
 import be.elevenways.zenit.common.edit.FormSpec;
+import be.elevenways.zenit.common.edit.FormStep;
 import be.elevenways.zenit.common.edit.Plain;
 import be.elevenways.zenit.common.edit.OptionSource;
 import be.elevenways.zenit.common.edit.Select;
+import be.elevenways.zenit.common.edit.StepAnswers;
+import be.elevenways.zenit.common.edit.SummaryLine;
 import be.elevenways.zenit.common.net.IpRanges;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationCommand;
@@ -54,6 +62,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 
 /**
  * A watched thing's add, change and remove, the operations its tool ({@code watch_set}, {@code delete}) runs and the
@@ -83,12 +92,15 @@ public final class WatchedThingParts {
     private static final List<Field<?, ?>> SETTINGS = List.of(WatchedThingModel.KIND, WatchedThingModel.ADDRESS,
         WatchedThingModel.PORT, WatchedThingModel.EXPECTED_ADDRESS, WatchedThingModel.NAME,
         WatchedThingModel.RHYTHM_MINUTES, WatchedThingModel.WORD, WatchedThingModel.EXPECTED_STATUS,
-        WatchedThingModel.METHOD, WatchedThingModel.HEADER_NAME, WatchedThingModel.HEADER_VALUE,
-        WatchedThingModel.SLOW_MILLIS, WatchedThingModel.ENABLED);
+        WatchedThingModel.ASKED_FROM, WatchedThingModel.METHOD, WatchedThingModel.HEADER_NAME,
+        WatchedThingModel.HEADER_VALUE, WatchedThingModel.SLOW_MILLIS, WatchedThingModel.ENABLED);
 
     /** The settings folded under "More": how a web address is asked, and whether it is asked at all. */
     private static final List<Field<?, ?>> MORE = List.of(WatchedThingModel.METHOD, WatchedThingModel.HEADER_NAME,
         WatchedThingModel.HEADER_VALUE, WatchedThingModel.SLOW_MILLIS, WatchedThingModel.ENABLED);
+
+    /** A blank help: the label says it on screen, and the field's own words stay its tools' description. */
+    private static final Function<EditContext, Microcopy> QUIET = context -> Microcopy.literal("");
 
     private static final FormSpec FORM = form();
 
@@ -133,6 +145,23 @@ public final class WatchedThingParts {
         .command(COMMAND)
         .register();
 
+    /**
+     * Asks what the watch form describes once now, from every server that may ask it, and says what it saw; nothing is
+     * added or kept (watch_set's ask_now, the tool's twin of the form's "Asked just now").
+     */
+    public static final Operation<Void, OperationInput.Values, Microcopy> ASK_NOW =
+            Operation.declare(HohenheimIds.id("ask_watched_thing"))
+        .happened(OperationSentences.of("ask_watched_thing"))
+        .label(HohenheimMicrocopy.HOHENHEIM.of("ask_watched_thing"))
+        .description(HohenheimMicrocopy.HOHENHEIM.of("ask_watched_thing_description"))
+        .noSubject()
+        .gate(HohenheimSources.OPERATOR)
+        .input(OperationInput.derived(FORM))
+        .result(Microcopy.class)
+        .facts(OperationFact.READ_ONLY, OperationFact.REACHES_OUTSIDE)
+        .command(CmsCommands.EXTERNAL)
+        .register();
+
     static {
         OperationHandlers.attach(CREATE).handle(call -> {
             Map<String, Object> values = new LinkedHashMap<>();
@@ -165,7 +194,9 @@ public final class WatchedThingParts {
                 List<String> changed = new ArrayList<>();
                 for (Field<?, ?> field : SETTINGS) {
                     String name = field.getInputName();
-                    if ((patched == null || patched.contains(name)) && sent.containsKey(name)
+                    // The secret reads blank wherever it is shown again (the change form): blank keeps it.
+                    boolean keptSecret = field == WatchedThingModel.HEADER_VALUE && text(sent.get(name)) == null;
+                    if ((patched == null || patched.contains(name)) && sent.containsKey(name) && !keptSecret
                             && !Objects.equals(sent.get(name), values.get(name))) {
                         values.put(name, sent.get(name));
                         changed.add(name);
@@ -192,6 +223,24 @@ public final class WatchedThingParts {
             Models.get(WatchedThingModel.class).delete(thing);
             return 1;
         });
+        OperationHandlers.attach(ASK_NOW).handle(call -> {
+            Map<String, Object> sent = Objects.requireNonNull(call.input(), "a thing's settings are the input").coerced();
+            Map<String, Object> values = new LinkedHashMap<>();
+            for (Field<?, ?> field : SETTINGS) {
+                values.put(field.getInputName(), sent.get(field.getInputName()));
+            }
+            judge(values);
+            List<Microcopy> words = asked(values, null);
+            if (words.isEmpty()) {
+                return HohenheimMicrocopy.OUTSIDE_CHECK.of("asked_now_nobody");
+            }
+            Microcopy said = words.getFirst();
+            for (Microcopy then : words.subList(1, words.size())) {
+                said = HohenheimMicrocopy.OUTSIDE_CHECK.of("asked_now_lines").withArg("first", said)
+                    .withArg("then", then);
+            }
+            return said;
+        });
     }
 
     private WatchedThingParts() {
@@ -206,9 +255,57 @@ public final class WatchedThingParts {
                 (request, thing) -> CmsActionResult.refreshWithToast(
                     HohenheimMicrocopy.OUTSIDE_CHECK.of("watch_started")))
             .inlineInHeader(true)
+            // The form opens on a web address, the kind most things are (board FO147 screen 5).
+            .inputValues((subject, request) -> Map.of(WatchedThingModel.KIND.getInputName(), CheckKinds.WEB.token()))
             .confirmation(ConfirmationSpec.builder().title(HohenheimMicrocopy.HOHENHEIM.of("create_watched_thing"))
                 .confirmLabel(HohenheimMicrocopy.OUTSIDE_CHECK.of("watch_confirm"))
                 .style(ActionStyle.PRIMARY).build())
+            .build();
+    }
+
+    /**
+     * A watched thing's own actions where it stands among the Addresses: its row opens the watch form for a change
+     * (board FO147 draws it no page of its own), and that form's footer offers to stop watching it.
+     */
+    static @NonNull List<PanelAction<Row>> besideActions() {
+        return List.of(changeAction(), removeAction());
+    }
+
+    /** The watch form over the thing's stored settings, its header's secret never sent back to the browser. */
+    private static @NonNull PanelAction<Row> changeAction() {
+        ConfirmationSpec confirm = ConfirmationSpec.builder()
+            .title(HohenheimMicrocopy.HOHENHEIM.of("change_watched_thing"))
+            .confirmLabel(HohenheimMicrocopy.OUTSIDE_CHECK.of("watch_change_confirm")).build();
+        return PanelAction.<Row, String>places(CHANGE, ActionPlacement.ROW,
+                (request, said) -> CmsActionResult.refreshWithToast(HohenheimMicrocopy.OUTSIDE_CHECK.of("watch_changed")
+                    .withArg("name", CheckTargets.shownName(Objects.requireNonNull(request.subject())))))
+            .inlineInRow(false)
+            .rowDefault()
+            .confirmation(confirm)
+            // Named by the thing it changes, as the list names it.
+            .dynamicConfirmation(thing -> ConfirmationSpec.builder()
+                .title(Microcopy.literal(CheckTargets.shownName(thing)))
+                .confirmLabel(HohenheimMicrocopy.OUTSIDE_CHECK.of("watch_change_confirm")).build())
+            .dialogAction(DELETE.id())
+            .inputValues((thing, request) -> {
+                Map<String, Object> values = stored(thing);
+                values.remove(WatchedThingModel.HEADER_VALUE.getInputName());
+                values.values().removeIf(Objects::isNull);
+                return values;
+            })
+            .build();
+    }
+
+    /** Stops watching the thing: it, its outages and their history go. */
+    private static @NonNull PanelAction<Row> removeAction() {
+        return PanelAction.<Row, Integer>places(DELETE, ActionPlacement.ROW,
+                (request, removed) -> CmsActionResult.refreshWithToast(HohenheimMicrocopy.OUTSIDE_CHECK
+                    .of("watch_stopped")))
+            .inlineInRow(false)
+            .confirmation(ConfirmationSpec.builder().title(HohenheimMicrocopy.HOHENHEIM.of("delete_watched_thing"))
+                .body(HohenheimMicrocopy.OUTSIDE_CHECK.of("watch_stop_body"))
+                .confirmLabel(HohenheimMicrocopy.HOHENHEIM.of("delete_watched_thing"))
+                .style(ActionStyle.DESTRUCTIVE).build())
             .build();
     }
 
@@ -242,10 +339,15 @@ public final class WatchedThingParts {
     private static @NonNull FormSpec form() {
         FormSpec.Builder builder = FormSpec.builder();
         for (Field<?, ?> field : SETTINGS) {
+            // Each label says what its field is: the form says one quiet sentence, under the word and the status
+            // (board FO147 screen 5); the fields keep their own words for the tools.
             builder.add(field == WatchedThingModel.KIND ? kindChoice()
                 : field == WatchedThingModel.METHOD ? methodChoice()
                 : field == WatchedThingModel.RHYTHM_MINUTES ? rhythmChoice()
-                : Plain.of(field));
+                : field == WatchedThingModel.ASKED_FROM ? askerChoice()
+                : field == WatchedThingModel.EXPECTED_STATUS ? Plain.of(field).withContextHelp(context ->
+                    HohenheimMicrocopy.WATCHED_THING.of("watch_optional_note"))
+                : Plain.of(field).withContextHelp(QUIET));
         }
         String kind = WatchedThingModel.KIND.getInputName();
         String web = CheckKinds.WEB.token();
@@ -256,14 +358,79 @@ public final class WatchedThingParts {
             .showWhen(WatchedThingModel.RHYTHM_MINUTES.getInputName(), kind, CheckKinds.REPORTS_IN.token())
             .showWhen(WatchedThingModel.WORD.getInputName(), kind, web)
             .showWhen(WatchedThingModel.EXPECTED_STATUS.getInputName(), kind, web)
+            // A ping and a report are asked by the server that holds them alone: nothing to choose.
+            .showWhen(WatchedThingModel.ASKED_FROM.getInputName(), kind, web, CheckKinds.PORT.token(),
+                CheckKinds.NAME.token())
             .row(WatchedThingModel.WORD.getInputName(), WatchedThingModel.EXPECTED_STATUS.getInputName());
         for (Field<?, ?> field : MORE) {
             if (field != WatchedThingModel.ENABLED) {
                 builder.showWhen(field.getInputName(), kind, web);
             }
         }
+        // One step whose summary reads its own answers: the form's validation-only lane asks the thing once and says
+        // what it saw ("Asked just now"), writing nothing.
+        builder.step(new FormStep("watch", HohenheimMicrocopy.HOHENHEIM.of("create_watched_thing"), null,
+            SETTINGS.stream().map(Field::getInputName).toList()).summarizedWithItsOwn(WatchedThingParts::askedJustNow));
         return builder.section(new FormSection("more", HohenheimMicrocopy.WATCHED_THING.of("more"), null, null, true,
             MORE.stream().map(Field::getInputName).toList())).build();
+    }
+
+    /**
+     * The watch form's summary of its own answers: the thing as they describe it, asked once now from every server
+     * that may ask it, in AskedNow's sentences; nothing while a rule refuses the answers.
+     *
+     * AIDEV-NOTE: the answers' secret reads blank (StepAnswers), so a change keeps the stored header value and a new
+     * thing is asked without one.
+     */
+    private static @NonNull List<SummaryLine> askedJustNow(@NonNull StepAnswers answers) {
+        Row subject = answers.subject(Row.class);
+        Map<String, Object> values = subject == null ? new LinkedHashMap<>() : stored(subject);
+        for (Field<?, ?> field : SETTINGS) {
+            Object answer = answers.get(field.getInputName());
+            // The secret reads blank in every answer: a change keeps its stored value; any other blank clears.
+            if (answer != null && !(field == WatchedThingModel.HEADER_VALUE && answer instanceof String text
+                    && text.isBlank())) {
+                values.put(field.getInputName(), answer);
+            }
+        }
+        List<Microcopy> words = asked(values, subject == null ? null : subject.get(WatchedThingModel.ID));
+        List<SummaryLine> lines = new ArrayList<>();
+        for (Microcopy sentence : words) {
+            lines.add(new SummaryLine(HohenheimMicrocopy.OUTSIDE_CHECK.of("asked_now_label"), sentence));
+        }
+        return lines;
+    }
+
+    /**
+     * The thing these values describe, asked once now (AskedNow), never stored.
+     *
+     * @param id the stored thing's id, null for one not added yet
+     * @return its sentences; none while a rule refuses the values
+     */
+    private static @NonNull List<Microcopy> asked(@NonNull Map<String, Object> values, @Nullable UUID id) {
+        try {
+            judge(values);
+        } catch (Violations refused) {
+            return List.of();
+        }
+        Row trial = Models.get(WatchedThingModel.class).createEmptyRow();
+        trial.set(WatchedThingModel.ID, id == null ? UUID.randomUUID() : id);
+        write(trial, values);
+        CheckTarget target = CheckTargets.trial(LinkedServers.ownName(), trial);
+        return target == null ? List.of() : AskedNow.ask(target);
+    }
+
+    /** @return the servers a thing may be asked from: every one that can, or one of the servers that ask in rounds */
+    private static @NonNull Select<String> askerChoice() {
+        return Select.of(WatchedThingModel.ASKED_FROM).options(OptionSource.dynamic(context -> {
+            List<FieldOption<String>> options = new ArrayList<>();
+            options.add(FieldOption.of("", HohenheimMicrocopy.WATCHED_THING.of("asked_from_every")));
+            for (String asker : CheckRounds.askerNames()) {
+                // A server's name is data, never a translation key.
+                options.add(FieldOption.of(asker, Microcopy.literal(asker)));
+            }
+            return options;
+        })).contextHelp(QUIET).build();
     }
 
     /** @return the kind as one choice among the registered kinds, in their own words */
@@ -275,7 +442,7 @@ public final class WatchedThingParts {
                 }
                 return options;
             }))
-            .presentation(Select.Presentation.SEGMENTS).build();
+            .presentation(Select.Presentation.SEGMENTS).contextHelp(QUIET).build();
     }
 
     /** @return the method as one choice of those a web check asks with; protocol words, never localized */
@@ -284,7 +451,7 @@ public final class WatchedThingParts {
         for (String method : METHODS) {
             options.add(FieldOption.of(method, Microcopy.literal(method)));
         }
-        return Select.of(WatchedThingModel.METHOD).options(OptionSource.of(options)).build();
+        return Select.of(WatchedThingModel.METHOD).options(OptionSource.of(options)).contextHelp(QUIET).build();
     }
 
     /** @return the rhythm as one choice of those a report-in thing may keep, each in words ("Every day") */
@@ -294,7 +461,8 @@ public final class WatchedThingParts {
             options.add(FieldOption.of(minutes, HohenheimMicrocopy.WATCHED_THING.of("rhythm_option")
                 .withArg("minutes", minutes)));
         }
-        return Select.of(WatchedThingModel.RHYTHM_MINUTES).options(OptionSource.of(options)).build();
+        return Select.of(WatchedThingModel.RHYTHM_MINUTES).options(OptionSource.of(options)).contextHelp(QUIET)
+            .build();
     }
 
     /** @return a thing's stored settings by their input names */
@@ -364,6 +532,11 @@ public final class WatchedThingParts {
         if (header != null && (FetchRequest.FETCHER_OWNED_HEADERS.contains(header.toLowerCase(Locale.ROOT))
                 || !header.matches("[!#$%&'*+.^_`|~0-9A-Za-z-]+"))) {
             throw refused(WatchedThingModel.HEADER_NAME, header, HohenheimMicrocopy.VIOLATIONS.of("watched_thing_header"));
+        }
+        String askedFrom = text(values.get(WatchedThingModel.ASKED_FROM.getInputName()));
+        if (askedFrom != null && !CheckRounds.askerNames().contains(askedFrom)) {
+            throw refused(WatchedThingModel.ASKED_FROM, askedFrom, HohenheimMicrocopy.VIOLATIONS
+                .of("watched_thing_asked_from").withArg("servers", String.join(", ", CheckRounds.askerNames())));
         }
     }
 

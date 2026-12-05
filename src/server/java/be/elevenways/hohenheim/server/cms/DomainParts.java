@@ -86,7 +86,6 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -202,9 +201,9 @@ public final class DomainParts {
      * AIDEV-NOTE: a held address opens nothing yet and offers no action (Check again, Get a certificate): no cell
      * looks its name up here or reads this server's certificates for it; a silent server's say when it last answered.
      * A site's own Addresses tab lists that site's addresses alone, so it hides the Server column (SiteParts.DOMAINS).
-     * AIDEV-NOTE: a watched thing's three outside cells are read for every thing at once with the things themselves
-     * (watchedThings), so a page costs the same reads however many things there are; it opens nothing yet (a watched
-     * thing has no page of its own) and its HTTPS cell is empty.
+     * AIDEV-NOTE: a watched thing's outside cells are read for every thing at once with the things themselves
+     * (watchedThings), so a page costs the same reads however many things there are; it has no page of its own, so
+     * its row opens the watch form for a change (WatchedThingParts.besideActions).
      */
     static final HeldRecords<Row> HELD = ClusterLists.declareRows(HohenheimIds.id("site_domain"),
             access -> List.copyOf(ClusterLists.rows(Models.get(SiteDomainModel.class), SiteDomainModel.MODEL_ID)),
@@ -213,7 +212,7 @@ public final class DomainParts {
         .beside(new HeldRecords.Beside<>(access -> access.hasPermission(HohenheimSources.ADMIN_ACCESS),
             DomainParts::watchedThings, row -> row.getModel() instanceof WatchedThingModel,
             row -> CheckTarget.thingKey(row.get(WatchedThingModel.ID)), DomainParts::thingCell,
-            (row, request) -> null, WatchedThingModel.MODEL_ID))
+            (row, request) -> null, WatchedThingModel.MODEL_ID, WatchedThingParts.besideActions()))
         .build();
 
     /** Request memo of the outside cells of every watched thing, read with the things themselves. */
@@ -237,8 +236,12 @@ public final class DomainParts {
             return CheckTargets.shownName(thing);
         }
         if (APP_COLUMN.equals(column.name())) {
+            // A thing asked from one server alone says which, where an app would stand.
+            String askedFrom = thing.get(WatchedThingModel.ASKED_FROM);
+            Microcopy elsewhere = askedFrom == null || askedFrom.isBlank()
+                ? HohenheimMicrocopy.OUTSIDE_CHECK.of("elsewhere")
+                : HohenheimMicrocopy.OUTSIDE_CHECK.of("elsewhere_asked_from").withArg("server", askedFrom);
             Conduit conduit = RouteScope.currentConduit();
-            Microcopy elsewhere = HohenheimMicrocopy.OUTSIDE_CHECK.of("elsewhere");
             return RecordLinksCell.of(new RecordLink(conduit != null ? elsewhere.resolve(conduit)
                 : elsewhere.resolve(CmsSupport.currentReader(), null), null));
         }
@@ -363,10 +366,10 @@ public final class DomainParts {
                 .renderer(CmsTemplateIds.CELL_RECORD_LINKS).build())
             .column(ColumnSpec.virtual(REACH_COLUMN,
                     HohenheimMicrocopy.SITE_DOMAINS.of("points_here_column"))
-                .renderer(HohenheimTemplateIds.CELL_STATE_LINE).build())
+                .renderer(HohenheimTemplateIds.CELL_STATE_WORDS).build())
             .column(ColumnSpec.virtual(CERTIFICATE_COLUMN,
                     HohenheimMicrocopy.SITE_DOMAINS.of("https_column"))
-                .renderer(HohenheimTemplateIds.CELL_STATE_LINE).build())
+                .renderer(HohenheimTemplateIds.CELL_STATE_WORDS).build())
             // What the checks from outside say: the recent marks, the answer time and the share of 30 days.
             .column(ColumnSpec.virtual(OutsideCells.RECENT_COLUMN,
                     HohenheimMicrocopy.OUTSIDE_CHECK.of("column_recent"))
@@ -779,9 +782,9 @@ public final class DomainParts {
     }
 
     /**
-     * The line under an address's heading: the app it serves, whether the name points here and what HTTPS gives it,
-     * the same answers as its row in the Addresses list, then how long its certificate stays valid. None on the create
-     * form.
+     * The line under an address's heading, in sentences (board FO147 screen 4): the app it serves, whether the name
+     * points here and what HTTPS gives it, the same answers as its row in the Addresses list, HTTPS that works with how
+     * long its certificate stays valid. None on the create form.
      */
     private static @Nullable RecordLead lead(@NonNull Row domain, @NonNull AccessContext access) {
         Conduit conduit = access.conduit();
@@ -793,14 +796,19 @@ public final class DomainParts {
         StateLineCell reach = reachCell(domain, HostnameReach.LOOKUP_WAIT_MS);
         CertCoverage https = AppHealth.httpsOf(domain, SiteParts.tlsPassthrough(site), AppHealth.workingNames());
         LocalDate until = https.hasCertificate() ? certificateUntil(domain) : null;
-        ZoneId zone = OfficeZone.office();
-        Microcopy lead = until == null ? HohenheimMicrocopy.SITE_DOMAINS.of("address_lead")
-            : HohenheimMicrocopy.SITE_DOMAINS.of("address_lead_certificate").withArg("until", until)
-                .withArg("days", ChronoUnit.DAYS.between(LocalDate.ofInstant(Now.instant(), zone), until));
-        return new RecordLead(lead.withArg("app", app)
-            .withArg("reach", reach.label().asString(conduit))
-            .withArg("https", https.label().asString(conduit))
-            .asString(conduit), null);
+        Microcopy reachSentence = reach.is(AddressReach.POINTS_HERE)
+            ? HohenheimMicrocopy.SITE_DOMAINS.of("lead_points_here")
+            : reach.is(AddressReach.POINTS_ELSEWHERE) ? HohenheimMicrocopy.SITE_DOMAINS.of("lead_points_elsewhere")
+            : HohenheimMicrocopy.SITE_DOMAINS.of("lead_points_state").withArg("state",
+                Objects.requireNonNull(reach.label(), "a reach cell says its state"));
+        Microcopy httpsSentence = https == CertCoverage.ACTIVE && until != null
+            ? HohenheimMicrocopy.SITE_DOMAINS.of("lead_https_until").withArg("until", until)
+                .withArg("days", ChronoUnit.DAYS.between(LocalDate.ofInstant(Now.instant(), OfficeZone.office()),
+                    until))
+            : https == CertCoverage.ACTIVE ? HohenheimMicrocopy.SITE_DOMAINS.of("lead_https_works")
+            : HohenheimMicrocopy.SITE_DOMAINS.of("lead_https_state").withArg("state", https.label());
+        return new RecordLead(HohenheimMicrocopy.SITE_DOMAINS.of("address_lead").withArg("app", app)
+            .withArg("reach", reachSentence).withArg("https", httpsSentence).asString(conduit), null);
     }
 
     /** @return the last day the certificate serving the address is valid, null when none covers it or it ended */

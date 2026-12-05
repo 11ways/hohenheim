@@ -111,6 +111,11 @@ public class WatchedThingModel extends Model {
         .label(HohenheimMicrocopy.WATCHED_THING.of("thing_reports_in"))
         .help(HohenheimMicrocopy.WATCHED_THING.of("rhythm_minutes_help")).build());
 
+    /** The one server that asks it, by its name as the servers' list says it; none: every server that can. */
+    public static final StringField ASKED_FROM = SCHEMA.addField(StringField.builder().name("asked_from")
+        .label(HohenheimMicrocopy.WATCHED_THING.of("asked_from"))
+        .help(HohenheimMicrocopy.WATCHED_THING.of("asked_from_help")).build());
+
     /** The keyed digest of a report-in thing's token; looked up by every candidate key's digest. */
     public static final StringField REPORT_DIGEST = SCHEMA.addField(
         StringField.builder().name("report_digest").secret().filterable(false).build());

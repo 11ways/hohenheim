@@ -180,10 +180,10 @@ class DomainsListJourneyTest extends HohenheimTestBase {
             assertThat(certificates).as("step 6: the covered names, separated as words")
                 .contains(covered + ", www." + covered);
 
-            // 7. The address's own page heads with the same answers.
+            // 7. The address's own page heads with the same answers, in sentences (board FO147 screen 4).
             HttpResponse<String> detail = adminGet("/admin/domains/" + hereRow.get(SiteDomainModel.ID));
             assertThat(detail.body()).as("step 7: the lead line names the app and says it points here")
-                .contains("addresses-" + suffix).contains("points here: Yes");
+                .contains("addresses-" + suffix).contains("Points here.");
 
             // 8. A certificate stored as working that the running proxy cannot serve (no material it could load) is
             //    no working certificate: the covered name reads "Not working" and says why, on the list and in the

@@ -10,6 +10,9 @@ import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.ports.StreamPort;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.ServerMain;
+import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.notification.SiteOutages;
+import be.elevenways.hohenheim.server.outside.CheckTarget;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
@@ -403,6 +406,16 @@ final class AppHealth {
             }
             return Verdict.notServing(RecordHealth.broken(Headline.ERROR_PAGE.copy())
                 .detail(HohenheimMicrocopy.APP_HEALTH.of("upstream_down")));
+        }
+        // Up inside but not reached from outside: the told outage says it once, in the alert's words (board FO147
+        // screen 2). An app down itself keeps its error page above: one cause, one notice. That it answers on this
+        // server is said only where the proxy's own check of the site says so; unknown says nothing.
+        Row outside = facts.outside.get(siteId);
+        Microcopy unreached = outside == null ? null : SiteOutages.toldWords(outside, LinkedServers.ownName(),
+            AppDirectory.nameOf(site, instance), live == SiteHealth.UP);
+        if (unreached != null) {
+            return Verdict.notServing(RecordHealth.broken(Headline.UNREACHABLE_OUTSIDE.copy()
+                .withArg("address", outside.get(SiteOutageModel.ADDRESS))).detail(unreached));
         }
         Row open = firstOpenPath(facts.paths.getOrDefault(siteId, List.of()));
         if (open != null) {
@@ -1087,7 +1100,8 @@ final class AppHealth {
         CANNOT_START("cannot_start"),
         NOT_RUNNING("not_running"),
         CHANGES_NOT_LIVE("changes_not_live"),
-        CREDENTIALS_NOT_LIVE("credentials_not_live");
+        CREDENTIALS_NOT_LIVE("credentials_not_live"),
+        UNREACHABLE_OUTSIDE("unreachable_outside");
 
         private final String key;
 
@@ -1273,7 +1287,7 @@ final class AppHealth {
                              @NonNull Map<Integer, SiteHealth> live,
                              @NonNull Map<Integer, List<RoutingProblem>> problems, @NonNull Set<String> working,
                              @NonNull Supplier<List<Row>> certificates,
-                             OwnedInstances.@NonNull Placements placements) {
+                             OwnedInstances.@NonNull Placements placements, @NonNull Map<Integer, Row> outside) {
 
         static @NonNull SiteFacts of(@NonNull List<Row> sites) {
             return of(sites, null);
@@ -1319,9 +1333,23 @@ final class AppHealth {
                     instances.put(instance.get(InstanceModel.ID), instance);
                 }
             }
+            // The told outside outages of the sites' own addresses: one read whatever the number of sites.
+            Map<Integer, Row> outside = new HashMap<>();
+            if (!siteIds.isEmpty()) {
+                for (Row outage : Models.get(SiteOutageModel.class).find().noCache()
+                        .where(SiteOutageModel.SITE_ID.in(siteIds))
+                        .where(SiteOutageModel.OPEN_KEY.isNotNull())
+                        .where(SiteOutageModel.WATCHED_THING_ID.isNull())
+                        .where(SiteOutageModel.DOWN_ALERTED_AT.isNotNull()).all()) {
+                    String key = outage.get(SiteOutageModel.OPEN_KEY);
+                    if (key != null && key.startsWith(CheckTarget.addressKey(""))) {
+                        outside.putIfAbsent(outage.get(SiteOutageModel.SITE_ID), outage);
+                    }
+                }
+            }
             return new SiteFacts(domains, paths, instances, ApplicationReleases.runtimeRows(new ArrayList<>(
                 instances.values())), live, problems, workingNames(), certificateRows(access),
-                OwnedInstances.Placements.of(instances.values()));
+                OwnedInstances.Placements.of(instances.values()), outside);
         }
     }
 }

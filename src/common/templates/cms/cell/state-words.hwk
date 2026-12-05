@@ -1,0 +1,4 @@
+{#- The state cell said in plain words, no badge (board FO147 screen 1: a normal or expected state carries none): the
+    Addresses list's "Points here" and "HTTPS". -#}
+{% declare value: StateLineCell %}
+{% render "hohenheim:cms/cell/state-line" var:value=value var:plain=true %}

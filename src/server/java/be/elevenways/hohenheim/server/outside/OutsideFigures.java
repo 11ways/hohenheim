@@ -293,9 +293,13 @@ public final class OutsideFigures {
         return failedOf(totals) > 0 ? null : totals.medianMillis();
     }
 
-    /** @return the counted failures: every reason is counted in the server error class (CheckFailure) */
+    /**
+     * @return the counted failures: every reason is counted past every web status, in the other class, and before
+     *         2026-12-05 in the server error class, which holds nothing else (CheckFailure)
+     */
     private static long failedOf(@NonNull TrafficTotals totals) {
-        return totals.statusClasses().getOrDefault(StatusClass.SERVER_ERROR, 0L);
+        return totals.statusClasses().getOrDefault(StatusClass.SERVER_ERROR, 0L)
+            + totals.statusClasses().getOrDefault(StatusClass.OTHER, 0L);
     }
 
     private static int count(@NonNull List<MarkState> marks, @NonNull MarkState state) {

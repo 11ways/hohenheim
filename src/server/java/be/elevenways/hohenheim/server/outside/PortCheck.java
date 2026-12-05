@@ -102,20 +102,29 @@ public final class PortCheck implements CheckKind {
         return null;
     }
 
-    /** A named port is called by its name alone ("Mail stopped answering"), the port standing in the text. */
+    /**
+     * A watched port with a name of its own is called by that name alone ("Mail stopped answering"), the port standing
+     * in the text; a stream site's port is called by its site and its port, as the site names no single port.
+     */
     @Override
     public @NonNull Microcopy down(@NonNull CheckTarget target, @Nullable CheckFamily family) {
-        return target.named() ? HohenheimMicrocopy.OUTSIDE_CHECK.of("named_down_subject").withArg("name", target.name())
+        return namedAlone(target)
+            ? HohenheimMicrocopy.OUTSIDE_CHECK.of("named_down_subject").withArg("name", target.name())
             : HohenheimMicrocopy.OUTSIDE_CHECK.of("port_down_subject").withArg("name", target.name())
                 .withArg("port", String.valueOf(target.port()));
     }
 
     @Override
     public @NonNull Microcopy again(@NonNull CheckTarget target) {
-        return target.named()
+        return namedAlone(target)
             ? HohenheimMicrocopy.OUTSIDE_CHECK.of("named_again_subject").withArg("name", target.name())
             : HohenheimMicrocopy.OUTSIDE_CHECK.of("port_again_subject").withArg("name", target.name())
                 .withArg("port", String.valueOf(target.port()));
+    }
+
+    /** @return whether it is a watched port a person named, whose name alone says which port it is */
+    private static boolean namedAlone(@NonNull CheckTarget target) {
+        return target.siteId() == null && target.named();
     }
 
     /** @return an IPv6 literal in brackets, anything else as it is */

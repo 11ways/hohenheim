@@ -137,6 +137,9 @@ final class HohenheimSetupTools {
             .code(HohenheimTools.words("mcp_code_watch_set"))
             .creates(WatchedThingParts.CREATE, null, List.of(WatchedThingModel.KIND.getInputName()),
                 HohenheimTools.words("watched_thing_thing"))
+            // ask_now asks what the same arguments describe once, from every server that may, and adds nothing.
+            .previews("ask_now", HohenheimTools.words("mcp_watch_ask_now"), WatchedThingParts.ASK_NOW,
+                HohenheimMcpAnswers::said)
             .route(WatchedThingParts.CHANGE, HohenheimMcpAnswers::changed)
             .build();
         return List.of(templateVariableSet, templateDatabaseSet, templateVolumeSet, gameAddressSet, proxyBackendSet,

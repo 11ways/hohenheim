@@ -2,11 +2,17 @@ package be.elevenways.hohenheim.test;
 
 import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.HohenheimSources;
+import be.elevenways.hohenheim.AttentionItem;
+import be.elevenways.hohenheim.model.DnsRecordModel;
+import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.NotificationChannelModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.SiteOutageModel;
 import be.elevenways.hohenheim.model.WatchedThingModel;
+import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.cms.ClusterAttention;
 import be.elevenways.hohenheim.server.cms.WatchedThingParts;
+import be.elevenways.hohenheim.server.dns.DnsZoneStore;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
@@ -264,13 +270,35 @@ class OutsideChecksJourneyTest {
                 throw new IllegalStateException("the zone's nameserver could not serve", unserved);
             }
         });
-        // 14. Every reason reads back from the status it is counted under, per family, all of them 5xx.
+        // 14. Every reason reads back from the status it is counted under, per family, past every web status; a count
+        //     of the old 5RF, stored before, reads back as before.
         for (CheckFailure failure : CheckFailure.values()) {
             for (CheckFamily family : CheckFamily.values()) {
                 assertThat(CheckFailure.ofStatus(failure.status(family))).as("step 14: %s", failure).isEqualTo(failure);
-                assertThat(failure.status(family) / 100).as("step 14: one class").isEqualTo(5);
+                assertThat(failure.status(family)).as("step 14: no web status").isGreaterThanOrEqualTo(1000);
             }
         }
+        assertThat(CheckFailure.ofStatus(510)).as("step 14: an old count of name not found").isEqualTo(
+            CheckFailure.NO_NAME);
+        assertThat(CheckFailure.ofStatus(302)).as("step 14: an answer is no failure").isNull();
+        // 15. An own address whose zone this server serves points where the zone's own record says, at once: the
+        //     record was repointed, while the resolver still answers the old address, this server's own.
+        Db.run(datasource, () -> {
+            int zone = DnsFixtures.createZone("zoned.example.be");
+            DnsFixtures.record(zone, "films", "A", "203.0.113.9");
+            DnsZoneStore.INSTANCE.reload();
+            try {
+                CheckTarget own = new CheckTarget(CheckTarget.addressKey("films.zoned.example.be"), "web", "Films",
+                    "http://films.zoned.example.be/", null, null, null, null, null, null, null, null, null, "Gobelijn",
+                    List.of(V4.getHostAddress()), 1, null, null);
+                assertThat(said(CheckKinds.WEB.ask(own, CheckFamily.IPV4, asker))).as("step 15: the zone says it")
+                    .isEqualTo("points_elsewhere 203.0.113.9");
+            } finally {
+                HardDeletes.where(Models.get(DnsRecordModel.class), DnsRecordModel.ZONE_ID.eq(zone));
+                HardDeletes.where(Models.get(DnsZoneModel.class), DnsZoneModel.ID.eq(zone));
+                DnsZoneStore.INSTANCE.reload();
+            }
+        });
     }
 
     /**
@@ -405,6 +433,12 @@ class OutsideChecksJourneyTest {
             assertThat(words(CheckKinds.PORT.again(throwaway))).as("step 10: and again")
                 .isEqualTo("Throwaway port answers again");
             assertThat(throwaway.shownAddress()).as("step 10: the port in the text").isEqualTo("mail.example.be:9");
+            // 11. A stream site's port is called by its site and its port: the site names no single port.
+            CheckTarget stream = new CheckTarget(CheckTarget.portKey("Robbedoes", 25565), "port", "Minecraft", null,
+                25565, null, null, null, null, null, null, null, null, "Robbedoes", List.of(V4.getHostAddress()), 7,
+                null, null);
+            assertThat(words(CheckKinds.PORT.down(stream, null))).as("step 11: a stream site's port")
+                .isEqualTo("Minecraft port 25565 stopped answering");
     }
 
     /**
@@ -449,6 +483,34 @@ class OutsideChecksJourneyTest {
                 .startsWith(McpCalls.codeIn(backupAdded.text(), "W") + ": " + ReportIns.TOKEN_MARKER);
             String token = waiting.substring(waiting.indexOf(": ") + 2);
             assertThat(backupAdded.text()).as("step 0: never in the answer").doesNotContain(token);
+            // 0b. A thing may name the one server that asks it; a name that is no asking server is refused by its
+            //     argument.
+            McpHttpSession.Answer nowhere = admin.call("watch_set", Map.of("kind", "web",
+                "address", "http://kinds.example.be/", "asked_from", "Nowhere"));
+            assertThat(nowhere.error()).as("step 0b: %s", nowhere.text()).isTrue();
+            assertThat(nowhere.text()).as("step 0b: named by its argument").contains("asked_from");
+            UUID one = watched(admin.call("watch_set", Map.of("kind", "web", "name", "Asked by one",
+                "address", "http://kinds.example.be/", "asked_from", LinkedServers.ownName())),
+                "step 0b: asked from this server alone");
+            // 0c. ask_now asks what its arguments describe once, from here, and adds nothing; a loopback address is
+            //     never asked. A declared public address gives this server a family to ask over.
+            long things = Models.get(WatchedThingModel.class).find().count();
+            try (PointedNames declared = new PointedNames("pointed.example.be", "198.51.100.77")) {
+                McpHttpSession.Answer asked = admin.call("watch_set", Map.of("kind", "web",
+                    "address", "http://nas.example.be/", "word", "outside", "ask_now", "true"));
+                assertThat(asked.error()).as("step 0c: %s", asked.text()).isFalse();
+                assertThat(asked.text()).as("step 0c: what it saw")
+                    .startsWith("Asked just now: it answers " + LinkedServers.ownName() + " in ")
+                    .contains("and the page holds \"outside\"");
+                McpHttpSession.Answer loopback = admin.call("watch_set", Map.of("kind", "web",
+                    "address", "http://127.0.0.1:" + site.getAddress().getPort() + "/", "ask_now", "true"));
+                assertThat(loopback.text()).as("step 0c: a loopback address")
+                    .contains("Cannot be asked from here: not a public address");
+            } catch (Exception unserved) {
+                throw new IllegalStateException("step 0c: the declared address could not be set", unserved);
+            }
+            assertThat(Models.get(WatchedThingModel.class).find().count()).as("step 0c: nothing added")
+                .isEqualTo(things);
             // 1. One round: its own address answers at its own listener, the NAS from outside; nothing reported yet.
             CheckRounds.Round round = CheckRounds.lead(asker, proxy.getDispatcher());
             assertThat(round.verdicts().get("address:shop.example.be").state()).as("step 1: asked itself")
@@ -468,6 +530,11 @@ class OutsideChecksJourneyTest {
                 .isEqualTo("Cannot be asked from here: not a public address");
             assertThat(CheckRounds.unasked(CheckTarget.thingKey(nas))).as("step 1b: an asked thing has no why")
                 .isNull();
+            // 1c. A thing asked from another server alone is not asked by this one.
+            assertThat(round.verdicts().get(CheckTarget.thingKey(one)).state()).as("step 1c: not this asker's")
+                .isEqualTo(CheckRule.State.UNASKED);
+            assertThat(round.sightings().getFirst().answers()).as("step 1c: never asked here")
+                .doesNotContainKey(CheckTarget.thingKey(one));
 
             // 2. The round was counted: one hit for the NAS, one under its asker; a report-in thing before its first
             //    report counts nothing.
@@ -544,6 +611,26 @@ class OutsideChecksJourneyTest {
         CheckRule.Verdict asked503 = new CheckRule.Verdict(target.key(), CheckRule.State.ANSWERS, null, null, null,
             List.of("Kuifje"), new CheckAnswer.Answered(503, 7), true, Map.of());
         assertThat(asked503.counted()).as("step 4: counted as answered").isEqualTo(CheckFailure.ANSWERED);
+        // 5. A managed server keeps what its master told it with the round's verdicts: why its own target could not
+        //    be asked, and that it reaches nothing outside itself, which its own panel then says as an item.
+        String key = CheckTarget.thingKey(UUID.randomUUID());
+        Db.run(datasource, () -> {
+            CheckRounds.answer(Map.of("verdicts", List.of(), "unasked", Map.of(key, "not_public"), "blind", true));
+            try {
+                assertThat(CheckRounds.unasked(key)).as("step 5: why, as told").isEqualTo(CheckUnasked.NOT_PUBLIC);
+                List<AttentionItem> items = new ArrayList<>();
+                ClusterAttention.blindAskers(items);
+                assertThat(items).as("step 5: one item").hasSize(1);
+                assertThat(words(items.getFirst().title())).as("step 5: its words")
+                    .isEqualTo(LinkedServers.ownName() + " reaches nothing outside itself");
+            } finally {
+                CheckRounds.answer(Map.of("verdicts", List.of(), "blind", false));
+            }
+            List<AttentionItem> after = new ArrayList<>();
+            ClusterAttention.blindAskers(after);
+            assertThat(after).as("step 5: told it sees out again, the item goes").isEmpty();
+            assertThat(CheckRounds.unasked(key)).as("step 5: and the reason with it").isNull();
+        });
     }
 
     // -- fixtures --------------------------------------------------------------

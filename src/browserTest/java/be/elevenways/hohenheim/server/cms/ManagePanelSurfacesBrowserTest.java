@@ -252,27 +252,47 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
     /** The domain list's check columns, in the order the Addresses list shows them (board FO147 screen 1). */
     private static final List<String> OUTSIDE_COLUMNS = List.of("outside_recent", "outside_answer", "outside_share");
 
-    /** The settings other waves added to the system container, machine and workspace kinds, by variant. */
+    /** The rest of a number setting's control line. */
+    private static final String NUMBER = " kind=zenitforms:control/number input=number required=false readonly=false"
+        + " options= binding=";
+
+    /** The rest of a duration setting's control line. */
+    private static final String DURATION = " kind=zenitforms:control/duration input=number required=false"
+        + " readonly=false options= binding=";
+
+    /** The rest of a switch setting's control line. */
+    private static final String SWITCH = " kind=zenitforms:control/boolean input=checkbox required=false"
+        + " readonly=false options= binding=";
+
+    /**
+     * The settings other waves added to the template forms' kinds, by variant: guest options, pools, imports, the
+     * start order (start_order, start_wait_seconds), a container's swap limit and a machine's TPM.
+     */
     private static final Map<String, List<String>> KIND_SETTINGS = Map.of(
+        "hohenheim:application", List.of("start_order at=31" + NUMBER, "start_wait_seconds at=32" + DURATION),
+        "hohenheim:docker_container", List.of("swap_limit_mb at=18" + NUMBER, "start_order at=19" + NUMBER,
+            "start_wait_seconds at=20" + DURATION),
+        "hohenheim:static_site", List.of("start_order at=18" + NUMBER, "start_wait_seconds at=19" + DURATION),
         "hohenheim:system_container", List.of(
-            "nesting at=9 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options="
-                + " binding=",
+            "nesting at=9" + SWITCH,
             "network_mode at=10 kind=zenitforms:form/select input=select required=false readonly=false"
                 + " options=hidden,local_network binding=searchable:false,clearable:false,presentation:DEFAULT",
             "mac_address at=11 kind=zenitforms:control/string input=text required=false readonly=false options="
                 + " binding=",
             "storage_pool at=12 kind=zenitforms:control/string input=text required=false readonly=false options="
-                + " binding="),
+                + " binding=",
+            "swap_limit_mb at=13" + NUMBER, "start_order at=14" + NUMBER, "start_wait_seconds at=15" + DURATION),
         "hohenheim:vm", List.of(
             "mac_address at=14 kind=zenitforms:control/string input=text required=false readonly=false options="
                 + " binding=",
             "storage_pool at=15 kind=zenitforms:control/string input=text required=false readonly=false options="
                 + " binding=",
-            "legacy_bios at=16 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options="
-                + " binding="),
+            "legacy_bios at=16" + SWITCH,
+            "tpm at=17" + SWITCH, "start_order at=18" + NUMBER, "start_wait_seconds at=19" + DURATION),
         "hohenheim:workspace", List.of(
             "storage_pool at=21 kind=zenitforms:control/string input=text required=false readonly=false options="
-                + " binding="));
+                + " binding=",
+            "start_order at=22" + NUMBER, "start_wait_seconds at=23" + DURATION));
 
     /**
      * Declares what the slice-three entries gained since the set was stored, each for what it is.

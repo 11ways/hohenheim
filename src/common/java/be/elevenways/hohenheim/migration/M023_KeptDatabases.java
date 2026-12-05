@@ -59,6 +59,8 @@ import java.util.List;
  * (disk_pools.reserve, reserve_missing), where its watcher stopped reading the kernel's log (log_cursor), the blocks
  * it mended or found damaged lately (damage) and when its scrub and each part's array check last started
  * (scrubbed_at, disk_pool_parts.checked_at): six nullable columns; down() drops them first.
+ * The one server a watched thing is asked from (lane px-checks2, wave K8, 2026-12-05): watched_things.asked_from, one
+ * nullable column (none: every server that can); down() drops it first.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -233,10 +235,15 @@ public final class M023_KeptDatabases extends HohenheimMigration {
         });
         builder.alterTable("disk_pool_parts", table ->
             table.addColumn("checked_at", ColumnType.DATETIME, column -> column.nullable(true)));
+        // The one server a watched thing is asked from (lane px-checks2, wave K8, 2026-12-05).
+        builder.alterTable("watched_things", table -> table.addColumn("asked_from", ColumnType.STRING,
+            column -> column.nullable(true).maxLength(100)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // The one server a watched thing is asked from (lane px-checks2, wave K8, 2026-12-05).
+        builder.alterTable("watched_things", table -> table.dropColumn("asked_from"));
         // A pool's spare reserve, its mended blocks and its checks (lane px-pool2, N4).
         builder.alterTable("disk_pool_parts", table -> table.dropColumn("checked_at"));
         builder.alterTable("disk_pools", table -> {
