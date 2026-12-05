@@ -1,7 +1,36 @@
-{# A server's devices under its drives (board FO157 screen 1): kind, model, place and who holds each; the one sentence
-   saying it cannot keep a card apart where it cannot. A device the server keeps and no app holds recedes. #}
+{# A server's devices under its drives (board FO157 screen 1): kind, model, place and who holds each, the apps as links
+   to them; a device the server keeps and no app holds recedes; a held device the server no longer lists says so,
+   with since when on the line under it; the one sentence saying it cannot keep a card apart where it cannot; the
+   parts every machine is built from behind one quiet link. #}
 {% declare widget: WidgetInstance %}
 {% declare data: DevicesView = null %}
+
+{% snippet deviceRow(device: DeviceView) %}
+<pl-table-body fold={% device.detail != null %} open={% device.detail != null %}>
+    <pl-table-row inactive={% device.quiet %} data-device-row={% device.place %}>
+        <pl-table-cell nowrap={% true %}>{{ device.kind }}</pl-table-cell>
+        <pl-table-cell nowrap={% true %}>{{ device.model }}</pl-table-cell>
+        <pl-table-cell nowrap={% true %}>{{ device.place }}</pl-table-cell>
+        <pl-table-cell>
+            {% if device.apps %}{% each device.apps as index, app %}{{ List.joiner(index, device.apps.size()) }}<a href={% app.href %} data-device-holder={% app.name %}>{{ app.name }}</a>{% /each %}{% if device.together != null %}{{ device.together }}{% /if %}{% if device.mark != null %} <pl-badge variant="warning" data-device-mark="1">{{ device.mark }}</pl-badge>{% /if %}{% elseif device.free %}<span class="text-muted">{{ device.holder }}</span>{% else %}{{ device.holder }}{% /if %}
+        </pl-table-cell>
+    </pl-table-row>
+    {% if device.detail != null %}
+    <pl-table-row data-detail>
+        <pl-table-detail-cell data-device-detail="1">{{ device.detail }}</pl-table-detail-cell>
+    </pl-table-row>
+    {% /if %}
+</pl-table-body>
+{% /snippet %}
+
+{% snippet head() %}
+<pl-table-header><pl-table-row>
+    <pl-table-head columnWidth="fit">{{ t("devices_device", scope: "server_overview") }}</pl-table-head>
+    <pl-table-head columnWidth="fit">{{ t("devices_model", scope: "server_overview") }}</pl-table-head>
+    <pl-table-head columnWidth="fit">{{ t("devices_place", scope: "server_overview") }}</pl-table-head>
+    <pl-table-head columnWidth="fill">{{ t("devices_held_by", scope: "server_overview") }}</pl-table-head>
+</pl-table-row></pl-table-header>
+{% /snippet %}
 
 {% if data %}
 <pl-card class="widget hh-overview-card hh-devices">
@@ -12,23 +41,20 @@
     <pl-card-content>
         {% if data.apart %}<p id="devices-cannot-apart">{{ data.apart }}</p>{% /if %}
         <pl-table>
-            <pl-table-header><pl-table-row>
-                <pl-table-head columnWidth="fit">{{ t("devices_device", scope: "server_overview") }}</pl-table-head>
-                <pl-table-head columnWidth="fit">{{ t("devices_model", scope: "server_overview") }}</pl-table-head>
-                <pl-table-head columnWidth="fit">{{ t("devices_place", scope: "server_overview") }}</pl-table-head>
-                <pl-table-head columnWidth="fill">{{ t("devices_held_by", scope: "server_overview") }}</pl-table-head>
-            </pl-table-row></pl-table-header>
-            <pl-table-body>
-                {% each data.devices as device %}
-                <pl-table-row inactive={% device.quiet %}>
-                    <pl-table-cell nowrap={% true %}>{{ device.kind }}</pl-table-cell>
-                    <pl-table-cell nowrap={% true %}>{{ device.model }}</pl-table-cell>
-                    <pl-table-cell nowrap={% true %}>{{ device.place }}</pl-table-cell>
-                    <pl-table-cell>{{ device.holder }}</pl-table-cell>
-                </pl-table-row>
-                {% /each %}
-            </pl-table-body>
+            {% render head() %}
+            {% each data.devices as device %}{% render deviceRow(device) %}{% /each %}
         </pl-table>
+        {% if data.parts %}
+        <pl-collapsible data-device-parts="1">
+            <p class="text-muted">{{ data.partsLead }} <pl-collapsible-trigger variant="ghost">{{ data.partsShow }}</pl-collapsible-trigger></p>
+            <pl-collapsible-content>
+                <pl-table>
+                    {% render head() %}
+                    {% each data.parts as device %}{% render deviceRow(device) %}{% /each %}
+                </pl-table>
+            </pl-collapsible-content>
+        </pl-collapsible>
+        {% /if %}
     </pl-card-content>
 </pl-card>
 {% /if %}

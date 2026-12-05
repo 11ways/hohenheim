@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.database.DatabaseServerMoves;
 import be.elevenways.hohenheim.server.cluster.AppMoves;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.InstanceMigrations;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -23,6 +24,7 @@ import be.elevenways.zenit.cms.common.action.ActionStyle;
 import be.elevenways.zenit.cms.common.action.CmsActionResult;
 import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
 import be.elevenways.zenit.cms.common.action.PanelAction;
+import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.panel.PanelRequest;
 import be.elevenways.zenit.cms.common.render.action.PageFormState;
 import be.elevenways.zenit.cms.common.resource.RecordTab;
@@ -172,7 +174,14 @@ public final class InstanceMigratePage implements RecordTab.Rendered<Row> {
         vars.put("operable", operable);
         vars.put("status", instance.get(InstanceModel.STATUS));
         vars.put("targets", held || !operable ? List.of() : this.targetsFor(request, instance, operable));
-        vars.put("servers", this.serversFor(request, instance, operable));
+        // A device of its server stays with its server: the refusal stands where the servers would, with the way to
+        // the tab that takes them back (board FO157 screen 5); the move itself refuses it in the same words.
+        InstanceDevices.HeldDevices devices = held ? null : InstanceDevices.heldDevices(instance);
+        vars.put("devicesTitle", devices == null ? null : devices.title().asString(conduit));
+        vars.put("devicesBody", devices == null ? null : devices.body().asString(conduit));
+        vars.put("devicesTarget", devices == null ? null : CmsRoutes.subpage(request.panelSlug(),
+            HohenheimSlugs.INSTANCES, instanceId, HohenheimSlugs.Tab.DEVICES));
+        vars.put("servers", devices != null ? List.of() : this.serversFor(request, instance, operable));
         String master = AppMoves.masterName();
         vars.put("master", master == null ? "" : master);
         vars.put("head", recordHead(conduit));

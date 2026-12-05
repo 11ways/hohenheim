@@ -594,6 +594,8 @@ public final class HostOverviewState {
                                           @Nullable MessageResolver resolver) {
         List<StorageAreas.Area> areas = StorageAreas.of(server);
         Reader reader = Reader.of(locales, resolver);
+        // A drive given whole to an app says so in its Holds: the given rows read once for every drive.
+        Map<String, String> given = HostDevices.givenDrives(server);
         List<DriveView> views = new ArrayList<>();
         int marked = 0;
         int unknown = 0;
@@ -608,7 +610,8 @@ public final class HostOverviewState {
             views.add(new DriveView(HostDrives.bay(row).resolve(locales, resolver),
                 size == null ? "" : Wording.bytes(reader, size, resolver),
                 Objects.toString(row.get(HostDriveModel.DRIVE_MODEL), ""), serial,
-                HostDrives.holds(server, row, areas).resolve(locales, resolver),
+                HostDrives.holds(server, row, areas, given.get(row.get(HostDriveModel.IDENTITY)))
+                    .resolve(locales, resolver),
                 !drive.marked() ? null : missing ? HohenheimMicrocopy.STORAGE_HEALTH.of("drive_missing_mark")
                     .resolve(locales, resolver) : Objects.requireNonNull(state).label().resolve(locales, resolver),
                 !drive.marked() ? null : missing || state == StorageHealth.FAILING || state == StorageHealth.FAULTED

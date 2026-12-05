@@ -5,7 +5,10 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimTemplateIds;
 import be.elevenways.hohenheim.instance.DeviceDetail;
+import be.elevenways.hohenheim.instance.DeviceHolder;
+import be.elevenways.hohenheim.instance.DeviceRowView;
 import be.elevenways.hohenheim.instance.DeviceType;
+import be.elevenways.hohenheim.instance.InstanceAttachmentOperations;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.instance.InstanceOperationHandlers;
@@ -14,8 +17,12 @@ import be.elevenways.zenit.cms.common.action.ActionStyle;
 import be.elevenways.zenit.cms.common.action.CmsActionResult;
 import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
 import be.elevenways.zenit.cms.common.action.PanelAction;
+import be.elevenways.zenit.cms.common.render.action.InvokeActionState;
 import be.elevenways.zenit.cms.common.render.action.PageFormState;
+import be.elevenways.zenit.cms.common.render.table.SynthesizedRowActions;
 import be.elevenways.zenit.cms.server.page.PageActions;
+import be.elevenways.zenit.cms.server.panel.PanelActionOffers;
+import be.elevenways.zenit.cms.server.render.action.RowOffer;
 import be.elevenways.zenit.cms.server.render.table.TableStateTranslator;
 import be.elevenways.hohenheim.model.InstanceDeviceModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -25,22 +32,22 @@ import be.elevenways.hohenheim.server.host.HostDevices;
 import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
-import be.elevenways.hohenheim.HohenheimParams;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.panel.PanelRequest;
+import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.cms.common.resource.RecordTab;
 import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.result.ActionResult;
 import be.elevenways.zenit.common.result.RenderTemplateResult;
+import be.elevenways.zenit.common.routing.ReturnPath;
 import be.elevenways.zenit.common.routing.RouteTarget;
-import be.elevenways.zenit.common.edit.FieldLabels;
+import be.elevenways.zenit.common.edit.EditContext;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.ui.Icon;
-import be.elevenways.zenit.widget.common.data.WidgetBadge;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -48,6 +55,9 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.time.Instant;
+import java.util.function.Function;
 
 /**
  * Devices tab on an instance: its attached disks and extra NICs, linking into the
@@ -98,10 +108,10 @@ public final class InstanceDevicesPage implements RecordTab.Rendered<Row> {
      * implement {@code DeviceAttachSupport} and {@code InstanceDevices.requireSupport}
      * refuses before anything else runs. An affordance that can only refuse is worse than
      * an absent one: it reads as a broken product rather than as a tier that does not have
-     * the feature. The predicates are DECLARED on the kind ({@code supportsDevices} for the tab with its disk and
-     * network card buttons, {@code InstanceKindHandler.deviceHolder} for a kind given devices of its server alone)
-     * rather than spelled as a kind list here, so a later kind answers for itself: a Docker container app shows the
-     * tab once it holds a device of its server, never with those two buttons.
+     * the feature. The predicates are DECLARED on the kind ({@code supportsDevices} for a kind that attaches disks and
+     * network cards, {@code InstanceKindHandler.deviceHolder} for a kind given devices of its server alone) rather
+     * than spelled as a kind list here, so a later kind answers for itself: a Docker container app shows the tab to an
+     * administrator, who may give it one, and to anyone once it holds one.
      */
     @Override
     public boolean visibleFor(@NonNull Row record, @NonNull AccessContext access) {
@@ -109,10 +119,8 @@ public final class InstanceDevicesPage implements RecordTab.Rendered<Row> {
         if (handler == null) {
             return false;
         }
-        // A kind given only devices of its server shows the tab once it holds one: until then it has nothing to show
-        // and nothing to add here.
-        return handler.supportsDevices() || handler.deviceHolder() != null
-            && !new InstanceDevices().rowsFor(record.get(InstanceModel.ID)).isEmpty();
+        return handler.supportsDevices() || handler.deviceHolder() != null && (HohenheimAccess.isAdmin(access)
+            || !new InstanceDevices().rowsFor(record.get(InstanceModel.ID)).isEmpty());
     }
 
     /** @return whether the instance's kind attaches disks and NICs, which its backups then carry as data disks */
@@ -121,9 +129,12 @@ public final class InstanceDevicesPage implements RecordTab.Rendered<Row> {
         return handler != null && handler.supportsDevices();
     }
 
+    /** The tab's Add a device; one instance, so the invoke route binds the action this page drew. */
+    private static final PanelAction<Row> ADD = AddDevice.action();
+
     @Override
     public @NonNull List<PanelAction<Row>> actions() {
-        return List.of(ATTACH_MEDIA, DETACH_MEDIA);
+        return List.of(ATTACH_MEDIA, DETACH_MEDIA, ADD);
     }
 
     @Override
@@ -132,60 +143,91 @@ public final class InstanceDevicesPage implements RecordTab.Rendered<Row> {
         AccessContext accessContext = request.access();
         Integer instanceId = instance.get(InstanceModel.ID);
         String panel = request.panelSlug();
+        String pageUrl = CmsRoutes.subpage(panel, HohenheimSlugs.INSTANCES, instanceId, this.slug()).toUrl();
+        String appName = String.valueOf((Object) instance.get(InstanceModel.NAME));
 
         List<Row> rows = new InstanceDevices().rowsFor(instanceId);
         Integer hostId = instance.get(InstanceModel.HOST_ID);
         Row server = hostId == null ? null : Models.get(HostModel.class).findById(hostId);
+        String serverName = server == null ? "-" : String.valueOf((Object) server.get(HostModel.NAME));
         HostDevices.Reading reading = server == null ? null : HostDevices.storedOf(server);
-        List<DeviceDetail> columns = detailColumns(rows);
-        List<Map<String, Object>> devices = new ArrayList<>();
-        for (Row device : rows) {
-            Map<String, Object> entry = new HashMap<>();
-            Object token = device.get(InstanceDeviceModel.TYPE);
-            DeviceType type = DeviceType.parse(token);
-            WidgetBadge.Colors colors = WidgetBadge.colorsOf(InstanceDeviceModel.TYPE, token);
-            entry.put("id", device.get(InstanceDeviceModel.ID));
-            entry.put("name", device.get(InstanceDeviceModel.NAME));
-            entry.put("typeLabel", CmsSupport.enumLabel(InstanceDeviceModel.TYPE, token));
-            entry.put("typeVariant", colors.variant());
-            entry.put("typeColorSet", colors.colorSet());
-            List<String> details = new ArrayList<>();
-            for (DeviceDetail detail : columns) {
-                // A device of the server is said as its server's read says it: its kind, model, server and state.
-                details.add(detail == DeviceDetail.HOST_DEVICE && type != null && type.fromServer()
-                    ? HostDevices.rowWords(device, server, reading).asString(conduit)
-                    : detailText(type, detail, device, conduit));
-            }
-            entry.put("details", details);
-            entry.put("editTarget", CmsRoutes.detail(panel, HohenheimSlugs.INSTANCE_DEVICES,
-                device.get(InstanceDeviceModel.ID)));
-            devices.add(entry);
-        }
-        List<String> detailHeads = new ArrayList<>();
-        for (DeviceDetail detail : columns) {
-            detailHeads.add(FieldLabels.labelFor(detail.field()).asString(conduit));
-        }
-
-        Map<String, Object> vars = new HashMap<>();
-        vars.put("title", CmsSupport.pageTitle(conduit, HohenheimMicrocopy.INSTANCE_DEVICE,
-            instance.get(InstanceModel.NAME)));
-        vars.put("instanceId", instanceId);
-        vars.put("instanceName", instance.get(InstanceModel.NAME));
-        vars.put("devices", devices);
-        vars.put("detailHeads", detailHeads);
+        RouteTarget serverTarget = server != null && CmsSupport.opens(accessContext, HohenheimSlugs.HOSTS, hostId, null)
+            ? CmsRoutes.detail(panel, HohenheimSlugs.HOSTS, hostId) : null;
         boolean canEdit = HohenheimAccess.isAdmin(accessContext)
-            || HohenheimAccess.hasInstanceCapability(
-                accessContext, instanceId, HohenheimCapabilities.CONFIG);
+            || HohenheimAccess.hasInstanceCapability(accessContext, instanceId, HohenheimCapabilities.CONFIG);
+        // A given row's Take back is the device resource's own delete, offered and confirmed as its list offers it.
+        @SuppressWarnings("unchecked")
+        PanelResource<Row> deviceEntry = (PanelResource<Row>) request.panel().entryBySlug(
+            HohenheimSlugs.INSTANCE_DEVICES);
+        Function<Row, List<RowOffer>> offers = deviceEntry == null || rows.isEmpty() ? row -> List.of()
+            : PanelActionOffers.rowsForRender(request, deviceEntry, null, rows, accessContext, ReturnPath.of(pageUrl));
+        Instant started = instance.get(InstanceModel.STARTED_AT);
+        InstanceKindHandler handler = InstanceKinds.handlerOf(instance);
+        DeviceHolder holder = handler == null ? null : handler.deviceHolder();
+
+        List<DeviceRowView> devices = new ArrayList<>();
+        Microcopy goneTitle = null;
+        Microcopy goneBody = null;
+        boolean holdsGiven = false;
+        for (Row device : rows) {
+            DeviceType type = DeviceType.parse(device.get(InstanceDeviceModel.TYPE));
+            if (type == null) {
+                continue;
+            }
+            if (!type.fromServer()) {
+                String name = String.valueOf((Object) device.get(InstanceDeviceModel.NAME));
+                String rest = type == DeviceType.DISK ? ", " + detailText(type, DeviceDetail.SIZE_GB, device, conduit)
+                    : type == DeviceType.CDROM ? ", " + detailText(type, DeviceDetail.SOURCE_MEDIA, device, conduit) : "";
+                devices.add(new DeviceRowView(type.words().asString(conduit), name, canEdit
+                    ? CmsRoutes.detail(panel, HohenheimSlugs.INSTANCE_DEVICES, device.get(InstanceDeviceModel.ID))
+                    : null, rest, null, null, null, null, null, null));
+                continue;
+            }
+            holdsGiven = true;
+            String identity = String.valueOf((Object) device.get(InstanceDeviceModel.HOST_DEVICE));
+            HostDevices.Listed listed = reading == null ? null : reading.known(identity);
+            String kind = (listed == null ? type.words() : HostDevices.kindWords(listed)).asString(conduit);
+            Instant gone = reading == null ? null : reading.gone().get(identity);
+            String state = null;
+            String badge = null;
+            if (gone != null && type.optional()) {
+                state = HohenheimMicrocopy.INSTANCE_DEVICE.of("row_unplugged").withArg("since", gone).asString(conduit);
+            } else if (gone != null) {
+                badge = HohenheimMicrocopy.INSTANCE_DEVICE.of("row_gone").asString(conduit);
+                if (goneTitle == null) {
+                    goneTitle = HohenheimMicrocopy.INSTANCE_DEVICE.of("gone_title").withArg("app", appName)
+                        .withArg("kind", kind).withArg("server", serverName);
+                    goneBody = HohenheimMicrocopy.INSTANCE_DEVICE.of("gone_body").withArg("app", appName)
+                        .withArg("since", gone).withArg("server", serverName);
+                }
+            } else if (waits(device, type, holder, started)) {
+                // Given while it ran, it reaches the app at the start or restart its kind takes it at.
+                state = type.arrives(Objects.requireNonNull(holder)).waitWords().asString(conduit);
+            }
+            InvokeActionState takeBack = null;
+            for (RowOffer offer : offers.apply(device)) {
+                if (offer.invoke() != null && takesBack(offer)) {
+                    InvokeActionState delete = offer.invoke();
+                    takeBack = new InvokeActionState(delete.id(), HohenheimMicrocopy.INSTANCE_DEVICE.of("take_back"),
+                        delete.icon(), delete.style(), delete.target(), delete.confirmation(), delete.description(),
+                        delete.disabledReason(), delete.menuGroup());
+                }
+            }
+            devices.add(new DeviceRowView(kind, null, null, "", listed == null ? identity : listed.model(),
+                serverName, serverTarget, state, badge, takeBack));
+        }
+        Map<String, Object> vars = new HashMap<>();
+        vars.put("title", CmsSupport.pageTitle(conduit, HohenheimMicrocopy.INSTANCE_DEVICE, appName));
+        vars.put("instanceId", instanceId);
+        vars.put("instanceName", appName);
+        vars.put("devices", devices);
         vars.put("canEdit", canEdit);
-        // AIDEV-NOTE: gated on the SAME boolean the template's {% if %} uses. A declared
-        // template variable is serialized into the hydration payload whether or not any
-        // element renders it, so an ungated target would publish an editor route to a
-        // A kind given only devices of its server (a container Docker makes) attaches no disk or network card.
-        boolean attaches = attachesDevices(instance);
-        vars.put("addDiskTarget", canEdit && attaches
-            ? newDeviceTarget(panel, DeviceType.DISK, instanceId) : null);
-        vars.put("addNicTarget", canEdit && attaches
-            ? newDeviceTarget(panel, DeviceType.NIC, instanceId) : null);
+        vars.put("goneTitle", goneTitle == null ? null : goneTitle.asString(conduit));
+        vars.put("goneBody", goneBody == null ? null : goneBody.asString(conduit));
+        // A device is not data: the one line under the list says so, only while the app holds one.
+        vars.put("notData", holdsGiven ? HohenheimMicrocopy.INSTANCE_DEVICE.of("not_data").withArg("app", appName)
+            .withArg("server", serverName).asString(conduit) : null);
+        vars.put("add", canEdit ? addDevice(request, instance, pageUrl) : null);
         // Install media is OPERATOR-ONLY and VM-only, one ISO at a time: an empty drive offers the attach (its form
         // the ISO pick of this record's host), a drive holding one offers the detach. Each is drawn exactly where its
         // handler applies and authorizes, so the section shows only to whom may change the drive.
@@ -204,53 +246,55 @@ public final class InstanceDevicesPage implements RecordTab.Rendered<Row> {
             ? HohenheimMicrocopy.INSTANCE_DEVICE.of("media_drive_empty")
             : HohenheimMicrocopy.INSTANCE_DEVICE.of("media_in_drive").withArg("media", String.join(", ", inDrive)))
             .asString(conduit));
-        Integer serverId = instance.get(InstanceModel.HOST_ID);
-        vars.put("mediaHostTarget", mediaSection && serverId != null
-            ? CmsRoutes.subpage(panel, HohenheimSlugs.HOSTS, serverId, HohenheimSlugs.Tab.INSTALL_MEDIA) : null);
-        vars.put("mediaHostLabel", mediaSection && serverId != null
-            ? HohenheimMicrocopy.INSTANCE_DEVICE.of("manage_media").withArg("host", HostModel.labelOf(serverId))
+        vars.put("mediaHostTarget", mediaSection && hostId != null
+            ? CmsRoutes.subpage(panel, HohenheimSlugs.HOSTS, hostId, HohenheimSlugs.Tab.INSTALL_MEDIA) : null);
+        vars.put("mediaHostLabel", mediaSection && hostId != null
+            ? HohenheimMicrocopy.INSTANCE_DEVICE.of("manage_media").withArg("host", HostModel.labelOf(hostId))
                 .asString(conduit) : "");
         vars.put("head", recordHead(conduit));
         return new RenderTemplateResult(HohenheimTemplateIds.INSTANCE_DEVICES, vars);
     }
 
-    /** @return every detail some listed device's type means, in the vocabulary's order: the tab's detail columns */
-    private static @NonNull List<DeviceDetail> detailColumns(@NonNull List<Row> devices) {
-        List<DeviceDetail> columns = new ArrayList<>();
-        for (DeviceDetail detail : DeviceDetail.values()) {
-            for (Row device : devices) {
-                DeviceType type = DeviceType.parse(device.get(InstanceDeviceModel.TYPE));
-                if (type != null && type.details().contains(detail)) {
-                    columns.add(detail);
-                    break;
-                }
-            }
+    /** @return whether an offered row action is the device's delete: for a device of the server, its Take back */
+    private static boolean takesBack(@NonNull RowOffer offer) {
+        InvokeActionState action = Objects.requireNonNull(offer.invoke());
+        return offer.destructive() || SynthesizedRowActions.DELETE.equals(action.id())
+            || InstanceAttachmentOperations.DETACH_DEVICE.id().equals(action.id());
+    }
+
+    /** @return the tab's Add a device as this reader is offered it, null where it offers no choice */
+    private @Nullable InvokeActionState addDevice(@NonNull PanelRequest request, @NonNull Row instance,
+                                                  @NonNull String pageUrl) {
+        if (!AddDevice.offersAny(instance, EditContext.of(request.access()))) {
+            return null;
         }
-        return columns;
+        return CmsSupport.tabAction(request, ADD, HohenheimSlugs.INSTANCES, instance, this.slug(), pageUrl);
     }
 
     /**
-     * @return the detail's text for the device, with the unit its field declares as a list cell reads it: empty where
-     *         its type does not mean the detail (an unknown type means none), "-" where it does but holds no value
+     * @return whether a given device waits for the app's next start or restart: it reaches its kind of app only then,
+     *         and was given after the app's last start
      */
-    private static @NonNull String detailText(@Nullable DeviceType type, @NonNull DeviceDetail detail,
-                                              @NonNull Row device, @NonNull Conduit conduit) {
-        if (type == null || !type.details().contains(detail)) {
-            return "";
+    private static boolean waits(@NonNull Row device, @NonNull DeviceType type, @Nullable DeviceHolder holder,
+                                 @Nullable Instant started) {
+        if (holder == null || started == null || type.arrives(holder) == DeviceType.Arrival.AT_ONCE) {
+            return false;
         }
-        Object value = device.get(detail.field().getName());
+        Instant given = device.get(InstanceDeviceModel.CREATED_AT);
+        return given != null && given.isAfter(started);
+    }
+
+    /**
+     * @return the detail's text for the device, with the unit its field declares as a list cell reads it, "-" where it
+     *         holds no value
+     */
+    private static @NonNull String detailText(@NonNull DeviceType type, @NonNull DeviceDetail detail,
+                                              @NonNull Row device, @NonNull Conduit conduit) {
+        Object value = type.details().contains(detail) ? device.get(detail.field().getName()) : null;
         if (value == null) {
             return "-";
         }
         Object worded = TableStateTranslator.withDeclaredUnit(detail.field(), value, value);
         return worded instanceof Microcopy words ? words.asString(conduit) : String.valueOf(value);
-    }
-
-    /** The device create form under this instance (its fixed parent), opened with its kind prefilled. */
-    private static @NonNull RouteTarget newDeviceTarget(@NonNull String panel,
-                                                        @NonNull DeviceType type,
-                                                        @NonNull Integer instanceId) {
-        return CmsRoutes.createUnder(panel, HohenheimSlugs.INSTANCE_DEVICES, instanceId)
-            .with(HohenheimParams.DEVICE_TYPE_PREFILL, type.token());
     }
 }

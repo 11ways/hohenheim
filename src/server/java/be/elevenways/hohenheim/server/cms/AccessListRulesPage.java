@@ -32,7 +32,6 @@ import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.server.http.ReturnTarget;
 import org.checkerframework.checker.nullness.qual.NonNull;
-import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -106,24 +105,12 @@ public final class AccessListRulesPage implements RecordTab.Rendered<Row> {
             CmsSupport.pageTitle(conduit, HohenheimMicrocopy.ACCESS_RULE, list.get(AccessListModel.NAME)));
         vars.put("satisfy", list.get(AccessListModel.SATISFY));
         vars.put("rules", views);
-        vars.put("addRule", addRule(request, list, pageUrl));
+        vars.put("addRule",
+            CmsSupport.tabAction(request, ADD, HohenheimSlugs.ACCESS_LISTS, list, this.slug(), pageUrl));
         vars.put("guards", guards(listId, accessContext, panel));
         vars.put("shared", Boolean.TRUE.equals(list.get(AccessListModel.SHARED)));
         vars.put("head", recordHead(conduit));
         return new RenderTemplateResult(HohenheimTemplateIds.ACCESS_LIST_RULES, vars);
-    }
-
-    /** @return the list's "Add rule" as this viewer is offered it, returning to this tab; null when it is not */
-    private @Nullable InvokeActionState addRule(@NonNull PanelRequest request, @NonNull Row list,
-                                                @NonNull String pageUrl) {
-        PanelResource<Row> lists = CmsSupport.rowEntry(request.panel(), HohenheimSlugs.ACCESS_LISTS);
-        for (RowOffer offer : PanelActionOffers.tabOffers(List.of(ADD), lists, list, this.slug(), null, request,
-                ReturnPath.of(pageUrl))) {
-            if (offer.invoke() != null) {
-                return offer.invoke();
-            }
-        }
-        return null;
     }
 
     /**

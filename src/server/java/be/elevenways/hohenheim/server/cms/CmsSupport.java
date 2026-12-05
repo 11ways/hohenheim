@@ -1,7 +1,11 @@
 package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
+import be.elevenways.zenit.cms.common.render.action.InvokeActionState;
+import be.elevenways.zenit.cms.server.panel.PanelActionOffers;
+import be.elevenways.zenit.cms.server.render.action.RowOffer;
 import be.elevenways.zenit.common.brand.Brands;
+import be.elevenways.zenit.common.routing.ReturnPath;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.protoblast.common.time.RelativeTimeWording;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
@@ -357,6 +361,25 @@ public final class CmsSupport {
      */
     public static boolean isDelegatedPanel(@NonNull Conduit conduit) {
         return HohenheimSlugs.MANAGE.equals(panelSlug(conduit));
+    }
+
+    /**
+     * One action of a record's tab as this viewer is offered it there, returning to the tab's page.
+     *
+     * @param resourceSlug the slug of the resource the record is a row of
+     * @return null when the viewer is not offered it
+     */
+    public static @Nullable InvokeActionState tabAction(@NonNull PanelRequest request, @NonNull PanelAction<Row> action,
+                                                        @NonNull String resourceSlug, @NonNull Row record,
+                                                        @NonNull String tabSlug, @NonNull String pageUrl) {
+        PanelResource<Row> resource = rowEntry(request.panel(), resourceSlug);
+        for (RowOffer offer : PanelActionOffers.tabOffers(List.of(action), resource, record, tabSlug, null, request,
+                ReturnPath.of(pageUrl))) {
+            if (offer.invoke() != null) {
+                return offer.invoke();
+            }
+        }
+        return null;
     }
 
     /**

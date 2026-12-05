@@ -168,7 +168,8 @@ class AdminUiSurfaceTest extends HohenheimTestBase {
             .contains("/page/volumes");
         assertThat(docker).as("a raw container has no release history")
             .doesNotContain("/page/deployments");
-        assertThat(docker).as("docker attaches no devices").doesNotContain("/page/devices");
+        assertThat(docker).as("docker attaches no disk, yet an administrator may give it a device of its server")
+            .contains("/page/devices");
     }
 
     /**

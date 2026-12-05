@@ -423,6 +423,22 @@ public final class InstanceDevices {
      *         them; null when it holds none
      */
     public static @Nullable Microcopy heldDevicesLoss(@NonNull Row app) {
+        HeldDevices held = heldDevices(app);
+        return held == null ? null : HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_holds_devices")
+            .withArg("title", held.title()).withArg("body", held.body());
+    }
+
+    /**
+     * Why a move refuses an app holding devices of its server, as its move page draws it.
+     *
+     * @param title that it cannot move while it holds them
+     * @param body  which it holds and what to do
+     */
+    public record HeldDevices(@NonNull Microcopy title, @NonNull Microcopy body) {
+    }
+
+    /** @return the devices of its server {@code app} holds, in the move refusal's words; null when it holds none */
+    public static @Nullable HeldDevices heldDevices(@NonNull Row app) {
         int appId = app.get(InstanceModel.ID);
         List<Microcopy> held = new ArrayList<>();
         Row server = null;
@@ -437,15 +453,19 @@ public final class InstanceDevices {
                 server = serverId == null ? null : Models.get(HostModel.class).findById(serverId);
                 reading = server == null ? null : HostDevices.storedOf(server);
             }
-            held.add(HostDevices.rowWords(row, server, reading));
+            String identity = Objects.toString(row.get(InstanceDeviceModel.HOST_DEVICE), "");
+            HostDevices.Listed listed = reading == null ? null : reading.known(identity);
+            held.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_held_device")
+                .withArg("kind", listed == null ? type.words() : HostDevices.kindWords(listed))
+                .withArg("model", listed == null ? identity : listed.model()));
         }
         if (held.isEmpty()) {
             return null;
         }
-        return HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_holds_devices")
-            .withArg("name", String.valueOf((Object) app.get(InstanceModel.NAME)))
-            .withArg("server", server == null ? "-" : String.valueOf((Object) server.get(HostModel.NAME)))
-            .withArg("devices", Microcopy.list(held));
+        String serverName = server == null ? "-" : String.valueOf((Object) server.get(HostModel.NAME));
+        return new HeldDevices(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_devices_title")
+            .withArg("name", String.valueOf((Object) app.get(InstanceModel.NAME))).withArg("server", serverName),
+            HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_devices_body").withArg("devices", Microcopy.list(held)));
     }
 
     /** @return whether the instance has install media in a drive (a cdrom row) */

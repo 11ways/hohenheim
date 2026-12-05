@@ -176,13 +176,14 @@ class MachineRecordPageJourneyTest extends HohenheimHttpTestBase {
             assertThat(adminGet(vmPage + "/page/shell").body()).as("step 6: no container words on a VM")
                 .doesNotContain("root inside the container is root on the host");
 
-            // 7. The Docker app keeps the website and container shape.
+            // 7. The Docker app keeps the website and container shape; its Devices tab is an administrator's, who may
+            //    give it a device of its server (board FO157).
             String appOverview = adminGet(appPage + "/page/overview").body();
             assertThat(appOverview).as("step 7: an app asks for its address")
                 .contains("No address yet. Add one so visitors can reach it.")
                 .contains(appPage + "/page/files").contains(appPage + "/page/stats")
                 .contains(appPage + "/page/provisioning")
-                .doesNotContain(appPage + "/page/devices");
+                .contains(appPage + "/page/devices");
             assertThat(InstanceKinds.offers(app, WorkloadLane.FILES)).as("step 7: the Docker driver browses files")
                 .isTrue();
             // The limits section words a resize for every runtime at once (the per-runtime notices went with the

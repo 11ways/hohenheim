@@ -288,17 +288,30 @@ public final class InstanceAttachmentParts {
         Map<String, Object> values = call.values();
         int instanceId = requireInstance(values.get(InstanceDeviceModel.INSTANCE_ID.getName()));
         String name = String.valueOf(values.get(InstanceDeviceModel.NAME.getName()));
+        DeviceType type = DeviceType.require(values.get(InstanceDeviceModel.TYPE.getName()));
+        return attach(instanceId, type, name, type == DeviceType.DISK ? sizeOf(call.merged()) : 0,
+            String.valueOf(values.getOrDefault(InstanceDeviceModel.HOST_DEVICE.getName(), "")));
+    }
+
+    /**
+     * Attaches a disk or network card to an app, or gives it a device of its server: THE write of the device form, the
+     * tool and the Devices tab's Add a device dialog alike, recorded in the app's history.
+     *
+     * @param sizeGb a disk's size, ignored for any other kind
+     * @param device a device of the server as its read prints it, or a device file's path; ignored for the app's own
+     * @return the new device row's id
+     */
+    static @NonNull Object attach(int instanceId, @NonNull DeviceType type, @NonNull String name, int sizeGb,
+                                  @NonNull String device) {
         InstanceDevices devices = new InstanceDevices();
-        switch (DeviceType.require(values.get(InstanceDeviceModel.TYPE.getName()))) {
-            case DISK -> devices.attachDisk(instanceId, name, sizeOf(call.merged()));
+        switch (type) {
+            case DISK -> devices.attachDisk(instanceId, name, sizeGb);
             case NIC -> devices.attachNic(instanceId, name);
             // The form's select never offers it (ownAttachAction): install media is attached by its own operation.
             case CDROM -> throw new IllegalStateException("install media is attached through "
                 + "attach_install_media, never the device form");
             // A device of the server, named as its read prints it or by its path; operator-only (InstanceDevices.give).
-            case GPU, CARD, USB, DRIVE, DEVICE_FILE -> devices.give(instanceId, DeviceType.require(values.get(
-                    InstanceDeviceModel.TYPE.getName())), name,
-                String.valueOf(values.getOrDefault(InstanceDeviceModel.HOST_DEVICE.getName(), "")));
+            case GPU, CARD, USB, DRIVE, DEVICE_FILE -> devices.give(instanceId, type, name, device);
         }
         History.event(Models.get(InstanceModel.class), instanceId, Change.fact(HohenheimActivityAction.DEVICE_ATTACHED,
             Map.of(HohenheimActivityAction.DEVICE_KEY, name)));

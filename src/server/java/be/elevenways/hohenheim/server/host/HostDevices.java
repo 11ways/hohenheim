@@ -1,7 +1,9 @@
 package be.elevenways.hohenheim.server.host;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.host.DeviceApp;
 import be.elevenways.hohenheim.host.DeviceView;
 import be.elevenways.hohenheim.host.DevicesView;
 import be.elevenways.hohenheim.instance.DeviceType;
@@ -16,6 +18,7 @@ import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.MessageResolver;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
@@ -66,7 +69,7 @@ public final class HostDevices {
     /** The read line saying a server cannot keep a card apart. */
     public static final String APART_LINE = "devices";
 
-    /** The PCI class of a bridge: a part every machine is built from, never listed. */
+    /** The PCI class of a bridge: a part every machine is built from, listed behind the page's one quiet link. */
     private static final String BRIDGE_CLASS = "0x06";
 
     private static final String MARK = "@@";
@@ -165,6 +168,11 @@ public final class HostDevices {
                 map.get("group") instanceof Number group ? group.intValue() : null, text(map.get("path")),
                 strings(map.get("files")), ServerHold.ofToken(map.get("held")));
         }
+
+        /** @return whether it is a part every machine is built from (a bridge), which the page keeps behind a link */
+        public boolean part() {
+            return this.type == DeviceType.CARD && "bridge".equals(this.detail);
+        }
     }
 
     /**
@@ -172,16 +180,31 @@ public final class HostDevices {
      *
      * @param apart   whether the server can keep a card apart from the rest of itself (it has IOMMU groups); null
      *                when the read could not tell
-     * @param devices every device it lists, the parts every machine is built from left out
+     * @param devices every device it lists, the parts every machine is built from among them
      * @param gone    when each device an app holds was first missing from the read, by identity
      * @param readAt  when it was read
+     * @param lost    each device an app holds that the read no longer lists, as an earlier read listed it
      */
     public record Reading(@Nullable Boolean apart, @NonNull List<Listed> devices, @NonNull Map<String, Instant> gone,
-                          @Nullable Instant readAt) {
+                          @Nullable Instant readAt, @NonNull List<Listed> lost) {
 
         /** @return the device listed under {@code identity}, null when the read did not list it */
         public @Nullable Listed find(@NonNull String identity) {
             for (Listed device : this.devices) {
+                if (device.identity().equals(identity)) {
+                    return device;
+                }
+            }
+            return null;
+        }
+
+        /** @return the device as this read or, for one gone since, an earlier read listed it; null when never */
+        public @Nullable Listed known(@NonNull String identity) {
+            Listed listed = this.find(identity);
+            if (listed != null) {
+                return listed;
+            }
+            for (Listed device : this.lost) {
                 if (device.identity().equals(identity)) {
                     return device;
                 }
@@ -338,17 +361,14 @@ public final class HostDevices {
             }
         }
 
-        // Cards: one row per slot, its functions together; the parts every machine is built from left out.
+        // Cards: one row per slot, its functions together; the parts every machine is built from (bridges) too, which
+        // the page keeps behind its one quiet link.
         Map<String, List<String>> slots = new TreeMap<>();
         Set<String> addresses = new LinkedHashSet<>(pciDevices.keySet());
         if (resources == null) {
             addresses.addAll(gpuAddresses);
         }
         for (String address : addresses) {
-            Function function = functions.get(address);
-            if (function != null && function.pciClass().startsWith(BRIDGE_CLASS)) {
-                continue;
-            }
             slots.computeIfAbsent(slotOf(address), unused -> new ArrayList<>()).add(address);
         }
         List<Listed> cards = new ArrayList<>();
@@ -411,7 +431,7 @@ public final class HostDevices {
             }
         }
         devices.addAll(listed);
-        return new Reading(apart, devices, Map.of(), Now.instant());
+        return new Reading(apart, devices, Map.of(), Now.instant(), List.of());
     }
 
     /** @return the identity a USB device is known by */
@@ -422,20 +442,26 @@ public final class HostDevices {
 
     /**
      * Keeps a reading on the server's row, with when each device an app holds went missing from it (the first read
-     * that did not list it), and saves the row.
+     * that did not list it) and its last listing, and saves the row.
      */
     static void record(@NonNull Row server, @NonNull Reading reading) {
         Reading before = storedOf(server);
         Instant now = reading.readAt() == null ? Now.instant() : reading.readAt();
         Map<String, Instant> gone = new LinkedHashMap<>();
+        List<Map<String, Object>> lost = new ArrayList<>();
         for (Row row : givenRowsOn(List.of(server.get(HostModel.ID)))) {
             String identity = row.get(InstanceDeviceModel.HOST_DEVICE);
             DeviceType type = DeviceType.parse(row.get(InstanceDeviceModel.TYPE));
-            if (identity == null || type == null || type == DeviceType.DEVICE_FILE || reading.find(identity) != null) {
+            if (identity == null || type == null || type == DeviceType.DEVICE_FILE || reading.find(identity) != null
+                    || gone.containsKey(identity)) {
                 continue;
             }
             Instant since = before == null ? null : before.gone().get(identity);
             gone.put(identity, since != null ? since : now);
+            Listed last = before == null ? null : before.known(identity);
+            if (last != null) {
+                lost.add(last.toMap());
+            }
         }
         List<Map<String, Object>> stored = new ArrayList<>();
         reading.devices().forEach(device -> stored.add(device.toMap()));
@@ -445,6 +471,7 @@ public final class HostDevices {
         Map<String, Object> missing = new LinkedHashMap<>();
         gone.forEach((identity, since) -> missing.put(identity, since.toString()));
         kept.put("gone", missing);
+        kept.put("lost", lost);
         HostPreflight.recordKeyed(server, Map.of(KEY, kept), now);
         Models.get(HostModel.class).save(server);
     }
@@ -455,13 +482,7 @@ public final class HostDevices {
                 || !(capabilities.get(KEY) instanceof Map<?, ?> kept)) {
             return null;
         }
-        List<Listed> devices = new ArrayList<>();
-        for (Map<?, ?> map : maps(kept.get("devices"))) {
-            Listed device = Listed.fromMap(map);
-            if (device != null) {
-                devices.add(device);
-            }
-        }
+        List<Listed> devices = listedOf(kept.get("devices"));
         Map<String, Instant> gone = new LinkedHashMap<>();
         if (kept.get("gone") instanceof Map<?, ?> missing) {
             missing.forEach((identity, since) -> {
@@ -473,7 +494,18 @@ public final class HostDevices {
             });
         }
         return new Reading(kept.get("apart") instanceof Boolean apart ? apart : null, devices, gone,
-            HostPreflight.factMeasuredAt(server, KEY));
+            HostPreflight.factMeasuredAt(server, KEY), listedOf(kept.get("lost")));
+    }
+
+    private static @NonNull List<Listed> listedOf(@Nullable Object stored) {
+        List<Listed> devices = new ArrayList<>();
+        for (Map<?, ?> map : maps(stored)) {
+            Listed device = Listed.fromMap(map);
+            if (device != null) {
+                devices.add(device);
+            }
+        }
+        return devices;
     }
 
     // -- holders ------------------------------------------------------------------------------------------------------
@@ -498,7 +530,10 @@ public final class HostDevices {
     public record Held(@NonNull Listed device, @NonNull List<Row> rows) {
     }
 
-    /** @return the server's devices, each with the rows that hold it, in one more query than the reading's */
+    /**
+     * @return the server's devices, each with the rows that hold it, in one more query than the reading's; a device an
+     *         app holds that the read no longer lists comes last, as an earlier read listed it
+     */
     public static @NonNull List<Held> heldOn(@NonNull Row server, @NonNull Reading reading) {
         Map<String, List<Row>> byIdentity = new LinkedHashMap<>();
         for (Row row : givenRowsOn(List.of(server.get(HostModel.ID)))) {
@@ -507,6 +542,12 @@ public final class HostDevices {
         List<Held> held = new ArrayList<>();
         for (Listed device : reading.devices()) {
             held.add(new Held(device, byIdentity.getOrDefault(device.identity(), List.of())));
+        }
+        for (Listed device : reading.lost()) {
+            List<Row> rows = byIdentity.get(device.identity());
+            if (rows != null && reading.find(device.identity()) == null) {
+                held.add(new Held(device, rows));
+            }
         }
         return held;
     }
@@ -545,7 +586,7 @@ public final class HostDevices {
     }
 
     /** @return the words of a kind of device of the server: a graphics card with its sound output, a network card */
-    static @NonNull Microcopy kindWords(@NonNull Listed device) {
+    public static @NonNull Microcopy kindWords(@NonNull Listed device) {
         return switch (device.type()) {
             case GPU -> HohenheimMicrocopy.SERVER_OVERVIEW.of(device.addresses().size() > 1
                 ? "device_kind_gpu_with_sound" : "device_kind_gpu");
@@ -557,7 +598,11 @@ public final class HostDevices {
 
     // -- surfaces -----------------------------------------------------------------------------------------------------
 
-    /** @return the server's devices as its page draws them, null when they were never read; two queries */
+    /**
+     * @return the server's devices as its page draws them, null when they were never read: the holder's apps as links
+     *         to them, a device an app holds that is gone with since when, the parts every machine is built from apart;
+     *         three queries however many devices and apps
+     */
     public static @Nullable DevicesView view(@NonNull Row server, @NonNull LocaleChain locales,
                                              @NonNull MessageResolver resolver) {
         Reading reading = storedOf(server);
@@ -568,21 +613,70 @@ public final class HostDevices {
         List<Held> held = heldOn(server, reading);
         Map<Integer, String> appNames = appNames(held);
         List<DeviceView> views = new ArrayList<>();
+        List<DeviceView> parts = new ArrayList<>();
         for (Held each : held) {
             Listed device = each.device();
             // A drive is said under Drives, above: what it holds is said there.
             if (device.type() == DeviceType.DRIVE) {
                 continue;
             }
-            views.add(new DeviceView(kindWords(device).resolve(locales, resolver), device.model(), device.place(),
-                holderWords(name, each, appNames).resolve(locales, resolver),
-                device.held() != null && each.rows().isEmpty()));
+            List<DeviceApp> apps = new ArrayList<>();
+            for (Row row : each.rows()) {
+                Integer appId = row.get(InstanceDeviceModel.INSTANCE_ID);
+                apps.add(new DeviceApp(appNames.getOrDefault(appId, "-"),
+                    CmsRoutes.detail(HohenheimSlugs.ADMIN, HohenheimSlugs.INSTANCES, appId).toUrl()));
+            }
+            Instant since = reading.gone().get(device.identity());
+            Microcopy mark = null;
+            Microcopy detail = null;
+            if (since != null && !apps.isEmpty()) {
+                String holder = apps.getFirst().name();
+                mark = HohenheimMicrocopy.SERVER_OVERVIEW.of(device.type().optional() ? "device_mark_unplugged"
+                    : "device_mark_gone");
+                detail = HohenheimMicrocopy.SERVER_OVERVIEW.of(device.type().optional() ? "device_unplugged_detail"
+                    : "device_gone_detail").withArg("since", since).withArg("app", holder).withArg("server", name);
+            }
+            String holderText = apps.isEmpty() ? holderWords(name, each, appNames).resolve(locales, resolver) : "";
+            String together = !apps.isEmpty() && device.held() == ServerHold.SCREEN
+                ? HohenheimMicrocopy.SERVER_OVERVIEW.of("device_together_tail").withArg("server", name)
+                    .resolve(locales, resolver) : null;
+            DeviceView view = new DeviceView(kindWords(device).resolve(locales, resolver), device.model(),
+                device.place(), holderText, apps, together, device.held() != null && apps.isEmpty(),
+                apps.isEmpty() && device.held() == null,
+                mark == null ? null : mark.resolve(locales, resolver),
+                detail == null ? null : detail.resolve(locales, resolver));
+            (device.part() && apps.isEmpty() ? parts : views).add(view);
         }
         String apart = Boolean.FALSE.equals(reading.apart())
             ? HohenheimMicrocopy.SERVER_OVERVIEW.of("devices_cannot_apart").withArg("server", name)
                 .resolve(locales, resolver) : null;
         return new DevicesView(HohenheimMicrocopy.SERVER_OVERVIEW.of("devices_lead").resolve(locales, resolver), apart,
-            views);
+            views, parts, parts.isEmpty() ? "" : HohenheimMicrocopy.SERVER_OVERVIEW.of("devices_parts_lead")
+                .resolve(locales, resolver), parts.isEmpty() ? "" : HohenheimMicrocopy.SERVER_OVERVIEW
+                .of("devices_parts_show").withArg("count", parts.size()).resolve(locales, resolver));
+    }
+
+    /**
+     * @return the drives of the server given whole to an app, by identity, each with its app's name: what Drives'
+     *         Holds says of them; three queries however many drives
+     */
+    public static @NonNull Map<String, String> givenDrives(@NonNull Row server) {
+        List<Row> rows = new ArrayList<>();
+        for (Row row : givenRowsOn(List.of(server.get(HostModel.ID)))) {
+            if (DeviceType.parse(row.get(InstanceDeviceModel.TYPE)) == DeviceType.DRIVE) {
+                rows.add(row);
+            }
+        }
+        Set<Integer> ids = new LinkedHashSet<>();
+        rows.forEach(row -> ids.add(row.get(InstanceDeviceModel.INSTANCE_ID)));
+        Map<Integer, String> names = ids.isEmpty() ? Map.of()
+            : RecordNames.byId(InstanceModel.class, InstanceModel.ID, InstanceModel.NAME, ids);
+        Map<String, String> given = new LinkedHashMap<>();
+        for (Row row : rows) {
+            given.put(row.get(InstanceDeviceModel.HOST_DEVICE),
+                names.getOrDefault(row.get(InstanceDeviceModel.INSTANCE_ID), "-"));
+        }
+        return given;
     }
 
     /**
@@ -707,7 +801,7 @@ public final class HostDevices {
         DeviceType type = DeviceType.require(row.get(InstanceDeviceModel.TYPE));
         String identity = Objects.toString(row.get(InstanceDeviceModel.HOST_DEVICE), "");
         String serverName = server == null ? "-" : String.valueOf((Object) server.get(HostModel.NAME));
-        Listed listed = reading == null ? null : reading.find(identity);
+        Listed listed = reading == null ? null : reading.known(identity);
         Instant gone = reading == null ? null : reading.gone().get(identity);
         Microcopy state = gone == null ? HohenheimMicrocopy.INSTANCE_DEVICE.of("given_state_given")
             : type.optional() ? HohenheimMicrocopy.INSTANCE_DEVICE.of("given_state_unplugged").withArg("since", gone)
@@ -809,6 +903,9 @@ public final class HostDevices {
         }
         if (pciClass.startsWith("0x04")) {
             return "sound";
+        }
+        if (pciClass.startsWith(BRIDGE_CLASS)) {
+            return "bridge";
         }
         return pciClass.startsWith("0x0c03") ? "usb" : "other";
     }

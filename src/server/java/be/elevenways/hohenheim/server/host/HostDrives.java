@@ -87,7 +87,13 @@ public final class HostDrives {
         FILESYSTEM,
 
         /** A partition table whose partitions hold nothing a read names. */
-        PARTITIONS;
+        PARTITIONS,
+
+        /**
+         * Given whole to an app of the server, named by the holding: derived from the app's device row on every read,
+         * never stored by the inventory.
+         */
+        GIVEN;
 
         /** @return the stored token */
         public @NonNull String token() {
@@ -440,11 +446,23 @@ public final class HostDrives {
     /** @return what the drive holds in words, joined, "Empty" for nothing; the inventory unread said so */
     public static @NonNull Microcopy holds(@NonNull Row server, @NonNull Row drive,
                                            @NonNull List<StorageAreas.Area> areas) {
+        return holds(server, drive, areas, null);
+    }
+
+    /**
+     * @param givenTo the app the drive is given whole to ({@code HostDevices.givenDrives}), null for none
+     * @return what the drive holds in words, joined, "Empty" for nothing; the inventory unread said so
+     */
+    public static @NonNull Microcopy holds(@NonNull Row server, @NonNull Row drive,
+                                           @NonNull List<StorageAreas.Area> areas, @Nullable String givenTo) {
         String stored = drive.get(HostDriveModel.HOLDS);
-        if (stored == null) {
-            return HohenheimMicrocopy.STORAGE_HEALTH.of("drive_holds_unread");
-        }
         List<Microcopy> words = new ArrayList<>();
+        if (givenTo != null) {
+            words.add(holdingWords(server, new Holding(Holds.GIVEN, givenTo, null, null), areas));
+        }
+        if (stored == null) {
+            return words.isEmpty() ? HohenheimMicrocopy.STORAGE_HEALTH.of("drive_holds_unread") : words.getFirst();
+        }
         for (Holding holding : holdsOf(stored)) {
             words.add(holdingWords(server, holding, areas));
         }
@@ -566,6 +584,8 @@ public final class HostDrives {
                         .withArg("type", Objects.toString(holding.type(), "-"));
             }
             case PARTITIONS -> HohenheimMicrocopy.STORAGE_HEALTH.of("drive_holds_partitions");
+            case GIVEN -> HohenheimMicrocopy.STORAGE_HEALTH.of("drive_holds_given")
+                .withArg("name", Objects.toString(holding.name(), "-"));
         };
     }
 

@@ -202,15 +202,15 @@ class InstanceDeviceSurfaceTest extends HohenheimTestBase {
         String handle = handleOf(instanceId);
         String device = NAME_PREFIX + "data";
 
-        // 1. The tab EXISTS and offers both attach affordances, each a create UNDER this instance (its fixed parent).
-        //    Before this tab there was no page, no link and no route that could write a device row at all.
+        // 1. The tab EXISTS and offers its ONE Add a device (board FO157 screen 2), whose dialog asks a new disk or a
+        //    network card under this instance; the create forms under it stay the device resource's own pages.
         HttpResponse<String> tab = adminGet("/admin/instances/" + instanceId + "/page/devices");
         assertThat(tab.statusCode())
             .as("step 1: the Devices tab renders").isEqualTo(200);
         assertThat(tab.body())
-            .as("step 1: and it offers attach-disk and attach-NIC under this instance")
-            .contains("/admin/instance-devices/new?parent=" + instanceId + "&amp;type=disk")
-            .contains("/admin/instance-devices/new?parent=" + instanceId + "&amp;type=nic")
+            .as("step 1: and it offers the one Add a device, no button per kind")
+            .contains("data-device-add").contains("instance_device_add")
+            .doesNotContain("/admin/instance-devices/new?parent=" + instanceId)
             .as("step 1: under the lead sentence the shared record heading draws")
             .contains("data-cms-tab-lead")
             .contains("Data disks and extra network interfaces attached to this app")
@@ -284,8 +284,8 @@ class InstanceDeviceSurfaceTest extends HohenheimTestBase {
     }
 
     /**
-     * The Devices tab shows each device only the columns meaningful for its type: a disk its size, install media its
-     * ISO, a NIC neither, and an ISO name never reads as a size.
+     * The Devices tab says of each device only what its type means: a disk its size, install media its ISO, a NIC
+     * neither, and an ISO name never reads as a size.
      */
     @Test
     void eachDeviceRowFillsOnlyTheColumnsItsTypeDeclares() throws Exception {
@@ -295,26 +295,26 @@ class InstanceDeviceSurfaceTest extends HohenheimTestBase {
         devices.attachNic(instanceId, NAME_PREFIX + "net");
         devices.attachCdrom(instanceId, NAME_PREFIX + "cd", "debian.iso");
 
-        // 1. The tab draws one row per device under a size AND an install media column.
+        // 1. The tab draws one row per device, its kind and what it is (board FO157 screen 3).
         HttpResponse<String> tab = adminGet("/admin/instances/" + instanceId + "/page/devices");
         assertThat(tab.statusCode()).as("step 1: the Devices tab renders").isEqualTo(200);
         Map<String, Map<String, String>> rows = deviceTable(tab.body());
         assertThat(rows).as("step 1: one row per device")
             .containsOnlyKeys(NAME_PREFIX + "data", NAME_PREFIX + "net", NAME_PREFIX + "cd");
         assertThat(rows.get(NAME_PREFIX + "data")).as("step 1: the columns, in order")
-            .containsOnlyKeys("Name", "Type", "Size", "Install media (ISO volume)");
+            .containsKeys("Device", "What");
 
-        // 2. The disk shows its size, in the unit its field declares, and no medium.
-        assertThat(rows.get(NAME_PREFIX + "data")).as("step 2: the disk's size, no medium")
-            .containsEntry("Size", "2 GB").containsEntry("Install media (ISO volume)", "");
+        // 2. The disk says its size, in the unit its field declares, and no medium.
+        assertThat(rows.get(NAME_PREFIX + "data").get("What")).as("step 2: the disk's size, no medium")
+            .endsWith(", 2 GB").doesNotContain(".iso");
 
-        // 3. The install media shows its ISO under its own column, never under the size.
-        assertThat(rows.get(NAME_PREFIX + "cd")).as("step 3: the ISO under install media, no size")
-            .containsEntry("Size", "").containsEntry("Install media (ISO volume)", "debian.iso");
+        // 3. The install media says its ISO, never a size.
+        assertThat(rows.get(NAME_PREFIX + "cd").get("What")).as("step 3: the ISO, no size")
+            .endsWith(", debian.iso").doesNotContain("GB");
 
-        // 4. The NIC declares neither.
-        assertThat(rows.get(NAME_PREFIX + "net")).as("step 4: a NIC fills neither column")
-            .containsEntry("Size", "").containsEntry("Install media (ISO volume)", "");
+        // 4. The NIC says neither: its name alone.
+        assertThat(rows.get(NAME_PREFIX + "net").get("What")).as("step 4: a NIC says its name alone")
+            .isEqualTo(NAME_PREFIX + "net");
     }
 
     /**
@@ -414,7 +414,7 @@ class InstanceDeviceSurfaceTest extends HohenheimTestBase {
             for (int index = 0; index < heads.size() && index < cells.size(); index++) {
                 byHead.put(heads.get(index), cells.get(index));
             }
-            rows.put(cells.isEmpty() ? "" : cells.get(0), byHead);
+            rows.put(cells.size() < 2 ? "" : cells.get(1).split("[ ,]")[0], byHead);
         }
         return rows;
     }
@@ -461,23 +461,18 @@ class InstanceDeviceSurfaceTest extends HohenheimTestBase {
         // 1b. The SURFACE must agree with that refusal instead of advertising against it.
         //     A Docker instance used to render the Devices tab plus Add-disk and Add-NIC
         //     buttons whose every POST could only ever answer devices_unsupported -- an
-        //     affordance that can only refuse, which reads as a broken product rather than
-        //     as a tier without the feature. The tab now hides AND 404s by kind, and this
-        //     assertion sits beside the refusal on purpose: the DECLARATION
-        //     (InstanceKindHandler.supportsDevices) and the ENFORCEMENT
-        //     (InstanceDevices.requireSupport) are pinned as one answer, not two.
+        //     affordance that can only refuse. The tab is now an administrator's, who may
+        //     give a Docker app a device of its server (board FO157), and it never offers a
+        //     disk or network card: the DECLARATION (InstanceKindHandler.supportsDevices)
+        //     and the ENFORCEMENT (InstanceDevices.requireSupport) stay one answer.
         HttpResponse<String> dockerTab =
             adminGet("/admin/instances/" + dockerId + "/page/devices");
         assertThat(dockerTab.statusCode())
-            .as("step 1b: the devices tab of a Docker instance does not exist")
-            .isEqualTo(404);
-        HttpResponse<String> dockerRecord = adminGet("/admin/instances/" + dockerId);
-        assertThat(dockerRecord.statusCode())
-            .as("step 1b: while the record itself opens fine -- the tab is what is gone")
-            .isEqualTo(200);
-        assertThat(dockerRecord.body())
-            .as("step 1b: and its tab strip offers no devices link either")
-            .doesNotContain("/instances/" + dockerId + "/page/devices");
+            .as("step 1b: the devices tab of a Docker instance is the administrator's").isEqualTo(200);
+        assertThat(dockerTab.body())
+            .as("step 1b: and offers no disk or network card it could only refuse")
+            .doesNotContain("/admin/instance-devices/new?parent=" + dockerId)
+            .doesNotContain("A new disk").doesNotContain("A network card");
 
         // 2. Over quota: the named refusal, no row, nothing spent.
         this.previousDiskCap = Zenit.SETTINGS_VALUES.getValue(

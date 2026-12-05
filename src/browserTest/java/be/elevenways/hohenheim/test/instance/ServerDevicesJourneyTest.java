@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test.instance;
 
+import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.instance.DeviceType;
 import be.elevenways.hohenheim.instance.ImageOrigin;
 import be.elevenways.hohenheim.model.HostDriveModel;
@@ -16,24 +17,29 @@ import be.elevenways.hohenheim.server.runtime.LandingSupport;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HardDeletes;
-import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
+import be.elevenways.hohenheim.test.HohenheimTestBase;
 import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.protoblast.common.i18n.LocaleChain;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.model.UserPrincipal;
+import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.test.support.DatasourceProbe;
+import com.microsoft.playwright.Page;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -51,13 +57,20 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * and a virtual machine (no groups) listed with each holder by tool and on the page; each kind given to the kind of
  * app that can hold it and seen in the daemon's definition (a Docker app's device files in its spec); each refusal in
  * its words; a USB device gone and back, a gone drive refusing the start; take back; the move's words; a copy without
- * devices; and the server read's queries flat as apps and devices grow. The real daemon's half is
+ * devices; and the server read's queries flat as apps and devices grow. The screens of board FO157 (the server's
+ * devices, the Add a device dialog, the app's Devices tab, the move that meets a held device) are drawn in the
+ * journey's own browser at the board's width and kept as screenshots under build/. The real daemon's half is
  * IncusServerDevicesLiveTest.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
-class ServerDevicesJourneyTest extends HohenheimHttpTestBase {
+class ServerDevicesJourneyTest extends HohenheimTestBase {
+
+    private static final String DIALOG = ".pl-alertdialog-modal[data-open]";
+    private static final String OK = DIALOG + " pl-button[data-cms-confirm-ok]";
+    private static final String ADD = "[data-device-add] pl-button[data-action-id*='instance_device_add']";
+    private static final LocaleChain ENGLISH = LocaleChain.ofTags("en");
 
     private static final String PREFIX = "pxa-devices-";
 
@@ -143,7 +156,8 @@ class ServerDevicesJourneyTest extends HohenheimHttpTestBase {
                 .contains("device S7KXNS0W401182: Whole drive, Portable SSD, at sda. Held by: Free")
                 .contains("device C02D4270PN5T: Whole drive, APPLE SSD, at nvme0n1. Held by: " + officeName
                     + " itself: it holds data")
-                .doesNotContain("0000:00:00.0").doesNotContain("devices: ");
+                .contains("device pci:0000:00:00.0: Bridge, Host bridge, at 00:00. Held by: Free")
+                .doesNotContain("devices: ");
 
             // 2. A virtual machine says once that it cannot keep a card apart, by tool and on its page; the office
             //    machine's page lists its devices under its drives, with no such sentence.
@@ -170,6 +184,10 @@ class ServerDevicesJourneyTest extends HohenheimHttpTestBase {
                 .key()), office, "virtual-machine", apps);
             int filmsId = app("films", "hohenheim:system_container", officeId, Map.of("image", "images:debian/12"),
                 office, "container", apps);
+            // The machine last started an hour ago: what is given to it now waits for its next start on its tab.
+            Row started = Objects.requireNonNull(Models.get(InstanceModel.class).findById(vmId));
+            started.set(InstanceModel.STARTED_AT, Now.instant().minusSeconds(3600));
+            Models.get(InstanceModel.class).save(started);
             int photosId = app("photos", "hohenheim:system_container", officeId, Map.of("image", "images:debian/12"),
                 office, "container", apps);
             String vm = McpCalls.code(InstanceModel.MODEL_ID, vmId, operator);
@@ -224,6 +242,50 @@ class ServerDevicesJourneyTest extends HohenheimHttpTestBase {
             assertThat(adminGet("/admin/instances/" + vmId + "/page/devices").body())
                 .as("step 5: its Devices tab lists them").contains("Radeon Pro 5700 XT").contains("Portable SSD");
 
+            // 5a. Board screen 2 and 3: the machine's Devices tab lists its devices in one list, the card waiting for
+            //     its next start, each given row with its Take back and the one line saying a device is not data.
+            //     Add a device opens the ONE dialog on the server's own devices: the three choices, the devices this
+            //     machine can hold with what happens, the server's screen refused in words, the one quiet sentence.
+            //     Picking the keyboard gives it at once.
+            String devicesTab = "/admin/instances/" + vmId + "/page/devices";
+            page.setViewportSize(1440, 900);
+            navigateToApp(devicesTab);
+            waitForHydration();
+            assertThat(page.locator("pl-table-row:has-text('Radeon Pro 5700 XT') [data-device-state]").textContent())
+                .as("step 5a: the card waits for the machine's next start").contains("At its next start");
+            assertThat(page.locator("pl-table-row:has-text('Radeon Pro 5700 XT')").textContent())
+                .as("step 5a: of its server").contains("Radeon Pro 5700 XT, of " + officeName).contains("Take back");
+            assertThat(page.locator("[data-devices-not-data]").textContent()).as("step 5a: a device is not data")
+                .contains("Snapshots, backups and copies of " + PREFIX + "win hold its own disks, never a device of "
+                    + officeName + " or what is stored on one. A copy starts without them.");
+            click(ADD);
+            page.waitForSelector(DIALOG + " pl-choice-group[name='device']");
+            assertContainsText(DIALOG + " pl-alert-dialog-title", "Add a device", "step 5a: the dialog");
+            assertContainsText(DIALOG + " pl-alert-dialog-description", PREFIX + "win", "step 5a: names the app");
+            String choices = page.locator(DIALOG + " pl-choice-group[name='give']").textContent();
+            assertThat(choices).as("step 5a: the three choices").contains("A new disk").contains("A network card")
+                .contains("One of " + officeName + "'s own");
+            // The cards draw their words in the browser, where they may land after the dialog opens: wait for them.
+            page.waitForCondition(() -> page.locator(DIALOG + " pl-choice-group[name='device']").textContent()
+                .contains("Keyboard"));
+            String offered = page.locator(DIALOG + " pl-choice-group[name='device']").textContent();
+            assertThat(offered).as("step 5a: what the machine can hold of its server")
+                .contains("Wireless adapter. " + PREFIX + "win gets it at its next start.")
+                .contains("Keyboard. " + PREFIX + "win gets it at once.")
+                .contains("UHD Graphics 630. Not for this app: " + officeName + "'s own screen.")
+                .doesNotContain("Device file").doesNotContain("Host bridge");
+            assertThat(page.locator(DIALOG).textContent()).as("step 5a: the one quiet sentence")
+                .contains("A virtual machine brings its own drivers, so it takes a device whole.");
+            page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/devices-dialog.png")));
+            page.locator(DIALOG + " pl-choice-card:has-text('Keyboard')").click();
+            waitForNavigationEnded(() -> click(OK));
+            waitForHidden(DIALOG);
+            page.waitForSelector("pl-table-row:has-text('Keyboard')");
+            assertThat(rows(vmId)).as("step 5a: given as its server's read names it, named after its kind")
+                .anyMatch(row -> "usb".equals(row.get(InstanceDeviceModel.NAME))
+                    && "usb:05ac:024f".equals(row.get(InstanceDeviceModel.HOST_DEVICE)));
+            assertThat(definition(office, vmId)).as("step 5a: and at once in its definition").containsKey("usb");
+
             // 6. Every refusal in its words, nothing written: a device that has a holder, a kind this kind of app
             //    cannot hold, the server's own screen and the card it is reached over, a whole card where the server
             //    cannot keep one apart, a non-operator.
@@ -274,9 +336,32 @@ class ServerDevicesJourneyTest extends HohenheimHttpTestBase {
             office.daemon.resources = officeResources(false, true);
             observe(officeId);
             assertThat(admin.call("read", Map.of("codes", List.of(vm))).text()).as("step 7: unplugged")
-                .contains("USB device usb:096e:0006:KEY1, of " + officeName + ": not plugged in since")
+                .contains("USB device Software licence key, of " + officeName + ": not plugged in since")
                 .contains("it runs on without it and gets it back when it is plugged in again, in any port");
             InstanceService.requireDeployAdmitted(vmId);
+
+            // 7a. Board screen 1: the server's page lists its devices under its drives, the holders as links to the
+            //     apps (the screen's card shared by two containers together with the server), the key still there,
+            //     not plugged in with since when; the drive given whole says so in Drives; the parts every machine is
+            //     built from behind one quiet link. The machine's tab says since when the key is not plugged in.
+            navigateToApp("/admin/hosts/" + officeId + "/page/overview");
+            waitForHydration();
+            assertThat(page.locator(".hh-devices pl-table-row:has-text('UHD Graphics 630')").first().textContent())
+                .as("step 7a: shared, together with its server")
+                .contains(PREFIX + "films").contains(PREFIX + "photos").contains(", together with " + officeName);
+            assertThat(page.locator(".hh-devices [data-device-holder='" + PREFIX + "films']").count())
+                .as("step 7a: each holder a link to its app").isEqualTo(1);
+            assertThat(page.locator(".hh-devices [data-device-mark]").textContent()).as("step 7a: the key's state")
+                .contains("Not plugged in");
+            assertThat(page.locator(".hh-devices [data-device-detail]").textContent()).as("step 7a: since when")
+                .contains("Not plugged in since").contains(PREFIX + "win runs on without it and gets it back when it"
+                    + " is plugged in again, in any port.");
+            assertThat(page.locator("[data-device-parts]").textContent()).as("step 7a: the parts behind one link")
+                .contains("The parts every machine is built from are not listed.").contains("Show the other 1");
+            assertThat(page.locator(".hh-drives").textContent()).as("step 7a: the given drive in Drives' Holds")
+                .contains("Given whole to " + PREFIX + "win");
+            page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/devices-server.png"))
+                .setFullPage(true));
             office.daemon.resources = officeResources(true, true);
             observe(officeId);
             assertThat(admin.call("read", Map.of("codes", List.of(vm))).text()).as("step 7: plugged back in")
@@ -286,9 +371,20 @@ class ServerDevicesJourneyTest extends HohenheimHttpTestBase {
             office.daemon.resources = officeResources(true, false);
             observe(officeId);
             assertThat(words(() -> InstanceService.requireDeployAdmitted(vmId))).as("step 8: the start refused")
-                .startsWith(PREFIX + "win cannot start: its Whole drive S7KXNS0W401182, of " + officeName
+                .startsWith(PREFIX + "win cannot start: its Whole drive Portable SSD, of " + officeName
                     + ": gone from " + officeName + " since ")
                 .endsWith("Put it back, or take it back from " + PREFIX + "win on its Devices tab");
+
+            // 8a. Board screen 3, the gone state: the machine's tab says it cannot start and why, the drive's row says
+            //     it is gone and keeps its Take back.
+            navigateToApp(devicesTab);
+            waitForHydration();
+            assertThat(page.locator("[data-devices-gone]").textContent()).as("step 8a: why it cannot start")
+                .contains(PREFIX + "win cannot start: its Whole drive is no longer in " + officeName)
+                .contains("Put it back, or take it back from " + PREFIX + "win here");
+            assertThat(page.locator("pl-table-row:has-text('Portable SSD')").textContent()).as("step 8a: the row")
+                .contains("Gone").contains("Take back");
+            page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/devices-app.png")).setFullPage(true));
             office.daemon.resources = officeResources(true, true);
             observe(officeId);
             InstanceService.requireDeployAdmitted(vmId);
@@ -299,7 +395,19 @@ class ServerDevicesJourneyTest extends HohenheimHttpTestBase {
                 .as("step 9: the move's words")
                 .startsWith(PREFIX + "win cannot move while it holds devices of " + officeName + ". It holds ")
                 .contains("Software licence key").endsWith("A device stays with its server. Take them back on its"
-                    + " Devices tab; then it can move, and is given devices of the other server there");
+                    + " Devices tab; then it can move, and is given devices of the other server there.");
+
+            // 9a. Board screen 5: the move's own page says so where the servers would stand, and leads to the tab.
+            navigateToApp("/admin/instances/" + vmId + "/page/" + HohenheimSlugs.Tab.MIGRATE);
+            waitForHydration();
+            assertThat(page.locator("[data-move-devices]").textContent()).as("step 9a: the refusal on the page")
+                .contains(PREFIX + "win cannot move while it holds devices of " + officeName)
+                .contains("A device stays with its server.").contains("Open its Devices");
+            page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/devices-move.png")).setFullPage(true));
+            // A soft navigation inside the record's pages: the address it lands on is the proof.
+            click("[data-move-open-devices]");
+            page.waitForURL("**" + devicesTab);
+            assertThat(page.url()).as("step 9a: Open its Devices opens the tab").endsWith(devicesTab);
 
             // 10. A copy of the machine holds none of them: its definition carries no device of the server and its
             //     rows none.
@@ -313,17 +421,23 @@ class ServerDevicesJourneyTest extends HohenheimHttpTestBase {
             assertThat(definition(office, copyId)).as("step 10: nor is one in its definition")
                 .doesNotContainKeys("gpu", "gpu--1", "key", "spare", "sata");
 
-            // 11. The server's read costs the same however many apps hold however many of its devices.
+            // 11. The server's read and its page's device list cost the same however many apps hold however many of
+            //     its devices.
             List<String> keys = List.of(String.valueOf(officeId));
+            Row officeRow = Objects.requireNonNull(Models.get(HostModel.class).findById(officeId));
             DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Models.get(HostModel.class)
                 .getResolvedDatasource());
             int many = probe.warmedRoundTrips(() -> HostDevices.readLines(keys, operator));
+            int listed = probe.warmedRoundTrips(() -> HostDevices.view(officeRow, ENGLISH,
+                Zenit.getMessageResolver()));
             for (int id : List.of(filmsId, photosId)) {
                 devices.detach(id, "screen");
             }
             devices.detach(filmsId, "meter");
             assertThat(probe.warmedRoundTrips(() -> HostDevices.readLines(keys, operator)))
                 .as("step 11: as many queries with fewer holders").isEqualTo(many);
+            assertThat(probe.warmedRoundTrips(() -> HostDevices.view(officeRow, ENGLISH, Zenit.getMessageResolver())))
+                .as("step 11: the page's list too").isEqualTo(listed);
 
             // 12. Taken back: the card with its function, the key; the Docker app's rows alone.
             devices.detach(vmId, "gpu");

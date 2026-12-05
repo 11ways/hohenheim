@@ -15,6 +15,9 @@
 {% declare targets: List<MigrationTargetView> %}
 {% declare head: RecordHeadState = null %}
 {% declare elsewhere: Microcopy = null %}
+{% declare devicesTitle: String = null %}
+{% declare devicesBody: String = null %}
+{% declare devicesTarget: RouteTarget = null %}
 {% extend "zenitcms:shell" var:title=title %}
 
 {% block "main" %}
@@ -96,7 +99,22 @@
     </pl-card>
     {% /if %}
 
-    {% if servers %}
+    {% if devicesTitle != null %}
+    {#- A device of its server stays with its server (board FO157 screen 5): the refusal where the servers would
+        stand, and the way to the tab that takes them back. -#}
+    <pl-card class="hh-overview-card" data-move-devices="1">
+        <pl-card-header>
+            <pl-card-title>{{ t("to_another_server", scope: "instance_migrate") }}</pl-card-title>
+        </pl-card-header>
+        <pl-card-content>
+            <pl-alert variant="warning">
+                <pl-alert-title>{{ devicesTitle }}</pl-alert-title>
+                <pl-alert-description>{{ devicesBody }}</pl-alert-description>
+            </pl-alert>
+            {% if devicesTarget != null %}<p><pl-button variant="secondary" use:Zenit.route={% devicesTarget %} data-move-open-devices="1">{{ t("move_open_devices", scope: "instance_migrate") }}</pl-button></p>{% /if %}
+        </pl-card-content>
+    </pl-card>
+    {% elseif servers %}
     <pl-card class="hh-overview-card" data-move-servers="1">
         <pl-card-header>
             <pl-card-title>{{ t("to_another_server", scope: "instance_migrate") }}</pl-card-title>

@@ -86,6 +86,15 @@ public enum DeviceType {
                 case NEXT_RESTART -> "arrives_next_restart";
             });
         }
+
+        /** @return where a device given to a running app waits for it, as its Devices tab says it */
+        public @NonNull Microcopy waitWords() {
+            return HohenheimMicrocopy.INSTANCE_DEVICE.of(switch (this) {
+                case AT_ONCE -> "waits_at_once";
+                case NEXT_START -> "waits_next_start";
+                case NEXT_RESTART -> "waits_next_restart";
+            });
+        }
     }
 
     /** The owner-quota bucket a device of a type is charged to. */

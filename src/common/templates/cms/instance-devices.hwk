@@ -1,14 +1,17 @@
-{#- Devices tab on an instance: its attached disks and extra NICs, linking into the
-    (nav-hidden) device resource forms, and the install-media section (operator only): what is in the drive with
-    its detach, or the ISO pick of the record's host with its attach on one line, and the host's media as a quiet
-    link. -#}
+{#- Devices tab on an instance (board FO157 screen 3): its made and given devices in ONE list (a disk by its name
+    and size, linking into its own page; a device of its server by its model, of that server, with where it waits,
+    since when it is not plugged in or that it is gone, and its Take back), the one Add a device dialog in the
+    heading, the one line under the list saying a device is not data, and the install-media section (operator only):
+    what is in the drive with its detach, or the ISO pick of the record's host with its attach on one line, and the
+    host's media as a quiet link. -#}
 {% declare title: String %}
 {% declare instanceId: Integer %}
 {% declare instanceName: String %}
-{% declare devices: List %}
-{% declare detailHeads: List %}
-{% declare addDiskTarget: RouteTarget = null %}
-{% declare addNicTarget: RouteTarget = null %}
+{% declare devices: List<DeviceRowView> %}
+{% declare add: InvokeActionState = null %}
+{% declare goneTitle: String = null %}
+{% declare goneBody: String = null %}
+{% declare notData: String = null %}
 {% declare mediaSection: Boolean = false %}
 {% declare mediaForm: PageFormState = null %}
 {% declare detachMediaForm: PageFormState = null %}
@@ -22,39 +25,51 @@
 {% block "main" %}
 <section class="cms-resource-list-page">
     {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
-    {#- The devices table is its own section under its own heading, the attaches in that heading's actions, so it
-        never reads as part of the install-media section beside it. -#}
+    {% if goneTitle != null %}
+    <pl-alert variant="warning" data-devices-gone="1">
+        <pl-alert-title>{{ goneTitle }}</pl-alert-title>
+        <pl-alert-description>{{ goneBody }}</pl-alert-description>
+    </pl-alert>
+    {% /if %}
+    {#- The devices table is its own section under its own heading, the Add a device in that heading's actions, so
+        it never reads as part of the install-media section beside it. -#}
     <section id="devices" class="mb-xl">
         <pl-section-header>
             <h2>{{ t("plural", scope: "instance_device") }}</h2>
-            {% if canEdit %}
-            <pl-section-header-actions>
-                {% if addDiskTarget %}<pl-button variant="primary" use:Zenit.route={% addDiskTarget %} id="add-disk-link">{{ t("add_disk", scope: "instance_device") }}</pl-button>{% /if %}
-                {% if addNicTarget %}<pl-button use:Zenit.route={% addNicTarget %} id="add-nic-link">{{ t("add_nic", scope: "instance_device") }}</pl-button>{% /if %}
+            {% if add != null %}
+            <pl-section-header-actions data-device-add="1">
+                {% render "zenitcms:action/invoke" var:action=add %}
             </pl-section-header-actions>
             {% /if %}
         </pl-section-header>
     {% if devices %}
+    {#- The carrier form every row's Take back submits through by form=, so its confirmation and gate come with it. -#}
+    <form id="hh-device-actions-form" method="post">
+        {% csrf() %}
+    </form>
     {#- The generated list's scrollport (plumage's pl-scroll-area), so a phone scrolls the columns instead of
         clipping them at the screen's edge. -#}
     <pl-scroll-area class="cms-table-scroll">
-    <pl-table class="cms-resource-list-table">
+    <pl-table variant="card" class="hh-devices-list">
         <pl-table-header><pl-table-row>
-            <pl-table-head>{{ t("name", scope: "hohenheim_field") }}</pl-table-head>
-            <pl-table-head>{{ t("type", scope: "instance_device") }}</pl-table-head>
-            {% each detailHeads as headIndex, head %}<pl-table-head>{{ head }}</pl-table-head>{% /each %}
+            <pl-table-head columnWidth="fit">{{ t("column_device", scope: "instance_device") }}</pl-table-head>
+            <pl-table-head columnWidth="fill">{{ t("column_what", scope: "instance_device") }}</pl-table-head>
+            <pl-table-head columnWidth="fit"></pl-table-head>
+            <pl-table-head columnWidth="fit"></pl-table-head>
         </pl-table-row></pl-table-header>
         <pl-table-body>
             {% each devices as index, device %}
-            <pl-table-row>
-                <pl-table-cell>{% if canEdit %}<a use:Zenit.route={% device.get("editTarget") %}>{{ device.get("name") }}</a>{% else %}{{ device.get("name") }}{% /if %}</pl-table-cell>
-                <pl-table-cell><pl-badge variant={% device.get("typeVariant") %} colorSet={% device.get("typeColorSet") %}>{{ device.get("typeLabel") }}</pl-badge></pl-table-cell>
-                {% each device.get("details") as detailIndex, detail %}<pl-table-cell>{{ detail }}</pl-table-cell>{% /each %}
+            <pl-table-row data-device={% index %}>
+                <pl-table-cell nowrap={% true %}>{{ device.kind }}</pl-table-cell>
+                <pl-table-cell nowrap={% true %}>{% if device.model != null %}{{ t("of_server", scope: "instance_device", model: device.model) }} {% if device.serverTarget != null %}<a use:Zenit.route={% device.serverTarget %}>{{ device.server }}</a>{% else %}{{ device.server }}{% /if %}{% elseif device.nameTarget != null %}<a use:Zenit.route={% device.nameTarget %}>{{ device.name }}</a>{{ device.rest }}{% else %}{{ device.name }}{{ device.rest }}{% /if %}</pl-table-cell>
+                <pl-table-cell nowrap={% true %} data-device-state="1">{% if device.badge != null %}<pl-badge variant="warning">{{ device.badge }}</pl-badge>{% elseif device.state != null %}<span class="text-muted">{{ device.state }}</span>{% /if %}</pl-table-cell>
+                <pl-table-cell nowrap={% true %}>{% if device.takeBack != null %}{% render "zenitcms:action/invoke-button" var:action=device.takeBack var:size="sm" var:variant=ButtonVariant.GHOST var:formId="hh-device-actions-form" %}{% /if %}</pl-table-cell>
             </pl-table-row>
             {% /each %}
         </pl-table-body>
     </pl-table>
     </pl-scroll-area>
+    {% if notData != null %}<p class="text-muted" data-devices-not-data="1">{{ notData }}</p>{% /if %}
     {% else %}
     <pl-empty-state icon="hard-drive">
         <pl-empty-state-title>{{ t("empty", scope: "instance_device") }}</pl-empty-state-title>
