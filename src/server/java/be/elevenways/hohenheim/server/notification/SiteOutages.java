@@ -526,9 +526,18 @@ public final class SiteOutages {
      */
     public static @Nullable Microcopy toldWords(@NonNull Row outage, @NonNull String server, @NonNull String name,
                                                 boolean itself) {
-        Instant since = outage.get(SiteOutageModel.DOWN_SINCE);
         String address = outage.get(SiteOutageModel.ADDRESS);
-        if (since == null || outage.get(SiteOutageModel.DOWN_ALERTED_AT) == null || address == null) {
+        return address == null ? null : toldWords(outage, address, server, name, itself);
+    }
+
+    /**
+     * {@link #toldWords(Row, String, String, boolean)} of a row that keeps no address of its own (a watched thing's),
+     * told by {@code address}: what an assistant's read says of its open outage.
+     */
+    public static @Nullable Microcopy toldWords(@NonNull Row outage, @NonNull String address, @NonNull String server,
+                                                @NonNull String name, boolean itself) {
+        Instant since = outage.get(SiteOutageModel.DOWN_SINCE);
+        if (since == null || outage.get(SiteOutageModel.DOWN_ALERTED_AT) == null) {
             return null;
         }
         String askedBy = outage.get(SiteOutageModel.ASKED_BY);

@@ -103,7 +103,7 @@ public final class HohenheimMcpModule implements ZenitModule {
         StackFileModel.MODEL_ID,
         RecordScheduleModel.MODEL_ID, RecordScheduleRunModel.MODEL_ID, SiteAuthProviderModel.MODEL_ID,
         SystemTaskHistoryModel.MODEL_ID, DeliveryModel.MODEL_ID, NotificationInboxModel.MODEL_ID,
-        ShareLinkModel.MODEL_ID, WatchedThingModel.MODEL_ID);
+        ShareLinkModel.MODEL_ID, WatchedThingModel.MODEL_ID, SiteOutageModel.MODEL_ID);
 
     @Override
     public @NonNull Set<String> initializesAfter() {
@@ -304,6 +304,12 @@ public final class HohenheimMcpModule implements ZenitModule {
         made.put(WatchedThingModel.MODEL_ID, RecordSource.of(WatchedThingModel.REF).project(WatchedThingModel.NAME,
             WatchedThingModel.KIND, WatchedThingModel.ADDRESS, WatchedThingModel.PORT, WatchedThingModel.ENABLED)
             .search(WatchedThingModel.NAME, WatchedThingModel.ADDRESS));
+        // The past outages, kept a year, which an assistant pages by the thing or the app they are about (list
+        // kind=outage of=W12, of=S3), each in the Uptime tab's words (OutsideReads), the newest first; an open row is
+        // the watch's own bookkeeping, never an outage.
+        made.put(SiteOutageModel.MODEL_ID, RecordSource.of(SiteOutageModel.REF).assistantNoun("outage")
+            .project(SiteOutageModel.DOWN_SINCE, SiteOutageModel.ENDED_AT)
+            .baseCriteria(SiteOutageModel.ENDED_AT::isNotNull).orderedDescendingBy(SiteOutageModel.DOWN_SINCE));
         made.forEach((model, builder) -> builder.permission(HohenheimSources.ADMIN_ACCESS));
         // The /manage Provisioning tab's own scope: an app's own variables, for whoever may view the app. A secret's
         // value is never projected (a source refuses it); its kind says it is one.
@@ -329,6 +335,8 @@ public final class HohenheimMcpModule implements ZenitModule {
             }
             lists.put(model, source);
         }
+        // What a read of a watched thing or an address says of its checks from outside, and its past outages' rows.
+        OutsideReads.declare();
         return lists;
     }
 

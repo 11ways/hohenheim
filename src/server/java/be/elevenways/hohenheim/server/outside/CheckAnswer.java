@@ -3,6 +3,8 @@ package be.elevenways.hohenheim.server.outside;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.time.Instant;
+
 /**
  * What one ask of one target over one family came back with.
  *
@@ -14,10 +16,16 @@ public sealed interface CheckAnswer permits CheckAnswer.Answered, CheckAnswer.Fa
     /**
      * It answered as asked.
      *
-     * @param status the web status answered, {@link CheckFailure#ANSWERED} for a kind without one
-     * @param micros how long the answer took
+     * @param status          the web status answered, {@link CheckFailure#ANSWERED} for a kind without one
+     * @param micros          how long the answer took
+     * @param certificateEnds when the certificate a web address served ends, null for no certificate or kind
      */
-    record Answered(int status, long micros) implements CheckAnswer {
+    record Answered(int status, long micros, @Nullable Instant certificateEnds) implements CheckAnswer {
+
+        /** An answer that served no certificate. */
+        public Answered(int status, long micros) {
+            this(status, micros, null);
+        }
     }
 
     /**

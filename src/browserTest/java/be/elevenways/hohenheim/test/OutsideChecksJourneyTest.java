@@ -542,6 +542,20 @@ class OutsideChecksJourneyTest {
             assertThat(counted(CheckTarget.thingKey(nas) + CheckRounds.PER_ASKER + "Solo").requests())
                 .as("step 2: one per asker").isEqualTo(1L);
 
+            // 2b. What an assistant reads of the NAS says what the list says: that it answers and in how long, its
+            //     share of 30 days, who asks it and how to page its past outages; a page of two things costs the
+            //     statements of a page of one.
+            String nasCode = McpCalls.codeIn(nasAdded.text(), "W");
+            String nasRead = admin.call("read", Map.of("codes", List.of(nasCode))).text();
+            assertThat(nasRead).as("step 2b: %s", nasRead).contains("outside_answers: ")
+                .contains("outside_30_days: 100%").contains("outside_asked_by: " + LinkedServers.ownName())
+                .contains("outside_past_outages: 0 kept from the last year; list kind=outage of=" + nasCode);
+            String oneCode = RecordCodes.codeUnjudged(WatchedThingModel.MODEL_ID, String.valueOf(one));
+            // Both read once first, so no first read's own lookups count in the measure.
+            admin.call("read", Map.of("codes", List.of(nasCode, oneCode)));
+            DatasourceProbe.on(datasource).requireFlat(() -> admin.call("read", Map.of("codes", List.of(nasCode))),
+                () -> admin.call("read", Map.of("codes", List.of(nasCode, oneCode))), "step 2b: one thing or two");
+
             // 3. The backup reports in at its route, its token in HTTP Basic auth; a wrong token and none are refused
             //    alike, and nothing is told by the path.
             assertThat(reportIn(token + "x")).as("step 3: a wrong token").isEqualTo(404);
@@ -562,6 +576,33 @@ class OutsideChecksJourneyTest {
             CheckTarget silent = ownTarget("Solo", CheckTarget.thingKey(backup));
             assertThat((String) item(NotificationEvents.SITE_DOWN, silent).get(NotificationInboxModel.TITLE))
                 .as("step 4: in its own words").isEqualTo("Nightly backup did not report in");
+
+            // 4b. The NAS is made to fail by its own tool (its page must hold a word it does not) while another thing
+            //     answers, so the asker saw out: three rounds a minute apart tell it, and its read says the outage in
+            //     the alert's words. Changed back, two answering rounds close it, and the past outages list it in
+            //     the Uptime tab's words.
+            watched(admin.call("watch_set", Map.of("kind", "web", "name", "Shop page",
+                "address", "http://shop.example.be/")), "step 4b: a thing that answers");
+            assertThat(admin.call("watch_set", Map.of("code", nasCode, "word", "nowhere-on-the-page")).error())
+                .as("step 4b: changed by tool").isFalse();
+            for (int toTell = 0; toTell < 3; toTell++) {
+                later(Duration.ofMinutes(1));
+                CheckRounds.lead(asker, proxy.getDispatcher());
+            }
+            String failing = admin.call("read", Map.of("codes", List.of(nasCode))).text();
+            assertThat(failing).as("step 4b: %s", failing).contains("outside_outage: Solo has had no answer from ")
+                .contains("the word that must be on its page is missing");
+            assertThat(admin.call("watch_set", Map.of("code", nasCode, "word", "outside")).error())
+                .as("step 4b: changed back").isFalse();
+            for (int again = 0; again < 2; again++) {
+                later(Duration.ofMinutes(1));
+                CheckRounds.lead(asker, proxy.getDispatcher());
+            }
+            String past = admin.call("list", Map.of("kind", "outage", "of", nasCode)).text();
+            assertThat(past).as("step 4b: %s", past).contains("No answer from outside: ")
+                .contains("the word that must be on its page is missing").contains("lasted: ");
+            assertThat(admin.call("read", Map.of("codes", List.of(nasCode))).text()).as("step 4b: answers again")
+                .contains("outside_past_outages: 1 kept").doesNotContain("outside_outage:");
 
             // 5. A round costs the same statements for two addresses as for eight (the number is logged).
             int few = steadyRound(asker);
@@ -591,8 +632,8 @@ class OutsideChecksJourneyTest {
     void theAskCallCarriesSightingsAndVerdictsWhole() {
         CheckTarget target = web("https://films.example.be/", 302, "word");
         CheckRule.Sighting sighting = new CheckRule.Sighting("Kuifje", Set.of("address:own.example.be"), Map.of(
-            target.key(), Map.of("ipv4", new CheckAnswer.Answered(302, 7), "ipv6",
-                new CheckAnswer.Failed(CheckFailure.NO_ANSWER, null)),
+            target.key(), Map.of("ipv4", new CheckAnswer.Answered(302, 7, Instant.parse("2027-03-23T00:00:00Z")),
+                "ipv6", new CheckAnswer.Failed(CheckFailure.NO_ANSWER, null)),
             "address:own.example.be", Map.of(CheckRule.ANY, CheckAnswer.NOT_ASKED)));
         // 1. A sighting reads back as it was sent.
         assertThat(CheckWire.sightingOf(CheckWire.sighting(sighting))).as("step 1: whole").isEqualTo(sighting);

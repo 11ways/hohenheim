@@ -5,17 +5,20 @@ import be.elevenways.protoblast.common.i18n.wording.Noun;
 import be.elevenways.protoblast.common.i18n.wording.NounFact;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.behaviour.HistoryBehaviour;
+import be.elevenways.zenit.common.orm.code.RecordModels;
 import be.elevenways.zenit.common.orm.field.DateTimeField;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.field.UuidField;
+import be.elevenways.zenit.common.orm.field.attributes.FieldAttributes;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.ModelRef;
 import be.elevenways.zenit.common.orm.model.Schema;
 import be.elevenways.zenit.common.orm.model.relation.BelongsTo;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -49,8 +52,10 @@ public class SiteOutageModel extends Model {
     /** The key of the open row, unique among open rows; null once the row is closed. */
     public static final StringField OPEN_KEY = SCHEMA.addField(StringField.builder().name("open_key").build());
 
-    /** The watched thing this row is about; null for a site's rows. */
-    public static final UuidField WATCHED_THING_ID = SCHEMA.addField(UuidField.builder("watched_thing_id").build());
+    /** The watched thing this row is about, which an assistant lists its outages by (of=W12); null for a site's. */
+    public static final UuidField WATCHED_THING_ID = SCHEMA.addField(UuidField.builder("watched_thing_id")
+        .attribute(FieldAttributes.NAMES_RECORD_OF, RecordModels.supplied(() -> List.of(WatchedThingModel.MODEL_ID)))
+        .build());
 
     /** The own address asked from outside ("films.example.be", a path after it); null for the inside reading. */
     public static final StringField ADDRESS = SCHEMA.addField(StringField.builder().name("address").build());

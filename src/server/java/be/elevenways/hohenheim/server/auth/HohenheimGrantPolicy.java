@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.PreviewDeploymentModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.model.SiteOutageModel;
 import be.elevenways.hohenheim.model.StackFileModel;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.hohenheim.server.cms.HohenheimPanel;
@@ -179,6 +180,15 @@ final class HohenheimGrantPolicy {
             RecordCapabilityRules.declare(files, RecordCapabilityRules.create().visibility(VIEW)
                 .admin(HohenheimPanel.ACCESS));
         }
+
+        // The past outages of a watched thing or an address: read by the administrator alone, as the checks are; the
+        // declared read lets an assistant list them by what they are about (list kind=outage of=W12, OutsideReads).
+        KnownCapabilities.register(SiteOutageModel.MODEL_ID,
+            KnownCapability.of(VIEW)
+                .label(HohenheimMicrocopy.CAPABILITY.of("view"))
+                .describe(HohenheimMicrocopy.CAPABILITY.of("view_description")));
+        RecordCapabilityRules.declare(SiteOutageModel.MODEL_ID, RecordCapabilityRules.create().visibility(VIEW)
+            .admin(HohenheimPanel.ACCESS));
 
         // AIDEV-NOTE: DnsZoneModel, DnsPeerModel and DnsZonePeerModel declare NO vocabulary
         // and are NOT grantable, PERMANENTLY and by decision.

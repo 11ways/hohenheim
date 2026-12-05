@@ -14,12 +14,14 @@ import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.WatchedThingModel;
 import be.elevenways.hohenheim.HohenheimSources;
+import be.elevenways.hohenheim.server.outside.CheckRounds;
 import be.elevenways.hohenheim.server.outside.CheckTarget;
 import be.elevenways.hohenheim.server.outside.CheckTargets;
 import be.elevenways.zenit.common.routing.RouteScope;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.task.UpdateSystemIpAddresses;
+import be.elevenways.hohenheim.server.tls.AcmeService;
 import be.elevenways.hohenheim.server.tls.CertificateCoverage;
 import be.elevenways.hohenheim.server.tls.CertificateExpiry;
 import be.elevenways.hohenheim.server.tls.HostnameReach;
@@ -245,6 +247,13 @@ public final class DomainParts {
             return RecordLinksCell.of(new RecordLink(conduit != null ? elsewhere.resolve(conduit)
                 : elsewhere.resolve(CmsSupport.currentReader(), null), null));
         }
+        if (CERTIFICATE_COLUMN.equals(column.name())) {
+            // A watched https address says what its served certificate says, in an own address's words.
+            Instant ends = CheckRounds.certificateEnds(CheckTarget.thingKey(thing.get(WatchedThingModel.ID)));
+            Conduit current = RouteScope.currentConduit();
+            return ends == null || current == null ? null
+                : httpsWords(CertCoverage.ACTIVE, null, ends, AccessContext.of(current));
+        }
         Conduit conduit = RouteScope.currentConduit();
         Function<Row, OutsideCells.Cells> cells = conduit == null ? null
             : conduit.memo(THING_CELLS, () -> row -> OutsideCells.Cells.NONE);
@@ -361,9 +370,10 @@ public final class DomainParts {
             // the name visitors type, and a pattern's "Points here" speaks for the names it catches.
             .column(ColumnSpec.fromField(SiteDomainModel.MATCH_TYPE).filterable().hidden().build())
             .column(ColumnSpec.fromField(SiteDomainModel.PATH).hidden().build())
-            // The app this address serves, by name, linked to the app's front door (appCell).
+            // The app this address serves, by name, linked to the app's front door (appCell); one line, as a watched
+            // thing's "Elsewhere, asked from Kuifje" stands on the board.
             .column(ColumnSpec.virtual(APP_COLUMN, HohenheimMicrocopy.SITE_DOMAINS.of("app_column"))
-                .renderer(CmsTemplateIds.CELL_RECORD_LINKS).build())
+                .renderer(CmsTemplateIds.CELL_RECORD_LINKS).figure().build())
             .column(ColumnSpec.virtual(REACH_COLUMN,
                     HohenheimMicrocopy.SITE_DOMAINS.of("points_here_column"))
                 .renderer(HohenheimTemplateIds.CELL_STATE_WORDS).build())
@@ -388,7 +398,9 @@ public final class DomainParts {
             .filter(FilterSpec.leaf(SiteDomainModel.FORCE_SSL, CoreTypes.IS_TRUE, CoreTypes.IS_FALSE)
                 .label(FieldLabels.labelFor(SiteDomainModel.FORCE_SSL)).build());
         TableSpec<Row> table = columns.build();
-        ResourceList.Builder<Row> list = ResourceList.rows(table)
+        // A typed rule (?q=, "hostname contains ...") narrows the own rows and the things beside them alike: a list
+        // that took none showed every row for any rule.
+        ResourceList.Builder<Row> list = ResourceList.rows(table).ruleFilters()
             // The sentence above the rows stands alone under the tabs: Add address and Watch something elsewhere stand
             // beside the cluster's name (board FO147 screen 1).
             .chrome((held == null ? ListChrome.MINIMAL : ListChrome.MINIMAL.withNoticeOverRows(true))
@@ -544,8 +556,38 @@ public final class DomainParts {
     static @Nullable StateLineCell certificateCell(@NonNull Row domain, @NonNull PanelRequest request) {
         boolean passthrough = SiteParts.tlsPassthrough(
             Models.get(SiteModel.class).findById(domain.get(SiteDomainModel.SITE_ID)));
-        return certificateCell(domain, passthrough, AppHealth.workingNames(), CertificateCoverage.candidatesOnce(),
-            request.access(), request.panelSlug());
+        return plainHttps(domain, passthrough, AppHealth.workingNames(), CertificateCoverage.candidatesOnce(),
+            request.access());
+    }
+
+    /**
+     * The Addresses list's HTTPS cell in plain words (board FO147 screen 1): the answer alone and, where HTTPS does not
+     * work, why; a certificate ending within the expiry alert's days is said by when it ends instead. The certificate's
+     * name and link stay the Apps list's and the address's own page's: cut beside the word they said nothing whole.
+     */
+    private static @NonNull StateLineCell plainHttps(@NonNull Row domain, boolean passthrough,
+                                                     @NonNull Set<String> working,
+                                                     @NonNull Supplier<List<Row>> certificates,
+                                                     @NonNull AccessContext access) {
+        CertCoverage coverage = AppHealth.httpsOf(domain, passthrough, working, certificates);
+        Row cert = coverage.hasCertificate()
+            ? CertificateCoverage.coveringCertificate(domain.get(SiteDomainModel.HOSTNAME), certificates.get()) : null;
+        return httpsWords(coverage, httpsDetail(domain, coverage, cert),
+            cert == null ? null : cert.get(CertificateModel.EXPIRES_ON), access);
+    }
+
+    /**
+     * @param ends when the served certificate ends, null when unknown
+     * @return an HTTPS state in the list's plain words: the state's word with its reason, or, for a working one whose
+     *         certificate ends within the expiry alert's days, when it ends ("Expires in 9 days")
+     */
+    static @NonNull StateLineCell httpsWords(@NonNull CertCoverage state, @Nullable Microcopy detail,
+                                             @Nullable Instant ends, @NonNull AccessContext access) {
+        if (ends != null && state == CertCoverage.ACTIVE
+                && CertificateExpiry.daysLeft(ends) < AcmeService.EXPIRY_ALERT_DAYS) {
+            return StateLineCell.line(state.token(), CertificateExpiry.of(ends)).withWords(access);
+        }
+        return StateLineCell.of(state, detail).withWords(access);
     }
 
     /**
@@ -557,7 +599,7 @@ public final class DomainParts {
         if (conduit == null) {
             return (domain, column) -> null;
         }
-        Function<Row, @Nullable StateLineCell> cells = certificateCells(domains, access, CmsSupport.panelSlug(conduit));
+        Function<Row, @Nullable StateLineCell> cells = httpsCells(domains, access, null);
         Function<Row, OutsideCells.Cells> outside = OutsideCells.of(domains, access);
         return (domain, column) -> CERTIFICATE_COLUMN.equals(column.name()) ? cells.apply(domain)
             : outside.apply(domain).of(column.name());
@@ -571,6 +613,13 @@ public final class DomainParts {
     static @NonNull Function<Row, @Nullable StateLineCell> certificateCells(@NonNull List<Row> domains,
                                                                           @NonNull AccessContext access,
                                                                           @NonNull String panelSlug) {
+        return httpsCells(domains, access, panelSlug);
+    }
+
+    /** @param panelSlug the panel a certificate links into; null for the Addresses list's plain cells */
+    private static @NonNull Function<Row, @Nullable StateLineCell> httpsCells(@NonNull List<Row> domains,
+                                                                            @NonNull AccessContext access,
+                                                                            @Nullable String panelSlug) {
         Set<Integer> siteIds = new LinkedHashSet<>();
         for (Row domain : domains) {
             siteIds.add(domain.get(SiteDomainModel.SITE_ID));
@@ -581,8 +630,9 @@ public final class DomainParts {
         return domain -> {
             Integer siteId = domain.get(SiteDomainModel.SITE_ID);
             List<Row> site = siteId == null ? null : sites.get(siteId);
-            return certificateCell(domain, SiteParts.tlsPassthrough(site == null || site.isEmpty() ? null
-                : site.get(0)), working, certificates, access, panelSlug);
+            boolean passthrough = SiteParts.tlsPassthrough(site == null || site.isEmpty() ? null : site.get(0));
+            return panelSlug == null ? plainHttps(domain, passthrough, working, certificates, access)
+                : certificateCell(domain, passthrough, working, certificates, access, panelSlug);
         };
     }
 

@@ -246,6 +246,13 @@ public final class CheckTargets {
         return target.named() ? target.name() : target.shownAddress();
     }
 
+    /** @return the address a watched thing is told by in its alerts (CheckTarget.shownAddress), its stored one else */
+    public static @NonNull String shownAddress(@NonNull Row thing) {
+        CheckTarget target = thing("", List.of(), thing, false);
+        return target != null ? target.shownAddress()
+            : Objects.requireNonNullElse(thing.get(WatchedThingModel.ADDRESS), shownName(thing));
+    }
+
     /**
      * A thing not stored (the watch form's values, written to a row never saved) as the round would ask it, held by
      * this server with its header's value.

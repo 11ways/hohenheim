@@ -26,6 +26,9 @@ public final class ReportsInCheck implements CheckKind {
     /** The rhythms a thing may report in at, in minutes: 5 and 15 minutes, an hour, a day, a week. */
     public static final List<Integer> RHYTHMS = List.of(5, 15, 60, 1440, 10080);
 
+    /** The rhythm a thing that reports in keeps where none was asked: every day, as the watch form opens on. */
+    public static final int DEFAULT_RHYTHM = 1440;
+
     /** The least grace past a rhythm. */
     static final Duration LEAST_GRACE = Duration.ofMinutes(2);
 

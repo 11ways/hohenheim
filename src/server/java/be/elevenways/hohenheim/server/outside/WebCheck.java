@@ -25,6 +25,7 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -103,9 +104,13 @@ public final class WebCheck implements CheckKind {
         }
         long micros = watch.realNanos() / 1000;
         int status;
+        Instant certificateEnds = null;
         switch (outcome) {
             case null -> status = start.status;
-            case FetchOutcome.Fetched fetched -> status = fetched.status();
+            case FetchOutcome.Fetched fetched -> {
+                status = fetched.status();
+                certificateEnds = fetched.certificateEnds();
+            }
             case FetchOutcome.Redirected redirected -> status = redirected.status();
             case FetchOutcome.Refused refused -> {
                 return OutboundUrlGuard.RefusalKind.of(refused.problem()) == OutboundUrlGuard.RefusalKind.POLICY
@@ -116,12 +121,12 @@ public final class WebCheck implements CheckKind {
                     : failed.kind() == FetchFailure.DNS ? CheckFailure.NO_NAME : CheckFailure.NO_ANSWER, null);
             }
         }
-        return judged(target, status, start.text(), micros);
+        return judged(target, status, start.text(), micros, certificateEnds);
     }
 
     /** @return what the status and the start of the page say, as the target asked */
     private static @NonNull CheckAnswer judged(@NonNull CheckTarget target, int status, @NonNull String page,
-                                               long micros) {
+                                               long micros, @Nullable Instant certificateEnds) {
         Integer expected = target.expectedStatus();
         if (expected != null && status != expected) {
             return new CheckAnswer.Failed(CheckFailure.WRONG_STATUS, String.valueOf(status));
@@ -134,7 +139,7 @@ public final class WebCheck implements CheckKind {
                 && !page.toLowerCase(Locale.ROOT).contains(word.toLowerCase(Locale.ROOT))) {
             return new CheckAnswer.Failed(CheckFailure.WORD_MISSING, null);
         }
-        return new CheckAnswer.Answered(status, micros);
+        return new CheckAnswer.Answered(status, micros, certificateEnds);
     }
 
     /**

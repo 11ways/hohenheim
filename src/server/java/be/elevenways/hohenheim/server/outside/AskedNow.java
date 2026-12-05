@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.outside;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.notification.SiteOutages;
+import be.elevenways.hohenheim.server.tls.CertificateExpiry;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -13,11 +14,12 @@ import java.util.Map;
 
 /**
  * What one ask of a target, made now from every server that may ask it, saw: the watch form's "Asked just now" and
- * the answer of watch_set's ask_now, in the same sentences.
+ * the answer of watch_set's ask_now, in the same sentence.
  *
  * AIDEV-NOTE: it judges nothing and keeps nothing (CheckRounds.askNow): an asker that answered is named with the
- * fastest time, an asker that failed with its first reason, and where nobody asked, why. A thing that reports in is
- * never asked: its sentence says what its rhythm expects instead.
+ * fastest time and the certificate it served, an asker that failed with its first reason, and where nobody asked,
+ * why. "Asked just now" is spelled once (asked_now_label) and leads what was seen (asked_now); a target no server
+ * may ask says why alone. A thing that reports in is never asked: its sentence says what its rhythm expects instead.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -27,22 +29,21 @@ public final class AskedNow {
     private AskedNow() {
     }
 
-    /** @return the sentences of one ask of {@code target} now, asked from every server that may ask it */
-    public static @NonNull List<Microcopy> ask(@NonNull CheckTarget target) {
+    /** @return what one ask of {@code target} now, asked from every server that may ask it, saw, in one sentence */
+    public static @Nullable Microcopy ask(@NonNull CheckTarget target) {
         if (CheckKinds.REPORTS_IN.token().equals(target.kind())) {
             Integer rhythm = target.rhythmMinutes();
-            return rhythm == null ? List.of() : List.of(HohenheimMicrocopy.OUTSIDE_CHECK.of("report_in_expected")
-                .withArg("grace", ReportsInCheck.grace(rhythm)));
+            return rhythm == null ? null : HohenheimMicrocopy.OUTSIDE_CHECK.of("report_in_expected")
+                .withArg("grace", ReportsInCheck.grace(rhythm));
         }
         return words(target, CheckRounds.askNow(target));
     }
 
     /** @return what the sightings of one ask of {@code target} say, in the order a reader takes them */
-    static @NonNull List<Microcopy> words(@NonNull CheckTarget target,
-                                          @NonNull List<CheckRule.Sighting> sightings) {
+    static @NonNull Microcopy words(@NonNull CheckTarget target, @NonNull List<CheckRule.Sighting> sightings) {
         List<String> answered = new ArrayList<>();
         List<String> failed = new ArrayList<>();
-        Long fastest = null;
+        CheckAnswer.Answered fastest = null;
         CheckAnswer.Failed firstFailure = null;
         CheckUnasked why = null;
         for (CheckRule.Sighting sighting : sightings) {
@@ -59,34 +60,41 @@ public final class AskedNow {
             }
             if (answer != null) {
                 answered.add(sighting.asker());
-                fastest = fastest == null || answer.micros() < fastest ? answer.micros() : fastest;
+                fastest = fastest == null || answer.micros() < fastest.micros() ? answer : fastest;
             } else if (failure != null) {
                 failed.add(sighting.asker());
                 firstFailure = firstFailure == null ? failure : firstFailure;
             }
         }
         List<Microcopy> words = new ArrayList<>();
-        if (!answered.isEmpty()) {
-            Duration time = Duration.ofNanos(fastest * 1000);
+        if (fastest != null) {
+            Duration time = Duration.ofNanos(fastest.micros() * 1000);
             words.add(target.word() == null
                 ? HohenheimMicrocopy.OUTSIDE_CHECK.of("asked_now_answers").withArg("askers",
                     SiteOutages.askersOf(answered)).withArg("time", time)
                 : HohenheimMicrocopy.OUTSIDE_CHECK.of("asked_now_answers_word").withArg("askers",
                     SiteOutages.askersOf(answered)).withArg("time", time).withArg("word", target.word()));
+            if (fastest.certificateEnds() != null) {
+                words.add(HohenheimMicrocopy.OUTSIDE_CHECK.of("asked_now_certificate")
+                    .withArg("expiry", CertificateExpiry.inSentence(fastest.certificateEnds())));
+            }
         }
         if (firstFailure != null) {
             words.add(HohenheimMicrocopy.OUTSIDE_CHECK.of("asked_now_failed").withArg("count", failed.size())
                 .withArg("askers", SiteOutages.askersOf(failed))
                 .withArg("reason", firstFailure.reason().reason(firstFailure.detail(), target.owner())));
         }
-        if (words.isEmpty()) {
-            words.add(unasked(why));
+        if (words.isEmpty() && why != null) {
+            return why.shortWords();
         }
-        return words;
-    }
-
-    /** @return why nobody asked it: the reason a server gave, else that no server could */
-    private static @NonNull Microcopy unasked(@Nullable CheckUnasked why) {
-        return why != null ? why.shortWords() : HohenheimMicrocopy.OUTSIDE_CHECK.of("asked_now_nobody");
+        if (words.isEmpty()) {
+            words.add(HohenheimMicrocopy.OUTSIDE_CHECK.of("asked_now_nobody"));
+        }
+        Microcopy said = words.getFirst();
+        for (Microcopy then : words.subList(1, words.size())) {
+            said = HohenheimMicrocopy.OUTSIDE_CHECK.of("asked_now_lines").withArg("first", said).withArg("then", then);
+        }
+        return HohenheimMicrocopy.OUTSIDE_CHECK.of("asked_now")
+            .withArg("label", HohenheimMicrocopy.OUTSIDE_CHECK.of("asked_now_label")).withArg("said", said);
     }
 }

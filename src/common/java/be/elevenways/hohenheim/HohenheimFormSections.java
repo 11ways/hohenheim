@@ -81,6 +81,9 @@ public final class HohenheimFormSections {
     /** When the app comes back after its server started: its start order and the wait before the next. */
     public static final String SERVER_START = "server_start";
 
+    /** How a watched web address is asked beyond its address: method, header, slow limit, and whether it is asked. */
+    public static final String WATCH_MORE = "watch_more";
+
     private HohenheimFormSections() {}
 
     /**

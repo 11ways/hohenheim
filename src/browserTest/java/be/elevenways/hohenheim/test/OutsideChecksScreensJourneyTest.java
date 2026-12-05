@@ -239,6 +239,9 @@ class OutsideChecksScreensJourneyTest extends HohenheimTestBase {
             String usual = (String) page.locator(line).first().getAttribute("d");
             assertThat(usual.split("[ML]").length - 1).as("step 4: the Day view draws each of its 24 hours: " + usual)
                 .isEqualTo(24);
+            // The usual answer is drawn first and the slowest 5 percent over it: with one ask an hour both are that
+            // ask's time, so the dashed line covers the solid one wherever they meet (board FO147: two lines apart).
+            assertThat(page.locator(line).count()).as("step 4: both lines are drawn").isEqualTo(2);
             assertThat(page.locator("[data-hh-traffic-chart='times']").textContent()).as("step 4: the board's words")
                 .contains("Usual answer").contains("Slowest 5 percent")
                 .contains("Per hour, as " + own + " measured it.");
@@ -334,6 +337,19 @@ class OutsideChecksScreensJourneyTest extends HohenheimTestBase {
                 .as("step 6: found by its name alone").isEqualTo(List.of(CheckTarget.thingKey(nas)));
             assertThat(page.content()).as("step 6: and the address is never shown again")
                 .doesNotContain("reports in when its job calls");
+            // 6b. A typed rule on the address column finds a watched thing by its shown name, as the search box does;
+            //     a rule the list cannot apply is said above the rows, never every row in silence.
+            navigateToAppAs("/admin/domains" + listQuery("hostname contains \"Nightly backup\""), session);
+            waitForHydration();
+            assertThat(page.locator("pl-table-row[data-row-key]").evaluateAll(
+                    "rows => rows.map(r => r.getAttribute('data-row-key'))"))
+                .as("step 6b: the rule finds the backup alone").isEqualTo(List.of(CheckTarget.thingKey(backup)));
+            navigateToAppAs("/admin/domains" + listQuery("zqxwv"), session);
+            waitForHydration();
+            assertThat(page.locator("[data-cms-filter-dropped]").textContent()).as("step 6b: an unusable rule")
+                .contains("Nothing was filtered");
+            navigateToAppAs("/admin/domains", session);
+            waitForHydration();
 
             // 7. The form behind Watch something elsewhere opens on a web address (its address field shown), offers
             //    the kinds in their words and says Watch it; a target its outbound guard refuses is asked once as the
@@ -357,6 +373,14 @@ class OutsideChecksScreensJourneyTest extends HohenheimTestBase {
                     .isTrue();
                 assertThat(page.locator("pl-button:visible").filter(new Locator.FilterOptions().setHasText("Watch it"))
                     .count()).as("step 7: the button says what it does").isEqualTo(1);
+                // The board's dialog: wide enough for the kinds on one line and "More" folded.
+                assertThat(page.locator(".pl-alertdialog-modal--wide:visible").count()).as("step 7: the wide dialog")
+                    .isEqualTo(1);
+                assertThat(dialog.locator("pl-toggle-group-item").evaluateAll(
+                        "items => new Set(items.map(i => Math.round(i.getBoundingClientRect().top))).size"))
+                    .as("step 7: the kinds on one line").isEqualTo(1);
+                assertThat(dialog.locator(".zf-section-label").first().textContent().trim())
+                    .as("step 7: the folded section's title").isEqualTo("More");
                 dialog.locator("input[name='name']").fill("NAS");
                 dialog.locator("input[name='address']").fill("http://127.0.0.1/");
                 dialog.locator("input[name='address']").dispatchEvent("change");

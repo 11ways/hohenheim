@@ -70,6 +70,12 @@ public final class CheckRounds {
      */
     private static volatile @NonNull Map<String, CheckUnasked> unasked = Map.of();
 
+    /**
+     * When the certificate each web target last answered with ends, by key: kept from the newest round in which it
+     * answered over https, so a failing round does not forget it.
+     */
+    private static volatile @NonNull Map<String, Instant> certificates = Map.of();
+
     private CheckRounds() {
     }
 
@@ -93,6 +99,11 @@ public final class CheckRounds {
      */
     public static @Nullable CheckUnasked unasked(@NonNull String key) {
         return unasked.get(key);
+    }
+
+    /** @return when the certificate the target last answered with ends, null when none was seen */
+    public static @Nullable Instant certificateEnds(@NonNull String key) {
+        return certificates.get(key);
     }
 
     /**
@@ -183,6 +194,7 @@ public final class CheckRounds {
         blind = Set.copyOf(blindNow);
         Map<String, CheckRule.Verdict> verdicts = new LinkedHashMap<>();
         Map<String, CheckUnasked> unaskedNow = new LinkedHashMap<>();
+        Map<String, Instant> certificatesNow = new LinkedHashMap<>();
         for (CheckTarget target : all) {
             CheckRule.Verdict verdict = CheckRule.judge(target.key(), sightings, tallies);
             verdicts.put(target.key(), verdict);
@@ -190,8 +202,14 @@ public final class CheckRounds {
             if (why != null) {
                 unaskedNow.put(target.key(), why);
             }
+            Instant ends = verdict.fastest() == null ? null : verdict.fastest().certificateEnds();
+            ends = ends != null ? ends : certificates.get(target.key());
+            if (ends != null) {
+                certificatesNow.put(target.key(), ends);
+            }
         }
         unasked = Map.copyOf(unaskedNow);
+        certificates = Map.copyOf(certificatesNow);
         SiteOutages.outside(own, verdictsOf(own, verdicts), dispatcher);
         for (Map.Entry<String, Row> server : managed.entrySet()) {
             String name = String.valueOf((Object) server.getValue().get(LinkedServerModel.NAME));

@@ -244,10 +244,13 @@ public final class AddressUptimePage implements RecordTab.Rendered<Row> {
         return outages;
     }
 
-    /** @return what happened in words: the inside reading's, or the reason the asks from outside got no answer */
-    private static @NonNull Microcopy what(@NonNull Row outage, @NonNull String app, @NonNull String server) {
+    /**
+     * @return what happened in words: the inside reading's, or the reason the asks from outside got no answer (an
+     *         address's or a watched thing's)
+     */
+    static @NonNull Microcopy what(@NonNull Row outage, @NonNull String app, @NonNull String server) {
         CheckFailure reason = CheckFailure.forToken(outage.get(SiteOutageModel.REASON));
-        if (outage.get(SiteOutageModel.ADDRESS) == null) {
+        if (outage.get(SiteOutageModel.ADDRESS) == null && outage.get(SiteOutageModel.WATCHED_THING_ID) == null) {
             return HohenheimMicrocopy.OUTSIDE_CHECK.of("outage_inside").withArg("name", app);
         }
         Microcopy why = reason == null ? HohenheimMicrocopy.OUTSIDE_CHECK.of("reason_unknown")

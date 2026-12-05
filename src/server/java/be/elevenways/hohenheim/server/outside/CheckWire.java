@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.outside;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -182,6 +183,9 @@ public final class CheckWire {
             case CheckAnswer.Answered answered -> {
                 sent.put("status", answered.status());
                 sent.put("micros", answered.micros());
+                if (answered.certificateEnds() != null) {
+                    sent.put("certificate_ends", answered.certificateEnds().toEpochMilli());
+                }
             }
             case CheckAnswer.Failed failed -> {
                 sent.put("reason", failed.reason().token());
@@ -204,7 +208,8 @@ public final class CheckWire {
         Integer status = number(sent.get("status"));
         if (status != null) {
             return new CheckAnswer.Answered(status, sent.get("micros") instanceof Number micros ? micros.longValue()
-                : 0L);
+                : 0L, sent.get("certificate_ends") instanceof Number ends ? Instant.ofEpochMilli(ends.longValue())
+                : null);
         }
         CheckFailure reason = CheckFailure.forToken(text(sent.get("reason")));
         return reason == null ? null : new CheckAnswer.Failed(reason, text(sent.get("detail")));
