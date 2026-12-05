@@ -1,5 +1,7 @@
 package be.elevenways.hohenheim.server.instance;
 
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.instance.StartOrder;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -9,9 +11,11 @@ import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.stack.StackRuntime;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.protoblast.common.time.Pace;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -127,10 +131,11 @@ public final class ServerStarts {
                     (one.place().ordered() ? ordered : unordered).add(one);
                 }
                 ordered.sort(STARTS_FIRST);
+                Lane lane = new Lane(reconciler, ordered, unordered, StartNeeds.of(records));
                 int serverId = server.getKey();
                 HandlerSupport.inBackground(() -> {
                     try {
-                        startInOrder(reconciler, ordered, unordered);
+                        lane.run();
                     } finally {
                         LANES.remove(serverId);
                     }
@@ -145,90 +150,252 @@ public final class ServerStarts {
         }
     }
 
-    /** The ordered apps one group after another, each group's wait after it, then the unordered ones together. */
-    private static void startInOrder(@NonNull InstanceStatusReconciler reconciler, @NonNull List<Placed> ordered,
-                                     @NonNull List<Placed> unordered) {
-        Set<Integer> pending = new LinkedHashSet<>();
-        ordered.forEach(one -> pending.add(one.due().instanceId()));
-        unordered.forEach(one -> pending.add(one.due().instanceId()));
-        try {
-            int index = 0;
-            while (index < ordered.size()) {
-                int end = index + 1;
-                while (end < ordered.size()
-                        && ordered.get(end).place().group().equals(ordered.get(index).place().group())) {
-                    end++;
-                }
-                List<Placed> group = ordered.subList(index, end);
-                takeTurns(reconciler, group, pending);
-                if (Thread.currentThread().isInterrupted()) {
-                    // Stopped inside a stack's dependency wait: what it did not hand over is left to the next sweep.
-                    throw new InterruptedException();
-                }
-                index = end;
-                int wait = group.get(group.size() - 1).place().waitSeconds();
-                if (wait > 0) {
-                    Pace.sleep(Duration.ofSeconds(wait));
-                }
-            }
-            for (Placed one : unordered) {
-                int id = one.due().instanceId();
-                HandlerSupport.inBackground(() -> {
-                    try {
-                        reconciler.takeTurn(id, null);
-                    } finally {
-                        HELD.remove(id);
-                    }
-                });
-                pending.remove(id);
-            }
-        } catch (InterruptedException stopped) {
-            Thread.currentThread().interrupt();
-            Blast.log("SERVER START: stopped while waiting; the", pending.size(), "apps after it still claim to run,"
-                + " so the next sweep brings them back in order");
-        } catch (RuntimeException failed) {
-            Blast.log("SERVER START: the ordered start ended -", failed.getMessage(), "- the", pending.size(),
-                "apps after it still claim to run, so the next sweep brings them back in order");
-        } finally {
-            // Nothing a lane did not take its turn for is lost: those records were never corrected, the next sweep
-            // finds them claiming their workload again.
-            HELD.removeAll(pending);
-        }
-    }
-
     /**
-     * One group's turns: a stack's services in the order its own deploy starts them, through the stack's one home of
-     * that order (StackRuntime), any other app alone.
+     * One server's ordered start: the ordered apps one group after another, each group's needs brought back in its
+     * turn before it ({@link StartNeeds}), each group's wait after it, then the unordered apps not brought back as a
+     * need, together.
+     *
+     * AIDEV-NOTE: a stop of this process ends the lane between turns and inside a wait (the background pool DRAINs on a
+     * stop, so its jobs are told by JobRunner.currentThreadStopping, not interrupted): what it did not hand over still
+     * claims its workload for the next process's first sweep. A need that does not serve keeps the apps needing it
+     * down in words, and the lane goes on with the next app: one dead engine never holds a server's whole start.
      */
-    private static void takeTurns(@NonNull InstanceStatusReconciler reconciler, @NonNull List<Placed> group,
-                                  @NonNull Set<Integer> pending) {
-        Integer stackId = group.get(0).stackId();
-        if (stackId == null) {
-            for (Placed one : group) {
-                turn(reconciler, one.due().instanceId(), null, pending);
+    private static final class Lane {
+
+        private final InstanceStatusReconciler reconciler;
+        private final List<Placed> ordered;
+        private final List<Placed> unordered;
+        private final Map<Integer, StartNeeds.Needs> needs;
+
+        /** Every app of the lane by record. */
+        private final Map<Integer, Placed> byId = new LinkedHashMap<>();
+
+        /** The apps this lane holds and has not handed over yet. */
+        private final Set<Integer> pending = new LinkedHashSet<>();
+
+        /** Per need brought back that does not serve: its name and why. */
+        private final Map<Integer, Down> down = new HashMap<>();
+
+        /** The apps of the lane another one needs, judged whether they serve once their turn ended. */
+        private final Set<Integer> needed = new LinkedHashSet<>();
+
+        /** A need that does not serve: its name and why, in its own words. */
+        private record Down(@NonNull String need, @NonNull String reason) {
+        }
+
+        private Lane(@NonNull InstanceStatusReconciler reconciler, @NonNull List<Placed> ordered,
+                     @NonNull List<Placed> unordered, @NonNull Map<Integer, StartNeeds.Needs> needs) {
+            this.reconciler = reconciler;
+            this.ordered = ordered;
+            this.unordered = unordered;
+            this.needs = needs;
+            ordered.forEach(one -> this.byId.put(one.due().instanceId(), one));
+            unordered.forEach(one -> this.byId.put(one.due().instanceId(), one));
+            this.pending.addAll(this.byId.keySet());
+            for (Placed one : this.byId.values()) {
+                this.needsOf(one).forEach(need -> this.needed.add(need.due().instanceId()));
             }
-            return;
         }
-        Map<Integer, Integer> byService = new LinkedHashMap<>();
-        for (Placed one : group) {
-            byService.put(one.serviceId(), one.due().instanceId());
+
+        void run() {
+            try {
+                int index = 0;
+                while (index < this.ordered.size()) {
+                    int end = index + 1;
+                    while (end < this.ordered.size() && this.ordered.get(end).place().group()
+                            .equals(this.ordered.get(index).place().group())) {
+                        end++;
+                    }
+                    List<Placed> group = this.ordered.subList(index, end);
+                    this.takeTurns(group);
+                    if (stopping()) {
+                        throw new InterruptedException();
+                    }
+                    index = end;
+                    int wait = group.get(group.size() - 1).place().waitSeconds();
+                    if (wait > 0) {
+                        Pace.sleep(Duration.ofSeconds(wait), JobRunner::currentThreadStopping);
+                        if (stopping()) {
+                            throw new InterruptedException();
+                        }
+                    }
+                }
+                for (Placed one : this.unordered) {
+                    int id = one.due().instanceId();
+                    if (!this.pending.contains(id)) {
+                        continue;
+                    }
+                    HandlerSupport.inBackground(() -> {
+                        try {
+                            this.reconciler.takeTurn(id, null);
+                        } finally {
+                            HELD.remove(id);
+                        }
+                    });
+                    this.pending.remove(id);
+                }
+            } catch (InterruptedException stopped) {
+                if (!JobRunner.currentThreadStopping()) {
+                    Thread.currentThread().interrupt();
+                }
+                Blast.log("SERVER START: stopped while waiting; the", this.pending.size(), "apps after it still claim"
+                    + " to run, so the next sweep brings them back in order");
+            } catch (RuntimeException failed) {
+                Blast.log("SERVER START: the ordered start ended -", failed.getMessage(), "- the", this.pending.size(),
+                    "apps after it still claim to run, so the next sweep brings them back in order");
+            } finally {
+                // Nothing a lane did not take its turn for is lost: those records were never corrected, the next sweep
+                // finds them claiming their workload again.
+                HELD.removeAll(this.pending);
+            }
         }
-        StackRuntime.get().inDependencyOrder(stackId, byService.keySet(),
-            (serviceId, held) -> turn(reconciler, byService.get(serviceId),
-                held == null ? null : new IllegalStateException(held.getMessage(), held), pending));
+
+        /**
+         * One group's turns, after what its apps need: a stack's services in the order its own deploy starts them,
+         * through the stack's one home of that order (StackRuntime), any other app alone.
+         */
+        private void takeTurns(@NonNull List<Placed> group) {
+            for (Placed one : group) {
+                this.bringNeeds(one, new LinkedHashSet<>());
+                if (stopping()) {
+                    return;
+                }
+            }
+            Integer stackId = group.get(0).stackId();
+            if (stackId == null) {
+                for (Placed one : group) {
+                    // An app another one's turn already brought back as its need takes no second turn.
+                    if (this.pending.contains(one.due().instanceId())) {
+                        this.bringBack(one);
+                    }
+                    if (stopping()) {
+                        return;
+                    }
+                }
+                return;
+            }
+            Map<Integer, Placed> byService = new LinkedHashMap<>();
+            for (Placed one : group) {
+                byService.put(one.serviceId(), one);
+            }
+            StackRuntime.get().inDependencyOrder(stackId, byService.keySet(), (serviceId, held) -> {
+                Placed one = byService.get(serviceId);
+                this.turn(one.due().instanceId(),
+                    held == null ? this.keptDownOf(one) : new IllegalStateException(held.getMessage(), held));
+            });
+        }
+
+        /** Brings back what {@code app} needs that this lane still holds, each one's own needs first. */
+        private void bringNeeds(@NonNull Placed app, @NonNull Set<Integer> visiting) {
+            for (Placed need : this.needsOf(app)) {
+                int id = need.due().instanceId();
+                if (!this.pending.contains(id) || !visiting.add(id)) {
+                    continue;
+                }
+                this.bringNeeds(need, visiting);
+                if (stopping()) {
+                    return;
+                }
+                this.bringBack(need);
+            }
+        }
+
+        /** One app's turn and, when another app needs it, whether it serves after it. */
+        private void bringBack(@NonNull Placed one) {
+            int id = one.due().instanceId();
+            this.turn(id, this.keptDownOf(one));
+            if (this.needed.contains(id) && !stopping()) {
+                Down failed = servingFailure(one);
+                if (failed != null) {
+                    this.down.put(id, failed);
+                }
+            }
+        }
+
+        /** @return the apps of this lane {@code app} needs ({@link StartNeeds}), never one of its own group */
+        private @NonNull List<Placed> needsOf(@NonNull Placed app) {
+            StartNeeds.Needs of = this.needs.get(app.due().instanceId());
+            List<Placed> found = new ArrayList<>();
+            if (of == null) {
+                return found;
+            }
+            for (int engine : of.engines()) {
+                Placed one = this.byId.get(engine);
+                if (one != null) {
+                    found.add(one);
+                }
+            }
+            if (of.imageApp() != null) {
+                String source = appGroup(of.imageApp());
+                for (Placed one : this.byId.values()) {
+                    if (one.place().group().equals(source)) {
+                        found.add(one);
+                    }
+                }
+            }
+            found.removeIf(one -> one.place().group().equals(app.place().group()));
+            return found;
+        }
+
+        /**
+         * @return why a need brought back in a turn does not serve: it does not run, or its kind's wait for it to serve
+         *         (a database server answering, InstanceKindHandler.awaitServing) failed; null when it serves
+         */
+        private static @Nullable Down servingFailure(@NonNull Placed need) {
+            int id = need.due().instanceId();
+            String name = need.due().name();
+            Row row = Models.get(InstanceModel.class).findById(id);
+            String status = row == null ? "" : String.valueOf((Object) row.get(InstanceModel.STATUS));
+            if (!InstanceModel.STATUS_RUNNING.equals(status) && !InstanceModel.STATUS_STARTING.equals(status)) {
+                return new Down(name, status);
+            }
+            InstanceKindHandler kind = InstanceKinds.handlerOf(row);
+            if (kind == null) {
+                return null;
+            }
+            try {
+                kind.awaitServing(id);
+                return null;
+            } catch (IOException | RuntimeException failed) {
+                Blast.log("SERVER START:", name, "runs but does not serve -", failed.getMessage());
+                return new Down(name, HohenheimViolations.reasonOf(failed));
+            }
+        }
+
+        /** @return why {@code app} is kept down, in words: the first of its needs that does not serve; null for none */
+        private @Nullable RuntimeException keptDownOf(@NonNull Placed app) {
+            for (Placed need : this.needsOf(app)) {
+                Down failed = this.down.get(need.due().instanceId());
+                if (failed != null) {
+                    return Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("start_need_down")
+                        .withArg("app", app.due().name()).withArg("need", failed.need())
+                        .withArg("reason", failed.reason()));
+                }
+            }
+            return null;
+        }
+
+        /** One app's turn, after which this process holds it no longer. */
+        private void turn(int instanceId, @Nullable RuntimeException keptDown) {
+            try {
+                this.reconciler.takeTurn(instanceId, keptDown);
+            } catch (RuntimeException failed) {
+                Blast.log("SERVER START: the turn of instance", instanceId, "failed -", failed.getMessage());
+            } finally {
+                this.pending.remove(instanceId);
+                HELD.remove(instanceId);
+            }
+        }
+
+        /** @return whether this process stops: its lane was interrupted, or its pool's stop began */
+        private static boolean stopping() {
+            return Thread.currentThread().isInterrupted() || JobRunner.currentThreadStopping();
+        }
     }
 
-    /** One app's turn, after which this process holds it no longer. */
-    private static void turn(@NonNull InstanceStatusReconciler reconciler, int instanceId,
-                             @Nullable RuntimeException keptDown, @NonNull Set<Integer> pending) {
-        try {
-            reconciler.takeTurn(instanceId, keptDown);
-        } catch (RuntimeException failed) {
-            Blast.log("SERVER START: the turn of instance", instanceId, "failed -", failed.getMessage());
-        } finally {
-            pending.remove(instanceId);
-            HELD.remove(instanceId);
-        }
+    /** @return the start-order group of an app on its own, and of every workload made for it */
+    private static @NonNull String appGroup(int instanceId) {
+        return "instance:" + instanceId;
     }
 
     /** @return whether any live app of the server comes back in a declared order, in at most four statements */
@@ -304,7 +471,7 @@ public final class ServerStarts {
             if (ownerId != null && InstanceModel.MODEL_ID.equals(ownerModel)) {
                 Row owner = owners.get(ownerId);
                 wheres.add(new Where(StartOrder.of(owner == null ? Map.of() : InstanceModel.settingsOf(owner),
-                    "instance:" + ownerId), null, null));
+                    appGroup(ownerId)), null, null));
             } else if (ownerId != null && StackServiceModel.MODEL_ID.equals(ownerModel)) {
                 Integer stackId = stackOfService.get(ownerId);
                 Row stack = stackId == null ? null : stacks.get(stackId);
@@ -315,7 +482,7 @@ public final class ServerStarts {
                 wheres.add(new Where(StartOrder.of(Map.of(), ownerModel + ":" + ownerId), null, null));
             } else {
                 wheres.add(new Where(StartOrder.of(InstanceModel.settingsOf(instance),
-                    "instance:" + instance.get(InstanceModel.ID)), null, null));
+                    appGroup(instance.get(InstanceModel.ID))), null, null));
             }
         }
         return wheres;

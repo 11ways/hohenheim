@@ -29,6 +29,7 @@ import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.SpecFeature;
 import be.elevenways.hohenheim.source.GitSourceSchema;
 
+import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -656,5 +657,17 @@ public interface InstanceKindHandler extends InstanceKindInfo {
     default @Nullable HostPreparation missingImageOn(@NonNull String serverName, @NonNull Map<String, Object> settings,
                                                      @Nullable Row runtimeImage) {
         return null;
+    }
+
+    /**
+     * Blocks until a workload of this kind that just started serves what it exists for, as its own deploy waits for it;
+     * the default holds nothing, since a running workload serves.
+     *
+     * AIDEV-NOTE: asked of what an app needs before its turn in a server's ordered start (ServerStarts, StartNeeds):
+     * a database server's container that runs is no database that answers yet.
+     *
+     * @throws IOException naming why it never served within its kind's own bound
+     */
+    default void awaitServing(int instanceId) throws IOException {
     }
 }

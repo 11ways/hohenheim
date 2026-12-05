@@ -35,6 +35,7 @@ import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -309,6 +310,12 @@ public final class DatabaseContainerKind implements InstanceKindHandler {
         } catch (Violations unknownEngine) {
             return ManagedDatabase.Engine.maxFootprintMb();
         }
+    }
+
+    /** Waits until the engine answers its readiness probe, as its deploy does (DatabaseInstances.awaitServing). */
+    @Override
+    public void awaitServing(int instanceId) throws IOException {
+        DatabaseInstances.awaitServing(instanceId);
     }
 
     /**

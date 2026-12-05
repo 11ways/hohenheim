@@ -850,6 +850,39 @@ public final class DatabaseInstances {
     }
 
     /**
+     * Waits until the engine an instance runs answers its readiness probe, as a deploy of it does: the wait a server's
+     * ordered start holds before the app that needs it (DatabaseContainerKind.awaitServing).
+     *
+     * @throws IOException when it never answers, or when no database record or shared engine owns the instance
+     */
+    public static void awaitServing(int instanceId) throws IOException {
+        Row instance = Models.get(InstanceModel.class).findById(instanceId);
+        EngineHost host = instance == null ? null : engineHostOf(instance);
+        if (host == null) {
+            throw new IOException("Instance " + instanceId + " runs no engine of a managed database");
+        }
+        awaitServing(host, instanceId);
+    }
+
+    /** @return the engine host owning this instance (a dedicated database or a shared engine), null for none */
+    private static @Nullable EngineHost engineHostOf(@NonNull Row instance) {
+        String ownerModel = instance.get(InstanceModel.GENERATED_FOR_MODEL);
+        Integer ownerId = instance.get(InstanceModel.GENERATED_FOR_ID);
+        if (ownerId == null) {
+            return null;
+        }
+        if (DatabaseModel.MODEL_ID.toString().equals(ownerModel)) {
+            Row database = Models.get(DatabaseModel.class).findById(ownerId);
+            return database == null ? null : EngineHost.dedicated(database);
+        }
+        if (DatabaseEngineModel.MODEL_ID.toString().equals(ownerModel)) {
+            Row engine = Models.get(DatabaseEngineModel.class).findById(ownerId);
+            return engine == null ? null : EngineHost.ofEngine(engine);
+        }
+        return null;
+    }
+
+    /**
      * Abandon the owned engine instance WITHOUT touching the daemon: the operator's
      * force-destroy decision. The row is SOFT-deleted through the model's delete (its
      * SoftDeleteBehaviour stamps deleted_at through save()) so the capacity and quota

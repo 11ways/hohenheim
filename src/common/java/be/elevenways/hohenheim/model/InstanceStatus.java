@@ -175,6 +175,19 @@ public enum InstanceStatus {
     }
 
     /**
+     * Whether a record that reaches this status leaves its stored stoppage behind: it runs again, starts, or was
+     * stopped or never deployed, so what stopped it with an error is history, Recent's to tell. False for ERROR, which
+     * the stoppage describes, and for the in-flight statuses, whose operation puts back the status it found (an ERROR
+     * with its cause) or names its own.
+     */
+    public boolean endsStoppage() {
+        return switch (this) {
+            case CREATED, STARTING, RUNNING, STOPPED -> true;
+            case ERROR, CAPTURING, RESTORING, MIGRATING, DESTROYING -> false;
+        };
+    }
+
+    /**
      * THE token-to-member lookup.
      *
      * @return the member storing exactly this token, or null for an unknown token

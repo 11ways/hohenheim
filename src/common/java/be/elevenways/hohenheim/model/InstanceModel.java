@@ -952,6 +952,35 @@ public class InstanceModel extends Model {
         };
     }
 
+    /**
+     * Adds a status to a statement that stamps it, with what that status does to the stored stoppage: an ERROR cause's
+     * stoppage stamped beside it ({@link #withStoppage}), a stoppage a status that ends it leaves behind cleared
+     * ({@link InstanceStatus#endsStoppage}), any other kept.
+     *
+     * AIDEV-NOTE: found on Daystrom 2026-12-05: bb-lobby and bb-velocity ran with the crash loop of 2026-11-28 still
+     * stored beside running, since no write that brought them back cleared it. Every fenced status write goes through
+     * here (InstanceOperationGuard), a sweep's confirmation of a running app too, so such a row heals at its next
+     * sweep. An unknown status keeps the stoppage (fail closed: nothing is forgotten on a guess).
+     *
+     * @param cause  a verb whose {@link HohenheimActivityAction#errorCause()} is a cause, or null for none
+     * @param detail the cause's detail, as {@link #withStoppage} keeps it
+     * @return the statement
+     */
+    public static @NonNull QueryBuilder<Row> withStatus(@NonNull QueryBuilder<Row> statement, @NonNull String status,
+                                                       @Nullable HohenheimActivityAction cause,
+                                                       @Nullable String detail) {
+        QueryBuilder<Row> stamped = statement.assign(STATUS, status);
+        if (cause != null) {
+            return withStoppage(stamped, cause, detail);
+        }
+        InstanceStatus member = InstanceStatus.forToken(status);
+        if (member == null || !member.endsStoppage()) {
+            return stamped;
+        }
+        return stamped.assign(STOPPAGE_CAUSE, null).assign(STOPPAGE_DETAIL, null).assign(STOPPAGE_AT, null)
+            .assign(RESTART_WITHHELD, null);
+    }
+
     /** @return the first line of the detail a cause's fact declares, null where it declares none or it is blank */
     public static @Nullable String stoppageDetailOf(@NonNull HohenheimActivityAction cause, @Nullable String detail) {
         String kept = switch (cause.errorCause()) {

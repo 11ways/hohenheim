@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.cluster;
 
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
+import be.elevenways.hohenheim.instance.StartOrder;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.docker.ReleaseKind;
 import be.elevenways.hohenheim.server.orm.GeneratedRows;
@@ -40,6 +41,7 @@ import be.elevenways.hohenheim.model.StackDeploymentModel;
 import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.ControllerIdentity;
+import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.HohenheimDatabase;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.HohenheimSettingsBoot;
@@ -52,6 +54,7 @@ import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceStats;
+import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.tls.CertificateCoverage;
 import be.elevenways.hohenheim.server.proxy.ProxyReloadHooks;
@@ -172,7 +175,7 @@ import java.util.function.BooleanSupplier;
  * @author Jelle De Loecker
  * @since  0.10.0
  */
-final class ForkedHohenheim implements AutoCloseable {
+public final class ForkedHohenheim implements AutoCloseable {
 
     /** Every line the child answers starts with this. */
     private static final String MARK = "FORKED_HOHENHEIM ";
@@ -235,8 +238,9 @@ final class ForkedHohenheim implements AutoCloseable {
      * @param masterPort   the other server's plain HTTP port
      * @param freshIdentity whether it mints a controller identity of its own on this database
      */
-    static @NonNull ForkedHohenheim start(@NonNull Path directory, @NonNull Path database, @NonNull String name,
-                                          @NonNull String masterHost, int masterPort, boolean freshIdentity)
+    public static @NonNull ForkedHohenheim start(@NonNull Path directory, @NonNull Path database,
+                                                 @NonNull String name, @NonNull String masterHost, int masterPort,
+                                                 boolean freshIdentity)
             throws Exception {
         return start(directory, database, name, masterHost, masterPort, freshIdentity, false);
     }
@@ -245,9 +249,9 @@ final class ForkedHohenheim implements AutoCloseable {
      * {@link #start(Path, Path, String, String, int, boolean)}, the other server silent from the first call on when
      * {@code masterSilent}: its calls reach nothing until "mend", as after "cut".
      */
-    static @NonNull ForkedHohenheim start(@NonNull Path directory, @NonNull Path database, @NonNull String name,
-                                          @NonNull String masterHost, int masterPort, boolean freshIdentity,
-                                          boolean masterSilent)
+    public static @NonNull ForkedHohenheim start(@NonNull Path directory, @NonNull Path database,
+                                                 @NonNull String name, @NonNull String masterHost, int masterPort,
+                                                 boolean freshIdentity, boolean masterSilent)
             throws Exception {
         RunningProcess process = Subprocess.ofJavaMain(Child.class, database.toString(), name, masterHost,
                 String.valueOf(masterPort), String.valueOf(freshIdentity), String.valueOf(masterSilent))
@@ -282,7 +286,7 @@ final class ForkedHohenheim implements AutoCloseable {
     }
 
     /** @return what the child answered one command with, after the command's word */
-    @NonNull String ask(@NonNull String command) throws Exception {
+    public @NonNull String ask(@NonNull String command) throws Exception {
         OutputStream stdin = this.process.stdin();
         stdin.write((command + "\n").getBytes(StandardCharsets.UTF_8));
         stdin.flush();
@@ -332,7 +336,7 @@ final class ForkedHohenheim implements AutoCloseable {
     }
 
     /** @return the child's last lines of output, for a failure to name what it said */
-    @NonNull String tail() {
+    public @NonNull String tail() {
         synchronized (this.tail) {
             return String.join("\n", this.tail);
         }
@@ -1351,6 +1355,51 @@ final class ForkedHohenheim implements AutoCloseable {
                             + Alerts.about(SiteOutageModel.MODEL_ID, words[2]))).first();
                     yield item == null ? "item none" : "item " + item.get(NotificationInboxModel.TITLE) + "|"
                         + item.get(NotificationInboxModel.BODY);
+                }
+                // "order-app NAME ORDER WAIT" deploys an app on the fake runtime of Kuifje's own host with that start
+                // order and wait in seconds ("-" for none), so it runs: "app <id> <handle>".
+                case "order-app" -> {
+                    Map<String, Object> settings = new LinkedHashMap<>(Map.of("image", "fake/image"));
+                    settings.put(StartOrder.ORDER, "-".equals(words[2]) ? null : Integer.parseInt(words[2]));
+                    settings.put(StartOrder.WAIT, "-".equals(words[3]) ? null : Integer.parseInt(words[3]));
+                    Row app = Models.get(InstanceModel.class).createEmptyRow();
+                    app.set(InstanceModel.NAME, words[1]);
+                    app.set(InstanceModel.KIND, FakeNativeDaemons.nativeKind().toString());
+                    app.set(InstanceModel.SETTINGS, settings);
+                    app.set(InstanceModel.HOST_ID, fakeHost());
+                    Models.get(InstanceModel.class).save(app);
+                    int id = app.get(InstanceModel.ID);
+                    new InstanceService().deploy(id);
+                    yield "app " + id + " " + FakeNativeDaemons.handleOf(id);
+                }
+                // "server-down": Kuifje's own fake host went down and came back, every workload on it stopped.
+                case "server-down" -> {
+                    FakeNativeDaemons.serverWentDown(fakeHost());
+                    yield "ok";
+                }
+                // "sweep": the status sweep a start fires first: "swept <records>".
+                case "sweep" -> "swept " + new InstanceStatusReconciler().sweep().size();
+                // "starts": "starts <handles>" the fake runtime started here since the host last went down.
+                case "starts" -> "starts " + String.join(",", FakeNativeDaemons.STARTS);
+                // "daemon": "daemon <state>" of what the fake host holds (FakeNativeDaemons.stateOf).
+                case "daemon" -> "daemon " + FakeNativeDaemons.stateOf(fakeHost());
+                // "daemon-restore STATE": the fake host holds what a daemon that outlived the last process held.
+                case "daemon-restore" -> {
+                    FakeNativeDaemons.restore(fakeHost(), words.length > 1 ? words[1] : "");
+                    yield "ok";
+                }
+                // "background-idle": "background-idle <whether the background work ended within fifty seconds>".
+                case "background-idle" -> "background-idle "
+                    + HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(50));
+                // "statuses ID...": "statuses <status of each app here>", space-separated in the asked order.
+                case "statuses" -> {
+                    List<String> statuses = new ArrayList<>();
+                    for (int index = 1; index < words.length; index++) {
+                        Row app = Models.get(InstanceModel.class).find().noCache()
+                            .where(InstanceModel.ID.eq(Integer.parseInt(words[index]))).first();
+                        statuses.add(app == null ? "none" : String.valueOf((Object) app.get(InstanceModel.STATUS)));
+                    }
+                    yield "statuses " + String.join(" ", statuses);
                 }
                 default -> "unknown " + command;
             };

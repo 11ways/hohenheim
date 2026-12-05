@@ -3,12 +3,14 @@ package be.elevenways.hohenheim.server;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.DnsPeerModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
+import be.elevenways.hohenheim.server.cluster.ForkedHohenheim;
 import be.elevenways.hohenheim.server.proxy.ProxyReloadHooks;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.test.DnsFixtures;
 import be.elevenways.zenit.test.support.MigratedDatabase;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
+import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -27,6 +29,7 @@ import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -56,6 +59,9 @@ class ShutdownOrderJourneyTest {
     private static final String HELD_STEP = "held before the proxy";
     private static final String BOOT_STEP_FAILED = "hohenheim.boot_step_failed";
     private static final String UNCAUGHT = "SHUTDOWN_JOURNEY_UNCAUGHT=";
+
+    /** The host name a fork's calls to its master would use; it has none, so they reach nothing. */
+    private static final String ORDER_MASTER = "master.ordered.test";
 
     /** The workers Hohenheim's stop must end: the lanes that read the database, by thread-name prefix. */
     private static final List<String> WORKERS = List.of("dns-secondary", "dns-notify", "acme-renewal",
@@ -134,6 +140,71 @@ class ShutdownOrderJourneyTest {
             }
         }
         assertThat(failed).as("step 4: the stop logged no other failure").isEmpty();
+    }
+
+    /**
+     * A Hohenheim stopped while its server's ordered start holds the first app's wait, then started again as a new
+     * process on the same database while the daemon kept running: the stop ends the wait at once instead of being
+     * held by it, and the new process's first sweep goes on from where the order was, every app that should run
+     * running, none started twice.
+     */
+    @Test
+    void aRestartDuringAnOrderedStartGoesOnFromWhereItWas(@TempDir Path directory) throws Exception {
+        Path database = directory.resolve("ordered.db");
+        ForkedHohenheim kuifje = ForkedHohenheim.start(directory, database, "Kuifje", ORDER_MASTER, 1, true, true);
+        String[] first;
+        String[] second;
+        String[] loose;
+        String daemon;
+        try {
+            first = kuifje.ask("order-app ordered-first 1 600").split(" ");
+            second = kuifje.ask("order-app ordered-second 2 -").split(" ");
+            loose = kuifje.ask("order-app ordered-loose - -").split(" ");
+            assertThat(first[0]).as("step 1: three apps run, %s", kuifje.tail()).isEqualTo("app");
+            String ids = first[1] + " " + second[1] + " " + loose[1];
+
+            // 1. The server went down with them running and came back: the first sweep starts the first app and
+            //    holds its ten minutes; the others still claim their workload, nothing of them written.
+            assertThat(kuifje.ask("server-down")).as("step 1: the server went down").isEqualTo("ok");
+            assertThat(kuifje.ask("sweep")).as("step 1: swept").startsWith("swept ");
+            Poll.until("the first app in order started", Duration.ofSeconds(30), Poll.DEFAULT_INTERVAL,
+                () -> asked(kuifje, "starts").equals("starts " + first[2]));
+            Poll.until("the first app's start stamped", Duration.ofSeconds(30), Poll.DEFAULT_INTERVAL,
+                () -> asked(kuifje, "statuses " + ids).equals("statuses running running running"));
+            assertThat(kuifje.ask("starts")).as("step 1: only the first started, its wait holds the rest")
+                .isEqualTo("starts " + first[2]);
+            daemon = kuifje.ask("daemon").substring("daemon ".length());
+        } finally {
+            // 2. Hohenheim stops while the wait holds the lane (its stdin closes, as a service stop ends it).
+            kuifje.close();
+        }
+        Poll.until("the stop ended the ordered start", Duration.ofSeconds(10), Poll.DEFAULT_INTERVAL,
+            () -> kuifje.tail().contains("stopped while waiting"));
+        assertThat(kuifje.tail()).as("step 2: no pool outlived the stop, the wait did not hold it")
+            .doesNotContain("unterminated").doesNotContain("Datasource is closed");
+
+        // 3. Started again on the same database, the daemon as the stop left it: the first sweep goes on from where it
+        //    was, the second app and then the unordered one, the first never again.
+        try (ForkedHohenheim again = ForkedHohenheim.start(directory, database, "Kuifje", ORDER_MASTER, 1, false,
+                true)) {
+            assertThat(again.ask("daemon-restore " + daemon)).as("step 3: the daemon kept running").isEqualTo("ok");
+            assertThat(again.ask("sweep")).as("step 3: swept").startsWith("swept ");
+            assertThat(again.ask("background-idle")).as("step 3: the order ran to its end")
+                .isEqualTo("background-idle true");
+            assertThat(again.ask("starts")).as("step 3: in order from where it was, none started twice")
+                .isEqualTo("starts " + second[2] + "," + loose[2]);
+            assertThat(again.ask("statuses " + first[1] + " " + second[1] + " " + loose[1]))
+                .as("step 3: every app that should run runs").isEqualTo("statuses running running running");
+        }
+    }
+
+    /** @return what the fork answered, or its failure as text, for a poll */
+    private static String asked(ForkedHohenheim fork, String command) {
+        try {
+            return fork.ask(command);
+        } catch (Exception failed) {
+            return "error " + failed;
+        }
     }
 
     /**

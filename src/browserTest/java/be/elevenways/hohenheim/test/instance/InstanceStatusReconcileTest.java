@@ -7,12 +7,19 @@ import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.AttentionItem;
 import be.elevenways.hohenheim.HohenheimActivityAction;
+import be.elevenways.hohenheim.model.DatabaseEngineModel;
+import be.elevenways.hohenheim.model.DatabaseModel;
+import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.instance.StartOrder;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceDatabaseModel;
+import be.elevenways.hohenheim.model.StackModel;
+import be.elevenways.hohenheim.model.StackServiceModel;
 import be.elevenways.hohenheim.server.cms.InstanceParts;
 import be.elevenways.hohenheim.server.instance.ServerStarts;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.time.Pace;
 import be.elevenways.zenit.cms.server.panel.PartsWrites;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
@@ -21,9 +28,12 @@ import be.elevenways.hohenheim.server.cms.InstanceAttention;
 import be.elevenways.hohenheim.server.host.HostLeases;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.HandlerSupport;
+import be.elevenways.hohenheim.server.database.DatabaseEngines;
 import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler;
 import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler.Verdict;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
+import be.elevenways.hohenheim.server.stack.StackInstances;
+import be.elevenways.hohenheim.server.stack.StackServiceKind;
 import be.elevenways.hohenheim.server.task.ReconcileInstanceStatus;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.hohenheim.test.RecordStatus;
@@ -37,6 +47,9 @@ import be.elevenways.zenit.common.task.ScheduleKind;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -44,6 +57,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiConsumer;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -501,7 +516,9 @@ class InstanceStatusReconcileTest {
      * its operator stopped left stopped, and a guest its daemon left to Hohenheim brought back whatever its crash
      * policy and role. The decision to bring one back outlives the lane that holds it: until its turn the record keeps
      * claiming its workload, so an interrupted lane (a stopping Hohenheim) loses nothing and the next sweep goes on
-     * from where it was, starting nothing twice. Saving away the last order gives the daemon its own start back.
+     * from where it was, starting nothing twice. Saving away the last order gives the daemon its own start back. What
+     * an ordered app needs (the engine of its databases, the app it takes its image from) comes back in its turn,
+     * before it, and a stack's services in the stack's own dependency order.
      */
     @Test
     void aStartedServerBringsItsAppsBackInTheirStartOrder() {
@@ -591,6 +608,7 @@ class InstanceStatusReconcileTest {
                     () -> startsOf(mine).contains(FakeNativeDaemons.handleOf(second)));
                 assertThat(startsOf(mine)).as("step 5: the second holds its wait")
                     .containsExactly(FakeNativeDaemons.handleOf(first), FakeNativeDaemons.handleOf(second));
+                awaitTheStartOrderWaiting();
                 Now.setOffset(Duration.ofSeconds(21));
                 assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(15)))
                     .as("step 5: the start order ran to its end").isTrue();
@@ -617,10 +635,14 @@ class InstanceStatusReconcileTest {
             DatasourceProbe probe = DatasourceProbe.on(datasource);
             List<DatasourceProbe.Statements> reads = new ArrayList<>();
             releaseOf("order-release-a", first);
+            // Each read once the background work of the saves before it ended: the probe counts every statement on
+            // the datasource, and a save's after-commit start policy job reads the linked-server role on its own.
+            assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(15))).as("step 6: settled").isTrue();
             reads.add(probe.statementsOf(() -> ServerStarts.ordersStarts(hostId)));
             startRecord("order-more-a", null, null, InstanceModel.CRASH_NONE);
             int moreOrdered = startRecord("order-more-b", 4, null, InstanceModel.CRASH_NONE);
             releaseOf("order-release-b", second);
+            assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(15))).as("step 6: settled").isTrue();
             reads.add(probe.statementsOf(() -> ServerStarts.ordersStarts(hostId)));
             reads.get(0).requireFlat(reads.get(1), "step 6: flat as apps grow");
 
@@ -642,6 +664,211 @@ class InstanceStatusReconcileTest {
             assertThat(ServerStarts.ordersStarts(hostId)).as("step 7: no app there has an order").isFalse();
             assertThat(FakeNativeDaemons.START_POLICIES).as("step 7: the daemon was given its own start back")
                 .last().isEqualTo(server + ": false");
+
+            // 8. What an ordered app needs comes back in its turn, before it, with nobody numbering it. The engine of
+            //    the databases of two ordered apps (itself without an order) starts once, before the first, which
+            //    starts after the engine answered; an engine that never answers keeps the app needing it down, in
+            //    words, and the lane goes on; the app another takes its image from starts before that one; an
+            //    engine nothing ordered needs keeps its place among the unordered apps, after every wait. The image
+            //    follower's source here is no app of the kind that keeps releases, so the follower's own start is
+            //    refused by its image (an ERROR that dates its turn); what counts is that its source ran before it.
+            int[] shared = engineServer("order-engine");
+            int[] dead = engineServer("order-engine-dead");
+            int[] idle = engineServer("order-engine-idle");
+            int usesA = startRecord("order-uses-a", 5, null, InstanceModel.CRASH_RESTART);
+            int usesB = startRecord("order-uses-b", 6, null, InstanceModel.CRASH_RESTART);
+            int usesDead = startRecord("order-uses-dead", 7, null, InstanceModel.CRASH_RESTART);
+            int source = startRecord("order-image-source", null, null, InstanceModel.CRASH_RESTART);
+            int follower = startRecord("order-image-follower", 8, 600, InstanceModel.CRASH_RESTART);
+            // The apps using databases join their link networks, as on Docker: a kind whose runtime has them.
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(List.of(usesA, usesB, usesDead)))
+                .assign(InstanceModel.KIND, FakeNativeDaemons.FakeVolumeSnapshotKind.ID.toString()).updateAll();
+            for (int id : List.of(usesA, usesB, usesDead, source, follower)) {
+                service.deploy(id);
+            }
+            attached(usesA, shared[0], "order-db-a");
+            attached(usesB, shared[0], "order-db-b");
+            attached(usesDead, dead[0], "order-db-dead");
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(follower))
+                .assign(InstanceModel.IMAGE_APP_ID, source).updateAll();
+            List<Integer> needing = List.of(shared[1], dead[1], idle[1], usesA, usesB, usesDead, source, follower);
+            FakeNativeDaemons.STARTS.clear();
+            FakeNativeDaemons.NEVER_SERVING.add(FakeNativeDaemons.handleOf(dead[1]));
+            for (int id : needing) {
+                FakeNativeDaemons.daemonOf(hostId).get(FakeNativeDaemons.handleOf(id)).running = false;
+            }
+            try {
+                new InstanceStatusReconciler().sweep();
+                RecordStatus.await("step 8: the turn of the image follower came", InstanceModel.class,
+                    InstanceModel.STATUS, follower, InstanceModel.STATUS_ERROR, Duration.ofSeconds(15),
+                    Poll.DEFAULT_INTERVAL);
+                assertThat(startsOf(needing)).as("step 8: each need once, in the turn of the first app needing it")
+                    .containsExactly(FakeNativeDaemons.handleOf(shared[1]), FakeNativeDaemons.handleOf(usesA),
+                        FakeNativeDaemons.handleOf(usesB), FakeNativeDaemons.handleOf(dead[1]),
+                        FakeNativeDaemons.handleOf(source));
+                assertThat(FakeNativeDaemons.SERVED_AFTER.get(FakeNativeDaemons.handleOf(shared[1])))
+                    .as("step 8: the engine answered before the first app needing it started")
+                    .contains(FakeNativeDaemons.handleOf(shared[1])).doesNotContain(FakeNativeDaemons.handleOf(usesA));
+                for (int id : List.of(shared[1], usesA, usesB, source)) {
+                    assertThat(statusOf(id)).as("step 8: app %s runs", id).isEqualTo(InstanceModel.STATUS_RUNNING);
+                }
+                Row keptDown = Models.get(InstanceModel.class).findById(usesDead);
+                assertThat((String) keptDown.get(InstanceModel.STATUS)).as("step 8: the app of the dead engine is down")
+                    .isEqualTo(InstanceModel.STATUS_ERROR);
+                assertThat(InstanceModel.stoppageCauseOf(keptDown)).as("step 8: its bring-back refused")
+                    .isEqualTo(HohenheimActivityAction.WORKLOAD_RESTART_REFUSED);
+                assertThat((String) keptDown.get(InstanceModel.STOPPAGE_DETAIL))
+                    .as("step 8: in the words that name the engine that never answered")
+                    .contains("start_need_down").contains("order-engine-dead-engine").contains("never answered");
+                assertThat(statusOf(idle[1])).as("step 8: the engine nothing ordered needs waits with the unordered")
+                    .isEqualTo(InstanceModel.STATUS_RUNNING);
+                awaitTheStartOrderWaiting();
+                Now.setOffset(Duration.ofSeconds(601));
+                assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(15)))
+                    .as("step 8: the start order ran to its end").isTrue();
+            } finally {
+                // A red step leaves no lane waiting behind it.
+                Now.setOffset(Duration.ofSeconds(601));
+                HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(15));
+                Now.setOffset(Duration.ZERO);
+                FakeNativeDaemons.NEVER_SERVING.clear();
+            }
+            assertThat(startsOf(needing)).as("step 8: the idle engine last, after the wait")
+                .last().isEqualTo(FakeNativeDaemons.handleOf(idle[1]));
+
+            // 9. A stack ordered after them comes back in its own dependency order: its api only once the database
+            //    it waits for is healthy, its web after the api runs.
+            Row stackRow = Models.get(StackModel.class).createEmptyRow();
+            stackRow.set(StackModel.NAME, "order-stack");
+            stackRow.set(StackModel.ENABLED, true);
+            stackRow.set(StackModel.HOST_ID, hostId);
+            stackRow.set(StackModel.START_ORDER, 9);
+            Models.get(StackModel.class).save(stackRow);
+            int stack = stackRow.get(StackModel.ID);
+            int db = stackService(stack, "db", null, null);
+            int api = stackService(stack, "api", "db", StackServiceModel.CONDITION_HEALTHY);
+            int web = stackService(stack, "web", "api", StackServiceModel.CONDITION_STARTED);
+            List<Integer> services = List.of(serviceWorkload(db), serviceWorkload(api), serviceWorkload(web));
+            String dbHandle = FakeNativeDaemons.handleOf(services.get(0));
+            try {
+                serverWentDown(services);
+                new InstanceStatusReconciler().sweep();
+                Poll.until("the stack's database started", Duration.ofSeconds(15), Poll.DEFAULT_INTERVAL,
+                    () -> startsOf(services).contains(dbHandle));
+                assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(1)))
+                    .as("step 9: the api waits for the database to be healthy").isFalse();
+                assertThat(startsOf(services)).as("step 9: only the database so far").containsExactly(dbHandle);
+                FakeNativeDaemons.HEALTHY_HANDLES.add(dbHandle);
+                assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(15))).as("step 9: the stack is back")
+                    .isTrue();
+                assertThat(startsOf(services)).as("step 9: in the stack's dependency order")
+                    .containsExactly(dbHandle, FakeNativeDaemons.handleOf(services.get(1)),
+                        FakeNativeDaemons.handleOf(services.get(2)));
+
+                // 10. Its graph broken (the web waits for a service the stack does not have): it falls back as A3
+                //     decided, its services in record order with none waiting for another (the database unhealthy
+                //     now, which an ordered start would wait two minutes for), never kept down.
+                Row webRow = Models.get(StackServiceModel.class).findById(web);
+                Row ghost = new Row();
+                ghost.set(StackServiceModel.DEPENDS_SERVICE, "ghost");
+                ghost.set(StackServiceModel.DEPENDS_CONDITION, StackServiceModel.CONDITION_STARTED);
+                webRow.setRecords(StackServiceModel.DEPENDS_ON, List.of(ghost));
+                Models.get(StackServiceModel.class).save(webRow);
+                FakeNativeDaemons.HEALTHY_HANDLES.remove(dbHandle);
+                serverWentDown(services);
+                new InstanceStatusReconciler().sweep();
+                assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(15)))
+                    .as("step 10: back without waiting").isTrue();
+                assertThat(startsOf(services)).as("step 10: in record order")
+                    .containsExactly(dbHandle, FakeNativeDaemons.handleOf(services.get(1)),
+                        FakeNativeDaemons.handleOf(services.get(2)));
+                for (int id : services) {
+                    assertThat(statusOf(id)).as("step 10: service %s runs", id).isEqualTo(InstanceModel.STATUS_RUNNING);
+                }
+            } finally {
+                FakeNativeDaemons.HEALTHY_HANDLES.remove(dbHandle);
+            }
+
+            // 11. The orders of steps 8 to 10 saved away: no app there has one, so its daemon starts its guests again.
+            //     The follower's image source goes first: a save refuses an image beside an app to take it from.
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(follower))
+                .assign(InstanceModel.IMAGE_APP_ID, (Object) null).updateAll();
+            for (int id : List.of(usesA, usesB, usesDead, follower)) {
+                Row row = Models.get(InstanceModel.class).findById(id);
+                Map<String, Object> settings = new LinkedHashMap<>(InstanceModel.settingsOf(row));
+                settings.remove(StartOrder.ORDER);
+                row.set(InstanceModel.SETTINGS, settings);
+                Models.get(InstanceModel.class).save(row);
+            }
+            Row unordered = Models.get(StackModel.class).findById(stack);
+            unordered.set(StackModel.START_ORDER, null);
+            Models.get(StackModel.class).save(unordered);
+            assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(15))).as("step 11: applied").isTrue();
+            assertThat(ServerStarts.ordersStarts(hostId)).as("step 11: no app there has an order").isFalse();
+        });
+    }
+
+    /**
+     * One way an app's status is written, from a stored stoppage, and what it leaves of it.
+     *
+     * @param from        the status the stoppage was stored beside
+     * @param daemonRuns  whether its workload runs on the daemon meanwhile
+     * @param path        the write under test, through the service or the sweep
+     * @param to          the status the path leaves
+     */
+    private record StoppageEnding(String from, boolean daemonRuns,
+                                  BiConsumer<InstanceService, Integer> path, String to) {
+    }
+
+    static Stream<Arguments> stoppageEndings() {
+        String error = InstanceModel.STATUS_ERROR;
+        String running = InstanceModel.STATUS_RUNNING;
+        return Stream.of(
+            Arguments.of("a person starts it", new StoppageEnding(error, false,
+                (service, id) -> service.start(id, DeployTrigger.MANUAL), running)),
+            Arguments.of("a deploy", new StoppageEnding(error, false, (service, id) -> service.deploy(id), running)),
+            Arguments.of("its bring-back after a crash or its server's start", new StoppageEnding(error, false,
+                (service, id) -> service.bringUp(id), running)),
+            Arguments.of("the sweep confirms it runs (bb-lobby on Daystrom)", new StoppageEnding(running, true,
+                (service, id) -> new InstanceStatusReconciler().reconcile(id), running)),
+            Arguments.of("a person stops it", new StoppageEnding(error, true, (service, id) -> service.stop(id),
+                InstanceModel.STATUS_STOPPED)));
+    }
+
+    /**
+     * A stoppage tells why an app is in error, and ends when the app runs again (or is stopped), whichever way that
+     * came: bb-lobby and bb-velocity on Daystrom ran with their crash loop of 2026-11-28 still stored, restart
+     * withheld, since no write that brought them back cleared it. Each row is one path that writes the status.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("stoppageEndings")
+    void aStoppageEndsWhenItsAppRunsAgain(String path, StoppageEnding ending) {
+        Db.run(datasource, () -> {
+            InstanceService service = new InstanceService();
+            int id = BackupLaneFixture.instanceRecord("stoppage-" + Integer.toHexString(path.hashCode()), hostId);
+            service.deploy(id);
+
+            // 1. A crash loop stored beside its status, as the sweep stamps one, the restart withheld.
+            InstanceModel.withStoppage(Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(id))
+                    .assign(InstanceModel.STATUS, ending.from()), HohenheimActivityAction.WORKLOAD_CRASH_LOOPED, null)
+                .bypassBehaviours().updateAll();
+            FakeNativeDaemons.daemonOf(hostId).get(FakeNativeDaemons.handleOf(id)).running = ending.daemonRuns();
+            assertThat(InstanceModel.restartWithheldOf(Models.get(InstanceModel.class).findById(id)))
+                .as("step 1: its restart withheld by the crash loop")
+                .isEqualTo(HohenheimActivityAction.RestartWithheld.BY_CRASH_LOOP);
+
+            // 2. The path writes its status: the stoppage is gone with the error it told of.
+            ending.path().accept(service, id);
+            Row after = Models.get(InstanceModel.class).findById(id);
+            assertThat((String) after.get(InstanceModel.STATUS)).as("step 2: %s", path).isEqualTo(ending.to());
+            assertThat(InstanceModel.stoppageCauseOf(after)).as("step 2: no stoppage stays").isNull();
+            assertThat((Instant) after.get(InstanceModel.STOPPAGE_AT)).as("step 2: nor its moment").isNull();
+            assertThat(InstanceModel.restartWithheldOf(after)).as("step 2: nor a withheld restart")
+                .isEqualTo(HohenheimActivityAction.RestartWithheld.NONE);
+
+            // 3. Its read says the status alone.
+            assertThat(McpCalls.readLines(InstanceModel.MODEL_ID, id, TenantConduits.operator())
+                .get(InstanceModel.STATUS.getName())).as("step 3: its read").isEqualTo(ending.to());
         });
     }
 
@@ -670,8 +897,8 @@ class InstanceStatusReconcileTest {
         Thread lane = Poll.value("the lane of the ordered start", Duration.ofSeconds(5), Poll.DEFAULT_INTERVAL, () -> {
             for (Map.Entry<Thread, StackTraceElement[]> thread : Thread.getAllStackTraces().entrySet()) {
                 for (StackTraceElement frame : thread.getValue()) {
-                    if (frame.getClassName().equals(ServerStarts.class.getName())
-                            && frame.getMethodName().equals("startInOrder")) {
+                    if (frame.getClassName().equals(ServerStarts.class.getName() + "$Lane")
+                            && frame.getMethodName().equals("run")) {
                         return thread.getKey();
                     }
                 }
@@ -679,6 +906,132 @@ class InstanceStatusReconcileTest {
             return null;
         });
         lane.interrupt();
+    }
+
+    /**
+     * Waits until the lane of a server's ordered start holds a wait: a clock moved forward before the wait began would
+     * not shorten it, since the wait counts from the reading it starts at.
+     */
+    private static void awaitTheStartOrderWaiting() {
+        Poll.until("the ordered start holds its wait", Duration.ofSeconds(15), Poll.DEFAULT_INTERVAL, () -> {
+            for (StackTraceElement[] frames : Thread.getAllStackTraces().values()) {
+                boolean lane = false;
+                boolean sleeping = false;
+                for (StackTraceElement frame : frames) {
+                    lane |= frame.getClassName().equals(ServerStarts.class.getName() + "$Lane")
+                        && frame.getMethodName().equals("run");
+                    sleeping |= frame.getClassName().equals(Pace.class.getName())
+                        && frame.getMethodName().equals("sleep");
+                }
+                if (lane && sleeping) {
+                    return true;
+                }
+            }
+            return false;
+        });
+    }
+
+    /** The server went down and came back: these apps' workloads are stopped, the starts counted anew. */
+    private static void serverWentDown(List<Integer> ids) {
+        FakeNativeDaemons.STARTS.clear();
+        for (int id : ids) {
+            FakeNativeDaemons.daemonOf(hostId).get(FakeNativeDaemons.handleOf(id)).running = false;
+        }
+    }
+
+    /**
+     * A shared database server on the fake server whose engine is a deployed workload there, as DatabaseEngines makes
+     * one (crash policy restart, as an engine is made).
+     *
+     * @return the engine row's id and its workload's
+     */
+    private static int[] engineServer(String name) {
+        Row engine = Models.get(DatabaseEngineModel.class).createEmptyRow();
+        engine.set(DatabaseEngineModel.NAME, name);
+        engine.set(DatabaseEngineModel.ENGINE, DatabaseModel.ENGINE_POSTGRES);
+        engine.set(DatabaseEngineModel.HOST_ID, hostId);
+        engine.set(DatabaseEngineModel.ROOT_USER, "root");
+        engine.set(DatabaseEngineModel.ROOT_PASSWORD, "engine-root-pw");
+        engine.set(DatabaseEngineModel.STATUS, DatabaseModel.STATUS_ACTIVE);
+        Models.get(DatabaseEngineModel.class).save(engine);
+        int engineId = engine.get(DatabaseEngineModel.ID);
+        int workload = BackupLaneFixture.instanceRecord(name + "-engine", hostId);
+        new InstanceService().deploy(workload);
+        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(workload))
+            .assign(InstanceModel.CRASH_POLICY, InstanceModel.CRASH_RESTART)
+            .assign(InstanceModel.GENERATED_BY, DatabaseEngines.SOURCE)
+            .assign(InstanceModel.GENERATED_FOR_MODEL, DatabaseEngineModel.MODEL_ID.toString())
+            .assign(InstanceModel.GENERATED_FOR_ID, engineId).updateAll();
+        return new int[] {engineId, workload};
+    }
+
+    /** A logical database on the shared engine, attached to the app as an operator attaches one. */
+    private static void attached(int appId, int engineId, String name) {
+        String identifier = name.replace('-', '_');
+        Row database = Models.get(DatabaseModel.class).createEmptyRow();
+        database.set(DatabaseModel.NAME, name);
+        database.set(DatabaseModel.ENGINE, DatabaseModel.ENGINE_POSTGRES);
+        database.set(DatabaseModel.DB_NAME, identifier);
+        database.set(DatabaseModel.DB_USER, identifier);
+        database.set(DatabaseModel.DB_PASSWORD, "database-pw");
+        database.set(DatabaseModel.HOST_ID, hostId);
+        database.set(DatabaseModel.PLACEMENT, DatabaseModel.PLACEMENT_SHARED);
+        database.set(DatabaseModel.ENGINE_ID, engineId);
+        database.set(DatabaseModel.STATUS, DatabaseModel.STATUS_ACTIVE);
+        Models.get(DatabaseModel.class).save(database);
+        Row link = Models.get(InstanceDatabaseModel.class).createEmptyRow();
+        link.set(InstanceDatabaseModel.INSTANCE_ID, appId);
+        link.set(InstanceDatabaseModel.DATABASE_ID, database.get(DatabaseModel.ID));
+        link.set(InstanceDatabaseModel.ENV_PREFIX, "DB");
+        Models.get(InstanceDatabaseModel.class).save(link);
+    }
+
+    /** A service of the stack, depending on {@code dependsOn} under {@code condition} when given. */
+    private static int stackService(int stackId, String name, String dependsOn, String condition) {
+        Row service = Models.get(StackServiceModel.class).createEmptyRow();
+        service.set(StackServiceModel.STACK_ID, stackId);
+        service.set(StackServiceModel.NAME, name);
+        service.set(StackServiceModel.ENABLED, true);
+        service.set(StackServiceModel.IMAGE, "fake/image");
+        service.set(StackServiceModel.RESTART_POLICY, "no");
+        // A health check declared, as a service another waits on being healthy must declare one.
+        service.set(StackServiceModel.HEALTH_CMD, "true");
+        if (dependsOn != null) {
+            Row depends = new Row();
+            depends.set(StackServiceModel.DEPENDS_SERVICE, dependsOn);
+            depends.set(StackServiceModel.DEPENDS_CONDITION, condition);
+            service.setRecords(StackServiceModel.DEPENDS_ON, List.of(depends));
+        }
+        Models.get(StackServiceModel.class).save(service);
+        return service.get(StackServiceModel.ID);
+    }
+
+    /**
+     * The service's workload on the fake server, deployed and owned by the service as the stack tier owns one: its
+     * settings name the stack's network, its alias there and its stack, as StackInstances writes them.
+     */
+    private static int serviceWorkload(int serviceId) {
+        Row service = Models.get(StackServiceModel.class).findById(serviceId);
+        int stackId = service.get(StackServiceModel.STACK_ID);
+        Row stack = Models.get(StackModel.class).findById(stackId);
+        int id = BackupLaneFixture.instanceRecord("order-service-" + serviceId, hostId);
+        // A service joins its stack's network, as on Docker: a kind whose runtime has link networks.
+        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(id))
+            .assign(InstanceModel.KIND, FakeNativeDaemons.FakeVolumeSnapshotKind.ID.toString()).updateAll();
+        new InstanceService().deploy(id);
+        Map<String, Object> settings = new LinkedHashMap<>(InstanceModel.settingsOf(
+            Models.get(InstanceModel.class).findById(id)));
+        settings.put(StackServiceKind.STACK_NETWORK.getName(),
+            StackInstances.networkHandle(String.valueOf((Object) stack.get(StackModel.NAME))));
+        settings.put(StackServiceKind.SERVICE_NAME.getName(), service.get(StackServiceModel.NAME));
+        settings.put(StackServiceKind.STACK_ID.getName(), stackId);
+        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(id))
+            .assign(InstanceModel.SETTINGS, settings)
+            .assign(InstanceModel.CRASH_POLICY, InstanceModel.CRASH_RESTART)
+            .assign(InstanceModel.GENERATED_BY, StackInstances.SOURCE)
+            .assign(InstanceModel.GENERATED_FOR_MODEL, StackServiceModel.MODEL_ID.toString())
+            .assign(InstanceModel.GENERATED_FOR_ID, serviceId).updateAll();
+        return id;
     }
 
     /** An app on the fake server with this start order, wait and crash policy. */

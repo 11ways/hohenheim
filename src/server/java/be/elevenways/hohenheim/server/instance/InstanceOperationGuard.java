@@ -304,13 +304,12 @@ final class InstanceOperationGuard {
         Instant now = Now.instant();
         return query -> {
             var statement = query
-                .assign(InstanceModel.STATUS, status)
                 .assign(InstanceModel.UPDATED_AT, now)
                 .assign(InstanceModel.WORKLOAD_KILLED_AT, null);
             if (started) {
                 statement = statement.assign(InstanceModel.STARTED_AT, now);
             }
-            return InstanceModel.withStoppage(statement, cause, detail);
+            return InstanceModel.withStatus(statement, status, cause, detail);
         };
     }
 
@@ -516,13 +515,12 @@ final class InstanceOperationGuard {
         Instant observed = Now.instant();
         land(leases, instanceId, serverId, instanceName, isOutcome(status), query -> {
             var statement = query
-                .assign(InstanceModel.STATUS, status)
                 .assign(InstanceModel.STATUS_OBSERVED_AT, observed)
                 .assign(InstanceModel.WORKLOAD_KILLED_AT, workloadKilledAt);
             if (changed) {
                 statement = statement.assign(InstanceModel.UPDATED_AT, observed);
             }
-            return InstanceModel.withStoppage(statement, cause, null);
+            return InstanceModel.withStatus(statement, status, cause, null);
         }, () -> {
             if (cause != null) {
                 recordCause(instanceId, cause, null);
@@ -543,8 +541,8 @@ final class InstanceOperationGuard {
     static void stampMigrating(@NonNull HostLeases leases, int instanceId, int serverId,
                                int targetServerId, long reservedMb,
                                @NonNull Object instanceName) {
-        land(leases, instanceId, serverId, instanceName, false, query -> query
-            .assign(InstanceModel.STATUS, InstanceModel.STATUS_MIGRATING)
+        land(leases, instanceId, serverId, instanceName, false, query -> InstanceModel.withStatus(query,
+                InstanceModel.STATUS_MIGRATING, null, null)
             .assign(InstanceModel.MIGRATE_TARGET_ID, targetServerId)
             .assign(InstanceModel.MIGRATE_RESERVED_MB, (int) reservedMb), () -> { });
     }
@@ -574,10 +572,9 @@ final class InstanceOperationGuard {
         // the destination is the over-release that clamps its bucket to zero.
         long booked = reservedTargetServerId == null ? 0 : InstanceCapacity.windowReservedOf(
             Models.get(InstanceModel.class).findById(instanceId));
-        land(leases, instanceId, serverId, instanceName, isOutcome(status), query -> InstanceModel.withStoppage(query
-            .assign(InstanceModel.STATUS, status)
+        land(leases, instanceId, serverId, instanceName, isOutcome(status), query -> InstanceModel.withStatus(query
             .assign(InstanceModel.MIGRATE_TARGET_ID, (Object) null)
-            .assign(InstanceModel.MIGRATE_RESERVED_MB, (Object) null), cause, null), () -> {
+            .assign(InstanceModel.MIGRATE_RESERVED_MB, (Object) null), status, cause, null), () -> {
                 if (reservedTargetServerId != null) {
                     InstanceCapacity.release(reservedTargetServerId, booked);
                 }
@@ -595,8 +592,8 @@ final class InstanceOperationGuard {
      */
     static void stampMovingAway(@NonNull HostLeases leases, int instanceId, int serverId, @NonNull String target,
                                 @NonNull String targetName, boolean restart, @NonNull Object instanceName) {
-        land(leases, instanceId, serverId, instanceName, false, query -> query
-            .assign(InstanceModel.STATUS, InstanceModel.STATUS_MIGRATING)
+        land(leases, instanceId, serverId, instanceName, false, query -> InstanceModel.withStatus(query,
+                InstanceModel.STATUS_MIGRATING, null, null)
             .assign(InstanceModel.MOVE_TO, target)
             .assign(InstanceModel.MOVE_TO_NAME, targetName)
             .assign(InstanceModel.MOVE_RESTART, restart), () -> { });
@@ -610,8 +607,8 @@ final class InstanceOperationGuard {
      */
     static void clearMovingAway(@NonNull HostLeases leases, int instanceId, int serverId, @NonNull String status,
                                 @NonNull Object instanceName) {
-        land(leases, instanceId, serverId, instanceName, isOutcome(status), query -> query
-            .assign(InstanceModel.STATUS, status)
+        land(leases, instanceId, serverId, instanceName, isOutcome(status), query -> InstanceModel.withStatus(query,
+                status, null, null)
             .assign(InstanceModel.MOVE_TO, (Object) null)
             .assign(InstanceModel.MOVE_TO_NAME, (Object) null)
             .assign(InstanceModel.MOVE_RESTART, false), () -> { });
@@ -655,11 +652,10 @@ final class InstanceOperationGuard {
         long booked = InstanceCapacity.sourceBookedOf(stored);
         long reserved = InstanceCapacity.windowReservedOf(stored);
         land(leases, instanceId, sourceServerId, instanceName, isOutcome(status), query -> {
-                query.assign(InstanceModel.HOST_ID, targetServerId)
+                InstanceModel.withStatus(query.assign(InstanceModel.HOST_ID, targetServerId)
                     .assign(InstanceModel.MIGRATE_TARGET_ID, (Object) null)
                     .assign(InstanceModel.MIGRATE_RESERVED_MB, (Object) null)
-                    .assign(InstanceModel.CAPACITY_MB, (int) reserved)
-                    .assign(InstanceModel.STATUS, status);
+                    .assign(InstanceModel.CAPACITY_MB, (int) reserved), status, null, null);
                 return settings == null ? query : query.assign(InstanceModel.SETTINGS, settings);
             },
             () -> InstanceCapacity.release(sourceServerId, booked));

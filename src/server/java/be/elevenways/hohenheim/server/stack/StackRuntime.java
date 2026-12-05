@@ -850,11 +850,15 @@ public class StackRuntime {
                         + ServiceState.of(status).token() + ")");
                 }
                 try {
-                    Pace.sleep(Duration.ofMillis(CONDITION_POLL_MS));
+                    Pace.sleep(Duration.ofMillis(CONDITION_POLL_MS), JobRunner::currentThreadStopping);
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                     throw new IOException("Interrupted while waiting for dependency '"
                         + dependency.service() + "'");
+                }
+                if (JobRunner.currentThreadStopping()) {
+                    // The process stops: its pool's stop waits for this job, so the wait ends here, not at its bound.
+                    throw new IOException("Stopped while waiting for dependency '" + dependency.service() + "'");
                 }
             }
         }
@@ -881,6 +885,8 @@ public class StackRuntime {
             } catch (IllegalStateException broken) {
                 spec = scoped(() -> StackSpec.fromRecordsUnordered(stack));
                 ordered = false;
+                Blast.log("STACK:", stack.get(StackModel.NAME), "- its services' dependencies do not resolve (",
+                    broken.getMessage(), "), so they come back in record order, none waiting for another");
             }
         }
         Set<Integer> left = new LinkedHashSet<>(serviceIds);
@@ -895,7 +901,7 @@ public class StackRuntime {
                     try {
                         awaitDependencies(resolved, service, line -> Blast.log("STACK:", resolved.name(), "-", line));
                     } catch (IOException dependency) {
-                        if (Thread.currentThread().isInterrupted()) {
+                        if (Thread.currentThread().isInterrupted() || JobRunner.currentThreadStopping()) {
                             // Stopped while it waited (a stopping Hohenheim): no refusal of the service, which keeps
                             // claiming its workload for the next sweep, and nothing after it is handed over.
                             return;

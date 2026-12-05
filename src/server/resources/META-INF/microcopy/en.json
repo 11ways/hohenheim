@@ -24000,5 +24000,6 @@
   "mcp_tool_host_programs_install": {"text": "Installs the programs a server's read says it lacks (its program lines), each one Hohenheim declares, through that server's privileged helper and its package manager, one package at a time; it never takes a program or package name from you. Answers the run at once: run_read follows it, and its outcome says per program installed, already installed, or failed with the package manager's last line; a run in which any program could not be installed ends failed. Refused before any run where the server's privileged helper cannot install yet (the read says how to bring it level). Administrators only.", "scope": "hohenheim"},
   "pool_work_ahead": {"text": "Building the next part ahead of the data", "scope": "disk_pool"},
   "pool_built_ahead": {"text": "{$name}: part {$number :integer} is built ahead of the data; {$usable :bytes base=decimal} usable", "scope": "disk_pool"},
-  "pool_file_damaged_refused": {"text": "{$file} is damaged: the repair of a block of it was refused ({$reason}); it is repaired when it is read again, else copy it back from elsewhere", "scope": "disk_pool"}
+  "pool_file_damaged_refused": {"text": "{$file} is damaged: the repair of a block of it was refused ({$reason}); it is repaired when it is read again, else copy it back from elsewhere", "scope": "disk_pool"},
+  "start_need_down": {"text": "{$need} did not come up after its server started, so {$app}, which needs it, was not started: {$reason}", "scope": "violations"}
 }

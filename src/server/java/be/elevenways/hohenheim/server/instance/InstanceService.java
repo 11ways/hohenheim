@@ -6,7 +6,6 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.InstanceFileModel;
-import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
@@ -25,7 +24,6 @@ import be.elevenways.hohenheim.server.orm.GeneratedRows;
 import be.elevenways.hohenheim.server.auth.TenantWrites;
 import be.elevenways.hohenheim.server.cms.DeleteImpact;
 import be.elevenways.hohenheim.server.database.DatabaseEnvInjection;
-import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.game.GameDomains;
@@ -65,7 +63,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.Objects;
 import java.util.Map;
@@ -401,24 +398,15 @@ public final class InstanceService {
      * trigger decides through {@link DeployStartPolicy} whether an operator-stopped database may be started. The start
      * runs as declared system work (a tenant holds no power over a shared engine, and starting what its app needs is
      * the installation's convergence), and a start that fails leaves the deploy as it was before: the injection reports
-     * the database as unresolved.
+     * the database as unresolved. Which engines those are is {@link StartNeeds}'s answer, the one a server's ordered
+     * start reads too.
      */
     private void startAttachedDatabases(int instanceId, @NonNull DeployTrigger trigger) {
-        InstanceDatabaseModel links = Models.get(InstanceDatabaseModel.class);
         Row instance = liveRow(instanceId);
-        if (links == null || instance == null) {
+        if (instance == null) {
             return;
         }
-        Set<Integer> servingIds = new LinkedHashSet<>();
-        for (Row link : links.findByInstanceId(ApplicationReleases.linkOwnerOf(instance))) {
-            Integer databaseId = link.get(InstanceDatabaseModel.DATABASE_ID);
-            Row serving = databaseId == null ? null : DatabaseInstances.owned(databaseId);
-            Integer servingId = serving == null ? null : serving.get(InstanceModel.ID);
-            if (servingId != null && servingId != instanceId) {
-                servingIds.add(servingId);
-            }
-        }
-        for (int servingId : servingIds) {
+        for (int servingId : StartNeeds.of(instance).engines()) {
             try {
                 this.operations.exclusive(servingId, InstanceOperationLock.Contention.QUEUE, () -> {
                     ContainerState state = liveStatus(servingId).state();

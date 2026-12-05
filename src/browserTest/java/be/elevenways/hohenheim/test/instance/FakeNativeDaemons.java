@@ -347,6 +347,54 @@ public final class FakeNativeDaemons {
     /** Per handle, whether its last create or converge told the daemon to leave its start to Hohenheim. */
     public static final Map<String, Boolean> CONTROLLER_STARTS = new ConcurrentHashMap<>();
 
+    /** Handles whose workload's health check passes while it runs; a journey adds and clears its own. */
+    public static final Set<String> HEALTHY_HANDLES = ConcurrentHashMap.newKeySet();
+
+    /** Handles whose workload runs but never serves (the kind's awaitServing fails); a journey adds and clears its own. */
+    public static final Set<String> NEVER_SERVING = ConcurrentHashMap.newKeySet();
+
+    /** Per handle whose serving was awaited, the starts the fake daemons had taken at that moment. */
+    public static final Map<String, List<String>> SERVED_AFTER = new ConcurrentHashMap<>();
+
+    /**
+     * @return every workload the fake daemon of a server holds, as {@code handle=running} or {@code handle=stopped},
+     *         comma-separated in handle order: what outlives a stopped controller, for its next process
+     */
+    public static @NonNull String stateOf(int serverId) {
+        List<String> held = new ArrayList<>();
+        daemonOf(serverId).forEach((handle, workload) -> held.add(handle + "=" + (workload.running
+            ? "running" : "stopped")));
+        held.sort(String::compareTo);
+        return String.join(",", held);
+    }
+
+    /**
+     * The daemon a stopped controller left, as {@link #stateOf} said it, put back for the next controller process:
+     * each workload owned by its instance record.
+     */
+    public static void restore(int serverId, @NonNull String state) {
+        Map<String, FakeWorkload> daemon = daemonOf(serverId);
+        for (String entry : state.split(",")) {
+            if (entry.isBlank()) {
+                continue;
+            }
+            String[] parts = entry.split("=");
+            FakeWorkload workload = new FakeWorkload();
+            OwnerLabels.Owner owner = OwnerLabels.parse(OwnerLabels.of(InstanceModel.MODEL_ID,
+                Integer.parseInt(parts[0].substring("fake-instance-".length()))));
+            workload.ownerModel = owner.model();
+            workload.ownerId = owner.id();
+            workload.running = "running".equals(parts[1]);
+            daemon.put(parts[0], workload);
+        }
+    }
+
+    /** The server went down and came back: every workload its fake daemon holds is stopped, the starts counted anew. */
+    public static void serverWentDown(int serverId) {
+        daemonOf(serverId).values().forEach(workload -> workload.running = false);
+        STARTS.clear();
+    }
+
     /** "host image" pairs whose runtime image the fake host has built; a journey adds and clears its own. */
     public static final Set<String> RUNTIME_IMAGES_BUILT = ConcurrentHashMap.newKeySet();
 
@@ -692,8 +740,10 @@ public final class FakeNativeDaemons {
             if (!workload.running) {
                 return new InstanceStatus(ContainerState.STOPPED, null);
             }
-            return new InstanceStatus(ContainerState.RUNNING, null, null,
-                workload.oomKilled ? WorkloadLiveness.WORKLOAD_DEAD : WorkloadLiveness.SERVING);
+            return new InstanceStatus(ContainerState.RUNNING, List.of(),
+                workload.oomKilled ? WorkloadLiveness.WORKLOAD_DEAD : WorkloadLiveness.SERVING,
+                HEALTHY_HANDLES.contains(handle) ? InstanceStatus.HealthState.HEALTHY
+                    : InstanceStatus.HealthState.NONE);
         }
 
         private @NonNull FakeWorkload require(String handle) throws IOException {
@@ -1385,6 +1435,16 @@ public final class FakeNativeDaemons {
                     .withArg("name", serverName)
                     .withArg("image", String.valueOf(settings.getOrDefault("image", "fake/image"))));
             }
+        }
+
+        /** Serves at once, unless its handle is in {@link #NEVER_SERVING}; records the starts taken before it served. */
+        @Override
+        public void awaitServing(int instanceId) throws IOException {
+            String handle = handleOf(instanceId);
+            if (NEVER_SERVING.contains(handle)) {
+                throw new IOException(handle + " never answered");
+            }
+            SERVED_AFTER.put(handle, List.copyOf(STARTS));
         }
 
         /**
