@@ -418,6 +418,8 @@ final class AppMoveReceiver {
                     CarriedDatabases.requireReceivable(databases, chosen,
                         text(plan.get(CarriedDatabases.DATABASE_SERVER)), leftover, name);
                     requireStagingRoom(Math.addExact(folderBytes, CarriedDatabases.bytesOf(databases)));
+                    // The backup targets it and its databases back up to, by name: refused now when not held here.
+                    MoveLosses.requireBackupTargets(name, plan.get("backup_target"), databases);
                     // What the app lands on that the host does not hold yet is made there now, the app still running
                     // where it is: this check orders it, and the next ones say how it stands.
                     standing[0] = AppMovePreparations.stand(code, source, chosen,
@@ -893,6 +895,9 @@ final class AppMoveReceiver {
             if (restored.poolMoved() != null) {
                 answer.put("pool", StoredRefusalWords.line(restored.poolMoved()));
             }
+            // Whether its template link held here: a template binds to one server's catalog (MoveLosses).
+            Row landedApp = Models.get(InstanceModel.class).findById(restored.instanceId());
+            answer.put("template_bound", landedApp != null && landedApp.get(InstanceModel.TEMPLATE_ID) != null);
             return answer;
         } finally {
             // The transfer's folder holding it goes after the landing anyway: failing here fails no landing.

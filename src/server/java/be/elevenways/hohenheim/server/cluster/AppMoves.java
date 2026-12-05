@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.cluster.ClusterEndpoints;
 import be.elevenways.hohenheim.instance.InstanceOperations;
+import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -365,7 +366,7 @@ public final class AppMoves {
                 CarriedDatabases.leaveBehind(app);
                 instances.destroy(appId, UnfinishedDestroys.Policy.REQUESTED);
                 forgetCode(appId);
-                MovedConnections.passedOn(appId);
+                MovedConnections.passedOn(appId, code);
                 MovedConnections.dropUnused(MovedConnections.namedBy(app), appId);
                 Blast.log("MOVE:", name, "runs on", target, "now; it was taken out of service here. Its addresses:",
                     addresses == null ? "not repointed" : String.valueOf(addresses));
@@ -443,6 +444,12 @@ public final class AppMoves {
                     .withArg("master", String.valueOf((Object) this.master.get(LinkedServerModel.NAME))));
             }
             requireMovable();
+            // What it holds that a move does not take along is said now, before anything of it stops.
+            try {
+                MoveLosses.refuseBeforeStop(this.app);
+            } catch (Violations refusal) {
+                throw refused(refusal.all().get(0).message());
+            }
             // The Git connection it builds from goes along in the sealed archive: refused now when it is not here.
             try {
                 this.connections = MovedConnections.carry(this.app);
@@ -486,6 +493,7 @@ public final class AppMoves {
             plan.put("declares_volumes", InstanceVolumes.declaresAny(this.appId));
             plan.put("folder_bytes", folderBytes);
             plan.put("runtime_image", InstanceBackups.runtimeImageOf(this.app));
+            plan.put("backup_target", BackupTargetModel.nameOf(this.app.get(InstanceModel.BACKUP_TARGET_ID)));
             plan.put("half", half.wire());
             plan.put(CarriedDatabases.DATABASES, this.databases.plan());
             plan.put(CarriedDatabases.DATABASE_BYTES, this.databases.bytes());
@@ -957,7 +965,7 @@ public final class AppMoves {
                 forgetCode(this.appId);
                 // The homes of its Git connections hear that the server it went to holds them now, and a copy of
                 // another server's connection no app here builds from any more is not kept.
-                MovedConnections.passedOn(this.appId);
+                MovedConnections.passedOn(this.appId, this.code);
                 MovedConnections.dropUnused(MovedConnections.namedBy(this.app), this.appId);
                 outcome.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_source_trashed")
                     .withArg("code", this.code).withArg("server", LinkedServers.ownName()));
@@ -991,6 +999,13 @@ public final class AppMoves {
                 if (line != null) {
                     outcome.add(line);
                 }
+            }
+            // A template link binds to one server's catalog: dropped by design, and said (MoveLosses).
+            String template = MoveLosses.templateOf(this.app);
+            if (template != null && !Boolean.TRUE.equals(landed.get("template_bound"))) {
+                outcome.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_template_not_carried")
+                    .withArg("name", String.valueOf((Object) this.app.get(InstanceModel.NAME)))
+                    .withArg("template", template).withArg("server", target));
             }
             try {
                 for (String site : Tree.stringList(landed, "left_behind", "landed")) {

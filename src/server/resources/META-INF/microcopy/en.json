@@ -23942,5 +23942,15 @@
   "pool_reserve_short": {"text": "{$name} cannot keep a spare reserve yet: its filesystem holds {$missing :bytes base=decimal} too much; free that much or add a drive", "scope": "disk_pool"},
   "pool_reserve_waits": {"text": "The reserve takes one failed drive only: replace one of the missing drives and the other is rebuilt onto the reserve by itself", "scope": "disk_pool"},
   "pool_reserve_dropped": {"text": "The rebuild of {$name} onto its reserve stopped: a second drive is gone. What it made anew stays; the rest waits for a person to replace a drive", "scope": "disk_pool"},
-  "git_connection_bring_nothing": {"text": "{$server} handed over Git connection {$code}, but this server holds no copy of it now; nothing was changed", "scope": "violations"}
+  "git_connection_bring_nothing": {"text": "{$server} handed over Git connection {$code}, but this server holds no copy of it now; nothing was changed", "scope": "violations"},
+  "git_connection_pass_unknown": {"text": "{$server} passed Git connection {$code} on in no move this master ordered, so its home was not told", "scope": "violations"},
+  "move_server_keeps_environment": {"text": "{$name} is grouped in the environment {$environment}, and a move does not take a grouping along. Take it out of the environment first; group it again on the other server after the move", "scope": "instance_migrate"},
+  "move_server_generated_for": {"text": "{$name} was made here by {$owner} and belongs to it, so it does not move on its own. Move or remove what made it instead", "scope": "instance_migrate"},
+  "move_server_keeps_schedules": {"text": "{$name} has schedules ({$count :number}), and a move does not take schedules along yet. Remove them first; make them again on the other server after the move", "scope": "instance_migrate"},
+  "move_server_keeps_build_hooks": {"text": "{$name} has build hooks ({$count :number}), and a move does not take build hooks along yet. Remove them first; make them again on the other server after the move", "scope": "instance_migrate"},
+  "move_server_keeps_previews": {"text": "{$name} has previews running ({$count :number}), and a move does not take previews along. Close them first", "scope": "instance_migrate"},
+  "move_server_keeps_redirects": {"text": "A site of {$name} has redirects ({$count :number}), and a move does not take redirects along yet. Remove them first; make them again on the other server after the move", "scope": "instance_migrate"},
+  "move_server_keeps_protected_paths": {"text": "A site of {$name} has protected paths ({$count :number}), and a move does not take them along yet. Remove them first; protect them again on the other server after the move", "scope": "instance_migrate"},
+  "move_server_backup_target_missing": {"text": "{$server} has no backup target named {$target}, which {$name} backs up to. Add one of that name on {$server}, or choose another backup target here, then move it again", "scope": "instance_migrate"},
+  "move_server_template_not_carried": {"text": "{$name} is no longer linked to its template {$template}: a template belongs to one server's catalog, so on {$server} it runs without one", "scope": "instance_migrate"}
 }

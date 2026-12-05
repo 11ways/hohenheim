@@ -7,17 +7,22 @@ import be.elevenways.hohenheim.cluster.ClusterEndpoints;
 import be.elevenways.hohenheim.cluster.LinkFailure;
 import be.elevenways.hohenheim.cluster.LinkState;
 import be.elevenways.hohenheim.instance.InstanceOperations;
+import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.DnsRecordModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
+import be.elevenways.hohenheim.model.EnvironmentModel;
 import be.elevenways.hohenheim.model.GitProviderModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
+import be.elevenways.hohenheim.model.PreviewDeploymentModel;
+import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.model.SiteRedirectModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.cms.GitConnectionHolds;
@@ -65,6 +70,7 @@ import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationRunModel;
 import be.elevenways.zenit.common.operation.OperationRunStatus;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
@@ -74,6 +80,7 @@ import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.CallerChannel;
 import be.elevenways.zenit.common.security.CredentialPresets;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
+import be.elevenways.zenit.common.task.record.RecordScheduleModel;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.notifications.server.NotificationInboxModel;
 import be.elevenways.zenit.server.operation.CarriedOperations;
@@ -87,6 +94,7 @@ import be.elevenways.zenit.server.peer.PeerCalls;
 import be.elevenways.zenit.server.peer.PeerRecords;
 import be.elevenways.zenit.server.security.SecureTokens;
 import be.elevenways.zenit.server.setting.ServerSettings;
+import be.elevenways.zenit.server.storage.LocalFolderStorageKind;
 import be.elevenways.zenit.test.support.CommittedWrites;
 import be.elevenways.zenit.test.support.LogLines;
 import be.elevenways.zenit.test.support.OutboundFixture;
@@ -910,8 +918,8 @@ class AppMoveJourneyTest {
                 .where(InstanceModel.NAME.eq("pick-master-site")).first();
             assertThat(MovingApps.english(Objects.requireNonNull(GitConnectionPicks.SEAM.require()
                 .note(Objects.requireNonNull(app))))).as("step 10: on the app").isEqualTo(deletedWords);
-            assertThat(place(ROBBEDOES).ask("git-access pick-master-site")).as("step 10: its builds refuse")
-                .isEqualTo("git-access refused Violations");
+            assertThat(place(ROBBEDOES).ask("git-access pick-master-site")).as("step 10: its builds refuse in words")
+                .isEqualTo("git-access refused " + deletedWords);
             assertThat(place(ROBBEDOES).ask("git-key " + git)).as("step 10: its key wiped").isEqualTo("git-key none");
 
             // 11. "Used on": the master's own connection names Haddock, the server it handed it to, both in the list
@@ -1015,9 +1023,189 @@ class AppMoveJourneyTest {
                 .isEqualTo(Integer.valueOf(heldThird.split(" ")[1]));
             assertThat(kuifje.ask("git-held-by " + formGit[1])).as("step 16: Kuifje counts the master again")
                 .isEqualTo("git-held-by 1");
+
+            // 17. A holder names another server as one its copy was passed on to only inside a move the master
+            //     ticketed, of that app from that server to that one: Haddock naming Kuifje for no such move is
+            //     refused in words, and the master's connection is still handed to Haddock alone.
+            String kuifjeToken = String.valueOf((Object) kuifjeLink().get(LinkedServerModel.REMOTE_TOKEN));
+            Map<String, Object> passed = ConnectionHandOvers.holdersAsked(haddockLink, new LinkedHashMap<>(Map.of(
+                "op", "pass", "code", master[1], "to", kuifjeToken, "app", own[1])));
+            assertThat(MovingApps.english(Objects.requireNonNull(StoredRefusalWords.read(String.valueOf(
+                passed.get("refusal")))))).as("step 17: refused in words").isEqualTo(MovingApps.english(
+                    HohenheimMicrocopy.VIOLATIONS.of("git_connection_pass_unknown").withArg("code", master[1])
+                        .withArg("server", "Haddock")));
+            assertThat(place(ROBBEDOES).ask("git-held-by " + master[1])).as("step 17: still Haddock alone")
+                .isEqualTo("git-held-by 1");
+
+            // 18. A server the home never handed a connection to is answered alike whatever the code names: one of
+            //     the master's own, a copy the master holds, or nothing at all; the words tell nothing of where it is.
+            List<String> answers = new ArrayList<>();
+            for (String asked : List.of(master[1], formGit[1], "G999999")) {
+                Map<String, Object> renewal = ConnectionHandOvers.renew(Map.of("code", asked, "token", kuifjeToken,
+                    "version", "none"));
+                answers.add(MovingApps.english(Objects.requireNonNull(StoredRefusalWords.read(String.valueOf(
+                    renewal.get("refusal"))))).replace(asked, "X"));
+            }
+            assertThat(answers).as("step 18: one answer").containsOnly(MovingApps.english(HohenheimMicrocopy
+                .VIOLATIONS.of("git_connection_renew_not_holder").withArg("code", "X").withArg("server", "Robbedoes")));
+
+            // 19. Kuifje leaves the cluster: the master tells the servers it still manages (as LinkedServers.forget
+            //     asks once a managed server's link is removed), and Haddock's copy of Kuifje's connection is
+            //     Haddock's own from then on: it keeps its key, and Haddock's operator may change and delete it.
+            McpHttpSession.Answer toHaddock = assistant.call("app_static_site_set", Map.of("code", site[1],
+                "git_connection", formGit[1], "repository", MovingApps.REPOSITORY));
+            assertThat(haddock.ask("git-held " + formGit[1])).as("step 19: a copy whose home is Kuifje: %s",
+                toHaddock.text()).endsWith(" Kuifje");
+            assertThat(ConnectionHandOvers.homeLeft(kuifjeToken)).as("step 19: Haddock heard it").isEqualTo(1);
+            assertThat(haddock.ask("git-held " + formGit[1])).as("step 19: Haddock's own").endsWith(" own");
+            assertThat(haddock.ask("git-key " + formGit[1])).as("step 19: the same key")
+                .isEqualTo("git-key " + formKey);
+            assertThat(haddock.ask("git-rename " + formGit[1] + " adopted-git")).as("step 19: changed by Haddock")
+                .isEqualTo("git-rename ok");
+            assertThat(haddock.ask("git-delete " + formGit[1])).isEqualTo("ok");
         } finally {
             settleLinked();
         }
+    }
+
+    /** What a move does not take along, each a row of the losses table. */
+    enum Loss {
+        /** The app is grouped in an environment of a project. */
+        ENVIRONMENT,
+        /** The app was made by another record here. */
+        GENERATED_FOR,
+        /** The app has a schedule. */
+        SCHEDULE,
+        /** The app has a running preview. */
+        PREVIEW,
+        /** A site of the app has a redirect. */
+        REDIRECT,
+        /** The app backs up to a target the server it goes to has no target of that name for: judged there. */
+        BACKUP_TARGET
+    }
+
+    /**
+     * Nothing is lost in silence in a move: what a move does not take along refuses it in words that name the thing
+     * and what to do, before anything of the app stops, and the app keeps running where it is from the same start.
+     */
+    @ParameterizedTest
+    @EnumSource(Loss.class)
+    void aMoveRefusesWhatItWouldLoseBeforeTheAppStops(Loss row) throws Exception {
+        String name = "loss-" + row.name().toLowerCase().replace('_', '-');
+        MADE.add(name);
+        String[] made = after("app ", place(ROBBEDOES).ask("moving-app " + name + " " + MASTER_IP + " " + name + "."
+            + ZONE)).split(" ");
+        int appId = Integer.parseInt(made[0]);
+        String started = place(ROBBEDOES).ask("started " + made[0]);
+        List<Runnable> undo = new ArrayList<>();
+        Microcopy words;
+        try {
+            // 1. The master's app holds the row's thing.
+            switch (row) {
+                case ENVIRONMENT -> {
+                    Row project = Models.get(ProjectModel.class).createEmptyRow();
+                    project.set(ProjectModel.NAME, name + "-project");
+                    Models.get(ProjectModel.class).save(project);
+                    Row environment = Models.get(EnvironmentModel.class).createEmptyRow();
+                    environment.set(EnvironmentModel.PROJECT_ID, project.get(ProjectModel.ID));
+                    environment.set(EnvironmentModel.NAME, name + "-staging");
+                    Models.get(EnvironmentModel.class).save(environment);
+                    assign(appId, InstanceModel.ENVIRONMENT_ID, environment.get(EnvironmentModel.ID));
+                    undo.add(() -> {
+                        assign(appId, InstanceModel.ENVIRONMENT_ID, null);
+                        HardDeletes.where(Models.get(EnvironmentModel.class),
+                            EnvironmentModel.ID.eq(environment.get(EnvironmentModel.ID)));
+                        HardDeletes.where(Models.get(ProjectModel.class), ProjectModel.ID.eq(project.get(ProjectModel.ID)));
+                    });
+                    words = HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_keeps_environment")
+                        .withArg("name", name).withArg("environment", name + "-staging");
+                }
+                case GENERATED_FOR -> {
+                    assign(appId, InstanceModel.GENERATED_BY, "stack");
+                    assign(appId, InstanceModel.GENERATED_FOR_ID, 1);
+                    undo.add(() -> {
+                        assign(appId, InstanceModel.GENERATED_FOR_ID, null);
+                        assign(appId, InstanceModel.GENERATED_BY, null);
+                    });
+                    words = HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_generated_for").withArg("name", name)
+                        .withArg("owner", "stack");
+                }
+                case SCHEDULE -> {
+                    Row schedule = Models.get(RecordScheduleModel.class).createEmptyRow();
+                    schedule.set(RecordScheduleModel.MODEL, InstanceModel.MODEL_ID.toString());
+                    schedule.set(RecordScheduleModel.RECORD_ID, String.valueOf(appId));
+                    schedule.set(RecordScheduleModel.NAME, "nightly restart");
+                    schedule.set(RecordScheduleModel.CRON, "0 4 * * *");
+                    schedule.set(RecordScheduleModel.ENABLED, false);
+                    Models.get(RecordScheduleModel.class).save(schedule);
+                    undo.add(() -> HardDeletes.where(Models.get(RecordScheduleModel.class),
+                        RecordScheduleModel.ID.eq(schedule.get(RecordScheduleModel.ID))));
+                    words = HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_keeps_schedules").withArg("name", name)
+                        .withArg("count", 1L);
+                }
+                case PREVIEW -> {
+                    Row preview = Models.get(PreviewDeploymentModel.class).createEmptyRow();
+                    preview.set(PreviewDeploymentModel.APPLICATION_ID, appId);
+                    preview.set(PreviewDeploymentModel.GIT_REF, "feature/loss");
+                    preview.set(PreviewDeploymentModel.HOSTNAME, name + "-preview.preview.test");
+                    preview.set(PreviewDeploymentModel.STATUS, PreviewDeploymentModel.STATUS_RUNNING);
+                    Models.get(PreviewDeploymentModel.class).save(preview);
+                    undo.add(() -> HardDeletes.where(Models.get(PreviewDeploymentModel.class),
+                        PreviewDeploymentModel.ID.eq(preview.get(PreviewDeploymentModel.ID))));
+                    words = HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_keeps_previews").withArg("name", name)
+                        .withArg("count", 1L);
+                }
+                case REDIRECT -> {
+                    Row site = Objects.requireNonNull(Models.get(SiteModel.class).find().noCache()
+                        .where(SiteModel.INSTANCE_ID.eq(appId)).first(), "the app's site");
+                    Row redirect = Models.get(SiteRedirectModel.class).createEmptyRow();
+                    redirect.set(SiteRedirectModel.SITE_ID, site.get(SiteModel.ID));
+                    redirect.set(SiteRedirectModel.FROM_PATH, "/old");
+                    redirect.set(SiteRedirectModel.MATCH, SiteRedirectModel.MATCH_EXACT);
+                    redirect.set(SiteRedirectModel.TARGET, "/");
+                    Models.get(SiteRedirectModel.class).save(redirect);
+                    undo.add(() -> HardDeletes.where(Models.get(SiteRedirectModel.class),
+                        SiteRedirectModel.ID.eq(redirect.get(SiteRedirectModel.ID))));
+                    words = HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_keeps_redirects").withArg("name", name)
+                        .withArg("count", 1L);
+                }
+                case BACKUP_TARGET -> {
+                    Row target = Models.get(BackupTargetModel.class).createEmptyRow();
+                    target.set(BackupTargetModel.NAME, name + "-offsite");
+                    target.set(BackupTargetModel.KIND, LocalFolderStorageKind.ID.toString());
+                    target.set(BackupTargetModel.SETTINGS, Map.of(LocalFolderStorageKind.FOLDER.getName(),
+                        Files.createDirectories(directory.resolve(name)).toString()));
+                    Models.get(BackupTargetModel.class).save(target);
+                    assign(appId, InstanceModel.BACKUP_TARGET_ID, target.get(BackupTargetModel.ID));
+                    undo.add(() -> {
+                        assign(appId, InstanceModel.BACKUP_TARGET_ID, null);
+                        HardDeletes.where(Models.get(BackupTargetModel.class),
+                            BackupTargetModel.ID.eq(target.get(BackupTargetModel.ID)));
+                    });
+                    words = HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_backup_target_missing")
+                        .withArg("name", name).withArg("target", name + "-offsite").withArg("server", "Kuifje");
+                }
+                default -> throw new IllegalStateException("no loss " + row);
+            }
+
+            // 2. Moving it to Kuifje is refused in those words, before anything of it stops: it runs on the master
+            //    from the same start, and Kuifje holds nothing of it.
+            assertThat(refusedIn(() -> OperationPipeline.invoke(OperationRequest.of(InstanceOperations.MOVE_TO_SERVER,
+                    CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator()).subjectKeys(List.of(made[0]))
+                .form(Map.of(InstanceOperations.TARGET_SERVER.getName(), "Kuifje")).invocation(Uuids.v7())).run()))
+                .as("step 2: refused in words").isEqualTo(MovingApps.english(words));
+            assertThat(place(ROBBEDOES).ask("started " + made[0])).as("step 2: still running from the same start")
+                .isEqualTo(started);
+            assertThat(kuifje.ask("left-of " + name + " " + name + "." + ZONE + " " + made[1]))
+                .as("step 2: nothing on Kuifje").isEqualTo("nothing");
+        } finally {
+            undo.forEach(Runnable::run);
+        }
+    }
+
+    /** Sets one column of the app {@code appId} as the system, past every write hook: a row's state for a journey. */
+    private static void assign(int appId, Field<?, ?> field, Object value) {
+        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId)).assign(field, value).updateAll();
     }
 
     /** @return the connection or copy the master stores under the code */

@@ -2226,8 +2226,7 @@ public final class InstanceBackups {
 
     /** The backup destination's name, or null when unset or dangling. */
     private static @Nullable String targetName(@Nullable Integer targetId) {
-        Row row = Models.get(BackupTargetModel.class).findById(targetId);
-        return row != null ? row.get(BackupTargetModel.NAME) : null;
+        return BackupTargetModel.nameOf(targetId);
     }
 
     // -- restore-side re-materialization ---------------------------------------
@@ -2266,10 +2265,9 @@ public final class InstanceBackups {
         if (name == null) {
             return null;
         }
-        Row local = Models.get(BackupTargetModel.class).find()
-            .where(BackupTargetModel.NAME.eq(name)).first();
+        Integer local = BackupTargetModel.idNamed(name);
         if (local != null) {
-            return local.get(BackupTargetModel.ID);
+            return local;
         }
         notRestored.add("backup destination '" + name + "': no target with that name exists"
             + " on this controller, so the restored instance backs up nowhere until one"

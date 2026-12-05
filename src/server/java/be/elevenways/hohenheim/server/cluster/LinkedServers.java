@@ -967,7 +967,11 @@ public final class LinkedServers {
                 }
                 case MANAGES -> {
                     ClusterCodes.released(row);
-                    MovedConnections.adoptHeld(String.valueOf((Object) row.get(LinkedServerModel.REMOTE_TOKEN)));
+                    String home = String.valueOf((Object) row.get(LinkedServerModel.REMOTE_TOKEN));
+                    MovedConnections.adoptHeld(home);
+                    // The other servers it manages hear it once this removal committed: their copies are theirs too.
+                    Models.get(LinkedServerModel.class).getResolvedDatasource().afterCommit(() ->
+                        ConnectionHandOvers.homeLeft(home));
                 }
                 case null -> { }
             }

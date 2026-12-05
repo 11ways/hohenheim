@@ -237,6 +237,8 @@ final class AppMoveOrders {
             Map<String, Object> answer = ticket(order, body);
             if (answer.get("ticket") != null) {
                 order.ticketed().set(true);
+                PASSES.put(passKey(order.source(), order.target().token(), order.code()),
+                    new Pass(Now.instant().plus(PASS_LIFE), ConcurrentHashMap.newKeySet()));
             }
             return answer;
         }
@@ -263,7 +265,8 @@ final class AppMoveOrders {
         Target target = order.target();
         Map<String, Object> receive = new LinkedHashMap<>();
         for (String trusted : List.of("settings", "declares_volumes", "folder_bytes", "runtime_image", "half",
-                CarriedDatabases.DATABASES, CarriedDatabases.DATABASE_BYTES, CarriedDatabases.DATABASE_SERVER)) {
+                "backup_target", CarriedDatabases.DATABASES, CarriedDatabases.DATABASE_BYTES,
+                CarriedDatabases.DATABASE_SERVER)) {
             receive.put(trusted, plan.get(trusted));
         }
         receive.put("op", "receive");
@@ -560,9 +563,46 @@ final class AppMoveOrders {
         return answer;
     }
 
-    /** Forgets every order, for tests. */
+    /** How long the Git connections a ticketed move carries may be passed on to its target: a long landing included. */
+    private static final Duration PASS_LIFE = Duration.ofDays(1);
+
+    /** The moves this master ticketed, by source, target and app: what their Git connections may be passed on in. */
+    private static final Map<String, Pass> PASSES = new ConcurrentHashMap<>();
+
+    /** A ticketed move's passing on of Git connections: until when, and the connections already passed in it. */
+    private record Pass(@NonNull Instant until, @NonNull Set<String> spent) {
+    }
+
+    private static @NonNull String passKey(@NonNull String source, @NonNull String target, @NonNull String app) {
+        return source + "\n" + target + "\n" + app;
+    }
+
+    /**
+     * @return whether the server {@code source} may tell a connection's home that it passed the connection
+     *         {@code connection} on to {@code target}: only inside a move this master ticketed, of that app from that
+     *         server to that one, and once per connection ({@link #passSpent})
+     */
+    static boolean passable(@NonNull String source, @NonNull String target, @NonNull String app,
+                            @NonNull String connection) {
+        Pass pass = PASSES.get(passKey(source, target, app));
+        return pass != null && !Now.instant().isAfter(pass.until()) && !pass.spent().contains(connection);
+    }
+
+    /** Spends the passing on of {@code connection} in that move: its home heard it, so it is not told again. */
+    static void passSpent(@NonNull String source, @NonNull String target, @NonNull String app,
+                          @NonNull String connection) {
+        Instant now = Now.instant();
+        PASSES.values().removeIf(old -> now.isAfter(old.until()));
+        Pass pass = PASSES.get(passKey(source, target, app));
+        if (pass != null) {
+            pass.spent().add(connection);
+        }
+    }
+
+    /** Forgets every order and passing on, for tests. */
     static void forgetAll() {
         ORDERS.clear();
+        PASSES.clear();
     }
 
 }

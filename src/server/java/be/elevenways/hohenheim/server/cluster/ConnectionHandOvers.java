@@ -17,6 +17,7 @@ import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.protoblast.common.time.Backoff;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.time.Pace;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
 import be.elevenways.zenit.common.conduit.Conduit;
@@ -143,15 +144,16 @@ final class ConnectionHandOvers {
      * A word to a connection's home that the home (or the master between) did not hear, told again at the minute
      * check once it is due, until it is heard.
      *
-     * @param to the server a copy was passed on to, null for a let-go
+     * @param to  the server a copy was passed on to, null for a let-go
+     * @param app the code of the app whose move passed it on, null for a let-go
      */
-    private record Unheard(@NonNull String op, @NonNull String code, @Nullable String to,
+    private record Unheard(@NonNull String op, @NonNull String code, @Nullable String to, @Nullable String app,
                            Backoff.@NonNull Attempts attempts, @NonNull Instant due) {
 
         /** @return the same word, due again after its next wait */
         @NonNull Unheard later() {
             Instant next = Now.instant().plus(this.attempts.next(null));
-            return new Unheard(this.op, this.code, this.to, this.attempts, next);
+            return new Unheard(this.op, this.code, this.to, this.app, this.attempts, next);
         }
     }
 
@@ -358,6 +360,7 @@ final class ConnectionHandOvers {
         prune();
         TICKETS.put(ticketKey, ticket);
         try {
+            outsideTransactions();
             body.put("code", code);
             body.put("ticket", ticketText);
             body.put("half", ticket.half.wire());
@@ -441,15 +444,16 @@ final class ConnectionHandOvers {
      * held_by follows: through the master, or straight when this server is the master.
      */
     static void letGo(@NonNull List<String> codes) {
-        tellHomes(HOLDER_LEFT, codes, null);
+        tellHomes(HOLDER_LEFT, codes, null, null);
     }
 
     /**
      * Tells each home of the connections the codes name that this server, which holds them (as their home or a
-     * holder), passed them on to the server {@code to} inside a move it landed, so that server renews them too.
+     * holder), passed them on to the server {@code to} inside the move of the app {@code app} it landed, so that
+     * server renews them too; the master lets it through only for a move it ticketed (AppMoveOrders.passable).
      */
-    static void passed(@NonNull List<String> codes, @NonNull String to) {
-        tellHomes(HOLDER_ADDED, codes, to);
+    static void passed(@NonNull List<String> codes, @NonNull String to, @NonNull String app) {
+        tellHomes(HOLDER_ADDED, codes, to, app);
     }
 
     /** The op of a holder telling a home it let go of its copy. */
@@ -458,15 +462,16 @@ final class ConnectionHandOvers {
     /** The op of a holder telling a home it passed its copy on to another server. */
     private static final String HOLDER_ADDED = "pass";
 
-    private static void tellHomes(@NonNull String op, @NonNull List<String> codes, @Nullable String to) {
+    private static void tellHomes(@NonNull String op, @NonNull List<String> codes, @Nullable String to,
+                                  @Nullable String app) {
         for (String code : codes) {
-            String key = op + "\n" + code + "\n" + to;
-            if (told(op, code, to)) {
+            String key = op + "\n" + code + "\n" + to + "\n" + app;
+            if (told(op, code, to, app)) {
                 UNHEARD.remove(key);
                 continue;
             }
             Backoff.Attempts attempts = RETOLD.attempts();
-            UNHEARD.put(key, new Unheard(op, code, to, attempts, Now.instant().plus(attempts.next(null))));
+            UNHEARD.put(key, new Unheard(op, code, to, app, attempts, Now.instant().plus(attempts.next(null))));
             Blast.log("GIT: the home of", code, "did not hear what became of it here -", op,
                 "- told again at a later check");
         }
@@ -480,7 +485,7 @@ final class ConnectionHandOvers {
             if (now.isBefore(word.due())) {
                 continue;
             }
-            if (told(word.op(), word.code(), word.to())) {
+            if (told(word.op(), word.code(), word.to(), word.app())) {
                 UNHEARD.remove(entry.getKey(), word);
                 Blast.log("GIT: the home of", word.code(), "heard what became of it here -", word.op());
             } else {
@@ -494,16 +499,21 @@ final class ConnectionHandOvers {
      * its home it let go would take this server out of its held_by while it holds one.
      */
     static void heldAgain(@NonNull String code) {
-        UNHEARD.remove(HOLDER_LEFT + "\n" + code + "\n" + null);
+        UNHEARD.remove(HOLDER_LEFT + "\n" + code + "\n" + null + "\n" + null);
     }
 
     /** @return whether the connection's home heard the word: through the master, or straight on the master */
-    private static boolean told(@NonNull String op, @NonNull String code, @Nullable String to) {
+    private static boolean told(@NonNull String op, @NonNull String code, @Nullable String to, @Nullable String app) {
+        if (Pace.heldClaim() != null) {
+            // Never a call to another server inside a transaction: told again at the next check, outside it.
+            return false;
+        }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("op", op);
         body.put("code", code);
         if (to != null) {
             body.put("to", to);
+            body.put("app", app);
         }
         Row master = LinkedServers.master();
         if (master == null) {
@@ -664,22 +674,37 @@ final class ConnectionHandOvers {
             return told;
         }
         if (op.equals(HOLDER_ADDED)) {
-            if (!(body.get("to") instanceof String to) || !knownServer(to)) {
-                return Map.of("held", false);
+            // Only inside a move this master ticketed, of that app from that server to that one, once per connection:
+            // anything else would let a holder add any server as one the home renews its secret for.
+            String from = holder == null ? ControllerIdentity.token()
+                : String.valueOf((Object) holder.get(LinkedServerModel.REMOTE_TOKEN));
+            if (!(body.get("to") instanceof String to) || !knownServer(to) || !(body.get("app") instanceof String app)
+                    || !AppMoveOrders.passable(from, to, app, String.valueOf(body.get("code")))) {
+                return refusal(words("git_connection_pass_unknown").withArg("code", String.valueOf(body.get("code")))
+                    .withArg("server", String.valueOf(told.get("server"))));
             }
             told.put("to", to);
+            told.put("app", app);
         }
         Row homeRow = homeRow(String.valueOf(body.get("code")), null);
+        Map<String, Object> heard;
         if (homeRow == null) {
-            return holders(told);
-        }
-        if (homeRow.get(LinkedServerModel.ID) == null) {
+            heard = holders(told);
+        } else if (homeRow.get(LinkedServerModel.ID) == null) {
             return Map.of("held", false);
+        } else {
+            LinkCalls.Answer said = LinkCalls.renewal(homeRow.get(LinkedServerModel.BASE_URL),
+                homeRow.get(LinkedServerModel.LINK_KEY), told);
+            if (!(said instanceof LinkCalls.Answered answered) || answered.status() != 200) {
+                return Map.of("held", false, UNHEARD_MARK, true);
+            }
+            heard = answered.body();
         }
-        LinkCalls.Answer said = LinkCalls.renewal(homeRow.get(LinkedServerModel.BASE_URL),
-            homeRow.get(LinkedServerModel.LINK_KEY), told);
-        return said instanceof LinkCalls.Answered answered && answered.status() == 200 ? answered.body()
-            : Map.of("held", false, UNHEARD_MARK, true);
+        if (op.equals(HOLDER_ADDED)) {
+            AppMoveOrders.passSpent(String.valueOf(told.get("token")), String.valueOf(told.get("to")),
+                String.valueOf(told.get("app")), String.valueOf(body.get("code")));
+        }
+        return heard;
     }
 
     /** @return whether the controller identity is this server's or one of a server it is linked to */
@@ -823,19 +848,19 @@ final class ConnectionHandOvers {
     static @NonNull Map<String, Object> renew(@NonNull Map<String, Object> order) {
         String code = String.valueOf(order.get("code"));
         Row stored = storedConnection(code);
-        if (stored == null) {
-            // No row here under its code: deleted here.
+        if (stored == null && RecordCodes.keyOfCode(GitProviderModel.MODEL_ID, code) != null) {
+            // Its code named a connection of this server, whose row is gone: deleted here. Who held it is gone with
+            // its row, so this is said to whoever asks; it tells only that the code once named one here.
             return Map.of("deleted", true);
         }
-        Row connection = GitProviderModel.held(stored) ? null : stored;
-        if (connection == null) {
-            // A copy held here is not this server's to answer for.
-            return refusal(words("git_connection_bring_unknown").withArg("code", code));
-        }
-        if (!holders(connection).contains(String.valueOf(order.get("token")))) {
+        // One answer for every server it was not handed to, whether the code names nothing here, a copy held here or
+        // a connection of this server: it tells nothing of where the code is or who holds it.
+        if (stored == null || GitProviderModel.held(stored)
+                || !holders(stored).contains(String.valueOf(order.get("token")))) {
             return refusal(words("git_connection_renew_not_holder").withArg("code", code)
                 .withArg("server", LinkedServers.ownName()));
         }
+        Row connection = stored;
         Map<String, Object> wire = MovedConnections.sealable(connection);
         if (wire != null && Objects.equals(wire.get("@version"), order.get("version"))) {
             return Map.of("current", true);
@@ -893,6 +918,7 @@ final class ConnectionHandOvers {
      * @return {@code handed}, or {@code refusal} when the holder did not take it
      */
     private static @NonNull Map<String, Object> handTo(@NonNull Row connection, @NonNull Map<String, Object> order) {
+        outsideTransactions();
         String code = String.valueOf(order.get("code"));
         String server = String.valueOf(order.get("server"));
         if (!(order.get("ticket") instanceof String ticket) || !(order.get("half") instanceof String half)
@@ -969,6 +995,47 @@ final class ConnectionHandOvers {
     private static @NonNull Microcopy words(@NonNull String key) {
         return HohenheimMicrocopy.VIOLATIONS.of(key);
     }
+
+    /**
+     * @throws IllegalStateException while this thread holds a transaction (Pace.heldClaim): a call to another server
+     *         never runs inside one, which would hold its rows and locks for as long as that server takes
+     */
+    private static void outsideTransactions() {
+        String claim = Pace.heldClaim();
+        if (claim != null) {
+            throw new IllegalStateException("A Git connection's hand-over calls another server while holding " + claim);
+        }
+    }
+
+    /**
+     * The master's side of a server leaving the cluster: tells every server it still manages that the server whose
+     * controller identity is {@code home} left, so each makes the copies it holds of that server's connections its
+     * own (MovedConnections.adoptHeld); the master's own copies became its own as the link ended. Asked after the
+     * link's removal committed; a server that does not hear it keeps its copies as they are, read-only, and they keep
+     * building.
+     *
+     * @return how many servers heard it
+     */
+    static int homeLeft(@NonNull String home) {
+        int heard = 0;
+        for (Row server : LinkedServers.all()) {
+            if (LinkedServers.roleOf(server) == LinkRole.MANAGES && !LinkedServers.stopsSending(server)
+                    && !home.equals(server.get(LinkedServerModel.REMOTE_TOKEN))) {
+                LinkCalls.Answer said = LinkCalls.renewal(server.get(LinkedServerModel.BASE_URL),
+                    server.get(LinkedServerModel.LINK_KEY), Map.of("op", HOME_LEFT, "home", home));
+                if (said instanceof LinkCalls.Answered answered && answered.status() == 200) {
+                    heard++;
+                } else {
+                    Blast.log("GIT:", server.get(LinkedServerModel.NAME), "did not hear that a home left the cluster;"
+                        + " its copies stay read-only and keep building");
+                }
+            }
+        }
+        return heard;
+    }
+
+    /** The op of a master telling a server it manages that a home of connections left the cluster. */
+    static final String HOME_LEFT = "home_left";
 
     private static @NonNull Map<String, Object> refusal(@NonNull Microcopy words) {
         Map<String, Object> answer = new LinkedHashMap<>();

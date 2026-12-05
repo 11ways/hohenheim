@@ -188,6 +188,9 @@ public final class ClusterHandlers {
                 ConnectionHandOvers.renewSoon();
                 return new JsonResult<>(Map.of("checking", true));
             }
+            if (ConnectionHandOvers.HOME_LEFT.equals(body.get("op")) && body.get("home") instanceof String home) {
+                return new JsonResult<>(Map.of("adopted", MovedConnections.adoptHeld(home)));
+            }
             return new JsonResult<>(ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.GIT_CONNECTION_COPIES,
                 () -> ConnectionHandOvers.holdersOp(body.get("op")) ? ConnectionHandOvers.holders(body)
                     : ConnectionHandOvers.renew(body)));

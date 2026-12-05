@@ -676,7 +676,8 @@ final class MovingApps {
      * What a build of the live app of that name clones with here: the connection its settings name, opened as a build
      * opens it (GitProviders.access), and the sha256 of the key that clone would use; the key itself never leaves.
      *
-     * @return "git-access" and the sha256, or "git-access refused" and the reason
+     * @return "git-access" and the sha256, or "git-access refused" and the refusal's words in English (another
+     *         failure's class)
      */
     static @NonNull String gitAccess(@NonNull String name) {
         Row app = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.NAME.eq(name)).first();
@@ -688,6 +689,8 @@ final class MovingApps {
             Path key = Path.of(command.substring(command.indexOf("-i '") + 4, command.indexOf("' ",
                 command.indexOf("-i '"))));
             return "git-access " + SecureTokens.sha256Hex(Files.readString(key));
+        } catch (Violations refused) {
+            return "git-access refused " + english(refused.all().getFirst().message());
         } catch (IOException | RuntimeException refused) {
             return "git-access refused " + refused.getClass().getSimpleName();
         }

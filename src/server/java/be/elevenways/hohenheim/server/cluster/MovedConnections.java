@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.auth.OperatorTrustedWrites;
 import be.elevenways.hohenheim.server.instance.MoveWork;
 import be.elevenways.hohenheim.server.source.GitProviders;
+import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.typed.Tree;
 import be.elevenways.zenit.common.Zenit;
@@ -341,11 +342,11 @@ final class MovedConnections {
     }
 
     /**
-     * Tells the homes of the connections the app {@code appId}, which landed on another server, builds from that the
-     * server it went to (InstanceModel.MOVE_TO, kept on the record in the trash) holds them now, so they renew it
-     * there too; a home that does not hear it keeps that server out of its held_by.
+     * Tells the homes of the connections the app {@code appId} (code {@code appCode}), which landed on another server,
+     * builds from that the server it went to (InstanceModel.MOVE_TO, kept on the record in the trash) holds them now,
+     * so they renew it there too; told again until each home heard it (ConnectionHandOvers.passed).
      */
-    static void passedOn(int appId) {
+    static void passedOn(int appId, @NonNull String appCode) {
         Row app = ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.GIT_CONNECTION_COPIES, () ->
             Models.get(InstanceModel.class).find().withTrashed().noCache().where(InstanceModel.ID.eq(appId)).first());
         Object to = app == null ? null : app.get(InstanceModel.MOVE_TO);
@@ -357,18 +358,20 @@ final class MovedConnections {
         List<String> codes = List.copyOf(GitProviderModel.CODE.keptFor(model, model.getResolvedDatasource(),
             named.stream().map(String::valueOf).toList()).values());
         if (!codes.isEmpty()) {
-            ConnectionHandOvers.passed(codes, String.valueOf(to));
+            ConnectionHandOvers.passed(codes, String.valueOf(to), appCode);
         }
     }
 
     /**
      * Makes every copy this server holds of a connection whose home is {@code home} (any home, for null) this server's
-     * own: its link to that home ended, so its apps keep building from what it holds.
+     * own: its link to that home ended, or its master said that home left the cluster, so its apps keep building
+     * from what it holds and its operator may change it from now on.
      *
      * @param home the controller identity of the server whose link ended; null when this server's master left
+     * @return how many copies became this server's own
      */
-    static void adoptHeld(@Nullable String home) {
-        ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.GIT_CONNECTION_COPIES, () -> {
+    static int adoptHeld(@Nullable String home) {
+        int adopted = ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.GIT_CONNECTION_COPIES, () -> {
             var held = Models.get(GitProviderModel.class).find().where(GitProviderModel.HOME_TOKEN.isNotNull());
             if (home != null) {
                 held = held.and(GitProviderModel.HOME_TOKEN.eq(home));
@@ -377,6 +380,10 @@ final class MovedConnections {
                 .assign(GitProviderModel.HOME_NAME, (Object) null)
                 .assign(GitProviderModel.HOME_VERSION, (Object) null).updateAll();
         });
+        if (adopted > 0) {
+            Blast.log("GIT:", adopted, "copies of connections whose home left are this server's own now");
+        }
+        return adopted;
     }
 
     private static void remove(@NonNull List<Integer> ids) {

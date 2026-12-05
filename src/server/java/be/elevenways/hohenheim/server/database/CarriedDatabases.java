@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.database;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
+import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.DeployTrigger;
@@ -13,6 +14,7 @@ import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.auth.TenantWrites;
 import be.elevenways.hohenheim.server.backup.BackupArchive;
 import be.elevenways.hohenheim.server.backup.BackupManifest;
+import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.protoblast.common.Blast;
@@ -137,6 +139,8 @@ public final class CarriedDatabases {
         wire.put("memory_mb", database.get(DatabaseModel.MEMORY_LIMIT_MB));
         wire.put("cpus", database.get(DatabaseModel.CPU_LIMIT));
         wire.put("env_prefix", envPrefix);
+        // Its backup target travels by its name, which the other server must hold (refused at its ticket if not).
+        wire.put("backup_target", BackupTargetModel.nameOf(database.get(DatabaseModel.BACKUP_TARGET_ID)));
         return wire;
     }
 
@@ -686,6 +690,17 @@ public final class CarriedDatabases {
             id[0] = row.get(DatabaseModel.ID);
             if (carried.code() != null) {
                 DatabaseModel.CODE.adopt(model, String.valueOf(id[0]), carried.code());
+            }
+            Object target = carried.wire().get("backup_target");
+            if (target != null) {
+                Integer targetId = BackupTargetModel.idNamed(target);
+                if (targetId == null) {
+                    throw Violations.ofForm(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_backup_target_missing")
+                        .withArg("name", carried.name()).withArg("target", String.valueOf(target))
+                        .withArg("server", LinkedServers.ownName()));
+                }
+                model.find().where(DatabaseModel.ID.eq(id[0])).assign(DatabaseModel.BACKUP_TARGET_ID, targetId)
+                    .updateAll();
             }
             InstanceDatabaseModel links = Models.get(InstanceDatabaseModel.class);
             Row link = links.createEmptyRow();

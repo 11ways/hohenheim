@@ -227,7 +227,9 @@ as its home holds it.
 
 When a link ends, the copies a server holds of connections whose home it no longer reaches become its own: a
 managed server leaving its master keeps every copy, and a master forgetting a managed server keeps its copies of
-that server's connections.
+that server's connections and, once the removal committed, tells every other server it manages that this home left
+(`home_left`), so their copies become their own too: they keep building, and their operators may change them. A
+server that does not hear it keeps its copies read-only, still building.
 
 A connection is given to an app on any server in one call or one write: `app_static_site_set code=AP12
 git_connection=G5` names the app and its connection, and the connection's code decides nothing of where the call
@@ -269,7 +271,13 @@ changed reach or grant is handed over again whole the same sealed way, to a hold
 connection deleted at its home is answered as deleted: the copy's secrets are wiped, `home_deleted_at` is set, its
 app's source pick says "Git connection deploy (G5) was deleted on Kuifje, so nothing builds from it here any more;
 give this app another connection" and every build refuses in those words. A move passing a connection on tells its
-home which server holds it now. The master's Git connections list and record page say where each of its own
+home which server holds it now; the master lets that through only for a move it ticketed, of that app from that
+server to that one, once per connection (`AppMoveOrders.passable`): anything else is refused ("Haddock passed Git
+connection G5 on in no move this master ordered, so its home was not told"). A home answers a renewal asked by a
+server it did not hand the connection to in one sentence, whether the code names nothing there, a copy or one of its
+own; "deleted" is said of a code that named one of its own whose row is gone, since who held it went with the row.
+No call to another server runs while a database transaction is open (the hand-over refuses one). The master's
+Git connections list and record page say where each of its own
 connections is used ("Used on: Merlina, Feeny"): from what each server SAYS it holds, the state kind
 `hohenheim:git_connection_held` (`GitConnectionHolds`: the code and version of every copy it holds), never from the
 home's `held_by`, which is only the list of servers a renewal may be handed to. A managed server hears no other
@@ -282,6 +290,14 @@ went, a template deleted). A home (or the master between) that does not hear suc
 is told again at a later minute check (from one minute, doubling to half an hour) until it hears it; a copy held there
 again first drops the let-go not yet heard. The words waiting to be told again live in the holder's process: a
 restart before the home heard one leaves its name in `held_by`, never in "Used on".
+
+A move between servers takes along the app's folders, settings, variables, files, sites, addresses, certificates,
+databases and Git connections. What it does not take along refuses it in words before anything of the app stops,
+naming the thing and what to do (`MoveLosses`): an environment grouping, being made by another record here, schedules,
+build hooks, running previews, and its sites' redirects and protected paths. The backup target of the app and of
+each database it takes along travels by its name; the server it goes to refuses at its ticket, still before anything
+stops, when it holds no target of that name. A template link binds to one server's catalog, so it is dropped by
+design and the run's outcome says so ("... runs without one").
 
 ## What the master is told of how things are doing
 

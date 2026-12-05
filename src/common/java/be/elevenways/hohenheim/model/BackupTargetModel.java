@@ -177,6 +177,22 @@ public class BackupTargetModel extends Model {
     }
 
     /**
+     * @return the name of the target {@code id}, null for none or one gone: a target is named by its name between
+     *         servers, ids never travel
+     */
+    public static @Nullable String nameOf(@Nullable Integer id) {
+        Row row = id == null ? null : Models.get(BackupTargetModel.class).findById(id);
+        return row == null ? null : row.get(NAME);
+    }
+
+    /** @return the id of the target here of that name, null for no name or no such target here */
+    public static @Nullable Integer idNamed(@Nullable Object name) {
+        Row row = name instanceof String text ? Models.get(BackupTargetModel.class).find().where(NAME.eq(text))
+            .first() : null;
+        return row == null ? null : row.get(ID);
+    }
+
+    /**
      * Refuse deleting a target that backup rows still point at, that a LIVE instance declares
      * as its destination, or that the control-plane backup setting names; once the refusal
      * passed, detach the trashed instances and FAILED backups that still point at it.
