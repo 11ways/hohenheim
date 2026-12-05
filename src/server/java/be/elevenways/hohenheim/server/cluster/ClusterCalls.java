@@ -185,8 +185,9 @@ final class ClusterCalls implements PeerCalls.Carrier {
             return refused(why, why == CarriedCallRefusal.GONE ? "" : name);
         }
         // A person's order is never refused on a stale mark: a change asked of a server marked silent asks it once now.
-        // A read keeps answering from what this server remembers at once, as long as the mark lasts.
-        if (call.writes() || call.prompt()) {
+        // A read keeps answering from what this server remembers at once, as long as the mark lasts, and a prompt call
+        // (a live view's open) is no order: refused below before anything is sent (LinkedServersJourneyTest step 12).
+        if (call.writes()) {
             server = LinkedServers.askedIfSilent(server);
         }
         Principal person = caller.principal();

@@ -258,12 +258,12 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
     void theHostAndAuthProviderDeletesReadOncePerPage() {
         List<Runnable> cleanup = new ArrayList<>();
         try {
-            Map<String, Integer> serverReads = Map.of("stacks", 1, "managed_databases", 1, "database_engines", 1,
-                "instances", 2, "port_allocations", 1);
+            Map<String, Integer> serverReads = Map.of("stacks", 1, "managed_databases", 2, "database_engines", 1,
+                "instances", 3, "port_allocations", 1);
             String[] serverTables = serverReads.keySet().toArray(String[]::new);
 
-            // 1. One remote host carrying one stack: dead, one grouped count per referencing table plus the
-            //    migration read.
+            // 1. One remote host carrying one stack: dead, one grouped count per referencing table, the migration
+            //    read and the one read each of the apps and databases the trash keeps there (HostModel.keptAmong).
             List<Row> servers = new ArrayList<>();
             servers.add(server(cleanup, "host0", 1));
             Measured one = measure(HostParts.DELETE, Models.get(HostModel.class), HostModel.ID, servers,
@@ -437,7 +437,7 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
                 SiteDomainModel.HOSTNAME.getName(), PREFIX + "covered.example.test",
                 SiteDomainModel.MATCH_TYPE.getName(), SiteDomainModel.MATCH_EXACT,
                 SiteDomainModel.FORCE_SSL.getName(), false));
-            Row covering = row(cleanup, Models.get(CertificateModel.class), Map.of(CertificateModel.NICE_NAME.getName(),
+            row(cleanup, Models.get(CertificateModel.class), Map.of(CertificateModel.NICE_NAME.getName(),
                 PREFIX + "covering", CertificateModel.PROVIDER.getName(), CertificateModel.PROVIDER_CUSTOM,
                 CertificateModel.STATUS.getName(), CertificateModel.STATUS_ACTIVE,
                 CertificateModel.DOMAIN_NAMES_TEXT.getName(), PREFIX + "covered.example.test"));
@@ -457,7 +457,9 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
 
             // 3c. The domains list's HTTPS cells: the sites, the working names and the certificate rows are read once
             //     for the page, for one row as for six; a forced uncovered name is broken, an unforced one says
-            //     another server holds its certificate, and the covered one works and links its certificate.
+            //     another server holds its certificate, and the covered one works, naming no certificate: its name
+            //     and link are the Apps list's (step 1 of theCertificateAndEngineCellsReadOncePerPage), never this
+            //     list's (board FO147 screen 1).
             Map<String, Integer> cellReads = Map.of("sites", 1, "certificates", 2);
             assertThat(cells(HohenheimSlugs.DOMAINS, "certificate", certifiable.subList(0, 1), "sites",
                 "certificates").statements()).as("step 3c: one domain row").isEqualTo(cellReads);
@@ -473,10 +475,8 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
                 .extracting(Microcopy::key)
                 .isEqualTo(HohenheimMicrocopy.SITE_DOMAINS.of("https_uncovered_excluded").key());
             StateLineCell coveredCell = (StateLineCell) https.cells().get(5);
-            assertThat(coveredCell.link()).as("step 3c: the covered name names its certificate")
-                .isEqualTo(PREFIX + "covering");
-            assertThat(coveredCell.url()).as("step 3c: and links it")
-                .endsWith("/" + HohenheimSlugs.CERTIFICATES + "/" + covering.get(CertificateModel.ID));
+            assertThat(coveredCell.link()).as("step 3c: the covered name names no certificate here").isNull();
+            assertThat(coveredCell.url()).as("step 3c: and links none").isNull();
 
             // 4. Instances, one then four, the first with an install medium in its drive: one read of their drives
             //    for Detach install media, which shows on that one only.

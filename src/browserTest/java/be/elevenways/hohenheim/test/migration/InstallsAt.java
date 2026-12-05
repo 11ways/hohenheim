@@ -24,6 +24,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 /**
  * Builds the database an install that applied Hohenheim's migrations only up to one version is in.
@@ -87,19 +88,23 @@ public final class InstallsAt {
      * {@code lastKept} matches is applied as the executor applies a migration's (MigrationBuilder.applyTo's
      * posture), and its ledger row carries the checksum that install recorded. The prefix's own digest must BE that
      * checksum (the digest of its canonical text, MigrationChecksum's form for a body without a function default),
-     * so the database is exactly the one the earlier body left, never an approximation.
+     * so the database is exactly the one the earlier body left, never an approximation. An operation of that prefix
+     * edited since (a column widened, which the open migration's reconcile applies) is put back as it shipped by
+     * {@code shipped}, which answers every other operation unchanged.
      *
+     * @param shipped          an operation of today's prefix as the earlier body had it
      * @param recordedChecksum the checksum the earlier body's installs recorded, as its build's pin names it
      * @throws IllegalStateException when the prefix is not that body
      */
     public static void migrateWithEarlierBody(@NonNull Path file, @NonNull Migration open,
                                               @NonNull Predicate<MigrationOperation> lastKept,
+                                              @NonNull UnaryOperator<MigrationOperation> shipped,
                                               @NonNull String recordedChecksum) {
         MigrationBuilder body = new MigrationBuilder();
         open.up(body);
         List<MigrationOperation> kept = new ArrayList<>();
         for (MigrationOperation operation : body.getOperations()) {
-            kept.add(operation);
+            kept.add(shipped.apply(operation));
             if (lastKept.test(operation)) {
                 break;
             }

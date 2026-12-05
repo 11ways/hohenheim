@@ -142,7 +142,8 @@ class DomainsListJourneyTest extends HohenheimTestBase {
 
             // 4. The HTTPS cell says why a name does not work: forced without a working certificate, and, for a name
             //    another server holds the certificate for (no "Get a certificate" there), that Let's Encrypt is told
-            //    never to ask. The badge is the word, never the certificate's name, which links on its own line.
+            //    never to ask. A working name says the word alone: the certificate's name and link are the Apps
+            //    list's and the address's own page's, never this list's (board FO147 screen 1).
             assertThat(DomainParts.httpsDetail(awayRow, CertCoverage.ERROR, null).key())
                 .as("step 4: a forced name without a certificate").isEqualTo("https_forced_uncovered");
             assertThat(DomainParts.httpsDetail(excluded, CertCoverage.ERROR, null).key())
@@ -154,8 +155,8 @@ class DomainsListJourneyTest extends HohenheimTestBase {
             assertThat(html).as("step 4: the reason renders beside the broken badge")
                 .contains("HTTPS is forced, but no working certificate covers this name");
             assertThat(html).as("step 4: the covered name's badge is the word").contains(">Works<");
-            assertThat(html).as("step 4: and its certificate links on its own line")
-                .contains("data-state-link").contains("Covered " + suffix);
+            assertThat(html).as("step 4: and names no certificate of its own").doesNotContain("data-state-link")
+                .doesNotContain("Covered " + suffix);
 
             // 5. The Domains area heads its tabs with its own name, the page's one heading (the cluster landing draws
             //    no member h1), and its fourth tab reads Released addresses.

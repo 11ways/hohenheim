@@ -421,6 +421,35 @@ public final class InstanceKinds {
     }
 
     /**
+     * {@link #offers} for many records at once, the hosts of this server's records read in one statement: what an
+     * operation's applicability asks of every app a list or a linked server's offers to its master judge.
+     *
+     * AIDEV-NOTE: outside a request {@link #hostRuntimeOf} has no request memo and reads the host of each record on
+     * its own (two statements per app on a linked server telling its master its offers, LinkedServersJourneyTest
+     * step 11d); a record whose host this read did not see is still read on its own.
+     *
+     * @return per record, in order, whether its driver offers {@code lane}
+     */
+    public static @NonNull List<Boolean> offering(@NonNull List<? extends Row> instances, @NonNull WorkloadLane lane) {
+        List<Integer> stored = new ArrayList<>();
+        for (Row instance : instances) {
+            if (!(instance instanceof HeldRow)) {
+                stored.add(instance.get(InstanceModel.HOST_ID));
+            }
+        }
+        Map<Integer, Row> hosts = HostModel.hostsByStoredId(stored);
+        List<Boolean> offered = new ArrayList<>();
+        for (Row instance : instances) {
+            InstanceKindHandler handler = handlerOf(instance);
+            Integer hostId = instance.get(InstanceModel.HOST_ID);
+            Row host = instance instanceof HeldRow ? null : hosts.get(hostId);
+            String runtime = host != null ? HostModel.runtimeOf(host) : hostRuntimeOf(instance);
+            offered.add(handler != null && lane.offeredBy(handler.driverOn(runtime)));
+        }
+        return offered;
+    }
+
+    /**
      * The kinds a stored record may be changed to: the ones its host's runtime runs, and, once a workload exists, only
      * those its driver can converge that workload into (the same isolation: a container never becomes a virtual
      * machine or back, which the Incus driver refuses by name at deploy). Its own kind is always among them.

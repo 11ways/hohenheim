@@ -215,8 +215,8 @@ class DomainEditTest extends HohenheimTestBase {
         assertThat(html).as("step 1: the old catch-all Advanced section is gone")
             .doesNotContain("data-section=\"advanced\"");
 
-        // 2. The heading's lead names the app this address serves.
-        assertThat(html).as("step 2: the lead names the app").contains("Address of " + f.siteName());
+        // 2. The heading's lead names the app this address serves, in a sentence (board FO147 screen 4).
+        assertThat(html).as("step 2: the lead names the app").contains("Serves " + f.siteName() + ".");
     }
 
     @Test

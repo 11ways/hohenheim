@@ -354,8 +354,9 @@ class AppsListJourneyTest extends HohenheimHttpTestBase {
                 .contains("data-cms-health=\"broken\"").contains("Not working");
 
             // 12. A certificate's expiry reads the same everywhere, in whole days (the dashboard's and the lists'
-            //     "in 35 days", never "a month and 5 days from now"): an address's HTTPS cell, the Addresses list,
-            //     the Certificates list.
+            //     "in 35 days", never "a month and 5 days from now"): an address's HTTPS cell, the Certificates list,
+            //     and the Addresses list once it ends within the expiry alert's days (a working one ending later says
+            //     the word alone there, board FO147 screen 1).
             Row certified = site(cleanup, "certified", "hohenheim:static", Map.of("root_path", "/tmp"), null);
             domain(certified, "certified.apps-journey.test", false);
             CertificateModel certificates = Models.get(CertificateModel.class);
@@ -373,8 +374,13 @@ class AppsListJourneyTest extends HohenheimHttpTestBase {
             assertThat(say(CertificateParts.stateCell(certificates.findById(certificate.get(CertificateModel.ID)))
                 .detail())).as("step 12: the Certificates list says the same").isEqualTo("Expires in 35 days");
             assertThat(adminGet("/admin/domains?text=certified.apps-journey").body())
-                .as("step 12: the Addresses list draws it, never the browser's relative time")
-                .contains("Expires in 35 days").doesNotContain("pl-relative-time");
+                .as("step 12: the Addresses list says a working one ending later as working, no ending")
+                .contains("data-state=\"" + CertCoverage.ACTIVE.token() + "\"").doesNotContain("Expires in 35 days");
+            certificate.set(CertificateModel.EXPIRES_ON, Now.instant().plus(Duration.ofDays(9)).plus(Duration.ofHours(1)));
+            certificates.save(certificate);
+            assertThat(adminGet("/admin/domains?text=certified.apps-journey").body())
+                .as("step 12: and one ending within the alert's days by when it ends, never the browser's relative time")
+                .contains("Expires in 9 days").doesNotContain("pl-relative-time");
             assertThat(say(CertificateExpiry.of(Now.instant().plus(Duration.ofHours(25)))))
                 .as("step 12: one day").isEqualTo("Expires in 1 day");
             assertThat(say(CertificateExpiry.of(Now.instant().plus(Duration.ofHours(2)))))

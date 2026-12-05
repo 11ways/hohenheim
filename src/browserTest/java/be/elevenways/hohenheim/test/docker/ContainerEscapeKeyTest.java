@@ -103,6 +103,7 @@ class ContainerEscapeKeyTest {
         hostConfig.put("Memory", 512L * 1024 * 1024);
         hostConfig.put("MemoryReservation", 256L * 1024 * 1024);
         hostConfig.put("NanoCpus", 1_500_000_000L);
+        hostConfig.put("MemorySwap", 640L * 1024 * 1024);
         legitimate.put("HostConfig", hostConfig);
         assertThat(hostConfig.keySet())
             .as("step 3: and this spec really does exercise EVERY permitted key")
@@ -116,6 +117,7 @@ class ContainerEscapeKeyTest {
             .contains("\"Memory\":536870912")
             .contains("\"MemoryReservation\":268435456")
             .contains("\"NanoCpus\":1500000000")
+            .contains("\"MemorySwap\":671088640")
             .contains("8081");
 
         // 4. READ-ONLY ROOTFS, the recorded decision. The hardening rule offers it "where

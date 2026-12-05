@@ -111,8 +111,15 @@ class NftHelperConfinementTest {
         assertThat(result.exitCode()).as(step + " is not refused").isNotIn(REFUSED, 64);
     }
 
+    /**
+     * Runs the helper as PID 1 of a pid and mount namespace of the test's own (an unprivileged user namespace), the
+     * machine it stands on: its start leaves a caller's mount namespace for PID 1's (install-host.sh), and the test JVM
+     * may itself run in one apart from the machine's, where that start refuses before any verb (install-host.test.sh
+     * 2g proves the start itself).
+     */
     private static NftRunner.Result run(Path helper, String stdin, String... args) {
-        List<String> argv = new ArrayList<>(List.of("bash", helper.toString()));
+        List<String> argv = new ArrayList<>(List.of("unshare", "--user", "--map-root-user", "--pid", "--fork",
+            "--mount", "--mount-proc", "bash", helper.toString()));
         argv.addAll(List.of(args));
         return NftRunner.Result.of(argv, stdin, 20);
     }

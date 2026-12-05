@@ -23,6 +23,8 @@ control CREATE%20registry_host at=3 kind=zenitforms:control/string input=text re
 control CREATE%20registry_user at=4 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20registry_password at=5 kind=zenitforms:control/string input=secret required=false readonly=false options= binding=
 control CREATE%20description at=6 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
+control CREATE%20start_order at=7 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20start_wait_seconds at=8 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
 
 case admin.stacks.tenant admin stacks tenant v2
 admission - verdict=zenit:forbidden
@@ -109,6 +111,8 @@ control CREATE%20registry_host at=3 kind=zenitforms:control/string input=text re
 control CREATE%20registry_user at=4 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20registry_password at=5 kind=zenitforms:control/string input=secret required=false readonly=false options= binding=
 control CREATE%20description at=6 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
+control CREATE%20start_order at=7 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20start_wait_seconds at=8 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
 control EDIT%20name at=0 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
 control EDIT%20enabled at=1 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
 control EDIT%20server_id at=2 kind=zenitforms:form/relation-pick input=number required=false readonly=false options= binding=source:hohenheim.server,rules:,siblings:,resolver:,clearable:true,creatable:false
@@ -116,6 +120,8 @@ control EDIT%20registry_host at=3 kind=zenitforms:control/string input=text requ
 control EDIT%20registry_user at=4 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20registry_password at=5 kind=zenitforms:control/string input=secret required=false readonly=false options= binding=
 control EDIT%20description at=6 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
+control EDIT%20start_order at=7 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control EDIT%20start_wait_seconds at=8 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
 
 case admin.stacks.operator.inactive admin stacks operator v2
 admission - verdict=admitted
@@ -150,6 +156,8 @@ control CREATE%20registry_host at=3 kind=zenitforms:control/string input=text re
 control CREATE%20registry_user at=4 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20registry_password at=5 kind=zenitforms:control/string input=secret required=false readonly=false options= binding=
 control CREATE%20description at=6 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
+control CREATE%20start_order at=7 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20start_wait_seconds at=8 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
 control EDIT%20name at=0 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
 control EDIT%20enabled at=1 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
 control EDIT%20server_id at=2 kind=zenitforms:form/relation-pick input=number required=false readonly=false options= binding=source:hohenheim.server,rules:,siblings:,resolver:,clearable:true,creatable:false
@@ -157,6 +165,8 @@ control EDIT%20registry_host at=3 kind=zenitforms:control/string input=text requ
 control EDIT%20registry_user at=4 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20registry_password at=5 kind=zenitforms:control/string input=secret required=false readonly=false options= binding=
 control EDIT%20description at=6 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
+control EDIT%20start_order at=7 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control EDIT%20start_wait_seconds at=8 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
 
 case admin.stack-services.operator.service admin stack-services operator v2
 admission - verdict=admitted

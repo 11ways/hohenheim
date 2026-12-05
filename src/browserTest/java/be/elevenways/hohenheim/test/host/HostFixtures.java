@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.server.host.BtrfsVolumeKind;
 import be.elevenways.hohenheim.server.host.XfsProjectQuotaKind;
 import be.elevenways.hohenheim.server.host.ZfsVolumeKind;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.StorageAreaModel;
 import be.elevenways.hohenheim.model.HostTrustSlot;
 import be.elevenways.hohenheim.server.host.HostPins;
@@ -15,11 +16,13 @@ import be.elevenways.hohenheim.server.host.IncusPreflight;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.server.instance.InstancePurges;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.server.process.ProcessOutcome;
 import be.elevenways.protoblast.server.process.Subprocess;
 import be.elevenways.protoblast.server.process.Termination;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -27,6 +30,8 @@ import be.elevenways.zenit.common.security.Accountability;
 import be.elevenways.zenit.common.security.AccountabilityOrigin;
 import be.elevenways.zenit.common.security.CallerChannel;
 import be.elevenways.zenit.common.security.Principal;
+import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.OperationRequest;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.io.IOException;
@@ -49,6 +54,31 @@ import java.util.Map;
 public final class HostFixtures {
 
     private HostFixtures() {
+    }
+
+    /**
+     * Removes a fixture server as an operator frees one: every app of it the trash keeps is deleted for good first
+     * ({@link #purgeTrash}), then the server goes.
+     *
+     * AIDEV-NOTE: a server's removal is refused while its trash keeps apps there (server_keeps_trash, 81ad6a76d); a
+     * hard delete of the trashed rows skips what the purge removes first and fails on the rows still naming them.
+     */
+    public static void remove(int serverId) {
+        purgeTrash(serverId);
+        Models.get(HostModel.class).delete(serverId);
+    }
+
+    /**
+     * Deletes every app of the server the trash keeps for good, through the Trash's own verb as the operator: its
+     * folders, snapshots and every row naming it go with it.
+     */
+    public static void purgeTrash(int serverId) {
+        List<Row> kept = Models.get(InstanceModel.class).find().onlyTrashed().noCache()
+            .where(InstanceModel.HOST_ID.eq(serverId)).where(InstanceModel.GENERATED_BY.isNull()).all();
+        if (!kept.isEmpty()) {
+            OperationPipeline.invoke(OperationRequest.of(InstancePurges.PURGE_MANY, CmsPlacementSurface.ADMIN_ACTION)
+                .caller(TenantConduits.operator()).subjects(kept)).value();
+        }
     }
 
     /**

@@ -230,8 +230,9 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
             assertThat(main).as("step 6: the kept disk, volume, database and backup").contains("Volume uploads")
                 .contains("kuifje-api-db (").contains("Last one");
             //    Its tabs: the overview, the live Stats Kuifje streams, and the Volumes, Databases, Backups and
-            //    Provisioning Kuifje keeps of it; no tab that shows what only runs on Kuifje (deploys, console, files,
-            //    history).
+            //    Provisioning Kuifje keeps of it, and the Move tab, which says a move between Kuifje's hosts is made on
+            //    Kuifje's own panel and offers the move to another server (InstanceMigratePage.servesHeld); no tab that
+            //    shows what only runs on Kuifje (deploys, console, files, history).
             Object linked = page.locator("a[href*='" + heldWorkloadPage + "/page/']").evaluateAll(
                 "links => [...new Set(links.map(link => link.getAttribute('href').split('/page/')[1]"
                     + ".split(/[?#]/)[0]))]");
@@ -239,7 +240,7 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
             assertThat(((List<?>) linked).stream().map(String::valueOf).toList())
                 .as("step 6: the served tabs and no other").containsExactlyInAnyOrder(RecordOverview.SLUG,
                     HohenheimSlugs.Tab.STATS, HohenheimSlugs.Tab.VOLUMES, HohenheimSlugs.Tab.DATABASES,
-                    HohenheimSlugs.Tab.BACKUPS, HohenheimSlugs.Tab.PROVISIONING);
+                    HohenheimSlugs.Tab.BACKUPS, HohenheimSlugs.Tab.PROVISIONING, HohenheimSlugs.Tab.MIGRATE);
             shots("held-app-page");
             assertThat(page.navigate(baseUrl() + heldWorkloadPage + "/page/" + HohenheimSlugs.Tab.CONSOLE).status())
                 .as("step 6: a tab of what runs on Kuifje is not served").isEqualTo(404);

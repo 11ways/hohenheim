@@ -22,7 +22,6 @@ import be.elevenways.zenit.common.orm.datasource.Datasources;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
-import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.orm.seed.Seeds;
 import org.junit.jupiter.api.AfterAll;
@@ -84,8 +83,7 @@ class WordPressTemplateSeedTest extends HohenheimHttpTestBase {
                 }
             });
             // The apps this test left in the trash are deleted for good: the trash keeps the host until then.
-            HardDeletes.where(instances, Criteria.and(InstanceModel.HOST_ID.eq(hostId),
-                InstanceModel.GENERATED_BY.isNull(), InstanceModel.SOFT_DELETE.isTrashed()));
+            HostFixtures.purgeTrash(hostId);
             for (Row row : databases.find().where(DatabaseModel.HOST_ID.eq(hostId)).all()) {
                 HardDeletes.byId(databases, row.get(DatabaseModel.ID));
             }
@@ -96,7 +94,7 @@ class WordPressTemplateSeedTest extends HohenheimHttpTestBase {
             for (Row engine : engines.find().where(DatabaseEngineModel.HOST_ID.eq(hostId)).all()) {
                 engines.delete(engine.get(DatabaseEngineModel.ID));
             }
-            Models.get(HostModel.class).delete(hostId);
+            HostFixtures.remove(hostId);
         }
         Model templates = Models.get(InstanceTemplateModel.class);
         for (Row row : templates.find().where(InstanceTemplateModel.NAME.startsWith(PREFIX)).all()) {

@@ -26,6 +26,7 @@ import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violation;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.Applicability;
 import be.elevenways.zenit.server.operation.Authorizer;
 import be.elevenways.zenit.server.operation.InputScope;
 import be.elevenways.zenit.server.operation.OperationCall;
@@ -68,10 +69,18 @@ public final class InstanceBackupOperationHandlers {
         OperationHandlers.attach(InstanceBackupOperations.DELETE_BACKUP)
             .handle(InstanceBackupOperationHandlers::delete);
         // A machine whose driver copies at its daemon, and that is no generated row; the operator gate admits the rest.
+        // The lane each app's driver offers is asked for every judged app at once: their hosts are read in one go.
         OperationHandlers.attach(InstanceOperations.COPY).source(InstanceOperationHandlers.SUBJECTS)
-            .applies(instance -> InstanceOperationHandlers.authored(instance)
-                && InstanceKinds.offers(instance, WorkloadLane.MACHINE_COPY)
-                && !InstanceKinds.isReleaseManaged(instance.get(InstanceModel.KIND)))
+            .applies(Applicability.batch((instances, access, source) -> {
+                List<Boolean> copied = InstanceKinds.offering(instances, WorkloadLane.MACHINE_COPY);
+                List<Boolean> applies = new ArrayList<>();
+                for (int at = 0; at < instances.size(); at++) {
+                    Row instance = instances.get(at);
+                    applies.add(InstanceOperationHandlers.authored(instance) && copied.get(at)
+                        && !InstanceKinds.isReleaseManaged(instance.get(InstanceModel.KIND)));
+                }
+                return applies;
+            }))
             // An app it does not apply to is named and refused in words, never "nothing here is named" (R9).
             .notApplicable(InstanceBackupOperationHandlers::copyRefusal)
             .handle(call -> refusedInWords(() -> copy(call)));

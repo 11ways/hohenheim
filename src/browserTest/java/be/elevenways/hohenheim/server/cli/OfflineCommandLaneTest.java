@@ -24,8 +24,11 @@ import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Datasource;
 import be.elevenways.zenit.common.orm.datasource.Datasources;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.migration.ColumnDefinition;
 import be.elevenways.zenit.common.orm.migration.Migration;
+import be.elevenways.zenit.common.orm.migration.operation.CreateTableOperation;
 import be.elevenways.zenit.common.orm.migration.operation.DataOperation;
+import be.elevenways.zenit.common.orm.migration.operation.MigrationOperation;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.server.ServerZenitRuntime;
 import be.elevenways.zenit.server.cli.BuildInfoCommand;
@@ -372,17 +375,19 @@ class OfflineCommandLaneTest {
         Files.deleteIfExists(copy);
 
         // 6. A copy that ran an EARLIER body of the open migration takes today's: M023 as origin 4bea55d3 shipped it
-        //    (three blocks, the one Starfleet and Daystrom applied), built from today's operations and proven to BE
-        //    that body by its recorded checksum. Its drop of site_outages' site uniqueness and its optional site_id
-        //    already hold, so the rehearsal writes nothing for them; the disk pools' tables and the drives' pool
-        //    columns arrive; a closed outage row written since stays closed, as the replayed key step keys only an
-        //    open row without a key.
+        //    (three blocks, the one Starfleet and Daystrom applied), built from today's operations with server_drives'
+        //    wwn at the 64 characters it shipped with (f9e4d8336 widened it to 255), and proven to BE that body by its
+        //    recorded checksum. Its drop of site_outages' site uniqueness and its optional site_id already hold, so
+        //    the rehearsal writes nothing for them; the disk pools' tables and the drives' pool columns arrive; a
+        //    closed outage row written since stays closed, as the replayed key step keys only an open row without a
+        //    key.
         Migration open = own.stream().filter(migration -> migration.getVersion().equals(EARLIER_BODY_VERSION))
             .findFirst().orElseThrow();
         Path earlier = Files.createTempFile("hohenheim-earlier-body", ".db");
         Files.delete(earlier);
         InstallsAt.migrateWithEarlierBody(earlier, open, operation -> operation instanceof DataOperation data
-            && data.getDescription().equals("birth hohenheim:watched_thing generation"), EARLIER_BODY_CHECKSUM);
+            && data.getDescription().equals("birth hohenheim:watched_thing generation"),
+            OfflineCommandLaneTest::asShippedAt4bea55d3, EARLIER_BODY_CHECKSUM);
         update(earlier, "INSERT INTO site_outages (open_key, ended_at) VALUES (NULL, '2026-12-04 20:43:00')");
         List<String> outages = outageFacts(earlier);
         assertThat(scalar(earlier, "SELECT COUNT(*) FROM sqlite_master WHERE name = 'disk_pools'"))
@@ -405,6 +410,18 @@ class OfflineCommandLaneTest {
             + "' AND checksum = '" + MigrationChecksum.compute(open) + "'"))
             .as("step 6: the ledger carries today's body").isEqualTo(1);
         Files.deleteIfExists(earlier);
+    }
+
+    /** @return the operation as M023 shipped it at 4bea55d3: server_drives' wwn was 64 characters then */
+    private static MigrationOperation asShippedAt4bea55d3(MigrationOperation operation) {
+        if (!(operation instanceof CreateTableOperation created) || !created.getTableName().equals("server_drives")) {
+            return operation;
+        }
+        List<ColumnDefinition> columns = new ArrayList<>();
+        for (ColumnDefinition column : created.getColumns()) {
+            columns.add(column.getName().equals("wwn") ? column.toBuilder().maxLength(64).build() : column);
+        }
+        return new CreateTableOperation(created.getTableName(), columns);
     }
 
     /**
@@ -443,10 +460,7 @@ class OfflineCommandLaneTest {
      */
     @Test
     void theLocalHostIsCheckedFromTheCommandLineAndAdmittedOnlyWhenItsChecksPass() {
-        // Another journey of this class may have run the lane before, which closed the datasource it opened for good.
-        if (HohenheimDatabase.datasource().isClosed()) {
-            HohenheimDatabase.openDatasource();
-        }
+        liveDatasource();
         HostFixtures.LocalHostState before = HostFixtures.captureLocal();
         // A daemon that never answers: the required daemon check fails, as on a host without a container engine.
         DockerClient.overrideLocalTransportForTest(() -> new DockerTransport() {
@@ -500,6 +514,7 @@ class OfflineCommandLaneTest {
      */
     @Test
     void theLocalIncusCheckNeverSaysPassedWhileACheckWasNotAnswered() {
+        liveDatasource();
         IncusClient silent = new IncusClient(new IncusTransport() {
             @Override
             public Http11.Raw exchange(String method, String pathAndQuery, String jsonBody, long timeoutMs)
@@ -555,6 +570,13 @@ class OfflineCommandLaneTest {
         try {
             return offline(new String[] {CheckLocalHostCommand.FLAG}, out);
         } finally {
+            HohenheimDatabase.openDatasource();
+        }
+    }
+
+    /** Another journey of this class may have run the lane before, which closed the datasource it opened for good. */
+    private static void liveDatasource() {
+        if (HohenheimDatabase.datasource().isClosed()) {
             HohenheimDatabase.openDatasource();
         }
     }

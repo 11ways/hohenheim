@@ -807,12 +807,15 @@ class AdminPagesTest extends HohenheimTestBase {
         certModel.save(cert);
 
         try {
-            // Coverage column: the covered hostname links its cert, the bare one shows None.
+            // Coverage column: the covered hostname works, saying the word alone (the certificate's name and link are
+            // the Apps list's and the address's own page's, board FO147 screen 1); the bare one shows None.
             navigateToApp("/admin/sites/" + siteId + "/page/domains");
             waitForHydration();
-            assertThat(page.locator("[data-state='active'] a[href='/admin/certificates/"
-                + cert.get(CertificateModel.ID) + "']").count()).isEqualTo(1);
-            assertThat(page.locator("[data-state='none']").count()).isEqualTo(1);
+            assertThat(page.locator(".hh-state-line[data-state='active']").count()).as("the covered hostname works")
+                .isEqualTo(1);
+            assertThat(page.locator("a[href='/admin/certificates/" + cert.get(CertificateModel.ID) + "']").count())
+                .as("and the tab links no certificate").isZero();
+            assertThat(page.locator(".hh-state-line[data-state='none']").count()).isEqualTo(1);
 
             // The section's add link creates under this site, which the CREATE form preselects.
             assertThat(page.locator("[data-cms-child-create='domains']").getAttribute("href"))

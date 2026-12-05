@@ -916,7 +916,7 @@ class InstanceBackupsTest {
                 Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.RETENTION, 7);
                 service.destroy(nativeId);
                 service.destroy(instanceId);
-                Models.get(HostModel.class).delete(volumeHost);
+                HostFixtures.remove(volumeHost);
                 FakeHostVolumes.uninstall();
             }
         });
@@ -1006,7 +1006,7 @@ class InstanceBackupsTest {
                 Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.RETENTION, 7);
                 restored.forEach(service::destroy);
                 service.destroy(instanceId);
-                Models.get(HostModel.class).delete(spareId);
+                HostFixtures.remove(spareId);
             }
         });
     }
@@ -1147,7 +1147,7 @@ class InstanceBackupsTest {
                     Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.RETENTION, 7);
                     restored.forEach(service::destroy);
                     service.destroy(instanceId);
-                    Models.get(HostModel.class).delete(spareId);
+                    HostFixtures.remove(spareId);
                 }
             });
         } finally {
@@ -1403,7 +1403,7 @@ class InstanceBackupsTest {
                 Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.RETENTION, 7);
                 copies.forEach(service::destroy);
                 service.destroy(instanceId);
-                servers.forEach(id -> Models.get(HostModel.class).delete(id));
+                servers.forEach(HostFixtures::remove);
             }
         });
         }
@@ -1509,8 +1509,8 @@ class InstanceBackupsTest {
                     Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.RETENTION, 7);
                     restored.forEach(service::destroy);
                     service.destroy(instanceId);
-                    Models.get(HostModel.class).delete(holdingId);
-                    Models.get(HostModel.class).delete(lackingId);
+                    HostFixtures.remove(holdingId);
+                    HostFixtures.remove(lackingId);
                 }
             });
         }
@@ -1707,7 +1707,7 @@ class InstanceBackupsTest {
                     .forEach(row -> restored.add(row.get(InstanceModel.ID)));
                 restored.forEach(service::destroy);
                 service.destroy(instanceId);
-                Models.get(HostModel.class).delete(landingId);
+                HostFixtures.remove(landingId);
             }
         });
         }
