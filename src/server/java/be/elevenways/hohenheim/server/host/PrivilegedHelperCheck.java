@@ -132,21 +132,44 @@ public final class PrivilegedHelperCheck {
      * @return the words, null where the helper installs or the server keeps no check of one (a root shell)
      */
     public static @Nullable Microcopy installRefusal(@NonNull Row server) {
-        PreflightFinding finding = HostPreflight.storedFindingOf(server, NAME);
-        if (finding == null || HostPreflight.storedPassed(server, NAME)) {
+        Microcopy helper = HostPreflight.storedFinding(server, NAME);
+        if (helper == null || HostPreflight.storedPassed(server, NAME)) {
             return null;
         }
-        boolean installs = switch (finding) {
+        return installs(server, HostPreflight.storedFindingOf(server, NAME)) ? null
+            : HohenheimMicrocopy.HOST_PROGRAM.of("install_helper_unable")
+                .withArg("server", ServerPrograms.nameOf(server)).withArg("helper", helper);
+    }
+
+    /**
+     * Whether a helper whose stored check did not pass installs programs, by its finding; a finding this build does not
+     * know, or one no helper check stores, refuses (fails closed).
+     */
+    private static boolean installs(@NonNull Row server, @Nullable PreflightFinding finding) {
+        if (finding == null) {
+            return false;
+        }
+        return switch (finding) {
+            case HELPER_LEVEL, HELPER_UPDATE_AVAILABLE, HELPER_READS_OLDER -> true;
             case HELPER_MISSING, HELPER_UNGRANTED, HELPER_INSTALL_OLDER -> false;
-            case HELPER_OLDER -> {
+            // An older helper, or a level one installed without some of its areas, installs as its version allows.
+            case HELPER_OLDER, HELPER_WITHOUT_AREAS -> {
                 Integer installed = RawValues.parsedInt(HostPreflight.storedFindingArg(server, NAME, "installed"));
                 yield installed != null && installed >= PrivilegedHelper.Verb.PROGRAMS_INSTALL.since();
             }
-            default -> true;
+            case DAEMON_UNREACHABLE, DOCKER_REACHABLE, INCUS_REACHABLE, API_VERSION, API_VERSION_UNREADABLE,
+                 PROBE_IMAGE_UNOBTAINABLE, KERNEL_PROBE_EXEC_FAILED, KERNEL_PROBE_ANSWERED, PROBE_CONTAINER_FAILED,
+                 PROBE_INSTANCE_FAILED, PROBE_UNANSWERED, USERNS_UNREADABLE, USERNS_REMAPPED, USERNS_IDENTITY,
+                 USERNS_IDENTITY_INCUS, LSM_CONFINED, LSM_NONE, LSM_UNCONFINED, PIDS_DELEGATED, PIDS_NOT_DELEGATED,
+                 PIDS_LIMIT, SECCOMP_FILTERING, SECCOMP_OFF, NO_NEW_PRIVS_SET, NO_NEW_PRIVS_UNSET, NETWORK_ROOM,
+                 NETWORK_ROOM_LOW, NETWORK_EXHAUSTED, NFT_APPLIED, NFT_REFUSED, NFT_NOT_READ_BACK, NFT_PROBE_FAILED,
+                 KERNEL_LANE_NO_SSH, KERNEL_LANE_UNBUILDABLE, RESOURCES_MEASURED, RESOURCES_NO_MEMORY,
+                 RESOURCES_UNREADABLE, TRUSTED, NOT_TRUSTED, DRIVERS, DRIVERS_NO_LXC, STORAGE_POOLS,
+                 STORAGE_NONE_CREATED, STORAGE_UNLISTED, BRIDGE_PRESENT, BRIDGE_MISSING, NETWORKS_UNLISTED,
+                 ACL_ENFORCEABLE, ACL_NOT_READ_BACK, ACL_REFUSED, LAN_PARENT_ADMITTED, LAN_PARENT_ABSENT,
+                 LAN_PARENT_MANAGED, LAN_PARENT_UNSUPPORTED, LAN_PARENT_DOWN, LAN_PARENT_UNREADABLE,
+                 VOLUME_ACCOUNTING_ON, VOLUME_ACCOUNTING_OFF -> false;
         };
-        return installs ? null : HohenheimMicrocopy.HOST_PROGRAM.of("install_helper_unable")
-            .withArg("server", ServerPrograms.nameOf(server))
-            .withArg("helper", Objects.requireNonNull(HostPreflight.storedFinding(server, NAME)));
     }
 
     /** @return the command that brings this server's helper level, run on the controller's machine */

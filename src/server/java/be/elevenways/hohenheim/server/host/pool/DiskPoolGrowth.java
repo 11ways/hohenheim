@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.ServerProgram;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.cms.common.CmsMicrocopy;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.lease.Lease;
@@ -231,8 +232,9 @@ public final class DiskPoolGrowth {
             .withArg("drives", String.join(", ", asked.drives())).withArg("now", judged.usableNow())
             .withArg("usable", after.usableMib() * DiskPools.MIB).withArg("build", judged.build().size())
             .withArg("widen", judged.widen().size()).withArg("waiting", DiskPools.waitingWords(after));
-        return judged.shrinkBytes() <= 0 ? words : DiskPools.sentences(List.of(words,
-            DiskPools.words("pool_add_preview_shrink").withArg("bytes", judged.shrinkBytes())));
+        // The preview is whole sentences already, its last one the waiting space's: only the shrink is made one.
+        return judged.shrinkBytes() <= 0 ? words : CmsMicrocopy.sentences(List.of(words, DiskPools.sentences(List.of(
+            DiskPools.words("pool_add_preview_shrink").withArg("bytes", judged.shrinkBytes())))));
     }
 
     /**

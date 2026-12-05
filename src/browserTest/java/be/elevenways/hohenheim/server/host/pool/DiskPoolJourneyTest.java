@@ -565,7 +565,12 @@ class DiskPoolJourneyTest {
                 assertThat(Models.get(DiskPoolJournalModel.class).findByPoolId(pool.get(DiskPoolModel.ID)))
                     .as("step 5: no journal left").isNull();
 
-                // 6. Every part built: the next first move needs room the filesystem cannot give.
+                // 6. Every part built: the next first move needs room the filesystem gives back first, said as one
+                //    more sentence after the plan's last (never ".."); where it cannot give it, the growth is refused.
+                assertThat(said(growth.preview(server, new DiskPools.Request("tank", List.of("D7"), List.of()),
+                    machine))).as("step 6: the room given back, its own sentence").doesNotContain("..")
+                    .contains(". The filesystem first gives back ")
+                    .endsWith(" to make room for the first move, and takes it back at the end.");
                 machine.fsMin = 4294967296L;
                 assertThat(said(growth.preview(server, new DiskPools.Request("tank", List.of("D7"), List.of()),
                     machine))).as("step 6: short of room").startsWith("tank cannot grow: The first move needs ")
@@ -594,7 +599,8 @@ class DiskPoolJourneyTest {
      *    fail again and the reserve is used up, said once more by one alert. 6. Off again: its space comes back.
      *    7. On again over the five drives left, and D10 pulled: its rebuild onto the reserve starts. 8. D11 pulled
      *    during it: the next contact drops the rebuild where it stands, nothing more is started, no drive may fail
-     *    now (one alert at error level), and the reserve says it takes one failed drive only.
+     *    now (one alert at error level), and the reserve says it takes one failed drive only, with how many are gone.
+     *    9. D2 pulled too: the reserve says three drives are missing.
      */
     @Test
     void aSpareReserveRebuildsAFailedDriveByItself() {
@@ -690,8 +696,8 @@ class DiskPoolJourneyTest {
                 machine.pull("D11");
                 machine.calls.clear();
                 assertThat(said(pools.settle(server, machine).get(0))).as("step 8: dropped")
-                    .isEqualTo("The rebuild of tank onto its reserve stopped: a second drive is gone. What it made"
-                        + " anew stays; the rest waits for a person to replace a drive");
+                    .isEqualTo("The rebuild of tank onto its reserve stopped: 2 drives are gone. What it made anew"
+                        + " stays; the rest waits for a person to replace a drive");
                 pools.observe(server, machine);
                 assertThat(machine.calls).as("step 8: no part made anew after the second loss")
                     .noneSatisfy(call -> assertThat(call).matches("pool-part tank make .*"));
@@ -700,9 +706,16 @@ class DiskPoolJourneyTest {
                 assertThat(health(pool)).as("step 8: what the pool says")
                     .startsWith("unprotected No drive may fail now: do not pull any drive. ")
                     .contains("The drive D10 is missing").contains("The drive D11 is missing")
-                    .endsWith("The reserve takes one failed drive only: replace"
-                        + " one of the missing drives and the other is rebuilt onto the reserve by itself.");
+                    .endsWith("The reserve takes one failed drive only and 2 drives are missing: replace all of them"
+                        + " but one and the last is rebuilt onto the reserve by itself.");
                 assertThat(latch(server)).as("step 8: one alert at error level").isEqualTo("unprotected");
+
+                // 9. D2 pulled too: the reserve counts the three drives missing, never "the other".
+                machine.pull("D2");
+                pools.observe(server, machine);
+                assertThat(health(pool)).as("step 9: three missing")
+                    .contains("The reserve takes one failed drive only and 3 drives are missing: replace all of them"
+                        + " but one and the last is rebuilt onto the reserve by itself.");
             } finally {
                 HardDeletes.row(Models.get(HostModel.class), server);
             }
@@ -738,7 +751,7 @@ class DiskPoolJourneyTest {
         String token = now.get(DiskPoolModel.HEALTH);
         return token + " " + said(DiskPools.healthWords(
             be.elevenways.hohenheim.server.host.StorageHealth.ofToken(token), parts, drives, DiskPools.moreWords(now,
-                Models.get(DiskPoolJournalModel.class).findByPoolId(now.get(DiskPoolModel.ID)))));
+                Models.get(DiskPoolJournalModel.class).findByPoolId(now.get(DiskPoolModel.ID)), parts)));
     }
 
     /** @return each part's members as recorded now */

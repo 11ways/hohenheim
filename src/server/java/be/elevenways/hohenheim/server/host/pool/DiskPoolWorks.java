@@ -324,10 +324,18 @@ public final class DiskPoolWorks {
 
         /**
          * Joins back into the volume group every part a move emptied that was not made anew yet: dropped between its
-         * move and its remake, it would stay built and outside the pool's volume.
+         * move and its remake, it would stay built and outside the pool's volume. Says how many drives are gone: the
+         * failed one and every survivor the machine no longer holds.
          */
         @Override
         public @NonNull Microcopy dropped(@NonNull DiskPoolRun run) {
+            Collection<String> present = run.machine().disks().keySet();
+            int gone = 1;
+            for (String survivor : DiskPoolKinds.stringsOf(run.plan().get("survivors"))) {
+                if (!present.contains(survivor)) {
+                    gone++;
+                }
+            }
             for (Map<?, ?> part : DiskPoolKinds.widenedAll(run)) {
                 int number = ((Number) part.get("part")).intValue();
                 String was = String.valueOf(part.get("was_uuid"));
@@ -343,7 +351,7 @@ public final class DiskPoolWorks {
                     }
                 }
             }
-            return DiskPoolRun.words("pool_reserve_dropped").withArg("name", run.name());
+            return DiskPoolRun.words("pool_reserve_dropped").withArg("name", run.name()).withArg("gone", gone);
         }
     }
 

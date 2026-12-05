@@ -22,16 +22,20 @@ import be.elevenways.hohenheim.server.host.ServerProgramInstall;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.source.GitCheckout;
+import be.elevenways.hohenheim.server.task.ReapIncusControllers;
+import be.elevenways.hohenheim.server.task.ServerHeartbeats;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.instance.FakeIncusSocket;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.util.Uuids;
+import be.elevenways.protoblast.testsupport.thread.ThreadWaits;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
@@ -52,6 +56,8 @@ import be.elevenways.zenit.server.operation.OperationRun;
 import be.elevenways.zenit.server.operation.OperationRuns;
 import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.server.peer.PeerRecords;
+import be.elevenways.zenit.server.task.TaskRuntime;
+import be.elevenways.zenit.server.task.TaskService;
 import be.elevenways.zenit.test.support.CommittedWrites;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.zenit.test.support.ServedApp;
@@ -61,6 +67,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -70,6 +78,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -495,6 +505,15 @@ class ServerProgramsJourneyTest {
                         + " programs. " + helperSays);
                 assertThat(installs).as("step 15: the helper was never asked").isEmpty();
 
+                // 15b. (S3 point 4) The helper's stored check carries a finding this build does not know (a newer
+                //      Hohenheim's): Install what is missing is refused in its stored words, never offered.
+                HostPreflight.storeCheck(hosts.findById(localId), PrivilegedHelperCheck.NAME, new HostPreflight.Check(
+                    PrivilegedHelperCheck.NAME, HostPreflight.STATUS_WARN, false, "A finding of a newer Hohenheim"));
+                Microcopy unknown = PrivilegedHelperCheck.installRefusal(hosts.findById(localId));
+                assertThat(unknown).as("step 15b: refused").isNotNull();
+                assertThat(words(Objects.requireNonNull(unknown))).as("step 15b: in the stored words")
+                    .contains("A finding of a newer Hohenheim");
+
                 // 16. (H1 point 4) Nothing is missing and the helper is version 8, which does all this server's work
                 //     needs but not the drive reads of its heartbeat (9): the read says so, never "nothing this server
                 //     uses needs it". Brought level, the next read asks the heartbeat once, so the drive lines the old
@@ -528,6 +547,59 @@ class ServerProgramsJourneyTest {
                 assertThat(readAgain).as("step 16: its version rose, so the heartbeat is asked again")
                     .containsExactly(localId, localId);
                 HostPreflight.storeCheck(hosts.findById(localId), PrivilegedHelperCheck.NAME, null);
+
+                // 17. (S3 point 1) The Incus server's heartbeat reads it while swtpm is installed: its read of the
+                //     programs came first and is held there, the install finishes, and ten asks meet the run under
+                //     way. Once it ends, exactly one more run starts by itself, and the read says nothing is missing.
+                missing.clear();
+                missing.add("swtpm");
+                FakeIncusSocket incusDaemon = incusDaemon();
+                Row reached = hosts.findById(incusId);
+                reached.set(HostModel.INCUS_URL, incusDaemon.url());
+                hosts.save(reached);
+                AtomicInteger reads = new AtomicInteger();
+                CountDownLatch inRead = new CountDownLatch(1);
+                CountDownLatch release = new CountDownLatch(1);
+                HostShell held = (script, timeoutSeconds) -> {
+                    if (!script.contains(HostStorage.MARK)) {
+                        return new HostShell.Result(0, "");
+                    }
+                    String said = answer(missing);
+                    if (reads.incrementAndGet() == 1) {
+                        inRead.countDown();
+                        ThreadWaits.hold(release);
+                    }
+                    return new HostShell.Result(0, HostStorage.MARK + ServerProgramCheck.PART + "\n" + said + "\n"
+                        + HostStorage.STATUS + "0\n" + HostStorage.MARK + HostStorage.END + "\n");
+                };
+                HostShell.SHELLS.install(server -> server != null && Objects.equals(server.get(HostModel.ID), incusId)
+                    ? held : real.of(server));
+                TaskService tasks = TaskRuntime.start(APP.database());
+                try {
+                    // The runtime's stop below ends this opt-in with the rest of it.
+                    TaskRuntime.optIn(ReapIncusControllers.ID);
+                    assertThat(ServerHeartbeats.askNow(hosts.findById(incusId))).as("step 17: the heartbeat starts")
+                        .isTrue();
+                    ThreadWaits.await(inRead, Duration.ofSeconds(20), "step 17: the heartbeat reads the server");
+                    missing.clear();
+                    for (int ask = 1; ask <= 10; ask++) {
+                        assertThat(ServerHeartbeats.askNow(hosts.findById(incusId)))
+                            .as("step 17: ask %s is owed a reading", ask).isTrue();
+                    }
+                    release.countDown();
+                    assertThat(tasks.awaitIdle(Duration.ofSeconds(30))).as("step 17: the heartbeats settle").isTrue();
+                    assertThat(reads.get()).as("step 17: the held run and exactly one more").isEqualTo(2);
+                    assertThat(read(incusId)).as("step 17: the read says nothing is missing")
+                        .containsExactly("programs: no program it needs or the installer always brings is missing");
+                } finally {
+                    release.countDown();
+                    TaskRuntime.stop();
+                    try {
+                        incusDaemon.close();
+                    } catch (IOException unclosed) {
+                        throw new UncheckedIOException(unclosed);
+                    }
+                }
             } finally {
                 HostShell.SHELLS.restoreInstalled(shellsBefore);
                 if (linked != null) {
@@ -551,6 +623,15 @@ class ServerProgramsJourneyTest {
         });
     }
 
+
+    /** @return a fake Incus daemon on a unix socket of its own */
+    private static FakeIncusSocket incusDaemon() {
+        try {
+            return FakeIncusSocket.start();
+        } catch (IOException failed) {
+            throw new UncheckedIOException(failed);
+        }
+    }
     /** @return what the program check prints on a machine lacking {@code missing} and holding every other program */
     private static String answer(Set<String> missing) {
         StringBuilder printed = new StringBuilder();

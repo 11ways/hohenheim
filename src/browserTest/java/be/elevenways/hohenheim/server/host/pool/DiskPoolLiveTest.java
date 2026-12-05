@@ -793,8 +793,8 @@ class DiskPoolLiveTest {
                 shell.run("pvmove >/dev/null 2>&1; true", 300);
             }
             String seen = "\n" + report(server);
-            assertThat(last).as("step 2: dropped" + seen).isEqualTo("The rebuild of tank onto its reserve stopped: a"
-                + " second drive is gone. What it made anew stays; the rest waits for a person to replace a drive");
+            assertThat(last).as("step 2: dropped" + seen).isEqualTo("The rebuild of tank onto its reserve stopped: 2"
+                + " drives are gone. What it made anew stays; the rest waits for a person to replace a drive");
             PoolMachine machine = DiskPools.read(shell, "tank", arrays(server)).machine();
             assertThat(machine.groupFree()).as("step 2: every built part back in the volume group" + seen).isNotNull();
             machine.arrays().forEach((part, array) -> assertThat(array.pvSize()).as("step 2: part " + part
@@ -805,8 +805,8 @@ class DiskPoolLiveTest {
             assertThat(health(server)).as("step 3: no drive may fail" + seen)
                 .startsWith("unprotected No drive may fail now: do not pull any drive. ")
                 .contains("The drive " + serial("d1") + " ").contains("The drive " + serial("d2") + " ")
-                .endsWith("The reserve takes one failed drive only: replace one of the missing drives and the other is"
-                    + " rebuilt onto the reserve by itself.");
+                .endsWith("The reserve takes one failed drive only and 2 drives are missing: replace all of them but"
+                    + " one and the last is rebuilt onto the reserve by itself.");
             assertThat(latch(server)).as("step 3: at error level").isEqualTo("unprotected");
             requireFilm("a second drive lost during the reserve's rebuild");
         });
@@ -1615,9 +1615,10 @@ class DiskPoolLiveTest {
             drives.put(drive.get(HostDriveModel.IDENTITY), drive);
         }
         String token = pool.get(DiskPoolModel.HEALTH);
+        List<Row> parts = DiskPools.partsOf(pool);
         return token + " " + said(DiskPools.healthWords(be.elevenways.hohenheim.server.host.StorageHealth
-            .ofToken(token), DiskPools.partsOf(pool), drives, DiskPools.moreWords(pool,
-            Models.get(DiskPoolJournalModel.class).findByPoolId(pool.get(DiskPoolModel.ID)))));
+            .ofToken(token), parts, drives, DiskPools.moreWords(pool,
+            Models.get(DiskPoolJournalModel.class).findByPoolId(pool.get(DiskPoolModel.ID)), parts)));
     }
 
     private static @Nullable String healthToken(@NonNull Row server) {

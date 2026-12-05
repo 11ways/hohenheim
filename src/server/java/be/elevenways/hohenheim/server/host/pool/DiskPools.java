@@ -1190,10 +1190,11 @@ public final class DiskPools {
     }
 
     /**
+     * @param parts the pool's parts as recorded, whose missing drives the reserve's words count
      * @return what a pool says beside its health: its reserve, and per file the blocks mended ("1 block of film
      *         repaired") or the file named damaged
      */
-    static @NonNull List<Microcopy> moreWords(@NonNull Row pool, @Nullable Row journal) {
+    static @NonNull List<Microcopy> moreWords(@NonNull Row pool, @Nullable Row journal, @NonNull List<Row> parts) {
         List<Microcopy> more = new ArrayList<>();
         switch (spareOf(pool, journal)) {
             case OFF -> {
@@ -1202,7 +1203,7 @@ public final class DiskPools {
             case SHORT -> more.add(words("pool_reserve_used").withArg("missing",
                 Objects.requireNonNullElse(pool.get(DiskPoolModel.RESERVE_MISSING), 0L)));
             case REBUILDING -> more.add(words("pool_reserve_rebuilding"));
-            case WAITING -> more.add(words("pool_reserve_waits"));
+            case WAITING -> more.add(words("pool_reserve_waits").withArg("missing", missingDrives(parts).size()));
         }
         Map<String, Integer> mended = new LinkedHashMap<>();
         Map<String, String> damaged = new LinkedHashMap<>();
@@ -1523,7 +1524,7 @@ public final class DiskPools {
             Blast.log("POOLS:", failed, "of", name, "on", nameOf(server), "failed; rebuilding onto the reserve");
         }
         Microcopy said = healthWords(health, parts, driveRows(server.get(HostModel.ID)), moreWords(pool,
-            ontoReserve));
+            ontoReserve, parts));
         HostAlerts.of(server).judge(LATCH + name, health, StorageHealth::ofToken, alertAbout(server, name),
             () -> new HostAlerts.Alarm(NotificationEvents.STORAGE_DEGRADED, words("pool_alert_subject")
                 .withArg("name", name).withArg("server", nameOf(server)).withArg("state", health.label()), said),
@@ -1582,7 +1583,7 @@ public final class DiskPools {
     /** {@link #healthWords(StorageHealth, List, Map)}, followed by {@code more}: the reserve, mended blocks. */
     static @NonNull Microcopy healthWords(@NonNull StorageHealth health, @NonNull List<Row> parts,
                                           @NonNull Map<String, Row> drives, @NonNull List<Microcopy> more) {
-        Set<String> missing = new LinkedHashSet<>();
+        Set<String> missing = missingDrives(parts);
         Set<String> back = new LinkedHashSet<>();
         int rebuilding = 0;
         List<Integer> stopped = new ArrayList<>();
@@ -1598,7 +1599,6 @@ public final class DiskPools {
             if (Math.max(stateOf(part, "missing").size(), degradedOf(part)) > DiskPoolPlanner.PROTECTION) {
                 stopped.add(part.get(DiskPoolPartModel.NUMBER));
             }
-            missing.addAll(stateOf(part, "missing"));
             back.addAll(stateOf(part, "back"));
             if (part.get(DiskPoolPartModel.SYNC) != null && degradedOf(part) > 0) {
                 rebuilding++;
@@ -1628,6 +1628,18 @@ public final class DiskPools {
                 .withArg("parts", String.join(", ", stopped.stream().map(String::valueOf).toList()))
                 .withArg("why", sentences(why));
         };
+    }
+
+    /** @return the drives the pool's running parts lack by their records, by serial: those its health names missing */
+    static @NonNull Set<String> missingDrives(@NonNull List<Row> parts) {
+        Set<String> missing = new LinkedHashSet<>();
+        for (Row part : parts) {
+            String state = part.get(DiskPoolPartModel.STATE);
+            if (Boolean.TRUE.equals(part.get(DiskPoolPartModel.BUILT)) && state != null && !"inactive".equals(state)) {
+                missing.addAll(stateOf(part, "missing"));
+            }
+        }
+        return missing;
     }
 
     /** @return a part's members its array lacks now, by serial: in the records, not active in the machine */
@@ -1827,7 +1839,7 @@ public final class DiskPools {
             .withArg("mount", pool.get(DiskPoolModel.MOUNT_POINT))
             .withArg("state", words("pool_state_" + (state == null ? "unknown" : state.token())))
             .withArg("health", health == null ? words("pool_health_unread")
-                : healthWords(StorageHealth.ofToken(health), parts, drives, moreWords(pool, journal)))
+                : healthWords(StorageHealth.ofToken(health), parts, drives, moreWords(pool, journal, parts)))
             .withArg("built", size == null ? 0L : size).withArg("planned", planned == null ? 0L : planned)
             .withArg("parts", built.isEmpty() ? words("pool_read_no_parts") : Microcopy.list(built))
             .withArg("waiting", waiting);
@@ -1899,8 +1911,9 @@ public final class DiskPools {
                 continue;
             }
             Row journal = Models.get(DiskPoolJournalModel.class).findByPoolId(pool.get(DiskPoolModel.ID));
+            List<Row> parts = partsOf(pool);
             troubled.add(new Trouble(server, pool.get(DiskPoolModel.NAME), severity, healthWords(health,
-                partsOf(pool), driveRows(server.get(HostModel.ID)), moreWords(pool, journal))));
+                parts, driveRows(server.get(HostModel.ID)), moreWords(pool, journal, parts))));
         }
         return troubled;
     }
