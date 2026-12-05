@@ -371,8 +371,8 @@ class DiskPoolJourneyTest {
                 + " pool tank that no record of this Hohenheim holds is on the server (p1"
                 + " (0badc0de:0badc0de:0badc0de:0badc0de) on md127); choose another name or take that disk out."),
             Arguments.of("a pool program missing", TANK, SMALL, "mdadm", "mdadm is not installed on " + SERVER
-                + ", so no disk pool can be made or changed there. Run the installer of this build on " + SERVER
-                + " again."),
+                + ", so no disk pool can be made or changed there. Install it with Install what is missing on the page"
+                + " of " + SERVER + "."),
             Arguments.of("a helper older than the pool", TANK, SMALL, PrivilegedHelper.TOO_OLD, "A disk pool needs the"
                 + " privileged helper of version 12 on this server; its page says how to bring it level."));
     }

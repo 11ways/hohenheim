@@ -51,41 +51,52 @@ public interface ServerProgram {
     enum InstallerStep {
 
         /** {@code BASE_PACKAGES}: on every run, each package only while its command is missing. */
-        BASE(null),
+        BASE(null, true),
 
         /** The Docker engine, with the instances, databases or stacks role. */
-        DOCKER("DOCKER"),
+        DOCKER("DOCKER", true),
 
         /** {@code btrfs-progs}, with a btrfs volume root, loop file or Incus pool. */
-        BTRFS("BTRFS"),
+        BTRFS("BTRFS", true),
 
         /** {@code xfsprogs}, with an XFS storage area. */
-        XFS("XFS"),
+        XFS("XFS", true),
 
         /** Incus from the Zabbly repository, with an Incus pool. */
-        INCUS("INCUS"),
+        INCUS("INCUS", true),
 
         /** mdadm, gdisk, lvm2, btrfs-progs and udev, with a disk pool's drives or controller. */
-        POOL("POOL"),
+        POOL("POOL", true),
 
         /**
          * Never installed: it comes with the storage it serves (a ZFS pool), which exists before the
          * installer runs; a ZFS place without its tools is refused.
          */
-        WITH_ITS_STORAGE(null),
+        WITH_ITS_STORAGE(null, false),
 
         /** Never installed: one of Debian's required packages, present on every Debian install. */
-        DEBIAN(null);
+        DEBIAN(null, false);
 
         private final @Nullable String flag;
 
-        InstallerStep(@Nullable String flag) {
+        private final boolean installs;
+
+        InstallerStep(@Nullable String flag, boolean installs) {
             this.flag = flag;
+            this.installs = installs;
         }
 
         /** @return the installer's {@code <FLAG>_MISSING} variable deciding the step, null for a step without one */
         public @Nullable String flag() {
             return this.flag;
+        }
+
+        /**
+         * @return whether the installer's table ({@code PROGRAM_PACKAGES}) holds the programs of this step, so the
+         *         installer and the privileged helper's {@code programs-install} arm install them
+         */
+        public boolean installs() {
+            return this.installs;
         }
 
         /** @return whether a server is asked for the programs of this step: a required package cannot be missing */

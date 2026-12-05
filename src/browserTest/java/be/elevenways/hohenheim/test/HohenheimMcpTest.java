@@ -345,7 +345,7 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
         }
         assertThat(names).as("step 2: every tool acting on a server is named after the server").containsExactlyInAnyOrder(
             "server_set", "server_admission_set", "server_trust", "server_client_key_reset", "server_leftover_cleanup",
-            "server_area_set", "server_pool_set", "server_media_set", "delete",
+            "server_area_set", "server_pool_set", "server_media_set", "server_programs_install", "delete",
             "test");
         assertThat(HostParts.DELETE.id().toString()).as("step 3: the stored operation id keeps its old spelling")
             .isEqualTo("hohenheim:delete_server");

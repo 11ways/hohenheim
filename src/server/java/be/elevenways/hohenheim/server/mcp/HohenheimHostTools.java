@@ -128,6 +128,13 @@ final class HohenheimHostTools {
             .code(HohenheimTools.words("mcp_code_incus_host"))
             .route(HostParts.CLEAN_LEFTOVERS, HohenheimMcpAnswers::said)
             .build();
+        // Installs the programs a server's page says it lacks, through its privileged helper: the run answers at once,
+        // as a backup's does; the server's read says afterwards what is still missing.
+        McpHostTool programs = McpCodeTool.builder("server_programs_install",
+                HohenheimTools.words("mcp_tool_host_programs_install"), HohenheimTools.writes())
+            .code(HohenheimTools.words("mcp_code_host"))
+            .route(HostParts.INSTALL_MISSING_PROGRAMS, null)
+            .build();
         McpHostTool images = McpCodeTool.single("image_cleanup", HohenheimTools.words("mcp_tool_image_cleanup"),
             HohenheimTools.destroys(), StackOperations.RECLAIM_IMAGES, HohenheimMcpAnswers::said);
         // One effect per tool: removing a medium destroys, a fetch only writes; the tool says destroy.
@@ -198,8 +205,8 @@ final class HohenheimHostTools {
                 HohenheimTools.words("stack_service_thing"))
             .route(HostingRecordWrites.SERVICES.change(), HohenheimMcpAnswers::changed)
             .build();
-        return List.of(hostSet, admission, trust, keyReset, areaSet, poolSet, leftovers, images, media, projectSet,
-            personSet, addressSet, lookSet, allowanceSet, environmentSet, stackSet, serviceSet, purge);
+        return List.of(hostSet, admission, trust, keyReset, areaSet, poolSet, leftovers, programs, images, media,
+            projectSet, personSet, addressSet, lookSet, allowanceSet, environmentSet, stackSet, serviceSet, purge);
     }
 
     /** A purge is queued on the stack's worker; its history records it once it settled. */

@@ -213,8 +213,10 @@ public final class HostAttention {
         return item(AttentionSeverity.WARNING, "server",
             HohenheimMicrocopy.HOST_PROGRAM.of("missing_title").withArg("program", program.command())
                 .withArg("server", server),
-            HohenheimMicrocopy.HOST_PROGRAM.of("missing_detail").withArg("refused", ServerProgramCheck.refusedBy(uses))
-                .withArg("server", server),
+            (program.installedBy().installs()
+                ? HohenheimMicrocopy.HOST_PROGRAM.of("install_missing_detail").withArg("action",
+                    ServerPrograms.INSTALL_ACTION) : HohenheimMicrocopy.HOST_PROGRAM.of("missing_detail"))
+                .withArg("refused", ServerProgramCheck.refusedBy(uses)).withArg("server", server),
             target, action);
     }
 

@@ -1,0 +1,67 @@
+package be.elevenways.hohenheim.server.cms;
+
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimVerbs;
+import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.ServerProgramCheck;
+import be.elevenways.hohenheim.server.host.ServerProgramInstall;
+import be.elevenways.hohenheim.server.host.ServerPrograms;
+import be.elevenways.hohenheim.server.task.ServerHeartbeats;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.cms.common.action.ActionPlacement;
+import be.elevenways.zenit.cms.common.action.PanelAction;
+import be.elevenways.zenit.common.operation.Operation;
+import be.elevenways.zenit.common.operation.OperationCommand;
+import be.elevenways.zenit.common.operation.OperationFact;
+import be.elevenways.zenit.common.operation.OperationSteps;
+import be.elevenways.zenit.common.orm.command.CommandExecution;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.ui.Icon;
+import be.elevenways.zenit.server.operation.OperationHandlers;
+import org.checkerframework.checker.nullness.qual.NonNull;
+
+/**
+ * Install what is missing: the one operation that installs the programs a server's page says it lacks
+ * (ServerProgramInstall holds the mechanism), offered on the server's record while that line says any.
+ *
+ * AIDEV-NOTE: it takes no input on purpose: what is installed is what the server's own check found missing among the
+ * programs ServerPrograms declares, never a name a caller sends. An operator starts it; nothing installs at boot.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+final class ServerProgramActions {
+
+    /** Installs the programs the server lacks through its privileged helper, then reads the server again. */
+    static final Operation<Row, Void, Microcopy> INSTALL = StorageAreaActions.onServer("install_missing_programs")
+        .icon(Icon.of("download"))
+        .verb(HohenheimVerbs.INSTALL)
+        .result(Microcopy.class)
+        .facts(OperationFact.REACHES_OUTSIDE)
+        .command(OperationCommand.perSubject().execution(CommandExecution.OUTSIDE_TRANSACTION))
+        .background(OperationSteps.of(OperationSteps.step("install",
+            HohenheimMicrocopy.HOST_PROGRAM.of("install_step"))))
+        .register();
+
+    static {
+        OperationHandlers.attach(INSTALL)
+            .applies(server -> !ServerProgramCheck.installable(server).isEmpty())
+            .handle(call -> {
+                Row server = call.subject();
+                ServerProgramInstall.Done done = ServerProgramInstall.install(server, HostShell.forHost(server),
+                    ServerHeartbeats::askNow);
+                Microcopy words = ServerProgramInstall.words(done, ServerPrograms.nameOf(server));
+                call.reportStepDone(words);
+                call.reportOutcome(words);
+                return words;
+            });
+    }
+
+    private ServerProgramActions() {
+    }
+
+    /** @return its placement on a server's record, a run to follow */
+    static @NonNull PanelAction<Row> placed() {
+        return PanelAction.<Row, Microcopy>placesRun(INSTALL, ActionPlacement.ROW).inlineInRow(false).build();
+    }
+}

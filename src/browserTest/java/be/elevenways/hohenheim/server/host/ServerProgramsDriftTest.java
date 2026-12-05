@@ -13,6 +13,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -36,12 +37,19 @@ class ServerProgramsDriftTest {
 
     private static final Path DOCS = Path.of("docs/deploy-native.md");
 
-    /** A conditional step's line deciding its package: {@code [ "$X_MISSING" = "no" ] || TO_INSTALL="... pkg"}. */
-    private static final Pattern TO_INSTALL = Pattern.compile(
-        "(?m)^\\[ \"\\$([A-Z]+)_MISSING\" = \"no\" ] \\|\\| TO_INSTALL=\"\\$TO_INSTALL ([a-z0-9.+ -]+)\"$");
+    /** A conditional step's deciding line: {@code [ "$X_MISSING" = "no" ] || TO_INSTALL="... $(step_packages x)"}. */
+    private static final Pattern TO_INSTALL = Pattern.compile("(?m)^\\[ \"\\$([A-Z]+)_MISSING\" = \"no\" ] \\|\\|"
+        + " TO_INSTALL=\"\\$TO_INSTALL \\$\\(step_packages ([a-z]+)\\)\"$");
 
-    /** An install of literal packages: {@code run apt-get install -y -qq pkg...}. */
-    private static final Pattern APT_INSTALL = Pattern.compile("(?m)^\\s*run apt-get install -y -qq ([a-z0-9.+ -]+)$");
+    /** An apt install line, its packages as written: literal names, a step's or a command's package of the table. */
+    private static final Pattern APT_INSTALL = Pattern.compile("(?m)^\\s*run apt-get install -y -qq (.+)$");
+
+    /** The installer's one table of programs: {@code PROGRAM_PACKAGES="<step>:<package>:<command> ..."}. */
+    private static final Pattern TABLE = Pattern.compile("(?ms)^PROGRAM_PACKAGES=\"\\n(.*?)\\n\"$");
+
+    /** A read of the installer's table inside an apt line: {@code $(step_packages x)} or {@code "$(package_of c)"}. */
+    private static final Pattern TABLE_READ = Pattern.compile(
+        "\"?\\$\\((step_packages|package_of) ([a-z0-9._-]+)\\)\"?");
 
     /** A row of the docs' program table: program, package, step, where it runs. */
     private static final Pattern DOC_ROW = Pattern.compile(
@@ -51,55 +59,92 @@ class ServerProgramsDriftTest {
     void theInstallerTheDocsAndTheShellTextsNameOnlyDeclaredPrograms() throws Exception {
         String script = Files.readString(HostFixtures.INSTALLER);
 
-        // 1. Every base entry is a declared program of the base step, by its package, and every declared base
-        //    program's package is a base entry.
-        Matcher base = Pattern.compile("(?m)^BASE_PACKAGES=\"([^\"]+)\"$").matcher(script);
-        assertThat(base.find()).as("step 1: the installer declares its base packages").isTrue();
+        // 1. The installer's one table names every program of a step it installs, by its package and step, and
+        //    nothing else; the helper's programs-install arm reads that same table, written into it at install.
+        Matcher table = TABLE.matcher(script);
+        assertThat(table.find()).as("step 1: the installer declares its table of programs").isTrue();
+        Set<String> tabled = new TreeSet<>();
+        Set<String> tablePackages = new TreeSet<>();
         Set<String> basePackages = new TreeSet<>();
-        for (String entry : base.group(1).split(" ")) {
+        for (String entry : table.group(1).trim().split("\\s+")) {
             String[] parts = entry.split(":");
-            ServerProgram program = ServerPrograms.byCommand(parts[1]);
-            assertThat(program).as("step 1: the base entry %s names a declared program", entry).isNotNull();
-            assertThat(program.debianPackage() + " " + program.installedBy())
-                .as("step 1: the base entry %s is its program's package, of the base step", entry)
-                .isEqualTo(parts[0] + " " + InstallerStep.BASE);
-            basePackages.add(parts[0]);
+            assertThat(parts).as("step 1: the entry %s is <step>:<package>:<command>", entry).hasSize(3);
+            ServerProgram program = ServerPrograms.byCommand(parts[2]);
+            assertThat(program).as("step 1: the entry %s names a declared program", entry).isNotNull();
+            assertThat(stepToken(program.installedBy()) + " " + program.debianPackage())
+                .as("step 1: the entry %s is its program's step and package", entry)
+                .isEqualTo(parts[0] + " " + parts[1]);
+            assertThat(program.installedBy().installs()).as("step 1: %s is of a step the installer installs", entry)
+                .isTrue();
+            assertThat(tabled.add(parts[2])).as("step 1: %s is in the table once", parts[2]).isTrue();
+            tablePackages.add(parts[1]);
+            if (program.installedBy() == InstallerStep.BASE) {
+                basePackages.add(parts[1]);
+            }
         }
-        assertThat(packagesOf(InstallerStep.BASE)).as("step 1: every base program's package is a base entry")
-            .isEqualTo(basePackages);
+        Set<String> installable = new TreeSet<>();
+        for (ServerProgram program : ServerPrograms.REGISTRY) {
+            if (program.installedBy().installs()) {
+                installable.add(program.command());
+            }
+        }
+        assertThat(tabled).as("step 1: the table holds every program of a step the installer installs")
+            .isEqualTo(installable);
+        assertThat(HostFixtures.helperText()).as("step 1: the helper's arm reads the table written into it")
+            .contains("\nPROGRAM_PACKAGES='@PROGRAM_PACKAGES@'\n");
+        assertThat(script).as("step 1: and the installer writes its own table there")
+            .contains("\nHELPER_BODY=\"${HELPER_BODY//@PROGRAM_PACKAGES@/$PROGRAM_PACKAGES}\"\n");
 
-        // 2. Each conditional step is decided by its own line, naming packages the programs of that step declare,
-        //    and every program of it is installed by an apt line; nothing else is decided that way.
-        Map<String, List<String>> decided = new TreeMap<>();
+        // 2. Each conditional step is decided by its own line, from the table's packages of that step, and every
+        //    package of every step is installed by an apt line reading the table; no apt line names a package of the
+        //    table itself (no second list of packages).
+        Map<String, String> decided = new TreeMap<>();
         Matcher lines = TO_INSTALL.matcher(script);
         while (lines.find()) {
-            decided.put(lines.group(1), List.of(lines.group(2).trim().split(" +")));
+            decided.put(lines.group(1), lines.group(2));
         }
         Set<String> installed = new TreeSet<>();
+        Set<String> literal = new TreeSet<>();
         Matcher apt = APT_INSTALL.matcher(script);
         while (apt.find()) {
-            installed.addAll(List.of(apt.group(1).trim().split(" +")));
+            // A read of the table is one shell word, its space included: taken out whole before the rest is split.
+            Matcher read = TABLE_READ.matcher(apt.group(1));
+            while (read.find()) {
+                if ("step_packages".equals(read.group(1))) {
+                    installed.addAll(packagesOf(InstallerStep.valueOf(read.group(2).toUpperCase(Locale.ROOT))));
+                } else {
+                    installed.add(Objects.requireNonNull(ServerPrograms.byCommand(read.group(2)),
+                        read.group(2)).debianPackage());
+                }
+            }
+            for (String word : TABLE_READ.matcher(apt.group(1)).replaceAll(" ").trim().split(" +")) {
+                if (!word.isEmpty() && !word.startsWith("$")) {
+                    literal.add(word);
+                }
+            }
         }
+        assertThat(script).as("step 2: the base step installs what it found missing")
+            .contains("run apt-get install -y -qq $BASE_MISSING\n");
         Map<String, String> declaredSteps = new TreeMap<>();
         for (InstallerStep step : InstallerStep.values()) {
             if (step.flag() == null) {
                 continue;
             }
-            declaredSteps.put(step.flag(), step.name());
-            assertThat(packagesOf(step)).as("step 2: the installer decides %s by packages of its programs", step)
-                .containsAll(decided.getOrDefault(step.flag(), List.of("(no line)")));
+            declaredSteps.put(step.flag(), stepToken(step));
             assertThat(installed).as("step 2: an apt line installs every package of %s", step)
                 .containsAll(packagesOf(step));
         }
-        assertThat(decided.keySet()).as("step 2: every conditional step of the installer is a declared step")
-            .isEqualTo(declaredSteps.keySet());
+        assertThat(decided).as("step 2: every conditional step is decided by its own packages of the table")
+            .isEqualTo(declaredSteps);
+        assertThat(literal).as("step 2: no apt line spells a package of the table").doesNotContainAnyElementsOf(
+            tablePackages);
 
         // 3. A package that comes with its storage or with Debian is never installed, and the ZFS place without its
         //    tools is refused naming the package.
         for (InstallerStep step : List.of(InstallerStep.WITH_ITS_STORAGE, InstallerStep.DEBIAN)) {
             for (String debianPackage : packagesOf(step)) {
-                assertThat(installed).as("step 3: %s is never installed", debianPackage).doesNotContain(debianPackage);
-                assertThat(basePackages).as("step 3: %s is no base package", debianPackage)
+                assertThat(literal).as("step 3: %s is never installed", debianPackage).doesNotContain(debianPackage);
+                assertThat(tablePackages).as("step 3: %s is in no step of the table", debianPackage)
                     .doesNotContain(debianPackage);
             }
         }
@@ -200,6 +245,11 @@ class ServerProgramsDriftTest {
             }
         }
         return packages;
+    }
+
+    /** @return the word the installer's table names a step by */
+    private static @NonNull String stepToken(@NonNull InstallerStep step) {
+        return step.name().toLowerCase(Locale.ROOT);
     }
 
     /**

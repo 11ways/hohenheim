@@ -170,6 +170,9 @@ public final class ServerPrograms {
         server("tar", "tar", InstallerStep.DEBIAN);
         server("umount", "mount", InstallerStep.DEBIAN);
         server("gzip", "gzip", InstallerStep.DEBIAN);
+        // The privileged helper's programs-install arm runs the package manager of the one distribution the installer
+        // supports.
+        server("apt-get", "apt", InstallerStep.DEBIAN);
     }
 
     private ServerPrograms() {
@@ -283,11 +286,18 @@ public final class ServerPrograms {
 
     /**
      * @return the words of work refused for a missing program: "git is not installed on Merlina, so the source cannot
-     *         be checked out. Run the installer of this build on Merlina again."
+     *         be checked out. Install it with Install what is missing on the page of Merlina." for one the privileged
+     *         helper installs, the installer's words for one it does not
      */
     public static @NonNull Microcopy missingWords(@NonNull ServerProgram program, @NonNull String server,
                                                   @NonNull Microcopy consequence) {
-        return HohenheimMicrocopy.HOST_PROGRAM.of("refusal").withArg("program", program.command())
-            .withArg("server", server).withArg("consequence", consequence);
+        return program.installedBy().installs()
+            ? HohenheimMicrocopy.HOST_PROGRAM.of("install_refusal").withArg("program", program.command())
+                .withArg("server", server).withArg("consequence", consequence).withArg("action", INSTALL_ACTION)
+            : HohenheimMicrocopy.HOST_PROGRAM.of("refusal").withArg("program", program.command())
+                .withArg("server", server).withArg("consequence", consequence);
     }
+
+    /** The name of the operation that installs what a server lacks, as its button and every sentence naming it say. */
+    public static final Microcopy INSTALL_ACTION = HohenheimMicrocopy.HOHENHEIM.of("install_missing_programs");
 }

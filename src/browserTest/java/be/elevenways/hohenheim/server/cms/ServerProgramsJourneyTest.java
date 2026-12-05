@@ -17,8 +17,10 @@ import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.ProgramUses;
 import be.elevenways.hohenheim.server.host.ServerProgram;
 import be.elevenways.hohenheim.server.host.ServerProgramCheck;
+import be.elevenways.hohenheim.server.host.ServerProgramInstall;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.source.GitCheckout;
+import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.McpCalls;
@@ -27,16 +29,28 @@ import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.util.Uuids;
+import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.auth.model.UserPrincipal;
+import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.operation.OperationRunModel;
+import be.elevenways.zenit.common.operation.OperationRunStatus;
 import be.elevenways.zenit.common.orm.datasource.Datasources;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.OperationRequest;
+import be.elevenways.zenit.server.operation.OperationRun;
+import be.elevenways.zenit.server.operation.OperationRuns;
 import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.server.peer.PeerRecords;
+import be.elevenways.zenit.test.support.CommittedWrites;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.zenit.widget.common.data.WidgetFact;
@@ -45,6 +59,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.io.File;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -55,13 +70,14 @@ import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 
 /**
  * A program a server lacks, found by its own heartbeat instead of by a failed deploy: a quiet fact on its page and in
  * its read while nothing there needs it, an attention item once something does (on a master too, for the servers it
  * manages), the work that needs it refused in words before it starts, and all of it gone at the next heartbeat once the
- * program is there.
+ * program is there; an operator's Install what is missing installs exactly what the page lists, through the helper.
  *
  * AIDEV-NOTE: the controller's own server answers through a shell installed on {@link HostShell#SHELLS} that says what
  * a machine without git would; every other server keeps its real shell.
@@ -105,6 +121,7 @@ class ServerProgramsJourneyTest {
             Row vm = instances.createEmptyRow();
             Row incus = hosts.createEmptyRow();
             UUID linked = null;
+            UUID tenant = null;
             try {
                 // 1. A heartbeat whose shell has no git: the page says it quietly, the read names its package and that
                 //    nothing there needs it yet, and nothing is raised.
@@ -125,8 +142,8 @@ class ServerProgramsJourneyTest {
                 instances.save(app);
                 int appId = app.get(InstanceModel.ID);
                 String raised = "warning git is not installed on " + own + " | Builds from a Git repository are"
-                    + " refused. Run the installer of this build on " + own + " again. -> /admin/hosts/" + localId
-                    + "/open";
+                    + " refused. Install it with Install what is missing on the page of " + own + ". -> /admin/hosts/"
+                    + localId + "/open";
                 assertThat(items()).as("step 2: one item, in words, opening the server").containsExactly(raised);
                 assertThat(read(localId)).as("step 2: the read says what needs it")
                     .contains("program git: not installed (package git); needed for building from a Git repository");
@@ -141,8 +158,8 @@ class ServerProgramsJourneyTest {
                 assertThat(refused.is(HohenheimRefusalReason.HOST_PROGRAM_MISSING)).as("step 3: as a missing program")
                     .isTrue();
                 assertThat(words(refused.shown())).as("step 3: in the exact words")
-                    .isEqualTo("git is not installed on " + own + ", so the source cannot be checked out. Run the"
-                        + " installer of this build on " + own + " again.");
+                    .isEqualTo("git is not installed on " + own + ", so the source cannot be checked out. Install it"
+                        + " with Install what is missing on the page of " + own + ".");
                 assertThat(asked).as("step 3: the controller's own shell was asked for git, once").hasSize(1);
                 assertThat(checkout).as("step 3: nothing was cloned").doesNotExist();
 
@@ -155,8 +172,8 @@ class ServerProgramsJourneyTest {
                             List.of(ProgramUses.GIT_BUILDS.id().toString())))))));
                 assertThat(items()).as("step 4: the master raises it for the server it manages, by its name")
                     .containsExactly(raised, "warning git is not installed on merlina-journey | Builds from a Git"
-                        + " repository are refused. Run the installer of this build on merlina-journey again."
-                        + " -> /admin/servers");
+                        + " repository are refused. Install it with Install what is missing on the page of"
+                        + " merlina-journey. -> /admin/servers");
 
                 // 5. The read costs the same statements however many programs of one use are missing: each use is
                 //    judged once.
@@ -216,7 +233,7 @@ class ServerProgramsJourneyTest {
                 assertThat((Object) refusedTpm).as("step 7: the TPM is refused").isNotNull();
                 assertThat(words(refusedTpm.all().get(0).message())).as("step 7: in the exact words")
                     .isEqualTo("swtpm is not installed on programs-journey-incus, so no virtual machine there can"
-                        + " have a TPM. Run the installer of this build on programs-journey-incus again.");
+                        + " have a TPM. Install it with Install what is missing on the page of programs-journey-incus.");
                 assertThat(InstanceModel.settingsOf(instances.findById(vmId))).as("step 7: nothing of it is stored")
                     .doesNotContainKey("tpm");
                 assertThat(ProgramUses.GUEST_TPM.neededOn(hosts.findById(incusId)))
@@ -298,11 +315,131 @@ class ServerProgramsJourneyTest {
                 assertThat(settled.get(String.valueOf(localId))).extracting(RecordReadLines.Line::name)
                     .as("step 9c: and no fresh reading promised").containsExactly(PrivilegedHelperCheck.READ_LINE);
                 HostPreflight.storeCheck(hosts.findById(localId), PrivilegedHelperCheck.NAME, null);
+
+                // 10. (C3) git and curl are missing; an operator runs Install what is missing on the server: one
+                //     background run, one call of the helper's arm naming exactly those two programs (names, never
+                //     packages), both installed, and the run says so per program. The heartbeat it asks reads the
+                //     server again (run here as its task would): nothing is missing, and the action is offered no more.
+                Set<String> failing = new LinkedHashSet<>();
+                List<String> installs = new ArrayList<>();
+                HostShell installing = new HostShell() {
+                    @Override
+                    public HostShell.Result run(String script, long timeoutSeconds) {
+                        if (!script.contains(PrivilegedHelper.Verb.PROGRAMS_INSTALL.token())) {
+                            return levelled.run(script, timeoutSeconds);
+                        }
+                        installs.add(script);
+                        StringBuilder said = new StringBuilder();
+                        for (ServerProgram program : ServerPrograms.REGISTRY) {
+                            String command = program.command();
+                            if (!script.contains(" " + HostShell.quote(command))) {
+                                continue;
+                            }
+                            if (failing.contains(command)) {
+                                said.append("failed ").append(command).append(" E: Unable to locate package ")
+                                    .append(program.debianPackage()).append('\n');
+                            } else {
+                                said.append(missing.remove(command) ? "installed " : "present ").append(command)
+                                    .append('\n');
+                            }
+                        }
+                        return new HostShell.Result(0, said.toString());
+                    }
+
+                    @Override
+                    public boolean elevated() {
+                        return false;
+                    }
+                };
+                HostShell.SHELLS.install(server -> server != null && Objects.equals(server.get(HostModel.ID), localId)
+                    ? installing : real.of(server));
+                missing.addAll(List.of("git", "curl"));
+                heartbeat(local);
+                assertThat(read(localId)).as("step 10: the read lists both")
+                    .anyMatch(line -> line.startsWith("program git: not installed"))
+                    .anyMatch(line -> line.startsWith("program curl: not installed"));
+                Long runId = OperationPipeline.invoke(OperationRequest.of(HostParts.INSTALL_MISSING_PROGRAMS,
+                        CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator())
+                    .subjectKeys(List.of(String.valueOf(localId))).invocation(Uuids.v7())).run();
+                assertThat(runId).as("step 10: a run to follow").isNotNull();
+                OperationRun ended = ended(runId);
+                assertThat(ended).as("step 10: the run ended").isNotNull();
+                assertThat(ended.status()).as("step 10: it succeeded").isEqualTo(OperationRunStatus.SUCCEEDED);
+                assertThat(words(Objects.requireNonNull(ended.outcome()))).as("step 10: per program, in words")
+                    .isEqualTo("git is installed on " + own + " now (package git). curl is installed on " + own
+                        + " now (package curl).");
+                assertThat(installs).as("step 10: the helper's arm was called once, by the two names").hasSize(1)
+                    .allMatch(script -> script.contains("programs-install 'git' 'curl'"));
+                heartbeat(local);
+                assertThat(read(localId)).as("step 10: the next reading finds nothing missing")
+                    .containsExactly("programs: no program it needs or the installer always brings is missing");
+                assertThat(ServerProgramCheck.installable(hosts.findById(localId))).as("step 10: nothing left to offer")
+                    .isEmpty();
+
+                // 11. The package manager fails for curl: git is installed all the same, curl is said to have failed
+                //     with the package manager's last line, and the server's heartbeat is asked once to read it again.
+                missing.addAll(List.of("git", "curl"));
+                failing.add("curl");
+                heartbeat(local);
+                installs.clear();
+                List<Integer> askedAgain = new ArrayList<>();
+                ServerProgramInstall.Done partly = ServerProgramInstall.install(hosts.findById(localId), installing,
+                    server -> askedAgain.add(server.get(HostModel.ID)));
+                assertThat(partly.outcomes()).extracting(outcome -> outcome.program().command() + " "
+                        + outcome.said().token() + " " + outcome.line())
+                    .as("step 11: git installed, curl failed with the last line")
+                    .containsExactly("git installed ", "curl failed E: Unable to locate package curl");
+                assertThat(words(ServerProgramInstall.words(partly, own))).as("step 11: the run's words")
+                    .isEqualTo("git is installed on " + own + " now (package git). curl could not be installed on "
+                        + own + " (package curl): E: Unable to locate package curl. " + own + " is being read again"
+                        + " now: its page says what is still missing once that reading is done.");
+                assertThat(askedAgain).as("step 11: its heartbeat was asked once").containsExactly(localId);
+                heartbeat(local);
+                assertThat(read(localId)).as("step 11: only curl is still missing").hasSize(1)
+                    .allMatch(line -> line.startsWith("program curl: not installed (package curl)"));
+
+                // 12. A name outside what the installer installs, an undeclared one or one that comes with its
+                //     storage, is refused before the helper is asked anything.
+                installs.clear();
+                for (List<String> names : List.of(List.of("curl", "nc"), List.of("zfs"))) {
+                    assertThat(catchThrowableOfType(IllegalArgumentException.class,
+                        () -> ServerProgramInstall.run(installing, names)))
+                        .as("step 12: %s is refused", names).isNotNull();
+                }
+                assertThat(installs).as("step 12: the helper was never asked").isEmpty();
+
+                // 13. A tenant is refused before anything runs.
+                UUID tenantId = ApiSupport.user("programs-journey-tenant@hohenheim.local", "Programs Tenant");
+                tenant = tenantId;
+                Throwable refusedTenant = catchThrowable(() -> OperationPipeline.invoke(OperationRequest.of(
+                        HostParts.INSTALL_MISSING_PROGRAMS, CmsPlacementSurface.ADMIN_ACTION)
+                    .caller(AccessContext.of(TenantConduits.stubFor(new UserPrincipal(tenantId, "Programs Tenant"))))
+                    .subjectKeys(List.of(String.valueOf(localId))).invocation(Uuids.v7())).run());
+                assertThat(refusedTenant).as("step 13: the tenant is refused").isInstanceOf(DomainRefusal.class);
+                assertThat(installs).as("step 13: the helper was never asked").isEmpty();
+
+                // 14. (C3 point 5) The stored check said a newer helper exists; the helper was brought level since. The
+                //     next read asks it again at once and no longer tells the operator to run what was just run.
+                HostPreflight.storeCheck(hosts.findById(localId), PrivilegedHelperCheck.NAME,
+                    PrivilegedHelperCheck.of(new PrivilegedHelper.Standing(PrivilegedHelper.VERSION - 1),
+                        PrivilegedHelperCheck.levelCommand(hosts.findById(localId))));
+                assertThat(words(Objects.requireNonNull(HostPreflight.storedFinding(hosts.findById(localId),
+                    PrivilegedHelperCheck.NAME)))).as("step 14: it said a newer helper exists")
+                    .contains("Version " + PrivilegedHelper.VERSION + " exists");
+                Map<String, String> levelledRead = McpCalls.readLines(HostModel.MODEL_ID, localId,
+                    TenantConduits.operator());
+                assertThat(levelledRead.get(PrivilegedHelperCheck.READ_LINE)).as("step 14: asked again, level now")
+                    .isEqualTo("Its privileged helper is version " + PrivilegedHelper.VERSION + ", what this"
+                        + " Hohenheim asks of it.");
+                HostPreflight.storeCheck(hosts.findById(localId), PrivilegedHelperCheck.NAME, null);
             } finally {
                 HostShell.SHELLS.restoreInstalled(shellsBefore);
                 if (linked != null) {
                     PeerRecords.forget(linked.toString());
                     HardDeletes.byId(Models.get(LinkedServerModel.class), linked);
+                }
+                if (tenant != null) {
+                    HardDeletes.byId(Models.get(UserModel.class), tenant);
                 }
                 if (app.get(InstanceModel.ID) != null) {
                     HardDeletes.byId(instances, app.get(InstanceModel.ID));
@@ -374,5 +511,18 @@ class ServerProgramsJourneyTest {
 
     private static String words(Microcopy copy) {
         return copy.resolve(ENGLISH, Zenit.getMessageResolver());
+    }
+
+    /** @return the run once it ended, null when it did not within 30 seconds */
+    private static OperationRun ended(long runId) {
+        try {
+            return CommittedWrites.awaitValue(OperationRunModel.MODEL_ID, Duration.ofSeconds(30), () -> {
+                OperationRun now = OperationRuns.of(runId, TenantConduits.operator());
+                return now != null && now.status().isTerminal() ? now : null;
+            });
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted while waiting for run " + runId, interrupted);
+        }
     }
 }

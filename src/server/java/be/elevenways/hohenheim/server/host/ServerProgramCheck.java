@@ -241,6 +241,25 @@ public final class ServerProgramCheck {
     }
 
     /**
+     * @return the programs the server's page says it lacks ({@link #missingFact}) that the privileged helper installs,
+     *         in the order its check asked them; none for a server never checked
+     */
+    public static @NonNull List<ServerProgram> installable(@NonNull Row server) {
+        Stored stored = storedOf(server);
+        List<ServerProgram> installable = new ArrayList<>();
+        if (stored == null || stored.missing().isEmpty()) {
+            return installable;
+        }
+        for (String command : worthSaying(stored, neededNow(server, stored.missing()))) {
+            ServerProgram program = ServerPrograms.byCommand(command);
+            if (program != null && program.installedBy().installs()) {
+                installable.add(program);
+            }
+        }
+        return installable;
+    }
+
+    /**
      * What a server's read says of its programs: one line per missing one worth saying, its package and what needs
      * it there now, or one line that none is missing; nothing for a server never checked.
      *

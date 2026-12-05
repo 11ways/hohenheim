@@ -94,7 +94,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("12 2955155f12cea2dd4227a28c6eee8213b3257fbd879a1ed50dbef983211fe25f");
+            .isEqualTo("13 8bd199129a8df1cca40158e088f899f358378af802a06a4c7428011542d335d0");
 
         // 7. The SMART read is one text: the helper's smart-health arm runs exactly the lines a root controller runs
         //    itself, so the two cannot drift apart (one waking sleeping drives, one dropping smartctl's status).
@@ -131,5 +131,16 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.poolNeeded()).as("step 9: pool work asks for helper 12").isEqualTo(12);
         assertThat(PrivilegedHelper.needed()).as("step 9: a server without a pool is not asked for it")
             .isLessThan(PrivilegedHelper.poolNeeded());
+
+        // 10. (C3) The programs-install arm is asked only by an operator's Install what is missing: optional, so no
+        //     server is told to bring its helper level for it, and every name it takes is checked against the table
+        //     the installer writes into it before anything is installed.
+        assertThat(PrivilegedHelper.Verb.PROGRAMS_INSTALL.optional()).as("step 10: the install arm is optional")
+            .isTrue();
+        assertThat(PrivilegedHelper.needed()).as("step 10: no server is asked for the helper that installs")
+            .isLessThan(PrivilegedHelper.Verb.PROGRAMS_INSTALL.since());
+        assertThat(body).as("step 10: the arm checks every name before its lock and its first install")
+            .contains("\n    programs-install)\n").contains("        for program in \"$@\"; do\n            program_package"
+                + " \"$program\"\n        done\n        exec 9>/run/hohenheim-programs.lock");
     }
 }

@@ -382,23 +382,29 @@ fi
 
 # 2f. A re-run installs what is missing and changes nothing else. The PATH holds this machine's programs except the
 #     base packages' commands, and a stand-in for each of those: every base package reads as present and none is
-#     installed; with git's stand-in taken away the base step installs git and nothing else.
+#     installed; with git's stand-in taken away the base step installs git and nothing else. The commands are the
+#     installer's own table (PROGRAM_PACKAGES), read as the installer reads it.
 BASEBIN="$WORK/basebin"
 SYSBIN="$WORK/sysbin"
 mkdir -p "$BASEBIN" "$SYSBIN"
+eval "$(sed -n '/^PROGRAM_PACKAGES="$/,/^"$/p' "$SCRIPT")"
 declare -A BASE_COMMAND=()
-for entry in $(sed -n 's/^BASE_PACKAGES="\(.*\)"$/\1/p' "$SCRIPT"); do
+for entry in $PROGRAM_PACKAGES; do
+    [ "${entry%%:*}" = base ] || continue
     BASE_COMMAND["${entry##*:}"]=1
     printf '#!/bin/sh\nexit 0\n' > "$BASEBIN/${entry##*:}"
 done
 # A disk pool's tools, as the installer asks for them, stand in a folder of their own: on the PATH or not.
 POOLBIN="$WORK/poolbin"
 mkdir -p "$POOLBIN"
-for command in $(sed -n 's/^    for pool_command in \(.*\); do$/\1/p' "$SCRIPT"); do
-    BASE_COMMAND["$command"]=1
-    printf '#!/bin/sh\nexit 0\n' > "$POOLBIN/$command"
+for entry in $PROGRAM_PACKAGES; do
+    [ "${entry%%:*}" = pool ] || continue
+    BASE_COMMAND["${entry##*:}"]=1
+    printf '#!/bin/sh\nexit 0\n' > "$POOLBIN/${entry##*:}"
 done
 chmod +x "$POOLBIN"/*
+[ -n "$(ls "$BASEBIN")" ] && [ -n "$(ls "$POOLBIN")" ] && ok "the table names base and pool programs" \
+    || no "the table names base and pool programs"
 # dpkg answers that ca-certificates is installed, as on every Debian this runs on.
 printf '#!/bin/sh\nexit 0\n' > "$BASEBIN/dpkg"
 chmod +x "$BASEBIN"/*

@@ -50,7 +50,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 12;
+    public static final int VERSION = 13;
 
     /**
      * The lowest helper version that keeps folders on more than one storage area: it confines each verb's path to the
@@ -246,7 +246,16 @@ public final class PrivilegedHelper {
         POOL_MEND("pool-mend", 12, false, true, true),
 
         /** {@code <pool> scrub | check <part> <uuid>}: the weekly scrub and a part's monthly array check (since 12). */
-        POOL_CHECK("pool-check", 12, false, true, true);
+        POOL_CHECK("pool-check", 12, false, true, true),
+
+        /**
+         * {@code <program>...}: install the package of each program named, every one a program of the installer's
+         * table ({@code PROGRAM_PACKAGES}, written into the helper at install), and print {@code installed},
+         * {@code present} or {@code failed <the package manager's last line>} with its name; a name outside the table
+         * is refused before anything is installed (since 13). Asked only by an operator's Install what is missing, so
+         * an older helper refuses that in words and lacks nothing else.
+         */
+        PROGRAMS_INSTALL("programs-install", 13, false, true);
 
         private final String token;
         private final int since;
@@ -292,8 +301,9 @@ public final class PrivilegedHelper {
         }
 
         /**
-         * @return whether only a read of the host's health or a disk pool's operation asks this verb: an older helper
-         *         leaves the health unknown and a pool is refused in words, and no other work lacks it
+         * @return whether only a read of the host's health, a disk pool's operation or an operator's install of missing
+         *         programs asks this verb: an older helper leaves the health unknown and the others refused in words,
+         *         and no other work lacks it
          */
         public boolean optional() {
             return this.optional;
@@ -549,8 +559,22 @@ public final class PrivilegedHelper {
      * of a disk root did not allow holds whoever calls.
      */
     public static @NonNull String pool(@NonNull HostShell shell, @NonNull Verb verb, @NonNull String... args) {
-        return guarded(shell.sudo(), verb.forPools() ? poolNeeded() : verb.since(), verb,
-            "{ printf '%s\\n' " + HostShell.quote(MISSING) + " >&2; false; }", args);
+        return throughHelper(shell, verb.forPools() ? poolNeeded() : verb.since(), verb, args);
+    }
+
+    /**
+     * The script that runs one verb on the server a shell reaches only through its helper, as {@link #pool} does: a
+     * verb whose text exists nowhere but in the helper (the installer's table of programs and their packages).
+     */
+    public static @NonNull String throughHelper(@NonNull HostShell shell, @NonNull Verb verb,
+                                                @NonNull String... args) {
+        return throughHelper(shell, verb.since(), verb, args);
+    }
+
+    private static @NonNull String throughHelper(@NonNull HostShell shell, int since, @NonNull Verb verb,
+                                                 @NonNull String... args) {
+        return guarded(shell.sudo(), since, verb, "{ printf '%s\\n' " + HostShell.quote(MISSING) + " >&2; false; }",
+            args);
     }
 
     private static @NonNull String guarded(@NonNull String prefix, int since, @NonNull Verb verb,

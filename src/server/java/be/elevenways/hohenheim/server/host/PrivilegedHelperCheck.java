@@ -166,9 +166,10 @@ public final class PrivilegedHelperCheck {
      * What a server's read says of its helper: its stored check, asked again first, through the one ask Check
      * again runs ({@link #askAndStore}), when it is older than the host facts' freshness
      * ({@code capacity.facts_max_age_hours}, {@link HostPreflight#measuredRecently}), was never asked (F37: the read
-     * said the answer of the last start), or did not pass: a helper installed since is read at once, never after the
-     * facts' age (R14 P1: the read said "no privileged helper" after its install until admission was run).
-     *
+     * said the answer of the last start), did not pass: a helper installed since is read at once, never after the
+     * facts' age (R14 P1: the read said "no privileged helper" after its install until admission was run), or said a
+     * newer helper exists: one brought level since is read at once too (C3, Starfleet 2026-12-05: the read kept
+     * saying "version 11 ... update it" a minute after the operator ran the command it gave).
      * AIDEV-NOTE: a helper this ask finds level where the stored check said it was not (an older, missing or ungranted
      * one; never a server that was never asked) asks {@code askHeartbeat} for that server's heartbeat to run now, and
      * the read says its storage, drives and programs are being read again: what the last heartbeat read with the older
@@ -197,8 +198,9 @@ public final class PrivilegedHelperCheck {
             Row read = server;
             Instant asked = HostPreflight.storedCheckAt(server, NAME);
             boolean wasNotLevel = asked != null && !HostPreflight.storedPassed(server, NAME);
+            boolean saidNewer = HostPreflight.storedFindingOf(server, NAME) == PreflightFinding.HELPER_UPDATE_AVAILABLE;
             boolean readingAgain = false;
-            if (asked == null || wasNotLevel || !HostPreflight.measuredRecently(asked)) {
+            if (asked == null || wasNotLevel || saidNewer || !HostPreflight.measuredRecently(asked)) {
                 askAndStore(server);
                 Row fresh = Models.get(HostModel.class).findById(server.get(HostModel.ID));
                 read = fresh == null ? server : fresh;

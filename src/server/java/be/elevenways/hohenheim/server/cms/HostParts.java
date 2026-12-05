@@ -183,6 +183,9 @@ public final class HostParts {
     /** Switches a disk pool's spare reserve on or off. */
     public static final Operation<Row, ?, Microcopy> SET_POOL_RESERVE = DiskPoolActions.SET_RESERVE;
 
+    /** Installs the programs a server lacks, as its page lists them, through its privileged helper. */
+    public static final Operation<Row, Void, Microcopy> INSTALL_MISSING_PROGRAMS = ServerProgramActions.INSTALL;
+
     static {
         OperationHandlers.attach(DELETE)
             .availability(Availability.batch((servers, access) -> DeleteImpact.hostsInUse(servers))).handle(call -> {
@@ -234,6 +237,7 @@ public final class HostParts {
     public static @NonNull PanelResource<Row> admin() {
         List<PanelAction<Row>> actions = new ArrayList<>(HostTrustActions.placed());
         actions.addAll(HostLifecycleActions.placed());
+        actions.add(ServerProgramActions.placed());
         List<ResourceFieldBinding> bindings = new ArrayList<>();
         for (String identity : LOCAL_IMMUTABLE) bindings.add(ResourceFieldBinding.of(identity,
             FieldAccess.customRecordAware((access, record) -> local(record)

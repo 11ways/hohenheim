@@ -84,6 +84,67 @@ write_file() {
     fi
 }
 
+# --- the programs this installer installs -----------------------------------
+
+# THE table of every program this installer installs, as <step>:<package>:<command>: the base step on every run (a
+# package while one of its commands is missing), each other step with what asks for it (Docker, a btrfs place, an XFS
+# area, an Incus pool, a disk pool's drives). The package steps below read it, and so does the privileged helper's
+# programs-install arm, which gets it written in at install (@PROGRAM_PACKAGES@): Hohenheim installs a program a
+# server lacks by this same table. ServerProgramsDriftTest binds it to
+# be.elevenways.hohenheim.server.host.ServerPrograms both ways; a program that comes with Debian or with its storage
+# (ZFS) is never in it. Debian is the one distribution this installer supports, so a package is a Debian package.
+PROGRAM_PACKAGES="
+base:curl:curl base:gnupg:gpg base:sqlite3:sqlite3 base:unzip:unzip base:nftables:nft base:sudo:sudo
+base:dnsutils:dig base:zstd:zstd base:smartmontools:smartctl base:git:git base:openssh-client:ssh
+base:openssh-client:ssh-keygen base:openssh-client:ssh-keyscan base:iputils-ping:ping base:openssl:openssl
+base:systemd:journalctl base:systemd:systemctl base:e2fsprogs:chattr base:e2fsprogs:lsattr
+docker:docker-ce:dockerd docker:docker-ce-cli:docker
+btrfs:btrfs-progs:btrfs
+xfs:xfsprogs:xfs_quota xfs:xfsprogs:xfs_io
+incus:incus:incus incus:swtpm:swtpm
+pool:mdadm:mdadm pool:gdisk:sgdisk pool:lvm2:pvs pool:lvm2:pvcreate pool:lvm2:pvremove pool:lvm2:vgcreate
+pool:lvm2:vgextend pool:lvm2:vgremove pool:lvm2:vgs pool:lvm2:lvcreate pool:lvm2:lvextend pool:lvm2:lvremove
+pool:lvm2:lvs pool:lvm2:pvmove pool:lvm2:vgreduce pool:lvm2:lvreduce pool:btrfs-progs:mkfs.btrfs pool:udev:udevadm
+pool:e2fsprogs:filefrag
+"
+
+# The packages of step $1 of PROGRAM_PACKAGES, each once, in the table's order, separated by spaces.
+step_packages() {
+    local entry package found=""
+    for entry in $PROGRAM_PACKAGES; do
+        [ "${entry%%:*}" = "$1" ] || continue
+        package="${entry#*:}"
+        package="${package%:*}"
+        case " $found " in
+            *" $package "*) ;;
+            *) found="${found:+$found }$package" ;;
+        esac
+    done
+    printf '%s' "$found"
+}
+
+# The commands of step $1 of PROGRAM_PACKAGES, in the table's order, separated by spaces.
+step_commands() {
+    local entry found=""
+    for entry in $PROGRAM_PACKAGES; do
+        [ "${entry%%:*}" = "$1" ] || continue
+        found="${found:+$found }${entry##*:}"
+    done
+    printf '%s' "$found"
+}
+
+# The package of PROGRAM_PACKAGES that brings command $1.
+package_of() {
+    local entry package
+    for entry in $PROGRAM_PACKAGES; do
+        [ "${entry##*:}" = "$1" ] || continue
+        package="${entry#*:}"
+        printf '%s' "${package%:*}"
+        return 0
+    done
+    return 1
+}
+
 usage() {
     cat <<'USAGE'
 Usage: install-host.sh --jar <path> --roles <list> [options]
@@ -318,7 +379,7 @@ esac
 # them is missing (ServerPrograms' POOL step).
 POOL_MISSING="no"
 if [ "${#POOL_DRIVE_SERIALS[@]}" -gt 0 ] || [ "${#POOL_CONTROLLER_ADDRS[@]}" -gt 0 ]; then
-    for pool_command in mdadm sgdisk pvcreate mkfs.btrfs udevadm filefrag; do
+    for pool_command in $(step_commands pool); do
         command -v "$pool_command" >/dev/null 2>&1 || POOL_MISSING="yes"
     done
 fi
@@ -421,16 +482,21 @@ command -v systemctl >/dev/null 2>&1 || info "WARNING: no systemctl found; the u
 
 # Every package the package steps below install, decided ONCE here: the archived-release
 # refusal reads the same answers the steps act on.
-# Each base entry is package:command -- the COMMAND decides, because a package name can
-# be transitional (dnsutils became bind9-dnsutils) and would reinstall on every run.
-# Every package here and every conditional one below is a program Hohenheim declares in
+# A base package is missing while one of its commands is -- the COMMAND decides, because a
+# package name can be transitional (dnsutils became bind9-dnsutils) and would reinstall on
+# every run. Every package of PROGRAM_PACKAGES is a program Hohenheim declares in
 # be.elevenways.hohenheim.server.host.ServerPrograms; ServerProgramsDriftTest binds the two both ways.
-BASE_PACKAGES="curl:curl gnupg:gpg sqlite3:sqlite3 unzip:unzip nftables:nft sudo:sudo dnsutils:dig zstd:zstd smartmontools:smartctl git:git openssh-client:ssh iputils-ping:ping openssl:openssl systemd:journalctl e2fsprogs:chattr"
 BASE_MISSING=""
-for entry in $BASE_PACKAGES; do
-    pkg="${entry%%:*}"
+for entry in $PROGRAM_PACKAGES; do
+    [ "${entry%%:*}" = base ] || continue
+    pkg="${entry#*:}"
+    pkg="${pkg%:*}"
     cmd="${entry##*:}"
-    command -v "$cmd" >/dev/null 2>&1 || BASE_MISSING="$BASE_MISSING $pkg"
+    command -v "$cmd" >/dev/null 2>&1 && continue
+    case " $BASE_MISSING " in
+        *" $pkg "*) ;;
+        *) BASE_MISSING="$BASE_MISSING $pkg" ;;
+    esac
 done
 dpkg -s ca-certificates >/dev/null 2>&1 || BASE_MISSING="$BASE_MISSING ca-certificates"
 JAVA_BIN="$(find_java || true)"
@@ -440,7 +506,7 @@ if [ "$WITH_DOCKER" = "yes" ] && ! command -v docker >/dev/null 2>&1; then
 fi
 BTRFS_MISSING="no"
 if { [ -n "$VOLUME_ROOT_GB" ] || [ "$(fs_type "$VOLUME_ROOT_DIR")" = btrfs ]; } \
-        && ! dpkg -s btrfs-progs >/dev/null 2>&1; then
+        && ! dpkg -s "$(step_packages btrfs)" >/dev/null 2>&1; then
     BTRFS_MISSING="yes"
 fi
 
@@ -526,7 +592,7 @@ for i in "${!INCUS_POOL_NAMES[@]}"; do
                 if [ -e "$pool_place" ] && [ "$(stat -c %i "$pool_place" 2>/dev/null)" != 256 ]; then
                     fail "--incus-pool $pool_name=$pool_said is a directory on btrfs but no subvolume; nothing was changed. Remove it (rmdir $pool_place) so this script makes a subvolume there, or name another place."
                 fi
-                [ -e "$pool_place" ] || dpkg -s btrfs-progs >/dev/null 2>&1 || BTRFS_MISSING="yes"
+                [ -e "$pool_place" ] || dpkg -s "$(step_packages btrfs)" >/dev/null 2>&1 || BTRFS_MISSING="yes"
             fi
             if [ -e "$pool_place" ]; then
                 [ -d "$pool_place" ] || fail "--incus-pool $pool_name=$pool_said is not a directory; nothing was changed."
@@ -549,11 +615,11 @@ for i in "${!INCUS_POOL_NAMES[@]}"; do
 done
 TO_INSTALL="$BASE_MISSING"
 [ -n "$JAVA_BIN" ] || TO_INSTALL="$TO_INSTALL temurin-$JAVA_MAJOR-jre"
-[ "$DOCKER_MISSING" = "no" ] || TO_INSTALL="$TO_INSTALL docker-ce"
-[ "$BTRFS_MISSING" = "no" ] || TO_INSTALL="$TO_INSTALL btrfs-progs"
-[ "$INCUS_MISSING" = "no" ] || TO_INSTALL="$TO_INSTALL incus swtpm"
-[ "$XFS_MISSING" = "no" ] || TO_INSTALL="$TO_INSTALL xfsprogs"
-[ "$POOL_MISSING" = "no" ] || TO_INSTALL="$TO_INSTALL mdadm gdisk lvm2 btrfs-progs udev e2fsprogs"
+[ "$DOCKER_MISSING" = "no" ] || TO_INSTALL="$TO_INSTALL $(step_packages docker)"
+[ "$BTRFS_MISSING" = "no" ] || TO_INSTALL="$TO_INSTALL $(step_packages btrfs)"
+[ "$INCUS_MISSING" = "no" ] || TO_INSTALL="$TO_INSTALL $(step_packages incus)"
+[ "$XFS_MISSING" = "no" ] || TO_INSTALL="$TO_INSTALL $(step_packages xfs)"
+[ "$POOL_MISSING" = "no" ] || TO_INSTALL="$TO_INSTALL $(step_packages pool)"
 
 # AIDEV-NOTE: a Debian release past its long-term support is ARCHIVED: its indexes still
 # load, but the security pool no longer serves the packages they name, so an apt-get
@@ -645,14 +711,14 @@ else
     skip "all base packages present"
 fi
 if [ "$XFS_MISSING" = "yes" ]; then
-    info "installing xfsprogs: an XFS storage area needs xfs_quota"
+    info "installing $(step_packages xfs): an XFS storage area needs xfs_quota"
     [ -n "$BASE_MISSING" ] || run apt-get update -qq
-    run apt-get install -y -qq xfsprogs
+    run apt-get install -y -qq $(step_packages xfs)
 fi
 if [ "$POOL_MISSING" = "yes" ]; then
-    info "installing a disk pool's tools: mdadm, gdisk, lvm2, btrfs-progs, udev, e2fsprogs"
+    info "installing a disk pool's tools: $(step_packages pool)"
     [ -n "$BASE_MISSING" ] || [ "$XFS_MISSING" = "yes" ] || run apt-get update -qq
-    run apt-get install -y -qq mdadm gdisk lvm2 btrfs-progs udev e2fsprogs
+    run apt-get install -y -qq $(step_packages pool)
 fi
 
 # --- 3. Java runtime --------------------------------------------------------
@@ -696,7 +762,7 @@ else
     run bash -c "printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.asc] %s %s stable\n' \
         \"\$(dpkg --print-architecture)\" '$DOCKER_BASE' '$DOCKER_SUITE' > /etc/apt/sources.list.d/docker.list"
     run apt-get update -qq
-    run apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+    run apt-get install -y -qq $(step_packages docker) containerd.io docker-buildx-plugin docker-compose-plugin
     run systemctl enable --now docker
 fi
 
@@ -779,17 +845,17 @@ Architectures: $(dpkg --print-architecture 2>/dev/null || printf 'amd64')
 Signed-By: /etc/apt/keyrings/zabbly.asc
 "
         run apt-get update -qq
-        run apt-get install -y -qq incus
+        run apt-get install -y -qq "$(package_of incus)"
         INCUS_CHANGED="yes"
     fi
     # A virtual machine's TPM is emulated by swtpm, one per guest that has one, which Incus runs; Debian ships it.
     if command -v swtpm >/dev/null 2>&1; then
         skip "swtpm already installed"
     else
-        run apt-get install -y -qq swtpm
+        run apt-get install -y -qq "$(package_of swtpm)"
     fi
     if [ "$BTRFS_MISSING" = "yes" ] && ! command -v btrfs >/dev/null 2>&1; then
-        run apt-get install -y -qq btrfs-progs
+        run apt-get install -y -qq $(step_packages btrfs)
     fi
     if systemctl is-enabled --quiet incus.service 2>/dev/null && [ "$INCUS_MISSING" = "no" ] && incus_answers; then
         skip "incus enabled, its daemon answering"
@@ -1001,6 +1067,11 @@ AREA_ROOTS=(@AREA_ROOTS@)
 POOL_DRIVES=(@POOL_DRIVES@)
 POOL_CONTROLLERS=(@POOL_CONTROLLERS@)
 POOL_FAST='@POOL_FAST@'
+# The programs the programs-install arm installs, as <step>:<package>:<command>: the installer's own table,
+# PROGRAM_PACKAGES, written in at install, so the two never name another package for a program.
+PROGRAM_PACKAGES='@PROGRAM_PACKAGES@'
+# The package program_package found.
+PACKAGE=""
 # Where a pool's filesystem is mounted: /srv/pool/<name>, which the volume verbs take as an area root while it is.
 POOL_MOUNTS=/srv/pool
 # Project ids this helper hands an XFS folder lie above this one, clear of /etc/projid's.
@@ -1009,7 +1080,7 @@ MIN_OWNER_UID=100000
 MAX_OWNER_UID=4294967294
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=12
+HELPER_VERSION=13
 
 refuse() {
     printf 'hohenheim-helper: refused: %s\n' "$*" >&2
@@ -1045,6 +1116,7 @@ usage() {
     printf '       hohenheim-helper pool-mend <pool> read <part> <uuid> <offset> | write <part> <uuid> <offset>' >&2
     printf ' <slot> <sha256> <page>\n' >&2
     printf '       hohenheim-helper pool-check <pool> scrub | check <part> <uuid>\n' >&2
+    printf '       hohenheim-helper programs-install <program>...\n' >&2
     exit 64
 }
 
@@ -1424,6 +1496,21 @@ zfs_snapshot_path() {
     SNAP_VOLUME="${1%/.zfs/snapshot/*}"
     SNAP_NAME="${1##*/.zfs/snapshot/}"
     zfs_name "$SNAP_NAME"
+}
+
+# Sets PACKAGE to the package of program $1 in PROGRAM_PACKAGES; refuses a name that is no plain program name or no
+# program of that table. A global, never a command substitution (BELOW's note says why).
+program_package() {
+    local entry plain='^[a-z0-9][a-z0-9_.+-]{0,63}$'
+    [[ "$1" =~ $plain ]] || refuse "'$1' is not a plain program name"
+    for entry in $PROGRAM_PACKAGES; do
+        if [ "${entry##*:}" = "$1" ]; then
+            PACKAGE="${entry#*:}"
+            PACKAGE="${PACKAGE%:*}"
+            return 0
+        fi
+    done
+    refuse "'$1' is no program Hohenheim installs"
 }
 
 verb="${1:-}"
@@ -2608,6 +2695,45 @@ case "$verb" in
             *) usage ;;
         esac
         ;;
+    programs-install)
+        # The programs Hohenheim asks for by NAME, every one a program of PROGRAM_PACKAGES, each name checked before
+        # anything is installed; then one package at a time from the distribution's archive, noninteractive and
+        # bounded, and one install of programs at a time on this machine. Says per program: installed, present, or
+        # failed with the package manager's last line. The package manager reads nothing: with the caller's stdin
+        # open it waited after "Setting up" until its time ran out (seen in a Debian 13 container, 2026-12-05).
+        [ $# -ge 1 ] || usage
+        command -v apt-get >/dev/null 2>&1 || refuse "this machine has no apt-get: programs are installed on Debian only"
+        for program in "$@"; do
+            program_package "$program"
+        done
+        exec 9>/run/hohenheim-programs.lock || refuse "the lock of program installs cannot be opened"
+        flock -n 9 || refuse "another install of programs works on this machine now"
+        updated="no"
+        brought=" "
+        for program in "$@"; do
+            program_package "$program"
+            if command -v "$program" >/dev/null 2>&1; then
+                case "$brought" in
+                    *" $PACKAGE "*) echo "installed $program" ;;
+                    *) echo "present $program" ;;
+                esac
+                continue
+            fi
+            if [ "$updated" = "no" ]; then
+                timeout 300 apt-get update -q </dev/null >/dev/null 2>&1 || true
+                updated="yes"
+            fi
+            said=""
+            if said="$(DEBIAN_FRONTEND=noninteractive timeout 600 apt-get install -y -q -o DPkg::Lock::Timeout=120 \
+                    -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$PACKAGE" </dev/null 2>&1)" \
+                    && command -v "$program" >/dev/null 2>&1; then
+                brought="$brought$PACKAGE "
+                echo "installed $program"
+            else
+                echo "failed $program $(printf '%s\n' "$said" | awk 'NF { last = $0 } END { print last }')"
+            fi
+        done
+        ;;
     *)
         usage
         ;;
@@ -2634,6 +2760,8 @@ done
 HELPER_BODY="${HELPER_BODY//@POOL_DRIVES@/${POOL_DRIVE_WORDS# }}"
 HELPER_BODY="${HELPER_BODY//@POOL_CONTROLLERS@/${POOL_CONTROLLER_WORDS# }}"
 HELPER_BODY="${HELPER_BODY//@POOL_FAST@/$POOL_FAST_VG}"
+# The installer's table of programs, for the helper's programs-install arm.
+HELPER_BODY="${HELPER_BODY//@PROGRAM_PACKAGES@/$PROGRAM_PACKAGES}"
 
 if [ "$HELPER_ONLY" = "yes" ] || [ "$NEED_VOLUMES" = "yes" ] || [ "$NEED_NFT" = "yes" ]; then
     # Grant first, helper second: the controller switches to the helper the moment the
@@ -2682,9 +2810,9 @@ if [ -z "$VOLUME_ROOT_GB" ] && [ "$VOLUME_ROOT_GIVEN" = "no" ]; then
     skip "neither --volume-root nor --volume-root-size given: apps get no folders until a btrfs or ZFS filesystem is mounted at $VOLUME_MOUNT"
 else
     if [ "$BTRFS_MISSING" = "no" ]; then
-        skip "btrfs-progs present or not needed"
+        skip "$(step_packages btrfs) present or not needed"
     else
-        run apt-get install -y -qq btrfs-progs
+        run apt-get install -y -qq $(step_packages btrfs)
     fi
     if [ -z "$VOLUME_ROOT_GB" ]; then
         info "volume root: $VOLUME_MOUNT, a mounted $(fs_type "$VOLUME_MOUNT") filesystem"

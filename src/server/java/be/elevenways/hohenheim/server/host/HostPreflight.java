@@ -578,6 +578,11 @@ public final class HostPreflight {
             ? String.valueOf(detail) : "");
     }
 
+    /** @return the finding one stored check carries, null when it never ran or carries none this build declares */
+    public static @Nullable PreflightFinding storedFindingOf(@NonNull Row server, @NonNull String checkName) {
+        return PreflightFinding.ofToken(storedCheckField(server, checkName, PreflightFinding.TOKEN_KEY));
+    }
+
     /** @return whether a stored check name is one the batteries declare, which is what gives it words and a fix */
     public static boolean declaredCheck(@NonNull String checkName) {
         return DOCKER_BATTERY.contains(checkName) || IncusPreflight.BATTERY.contains(checkName);

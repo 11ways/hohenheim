@@ -202,15 +202,25 @@ has edited.
 ### Programs Hohenheim runs on a server
 
 Every program Hohenheim runs by name on a machine is declared once, in
-`server/host/ServerPrograms`, with the Debian package that brings it; the installer's package lists and this table
-are bound to it both ways by `ServerProgramsDriftTest`. Each server checks its own on every heartbeat (one
+`server/host/ServerPrograms`, with the Debian package that brings it; the installer's one table of them
+(`PROGRAM_PACKAGES`, `<step>:<package>:<command>`) and this table are bound to it both ways by
+`ServerProgramsDriftTest`. Each server checks its own on every heartbeat (one
 `command -v` loop in the same round trip as its storage read): a missing one the installer always brings is a quiet
 line on its page and in its read (an assistant's `read` of its code), an attention item once something configured
-there needs it ("git is not installed on Merlina: Builds from a Git repository are refused. Run the installer of this
-build on Merlina again."),
+there needs it ("git is not installed on Merlina: Builds from a Git repository are refused. Install it with Install
+what is missing on the page of Merlina."),
 and work that runs it is refused in those words before it starts. A master shows the same for the servers it
 manages, from their kept records. Re-running the installer of the build installs what is missing and changes nothing
 else.
+
+**Install what is missing** (on the server's record, tool `server_programs_install`; operators only) installs the
+programs that server's page lists as missing, and only those, through the privileged helper's `programs-install`
+arm (helper 13): the helper is sent program names, maps each to its package through the installer's table written
+into it at install, refuses any other name, and runs `apt-get install` noninteractively, one package at a time, each
+bounded, one install at a time on the machine. The run says per program installed, already installed, or failed
+with the package manager's last line, and asks the server's heartbeat to read it again at once. Docker and Incus
+install only where their repositories are already set up (by the installer); a program that comes with its storage
+(ZFS) is never installed. Hohenheim installs nothing by itself.
 
 "Controller" programs run only on the machine Hohenheim itself runs on; "every server" ones on each server through
 its own shell. Programs of Debian's required packages (`coreutils`, `util-linux`, `tar`, `grep`, `sed`, `mawk`,

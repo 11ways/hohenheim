@@ -68,7 +68,7 @@ class HohenheimToolSpecDriftTest extends HohenheimHttpTestBase {
         "proxy_backend_set", "quota_set", "read", "request_upload_path", "role_set", "roll_back", "run_read",
         "runtime_image_set", "schedule_run", "schedule_set", "server_admission_set", "server_area_set",
         "server_client_key_reset", "server_leftover_cleanup", "server_media_set",
-        "server_pool_set", "server_set",
+        "server_pool_set", "server_programs_install", "server_set",
         "server_trust",
         "session_end",
         "settings_apps_set", "settings_backups_set", "settings_blocking_set", "settings_brand_set",
