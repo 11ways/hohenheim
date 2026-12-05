@@ -190,21 +190,47 @@ public final class PrivilegedHelperCheck {
     }
 
     /**
-     * Why an operator's work through one verb of the helper cannot run on a server, read from its helper's stored
-     * check: refused before anything runs where the helper is missing, not granted or older than the verb.
+     * Why an operator's work through one verb of the helper cannot run on a server, as its stored check says: refused
+     * where the helper is missing, not granted or older than the verb. Never asks the server: an offer and a page
+     * judge by it, and every record of a machine keeps the line its last ask stored ({@link #askAndStore}).
      *
      * @return the words, null where its helper does the verb or the server keeps no check of one (a root shell, whose
      *         helper's own guard says it where it is missing)
      */
     public static @Nullable Microcopy verbRefusal(@NonNull Row server, PrivilegedHelper.@NonNull Verb verb) {
         Microcopy helper = HostPreflight.storedFinding(server, NAME);
-        if (helper == null) {
+        if (helper == null || doesVerb(server, verb)) {
             return null;
         }
+        return HohenheimMicrocopy.HOST_CHECK.of("helper_verb_refused").withArg("server", ServerPrograms.nameOf(server))
+            .withArg("needed", verb.since()).withArg("helper", helper);
+    }
+
+    /**
+     * The server as its helper stands now for a verb about to run: where its stored check refuses the verb, the helper
+     * is asked once ({@link #askAndStore}) and the record read again, so the work refuses only after one fresh ask.
+     *
+     * AIDEV-NOTE: found on lambik 2026-12-05: its Incus record kept "version 15" after a deploy raised the helper to
+     * 16, and its restart was refused for a helper that did it. Only where the verb runs: an offer or a render asking
+     * would make a down server cost an ssh timeout per page.
+     *
+     * @return the record to judge and run it with, the given one where nothing was asked
+     */
+    public static @NonNull Row askedForVerb(@NonNull Row server, PrivilegedHelper.@NonNull Verb verb) {
+        return verbRefusal(server, verb) == null ? server : askedNow(server);
+    }
+
+    /** @return the server's record once its helper was asked again ({@link #askAndStore}), for a verb that runs now */
+    public static @NonNull Row askedNow(@NonNull Row server) {
+        askAndStore(server);
+        Row now = Models.get(HostModel.class).findById(server.get(HostModel.ID));
+        return now == null ? server : now;
+    }
+
+    /** @return whether the server's stored check names a helper at least as new as the verb */
+    private static boolean doesVerb(@NonNull Row server, PrivilegedHelper.@NonNull Verb verb) {
         Integer installed = RawValues.parsedInt(HostPreflight.storedFindingArg(server, NAME, "installed"));
-        return installed != null && installed >= verb.since() ? null
-            : HohenheimMicrocopy.HOST_CHECK.of("helper_verb_refused").withArg("server", ServerPrograms.nameOf(server))
-                .withArg("needed", verb.since()).withArg("helper", helper);
+        return installed != null && installed >= verb.since();
     }
 
     /** @return the command that brings this server's helper level, run on the controller's machine */
@@ -218,25 +244,67 @@ public final class PrivilegedHelperCheck {
         return new PrivilegedHelper.LevelArguments(VolumeBackends.volumeRoot(), StorageAreas.registeredRoots(server));
     }
 
-    /** Asks the server's helper and stores the answer; never throws, an unreachable server keeps its last answer. */
+    /**
+     * Asks the server's helper and stores the answer on every record of its machine ({@link HostShell#machineOf}): one
+     * helper serves them all, so none keeps an answer another's ask made stale. Never throws; an unreachable server
+     * keeps its last answer.
+     *
+     * AIDEV-NOTE: lambik holds a Docker and an Incus record of one machine; a deploy's ask of the controller's own
+     * record raised the first to 16 and left the second at 15 (2026-12-05).
+     */
     public static void askAndStore(@NonNull Row server) {
         String name = String.valueOf((Object) server.get(HostModel.NAME));
         try {
-            HostShell shell = HostShell.forHost(server);
-            PrivilegedHelper.Standing standing = PrivilegedHelper.standing(shell);
-            int needed = StorageAreas.helperNeeded(server);
-            HostPreflight.Check check = of(standing, levelCommand(server), needed,
-                standing != null && standing.level(needed) ? lacking(shell, server) : List.of(),
-                PrivilegedHelper.heartbeatWanted(), ServerProgramCheck.installable(server).isEmpty() ? 0
-                    : PrivilegedHelper.Verb.PROGRAMS_INSTALL.since(),
-                HostDevices.givesCardsWhole(server) ? PrivilegedHelper.Verb.DEVICE_ASIDE.since() : 0);
-            Row fresh = Models.get(HostModel.class).findByName(name);
-            if (fresh != null) {
-                HostPreflight.storeCheck(fresh, NAME, check);
+            PrivilegedHelper.Standing standing = PrivilegedHelper.standing(HostShell.forHost(server));
+            String machine = HostShell.machineOf(server);
+            for (Row record : Models.get(HostModel.class).find().noCache().all()) {
+                if (Objects.equals(machine, HostShell.machineOf(record))) {
+                    store(record, standing);
+                }
             }
         } catch (RuntimeException unasked) {
             Blast.log("HOSTS: could not ask the privileged helper of", name, "-", unasked.getMessage());
         }
+    }
+
+    /** Judges one record of a machine by what the machine's helper answered, and stores it. */
+    private static void store(@NonNull Row server, PrivilegedHelper.@Nullable Standing standing) {
+        int needed = StorageAreas.helperNeeded(server);
+        HostPreflight.storeCheck(server, NAME, judged(server, standing,
+            standing != null && standing.level(needed) ? lacking(HostShell.forHost(server), server) : List.of()));
+    }
+
+    /**
+     * THE judgement of a record's helper against what this Hohenheim asks of that record now, from stored facts only.
+     *
+     * @param lacking the roots of the record's areas the helper does not confine its verbs to
+     */
+    private static HostPreflight.@Nullable Check judged(@NonNull Row server,
+                                                       PrivilegedHelper.@Nullable Standing standing,
+                                                       @NonNull List<String> lacking) {
+        return of(standing, levelCommand(server), StorageAreas.helperNeeded(server), lacking,
+            PrivilegedHelper.heartbeatWanted(), ServerProgramCheck.installable(server).isEmpty() ? 0
+                : PrivilegedHelper.Verb.PROGRAMS_INSTALL.since(),
+            HostDevices.givesCardsWhole(server) ? PrivilegedHelper.Verb.DEVICE_ASIDE.since() : 0);
+    }
+
+    /**
+     * What a record's stored helper line says, judged again against this Hohenheim's version where an older controller
+     * said it level: "version 15, what this Hohenheim asks of it" is false once it asks 17, also while the helper
+     * cannot be asked again.
+     *
+     * AIDEV-NOTE: found on Robbedoes 2026-12-06: SR307 read "version 15, what this Hohenheim asks of it" beside SR306's
+     * 17 on one machine after a deploy raised every server to 17.
+     */
+    private static @Nullable Microcopy saidOf(@NonNull Row server) {
+        Microcopy stored = HostPreflight.storedFinding(server, NAME);
+        Integer installed = RawValues.parsedInt(HostPreflight.storedFindingArg(server, NAME, "installed"));
+        if (HostPreflight.storedFindingOf(server, NAME) != PreflightFinding.HELPER_LEVEL || installed == null
+                || installed >= PrivilegedHelper.VERSION) {
+            return stored;
+        }
+        HostPreflight.Check check = judged(server, new PrivilegedHelper.Standing(installed), List.of());
+        return check == null || check.found() == null ? stored : check.found().words();
     }
 
     /**
@@ -321,6 +389,8 @@ public final class PrivilegedHelperCheck {
             boolean wasNotLevel = asked != null && !HostPreflight.storedPassed(server, NAME);
             boolean saidNewer = HostPreflight.storedFindingOf(server, NAME) == PreflightFinding.HELPER_UPDATE_AVAILABLE;
             Integer before = RawValues.parsedInt(HostPreflight.storedFindingArg(server, NAME, "installed"));
+            // A helper said level by an older controller is judged against the version this one asks (saidOf), never
+            // asked again for it: a read of a down server would wait on ssh each time.
             boolean readingAgain = false;
             if (asked == null || wasNotLevel || saidNewer || !HostPreflight.measuredRecently(asked)) {
                 askAndStore(server);
@@ -333,7 +403,7 @@ public final class PrivilegedHelperCheck {
                     && askHeartbeat.test(fresh);
             }
             List<RecordReadLines.Line> said = new ArrayList<>();
-            Microcopy finding = HostPreflight.storedFinding(read, NAME);
+            Microcopy finding = saidOf(read);
             if (finding != null) {
                 said.add(new RecordReadLines.Line(READ_LINE, access.text(finding)));
             }

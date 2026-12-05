@@ -9,6 +9,8 @@ import be.elevenways.hohenheim.host.ServerScreenCard;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.ProgramUses;
 import be.elevenways.hohenheim.server.host.ScreenShows;
 import be.elevenways.hohenheim.server.host.ServerProgram;
@@ -172,7 +174,9 @@ public final class ServerScreenActions {
         String name = ServerPrograms.nameOf(server);
         ScreenShows.Helper helper = chosen.shows().helper();
         if (helper != ScreenShows.Helper.CONSOLE) {
-            Microcopy not = ServerScreens.notChoosable(server);
+            // The verb runs now: a stored check that refuses it is asked once again first.
+            Microcopy not = ServerScreens.notChoosable(PrivilegedHelperCheck.askedForVerb(server,
+                PrivilegedHelper.Verb.SCREEN_SHOW));
             if (not != null) {
                 throw new DomainRefusal(HohenheimRefusalReason.SCREEN_REFUSED, "screen of " + name + " not chosen",
                     not);

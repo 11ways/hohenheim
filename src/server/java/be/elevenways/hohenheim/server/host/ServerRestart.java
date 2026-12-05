@@ -143,6 +143,13 @@ public final class ServerRestart {
         HostShell.Result result = shell.run(PrivilegedHelper.throughHelper(shell,
             PrivilegedHelper.Verb.SERVER_RESTART));
         if (!result.ok()) {
+            // A helper older than the restart refuses it: asked once again, the refusal says what it is now.
+            Microcopy older = PrivilegedHelperCheck.verbRefusal(PrivilegedHelperCheck.askedNow(server),
+                PrivilegedHelper.Verb.SERVER_RESTART);
+            if (older != null) {
+                throw new DomainRefusal(HohenheimRefusalReason.SERVER_RESTART_REFUSED, "server-restart refused on "
+                    + name + " by an older helper: " + result.text(), older);
+            }
             String last = "";
             for (String line : result.text().split("\n")) {
                 if (!line.isBlank()) {

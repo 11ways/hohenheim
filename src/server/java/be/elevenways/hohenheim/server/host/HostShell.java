@@ -143,6 +143,14 @@ public interface HostShell {
         return SHELLS.require().of(null);
     }
 
+    /**
+     * The machine a record's shell reaches: its ssh target, null for the controller's own machine. Records naming one
+     * machine share everything on it, its privileged helper first (a Docker and an Incus record of one server).
+     */
+    static @Nullable String machineOf(@NonNull Row server) {
+        return HostModel.hasSshLane(server) ? String.valueOf((Object) server.get(HostModel.SSH_TARGET)).trim() : null;
+    }
+
     /** Opens the shell of a host record, or of the controller's own machine for none. */
     interface Shells {
 
@@ -193,8 +201,8 @@ public interface HostShell {
 
         @Override
         public boolean elevated() {
-            if (this.server != null && HostModel.hasSshLane(this.server)) {
-                String target = String.valueOf((Object) this.server.get(HostModel.SSH_TARGET));
+            String target = this.server == null ? null : machineOf(this.server);
+            if (target != null) {
                 return target.startsWith("root@");
             }
             return SystemUsers.daemonRunsAsRoot();
@@ -282,7 +290,7 @@ public interface HostShell {
         }
 
         private @NonNull List<String> argvFor(@NonNull String script) {
-            return this.server != null && HostModel.hasSshLane(this.server)
+            return this.server != null && machineOf(this.server) != null
                 ? sshArgv(this.server, script)
                 : List.of("sh", "-c", script);
         }

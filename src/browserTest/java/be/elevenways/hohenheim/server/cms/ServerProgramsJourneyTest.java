@@ -600,6 +600,72 @@ class ServerProgramsJourneyTest {
                         throw new UncheckedIOException(unclosed);
                     }
                 }
+
+                // 18. (D1, lambik 2026-12-05) One machine, two records: the controller's own and its Incus server's,
+                //     whose record still holds the line an older Hohenheim wrote ("version N-1, what this Hohenheim
+                //     asks of it") after a deploy raised the helper. Red before: the boot's ask of the controller's
+                //     own record left the Incus record's line as it was, so its restart was refused for a helper that
+                //     did it, and its read said a level that was no longer true.
+                int restartSince = PrivilegedHelper.Verb.SERVER_RESTART.since();
+                HostPreflight.Check olderLine = HostPreflight.Check.of(PrivilegedHelperCheck.NAME,
+                    HostPreflight.STATUS_PASS, false,
+                    PreflightFinding.HELPER_LEVEL.with("installed", restartSince - 1));
+                helperAt[0] = PrivilegedHelper.VERSION;
+                HostShell.SHELLS.install(server -> server != null && (Objects.equals(server.get(HostModel.ID), localId)
+                    || Objects.equals(server.get(HostModel.ID), incusId)) ? aged : real.of(server));
+                HostPreflight.storeCheck(hosts.findById(incusId), PrivilegedHelperCheck.NAME, olderLine);
+                PrivilegedHelperCheck.askLocal();
+                assertThat(installedOf(incusId)).as("step 18: THE ASSERTION, the boot's ask of this machine's helper"
+                    + " stores its answer on the machine's Incus record too").isEqualTo(PrivilegedHelper.VERSION);
+                HostPreflight.storeCheck(hosts.findById(incusId), PrivilegedHelperCheck.NAME, olderLine);
+                assertThat(PrivilegedHelperCheck.verbRefusal(hosts.findById(incusId),
+                    PrivilegedHelper.Verb.SERVER_RESTART)).as("step 18: an offer judges the stored line").isNotNull();
+                assertThat(installedOf(incusId)).as("step 18: and asks the server nothing")
+                    .isEqualTo(restartSince - 1);
+                Row restartRecord = PrivilegedHelperCheck.askedForVerb(hosts.findById(incusId),
+                    PrivilegedHelper.Verb.SERVER_RESTART);
+                assertThat(PrivilegedHelperCheck.verbRefusal(restartRecord, PrivilegedHelper.Verb.SERVER_RESTART))
+                    .as("step 18: the restart that runs judges the helper as it is now, by one ask").isNull();
+                assertThat(installedOf(incusId)).as("step 18: stored").isEqualTo(PrivilegedHelper.VERSION);
+                assertThat(McpCalls.readLines(HostModel.MODEL_ID, incusId, TenantConduits.operator())
+                        .get(PrivilegedHelperCheck.READ_LINE))
+                    .as("step 18: its read says the line that ask stored")
+                    .isEqualTo("Its privileged helper is version " + PrivilegedHelper.VERSION + ", what this"
+                        + " Hohenheim asks of it.");
+                helperAt[0] = restartSince - 1;
+                HostPreflight.storeCheck(hosts.findById(incusId), PrivilegedHelperCheck.NAME, olderLine);
+                Row stillOlder = PrivilegedHelperCheck.askedForVerb(hosts.findById(incusId),
+                    PrivilegedHelper.Verb.SERVER_RESTART);
+                Microcopy olderRefusal = PrivilegedHelperCheck.verbRefusal(stillOlder,
+                    PrivilegedHelper.Verb.SERVER_RESTART);
+                assertThat(olderRefusal).as("step 18: a helper that really is older is refused").isNotNull();
+                assertThat(words(Objects.requireNonNull(olderRefusal))).as("step 18: in the words of what it is now")
+                    .startsWith("This needs version " + restartSince + " of the privileged helper of")
+                    .contains("version " + (restartSince - 1));
+                // 18b. (Robbedoes 2026-12-06) A helper that cannot be asked again keeps its older line, which its read
+                //      judges against the version this Hohenheim asks now, never as the level an older one asked.
+                HostShell unreachable = new HostShell() {
+                    @Override
+                    public HostShell.Result run(String script, long timeoutSeconds) {
+                        return new HostShell.Result(255, "ssh: connect to host: Connection refused");
+                    }
+
+                    @Override
+                    public boolean elevated() {
+                        return false;
+                    }
+                };
+                HostShell.SHELLS.install(server -> server != null && Objects.equals(server.get(HostModel.ID), incusId)
+                    ? unreachable : real.of(server));
+                HostPreflight.storeCheck(hosts.findById(incusId), PrivilegedHelperCheck.NAME, olderLine);
+                assertThat(McpCalls.readLines(HostModel.MODEL_ID, incusId, TenantConduits.operator())
+                        .get(PrivilegedHelperCheck.READ_LINE))
+                    .as("step 18b: its read says the older version, never as what this Hohenheim asks")
+                    .contains("version " + (restartSince - 1)).doesNotContain("what this Hohenheim asks of it");
+                assertThat(installedOf(incusId)).as("step 18b: its stored line is left as it was")
+                    .isEqualTo(restartSince - 1);
+                HostPreflight.storeCheck(hosts.findById(localId), PrivilegedHelperCheck.NAME, null);
+                HostPreflight.storeCheck(hosts.findById(incusId), PrivilegedHelperCheck.NAME, null);
             } finally {
                 HostShell.SHELLS.restoreInstalled(shellsBefore);
                 if (linked != null) {
@@ -621,6 +687,13 @@ class ServerProgramsJourneyTest {
                 localBefore.restore();
             }
         });
+    }
+
+    /** @return the helper version the server's stored check names, null for none */
+    private static Integer installedOf(int serverId) {
+        Object installed = HostPreflight.storedFindingArg(Objects.requireNonNull(
+            Models.get(HostModel.class).findById(serverId)), PrivilegedHelperCheck.NAME, "installed");
+        return installed == null ? null : Integer.valueOf(String.valueOf(installed));
     }
 
 
