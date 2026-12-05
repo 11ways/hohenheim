@@ -53,7 +53,14 @@ public final class ArtifactDeploys {
     static final String BUILD_STAMP = "META-INF/blast/build-info.tsv";
     static final int MAX_STAMP_BYTES = (int) ByteUnit.KILOBYTE.bytes(256);
     private static final long MAX_INFLATED_BYTES = ByteUnit.GIGABYTE.factor();
-    private static final int MAX_DIRECTORY_BYTES = (int) ByteUnit.MEGABYTE.bytes(16);
+    /** The most members one artifact may hold: a fat server jar of this workspace holds about 70,000. */
+    static final int MAX_ENTRIES = 262_144;
+    private static final int MAX_DIRECTORY_BYTES = (int) ByteUnit.MEGABYTE.bytes(32);
+    private static final long END_SIGNATURE = 0x06054b50L;
+    private static final long WIDE_END_SIGNATURE = 0x06064b50L;
+    private static final long WIDE_LOCATOR_SIGNATURE = 0x07064b50L;
+    private static final int WIDE_END_BYTES = 56;
+    private static final int WIDE_LOCATOR_BYTES = 20;
 
     private ArtifactDeploys() {}
 
@@ -372,26 +379,67 @@ public final class ArtifactDeploys {
         }
     }
 
-    /** Bound the central directory BEFORE ZipFile allocates it; ZIP64 exceeds this lane's entry limits. */
+    /**
+     * Bound the central directory BEFORE ZipFile allocates it.
+     *
+     * AIDEV-NOTE: a jar past 65,534 members (or 4 GiB) carries its true counts in a ZIP64 end record, which is read
+     * here; a record with an extensible data sector, or one on another disk, is refused.
+     */
     private static void checkDirectory(Path artifact) throws IOException {
         try (RandomAccessFile file = new RandomAccessFile(artifact.toFile(), "r")) {
             int length = (int) Math.min(file.length(), 65557);
             byte[] end = new byte[length];
-            file.seek(file.length() - length);
+            long base = file.length() - length;
+            file.seek(base);
             file.readFully(end);
             for (int i = length - 22; i >= 0; i--) {
-                if (little(end, i, 4) != 0x06054b50L || i + 22 + little(end, i + 20, 2) != length) continue;
+                if (little(end, i, 4) != END_SIGNATURE || i + 22 + little(end, i + 20, 2) != length) continue;
                 long entries = little(end, i + 10, 2);
                 long bytes = little(end, i + 12, 4);
                 long offset = little(end, i + 16, 4);
-                if (entries == 0 || entries == 65535 || bytes > MAX_DIRECTORY_BYTES
-                        || little(end, i + 4, 4) != 0 || little(end, i + 8, 2) != entries
-                        || offset + bytes != file.length() - length + i) throw new IOException(
+                long directoryEnd = base + i;
+                if (little(end, i + 4, 4) != 0 || little(end, i + 8, 2) != entries) throw new IOException(
                         "Unsupported archive bounds");
+                if (entries == 0xFFFFL || bytes == 0xFFFFFFFFL || offset == 0xFFFFFFFFL) {
+                    byte[] wide = wideEnd(file, directoryEnd);
+                    long wideEntries = little(wide, 32, 8);
+                    long wideBytes = little(wide, 40, 8);
+                    long wideOffset = little(wide, 48, 8);
+                    if (little(wide, 24, 8) != wideEntries || (entries != 0xFFFFL && entries != wideEntries)
+                            || (bytes != 0xFFFFFFFFL && bytes != wideBytes)
+                            || (offset != 0xFFFFFFFFL && offset != wideOffset)) throw new IOException(
+                            "Unsupported archive bounds");
+                    entries = wideEntries;
+                    bytes = wideBytes;
+                    offset = wideOffset;
+                    directoryEnd -= WIDE_LOCATOR_BYTES + WIDE_END_BYTES;
+                }
+                if (entries <= 0 || entries > MAX_ENTRIES || bytes < 0 || bytes > MAX_DIRECTORY_BYTES || offset < 0
+                        || offset + bytes != directoryEnd) throw new IOException("Unsupported archive bounds");
                 return;
             }
             throw new IOException("Missing archive directory");
         }
+    }
+
+    /**
+     * Reads the ZIP64 end record that must sit right before its locator and the end record.
+     *
+     * @param directoryEnd where the end record starts
+     * @throws IOException when no single-disk record without extensible data ends there
+     */
+    private static byte[] wideEnd(RandomAccessFile file, long directoryEnd) throws IOException {
+        long start = directoryEnd - WIDE_LOCATOR_BYTES - WIDE_END_BYTES;
+        if (start < 0) throw new IOException("Unsupported archive bounds");
+        byte[] wide = new byte[WIDE_END_BYTES + WIDE_LOCATOR_BYTES];
+        file.seek(start);
+        file.readFully(wide);
+        int locator = WIDE_END_BYTES;
+        if (little(wide, 0, 4) != WIDE_END_SIGNATURE || little(wide, 4, 8) != WIDE_END_BYTES - 12
+                || little(wide, 16, 8) != 0 || little(wide, locator, 4) != WIDE_LOCATOR_SIGNATURE
+                || little(wide, locator + 4, 4) != 0 || little(wide, locator + 8, 8) != start
+                || little(wide, locator + 16, 4) != 1) throw new IOException("Unsupported archive bounds");
+        return wide;
     }
 
     private static long little(byte[] bytes, int offset, int count) {
@@ -410,7 +458,7 @@ public final class ArtifactDeploys {
             byte[] buffer = new byte[65536];
             while (entries.hasMoreElements()) {
                 ZipEntry entry = entries.nextElement();
-                if (++count > 65534 || entry.getSize() > MAX_INFLATED_BYTES - total) throw new IOException(
+                if (++count > MAX_ENTRIES || entry.getSize() > MAX_INFLATED_BYTES - total) throw new IOException(
                         "Archive too large");
                 var crc = new CRC32();
                 long size = 0;
