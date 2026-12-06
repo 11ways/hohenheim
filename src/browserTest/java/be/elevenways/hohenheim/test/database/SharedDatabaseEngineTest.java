@@ -71,7 +71,7 @@ class SharedDatabaseEngineTest {
      * value is asserted against what the funnel really wrote, so a drift shows up as a
      * failure here rather than as silence.
      */
-    private static final String MONGO_DEFAULT_IMAGE = "mongo:7";
+    private static final String MONGO_DEFAULT_IMAGE = "mongo:8.0";
 
     /** The host the refusal journey allocates on, so it never shares an engine row with
      *  the allocation journey whatever order JUnit runs them in. */

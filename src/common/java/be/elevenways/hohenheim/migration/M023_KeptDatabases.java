@@ -406,10 +406,14 @@ public final class M023_KeptDatabases extends HohenheimMigration {
             table.timestamps();
             table.unique("shared_folder_uses_app", List.of("folder_id", "instance_id"));
         });
+        // MongoDB's default became 8.0 (lane hh-m8d, 2026-12-06): what ran the old default keeps it.
+        builder.resumableData("pin the MongoDB databases and engines that ran the default to mongo:7", "1",
+            M023_KeptDatabases::pinMongoSeven);
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // MongoDB's default became 8.0 (lane hh-m8d): the pin stays, as mongo:7 named is what those rows ran.
         // Shared folders (lane hh-sf1, wave SF1, 2026-12-06).
         builder.dropTable("shared_folder_uses");
         builder.dropTable("shared_folders");
@@ -522,6 +526,30 @@ public final class M023_KeptDatabases extends HohenheimMigration {
         builder.dropTable("server_drives");
         // A database kept with the app a move took out of service is in the trash with it (2026-12-04).
         builder.alterTable("managed_databases", table -> table.dropColumn("deleted_at"));
+    }
+
+    /**
+     * Writes mongo:7 into every MongoDB database and engine row that names no image, so the default moving to 8.0
+     * never upgrades a stored engine's data files behind its operator's back.
+     *
+     * AIDEV-NOTE: resumable: it only fills blank images, which nothing writes for MongoDB once the default is 8.0
+     * and a blank is no longer the old default's.
+     */
+    static void pinMongoSeven(@NonNull Datasource datasource) {
+        Db.run(datasource, () -> {
+            for (String table : List.of("managed_databases", "database_engines")) {
+                IntegerField id = IntegerField.builder().name("id").build();
+                StringField engine = StringField.builder().name("engine").build();
+                StringField image = StringField.builder().name("image").build();
+                FrozenModel rows = new FrozenModel(table, id, engine, image);
+                for (Row row : rows.find().where(engine.eq("mongo")).all()) {
+                    String stored = row.get(image);
+                    if (stored == null || stored.isBlank()) {
+                        rows.find().where(id.eq(row.get(id))).assign(image, "mongo:7").updateAll();
+                    }
+                }
+            }
+        });
     }
 
     /**

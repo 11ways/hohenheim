@@ -403,7 +403,7 @@ table migration:be.elevenways.hohenheim@2026_12_04_000003
   op add_column:instances:restore_settled|string|null=true|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null
   op add_column:instances:restore_way_back|string|null=true|uniq=false|pk=false|auto=false|def=none|len=1024|prec=null,null
 table migration:be.elevenways.hohenheim@2026_12_04_000004
-  checksum 1018412b6e93c3ba7b5f89f8950818bb73090fbe24dcb2c5e0a36ff73159b4ac
+  checksum 86e80466b12e233900fabe355b400842e921cd8901d0230e413ac16ca130210b
   class be.elevenways.hohenheim.migration.M023_KeptDatabases
   name kept_databases
   op add_column:disk_pool_parts:array_uuid|string|null=true|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null
@@ -492,4 +492,5 @@ table migration:be.elevenways.hohenheim@2026_12_04_000004
   op data:birth hohenheim:vpn_connection generation@1
   op data:birth hohenheim:watched_thing generation@1
   op data:give every outage row the key of the open inside reading it is@1
+  op data:pin the MongoDB databases and engines that ran the default to mongo:7@1
   op drop_index:site_outages:site_outages_site_id_unique
