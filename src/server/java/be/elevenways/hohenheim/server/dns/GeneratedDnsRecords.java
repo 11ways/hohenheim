@@ -7,9 +7,13 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -51,6 +55,9 @@ public final class GeneratedDnsRecords {
 
     /** {@code generated_by} token for the address rows of the apps on a network of one's own. */
     public static final String SOURCE_OWN_NETWORK = "own_network";
+
+    /** {@code generated_by} token for the names of the VPN's devices, attributed to the VPN connection. */
+    public static final String SOURCE_VPN_DEVICE = "vpn_device";
 
     private static volatile boolean installed;
 
@@ -114,6 +121,57 @@ public final class GeneratedDnsRecords {
             }
         });
         bumpZones(zones);
+    }
+
+    /**
+     * Keeps a declarer's generated address rows to exactly {@code wanted} (name to IPv4) in one zone, removing its rows
+     * anywhere else, then bumps the zones that changed; nothing is written when they already match.
+     *
+     * @param owned every row the declarer holds now, in any zone
+     * @param what  what the rows are, for the failure's message
+     */
+    public static void keepAddresses(@NonNull Attribution attribution, int zoneId, @NonNull Map<String, String> wanted,
+                                     @NonNull List<Row> owned, @NonNull String what) {
+        DnsRecordModel records = Models.get(DnsRecordModel.class);
+        Map<String, String> missing = new LinkedHashMap<>(wanted);
+        List<Row> gone = new ArrayList<>();
+        for (Row row : owned) {
+            String name = row.get(DnsRecordModel.NAME);
+            if (Objects.equals(row.get(DnsRecordModel.ZONE_ID), zoneId) && name != null
+                    && Objects.equals(missing.get(name), row.get(DnsRecordModel.VALUE))) {
+                missing.remove(name);
+            } else {
+                gone.add(row);
+            }
+        }
+        if (missing.isEmpty() && gone.isEmpty()) {
+            return;
+        }
+        Set<Integer> others = new LinkedHashSet<>();
+        try {
+            as(attribution, () -> {
+                for (Row row : gone) {
+                    others.add(row.get(DnsRecordModel.ZONE_ID));
+                    records.delete(row.get(DnsRecordModel.ID));
+                }
+                for (Map.Entry<String, String> want : missing.entrySet()) {
+                    Row row = records.createEmptyRow();
+                    row.set(DnsRecordModel.ZONE_ID, zoneId);
+                    row.set(DnsRecordModel.NAME, want.getKey());
+                    row.set(DnsRecordModel.TYPE, DnsRecordModel.TYPE_A);
+                    row.set(DnsRecordModel.VALUE, want.getValue());
+                    row.set(DnsRecordModel.ENABLED, true);
+                    records.save(row);
+                }
+            });
+        } catch (RuntimeException failed) {
+            throw failed;
+        } catch (Exception failed) {
+            throw new IllegalStateException(what + " could not be written", failed);
+        }
+        others.remove(zoneId);
+        DnsZoneStore.INSTANCE.bumpSerialAndReload(zoneId);
+        bumpZones(others);
     }
 
     /**

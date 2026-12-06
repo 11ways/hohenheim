@@ -13,6 +13,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.xbill.DNS.DClass;
+import org.xbill.DNS.NSRecord;
 import org.xbill.DNS.Name;
 import org.xbill.DNS.Record;
 import org.xbill.DNS.SOARecord;
@@ -23,6 +24,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -53,13 +55,25 @@ public final class DnsZoneStore {
     private volatile Map<String, DnsZoneSnapshot> serving = Map.of();
     /** The inside-only zones, answered by the inside listener alone and never part of {@link #serving}. */
     private volatile Map<String, DnsZoneSnapshot> insideByOrigin = Map.of();
+    /**
+     * The inside-only zones cut to the VPN devices' names, what the listener on the VPN address answers: each taken
+     * from its zone's one compiled view, never built a second time.
+     */
+    private volatile Map<String, DnsZoneSnapshot> devicesByOrigin = Map.of();
+    /**
+     * The private ending handed over unsigned by a signed real zone, answered to the world as an empty zone holding
+     * only what the real zone keeps under it (a certificate's proof): served, never written to, never a primary.
+     */
+    private volatile Map<String, DnsZoneSnapshot> handedByOrigin = Map.of();
+    /** The private ending each enabled copy carries from its primary, by origin: no wildcard answers under it. */
+    private volatile Map<String, Name> copiedEndings = Map.of();
     private volatile @Nullable ZonePublishListener onZoneChanged;
 
     /** Whether this store's view is derived from the resolved datasource (the serving singleton) or injected. */
     private final boolean followsDatasource;
 
     private record View(Map<String, DnsZoneSnapshot> primary, Map<String, DnsZoneSnapshot> serving,
-                        Map<String, DnsZoneSnapshot> inside) {}
+                        Map<String, DnsZoneSnapshot> inside, Map<String, DnsZoneSnapshot> devices) {}
 
     private final DatasourceDerived<View> views = new DatasourceDerived<>(this);
 
@@ -140,7 +154,9 @@ public final class DnsZoneStore {
      */
     private synchronized void reloadNow() {
         Map<String, DnsZoneSnapshot> rebuilt = new HashMap<>();
+        Map<String, DnsZoneSnapshot> handed = new HashMap<>();
         java.util.Set<String> activeSecondaryOrigins = new java.util.HashSet<>();
+        Map<String, Name> copiedEndings = new HashMap<>();
         DnsZoneModel zoneModel = Models.get(DnsZoneModel.class);
         DnsRecordModel recordModel = Models.get(DnsRecordModel.class);
         Datasource source = zoneModel.getResolvedDatasource();
@@ -150,23 +166,35 @@ public final class DnsZoneStore {
                 String origin = zone.get(DnsZoneModel.ORIGIN);
                 if (origin != null) {
                     activeSecondaryOrigins.add(origin);
+                    String ending = DnsZoneModel.privateEndingOf(zone);
+                    if (ending != null) {
+                        try {
+                            copiedEndings.put(origin, Name.fromString(ending + "."));
+                        } catch (TextParseException unreadable) {
+                            Blast.log("DNS: the private names of copy", origin, "read as no name:", ending);
+                        }
+                    }
                 }
                 continue; // secondary content is supplied by the transfer layer
             }
             try {
-                DnsZoneSnapshot snapshot = buildSnapshot(zone, recordModel);
+                DnsZoneSnapshot snapshot = buildSnapshot(zone, recordModel, null, handed);
                 rebuilt.put(snapshot.getOriginString(), snapshot);
             }
             catch (Exception e) {
                 Blast.log("DNS: skipping zone", zone.get(DnsZoneModel.ORIGIN), "-", e.getMessage());
             }
         }
-        // The inside-only zones are built the same way into a map of their own, which no public lookup reads.
+        // The inside-only zones are built the same way into a map of their own, which no public lookup reads; the
+        // listener on the VPN address answers the cut of each holding the devices' names alone.
         Map<String, DnsZoneSnapshot> inside = new HashMap<>();
+        Map<String, DnsZoneSnapshot> devices = new HashMap<>();
         for (Row zone : zoneModel.findEnabledInside()) {
             try {
-                DnsZoneSnapshot snapshot = buildSnapshot(zone, recordModel);
+                Set<Name> deviceOwners = new HashSet<>();
+                DnsZoneSnapshot snapshot = buildSnapshot(zone, recordModel, deviceOwners, null);
                 inside.put(snapshot.getOriginString(), snapshot);
+                devices.put(snapshot.getOriginString(), snapshot.keeping(deviceOwners));
             }
             catch (Exception e) {
                 Blast.log("DNS: skipping inside zone", zone.get(DnsZoneModel.ORIGIN), "-", e.getMessage());
@@ -174,8 +202,11 @@ public final class DnsZoneStore {
         }
 
         this.primaryByOrigin = Map.copyOf(rebuilt);
+        this.handedByOrigin = Map.copyOf(handed);
         this.insideByOrigin = Map.copyOf(inside);
+        this.devicesByOrigin = Map.copyOf(devices);
         this.secondaryByOrigin.keySet().retainAll(activeSecondaryOrigins);
+        this.copiedEndings = Map.copyOf(copiedEndings);
         rebuildServing(source);
     }
 
@@ -188,19 +219,23 @@ public final class DnsZoneStore {
      */
     private View currentView() {
         if (!this.followsDatasource) {
-            return new View(this.primaryByOrigin, this.serving, this.insideByOrigin);
+            return this.view();
         }
         DnsZoneModel zoneModel = Models.get(DnsZoneModel.class);
         if (!zoneModel.resolvesDatasource()) {
-            return new View(this.primaryByOrigin, this.serving, this.insideByOrigin);
+            return this.view();
         }
         return this.views.get(zoneModel.getResolvedDatasource(), source -> {
             Db.run(source, this::reloadNow);
             if (source.hasActiveTransaction()) {
                 source.afterTransaction(() -> Db.run(source, this::reloadNow));
             }
-            return new View(this.primaryByOrigin, this.serving, this.insideByOrigin);
+            return this.view();
         });
+    }
+
+    private View view() {
+        return new View(this.primaryByOrigin, this.serving, this.insideByOrigin, this.devicesByOrigin);
     }
 
     /**
@@ -272,11 +307,19 @@ public final class DnsZoneStore {
     }
 
     private void rebuildServing(@Nullable Datasource source) {
-        Map<String, DnsZoneSnapshot> merged = new HashMap<>(this.primaryByOrigin);
-        merged.putAll(this.secondaryByOrigin);
+        // A handed-over ending stands below its real zone; a zone of that origin of its own (a primary or a replica)
+        // wins over it.
+        Map<String, DnsZoneSnapshot> merged = new HashMap<>(this.handedByOrigin);
+        merged.putAll(this.primaryByOrigin);
+        // A copy answers its primary's private ending as the primary does: never from a wildcard (DnsPeerMirrors
+        // carries the label).
+        Map<String, Name> endings = this.copiedEndings;
+        for (Map.Entry<String, DnsZoneSnapshot> copy : this.secondaryByOrigin.entrySet()) {
+            merged.put(copy.getKey(), copy.getValue().withPrivateEnding(endings.get(copy.getKey())));
+        }
         this.serving = Map.copyOf(merged);
         if (this.followsDatasource && source != null) {
-            this.views.set(source, new View(this.primaryByOrigin, this.serving, this.insideByOrigin));
+            this.views.set(source, this.view());
         }
     }
 
@@ -290,23 +333,23 @@ public final class DnsZoneStore {
 
     /** @return the most specific enabled zone containing the name, or null */
     public @Nullable DnsZoneSnapshot findZoneFor(@NonNull Name qname) {
-        View current = this.currentView();
-        DnsZoneSnapshot best = null;
-        for (DnsZoneSnapshot zone : current.serving().values()) {
-            if (!qname.subdomain(zone.getOrigin())) {
-                continue;
-            }
-            if (best == null || zone.getOrigin().labels() > best.getOrigin().labels()) {
-                best = zone;
-            }
-        }
-        return best;
+        return deepest(this.currentView().serving(), qname);
     }
 
     /** @return the most specific enabled inside-only zone containing the name, or null; the inside listener's lookup */
     public @Nullable DnsZoneSnapshot findInsideZoneFor(@NonNull Name qname) {
+        return deepest(this.currentView().inside(), qname);
+    }
+
+    /** @return the most specific enabled inside-only zone holding the name, with the VPN devices' names alone */
+    public @Nullable DnsZoneSnapshot findDeviceZoneFor(@NonNull Name qname) {
+        return deepest(this.currentView().devices(), qname);
+    }
+
+    /** @return the zone of the map whose origin holds the name with the most labels, or null */
+    private static @Nullable DnsZoneSnapshot deepest(@NonNull Map<String, DnsZoneSnapshot> zones, @NonNull Name qname) {
         DnsZoneSnapshot best = null;
-        for (DnsZoneSnapshot zone : this.currentView().inside().values()) {
+        for (DnsZoneSnapshot zone : zones.values()) {
             if (qname.subdomain(zone.getOrigin())
                     && (best == null || zone.getOrigin().labels() > best.getOrigin().labels())) {
                 best = zone;
@@ -357,7 +400,13 @@ public final class DnsZoneStore {
         return best != null ? zones.get(best) : null;
     }
 
-    private static @NonNull DnsZoneSnapshot buildSnapshot(@NonNull Row zone, @NonNull DnsRecordModel recordModel)
+    /**
+     * @param devices where the owners of the VPN devices' names are gathered, null when the zone's are not asked
+     * @param handed  where a signed real zone puts the private ending it hands over, null to hand nothing over
+     */
+    private static @NonNull DnsZoneSnapshot buildSnapshot(@NonNull Row zone, @NonNull DnsRecordModel recordModel,
+                                                          @Nullable Set<Name> devices,
+                                                          @Nullable Map<String, DnsZoneSnapshot> handed)
             throws Exception {
 
         int zoneId = zone.get(DnsZoneModel.ID);
@@ -391,6 +440,10 @@ public final class DnsZoneStore {
                     DnsRecordModel.weightOf(row),
                     DnsRecordModel.portOf(row));
                 addRecord(nodes, record.getName(), record, origin);
+                if (devices != null && GeneratedDnsRecords.SOURCE_VPN_DEVICE.equals(
+                        row.get(DnsRecordModel.GENERATED_BY))) {
+                    devices.add(record.getName());
+                }
             }
             catch (Exception e) {
                 // AIDEV-NOTE: deliberately Exception, not just DnsValueException, as
@@ -408,6 +461,14 @@ public final class DnsZoneStore {
             }
         }
 
+        String privateEnding = Boolean.TRUE.equals(zone.get(DnsZoneModel.INSIDE_ONLY)) ? null
+            : DnsZoneModel.privateEndingOf(zone);
+        Name ending = privateEnding == null ? null : Name.fromString(privateEnding + ".");
+        if (handed != null && ending != null && Boolean.TRUE.equals(zone.get(DnsZoneModel.DNSSEC_ENABLED))) {
+            DnsZoneSnapshot handedOver = handOver(zoneId, ending, soa, negativeTtl, nodes);
+            handed.put(handedOver.getOriginString(), handedOver);
+        }
+
         // DNSSEC: sign in place before freezing (primary zones only; a secondary
         // serves its primary's already-signed records verbatim).
         if (Boolean.TRUE.equals(zone.get(DnsZoneModel.DNSSEC_ENABLED))) {
@@ -417,7 +478,47 @@ public final class DnsZoneStore {
             }
         }
 
-        return freeze(zoneId, originString, origin, serial, soa, negativeTtl, nodes);
+        return freeze(zoneId, originString, origin, serial, soa, negativeTtl, nodes, ending);
+    }
+
+    /**
+     * The private ending under a SIGNED real zone, handed over unsigned (design section 5): the real zone gets NS at
+     * the ending naming its own primary and no DS, and the primary answers the ending to the world as an empty zone
+     * holding only what the real zone keeps under it, a certificate's proof while it is fetched.
+     *
+     * AIDEV-NOTE: the signed parent proves the hand-over unsigned (RFC 4035 5.2: NS without DS is "no authentication
+     * path"), so a validating resolver accepts the private answers the inside listeners give, where a signed denial of
+     * the ending would call them bogus. The NS names the zone's SOA primary alone: only this server holds the handed
+     * zone, so a secondary of the real zone carries the referral to it and never answers the ending itself. The
+     * records under the cut stay in the real zone's nodes, occluded (the signer neither signs nor chains them), which
+     * is where the ACME publisher writes them (findPrimaryZoneFor never returns a handed zone).
+     */
+    private static @NonNull DnsZoneSnapshot handOver(int zoneId, @NonNull Name cut,
+                                                     @NonNull SOARecord soa, int negativeTtl,
+                                                     @NonNull Map<Name, Map<Integer, List<Record>>> nodes) {
+        Map<Name, Map<Integer, List<Record>>> under = new HashMap<>();
+        SOARecord handedSoa = new SOARecord(cut, DClass.IN, soa.getTTL(), soa.getHost(), soa.getAdmin(),
+            soa.getSerial(), soa.getRefresh(), soa.getRetry(), soa.getExpire(), soa.getMinimum());
+        NSRecord ns = new NSRecord(cut, DClass.IN, soa.getTTL(), soa.getHost());
+        addRecord(under, cut, handedSoa, cut);
+        addRecord(under, cut, ns, cut);
+        for (Map.Entry<Name, Map<Integer, List<Record>>> node : nodes.entrySet()) {
+            if (!node.getKey().subdomain(cut)) {
+                continue;
+            }
+            for (List<Record> rrset : node.getValue().values()) {
+                for (Record record : rrset) {
+                    if (!(node.getKey().equals(cut) && (record.getType() == Type.NS || record.getType() == Type.SOA))) {
+                        addRecord(under, record.getName(), record, cut);
+                    }
+                }
+            }
+        }
+        Map<Integer, List<Record>> atCut = nodes.computeIfAbsent(cut, key -> new HashMap<>());
+        atCut.put(Type.NS, new ArrayList<>(List.of(ns)));
+        atCut.remove(Type.DS);
+        return freeze(zoneId, cut.toString(true).toLowerCase(Locale.ROOT), cut, soa.getSerial(), handedSoa,
+            negativeTtl, under, cut);
     }
 
     /**
@@ -453,12 +554,13 @@ public final class DnsZoneStore {
             addRecord(nodes, record.getName(), record, origin);
         }
 
-        return freeze(zoneId, originString, origin, soa.getSerial(), soa, (int) soa.getMinimum(), nodes);
+        return freeze(zoneId, originString, origin, soa.getSerial(), soa, (int) soa.getMinimum(), nodes, null);
     }
 
     private static @NonNull DnsZoneSnapshot freeze(int zoneId, @NonNull String originString, @NonNull Name origin,
                                                    long serial, @NonNull SOARecord soa, int negativeTtl,
-                                                   @NonNull Map<Name, Map<Integer, List<Record>>> nodes) {
+                                                   @NonNull Map<Name, Map<Integer, List<Record>>> nodes,
+                                                   @Nullable Name privateEnding) {
         SOARecord negativeSoa = new SOARecord(origin, DClass.IN, negativeTtl,
             soa.getHost(), soa.getAdmin(), soa.getSerial(), soa.getRefresh(), soa.getRetry(),
             soa.getExpire(), soa.getMinimum());
@@ -471,7 +573,8 @@ public final class DnsZoneStore {
             }
             frozen.put(node.getKey(), Map.copyOf(types));
         }
-        return new DnsZoneSnapshot(zoneId, originString, origin, serial, soa, negativeSoa, Map.copyOf(frozen));
+        return new DnsZoneSnapshot(zoneId, originString, origin, serial, soa, negativeSoa, Map.copyOf(frozen),
+            privateEnding);
     }
 
     /** Registers the record and materializes empty non-terminal nodes up to the apex. */

@@ -417,6 +417,7 @@ table migration:be.elevenways.hohenheim@2026_12_04_000004
   op add_column:disk_pools:scrubbed_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:disk_pools:unit_mib|long|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:dns_zones:inside_only|boolean|null=false|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null
+  op add_column:dns_zones:private_names|string|null=true|uniq=false|pk=false|auto=false|def=none|len=63|prec=null,null
   op add_column:git_providers:held_by|json|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:git_providers:home_deleted_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:git_providers:home_name|string|null=true|uniq=false|pk=false|auto=false|def=none|len=100|prec=null,null
@@ -425,6 +426,7 @@ table migration:be.elevenways.hohenheim@2026_12_04_000004
   op add_column:git_providers:landed_with|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:instance_devices:host_device|string|null=true|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null
   op add_column:instances:imported_config|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:linked_servers:vpn_dns|string|null=true|uniq=false|pk=false|auto=false|def=none|len=100|prec=null,null
   op add_column:managed_databases:deleted_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:port_allocations:last_port|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:server_drives:pool_allowed|boolean|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
@@ -444,6 +446,7 @@ table migration:be.elevenways.hohenheim@2026_12_04_000004
   op add_column:site_outages:watched_thing_id|uuid|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:stacks:start_order|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:stacks:start_wait_seconds|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:vpn_connections:nameserver_group|string|null=true|uniq=false|pk=false|auto=false|def=none|len=100|prec=null,null
   op add_column:watched_things:asked_from|string|null=true|uniq=false|pk=false|auto=false|def=none|len=100|prec=null,null
   op add_index:certificate_hand_overs:certificate_hand_overs_folder(instance_id,folder):unique
   op add_index:disk_pool_journals:disk_pool_journals_pool(pool_id):unique

@@ -94,6 +94,10 @@ public final class VpnConnections {
             row.set(VpnConnectionModel.ID, VpnConnectionModel.SINGLETON_ID);
         }
         Instant now = Now.instant();
+        if (!normalized.equals(row.get(VpnConnectionModel.ADDRESS))) {
+            // Another VPN: the nameserver group Hohenheim made lives in the one it leaves.
+            row.set(VpnConnectionModel.NAMESERVER_GROUP, null);
+        }
         row.set(VpnConnectionModel.ADDRESS, normalized);
         if (token != null || stored == null) {
             row.set(VpnConnectionModel.ACCESS_TOKEN, key);
@@ -119,6 +123,20 @@ public final class VpnConnections {
             .assign(VpnConnectionModel.DEVICES, devices));
         return HohenheimMicrocopy.VPN.of("vpn_answered")
             .withArg("host", hostOf(asked.get(VpnConnectionModel.ADDRESS))).withArg("devices", devices);
+    }
+
+    /** @return the id NetBird gave the nameserver group Hohenheim made for the ending, null while it made none */
+    public static @Nullable String nameserverGroup() {
+        Row row = stored();
+        return row == null ? null : row.get(VpnConnectionModel.NAMESERVER_GROUP);
+    }
+
+    /** Remembers the nameserver group Hohenheim made (null: it is gone), while the connection asked is still stored. */
+    static void ownNameserverGroup(@Nullable String id) {
+        Row asked = stored();
+        if (asked != null && !Objects.equals(asked.get(VpnConnectionModel.NAMESERVER_GROUP), id)) {
+            observed(asked, columns -> columns.assign(VpnConnectionModel.NAMESERVER_GROUP, id));
+        }
     }
 
     /**

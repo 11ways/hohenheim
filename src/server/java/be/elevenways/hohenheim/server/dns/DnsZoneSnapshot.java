@@ -10,8 +10,11 @@ import org.xbill.DNS.Type;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
 /**
  * Immutable compiled view of one zone; empty node maps mark empty non-terminals
@@ -27,6 +30,8 @@ public final class DnsZoneSnapshot {
     private final SOARecord negativeSoa;
     private final Map<Name, Map<Integer, List<Record>>> nodes;
     private final boolean signed;
+    /** The private ending under this zone (or the handed-over ending itself): no wildcard answers at or below it. */
+    private final @Nullable Name privateEnding;
     /** Canonically ordered NSEC owner names, for covering-NSEC lookups on NXDOMAIN. */
     private final List<Name> nsecOwners;
 
@@ -36,7 +41,8 @@ public final class DnsZoneSnapshot {
                     long serial,
                     @NonNull SOARecord soa,
                     @NonNull SOARecord negativeSoa,
-                    @NonNull Map<Name, Map<Integer, List<Record>>> nodes) {
+                    @NonNull Map<Name, Map<Integer, List<Record>>> nodes,
+                    @Nullable Name privateEnding) {
         this.zoneId = zoneId;
         this.originString = originString;
         this.origin = origin;
@@ -44,7 +50,7 @@ public final class DnsZoneSnapshot {
         this.soa = soa;
         this.negativeSoa = negativeSoa;
         this.nodes = nodes;
-
+        this.privateEnding = privateEnding;
         // A zone is served as signed when the apex carries a DNSKEY (fresh local
         // signing OR a transferred already-signed secondary look identical here).
         Map<Integer, List<Record>> apex = nodes.get(origin);
@@ -66,6 +72,44 @@ public final class DnsZoneSnapshot {
 
     public boolean isSigned() {
         return this.signed;
+    }
+
+    /**
+     * @return whether a wildcard may answer the name: never at or below the private ending, which the world must hear
+     *         as "no such name" whatever wildcards the real zone holds (design section 5)
+     */
+    public boolean wildcardMayAnswer(@NonNull Name qname) {
+        return this.privateEnding == null || !qname.subdomain(this.privateEnding);
+    }
+
+    /** @return this zone with no wildcard answering at or below {@code ending}; itself when that is already so */
+    @NonNull DnsZoneSnapshot withPrivateEnding(@Nullable Name ending) {
+        if (Objects.equals(ending, this.privateEnding)) {
+            return this;
+        }
+        return new DnsZoneSnapshot(this.zoneId, this.originString, this.origin, this.serial, this.soa,
+            this.negativeSoa, this.nodes, ending);
+    }
+
+    /**
+     * @return this zone holding only the apex and the given owners (with the empty non-terminals above them): the cut
+     *         a listener answering part of an inside zone serves, taken from the one compiled view
+     */
+    @NonNull DnsZoneSnapshot keeping(@NonNull Set<Name> owners) {
+        Map<Name, Map<Integer, List<Record>>> kept = new HashMap<>();
+        kept.put(this.origin, this.nodes.getOrDefault(this.origin, Map.of()));
+        for (Name owner : owners) {
+            Map<Integer, List<Record>> node = this.nodes.get(owner);
+            if (node == null || !owner.subdomain(this.origin)) {
+                continue;
+            }
+            kept.put(owner, node);
+            for (Name above = parent(owner); !above.equals(this.origin); above = parent(above)) {
+                kept.putIfAbsent(above, Map.of());
+            }
+        }
+        return new DnsZoneSnapshot(this.zoneId, this.originString, this.origin, this.serial, this.soa,
+            this.negativeSoa, Map.copyOf(kept), this.privateEnding);
     }
 
     /** @return the RRSIGs at {@code name} covering {@code coveredType}, or empty */

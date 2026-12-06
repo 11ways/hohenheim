@@ -94,6 +94,12 @@ public class LinkedServerModel extends Model {
     public static final IntegerField SITES = SCHEMA.addField(IntegerField.builder().name("sites")
         .label(HohenheimMicrocopy.LINKED_SERVER.of("linked_server_sites")).build());
 
+    /**
+     * Where that server answers its VPN devices' names ({@code address:port} on the VPN), as its last status answer
+     * said; null while it is no device. The master tells the VPN these (VpnNameserverGroup).
+     */
+    public static final StringField VPN_DNS = SCHEMA.addField(StringField.builder().name("vpn_dns").build());
+
     /** Since when the record of that server is in step; null before its first sync and once a kind went back. */
     public static final DateTimeField IN_STEP_SINCE = SCHEMA.addField(DateTimeField.builder().name("in_step_since")
         .build());

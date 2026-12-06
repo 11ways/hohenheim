@@ -22,7 +22,6 @@ import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.setting.ServerSettings;
 import be.elevenways.zenit.test.support.OutboundFixture;
-import be.elevenways.zenit.test.support.OutboundTlsStub;
 import be.elevenways.zenit.test.support.ServedApp;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -31,12 +30,10 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.net.InetAddress;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.EnumSet;
-import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
@@ -171,17 +168,7 @@ class OutsideChecksClusterJourneyTest {
 
     /** Boots a forked server Robbedoes reaches at https://{@code host}, its relay and stub closed after it. */
     private static ForkedHohenheim fork(String name, String host) throws Exception {
-        Path home = Files.createDirectories(directory.resolve(name.toLowerCase(Locale.ROOT)));
-        TlsRelay relay = TlsRelay.open();
-        OPENED.push(relay);
-        OutboundTlsStub stub = OutboundFixture.routeTls(host, relay.port());
-        OPENED.push(stub);
-        relay.start(stub.serverContext(), closedPort());
-        ForkedHohenheim fork = ForkedHohenheim.start(home, home.resolve(name.toLowerCase(Locale.ROOT) + ".db"), name,
-            MASTER_HOST, APP.port(), true);
-        OPENED.push(fork);
-        relay.retarget(fork.port());
-        return fork;
+        return ClusterJourneys.fork(directory, name, host, MASTER_HOST, APP.port(), OPENED);
     }
 
     /** Makes the name resolve to {@code ip} on all three servers, their dials of it reaching the loopback port. */

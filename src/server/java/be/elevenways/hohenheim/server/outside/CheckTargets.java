@@ -8,6 +8,8 @@ import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.SiteOutageModel;
 import be.elevenways.hohenheim.model.WatchedThingModel;
+import be.elevenways.hohenheim.server.dns.DnsNames;
+import be.elevenways.hohenheim.server.network.PrivateNames;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -174,10 +176,13 @@ public final class CheckTargets {
             appNames.put(app.get(InstanceModel.ID), app.get(InstanceModel.NAME));
         }
         List<CheckTarget> targets = new ArrayList<>();
+        String privateEnding = PrivateNames.ending();
         for (Row domain : domains) {
             Row site = siteById.get(domain.get(SiteDomainModel.SITE_ID));
             String host = domain.get(SiteDomainModel.HOSTNAME);
-            if (site == null || host == null || host.isBlank()) {
+            // A private name answers only inside: no outside checker can reach it, so none is asked to.
+            if (site == null || host == null || host.isBlank()
+                    || DnsNames.zoneContains(privateEnding, DnsNames.canonicalName(host))) {
                 continue;
             }
             String path = Objects.requireNonNullElse(domain.get(SiteDomainModel.PATH), "");

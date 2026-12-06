@@ -15,12 +15,16 @@ import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.ControllerIdentityModel;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
+import be.elevenways.hohenheim.model.DnsPeerModel;
+import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.EnvironmentModel;
 import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.SiteOutageModel;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.test.ApiSupport;
+import be.elevenways.hohenheim.test.FakeNetbird;
+import be.elevenways.hohenheim.test.PrivateNamesWorld;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.server.GrantService;
 import be.elevenways.zenit.notifications.server.NotificationDispatcher;
@@ -51,14 +55,20 @@ import be.elevenways.hohenheim.server.auth.ProteusSignIn;
 import be.elevenways.hohenheim.server.cms.LinkedServerParts;
 import be.elevenways.hohenheim.server.cms.SiteWrites;
 import be.elevenways.hohenheim.server.database.DatabaseService;
+import be.elevenways.hohenheim.server.dns.DnsZoneStore;
+import be.elevenways.hohenheim.server.dns.SecondaryZoneService;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceStats;
 import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
+import be.elevenways.hohenheim.server.network.PrivateNames;
 import be.elevenways.hohenheim.server.tls.CertificateCoverage;
 import be.elevenways.hohenheim.server.proxy.ProxyReloadHooks;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
+import be.elevenways.hohenheim.server.vpn.VpnConnections;
+import be.elevenways.hohenheim.server.vpn.VpnDeviceNames;
+import be.elevenways.hohenheim.server.vpn.VpnDnsListener;
 import be.elevenways.hohenheim.test.ProxyTestSupport;
 import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.hohenheim.test.TenantConduits;
@@ -104,6 +114,7 @@ import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.security.PrincipalRef;
+import be.elevenways.zenit.common.security.Secret;
 import be.elevenways.zenit.common.session.SessionToken;
 import be.elevenways.zenit.common.task.orm.SystemTaskHistoryModel;
 import be.elevenways.zenit.common.task.orm.SystemTaskModel;
@@ -1401,8 +1412,82 @@ public final class ForkedHohenheim implements AutoCloseable {
                     }
                     yield "statuses " + String.join(" ", statuses);
                 }
+                // "private-names ORIGIN LABEL" makes a real zone here carrying the private names: "ending <ending>".
+                case "private-names" -> {
+                    PrivateNamesWorld.realZone(words[1], words[2]);
+                    yield "ending " + PrivateNames.ending();
+                }
+                // "own-network NAME MEMBER" makes a network here with one app: "named <full name> <address>".
+                case "own-network" -> "named " + PrivateNamesWorld.network(words[1], words[2]);
+                // "vpn-connect PORT" saves this server's VPN connection to the FakeNetbird answering in plain HTTP on
+                // the loopback PORT, reached through a TLS relay of its own: "saved <words>".
+                case "vpn-connect" -> "saved " + vpnConnect(Integer.parseInt(words[1]));
+                // "vpn-poll" runs this server's poll of the VPN: "devices <name=address,...>".
+                case "vpn-poll" -> {
+                    VpnDeviceNames.poll();
+                    yield "devices " + String.join(",", PrivateNamesWorld.deviceNames());
+                }
+                // "vpn-listen PORT" makes this server a device on its loopback, answering on PORT: "listens <where>".
+                case "vpn-listen" -> {
+                    Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Networks.VPN_INTERFACE, "lo");
+                    Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Networks.INSIDE_DNS_PORT,
+                        Integer.parseInt(words[1]));
+                    VpnDnsListener.follow();
+                    yield "listens " + VpnDnsListener.answersOn();
+                }
+                // "drop-zone ORIGIN" deletes this server's zone of that origin, as its page's delete does: "dropped".
+                case "drop-zone" -> {
+                    Row zone = Models.get(DnsZoneModel.class).findByOrigin(words[1]);
+                    if (zone != null) {
+                        Models.get(DnsZoneModel.class).delete(zone);
+                        DnsZoneStore.INSTANCE.reload();
+                    }
+                    yield "dropped";
+                }
+                // "dns-peer NAME KEY SECRET PORT" knows a primary by its transfer key, transferring from the loopback
+                // PORT: "peer <id>".
+                case "dns-peer" -> {
+                    Row peer = Models.get(DnsPeerModel.class).createEmptyRow();
+                    peer.set(DnsPeerModel.NAME, words[1]);
+                    peer.set(DnsPeerModel.PEER_TYPE, DnsPeerModel.TYPE_NAMESERVER);
+                    peer.set(DnsPeerModel.TSIG_KEY_NAME, words[2]);
+                    peer.set(DnsPeerModel.TSIG_ALGORITHM, "hmac-sha256");
+                    peer.set(DnsPeerModel.TSIG_SECRET, words[3]);
+                    peer.set(DnsPeerModel.TRANSFER_HOST, "127.0.0.1");
+                    peer.set(DnsPeerModel.TRANSFER_PORT, Integer.parseInt(words[4]));
+                    peer.set(DnsPeerModel.ENABLED, true);
+                    Models.get(DnsPeerModel.class).save(peer);
+                    yield "peer " + peer.get(DnsPeerModel.ID);
+                }
+                // "replica ORIGIN" pulls this server's copy of the zone now: "replica <pulled> <its private names>".
+                case "replica" -> {
+                    Row zone = Models.get(DnsZoneModel.class).findByOrigin(words[1]);
+                    yield zone == null ? "replica none" : "replica " + SecondaryZoneService.pullNow(
+                        zone.get(DnsZoneModel.ID)) + " " + zone.get(DnsZoneModel.PRIVATE_NAMES);
+                }
+                // "dig NAME TYPE SIDE" asks one side of this server's store: "dig <RCODE> <answers>".
+                case "dig" -> {
+                    try {
+                        yield "dig " + PrivateNamesWorld.dig(words[1], words[2], words[3]);
+                    } catch (Exception failed) {
+                        throw new IllegalStateException(failed);
+                    }
+                }
                 default -> "unknown " + command;
             };
+        }
+
+        /** Saves this server's VPN connection to a FakeNetbird's plain port, over a TLS relay to its address. */
+        private static @NonNull String vpnConnect(int plainPort) {
+            try {
+                TlsRelay vpnRelay = TlsRelay.open();
+                OutboundTlsStub vpnStub = OutboundFixture.routeTls(FakeNetbird.HOST, vpnRelay.port());
+                vpnRelay.start(vpnStub.serverContext(), plainPort);
+            } catch (IOException failed) {
+                throw new UncheckedIOException(failed);
+            }
+            return VpnConnections.save(FakeNetbird.ADDRESS, Secret.of(FakeNetbird.TOKEN))
+                .tryResolve(LocaleChain.ofTags("en"), MessageResolvers.getDefault());
         }
         /** @return whether the condition held within ten seconds */
         private static boolean waited(@NonNull BooleanSupplier condition) {

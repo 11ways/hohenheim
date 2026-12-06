@@ -1559,6 +1559,21 @@ public class HohenheimSettings {
             .label("Inside name server port")
             .description("Port of the name server answering the names on networks, UDP and TCP; 0 answers no names")
             .build();
+
+        /**
+         * The network interface of the server's own VPN client, whose address the devices' names are answered on.
+         *
+         * AIDEV-NOTE: read, never written: Hohenheim neither starts nor changes the host's VPN client. NetBird names
+         * its interface wt0; a server that is no device of the VPN simply has no such interface.
+         */
+        public static final SettingDefinition<String> VPN_INTERFACE = GROUP
+            .buildSetting("vpn_interface", String.class)
+            .hostOnly()
+            .defaultValue("wt0")
+            .label("VPN interface")
+            .description("Network interface of this server's own VPN client; the devices of the VPN ask its address,"
+                + " on the inside name server port, for their names. Empty answers them nowhere")
+            .build();
     }
 
     // --- Incus daemons shared with other controllers ---

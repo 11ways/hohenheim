@@ -18,6 +18,8 @@ import be.elevenways.zenit.server.http.SessionCookies;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.security.SecureTokens;
+import be.elevenways.zenit.test.support.OutboundFixture;
+import be.elevenways.zenit.test.support.OutboundTlsStub;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.net.InetAddress;
@@ -26,7 +28,11 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Deque;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
@@ -110,5 +116,25 @@ public final class ClusterJourneys {
         OperationPipeline.invoke(OperationRequest.of(LinkedServerParts.ADD, CmsPlacementSurface.ADMIN_ACTION)
             .caller(TenantConduits.operator())
             .form(Map.of("name", name, "address", "https://" + host, "join_code", code)));
+    }
+
+    /**
+     * Boots a forked server the master reaches at https://{@code host}; it, its relay and its stub are pushed on
+     * {@code opened}, to be closed newest first.
+     */
+    static @NonNull ForkedHohenheim fork(@NonNull Path directory, @NonNull String name, @NonNull String host,
+                                         @NonNull String masterHost, int masterPort,
+                                         @NonNull Deque<AutoCloseable> opened) throws Exception {
+        Path home = Files.createDirectories(directory.resolve(name.toLowerCase(Locale.ROOT)));
+        TlsRelay relay = TlsRelay.open();
+        opened.push(relay);
+        OutboundTlsStub stub = OutboundFixture.routeTls(host, relay.port());
+        opened.push(stub);
+        relay.start(stub.serverContext(), closedPort());
+        ForkedHohenheim fork = ForkedHohenheim.start(home, home.resolve(name.toLowerCase(Locale.ROOT) + ".db"), name,
+            masterHost, masterPort, true);
+        opened.push(fork);
+        relay.retarget(fork.port());
+        return fork;
     }
 }

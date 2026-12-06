@@ -56,7 +56,7 @@ public final class DnsZoneWrites {
     private static final List<Field<?, ?>> SETTINGS = List.of(DnsZoneModel.ORIGIN, DnsZoneModel.ENABLED,
         DnsZoneModel.ROLE, DnsZoneModel.SOA_PRIMARY_NS, DnsZoneModel.SOA_CONTACT, DnsZoneModel.DEFAULT_TTL,
         DnsZoneModel.NEGATIVE_TTL, DnsZoneModel.SOA_REFRESH, DnsZoneModel.SOA_RETRY, DnsZoneModel.SOA_EXPIRE,
-        DnsZoneModel.DNSSEC_ENABLED);
+        DnsZoneModel.DNSSEC_ENABLED, DnsZoneModel.PRIVATE_NAMES);
 
     private static final PanelRecordWrites WRITES = PanelRecordWrites.of("dns_zone", DnsZoneModel.MODEL_ID,
             DnsOperations.ZONE, DnsZoneModel.ID, HohenheimSlugs.DNS_ZONES)

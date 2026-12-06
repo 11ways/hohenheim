@@ -22,6 +22,7 @@ import be.elevenways.hohenheim.server.task.CleanOldOutages;
 import be.elevenways.hohenheim.server.task.MirrorDnsPeers;
 import be.elevenways.hohenheim.server.task.ObserveInstanceDisk;
 import be.elevenways.hohenheim.server.task.ObserveInstanceMemory;
+import be.elevenways.hohenheim.server.task.PollVpnNames;
 import be.elevenways.hohenheim.server.task.ProbeDnsSecondaries;
 import be.elevenways.hohenheim.server.task.ProbeLinkedServers;
 import be.elevenways.hohenheim.server.task.ReadAppDestinations;
@@ -108,6 +109,7 @@ class HohenheimTaskBootstrapTest {
         ObserveInstanceDisk.class,
         ObserveInstanceMemory.class,
         PollGitSources.class,
+        PollVpnNames.class,
         ProbeDnsSecondaries.class,
         ProbeLinkedServers.class,
         ReadAppDestinations.class,

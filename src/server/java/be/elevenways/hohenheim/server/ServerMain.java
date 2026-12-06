@@ -37,6 +37,7 @@ import be.elevenways.hohenheim.server.stack.StackRuntime;
 import be.elevenways.hohenheim.server.task.ReconcileInstanceStatus;
 import be.elevenways.hohenheim.server.task.ServerHeartbeats;
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
+import be.elevenways.hohenheim.server.vpn.VpnDnsListener;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
@@ -204,6 +205,7 @@ public class ServerMain {
                 if (insideDnsServer != null) {
                     insideDnsServer.stop();
                 }
+                VpnDnsListener.stop();
             }),
             // What the stopped listeners counted is written before the files' process ends.
             HostStep.always("traffic totals", HohenheimTraffic::stop),
@@ -403,6 +405,9 @@ public class ServerMain {
         dnsServer.startIfEnabled();
         // The names on networks of one's own, answered only on the inside listener their forwarders ask.
         insideDnsServer = DnsServer.startInsideIfConfigured();
+        // The VPN devices' names, answered on this server's own VPN address when it is a device (PollVpnNames follows
+        // that address every minute).
+        VpnDnsListener.follow();
         secondaryZoneService.start();
     }
 

@@ -81,6 +81,13 @@ public class VpnConnectionModel extends Model {
     public static final DateTimeField UNANSWERED_SINCE = SCHEMA.addField(DateTimeField.builder()
         .name("unanswered_since").build());
 
+    /**
+     * The id NetBird gave the nameserver group Hohenheim made for the ending: what finds it again, never its name, so
+     * an operator's group of the same name is left alone. Null while it made none.
+     */
+    public static final StringField NAMESERVER_GROUP = SCHEMA.addField(StringField.builder()
+        .name("nameserver_group").build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 
@@ -102,5 +109,5 @@ public class VpnConnectionModel extends Model {
 
     /** What an exchange observed is no one's change: VpnConnections writes those columns, unrecorded. */
     public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.optional().changes()
-        .except(ANSWERED_AT, DEVICES, REFUSED_SINCE, UNANSWERED_SINCE));
+        .except(ANSWERED_AT, DEVICES, REFUSED_SINCE, UNANSWERED_SINCE, NAMESERVER_GROUP));
 }

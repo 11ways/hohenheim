@@ -13,8 +13,6 @@ import be.elevenways.hohenheim.model.NetworkMemberModel;
 import be.elevenways.hohenheim.model.NetworkModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.network.NetworkWayOut;
-import be.elevenways.hohenheim.server.dns.DnsNames;
-import be.elevenways.hohenheim.server.dns.DnsZoneStore;
 import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
@@ -28,6 +26,7 @@ import be.elevenways.hohenheim.server.instance.WorkloadLinks;
 import be.elevenways.hohenheim.server.runtime.NetworkCard;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.hohenheim.server.security.IpLiterals;
+import be.elevenways.hohenheim.server.vpn.VpnDeviceNames;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.text.SlugText;
@@ -223,10 +222,9 @@ public final class OwnNetworks {
             ending(), forwarder);
     }
 
-    /** @return the installation's ending, {@code internal} by default */
+    /** @return the installation's ending, {@code internal} by default; see {@link PrivateNames#ending} */
     public static @NonNull String ending() {
-        String ending = DnsNames.bareDomain(Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Networks.NAME_ENDING));
-        return ending.isEmpty() ? "internal" : ending;
+        return PrivateNames.ending();
     }
 
     /** @return a block's addresses as the screens write them, "10.10.10.1 to 10.10.10.254"; null for no block */
@@ -320,6 +318,10 @@ public final class OwnNetworks {
                 throw Violations.ofField(NetworkModel.NAME.getName(), name,
                     HohenheimMicrocopy.VIOLATIONS.of("network_name_taken").withArg("name", label));
             }
+        }
+        if (PrivateNames.WAY_IN.equals(label) || VpnDeviceNames.isDevice(label)) {
+            throw Violations.ofField(NetworkModel.NAME.getName(), name,
+                HohenheimMicrocopy.VIOLATIONS.of("network_named_like_device").withArg("name", label));
         }
         row.set(NetworkModel.NAME, name.trim());
         if (stored != null && !label.equals(stored.get(NetworkModel.LABEL))) {
@@ -673,7 +675,7 @@ public final class OwnNetworks {
     }
 
     /** @return a name folded to one DNS label of at most 40 characters, or null when nothing of it is left */
-    static @Nullable String labelOf(@Nullable String name) {
+    public static @Nullable String labelOf(@Nullable String name) {
         if (name == null) {
             return null;
         }
@@ -1008,44 +1010,9 @@ public final class OwnNetworks {
     /** Writes the network's names into the inside zone: one address row per app, nothing else. */
     static void publishNames(@NonNull Row network) {
         OwnNetworkState state = stateOf(network);
-        Row zone = insideZone(state.ending());
-        int zoneId = zone.get(DnsZoneModel.ID);
-        DnsRecordModel records = Models.get(DnsRecordModel.class);
-        Map<String, String> wanted = new LinkedHashMap<>(state.zoneRecords());
-        List<Row> gone = new ArrayList<>();
-        for (Row owned : ownedRows(state.networkId())) {
-            String name = owned.get(DnsRecordModel.NAME);
-            if (Objects.equals(owned.get(DnsRecordModel.ZONE_ID), zoneId) && name != null
-                    && Objects.equals(wanted.get(name), owned.get(DnsRecordModel.VALUE))) {
-                wanted.remove(name);
-            } else {
-                gone.add(owned);
-            }
-        }
-        if (wanted.isEmpty() && gone.isEmpty()) {
-            return;
-        }
-        try {
-            GeneratedDnsRecords.as(attributionOf(state.networkId()), () -> {
-                for (Row row : gone) {
-                    records.delete(row.get(DnsRecordModel.ID));
-                }
-                for (Map.Entry<String, String> want : wanted.entrySet()) {
-                    Row row = records.createEmptyRow();
-                    row.set(DnsRecordModel.ZONE_ID, zoneId);
-                    row.set(DnsRecordModel.NAME, want.getKey());
-                    row.set(DnsRecordModel.TYPE, DnsRecordModel.TYPE_A);
-                    row.set(DnsRecordModel.VALUE, want.getValue());
-                    row.set(DnsRecordModel.ENABLED, true);
-                    records.save(row);
-                }
-            });
-        } catch (RuntimeException failed) {
-            throw failed;
-        } catch (Exception failed) {
-            throw new IllegalStateException("the names of network " + state.name() + " could not be written", failed);
-        }
-        DnsZoneStore.INSTANCE.bumpSerialAndReload(zoneId);
+        int zoneId = insideZone(state.ending()).get(DnsZoneModel.ID);
+        GeneratedDnsRecords.keepAddresses(attributionOf(state.networkId()), zoneId, state.zoneRecords(),
+            ownedRows(state.networkId()), "the names of network " + state.name());
     }
 
     /** Takes a removed network's names out of the inside zone. */
@@ -1064,6 +1031,19 @@ public final class OwnNetworks {
     private static GeneratedDnsRecords.@NonNull Attribution attributionOf(int networkId) {
         return new GeneratedDnsRecords.Attribution(GeneratedDnsRecords.SOURCE_OWN_NETWORK,
             NetworkModel.MODEL_ID.toString(), networkId);
+    }
+
+    /**
+     * Writes every network's names into the zone of the ending now in force, and its forwarder to its machine where it
+     * has apps: what a changed ending renames (PrivateNames).
+     */
+    static void renameAll() {
+        for (Row network : Models.get(NetworkModel.class).find().all()) {
+            publishNames(network);
+            if (!Models.get(NetworkMemberModel.class).findOf(network.get(NetworkModel.ID)).isEmpty()) {
+                applyRefusing(network);
+            }
+        }
     }
 
     /**

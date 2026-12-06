@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.tls;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.dns.AuthoritativeAddresses;
+import be.elevenways.hohenheim.server.network.PrivateNames;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -47,8 +48,20 @@ public final class OrderPreCheck {
     private OrderPreCheck() {
     }
 
-    /** @return why an HTTP-01 order for the first refused name is not placed, null when every name passes */
+    /**
+     * Judges an HTTP-01 order's names.
+     *
+     * AIDEV-NOTE: a private name is refused before anything is asked: it answers only inside, so no nameserver of the
+     * world is asked whether it resolves, and only a DNS-01 proof in its real zone can prove it.
+     *
+     * @return why an HTTP-01 order for the first refused name is not placed, null when every name passes
+     */
     public static @Nullable Microcopy refusal(@NonNull List<String> hostnames, @NonNull Placement placement) {
+        for (String hostname : hostnames) {
+            if (PrivateNames.isPrivate(hostname)) {
+                return copy("private_name_needs_dns").withArg("hostname", hostname);
+            }
+        }
         for (String hostname : hostnames) {
             Microcopy refused = refusal(hostname, HostnameReach.atSource(hostname), placement);
             if (refused != null) return refused;

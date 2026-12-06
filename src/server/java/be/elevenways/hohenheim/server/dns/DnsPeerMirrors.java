@@ -24,8 +24,10 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -49,6 +51,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * stay, and a working secondary keeps working until the operator deletes the peer or the zone. A mirroring round only
  * ever ADDS links; it cannot tell the ones it made from the ones an operator made.
  *
+ * AIDEV-NOTE: both requests carry a zone's private names (its label), so a Hohenheim replica answers "no such name"
+ * under the ending as its primary does (DnsZoneStore); a changed label is told again at once.
+ *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -69,6 +74,9 @@ public final class DnsPeerMirrors {
 
     /** A write outside a transaction that asked for a round: requested once the write itself has landed. */
     private static final ThreadLocal<Boolean> AFTER_WRITE = new ThreadLocal<>();
+
+    /** Origins whose private names a write outside a transaction changed: told to their copies once it has landed. */
+    private static final ThreadLocal<Set<String>> RELABEL = ThreadLocal.withInitial(LinkedHashSet::new);
 
     /** Serializes every round, the scheduled task's included. */
     private static final Object ROUND = new Object();
@@ -95,13 +103,58 @@ public final class DnsPeerMirrors {
         DnsPeerModel.SCHEMA.addAfterSaveHook(context -> drainAfterWrite());
         DnsZoneModel.SCHEMA.addBeforeWriteHook(context -> {
             Row zone = context.getRow();
-            if (zone != null && changed(Models.get(DnsZoneModel.class), zone, DnsZoneModel.ORIGIN,
-                    DnsZoneModel.ROLE, DnsZoneModel.ENABLED)) {
+            if (zone == null) {
+                return;
+            }
+            DnsZoneModel zones = Models.get(DnsZoneModel.class);
+            if (changed(zones, zone, DnsZoneModel.ORIGIN, DnsZoneModel.ROLE, DnsZoneModel.ENABLED,
+                    DnsZoneModel.PRIVATE_NAMES)) {
                 requestAfterWrite();
+            }
+            if (changed(zones, zone, DnsZoneModel.PRIVATE_NAMES)) {
+                Row stored = StoredRows.of(zones, zone);
+                String origin = zone.afterWrite(DnsZoneModel.ORIGIN, stored);
+                if (origin != null) {
+                    relabelAfterWrite(origin);
+                }
             }
         });
         DnsZoneModel.SCHEMA.addAfterSaveHook(context -> drainAfterWrite());
         DnsZoneModel.SCHEMA.addAfterRemoveHook(context -> requestAfterCommit());
+    }
+
+    /**
+     * Asked before a write that changes a zone's private names: each peer keeping a copy of it alone (copyOn) is told
+     * the label again once the write has landed, as a mirroring peer is by its round.
+     */
+    private static void relabelAfterWrite(@NonNull String origin) {
+        Datasource datasource = Models.get(DnsZoneModel.class).getResolvedDatasource();
+        if (datasource.hasActiveTransaction()) {
+            datasource.afterCommit(() -> relabel(origin));
+        } else {
+            RELABEL.get().add(origin);
+        }
+    }
+
+    private static void relabel(@NonNull String origin) {
+        MIRRORING.get().runAsync(() -> ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.DNS_MIRROR, () -> {
+            Row zone = Models.get(DnsZoneModel.class).findByOrigin(origin);
+            if (zone == null || DnsZoneModel.ROLE_SECONDARY.equals(DnsZoneModel.roleOf(zone))) {
+                return;
+            }
+            for (Integer peerId : DnsZonePeers.peerIds(zone.get(DnsZoneModel.ID))) {
+                Row peer = Models.get(DnsPeerModel.class).findById(peerId);
+                if (peer == null || !copiesTo(zone, peer)) {
+                    continue;
+                }
+                try {
+                    copyOn(peer, origin, false);
+                } catch (RuntimeException failed) {
+                    Blast.log("DNS: could not tell peer", peer.get(DnsPeerModel.NAME), "the private names of", origin,
+                        "-", failed.getMessage());
+                }
+            }
+        }));
     }
 
     /** Whether the write in flight creates the row or changes any of {@code fields} from what is stored. */
@@ -135,6 +188,12 @@ public final class DnsPeerMirrors {
         if (Boolean.TRUE.equals(AFTER_WRITE.get())) {
             AFTER_WRITE.remove();
             requestAfterCommit();
+        }
+        Set<String> relabelled = RELABEL.get();
+        if (!relabelled.isEmpty()) {
+            List<String> origins = List.copyOf(relabelled);
+            RELABEL.remove();
+            origins.forEach(DnsPeerMirrors::relabel);
         }
     }
 
@@ -203,15 +262,22 @@ public final class DnsPeerMirrors {
             String secret = Objects.requireNonNull(peer.get(DnsPeerModel.TSIG_SECRET), "a keyed peer holds its secret");
             int peerId = peer.get(DnsPeerModel.ID);
             List<String> origins = new ArrayList<>();
+            Map<String, String> labels = new TreeMap<>();
             for (Row zone : Models.get(DnsZoneModel.class).findEnabled()) {
                 if (DnsZoneModel.ROLE_SECONDARY.equals(DnsZoneModel.roleOf(zone))) {
                     continue;
                 }
-                origins.add(zone.get(DnsZoneModel.ORIGIN));
+                String origin = zone.get(DnsZoneModel.ORIGIN);
+                origins.add(origin);
+                String label = zone.get(DnsZoneModel.PRIVATE_NAMES);
+                if (label != null) {
+                    labels.put(origin, label);
+                }
                 linkOnce(zone.get(DnsZoneModel.ID), peerId);
             }
             long signedAt = Now.instant().getEpochSecond();
-            return api.mirrorZones(keyName, signedAt, signature(secret, keyName, signedAt, origins), origins);
+            return api.mirrorZones(keyName, signedAt, signature(secret, keyName, signedAt, origins, labels), origins,
+                labels);
         }
     }
 
@@ -242,9 +308,11 @@ public final class DnsPeerMirrors {
             DnsPeerApi api = clientOf(peer);
             String keyName = keyNameOf(peer, api);
             String secret = Objects.requireNonNull(peer.get(DnsPeerModel.TSIG_SECRET), "a keyed peer holds its secret");
+            Row zone = Models.get(DnsZoneModel.class).findByOrigin(origin);
+            String label = zone == null ? null : zone.get(DnsZoneModel.PRIVATE_NAMES);
             long signedAt = Now.instant().getEpochSecond();
-            return api.mirrorAdd(keyName, signedAt, addSignature(secret, keyName, signedAt, origin, check), origin,
-                check);
+            return api.mirrorAdd(keyName, signedAt, addSignature(secret, keyName, signedAt, origin, check, label),
+                origin, check, label);
         }
     }
 
@@ -281,7 +349,43 @@ public final class DnsPeerMirrors {
      */
     public static @NonNull String signature(@NonNull String secret, @NonNull String keyName, long signedAt,
                                             @NonNull List<String> origins) {
-        return SecureTokens.hmacSha256Hex(secret, keyName + "\n" + signedAt + "\n" + String.join("\n", origins));
+        return signature(secret, keyName, signedAt, origins, Map.of());
+    }
+
+    /**
+     * {@link #signature(String, String, long, List)} carrying the private names of the zones that have them, signed
+     * after a blank line as {@code <origin> <label>} lines in origin order.
+     *
+     * AIDEV-NOTE: without labels the text is byte for byte the older one, so a mirror of zones without private names
+     * still verifies on an older Hohenheim; one carrying labels is refused there, never half read.
+     */
+    public static @NonNull String signature(@NonNull String secret, @NonNull String keyName, long signedAt,
+                                            @NonNull List<String> origins, @NonNull Map<String, String> labels) {
+        String text = keyName + "\n" + signedAt + "\n" + String.join("\n", origins);
+        return SecureTokens.hmacSha256Hex(secret, labels.isEmpty() ? text : text + "\n\n" + labelLines(labels));
+    }
+
+    /** @return the private names as the request carries and the signature covers them: one origin and label a line */
+    public static @NonNull String labelLines(@NonNull Map<String, String> labels) {
+        List<String> lines = new ArrayList<>();
+        for (Map.Entry<String, String> each : new TreeMap<>(labels).entrySet()) {
+            lines.add(each.getKey() + " " + each.getValue());
+        }
+        return String.join("\n", lines);
+    }
+
+    /** @return the private names a request's lines carry, by origin; lines that are no pair are left out */
+    public static @NonNull Map<String, String> labelsOf(@Nullable String lines) {
+        Map<String, String> labels = new TreeMap<>();
+        if (lines != null) {
+            for (String line : lines.lines().map(String::trim).toList()) {
+                int space = line.indexOf(' ');
+                if (space > 0 && space < line.length() - 1) {
+                    labels.put(line.substring(0, space), line.substring(space + 1).trim());
+                }
+            }
+        }
+        return labels;
     }
 
     /**
@@ -290,8 +394,14 @@ public final class DnsPeerMirrors {
      */
     public static @NonNull String addSignature(@NonNull String secret, @NonNull String keyName, long signedAt,
                                                @NonNull String origin, boolean check) {
-        return SecureTokens.hmacSha256Hex(secret, ADD_PURPOSE + "\n" + keyName + "\n" + signedAt + "\n"
-            + (check ? "check" : "add") + "\n" + origin);
+        return addSignature(secret, keyName, signedAt, origin, check, null);
+    }
+
+    /** {@link #addSignature(String, String, long, String, boolean)} carrying the zone's private names, when it has any. */
+    public static @NonNull String addSignature(@NonNull String secret, @NonNull String keyName, long signedAt,
+                                               @NonNull String origin, boolean check, @Nullable String label) {
+        String text = ADD_PURPOSE + "\n" + keyName + "\n" + signedAt + "\n" + (check ? "check" : "add") + "\n" + origin;
+        return SecureTokens.hmacSha256Hex(secret, label == null ? text : text + "\n" + label);
     }
 
     /** Links the zone to the peer unless it already is: the link is what lets the peer pull it and be notified. */
@@ -315,12 +425,14 @@ public final class DnsPeerMirrors {
      *         no peer here holds that key, the signature does not verify or it was signed outside the window
      */
     public static @Nullable DnsPeerMirrorResponse adopt(@NonNull String keyName, long signedAt,
-                                                        @NonNull String signature, @NonNull List<String> origins) {
+                                                        @NonNull String signature, @NonNull List<String> origins,
+                                                        @NonNull Map<String, String> labels) {
         Row peer = Models.get(DnsPeerModel.class).findByTsigKeyName(keyName);
         String secret = peer == null ? null : peer.get(DnsPeerModel.TSIG_SECRET);
         if (secret == null || secret.isBlank()
                 || Math.abs(Now.instant().getEpochSecond() - signedAt) > SIGNATURE_WINDOW.toSeconds()
-                || !SecureTokens.constantTimeEquals(signature(secret, keyName, signedAt, origins), signature)) {
+                || !SecureTokens.constantTimeEquals(signature(secret, keyName, signedAt, origins, labels),
+                    signature)) {
             return null;
         }
         int peerId = peer.get(DnsPeerModel.ID);
@@ -336,13 +448,16 @@ public final class DnsPeerMirrors {
             }
         }
         List<String> created = new ArrayList<>();
+        boolean relabelled = false;
         for (String origin : wanted) {
             Row existing = zones.findByOrigin(origin);
             if (existing == null) {
-                createCopy(zones, origin, peerId);
+                createCopy(zones, origin, peerId, labels.get(origin));
                 created.add(origin);
             } else if (!pullsFrom(existing, peerId)) {
                 conflicts.add(origin);
+            } else {
+                relabelled |= carryLabel(zones, existing, labels.get(origin));
             }
         }
         List<String> removed = new ArrayList<>();
@@ -353,10 +468,25 @@ public final class DnsPeerMirrors {
                 removed.add(origin);
             }
         }
-        if (!created.isEmpty() || !removed.isEmpty()) {
+        if (!created.isEmpty() || !removed.isEmpty() || relabelled) {
             DnsZoneStore.INSTANCE.reload();
         }
         return new DnsPeerMirrorResponse("ok", created, removed, conflicts);
+    }
+
+    /**
+     * Keeps a copy's private names as its primary says: the replica then answers "no such name" under the ending
+     * whatever wildcards the copied zone holds, as its primary does.
+     *
+     * @return whether the copy's label changed
+     */
+    private static boolean carryLabel(@NonNull DnsZoneModel zones, @NonNull Row copy, @Nullable String label) {
+        if (Objects.equals(copy.get(DnsZoneModel.PRIVATE_NAMES), label)) {
+            return false;
+        }
+        copy.set(DnsZoneModel.PRIVATE_NAMES, label);
+        zones.save(copy);
+        return true;
     }
 
     /**
@@ -373,12 +503,12 @@ public final class DnsPeerMirrors {
      */
     public static @Nullable DnsPeerMirrorResponse adoptOne(@NonNull String keyName, long signedAt,
                                                            @NonNull String signature, @NonNull String origin,
-                                                           boolean check) {
+                                                           boolean check, @Nullable String label) {
         Row peer = Models.get(DnsPeerModel.class).findByTsigKeyName(keyName);
         String secret = peer == null ? null : peer.get(DnsPeerModel.TSIG_SECRET);
         if (secret == null || secret.isBlank()
                 || Math.abs(Now.instant().getEpochSecond() - signedAt) > SIGNATURE_WINDOW.toSeconds()
-                || !SecureTokens.constantTimeEquals(addSignature(secret, keyName, signedAt, origin, check),
+                || !SecureTokens.constantTimeEquals(addSignature(secret, keyName, signedAt, origin, check, label),
                     signature)) {
             return null;
         }
@@ -394,22 +524,30 @@ public final class DnsPeerMirrors {
         if (normalized == null || (existing != null && !pullsFrom(existing, peerId))) {
             return new DnsPeerMirrorResponse("ok", List.of(), List.of(), List.of(origin));
         }
-        if (existing != null || check) {
+        if (check) {
             return new DnsPeerMirrorResponse("ok", List.of(), List.of(), List.of());
         }
-        createCopy(zones, normalized, peerId);
+        if (existing != null) {
+            if (carryLabel(zones, existing, label)) {
+                DnsZoneStore.INSTANCE.reload();
+            }
+            return new DnsPeerMirrorResponse("ok", List.of(), List.of(), List.of());
+        }
+        createCopy(zones, normalized, peerId, label);
         DnsZoneStore.INSTANCE.reload();
         Blast.log("DNS: peer", peer.get(DnsPeerModel.NAME), "made this host keep a copy of", normalized);
         return new DnsPeerMirrorResponse("ok", List.of(normalized), List.of(), List.of());
     }
 
     /** Creates a secondary zone of the origin pulling from the peer; the caller reloads the serving view. */
-    private static void createCopy(@NonNull DnsZoneModel zones, @NonNull String origin, int peerId) {
+    private static void createCopy(@NonNull DnsZoneModel zones, @NonNull String origin, int peerId,
+                                   @Nullable String label) {
         Row zone = zones.createEmptyRow();
         zone.set(DnsZoneModel.ORIGIN, origin);
         zone.set(DnsZoneModel.ROLE, DnsZoneModel.ROLE_SECONDARY);
         zone.set(DnsZoneModel.PRIMARY_PEER_ID, peerId);
         zone.set(DnsZoneModel.ENABLED, true);
+        zone.set(DnsZoneModel.PRIVATE_NAMES, label);
         zones.save(zone);
     }
 

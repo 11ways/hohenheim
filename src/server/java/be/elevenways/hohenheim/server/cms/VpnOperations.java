@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.server.vpn.NetbirdField;
 import be.elevenways.hohenheim.server.vpn.NetbirdShape;
 import be.elevenways.hohenheim.server.vpn.NetbirdSubject;
 import be.elevenways.hohenheim.server.vpn.VpnConnections;
+import be.elevenways.hohenheim.server.vpn.VpnDeviceNames;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.edit.Array;
 import be.elevenways.zenit.common.edit.FormEntry;
@@ -215,6 +216,7 @@ public final class VpnOperations {
         }
         Instant silent = row.get(VpnConnectionModel.UNANSWERED_SINCE);
         if (silent != null) lines.add(HohenheimMicrocopy.VPN.of("vpn_unanswered_line").withArg("since", silent));
+        lines.addAll(VpnDeviceNames.lines());
         return lines;
     }
 

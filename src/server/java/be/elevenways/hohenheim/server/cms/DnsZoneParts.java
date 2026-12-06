@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.server.dns.DnsSecondaryFreshness;
 import be.elevenways.hohenheim.server.dns.DnsZoneSnapshot;
 import be.elevenways.hohenheim.server.dns.DnsZoneStore;
 import be.elevenways.hohenheim.server.dns.SystemDelegationLookup;
+import be.elevenways.hohenheim.server.network.PrivateNames;
 import be.elevenways.zenit.common.validation.validator.Email;
 import be.elevenways.zenit.common.validation.ValidationContext;
 import be.elevenways.zenit.cms.common.action.CmsActionResult;
@@ -165,6 +166,8 @@ public final class DnsZoneParts {
         .add(DnsZoneModel.SOA_RETRY)
         .add(DnsZoneModel.SOA_EXPIRE)
         .add(DnsZoneModel.DNSSEC_ENABLED)
+        // The one label under this zone where the private names live (PrivateNames judges it).
+        .add(DnsZoneModel.PRIVATE_NAMES)
         // Replication diagnostics: written by the transfer machinery, read-only here
         // and hidden entirely on a primary zone (see fieldBindings).
         .add(DnsZoneModel.TRANSFER_STATUS)
@@ -378,6 +381,7 @@ public final class DnsZoneParts {
             }
             parts.add(leadSecondaries(Objects.requireNonNull(secondaryCountsOf(zone), "a primary has counts")));
         }
+        parts.addAll(PrivateNames.linesOf(zone));
         List<String> words = new ArrayList<>();
         for (Microcopy part : parts) {
             words.add(part.asString(conduit));

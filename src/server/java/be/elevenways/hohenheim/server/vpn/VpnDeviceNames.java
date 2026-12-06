@@ -1,0 +1,232 @@
+package be.elevenways.hohenheim.server.vpn;
+
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.cluster.LinkRole;
+import be.elevenways.hohenheim.cluster.LinkState;
+import be.elevenways.hohenheim.model.DnsRecordModel;
+import be.elevenways.hohenheim.model.DnsZoneModel;
+import be.elevenways.hohenheim.model.LinkedServerModel;
+import be.elevenways.hohenheim.model.NetworkModel;
+import be.elevenways.hohenheim.model.VpnConnectionModel;
+import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
+import be.elevenways.hohenheim.server.network.OwnNetworks;
+import be.elevenways.hohenheim.server.network.PrivateNames;
+import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.common.net.IpRanges;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.validation.Violations;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * The names of the VPN's devices: {@code <device>.<ending>} to each device's VPN address, read with the devices
+ * through the stored connection by one poll, written as generated rows of the private zone attributed to the
+ * connection (design section 5, "DEVICE NAMES"); and the one rule the VPN is told for the ending.
+ *
+ * AIDEV-NOTE: while the VPN is silent, refuses the token or answers anything but a list (an object, a blank 200), the
+ * last names stay answered: a poll that got no list writes nothing, says so in the log, and leaves the group alone. A
+ * device whose label is a network's, {@code way-in}'s, or another device's gets no name (never
+ * first-wins), and the VPN's page says which and why; a network is refused a device's label the other way round. A
+ * device's label is the first label of its {@code dns_label} (NetBird's own DNS-safe name), else its name folded.
+ *
+ * AIDEV-NOTE: each server polls through the connection it holds, so two servers holding the connection generate the
+ * same names from the same VPN, each in its own private zone: no copy, no transfer, nobody waiting on another.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+public final class VpnDeviceNames {
+
+    /** Why a device got no name. */
+    public record Unnamed(@NonNull String device, @NonNull String label, @NonNull String reason) {
+    }
+
+    /** The names a poll found and the devices it could not name. */
+    record Named(@NonNull Map<String, String> names, @NonNull List<Unnamed> unnamed) {
+    }
+
+    private static volatile List<Unnamed> unnamed = List.of();
+    private static volatile List<String> asked = List.of();
+
+    private VpnDeviceNames() {
+    }
+
+    /**
+     * One poll: the listener on the VPN address follows the interface, the devices' names follow the VPN's list, and
+     * the VPN's rule for the ending follows the servers answering it. Nothing is asked while no connection is set.
+     */
+    public static void poll() {
+        VpnDnsListener.follow();
+        if (VpnConnections.stored() == null) {
+            return;
+        }
+        List<?> peers = devices();
+        if (peers == null) {
+            return;
+        }
+        Named named = namesOf(peers);
+        publish(named.names());
+        unnamed = named.unnamed();
+        tellVpn();
+    }
+
+    /**
+     * Tells the VPN which servers answer the ending now in force: at once on a changed label, and on every poll.
+     * Only the master does (or a server no other manages); a linked server never writes the group.
+     */
+    public static void tellVpn() {
+        if (VpnConnections.stored() == null) {
+            return;
+        }
+        if (LinkedServers.master() != null) {
+            asked = List.of();
+            return;
+        }
+        List<String> answering = new ArrayList<>();
+        String own = VpnDnsListener.answersOn();
+        if (own != null) {
+            answering.add(own);
+        }
+        String version = LinkedServers.ownVersion();
+        for (Row server : LinkedServers.all()) {
+            String where = server.get(LinkedServerModel.VPN_DNS);
+            if (where != null && LinkedServers.roleOf(server) == LinkRole.MANAGES
+                    && LinkState.of(server, version) != LinkState.NOT_ANSWERING) {
+                answering.add(where);
+            }
+        }
+        String ending = PrivateNames.ending();
+        try {
+            asked = VpnConnections.call(api -> VpnNameserverGroup.keepInStep(api, ending, answering));
+        } catch (Violations refused) {
+            Blast.log("VPN: the rule for", ending, "could not be kept in step:", refused.getMessage());
+        }
+    }
+
+    /** @return the VPN's list of devices, null (said in the log) when it answered none */
+    private static @Nullable List<?> devices() {
+        try {
+            return VpnConnections.call(api -> api.getList("/peers"));
+        } catch (Violations silent) {
+            Blast.log("VPN: the devices could not be read; their last names stay:", silent.getMessage());
+            return null;
+        }
+    }
+
+    /** @return the names a list of devices gives and the devices it cannot name */
+    static @NonNull Named namesOf(@NonNull List<?> list) {
+        Map<String, String> wanted = new LinkedHashMap<>();
+        Map<String, String> deviceOf = new LinkedHashMap<>();
+        List<Unnamed> refused = new ArrayList<>();
+        Set<String> doubled = new HashSet<>();
+        Set<String> networks = new HashSet<>();
+        for (Row network : Models.get(NetworkModel.class).find().all()) {
+            networks.add(network.get(NetworkModel.LABEL));
+        }
+        for (Object each : list) {
+            if (!(each instanceof Map<?, ?> peer) || !(peer.get("ip") instanceof String ip)
+                    || !(IpRanges.parseLiteral(ip) instanceof byte[] parsed) || parsed.length != 4) {
+                continue;
+            }
+            String device = peer.get("name") instanceof String name ? name : ip;
+            String label = labelOf(peer);
+            if (label == null) {
+                continue;
+            }
+            if (networks.contains(label) || PrivateNames.WAY_IN.equals(label)) {
+                refused.add(new Unnamed(device, label, PrivateNames.WAY_IN.equals(label) ? "vpn_device_unnamed_way_in"
+                    : "vpn_device_unnamed_network"));
+            } else if (wanted.containsKey(label) || doubled.contains(label)) {
+                doubled.add(label);
+                String first = deviceOf.remove(label);
+                wanted.remove(label);
+                if (first != null) {
+                    refused.add(new Unnamed(first, label, "vpn_device_unnamed_twice"));
+                }
+                refused.add(new Unnamed(device, label, "vpn_device_unnamed_twice"));
+            } else {
+                wanted.put(label, ip);
+                deviceOf.put(label, device);
+            }
+        }
+        return new Named(wanted, List.copyOf(refused));
+    }
+
+    private static @Nullable String labelOf(@NonNull Map<?, ?> peer) {
+        if (peer.get("dns_label") instanceof String dns && !dns.isBlank()) {
+            String first = dns.strip();
+            int dot = first.indexOf('.');
+            String label = OwnNetworks.labelOf(dot < 0 ? first : first.substring(0, dot));
+            if (label != null) {
+                return label;
+            }
+        }
+        return peer.get("name") instanceof String name ? OwnNetworks.labelOf(name) : null;
+    }
+
+    /** Writes the devices' names into the private zone of the ending now in force: these, and no other. */
+    static void publish(@NonNull Map<String, String> names) {
+        int zoneId = OwnNetworks.insideZone(PrivateNames.ending()).get(DnsZoneModel.ID);
+        GeneratedDnsRecords.keepAddresses(ATTRIBUTION, zoneId, names, owned(), "the devices' names");
+    }
+
+    /** Writes the devices' names again under the ending now in force, from the names they have: a changed ending. */
+    public static void carry() {
+        List<Row> rows = owned();
+        if (rows.isEmpty()) {
+            return;
+        }
+        Map<String, String> names = new LinkedHashMap<>();
+        for (Row row : rows) {
+            names.put(row.get(DnsRecordModel.NAME), row.get(DnsRecordModel.VALUE));
+        }
+        publish(names);
+    }
+
+    /** @return whether a device of the VPN is named by this label now */
+    public static boolean isDevice(@NonNull String label) {
+        return Models.get(DnsRecordModel.class).find()
+            .where(DnsRecordModel.GENERATED_BY.eq(GeneratedDnsRecords.SOURCE_VPN_DEVICE))
+            .where(DnsRecordModel.NAME.eq(label)).first() != null;
+    }
+
+    /**
+     * @return what the VPN's page and its read say of the devices' names: their ending and where they are answered,
+     *         the servers the VPN sends those questions to, and each device that got no name with why
+     */
+    public static @NonNull List<Microcopy> lines() {
+        List<Microcopy> lines = new ArrayList<>();
+        String ending = PrivateNames.ending();
+        String own = VpnDnsListener.boundTo();
+        lines.add(own == null ? HohenheimMicrocopy.VPN.of("vpn_device_names_nowhere").withArg("ending", ending)
+            : HohenheimMicrocopy.VPN.of("vpn_device_names_here").withArg("ending", ending)
+                .withArg("address", own + ":" + VpnDnsListener.port()));
+        if (!asked.isEmpty()) {
+            lines.add(HohenheimMicrocopy.VPN.of("vpn_device_names_asked").withArg("ending", ending)
+                .withArg("servers", String.join(", ", asked)));
+        }
+        for (Unnamed each : unnamed) {
+            lines.add(HohenheimMicrocopy.VPN.of(each.reason()).withArg("device", each.device())
+                .withArg("name", each.label()));
+        }
+        return lines;
+    }
+
+    private static final GeneratedDnsRecords.Attribution ATTRIBUTION = new GeneratedDnsRecords.Attribution(
+        GeneratedDnsRecords.SOURCE_VPN_DEVICE, VpnConnectionModel.MODEL_ID.toString(), VpnConnectionModel.SINGLETON_ID);
+
+    private static @NonNull List<Row> owned() {
+        return Models.get(DnsRecordModel.class).find()
+            .where(DnsRecordModel.GENERATED_BY.eq(GeneratedDnsRecords.SOURCE_VPN_DEVICE)).all();
+    }
+}

@@ -67,7 +67,8 @@ public final class DnsServer {
     private static final long TCP_CONNECTION_DEADLINE_MS = 120_000;
 
     private final DnsResponder responder;
-    private final AxfrResponder axfrResponder;
+    /** Null on a listener that serves no zone transfer at all, not even a keyed one. */
+    private final @Nullable AxfrResponder axfrResponder;
     private final Semaphore tcpConnections = new Semaphore(TCP_MAX_CONNECTIONS);
     private final ConcurrentHashMap<InetAddress, Integer> tcpPerClient = new ConcurrentHashMap<>();
     private volatile long tcpConnectionDeadlineMs = TCP_CONNECTION_DEADLINE_MS;
@@ -81,8 +82,12 @@ public final class DnsServer {
         this(new DnsResponder(DnsZoneStore.INSTANCE), new AxfrResponder(DnsZoneStore.INSTANCE));
     }
 
-    /** For tests: serve an arbitrary store with a custom AXFR authorizer. */
-    public DnsServer(@NonNull DnsResponder responder, @NonNull AxfrResponder axfrResponder) {
+    /**
+     * For tests and the inside listeners: serve an arbitrary store with a custom AXFR authorizer.
+     *
+     * @param axfrResponder null to refuse every transfer
+     */
+    public DnsServer(@NonNull DnsResponder responder, @Nullable AxfrResponder axfrResponder) {
         this.responder = responder;
         this.axfrResponder = axfrResponder;
     }
@@ -138,9 +143,20 @@ public final class DnsServer {
         }
     }
 
-    /** @return a listener over the serving store's inside-only zones, not started */
+    /**
+     * @return a listener over the serving store's inside-only zones, not started; it transfers no zone (a secondary
+     *         asks the public listener)
+     */
     public static @NonNull DnsServer inside() {
-        return new DnsServer(new DnsResponder(DnsZoneStore.INSTANCE, true), new AxfrResponder(DnsZoneStore.INSTANCE));
+        return new DnsServer(new DnsResponder(DnsZoneStore.INSTANCE::findInsideZoneFor), null);
+    }
+
+    /**
+     * @return a listener over the devices' names alone (the VPN's devices asking on the server's own VPN address), not
+     *         started; it answers no network's name and no public zone, and transfers no zone, not even keyed
+     */
+    public static @NonNull DnsServer devices() {
+        return new DnsServer(new DnsResponder(DnsZoneStore.INSTANCE::findDeviceZoneFor), null);
     }
 
     public synchronized void start(@NonNull String bindAddress, int port) throws IOException {
@@ -490,7 +506,7 @@ public final class DnsServer {
     /** Streams an AXFR (IXFR falls back to a full AXFR) or a single REFUSED when unauthorized. */
     private void writeAxfr(@NonNull DataOutputStream out, @NonNull Message query, byte @NonNull [] wire)
             throws IOException {
-        List<byte[]> stream = this.axfrResponder.respond(query, wire);
+        List<byte[]> stream = this.axfrResponder == null ? null : this.axfrResponder.respond(query, wire);
         if (stream == null) {
             byte[] refused = refusedWire(query);
             out.writeShort(refused.length);

@@ -1,0 +1,351 @@
+package be.elevenways.hohenheim.test;
+
+import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.model.CertificateModel;
+import be.elevenways.hohenheim.model.DnsPeerModel;
+import be.elevenways.hohenheim.model.DnsRecordModel;
+import be.elevenways.hohenheim.model.DnsZoneModel;
+import be.elevenways.hohenheim.model.DnsZonePeerModel;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.VpnConnectionModel;
+import be.elevenways.hohenheim.server.dns.DnsZoneSnapshot;
+import be.elevenways.hohenheim.server.dns.DnsZoneStore;
+import be.elevenways.hohenheim.server.dns.InternalDnsTxtPublisher;
+import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
+import be.elevenways.hohenheim.server.network.PrivateNames;
+import be.elevenways.hohenheim.server.tls.DnsTxtRecord;
+import be.elevenways.hohenheim.server.tls.OrderPreCheck;
+import be.elevenways.hohenheim.server.util.Json;
+import be.elevenways.hohenheim.server.vpn.VpnConnections;
+import be.elevenways.hohenheim.server.vpn.VpnDeviceNames;
+import be.elevenways.hohenheim.server.vpn.VpnDnsListener;
+import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
+import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
+import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
+import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.cms.common.page.CmsRoutes;
+import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
+import org.junit.jupiter.api.Test;
+import org.xbill.DNS.DClass;
+import org.xbill.DNS.Message;
+import org.xbill.DNS.Name;
+import org.xbill.DNS.Record;
+import org.xbill.DNS.SimpleResolver;
+import org.xbill.DNS.Type;
+
+import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.net.URI;
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+import static be.elevenways.hohenheim.test.FakeNetbird.object;
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * The private names (design DESIGN-own-networks section 5 and 6) through the real MCP endpoint, the panel and the
+ * store's three sides, against a NetBird in this process: an operator gives a real zone the label its private names
+ * live under; an app on a network of one's own and the VPN's devices are answered inside under it and are no such name
+ * to the world; the devices' listener on the server's own VPN address answers their names over real UDP; the VPN is
+ * told, once, which servers answer the ending; colliding names are refused or left unnamed in words; a changed label
+ * renames everything; a certificate's proof for a private name lands in the public zone and goes again, through a
+ * signed zone's unsigned hand-over too; and the last names stay while the VPN is silent.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+class PrivateNamesJourneyTest extends HohenheimHttpTestBase {
+
+    @Test
+    void privateNamesAnswerOnlyInsideAndTheVpnIsToldWhoAnswersThem() throws Exception {
+        URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
+        McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
+        McpHttpSession admin = McpCalls.presetSession(server, endpoint, TenantConduits.operatorUser().get(UserModel.ID),
+            "Test Admin");
+        String tag = McpCalls.letters().toLowerCase();
+        String origin = "pn" + tag + ".example";
+        String other = "po" + tag + ".example";
+        String lab = "lab-" + tag;
+        String interfaceWas = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Networks.VPN_INTERFACE);
+        Integer portWas = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Networks.INSIDE_DNS_PORT);
+        try (FakeNetbird vpn = FakeNetbird.start()) {
+            // 1. The operator gives the real zone the label by tool: the ending is vpn.<zone>, its private zone is
+            //    made at once, inside only, and the zone's page says where the private names live. A second zone
+            //    with a label and the label way-in are refused in words.
+            McpHttpSession.Answer made = admin.call("domain_set", Map.of("origin", origin, "private_names", "vpn"));
+            assertThat(made.error()).as("step 1: " + made.text()).isFalse();
+            String ending = "vpn." + origin;
+            assertThat(PrivateNames.ending()).as("step 1: the ending").isEqualTo(ending);
+            Row real = Objects.requireNonNull(Models.get(DnsZoneModel.class).findByOrigin(origin));
+            Row privateZone = Objects.requireNonNull(Models.get(DnsZoneModel.class).findByOrigin(ending),
+                "step 1: the private zone");
+            assertThat((Object) privateZone.get(DnsZoneModel.INSIDE_ONLY)).as("step 1: inside only").isEqualTo(true);
+            McpHttpSession.Answer second = admin.call("domain_set", Map.of("origin", other, "private_names", "lan"));
+            assertThat(second.text()).as("step 1: a second label").contains("The private names already live under "
+                + ending);
+            assertThat(Models.get(DnsZoneModel.class).findByOrigin(other)).as("step 1: nothing written").isNull();
+            McpHttpSession.Answer wayIn = admin.call("domain_set", Map.of("code", origin, "private_names", "way-in"));
+            assertThat(wayIn.text()).as("step 1: way-in").contains("never way-in");
+            String page = adminGet(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.DNS_ZONES,
+                real.get(DnsZoneModel.ID), HohenheimSlugs.Tab.RECORDS).toUrl()).body();
+            assertThat(page).as("step 1: the zone's lead").contains("Private names live under " + ending);
+
+            // 2. An app on a network of one's own is answered inside under the ending, "no such record" for a type it
+            //    lacks; the world asking the public side hears no such name, of it and of any private name, even with
+            //    a wildcard in the real zone that answers every other name of it.
+            String[] member = PrivateNamesWorld.network(lab, "pc-1").split(" ");
+            String pc = "pc-1." + lab + "." + ending;
+            assertThat(member[0]).as("step 2: its name").isEqualTo(pc);
+            assertThat(PrivateNamesWorld.dig(pc, "A", "inside")).as("step 2: inside").isEqualTo("NOERROR A:" + member[1]);
+            assertThat(PrivateNamesWorld.dig(pc, "AAAA", "inside")).as("step 2: a type it lacks").isEqualTo("NOERROR -");
+            assertThat(PrivateNamesWorld.dig("nothing." + ending, "A", "inside")).as("step 2: an unknown name inside")
+                .isEqualTo("NXDOMAIN -");
+            PrivateNamesWorld.record(real.get(DnsZoneModel.ID), "*", DnsRecordModel.TYPE_A, "192.0.2.80");
+            assertThat(PrivateNamesWorld.dig("films." + origin, "A", "public")).as("step 2: the zone's wildcard")
+                .isEqualTo("NOERROR A:192.0.2.80");
+            assertThat(PrivateNamesWorld.dig("films." + ending, "A", "public")).as("step 2: no wildcard under the ending")
+                .isEqualTo("NXDOMAIN -");
+            assertThat(PrivateNamesWorld.dig(pc, "A", "public")).as("step 2: the world").isEqualTo("NXDOMAIN -");
+            assertThat(PrivateNamesWorld.dig(ending, "SOA", "public")).as("step 2: the ending to the world")
+                .isEqualTo("NXDOMAIN -");
+            //    A nameserver outside Hohenheim copying the zone is no server this rule reaches: the zone's page says
+            //    in one line that its copy answers under the ending, and says nothing once it copies no more.
+            int outside = DnsFixtures.apiPeer("v2-outside-" + tag, null);
+            int copying = DnsFixtures.linkZonePeer(real.get(DnsZoneModel.ID), outside);
+            String outsideLine = "A nameserver outside Hohenheim keeps a copy of this zone, and a wildcard of it covers "
+                + ending + ": that copy answers names under " + ending + " to the world";
+            assertThat(adminGet(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.DNS_ZONES,
+                real.get(DnsZoneModel.ID), HohenheimSlugs.Tab.RECORDS).toUrl()).body()).as("step 2: an outside copy")
+                .contains(outsideLine);
+            HardDeletes.byId(Models.get(DnsZonePeerModel.class), copying);
+            HardDeletes.byId(Models.get(DnsPeerModel.class), outside);
+            assertThat(adminGet(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.DNS_ZONES,
+                real.get(DnsZoneModel.ID), HohenheimSlugs.Tab.RECORDS).toUrl()).body()).as("step 2: no outside copy")
+                .doesNotContain(outsideLine);
+
+            // 3. The VPN is connected and this server is one of its devices (its loopback stands in for wt0): one
+            //    poll names the devices inside under the ending, never to the world, and the listener on the VPN
+            //    address answers them over UDP and nothing else. An operator's own group of Hohenheim's name is left
+            //    alone; Hohenheim makes its own, naming where this server answers, and finds it again by the id
+            //    NetBird gave.
+            int port = freeUdpPort();
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Networks.VPN_INTERFACE, "lo");
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Networks.INSIDE_DNS_PORT, port);
+            McpHttpSession.Answer saved = admin.call("vpn_connection_set", Map.of("address", FakeNetbird.ADDRESS,
+                "token", FakeNetbird.TOKEN));
+            assertThat(saved.error()).as("step 3: " + saved.text()).isFalse();
+            String operators = "cs1nsg00000000000001";
+            Map<String, Object> operatorsGroup = object("id", operators, "name", "Hohenheim private names",
+                "description", "an operator's own", "nameservers", List.of(server("100.92.0.2", 5354)), "enabled", true,
+                "groups", List.of(FakeNetbird.GROUP_ALL), "primary", false, "domains", List.of("old.example"),
+                "search_domains_enabled", false);
+            vpn.hold("/dns/nameservers", operatorsGroup);
+            VpnDeviceNames.poll();
+            assertThat(PrivateNamesWorld.deviceNames()).as("step 3: the devices' names")
+                .containsExactly("kumulus-phone=100.92.0.2", "lambik-laptop=100.92.0.1");
+            String laptop = "lambik-laptop." + ending;
+            assertThat(PrivateNamesWorld.dig(laptop, "A", "inside")).as("step 3: inside").isEqualTo("NOERROR A:100.92.0.1");
+            assertThat(PrivateNamesWorld.dig(laptop, "A", "public")).as("step 3: the world").isEqualTo("NXDOMAIN -");
+            assertThat(VpnDnsListener.boundTo()).as("step 3: the VPN address").isEqualTo("127.0.0.1");
+            assertThat(udp(port, laptop)).as("step 3: over UDP on the VPN address").isEqualTo("NOERROR A:100.92.0.1");
+            assertThat(udp(port, pc)).as("step 3: no app's name there").isEqualTo("NXDOMAIN -");
+            assertThat(udp(port, "www." + origin)).as("step 3: no public zone there").isEqualTo("REFUSED -");
+            String group = Objects.requireNonNull(VpnConnections.nameserverGroup(), "step 3: the id NetBird gave");
+            assertThat(group).as("step 3: its own group").isNotEqualTo(operators);
+            assertThat(vpn.held("/dns/nameservers", operators)).as("step 3: the operator's group, untouched")
+                .isEqualTo(operatorsGroup);
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("name", "Hohenheim private names");
+            body.put("description", "Kept by Hohenheim: questions for " + ending + " go to the servers answering them");
+            body.put("nameservers", List.of(server("127.0.0.1", port)));
+            body.put("enabled", true);
+            body.put("groups", List.of(FakeNetbird.GROUP_ALL));
+            body.put("primary", false);
+            body.put("domains", List.of(ending));
+            body.put("search_domains_enabled", false);
+            assertThat(Json.stringify(vpn.last("POST", "/dns/nameservers").body()))
+                .as("step 3: the nameserver group NetBird receives").isEqualTo(Json.stringify(body));
+            long writes = writes(vpn);
+            VpnDeviceNames.poll();
+            assertThat(writes(vpn)).as("step 3: in step, nothing sent again").isEqualTo(writes);
+            assertThat(vpn.requests()).as("step 3: nothing sent to the operator's group")
+                .noneMatch(request -> request.path().equals("/dns/nameservers/" + operators));
+            String read = admin.call("vpn_read", Map.of("about", "connection")).text();
+            assertThat(read).as("step 3: " + read)
+                .contains("The devices are named under " + ending + ", answered on 127.0.0.1:" + port + ".")
+                .contains("The VPN sends questions for " + ending + " to 127.0.0.1:" + port + ".");
+
+            // 4. Colliding names: a device named like the network or way-in gets no name and the VPN's read says why;
+            //    a network named like a device is refused in words.
+            vpn.addPeer("cs1peer0000000000003", lab, "100.92.0.3");
+            vpn.addPeer("cs1peer0000000000004", "way-in", "100.92.0.4");
+            VpnDeviceNames.poll();
+            assertThat(PrivateNamesWorld.deviceNames()).as("step 4: still two names")
+                .containsExactly("kumulus-phone=100.92.0.2", "lambik-laptop=100.92.0.1");
+            String unnamed = admin.call("vpn_read", Map.of("about", "connection")).text();
+            assertThat(unnamed).as("step 4: " + unnamed)
+                .contains(lab + " gets no name: " + lab + " is the name of a network of one's own.")
+                .contains("way-in gets no name: way-in is the name of the way in.");
+            Row host = Objects.requireNonNull(Models.get(HostModel.class).findByName("v2-" + lab + "-host"));
+            String hostCode = McpCalls.code(HostModel.MODEL_ID, host.get(HostModel.ID), TenantConduits.operator());
+            McpHttpSession.Answer named = admin.call("network_set", Map.of("server", hostCode, "name",
+                "lambik-laptop"));
+            assertThat(named.text()).as("step 4: a network named like a device")
+                .contains("lambik-laptop is the name of a device of the VPN");
+            vpn.removePeer("cs1peer0000000000003");
+            vpn.removePeer("cs1peer0000000000004");
+
+            // 5. A certificate holds a private name: the zone's page counts it. The label changes to lan: every
+            //    private name follows at once, the old private zone goes, the VPN's group moves to the new ending in
+            //    the same act, and the certificate is no longer renewed. Switched off, the zone keeps its private
+            //    names answering, and its page says so.
+            int certificate = PrivateNamesWorld.certificate(pc);
+            String counted = adminGet(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.DNS_ZONES,
+                real.get(DnsZoneModel.ID), HohenheimSlugs.Tab.RECORDS).toUrl()).body();
+            assertThat(counted).as("step 5: the count")
+                .contains("1 certificate holds a private name: a change of the label stops renewing it");
+            McpHttpSession.Answer renamed = admin.call("domain_set", Map.of("code", origin, "private_names", "lan"));
+            assertThat(renamed.error()).as("step 5: " + renamed.text()).isFalse();
+            String lan = "lan." + origin;
+            String pcLan = "pc-1." + lab + "." + lan;
+            assertThat(Models.get(DnsZoneModel.class).findByOrigin(ending)).as("step 5: the old zone").isNull();
+            assertThat(PrivateNamesWorld.dig(pcLan, "A", "inside")).as("step 5: the app").isEqualTo("NOERROR A:"
+                + member[1]);
+            assertThat(PrivateNamesWorld.dig("lambik-laptop." + lan, "A", "inside")).as("step 5: a device")
+                .isEqualTo("NOERROR A:100.92.0.1");
+            assertThat(PrivateNamesWorld.dig(pc, "A", "inside")).as("step 5: the old name").isEqualTo("REFUSED -");
+            assertThat(Json.stringify(vpn.last("PUT", "/dns/nameservers/" + group).body()))
+                .as("step 5: the group's domain, no poll between").contains("\"domains\":[\"" + lan + "\"]");
+            assertThat((Object) Models.get(CertificateModel.class).findById(certificate).get(CertificateModel.AUTO_RENEW))
+                .as("step 5: the certificate of the old name").isEqualTo(false);
+            McpHttpSession.Answer switchedOff = admin.call("domain_set", Map.of("code", origin, "enabled", false));
+            assertThat(switchedOff.error()).as("step 5: " + switchedOff.text()).isFalse();
+            assertThat(PrivateNames.ending()).as("step 5: switched off, the same ending").isEqualTo(lan);
+            assertThat(PrivateNamesWorld.dig(pcLan, "A", "inside")).as("step 5: switched off, still answered")
+                .isEqualTo("NOERROR A:" + member[1]);
+            assertThat(adminGet(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.DNS_ZONES,
+                real.get(DnsZoneModel.ID), HohenheimSlugs.Tab.RECORDS).toUrl()).body()).as("step 5: its page")
+                .contains("Private names live under " + lan + " and still answer while this zone is off");
+            McpHttpSession.Answer switchedOn = admin.call("domain_set", Map.of("code", origin, "enabled", true));
+            assertThat(switchedOn.error()).as("step 5: " + switchedOn.text()).isFalse();
+
+            // 6. A certificate for a private name: an HTTP-01 order is refused before anything is asked; the DNS-01
+            //    proof lands in the PUBLIC real zone, answered to the world, never inside, and goes again.
+            assertThat(OrderPreCheck.refusal(List.of(pcLan), OrderPreCheck.Placement.ASKED))
+                .as("step 6: HTTP-01").extracting(copy -> copy.key()).isEqualTo("private_name_needs_dns");
+            String challenge = "_acme-challenge." + pcLan;
+            DnsTxtRecord proof = new DnsTxtRecord(challenge, "proof-" + tag);
+            InternalDnsTxtPublisher publisher = new InternalDnsTxtPublisher();
+            publisher.publish(proof);
+            Row proofRow = Models.get(DnsRecordModel.class).find().noCache()
+                .where(DnsRecordModel.TYPE.eq(DnsRecordModel.TYPE_TXT))
+                .where(DnsRecordModel.NAME.eq("_acme-challenge.pc-1." + lab + ".lan")).first();
+            assertThat(proofRow).as("step 6: the proof's row").isNotNull();
+            assertThat((Object) proofRow.get(DnsRecordModel.ZONE_ID)).as("step 6: in the real zone")
+                .isEqualTo(real.get(DnsZoneModel.ID));
+            assertThat(PrivateNamesWorld.dig(challenge, "TXT", "public")).as("step 6: the world reads it")
+                .isEqualTo("NOERROR TXT:\"proof-" + tag + "\"");
+            assertThat(PrivateNamesWorld.dig(challenge, "TXT", "inside")).as("step 6: never inside")
+                .isEqualTo("NXDOMAIN -");
+            publisher.cleanup(proof);
+            assertThat(PrivateNamesWorld.dig(challenge, "TXT", "public")).as("step 6: gone again")
+                .isEqualTo("NXDOMAIN -");
+
+            // 7. The real zone is signed: the ending is handed over unsigned (NS to the zone's own primary, no DS),
+            //    the world gets the ending's empty zone and the proof from it, the DS question the parent's answer.
+            McpHttpSession.Answer signed = admin.call("domain_set", Map.of("code", origin, "dnssec", true));
+            assertThat(signed.error()).as("step 7: " + signed.text()).isFalse();
+            publisher.publish(proof);
+            DnsZoneStore.INSTANCE.reload();
+            DnsZoneSnapshot parent = Objects.requireNonNull(DnsZoneStore.INSTANCE.getZone(origin));
+            Name cut = Name.fromString(lan + ".");
+            assertThat(parent.getRrset(cut, Type.NS)).as("step 7: the hand-over's NS").singleElement()
+                .extracting(Record::rdataToString).isEqualTo("ns1." + origin + ".");
+            assertThat(parent.getRrset(cut, Type.DS)).as("step 7: no DS").isNull();
+            assertThat(PrivateNamesWorld.dig(challenge, "TXT", "public")).as("step 7: the proof, handed over")
+                .isEqualTo("NOERROR TXT:\"proof-" + tag + "\"");
+            assertThat(PrivateNamesWorld.dig("nas." + lab + "." + lan, "A", "public"))
+                .as("step 7: still no such name to the world").isEqualTo("NXDOMAIN -");
+            assertThat(PrivateNamesWorld.dig(pcLan, "A", "public"))
+                .as("step 7: above the proof, an empty name, no address").isEqualTo("NOERROR -");
+            assertThat(PrivateNamesWorld.dig(lan, "DS", "public"))
+                .as("step 7: DS, the parent's").isEqualTo("NOERROR -");
+            assertThat(PrivateNamesWorld.dig(pcLan, "A", "inside")).as("step 7: inside unchanged")
+                .isEqualTo("NOERROR A:" + member[1]);
+            publisher.cleanup(proof);
+
+            // 8. The VPN answers something that is no list, of its devices or of its groups, or goes silent: a poll
+            //    changes nothing, the last names stay answered, the group stays as it was.
+            long before = writes(vpn);
+            for (Object instead : new Object[] {object("message", "maintenance"), null}) {
+                vpn.answerInstead("/peers", instead);
+                VpnDeviceNames.poll();
+                assertThat(PrivateNamesWorld.deviceNames()).as("step 8: no list of devices, the names stay")
+                    .containsExactly("kumulus-phone=100.92.0.2", "lambik-laptop=100.92.0.1");
+            }
+            vpn.answerTruly("/peers");
+            vpn.answerInstead("/dns/nameservers", object("message", "maintenance"));
+            VpnDeviceNames.poll();
+            assertThat(writes(vpn))
+                .as("step 8: nothing made, changed or deleted").isEqualTo(before);
+            assertThat(vpn.held("/dns/nameservers", group)).as("step 8: the group stays").isNotNull();
+            vpn.close();
+            VpnDeviceNames.poll();
+            assertThat(PrivateNamesWorld.deviceNames()).as("step 8: silent, the last names stay")
+                .containsExactly("kumulus-phone=100.92.0.2", "lambik-laptop=100.92.0.1");
+            assertThat(udp(port, "lambik-laptop." + lan)).as("step 8: still answered").isEqualTo("NOERROR A:100.92.0.1");
+        } finally {
+            VpnDnsListener.stop();
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Networks.VPN_INTERFACE, interfaceWas);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Networks.INSIDE_DNS_PORT, portWas);
+            PrivateNamesWorld.removeNetwork(lab);
+            PrivateNamesWorld.forgetDeviceNames();
+            HardDeletes.byId(Models.get(VpnConnectionModel.class), VpnConnectionModel.SINGLETON_ID);
+            for (Row held : Models.get(CertificateModel.class).find()
+                    .where(CertificateModel.NICE_NAME.eq("v2-pc-1." + lab + ".vpn." + origin)).all()) {
+                HardDeletes.byId(Models.get(CertificateModel.class), held.get(CertificateModel.ID));
+            }
+            Row real = Models.get(DnsZoneModel.class).findByOrigin(origin);
+            if (real != null) {
+                for (Row record : Models.get(DnsRecordModel.class).find()
+                        .where(DnsRecordModel.ZONE_ID.eq(real.get(DnsZoneModel.ID))).all()) {
+                    HardDeletes.byId(Models.get(DnsRecordModel.class), record.get(DnsRecordModel.ID));
+                }
+                real.set(DnsZoneModel.PRIVATE_NAMES, null);
+                Models.get(DnsZoneModel.class).save(real);
+                HardDeletes.byId(Models.get(DnsZoneModel.class), real.get(DnsZoneModel.ID));
+            }
+            DnsZoneStore.INSTANCE.reload();
+        }
+    }
+
+    private static Map<String, Object> server(String ip, int port) {
+        return object("ip", ip, "ns_type", "udp", "port", port);
+    }
+
+    /** @return how many requests it was sent that make, change or delete */
+    private static long writes(FakeNetbird vpn) {
+        return vpn.requests().stream().filter(request -> !request.method().equals("GET")).count();
+    }
+
+    private static int freeUdpPort() throws Exception {
+        try (DatagramSocket socket = new DatagramSocket(0, InetAddress.getLoopbackAddress())) {
+            return socket.getLocalPort();
+        }
+    }
+
+    /** @return the answer of the listener on 127.0.0.1:{@code port} over UDP, as PrivateNamesWorld words it */
+    private static String udp(int port, String name) throws Exception {
+        SimpleResolver resolver = new SimpleResolver(InetAddress.getLoopbackAddress());
+        resolver.setPort(port);
+        resolver.setTimeout(Duration.ofSeconds(3));
+        Message query = Message.newQuery(Record.newRecord(Name.fromString(name + "."), Type.A, DClass.IN));
+        return PrivateNamesWorld.answerOf(resolver.send(query));
+    }
+}

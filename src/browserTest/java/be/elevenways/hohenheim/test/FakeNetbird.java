@@ -5,6 +5,7 @@ import be.elevenways.protoblast.common.dry.Dry;
 import be.elevenways.zenit.test.support.OutboundFixture;
 import be.elevenways.zenit.test.support.OutboundTlsStub;
 import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
 import com.sun.net.httpserver.HttpsConfigurator;
 import com.sun.net.httpserver.HttpsServer;
 
@@ -15,6 +16,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -27,34 +30,40 @@ import java.util.concurrent.atomic.AtomicInteger;
  * AIDEV-NOTE: an error answers {@code {"message": ..., "code": ...}}; NetBird's document declares error statuses
  * but no error body, so that shape is this fake's, never proven against a real NetBird.
  *
+ * AIDEV-NOTE: the same API also answers in plain HTTP on {@link #plainPort()}, for a forked server's TLS relay to
+ * reach it: a child JVM trusts only its own outbound fixture's certificates.
+ *
  * @author Jelle De Loecker
  * @since 0.10.0
  */
-final class FakeNetbird implements AutoCloseable {
+public final class FakeNetbird implements AutoCloseable {
 
     /** The address an operator gives Hohenheim; the outbound fixture routes its host here. */
-    static final String HOST = "vpn.example.test";
-    static final String ADDRESS = "https://" + HOST + ":33073";
+    public static final String HOST = "vpn.example.test";
+    public static final String ADDRESS = "https://" + HOST + ":33073";
 
     /** The one token it accepts. */
-    static final String TOKEN = "nbp_FakeNetbirdToken0000000000000000000";
+    public static final String TOKEN = "nbp_FakeNetbirdToken0000000000000000000";
 
-    static final String PEER_ONE = "cs1peer0000000000001";
-    static final String PEER_TWO = "cs1peer0000000000002";
-    static final String GROUP_ALL = "cs1grp00000000000001";
-    static final String POLICY = "cs1pol00000000000001";
-    static final String NETWORK = "cs1net00000000000001";
-    static final String RESOURCE = "cs1res00000000000001";
-    static final String ROUTER = "cs1rtr00000000000001";
-    static final String SETUP_KEY = "cs1key00000000000001";
+    public static final String PEER_ONE = "cs1peer0000000000001";
+    public static final String PEER_TWO = "cs1peer0000000000002";
+    public static final String GROUP_ALL = "cs1grp00000000000001";
+    public static final String POLICY = "cs1pol00000000000001";
+    public static final String NETWORK = "cs1net00000000000001";
+    public static final String RESOURCE = "cs1res00000000000001";
+    public static final String ROUTER = "cs1rtr00000000000001";
+    public static final String SETUP_KEY = "cs1key00000000000001";
     /** The secret of the setup key: never in any answer of Hohenheim's. */
-    static final String SETUP_KEY_SECRET = "A616097E-FCF0-48FA-9354-CA4A61142761";
+    public static final String SETUP_KEY_SECRET = "A616097E-FCF0-48FA-9354-CA4A61142761";
+
+    private boolean closed;
 
     /** One request as it arrived. */
-    record Request(String method, String path, String authorization, Object body) {
+    public record Request(String method, String path, String authorization, Object body) {
     }
 
     private final HttpsServer server;
+    private final HttpServer plain;
     private final OutboundTlsStub route;
     private final List<Request> requests = new CopyOnWriteArrayList<>();
     /** Per collection path (under /api), its objects by id. */
@@ -63,6 +72,8 @@ final class FakeNetbird implements AutoCloseable {
     private final AtomicInteger made = new AtomicInteger();
     private volatile String accepted = TOKEN;
     private volatile boolean somethingElse;
+    /** Per path, what a GET of it answers instead of its collection, a 200 holding no list (null: a blank 200). */
+    private final Map<String, Optional<Object>> insteadOf = new ConcurrentHashMap<>();
 
     private FakeNetbird() throws IOException {
         this.server = HttpsServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -70,20 +81,48 @@ final class FakeNetbird implements AutoCloseable {
         this.server.setHttpsConfigurator(new HttpsConfigurator(this.route.serverContext()));
         this.server.createContext("/api/", this::handle);
         this.server.start();
+        this.plain = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        this.plain.createContext("/api/", this::handle);
+        this.plain.start();
         this.seed();
     }
 
-    static FakeNetbird start() throws IOException {
+    public static FakeNetbird start() throws IOException {
         return new FakeNetbird();
     }
 
+    /** @return the loopback port the same API answers on in plain HTTP */
+    public int plainPort() {
+        return this.plain.getAddress().getPort();
+    }
+
+    /** Adds a device to the VPN, in the group All. */
+    public void addPeer(String id, String name, String ip) {
+        put("/peers", peer(id, name, ip, true, minimum(GROUP_ALL, "All")));
+    }
+
+    /** Takes a device out of the VPN. */
+    public void removePeer(String id) {
+        this.collections.get("/peers").remove(id);
+    }
+
+    /** Holds this object in a collection, as if an operator made it in the VPN's own panel. */
+    public void hold(String collection, Map<String, Object> value) {
+        put(collection, value);
+    }
+
+    /** @return the objects a collection holds */
+    public List<Map<String, Object>> heldIn(String collection) {
+        return new ArrayList<>(this.collections.getOrDefault(collection, Map.of()).values());
+    }
+
     /** @return every request it was sent, oldest first */
-    List<Request> requests() {
+    public List<Request> requests() {
         return List.copyOf(this.requests);
     }
 
     /** @return the last request of this method and path */
-    Request last(String method, String path) {
+    public Request last(String method, String path) {
         for (int at = this.requests.size() - 1; at >= 0; at--) {
             Request request = this.requests.get(at);
             if (request.method().equals(method) && request.path().equals(path)) return request;
@@ -92,7 +131,7 @@ final class FakeNetbird implements AutoCloseable {
     }
 
     /** From now on it accepts this token alone. */
-    void accept(String token) {
+    public void accept(String token) {
         this.accepted = token;
     }
 
@@ -101,14 +140,29 @@ final class FakeNetbird implements AutoCloseable {
         this.somethingElse = answering;
     }
 
+    /** From now on a GET of {@code path} answers 200 with this instead of its list; null answers a blank 200. */
+    public void answerInstead(String path, Object answered) {
+        this.insteadOf.put(path, Optional.ofNullable(answered));
+    }
+
+    /** From now on a GET of {@code path} answers its list again. */
+    public void answerTruly(String path) {
+        this.insteadOf.remove(path);
+    }
+
     /** @return the object this collection holds under this id, null for none */
-    Map<String, Object> held(String collection, String id) {
+    public Map<String, Object> held(String collection, String id) {
         return this.collections.getOrDefault(collection, Map.of()).get(id);
     }
 
     @Override
-    public void close() {
+    public synchronized void close() {
+        if (this.closed) {
+            return;
+        }
+        this.closed = true;
         this.server.stop(0);
+        this.plain.stop(0);
         this.route.close();
     }
 
@@ -184,6 +238,11 @@ final class FakeNetbird implements AutoCloseable {
             exchange.close();
             return;
         }
+        Optional<Object> instead = method.equals("GET") ? this.insteadOf.get(path) : null;
+        if (instead != null) {
+            answer(exchange, 200, instead.orElse(null));
+            return;
+        }
         if (path.equals("/dns/settings")) {
             if (method.equals("PUT")) this.dnsSettings.putAll(asMap(body));
             answer(exchange, 200, this.dnsSettings);
@@ -243,7 +302,7 @@ final class FakeNetbird implements AutoCloseable {
         return body instanceof Map<?, ?> map ? (Map<String, Object>) map : Map.of();
     }
 
-    static Map<String, Object> object(Object... pairs) {
+    public static Map<String, Object> object(Object... pairs) {
         Map<String, Object> map = new LinkedHashMap<>();
         for (int at = 0; at + 1 < pairs.length; at += 2) map.put((String) pairs[at], pairs[at + 1]);
         return map;

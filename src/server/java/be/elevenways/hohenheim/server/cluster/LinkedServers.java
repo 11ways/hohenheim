@@ -45,6 +45,7 @@ import be.elevenways.zenit.common.security.PrincipalRef;
 import be.elevenways.zenit.common.text.Texts;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.vpn.VpnDnsListener;
 import be.elevenways.zenit.server.http.ExternalUrls;
 import be.elevenways.zenit.server.peer.HeldRows;
 import be.elevenways.zenit.server.orm.command.CommandPayloads;
@@ -673,8 +674,8 @@ public final class LinkedServers {
     // --- Status and leave: the called side ---
 
     /**
-     * @return what this server answers a linked server's status call: its name, identity, version, time and the two
-     *         counts its own dashboard and Sites list show (InstallationCounts)
+     * @return what this server answers a linked server's status call: its name, identity, version, time, the two
+     *         counts its own dashboard and Sites list show (InstallationCounts) and where it answers its VPN devices
      */
     public static @NonNull Map<String, Object> ownStatus() {
         return ownStatus(null);
@@ -689,6 +690,7 @@ public final class LinkedServers {
         status.put("time", Now.instant().toString());
         status.put("apps", counts.apps());
         status.put("sites", counts.sites());
+        status.put("vpn_dns", VpnDnsListener.answersOn());
         if (key != null) {
             status.put("key", key);
         }
@@ -862,6 +864,7 @@ public final class LinkedServers {
             .assign(LinkedServerModel.BUILD, text(status.get("build")))
             .assign(LinkedServerModel.APPS, count(status.get("apps")))
             .assign(LinkedServerModel.SITES, count(status.get("sites")))
+            .assign(LinkedServerModel.VPN_DNS, text(status.get("vpn_dns")))
             .assign(LinkedServerModel.FAILING_SINCE, null)
             .assign(LinkedServerModel.LAST_FAILURE, null)
             .assign(LinkedServerModel.ALERTED_AT, null)

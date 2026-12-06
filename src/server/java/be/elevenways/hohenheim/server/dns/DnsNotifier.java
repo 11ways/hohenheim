@@ -51,7 +51,9 @@ public final class DnsNotifier {
 
     public void notifyZonePeersBlocking(int zoneId, long serial) {
         Row zone = Models.get(DnsZoneModel.class).findById(zoneId);
-        if (zone == null || DnsZoneModel.ROLE_SECONDARY.equals(DnsZoneModel.roleOf(zone))) {
+        // A private zone is never notified: no secondary holds it (DnsZoneCascades refuses the link).
+        if (zone == null || DnsZoneModel.ROLE_SECONDARY.equals(DnsZoneModel.roleOf(zone))
+                || Boolean.TRUE.equals(zone.get(DnsZoneModel.INSIDE_ONLY))) {
             return;
         }
         String originString = zone.get(DnsZoneModel.ORIGIN);

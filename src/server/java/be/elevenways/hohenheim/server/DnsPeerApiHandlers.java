@@ -94,7 +94,8 @@ final class DnsPeerApiHandlers {
             }
             List<String> origins = form.get("origins").lines().map(String::trim)
                 .filter(origin -> !origin.isEmpty()).toList();
-            DnsPeerMirrorResponse adopted = DnsPeerMirrors.adopt(keyName, signedAt, signature, origins);
+            DnsPeerMirrorResponse adopted = DnsPeerMirrors.adopt(keyName, signedAt, signature, origins,
+                DnsPeerMirrors.labelsOf(form.get("private_names")));
             if (adopted == null) {
                 // One answer for an unknown key, a wrong signature and a stale one: none of them is an oracle.
                 return refusal(conduit, "unauthenticated");
@@ -112,6 +113,7 @@ final class DnsPeerApiHandlers {
             String signature = trimmed(form.get("signature"));
             String origin = trimmed(form.get("origin"));
             String check = trimmed(form.get("check"));
+            String label = trimmed(form.get("private_names"));
             // Whether it only checks is signed too, so it is read as sent: anything but the two words is refused.
             if (keyName.isEmpty() || signedAt == null || signature.isEmpty() || origin.isEmpty()
                     || !(check.equals("true") || check.equals("false"))) {
@@ -119,7 +121,8 @@ final class DnsPeerApiHandlers {
             }
             DnsPeerMirrorResponse adopted;
             try {
-                adopted = DnsPeerMirrors.adoptOne(keyName, signedAt, signature, origin, check.equals("true"));
+                adopted = DnsPeerMirrors.adoptOne(keyName, signedAt, signature, origin, check.equals("true"),
+                    label.isEmpty() ? null : label);
             } catch (IllegalStateException unfillable) {
                 conduit.setResponseStatus(422);
                 return new JsonResult<Object>(new DnsValidationErrorResponse("refused", null, null,

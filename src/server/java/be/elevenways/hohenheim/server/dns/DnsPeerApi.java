@@ -283,15 +283,20 @@ public final class DnsPeerApi {
      * the transfer key the two share; {@code signature} proves this side holds that key's secret
      * (DnsPeerMirrors.signature).
      *
+     * @param labels the private names of the zones that have them, by origin; sent only when there are any
      * @return what the peer created, removed and left alone
      */
     public @NonNull DnsPeerMirrorResponse mirrorZones(@NonNull String keyName, long signedAt,
-                                                      @NonNull String signature, @NonNull List<String> origins) {
+                                                      @NonNull String signature, @NonNull List<String> origins,
+                                                      @NonNull Map<String, String> labels) {
         Map<String, String> fields = new LinkedHashMap<>();
         fields.put("key_name", keyName);
         fields.put("signed_at", String.valueOf(signedAt));
         fields.put("signature", signature);
         fields.put("origins", String.join("\n", origins));
+        if (!labels.isEmpty()) {
+            fields.put("private_names", DnsPeerMirrors.labelLines(labels));
+        }
         DnsPeerMirrorResponse response = parseQuietly(
             request(HttpMethod.POST, HohenheimEndpoints.API_DNS_PEER_MIRROR.toUrl(), fields),
             DnsPeerMirrorResponse.class);
@@ -306,18 +311,22 @@ public final class DnsPeerApi {
      * Asks the peer to keep a copy of one zone pulling from this instance, never touching its other copies; with
      * {@code check} it only says whether it could. Signed as {@link #mirrorZones} is (DnsPeerMirrors.addSignature).
      *
+     * @param label the zone's private names, sent only when it has any
      * @return the origin under created when the copy was made now, under conflicts when the peer holds that zone of
      *         its own or copies it from someone else, neither when it already copies it from this instance
      * @throws PeerApiException with status 404 from a peer that does not know this route (an older Hohenheim)
      */
     public @NonNull DnsPeerMirrorResponse mirrorAdd(@NonNull String keyName, long signedAt, @NonNull String signature,
-                                                    @NonNull String origin, boolean check) {
+                                                    @NonNull String origin, boolean check, @Nullable String label) {
         Map<String, String> fields = new LinkedHashMap<>();
         fields.put("key_name", keyName);
         fields.put("signed_at", String.valueOf(signedAt));
         fields.put("signature", signature);
         fields.put("origin", origin);
         fields.put("check", String.valueOf(check));
+        if (label != null) {
+            fields.put("private_names", label);
+        }
         DnsPeerMirrorResponse response = parseQuietly(
             request(HttpMethod.POST, HohenheimEndpoints.API_DNS_PEER_MIRROR_ADD.toUrl(), fields),
             DnsPeerMirrorResponse.class);

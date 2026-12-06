@@ -206,6 +206,31 @@ public class DnsZoneModel extends Model {
         .defaultValue(false).label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("zone_inside_only"))
         .help(HohenheimMicrocopy.HELP.of("zone_inside_only")).build());
 
+    /**
+     * The one label under this zone where the private names live ({@code vpn} under {@code 11ways.be}): the ending of
+     * every name on a network of one's own and of every VPN device; null on every other zone.
+     *
+     * AIDEV-NOTE: at most one zone of an installation carries it, never an inside-only one (PrivateNames judges a
+     * write); the names under it are answered only inside. Unsigned, the world asking this zone hears "no such name"
+     * for the ending and all below it, whatever wildcards the zone holds. Signed, the ending is handed over unsigned
+     * (design section 5), so the world sees that the ending exists and nothing in it but a certificate's proof.
+     */
+    public static final StringField PRIVATE_NAMES = SCHEMA.addField(StringField.builder().name("private_names")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("zone_private_names"))
+        .help(HohenheimMicrocopy.HELP.of("zone_private_names")).build());
+
+    /** @return the ending the zone's label makes ({@code vpn.11ways.be}), null when it carries none */
+    public static @Nullable String privateEndingOf(@NonNull Row zone) {
+        String label = zone.get(PRIVATE_NAMES);
+        String origin = zone.get(ORIGIN);
+        return label == null || origin == null ? null : privateEnding(label, origin);
+    }
+
+    /** @return THE composition of an ending from a label and the origin of the real zone it lives under */
+    public static @NonNull String privateEnding(@NonNull String label, @NonNull String origin) {
+        return label + "." + origin;
+    }
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 

@@ -86,6 +86,10 @@ import java.util.List;
  * access token encrypted, when it was set, when the VPN last answered and how many devices it knew, since when it
  * refuses the token or does not answer), a shared kind whose generation is born here; down() unbirths it and drops the
  * table before every other block.
+ * Private names under a real zone (lane hh-v2, wave V2, 2026-12-06): dns_zones.private_names, the one label under a
+ * zone where the private names live, null on every stored zone; vpn_connections.nameserver_group, the id of the group
+ * Hohenheim made in the VPN, and linked_servers.vpn_dns, where a linked server answers its VPN devices, both null on
+ * every stored row; down() drops all three before every other block.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -342,10 +346,21 @@ public final class M023_KeptDatabases extends HohenheimMigration {
             table.timestamps();
         });
         StoredGenerations.birthStep(builder, "hohenheim:vpn_connection");
+        // Private names under a real zone (lane hh-v2, wave V2, 2026-12-06).
+        builder.alterTable("dns_zones", table -> table.addColumn("private_names", ColumnType.STRING,
+            column -> column.nullable(true).maxLength(63)));
+        builder.alterTable("vpn_connections", table -> table.addColumn("nameserver_group", ColumnType.STRING,
+            column -> column.nullable(true).maxLength(100)));
+        builder.alterTable("linked_servers", table -> table.addColumn("vpn_dns", ColumnType.STRING,
+            column -> column.nullable(true).maxLength(100)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // Private names under a real zone (lane hh-v2, wave V2, 2026-12-06).
+        builder.alterTable("linked_servers", table -> table.dropColumn("vpn_dns"));
+        builder.alterTable("vpn_connections", table -> table.dropColumn("nameserver_group"));
+        builder.alterTable("dns_zones", table -> table.dropColumn("private_names"));
         // The one VPN connection (lane hh-v3, wave V3, 2026-12-06).
         StoredGenerations.unbirthStep(builder, "hohenheim:vpn_connection");
         builder.dropTable("vpn_connections");

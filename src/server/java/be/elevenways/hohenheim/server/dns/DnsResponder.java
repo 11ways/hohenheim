@@ -39,21 +39,27 @@ public final class DnsResponder {
     private static final int PLAIN_UDP_PAYLOAD = 512;
     private static final int MAX_CNAME_DEPTH = 8;
 
-    private final DnsZoneStore store;
-    /** Whether this responder answers the inside-only zones alone, as the inside listener does, instead of the public. */
-    private final boolean inside;
+    /** Which zone a question is answered from: the public, the inside or the devices' side of the store, never two. */
+    private final Lookup lookup;
+
+    /** Finds the zone a question is answered from, on one side of the store. */
+    @FunctionalInterface
+    public interface Lookup {
+
+        /** @return the most specific zone of this side containing the name, null when none does */
+        @Nullable DnsZoneSnapshot zoneFor(@NonNull Name qname);
+    }
 
     public DnsResponder(@NonNull DnsZoneStore store) {
-        this(store, false);
+        this(store::findZoneFor);
     }
 
     /**
-     * @param inside whether it answers the inside-only zones alone; a responder answers one side only, so no question
-     *               on a public address reaches an inside record and the inside listener answers no public zone
+     * @param lookup the one side of the store it answers: a responder answers one side only, so no question on a
+     *               public address reaches a private record and an inside listener answers no public zone
      */
-    public DnsResponder(@NonNull DnsZoneStore store, boolean inside) {
-        this.store = store;
-        this.inside = inside;
+    public DnsResponder(@NonNull Lookup lookup) {
+        this.lookup = lookup;
     }
 
     /**
@@ -130,9 +136,17 @@ public final class DnsResponder {
         }
 
         Name qname = question.getName();
-        DnsZoneSnapshot zone = this.inside ? this.store.findInsideZoneFor(qname) : this.store.findZoneFor(qname);
+        DnsZoneSnapshot zone = this.lookup.zoneFor(qname);
         if (zone == null) {
             return new Answer(errorResponse(query, Rcode.REFUSED), null);
+        }
+        // DS at a zone's apex is its parent's to answer (RFC 4035 3.1.4.1) when the parent is served here too: a
+        // private ending handed over under a signed zone is proved insecure by the parent's NSEC, never by the child.
+        if (qtype == Type.DS && qname.equals(zone.getOrigin()) && qname.labels() > 2) {
+            DnsZoneSnapshot parent = this.lookup.zoneFor(DnsZoneSnapshot.parent(qname));
+            if (parent != null) {
+                zone = parent;
+            }
         }
 
         Message response = baseResponse(query);
@@ -161,8 +175,14 @@ public final class DnsResponder {
         return new Answer(response, source);
     }
 
-    /** @return the wildcard node that answers a name with no node of its own, or null */
+    /**
+     * @return the wildcard node that answers a name with no node of its own, or null; never one at or below a private
+     *         ending, which stays "no such name" to the world
+     */
     private static @Nullable Name wildcardOwnerFor(@NonNull DnsZoneSnapshot zone, @NonNull Name qname) {
+        if (!zone.wildcardMayAnswer(qname)) {
+            return null;
+        }
         Name wildcardName = wildcardName(zone.closestEncloser(qname));
         return wildcardName != null && zone.getNode(wildcardName) != null ? wildcardName : null;
     }

@@ -186,10 +186,18 @@ public final class NetbirdApi {
         throw new Refused(Failure.NOT_NETBIRD, "GET " + path);
     }
 
+    /**
+     * @return the list a GET of {@code path} answered
+     * @throws Refused when NetBird answered no list there (an object, a blank answer): nothing may be judged from it
+     */
+    public @NonNull List<?> getList(@NonNull String path) {
+        if (this.get(path) instanceof List<?> list) return list;
+        throw new Refused(Failure.NOT_NETBIRD, "GET " + path);
+    }
+
     /** @return how many devices (peers) the VPN knows, the question a test asks */
     public int devices() {
-        if (this.get("/peers") instanceof List<?> peers) return peers.size();
-        throw new Refused(Failure.NOT_NETBIRD, "GET /peers");
+        return this.getList("/peers").size();
     }
 
     private @Nullable Object exchange(@NonNull HttpMethod method, @NonNull String path,
