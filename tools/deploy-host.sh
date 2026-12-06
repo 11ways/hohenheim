@@ -11,14 +11,17 @@
 #
 # Its main gates are:
 #   1. a local jar whose build stamp is DIRTY, unstamped or inconsistent,
-#   2. a host without the free space the backup and rehearsal copies need,
-#   3. a migration rehearsal that does not succeed against a byte copy,
-#   4. a health probe that never turns green (it then STOPS and prints the
-#      rollback commands; it never rolls back on its own).
+#   2. a host without the free space the backup and rehearsal copies need, or
+#      without the control database file this lane backs up,
+#   3. a migration rehearsal that does not succeed against a byte copy (a live
+#      database the jar resolves to anything but a SQLite file fails here),
+#   4. a health probe that answers but never turns green after the swap: the lane then ROLLS
+#      BACK BY ITSELF, jar, settings and database, and says so. A probe that could
+#      not be asked (the connection failed, asked again twice) rolls nothing back:
+#      it says so and leaves the new jar in place.
 # Between the first healthy start and the second restart it brings the host's
 # privileged helper level with the new jar (step 9); a failure there is a warning.
-# A failed swap restarts the installed jar before returning failure. This is
-# service recovery, not an automatic jar or database rollback.
+# A failed swap restarts the installed jar before returning failure.
 #
 # A lane refused before the swap removes its own rehearsal copy and uploaded jar.
 # Only a lane that ends healthy and current prunes the host's older preflight
@@ -55,7 +58,8 @@ KEEP_PREFLIGHTS=""
 # the rehearsal JVM extracts native libraries, and the live service keeps writing.
 SPACE_HEADROOM_MB="256"
 JAVA_BIN="java"
-STAMP="$(date -u +%Y%m%d-%H%M%S)"
+# Nanoseconds too: every name a run writes on the host carries it, and two runs in one second must never share one.
+STAMP="$(date -u +%Y%m%d-%H%M%S-%N)"
 DRY_RUN="no"
 UPLOAD_STREAMS="1"
 MODE="deploy"
@@ -106,10 +110,10 @@ Options:
   --health-url <url>     probed after every restart
                          (default http://127.0.0.1:3000/api/health)
   --health-timeout <s>   give up after this many seconds (polled every 2s); on
-                         give-up the lane STOPS and prints the rollback commands
-                         -- it never rolls back by itself. Default: derived from
+                         give-up after the swap the lane ROLLS BACK by itself
+                         (jar, settings and database). Default: derived from
                          the rehearsal's wall time, 2 x rehearsal + 120 (600
-                         when unmeasured; 120 for --rollback, which migrates nothing)
+                         when unmeasured; 120 for a rollback, which migrates nothing)
   --preflight <dir>      preflight directory on the host
                          (default /root/hohenheim-preflight-<stamp>)
   --java <path>          local java used for the stamp check (default java)
@@ -118,7 +122,10 @@ Options:
                          verified by its sha256 as always. For a path that loses
                          packets, where one connection crawls
   --dry-run              print the plan, execute nothing
-  --rollback             swap <preflight>/rollback.jar back in and restart; refused,
+  --rollback             swap <preflight>/rollback.jar and settings back in and,
+                         when the deploy it undoes reached its swap, the database
+                         copy taken there (hohenheim.db.at-swap; the newer one is
+                         kept aside, never deleted), then restart; refused,
                          with nothing changed, when an app or database server moved
                          its Docker named volumes onto Hohenheim folders since that
                          preflight: the older build would serve it empty
@@ -130,6 +137,10 @@ Options:
 The deployments entry may declare "keepPreflights" (default 5): after a deploy
 that ends healthy and current, only that many of the newest
 /root/hohenheim-preflight-* backups stay, this deploy's own always among them.
+
+The lane copies back only a SQLite control database. A server whose live database
+the jar resolves to PostgreSQL fails the rehearsal, with nothing swapped; deploy it
+by hand: pg_dump the control database before the swap, restore that dump on a rollback.
 
 There is deliberately NO flag to skip the second restart: a jar that survives
 one restart and not the next is the failure this lane exists to catch.
@@ -489,9 +500,70 @@ echo '@@unhealthy'
 $SUDO journalctl -u '$SERVICE' -n 40 --no-pager 2>&1 | tail -40"
 }
 
-# --- rollback mode ----------------------------------------------------------
+# How many times a health ask whose connection failed is asked again before the lane says it could not ask.
+HEALTH_ASKS="3"
 
-if [ "$MODE" = "rollback" ]; then
+# Asks the host whether the service answers (probe_health), asking again when the connection failed; sets HEALTH to
+# what the last ask printed and HEALTH_VERDICT to healthy, unhealthy (asked, never 200) or unreachable (no ask came
+# back whole). A dry run asks once, for the plan.
+# AIDEV-NOTE: a dropped ssh used to read as unhealthy; now that unhealthy rolls back by itself, that would roll a
+# healthy jar back. Only a probe that reported its own end (@@healthy or @@unhealthy) is a verdict.
+ask_health() {
+    local asked=1
+    HEALTH_VERDICT="unreachable"
+    while :; do
+        HEALTH="$(probe_health || true)"
+        [ "$DRY_RUN" = "no" ] || return 0
+        if printf '%s\n' "$HEALTH" | /usr/bin/grep -qx '@@healthy'; then HEALTH_VERDICT="healthy"; return 0; fi
+        if printf '%s\n' "$HEALTH" | /usr/bin/grep -qx '@@unhealthy'; then HEALTH_VERDICT="unhealthy"; return 0; fi
+        [ "$asked" -lt "$HEALTH_ASKS" ] || return 0
+        warn "could not ask $SSH_TARGET for its health (the connection failed, ask $asked of $HEALTH_ASKS); asking again"
+        asked=$((asked + 1))
+        sleep 2
+    done
+}
+
+# --- rollback ---------------------------------------------------------------
+
+# --- rollback ---------------------------------------------------------------
+
+# The database copy a deploy takes at its swap; it exists exactly when the deploy reached the swap.
+AT_SWAP="$PREFLIGHT_DIR/hohenheim.db.at-swap"
+# Where a rollback keeps the database it replaces (with its -wal, -shm and -journal under the same name plus suffix).
+KEPT_DB="$DB_PATH.rolled-back-$STAMP"
+# What a rollback stages beside the live files before it stops the service, and where it keeps the newer settings.
+DB_STAGED="$DB_PATH.restoring-$STAMP"
+SETTINGS_STAGED="$SETTINGS_DIR.rollingback-$STAMP"
+SETTINGS_KEPT="$SETTINGS_DIR.rolled-back-$STAMP"
+JAR_STAGED="$PREFIX/hohenheim-server.jar.rollingback-$STAMP"
+
+# Says, in words, what is in place when a rollback stopped midway at phase $1 (the remote script's phases).
+left_stopped_state() {
+    case "$1" in
+        settings-aside) printf 'NO settings directory is in place: the newer one is at %s, the older one staged at %s; the newer database and jar are still in place' \
+            "$SETTINGS_KEPT" "$SETTINGS_STAGED" ;;
+        settings) printf 'the older settings are in place; the newer database and jar are still in place (the older jar staged at %s, a database copy, if any, at %s)' \
+            "$JAR_STAGED" "$DB_STAGED" ;;
+        database-aside) printf 'the older settings are in place; NO database is in place: the newer one is (partly) at %s*, the copy taken at the swap staged at %s; the newer jar is still in place, the older one staged at %s' \
+            "$KEPT_DB" "$DB_STAGED" "$JAR_STAGED" ;;
+        database) printf 'the older settings and database are in place (the newer database at %s*); the newer jar is still in place, the older one staged at %s' \
+            "$KEPT_DB" "$JAR_STAGED" ;;
+        *) printf 'an unknown phase "%s"' "$1" ;;
+    esac
+}
+
+# Puts $ROLLBACK_JAR, the preflight's settings and, when the deploy it undoes reached its swap, the database that
+# deploy stopped at back in place, then probes health; fails (exits) on anything short of healthy, deleting nothing.
+# @param $1 why: "asked" for --rollback, "never-healthy" or "second-start" for the lane's own rollback after step 7 or 10
+# AIDEV-NOTE: the database always comes back with the jar once the swap was reached: the newer jar migrates at boot, the
+# older one then refuses that schema (Kuifje 2026-12-06 04:06: a restart loop on "Refused to reconcile an unpublished
+# migration ... table certificate_hand_overs exists"), and no ledger comparison can tell, because a block added to the
+# OPEN migration keeps its version. The replaced files are kept aside under $KEPT_DB, never deleted.
+roll_back() {
+    local why="$1" still="" outcome="" phase=""
+    if [ "$why" != "asked" ]; then
+        still="$SERVICE still runs the NEW build ($REMOTE_JAR), which did not answer; nothing was rolled back. "
+    fi
     # A workload moved onto Hohenheim folders since the preflight is one the older build cannot serve: its database
     # copy still says named volume, so its next deploy there mounts a new, empty one while the files sit in the folder
     # (R14). The moved ones are those whose settings named a named volume in the preflight's database copy taken at the
@@ -501,7 +573,7 @@ if [ "$MODE" = "rollback" ]; then
     # a move takes away (InstanceKindHandler.withoutNamedVolumes); InstanceKindNamedVolumesDriftTest holds them here.
     step "Rollback check: what moved onto Hohenheim folders since $PREFLIGHT_DIR"
     MOVED_REPORT="$(remote "set -e
-pre='$PREFLIGHT_DIR/hohenheim.db.at-swap'
+pre='$AT_SWAP'
 $SUDO test -f \"\$pre\" || pre='$PREFLIGHT_DIR/hohenheim.db.pre'
 $SUDO test -f \"\$pre\"
 echo '@@moved'
@@ -510,14 +582,23 @@ $SUDO sqlite3 -readonly '$DB_PATH' \"ATTACH DATABASE '\$pre' AS pre; SELECT n.id
  AND (json_type(p.settings, '\$.volumes') IS NOT NULL OR json_type(p.settings, '\$.data_volume') IS NOT NULL)
  AND json_type(n.settings, '\$.volumes') IS NULL AND json_type(n.settings, '\$.data_volume') IS NULL
  ORDER BY n.id;\"
+echo '@@earlier'
+$SUDO cat '$PREFLIGHT_DIR/rollbacks' 2>/dev/null || true
 echo '@@end'")" \
-        || fail "could not read what moved since $PREFLIGHT_DIR (its database copy and $DB_PATH); nothing was changed"
+        || fail "could not read what moved since $PREFLIGHT_DIR (its database copy and $DB_PATH); nothing was changed.
+   ${still}Retry: tools/deploy-host.sh --rollback $TARGET --preflight $PREFLIGHT_DIR"
     MOVED="$(section "$MOVED_REPORT" moved)"
     if [ -z "$MOVED" ]; then
         info "nothing moved onto Hohenheim folders since the preflight"
     elif [ "$ROLLBACK_DESPITE_MOVES" = "yes" ]; then
         warn "rolling back despite these moves (--rollback-despite-moves); the older build serves them empty:"
         printf '%s\n' "$MOVED" | sed 's/^/     instance /'
+    elif [ -n "$still" ]; then
+        fail "since $PREFLIGHT_DIR these apps and database servers moved their Docker named volumes onto Hohenheim folders:
+$(printf '%s\n' "$MOVED" | sed 's/^/     instance /')
+   The build in $ROLLBACK_JAR would serve them empty. ${still}
+   Either deploy a fixed build, or roll back all the same, knowing what each one will do:
+   tools/deploy-host.sh --rollback $TARGET --preflight $PREFLIGHT_DIR --rollback-despite-moves"
     else
         fail "since $PREFLIGHT_DIR these apps and database servers moved their Docker named volumes onto Hohenheim folders:
 $(printf '%s\n' "$MOVED" | sed 's/^/     instance /')
@@ -525,45 +606,164 @@ $(printf '%s\n' "$MOVED" | sed 's/^/     instance /')
    so it serves them empty while their files sit in their folders. Nothing was changed. The way back is forward:
    fix and deploy the newer build. Only an operator who knows what each one will do: --rollback-despite-moves"
     fi
-    step "Rollback: $ROLLBACK_JAR -> $REMOTE_JAR"
-    OUT="$(remote "set -e
-$SUDO test -f '$ROLLBACK_JAR' || { echo '@@missing'; exit 3; }
-$SUDO test -d '$PREFLIGHT_DIR/settings' || { echo '@@missing-settings'; exit 3; }
-$SUDO install -o '$SERVICE_USER' -g '$SERVICE_USER' -m 0644 '$ROLLBACK_JAR' '$PREFIX/hohenheim-server.jar.rollingback'
-trap '$SUDO systemctl start \"$SERVICE\"' 0
-$SUDO systemctl stop '$SERVICE'
-$SUDO mv '$PREFIX/hohenheim-server.jar.rollingback' '$REMOTE_JAR'
-$SUDO mv '$SETTINGS_DIR' '$SETTINGS_DIR.rolled-back-$STAMP'
-$SUDO cp -a '$PREFLIGHT_DIR/settings' '$SETTINGS_DIR'
-echo '@@settings restored from $PREFLIGHT_DIR/settings; the newer layout is kept at $SETTINGS_DIR.rolled-back-$STAMP'
-set +e
-echo '@@jar'
-stat -c '%n %s %U:%G %a' '$REMOTE_JAR'
-sha256sum '$REMOTE_JAR'
-$SUDO systemctl start '$SERVICE'
-start_rc=\$?
-trap - 0
-echo \"@@start \$start_rc\"")" || fail "the rollback swap failed on the host"
-    if [ "$DRY_RUN" = "no" ]; then
-        printf '%s\n' "$OUT" | sed 's/^/   /'
+    EARLIER="$(section "$MOVED_REPORT" earlier | /usr/bin/grep . || true)"
+    if [ -n "$EARLIER" ]; then
+        warn "this is rollback $(( $(printf '%s\n' "$EARLIER" | wc -l) + 1 )) from $PREFLIGHT_DIR (earlier: $(printf '%s\n' \
+            "$EARLIER" | paste -sd ' ' -)): the database it puts aside is the one an earlier rollback restored, with what the older jar wrote since"
     fi
-    step "Health probe after the rollback"
+    step "Rollback: $ROLLBACK_JAR -> $REMOTE_JAR"
+    # Everything is staged beside the live files while the service still runs: the at-swap copy (checked, with the
+    # live file's owner and mode), the older settings and the older jar. A failure there changes nothing. The stopped
+    # window is renames only, each step recorded in `phase`: the exit trap starts the service only on a consistent
+    # state (nothing moved yet, or everything in place) and otherwise leaves it STOPPED and names the phase, so the
+    # older jar never starts on the newer database or on none. The window ignores HUP, INT, TERM and PIPE and writes
+    # its report to a file it prints at the end, so a dropped connection never stops it halfway; immutable=1 reads the
+    # quiet copy without creating a -wal or -shm beside it.
+    RC=0
+    OUT="$(remote "set -e
+log=\$(mktemp)
+exec 3>&1 >\"\$log\" 2>&1
+phase=staging
+finish() {
+  rc=\$?
+  set +e
+  trap '' 0
+  case \"\$phase\" in
+    staging) echo \"@@unchanged \$rc\" ;;
+    stopped) $SUDO systemctl start '$SERVICE'; echo \"@@unchanged-restarted \$rc\" ;;
+    done) $SUDO systemctl start '$SERVICE'; echo \"@@start \$?\" ;;
+    *) echo \"@@left-stopped \$phase\" ;;
+  esac
+  cat \"\$log\" >&3 && rm -f \"\$log\"
+  [ \"\$phase\" != done ] || exit 0
+  [ \"\$rc\" -ne 0 ] || rc=1
+  exit \"\$rc\"
+}
+trap finish 0
+trap '' HUP INT TERM PIPE
+for taken in '$KEPT_DB' '$SETTINGS_KEPT' '$SETTINGS_STAGED' '$DB_STAGED' '$JAR_STAGED'; do
+  if $SUDO test -e \"\$taken\"; then echo \"@@taken \$taken\"; exit 3; fi
+done
+$SUDO test -f '$ROLLBACK_JAR' || { echo '@@missing'; exit 3; }
+$SUDO test -d '$PREFLIGHT_DIR/settings' || { echo '@@missing'; exit 3; }
+restore=no
+if $SUDO test -f '$AT_SWAP'; then
+  restore=yes
+  echo \"@@swapped-at \$($SUDO stat -c %y '$AT_SWAP' | cut -d. -f1)\"
+  $SUDO cp '$AT_SWAP' '$DB_STAGED'
+  checked=\$($SUDO sqlite3 'file:$DB_STAGED?immutable=1' 'PRAGMA integrity_check;' 2>&1 || true)
+  if [ \"\$checked\" != ok ]; then
+    $SUDO rm -f '$DB_STAGED'
+    echo \"@@bad-copy \$checked\"
+    exit 4
+  fi
+  if $SUDO test -f '$DB_PATH'; then
+    $SUDO chown --reference='$DB_PATH' '$DB_STAGED'
+    $SUDO chmod --reference='$DB_PATH' '$DB_STAGED'
+  else
+    $SUDO chown '$SERVICE_USER:$SERVICE_USER' '$DB_STAGED'
+    $SUDO chmod 0640 '$DB_STAGED'
+  fi
+fi
+$SUDO cp -a '$PREFLIGHT_DIR/settings' '$SETTINGS_STAGED'
+$SUDO install -o '$SERVICE_USER' -g '$SERVICE_USER' -m 0644 '$ROLLBACK_JAR' '$JAR_STAGED'
+$SUDO systemctl stop '$SERVICE'
+phase=stopped
+$SUDO mv -T '$SETTINGS_DIR' '$SETTINGS_KEPT'
+phase=settings-aside
+$SUDO mv -T '$SETTINGS_STAGED' '$SETTINGS_DIR'
+phase=settings
+echo '@@settings restored from $PREFLIGHT_DIR/settings; the newer layout is kept at $SETTINGS_KEPT'
+if [ \"\$restore\" = yes ]; then
+  for part in '' -wal -shm -journal; do
+    if $SUDO test -e '$DB_PATH'\"\$part\"; then
+      $SUDO mv -T '$DB_PATH'\"\$part\" '$KEPT_DB'\"\$part\"
+      phase=database-aside
+      echo \"@@kept $KEPT_DB\$part\"
+    fi
+  done
+  phase=database-aside
+  $SUDO mv -T '$DB_STAGED' '$DB_PATH'
+  phase=database
+  echo '@@restored'
+else
+  echo '@@not-swapped'
+fi
+$SUDO mv -T '$JAR_STAGED' '$REMOTE_JAR'
+phase=done
+echo '$STAMP' | $SUDO tee -a '$PREFLIGHT_DIR/rollbacks' > /dev/null || true
+echo '@@jar'
+$SUDO stat -c '%n %s %U:%G %a' '$REMOTE_JAR' || true
+$SUDO sha256sum '$REMOTE_JAR' || true")" || RC=$?
     if [ "$DRY_RUN" = "no" ]; then
-        HEALTH="$(probe_health || true)"
-        printf '%s\n' "$HEALTH" | sed 's/^/   /'
-        if ! printf '%s\n' "$HEALTH" | /usr/bin/grep -qx '@@healthy'; then
-            fail "rollback health never answered 200; inspect $SERVICE and restore the database deliberately if migrations require it"
+        # The first marker in this order decides: a refusal's own marker comes before the trap's @@unchanged after it.
+        for marker in @@bad-copy @@missing @@taken @@left-stopped @@unchanged-restarted @@unchanged @@start; do
+            if printf '%s\n' "$OUT" | /usr/bin/grep -q "^$marker\( \|$\)"; then outcome="$marker"; break; fi
+        done
+        case "$outcome" in
+            @@start) ;;
+            @@bad-copy) fail "the database copy $AT_SWAP fails its integrity check ($(printf '%s\n' "$OUT" \
+                | sed -n 's/^@@bad-copy //p' | head -n 3 | paste -sd ' ' -)); nothing was changed: $SERVICE runs as it ran. ${still}" ;;
+            @@missing) fail "$PREFLIGHT_DIR lacks rollback.jar or settings/; nothing was changed. ${still}" ;;
+            @@taken) fail "a name this rollback writes is taken: $(printf '%s\n' "$OUT" | sed -n 's/^@@taken //p');
+   nothing was changed. ${still}" ;;
+            @@unchanged|@@unchanged-restarted) fail "staging the rollback failed before anything live moved; $SERVICE runs as it
+   ran (the newer build). What the host said: $(printf '%s\n' "$OUT" | /usr/bin/grep -v '^@@' | tail -n 3 | paste -sd ' ' -)
+   Retry: tools/deploy-host.sh --rollback $TARGET --preflight $PREFLIGHT_DIR" ;;
+            @@left-stopped)
+                phase="$(printf '%s\n' "$OUT" | sed -n 's/^@@left-stopped //p' | tail -n 1)"
+                fail "the rollback stopped midway; $SERVICE is left STOPPED, so it never starts on a mixed state:
+   $(left_stopped_state "$phase").
+   Finish the renames by hand (older jar, settings and database in place), then: $SUDO systemctl start $SERVICE.
+   What the host said: $(printf '%s\n' "$OUT" | /usr/bin/grep -v '^@@' | tail -n 3 | paste -sd ' ' -)" ;;
+            *) fail "the connection to $SSH_TARGET failed during the rollback (exit $RC); its report never came back. The
+   host goes on with it alone (a dropped connection does not stop it) and keeps its report in a /tmp/tmp.* file.
+   Check: $SUDO systemctl status $SERVICE, then $HEALTH_URL" ;;
+        esac
+        printf '%s\n' "$OUT" | /usr/bin/grep -v -e '^@@kept ' -e '^@@restored$' -e '^@@not-swapped$' \
+            -e '^@@swapped-at ' | sed 's/^/   /'
+        if printf '%s\n' "$OUT" | /usr/bin/grep -qx '@@restored'; then
+            info "database restored from $AT_SWAP, the state the older jar left at the swap ($(printf '%s\n' "$OUT" \
+                | sed -n 's/^@@swapped-at //p'))"
+            info "the database it replaced is kept aside, nothing deleted: $(printf '%s\n' "$OUT" \
+                | sed -n 's/^@@kept //p' | paste -sd ' ' -)"
+        else
+            info "the deploy stopped before its swap (no $AT_SWAP): no newer jar ever ran on the database, which stays"
         fi
     fi
-    info "the database is NOT restored by this mode: a migration applied by the newer jar"
-    info "makes the older one refuse to boot, so restore it deliberately:"
-    info "  $SUDO systemctl stop $SERVICE"
-    info "  $SUDO cp $PREFLIGHT_DIR/hohenheim.db.at-swap $DB_PATH"
-    info "  $SUDO rm -f $DB_PATH-wal $DB_PATH-shm && $SUDO systemctl start $SERVICE"
+    # The older jar migrates nothing, so its probe needs only the base budget.
+    [ "$HEALTH_TIMEOUT_EXPLICIT" = "yes" ] || HEALTH_TIMEOUT="$HEALTH_TIMEOUT_MIN"
+    step "Health probe after the rollback (up to ${HEALTH_TIMEOUT}s, every 2s)"
+    ask_health
+    if [ "$DRY_RUN" = "no" ]; then
+        printf '%s\n' "$HEALTH" | sed 's/^/   /'
+        case "$HEALTH_VERDICT" in
+            healthy) info "healthy on the older jar" ;;
+            unreachable) fail "the rollback is in place, but $SSH_TARGET could not be asked whether $SERVICE answers (the
+   connection failed $HEALTH_ASKS times). Check: $SUDO systemctl status $SERVICE, then $HEALTH_URL" ;;
+            *) fail "the rollback's health probe never answered 200 within ${HEALTH_TIMEOUT}s. What $SERVICE logged last:
+$(section "$HEALTH" unhealthy | tail -n 10 | sed 's/^/     /')
+   Everything stays on disk: $PREFLIGHT_DIR (rollback.jar, settings/, the database copies), the newer settings at
+   $SETTINGS_KEPT and, when the database was restored, the newer one at $KEPT_DB.
+   Inspect $SERVICE before changing anything" ;;
+        esac
+    fi
+    case "$why" in
+        never-healthy)
+            info "the newer jar never answered healthy; anything it wrote (its migrations and boot included) is in the"
+            info "kept-aside database $KEPT_DB, not in the restored one" ;;
+        second-start)
+            info "the newer jar answered healthy once (step 7): what it wrote between then and its failed second start"
+            info "is only in $KEPT_DB" ;;
+    esac
     # AIDEV-NOTE: the privileged helper is never taken back: an older Hohenheim asks of it only that it is at least
     # each verb's version (PrivilegedHelper.Verb.since), which a newer helper is, as long as no helper version drops
     # a verb an older Hohenheim still calls.
     info "the privileged helper is left as it is: a newer one does what the older jar asks of it"
+}
+
+if [ "$MODE" = "rollback" ]; then
+    roll_back asked
     exit 0
 fi
 
@@ -615,8 +815,17 @@ echo \"df preflight \$($SUDO df -Pk '$(dirname "$PREFLIGHT_DIR")' | tail -n 1)\"
 echo \"df rehearse \$($SUDO df -Pk '$(dirname "$REHEARSE_DIR")' | tail -n 1)\"
 echo \"df staging \$(df -Pk . | tail -n 1)\"
 echo \"df install \$($SUDO df -Pk '$PREFIX' | tail -n 1)\"
+if $SUDO test -f '$DB_PATH'; then echo 'db-file present'; else echo 'db-file absent'; fi
 echo '@@end'")" || fail "could not read the host's free space; nothing was uploaded"
 if [ "$DRY_RUN" = "no" ]; then
+    # AIDEV-NOTE: which database is live is the JAR's answer (HohenheimDatabase.resolution: zenit's database.url, its
+    # ZENIT__DATABASE__URL environment, the deprecated hohenheim keys), never re-read here. The step 5 rehearsal asks it
+    # in the running service's own environment, and a live database that is no SQLite file fails there, before the
+    # swap: every copy this lane takes and puts back is a SQLite file, so it never reaches a swap it could not undo.
+    case "$(section "$SPACE" space | sed -n 's/^db-file //p')" in
+        present) ;;
+        *) fail "no control database file at $DB_PATH (--db names another); nothing was uploaded" ;;
+    esac
     SPACE_VERDICT="$(judge_space "$(section "$SPACE" space)" 2>&1)" && SPACE_RC=0 || SPACE_RC=$?
     printf '%s\n' "$SPACE_VERDICT" | sed 's/^ok /   /; s/^short /   SHORT /'
     case "$SPACE_RC" in
@@ -708,6 +917,10 @@ step "5. Rehearse the migrations against a byte copy (never the live file)"
 # default heap, a quarter of RAM, so a rehearsal could pass on a heap the migrating
 # boot never gets. systemctl show quotes an assignment holding spaces, which xargs
 # unquotes. Its wall time is measured too: it sets the health budget below.
+# It also runs in the service's own environment (the running process's, else the unit's
+# declared one), so the jar resolves the live database exactly as the service does: a
+# ZENIT__DATABASE__URL the service carries naming a server database is refused by the
+# rehearsal (it takes only a SQLite file copy), before anything is swapped.
 REHEARSAL="$(remote "set -e
 $SUDO install -d -o '$SERVICE_USER' -g '$SERVICE_USER' -m 0755 '$REHEARSE_DIR'
 $SUDO install -o '$SERVICE_USER' -g '$SERVICE_USER' -m 0644 '$STAGED_JAR' '$REHEARSE_DIR/new.jar'
@@ -716,11 +929,25 @@ $SUDO chown '$SERVICE_USER:$SERVICE_USER' '$REHEARSE_DIR/rehearse.db'
 $SUDO cp -a '$SETTINGS_DIR' '$REHEARSE_DIR/settings'
 $SUDO chown -R '$SERVICE_USER:$SERVICE_USER' '$REHEARSE_DIR/settings'
 $SERVICE_JVM
+pid=\$($SUDO systemctl show '$SERVICE' -p MainPID --value 2>/dev/null || true)
+if [ -n \"\$pid\" ] && [ \"\$pid\" != 0 ]; then
+  environment=\$($SUDO cat /proc/\$pid/environ 2>/dev/null | tr '\\000' '\\n' || true)
+  echo \"@@environment of the running service (pid \$pid)\"
+else
+  environment=\$($SUDO systemctl show '$SERVICE' -p Environment --value 2>/dev/null | xargs -n1 printf '%s\\n' || true)
+  echo '@@environment the unit declares (the service is not running)'
+fi
+set --
+while IFS= read -r assignment; do
+  case \"\$assignment\" in [A-Za-z_]*=*) set -- \"\$@\" \"\$assignment\" ;; esac
+done <<ENVIRONMENT
+\$environment
+ENVIRONMENT
 echo \"@@java \$JAVA\"
 echo \"@@jvm \$JVM_OPTS\"
 set +e
 started=\$(date +%s)
-cd '$PREFIX' && $RUN_AS env JAVA_TOOL_OPTIONS=\"\$JVM_OPTS\" \"\$JAVA\" -Dzenit.settings.root='$REHEARSE_DIR' -jar '$REHEARSE_DIR/new.jar' --rehearse-migrations '$REHEARSE_DIR/rehearse.db' 2>&1
+cd '$PREFIX' && $RUN_AS env \"\$@\" JAVA_TOOL_OPTIONS=\"\$JVM_OPTS\" \"\$JAVA\" -Dzenit.settings.root='$REHEARSE_DIR' -jar '$REHEARSE_DIR/new.jar' --rehearse-migrations '$REHEARSE_DIR/rehearse.db' 2>&1
 rc=\$?
 echo \"@@seconds \$((\$(date +%s) - started))\"
 echo \"@@rehearse \$rc\"")" || fail "the rehearsal could not run on the host"
@@ -759,24 +986,29 @@ fi
 step "6. Swap the jar and restart $SERVICE"
 # Arm restart recovery before stopping: a failed backup or move must not leave
 # the installed jar stopped. After the move, inspection failures are reported
-# without preventing the explicit start; health is judged by the caller.
+# without preventing the explicit start; health is judged by the caller. The
+# window ignores HUP, INT, TERM and PIPE and writes its report to a file it prints
+# at the end, so a dropped connection never leaves the service stopped.
 SWAP_BEGUN="yes"
 SWAP="$(remote "set -e
+log=\$(mktemp)
+exec 3>&1 >\"\$log\" 2>&1
+started=no
+trap 'rc=\$?; [ \"\$started\" = yes ] || $SUDO systemctl start \"$SERVICE\"; cat \"\$log\" >&3 && rm -f \"\$log\"; exit \$rc' 0
+trap '' HUP INT TERM PIPE
 $SUDO install -o '$SERVICE_USER' -g '$SERVICE_USER' -m 0644 '$REHEARSE_DIR/new.jar' '$PREFIX/hohenheim-server.jar.new'
-trap '$SUDO systemctl start \"$SERVICE\"' 0
 $SUDO systemctl stop '$SERVICE'
 $SUDO sqlite3 '$DB_PATH' \".backup '$PREFLIGHT_DIR/hohenheim.db.at-swap'\"
 $SUDO mv '$PREFIX/hohenheim-server.jar.new' '$REMOTE_JAR'
 set +e
 echo '@@stat'
-stat -c '%s %U:%G %a' '$REMOTE_JAR'
+$SUDO stat -c '%s %U:%G %a' '$REMOTE_JAR'
 echo '@@sha'
-sha256sum '$REMOTE_JAR' | cut -d' ' -f1
+$SUDO sha256sum '$REMOTE_JAR' | cut -d' ' -f1
 echo '@@start'
 $SUDO systemctl start '$SERVICE'
-start_rc=\$?
-trap - 0
-echo \"rc=\$start_rc\"
+echo \"rc=\$?\"
+started=yes
 echo '@@end'")" || fail "the swap failed on the host; check $SERVICE and $PREFLIGHT_DIR before retrying"
 
 if [ "$DRY_RUN" = "no" ]; then
@@ -789,30 +1021,29 @@ fi
 
 # --- 7. health probe --------------------------------------------------------
 
-# Prints the manual rollback the operator now owns; this lane never rolls back
-# on its own, because an automatic rollback of a migrated database is a second
-# unattended write on a box that just proved it cannot boot.
-print_rollback() {
-    printf '\nROLLBACK (run these by hand, in this order):\n'
-    printf '  ssh %s\n' "$SSH_TARGET"
-    printf '  %s systemctl stop %s\n' "$SUDO" "$SERVICE"
-    printf '  %s cp %s %s\n' "$SUDO" "$ROLLBACK_JAR" "$REMOTE_JAR"
-    printf '  # only when this deploy APPLIED migrations (the older jar refuses an unknown version):\n'
-    printf '  %s cp %s/hohenheim.db.at-swap %s\n' "$SUDO" "$PREFLIGHT_DIR" "$DB_PATH"
-    printf '  %s rm -f %s-wal %s-shm\n' "$SUDO" "$DB_PATH" "$DB_PATH"
-    printf '  %s systemctl start %s\n' "$SUDO" "$SERVICE"
-    printf '  # or: tools/deploy-host.sh --rollback %s --preflight %s\n' "$TARGET" "$PREFLIGHT_DIR"
+# Rolls back after a health probe past the swap never turned green, then ends the lane failed; a rollback that does not
+# come back healthy fails inside roll_back, keeping everything on disk.
+# @param $1 why, as roll_back takes it
+roll_back_failed_deploy() {
+    roll_back "$1"
+    printf 'FAILED: the deploy of %s did not come up, and was rolled back: %s runs the previous jar, settings and database again\n' \
+        "$JAR_SHA" "$TARGET" >&2
+    exit 1
 }
 
 step "7. Health probe (up to ${HEALTH_TIMEOUT}s, every 2s)"
-HEALTH="$(probe_health || true)"
+ask_health
 if [ "$DRY_RUN" = "no" ]; then
     printf '%s\n' "$HEALTH" | sed 's/^/   /'
-    if ! printf '%s\n' "$HEALTH" | /usr/bin/grep -qx '@@healthy'; then
-        print_rollback
-        fail "$HEALTH_URL never answered 200 within ${HEALTH_TIMEOUT}s; the journal lines are above and NOTHING was rolled back"
-    fi
-    info "healthy"
+    case "$HEALTH_VERDICT" in
+        healthy) info "healthy" ;;
+        unreachable) fail "$SSH_TARGET could not be asked whether $SERVICE answers (the connection failed $HEALTH_ASKS times),
+   so nothing was rolled back: the new jar is in place. Check $HEALTH_URL on the host; if it does not answer:
+   tools/deploy-host.sh --rollback $TARGET --preflight $PREFLIGHT_DIR" ;;
+        *)
+            warn "$HEALTH_URL never answered 200 within ${HEALTH_TIMEOUT}s (the journal lines are above); rolling back by itself"
+            roll_back_failed_deploy never-healthy ;;
+    esac
 fi
 
 # --- 8. what the boot migrated ----------------------------------------------
@@ -929,15 +1160,20 @@ fi
 # --- 10. second restart -----------------------------------------------------
 
 step "10. Second restart (mandatory) and second health probe"
-remote "$SUDO systemctl restart '$SERVICE'" || fail "the second restart failed"
-HEALTH2="$(probe_health || true)"
+# A restart that fails here (or whose connection drops) is judged by the probe like any other: unhealthy rolls back.
+remote "$SUDO systemctl restart '$SERVICE'" || warn "systemctl restart did not report success; the health probe decides"
+ask_health
 if [ "$DRY_RUN" = "no" ]; then
-    printf '%s\n' "$HEALTH2" | sed 's/^/   /'
-    if ! printf '%s\n' "$HEALTH2" | /usr/bin/grep -qx '@@healthy'; then
-        print_rollback
-        fail "the service did not come back after the SECOND restart; the journal lines are above"
-    fi
-    info "healthy after the second restart"
+    printf '%s\n' "$HEALTH" | sed 's/^/   /'
+    case "$HEALTH_VERDICT" in
+        healthy) info "healthy after the second restart" ;;
+        unreachable) fail "$SSH_TARGET could not be asked whether $SERVICE answers after the second restart (the connection
+   failed $HEALTH_ASKS times), so nothing was rolled back: the new jar is in place. Check $HEALTH_URL on the host; if it
+   does not answer: tools/deploy-host.sh --rollback $TARGET --preflight $PREFLIGHT_DIR" ;;
+        *)
+            warn "the service did not come back after the SECOND restart (the journal lines are above); rolling back by itself"
+            roll_back_failed_deploy second-start ;;
+    esac
 fi
 
 # --- 11. the deploy is finished only when the stamp says so -----------------
@@ -986,5 +1222,5 @@ against a byte copy through \`--rehearse-migrations\`, then applied at boot:
 $(printf '%s' "${APPLIED:-none}" | sed 's/^/  /'). Healthy after both restarts;
 \`zenit-dev deployed $TARGET\` = current.
 ROLLBACK: \`tools/deploy-host.sh --rollback $TARGET --preflight $PREFLIGHT_DIR\`
-(plus \`hohenheim.db.at-swap\` when migrations were applied).
+(jar, settings and \`hohenheim.db.at-swap\`; the replaced database is kept aside).
 ENTRY

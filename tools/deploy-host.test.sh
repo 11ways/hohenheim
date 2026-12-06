@@ -124,6 +124,8 @@ case "$script" in
         log "moved-check"
         printf '@@moved\n'
         [ -z "${FAKE_MOVED:-}" ] || printf '%s\n' "$FAKE_MOVED"
+        printf '@@earlier\n'
+        [ -z "${FAKE_EARLIER:-}" ] || printf '%s\n' "$FAKE_EARLIER"
         printf '@@end\n'
         ;;
     *"@@space"*)
@@ -140,6 +142,7 @@ case "$script" in
         printf 'df rehearse /dev/vdb1 41000000 30000000 %s 80%% /opt\n' "$opt_kib"
         printf 'df staging /dev/vda1 41000000 30000000 %s 80%% /\n' "$root_kib"
         printf 'df install /dev/vdb1 41000000 30000000 %s 80%% /opt\n' "$opt_kib"
+        printf 'db-file %s\n' "${FAKE_DBFILE:-present}"
         printf '@@end\n'
         ;;
     *"@@integrity"*)
@@ -153,6 +156,7 @@ case "$script" in
         ;;
     *"--rehearse-migrations"*)
         log "rehearse"
+        printf '%s\n' "$script" > "$REHEARSE_SCRIPT"
         printf '@@java /usr/bin/java\n'
         printf '@@jvm %s\n' "${FAKE_JVM_OPTS--Xms128m -Xmx768m -XX:+UseSerialGC}"
         printf 'Rehearsal complete: 1 applied against /opt/hohenheim-rehearse-x/rehearse.db; the live database was not touched.\n'
@@ -170,7 +174,21 @@ case "$script" in
     *curl*)
         log "health"
         printf '%s\n' "$script" > "$HEALTH_SCRIPT"
-        if [ "${FAKE_HEALTH:-green}" = "never" ]; then
+        # Whether this probe answers: "never" never does; "new-jar" answers only once the lane rolled back; "second-start"
+        # stops answering after the second restart until then. "drop" loses the connection on every ask, "drop-once"
+        # on the first only: no verdict comes back, as when ssh fails mid-probe (exit 255).
+        rolled="no"; /usr/bin/grep -qx rollback-swap "$SSH_LOG" && rolled="yes"
+        restarted="no"; /usr/bin/grep -qx restart2 "$SSH_LOG" && restarted="yes"
+        asks="$(/usr/bin/grep -cx health "$SSH_LOG")"
+        healthy="yes"
+        case "${FAKE_HEALTH:-green}" in
+            never) healthy="no" ;;
+            new-jar) healthy="$rolled" ;;
+            second-start) [ "$restarted" = "no" ] || [ "$rolled" = "yes" ] || healthy="no" ;;
+            drop) printf 'try 0: 000\n'; exit 255 ;;
+            drop-once) [ "$asks" != 1 ] || { printf 'try 0: 000\n'; exit 255; } ;;
+        esac
+        if [ "$healthy" = "no" ]; then
             printf 'try 0: 000\ntry 1: 000\n@@unhealthy\n'
             printf 'Sep 02 10:00:00 host hohenheim[1]: BOOT FAILED: something\n'
         else
@@ -184,9 +202,24 @@ case "$script" in
         ;;
     *"systemctl restart"*)
         log "restart2"
+        [ "${FAKE_RESTART:-ok}" = ok ] || exit 1
         ;;
     *"rollback.jar"*|*"rollingback"*)
         log "rollback-swap"
+        printf '%s\n' "$script" > "$ROLLBACK_SCRIPT"
+        case "${FAKE_AT_SWAP:-present}" in
+            bad) printf '@@swapped-at 2026-12-06 04:05:12\n@@bad-copy *** in database main ***\n@@unchanged 4\n'; exit 4 ;;
+            midway)
+                printf '@@swapped-at 2026-12-06 04:05:12\n@@settings restored from the preflight\n'
+                printf 'mv: cannot move: Input/output error\n@@left-stopped database-aside\n'; exit 5 ;;
+            drop) exit 255 ;;
+            absent)
+                printf '@@settings restored from the preflight\n@@not-swapped\n' ;;
+            *)
+                printf '@@swapped-at 2026-12-06 04:05:12\n@@settings restored from the preflight\n'
+                printf '@@kept /opt/hohenheim/hohenheim.db.rolled-back-x\n@@kept /opt/hohenheim/hohenheim.db.rolled-back-x-wal\n'
+                printf '@@restored\n' ;;
+        esac
         printf '@@jar\n/opt/hohenheim/hohenheim-server.jar 267595641 hohenheim:hohenheim 644\n'
         printf 'cafebabe  /opt/hohenheim/hohenheim-server.jar\n'
         printf '@@start 0\n'
@@ -256,6 +289,8 @@ export PRUNE_SCRIPT="$WORK/prune.sh"
 export CLEANUP_SCRIPT="$WORK/cleanup.sh"
 export JOIN_SCRIPT="$WORK/join.sh"
 export LEVEL_SCRIPT="$WORK/level.sh"
+export ROLLBACK_SCRIPT="$WORK/rollback.sh"
+export REHEARSE_SCRIPT="$WORK/rehearse.sh"
 export FAKE_JAR_SHA="$JAR_SHA"
 export ZENIT_DEV_CONFIG="$CONFIG"
 
@@ -400,18 +435,95 @@ else
     expect "a refused lane prunes no preflight" "$(cat "$SSH_LOG")" "prune" no
 fi
 
-# --- 4. refusal: health never turns green -----------------------------------
+# --- 4. health never turns green after the swap: the lane rolls back by itself ---
 
-if OUT="$(FAKE_HEALTH=never run_lane testbox "$JAR" --health-timeout 4 2>&1)"; then
-    no "a health probe that never turns green is refused"
+# 1. The new jar never answers: jar, settings and the database copy taken at the swap go back, the older jar answers,
+#    and the lane still ends failed, saying it rolled back and that the never-healthy jar's data is none.
+if OUT="$(FAKE_HEALTH=new-jar run_lane testbox "$JAR" --health-timeout 4 2>&1)"; then
+    no "a deploy whose new jar never answers ends failed"
 else
-    expect "the health refusal names the url and the budget" "$OUT" "never answered 200 within 4s"
-    expect "the journal lines are shown" "$OUT" "BOOT FAILED"
-    expect "it says nothing was rolled back" "$OUT" "NOTHING was rolled back"
-    expect "it prints the rollback commands instead" "$OUT" "ROLLBACK (run these by hand"
-    expect "the rollback names the preflight jar" "$OUT" "rollback.jar"
+    expect "the journal lines of the failed boot are shown" "$OUT" "BOOT FAILED"
+    expect "it says it rolls back by itself" "$OUT" "never answered 200 within 4s (the journal lines are above); rolling back by itself"
+    expect "the rollback follows the failed probe, before any second restart" \
+        "$(/usr/bin/grep -v '^scp ' "$SSH_LOG" | tr '\n' ' ')" "swap health moved-check rollback-swap health"
+    expect "the rollback puts the preflight's jar back" "$OUT" "Rollback: /root/hohenheim-preflight-"
+    expect "and the database copy taken at the swap" "$OUT" "database restored from /root/hohenheim-preflight-"
+    expect "naming the moment of that copy" "$OUT" "the state the older jar left at the swap (2026-12-06 04:05:12)"
+    expect "the replaced database is kept aside, with its -wal" "$OUT" \
+        "kept aside, nothing deleted: /opt/hohenheim/hohenheim.db.rolled-back-x /opt/hohenheim/hohenheim.db.rolled-back-x-wal"
+    expect "the older jar answers" "$OUT" "healthy on the older jar"
+    expect "what the never-healthy jar wrote is named as kept, not denied" "$OUT" \
+        "the newer jar never answered healthy; anything it wrote (its migrations and boot included) is in the"
+    expect "naming the kept database" "$OUT" "kept-aside database /opt/hohenheim/hohenheim.db.rolled-back-"
+    expect "the lane ends saying it rolled back" "$OUT" "FAILED: the deploy of $JAR_SHA did not come up, and was rolled back"
+    expect "no hand-typed rollback is asked of the operator" "$OUT" "run these by hand" no
     expect "it never restarted a second time" "$(cat "$SSH_LOG")" "restart2" no
     expect "a failed deploy prunes no preflight" "$(cat "$SSH_LOG")" "prune" no
+fi
+# 2. The new jar answers once and not after the second restart: the same rollback, naming what only the kept database holds.
+if OUT="$(FAKE_HEALTH=second-start run_lane testbox "$JAR" --health-timeout 4 2>&1)"; then
+    no "a deploy that does not survive its second restart ends failed"
+else
+    expect "the second start's failure rolls back by itself" "$OUT" \
+        "did not come back after the SECOND restart (the journal lines are above); rolling back by itself"
+    expect "after the second restart" "$(/usr/bin/grep -v '^scp ' "$SSH_LOG" | tr '\n' ' ')" "restart2 health moved-check rollback-swap health"
+    expect "it says what only the kept database holds" "$OUT" "is only in /opt/hohenheim/hohenheim.db.rolled-back-"
+    expect "it ends saying it rolled back" "$OUT" "was rolled back: testbox runs the previous jar, settings and database again"
+    expect "it prunes no preflight" "$(cat "$SSH_LOG")" "prune" no
+fi
+# 2b. A second restart that itself fails is judged by the probe, and rolls back the same way.
+if OUT="$(FAKE_RESTART=fail FAKE_HEALTH=second-start run_lane testbox "$JAR" --health-timeout 4 2>&1)"; then
+    no "a failing second restart ends failed"
+else
+    expect "the failed restart is a warning, the probe decides" "$OUT" "systemctl restart did not report success; the health probe decides"
+    expect "and it rolls back by itself" "$(/usr/bin/grep -v '^scp ' "$SSH_LOG" | tr '\n' ' ')" "restart2 health moved-check rollback-swap health"
+fi
+# 3. The rollback's own probe fails too: it says what the service logged last and keeps every file.
+if OUT="$(FAKE_HEALTH=never run_lane testbox "$JAR" --health-timeout 4 2>&1)"; then
+    no "a rollback that does not come back ends failed"
+else
+    REFUSAL="$(printf '%s\n' "$OUT" | sed -n '/^REFUSED/,$p')"
+    expect "the failure is the rollback's own probe" "$REFUSAL" "the rollback's health probe never answered 200 within 4s"
+    expect "it carries what the service logged last" "$REFUSAL" "BOOT FAILED: something"
+    expect "it says everything stays on disk" "$REFUSAL" "Everything stays on disk: /root/hohenheim-preflight-"
+    expect "naming the kept database" "$REFUSAL" "the newer one at /opt/hohenheim/hohenheim.db.rolled-back-"
+    expect "nothing was removed" "$(cat "$SSH_LOG")" "cleanup" no
+    expect "no rolled-back claim" "$OUT" "FAILED: the deploy" no
+fi
+# 4. A probe whose connection drops is asked again; a dropped connection alone never rolls back.
+OUT="$(FAKE_HEALTH=drop-once run_lane testbox "$JAR" 2>&1)" || no "a probe dropped once is asked again and the lane ends green"
+expect "the dropped ask is said" "$OUT" "could not ask debian@testhost for its health (the connection failed, ask 1 of 3); asking again"
+expect "a dropped ask is never a rollback" "$(cat "$SSH_LOG")" "rollback-swap" no
+if OUT="$(FAKE_HEALTH=drop run_lane testbox "$JAR" 2>&1)"; then
+    no "a host that cannot be asked ends failed"
+else
+    expect "it was asked three times" "$OUT" "ask 2 of 3); asking again"
+    expect "it says it could not ask and rolled nothing back" "$OUT" \
+        "could not be asked whether hohenheim answers (the connection failed 3 times),"
+    expect "naming the jar in place" "$OUT" "so nothing was rolled back: the new jar is in place"
+    expect "nothing was rolled back" "$(cat "$SSH_LOG")" "rollback-swap" no
+fi
+# 5. The automatic rollback refused over moved workloads says the NEW build still runs, and what to do.
+if OUT="$(FAKE_HEALTH=new-jar FAKE_MOVED='1 web' run_lane testbox "$JAR" --health-timeout 4 2>&1)"; then
+    no "an automatic rollback over moved workloads ends failed"
+else
+    expect "it says the new build still runs" "$OUT" "hohenheim still runs the NEW build (/opt/hohenheim/hohenheim-server.jar), which did not answer; nothing was rolled back."
+    expect "and names both ways on" "$OUT" "--rollback testbox --preflight /root/hohenheim-preflight-"
+    expect "nothing was swapped" "$(cat "$SSH_LOG")" "rollback-swap" no
+fi
+# 6. A rollback that stops midway leaves the service stopped and says what is in place; a dropped one says so.
+if OUT="$(FAKE_HEALTH=new-jar FAKE_AT_SWAP=midway run_lane testbox "$JAR" --health-timeout 4 2>&1)"; then
+    no "a rollback stopped midway ends failed"
+else
+    expect "it says the service is left stopped" "$OUT" "the rollback stopped midway; hohenheim is left STOPPED"
+    expect "and exactly what is in place" "$OUT" "NO database is in place: the newer one is (partly) at /opt/hohenheim/hohenheim.db.rolled-back-"
+    expect "with what the host said" "$OUT" "Input/output error"
+    expect "no health was claimed" "$OUT" "healthy on the older jar" no
+fi
+if OUT="$(FAKE_HEALTH=new-jar FAKE_AT_SWAP=drop run_lane testbox "$JAR" --health-timeout 4 2>&1)"; then
+    no "a rollback whose connection drops ends failed"
+else
+    expect "a dropped rollback says the host goes on alone" "$OUT" "its report never came back. The"
 fi
 
 # --- 5. refusal: the host does not report current ---------------------------
@@ -461,6 +573,15 @@ else
     expect "a separate filesystem is judged on its own" "$REFUSAL" "/opt: 488 MB free"
     expect "a filesystem with room is not named short" "$REFUSAL" " /: " no
 fi
+# --- 5c. refusal: no control database file ----------------------------------
+
+if OUT="$(FAKE_DBFILE=absent run_lane testbox "$JAR" 2>&1)"; then
+    no "a missing control database is refused"
+else
+    expect "the refusal names the missing file" "$OUT" "no control database file at /opt/hohenheim/hohenheim.db"
+    expect "nothing was uploaded without it" "$(cat "$SSH_LOG")" "scp " no
+fi
+
 
 # --- 6. argument refusals ---------------------------------------------------
 
@@ -530,19 +651,34 @@ fi
 OUT="$(run_lane --rollback testbox --preflight /root/hohenheim-preflight-20260902-wave4)" \
     || no "rollback mode exits 0"
 expect "rollback swaps the preflight jar back" "$OUT" "Rollback: /root/hohenheim-preflight-20260902-wave4/rollback.jar"
-expect "rollback probes health too" "$OUT" "Health probe after the rollback"
-expect "rollback says the database is not restored for you" "$OUT" "the database is NOT restored by this mode"
+expect "rollback probes health too" "$OUT" "Health probe after the rollback (up to 120s"
+expect "rollback restores the database the swapped deploy stopped at" "$OUT" \
+    "database restored from /root/hohenheim-preflight-20260902-wave4/hohenheim.db.at-swap"
+expect "an asked rollback makes no claim about the newer jar's data" "$OUT" "data written by the newer jar" no
 expect "rollback keeps a newer helper" "$OUT" "the privileged helper is left as it is"
 expect "rollback never asks or levels the helper" "$(cat "$SSH_LOG")" "helper-" no
 expect "rollback did the swap" "$(cat "$SSH_LOG")" "rollback-swap"
-expect "rollback restores the settings the older jar read" "$(cat "$REMOTE_SCRIPTS")" \
-    "cp -a '/root/hohenheim-preflight-20260902-wave4/settings' '/opt/hohenheim/settings'"
+expect "rollback stages the settings the older jar read" "$(cat "$REMOTE_SCRIPTS")" \
+    "cp -a '/root/hohenheim-preflight-20260902-wave4/settings' '/opt/hohenheim/settings.rollingback-"
 expect "rollback keeps the newer settings aside" "$(cat "$REMOTE_SCRIPTS")" \
-    "mv '/opt/hohenheim/settings' '/opt/hohenheim/settings.rolled-back-"
+    "mv -T '/opt/hohenheim/settings' '/opt/hohenheim/settings.rolled-back-"
+if [[ "$(cat "$REMOTE_SCRIPTS")" =~ settings\.rolled-back-[0-9]{8}-[0-9]{6}-[0-9]{9} ]]; then
+    ok "the stamp carries nanoseconds"
+else
+    no "the stamp carries nanoseconds"
+fi
 expect "rollback first reads what moved since the preflight" "$(cat "$SSH_LOG")" "moved-check"
 expect "rollback compares against the preflight's database copy" "$(cat "$REMOTE_SCRIPTS")" \
     "pre='/root/hohenheim-preflight-20260902-wave4/hohenheim.db.at-swap'"
 expect "rollback says nothing moved" "$OUT" "nothing moved onto Hohenheim folders since the preflight"
+OUT="$(FAKE_AT_SWAP=absent run_lane --rollback testbox --preflight /root/test)" || no "a rollback before any swap exits 0"
+expect "a deploy that stopped before its swap leaves the database" "$OUT" "the deploy stopped before its swap (no /root/test/hohenheim.db.at-swap)"
+expect "and claims no restore" "$OUT" "database restored" no
+OUT="$(FAKE_EARLIER=$'20261206-050000-000000001' run_lane --rollback testbox --preflight /root/test)" \
+    || no "a second rollback exits 0"
+expect "a second rollback says it is the second" "$OUT" "this is rollback 2 from /root/test (earlier: 20261206-050000-000000001)"
+expect "and what the database it puts aside is" "$OUT" "the one an earlier rollback restored, with what the older jar wrote since"
+expect "a rollback records itself in the preflight" "$(cat "$ROLLBACK_SCRIPT")" "tee -a '/root/test/rollbacks'"
 
 # --- 9b. rollback refused after a volume move (R14) ---------------------------
 
@@ -571,7 +707,14 @@ fi
 if OUT="$(FAKE_HEALTH=never run_lane --rollback testbox --preflight /root/test)"; then
     no "an unhealthy rollback fails"
 else
-    expect "rollback failure names recovery" "$OUT" "rollback health never answered 200"
+    expect "rollback failure says what the service logged" "$OUT" "never answered 200 within 120s. What hohenheim logged last:"
+fi
+if OUT="$(FAKE_AT_SWAP=bad run_lane --rollback testbox --preflight /root/test 2>&1)"; then
+    no "a rollback onto a damaged database copy is refused"
+else
+    expect "a damaged copy is named with what the check said" "$OUT" "fails its integrity check (*** in database main ***)"
+    expect "and nothing was changed" "$OUT" "nothing was changed: hohenheim runs as it ran"
+    expect "and no probe followed" "$(tr '\n' ' ' < "$SSH_LOG")" "rollback-swap health" no
 fi
 
 if OUT="$(FAKE_MIGRATIONS=unreadable run_lane testbox "$JAR")"; then
@@ -588,7 +731,7 @@ cat > "$WORK/execute-swap.sh" <<'REMOTE'
 set -e
 sudo() { shift; "$@"; }
 install() { :; }
-systemctl() { printf 'service %s\n' "$1"; }
+systemctl() { printf 'service %s\n' "$1"; [ "$1" != stop ] || [ "$HUP" != yes ] || kill -HUP $$; }
 sqlite3() { [ "$BREAK_AT" != backup ]; }
 mv() { [ "$BREAK_AT" != move ]; }
 stat() { return 1; }
@@ -610,11 +753,111 @@ if [ "$(printf '%s\n' "$OUT" | /usr/bin/grep -c '^service start$')" = 1 ]; then
 else
     no "a successful swap starts only once"
 fi
+OUT="$(HUP=yes BREAK_AT=none sh "$WORK/execute-swap.sh" 2>&1)" || no "a swap hung up on in its window goes on"
+expect "a hang-up in the window does not stop it: the new jar starts" "$OUT" "service start"
 expect "settings inventory uses the same privilege as the copy" "$(cat "$REMOTE_SCRIPTS")" "sudo -n find "
 expect "keyring existence is checked with privilege" "$(cat "$REMOTE_SCRIPTS")" "if sudo -n test -f "
 OUT="$(run_lane --rollback testbox --preflight /root/test)" || no "capture the rollback"
 expect "rollback can inspect its root-only preflight directory" "$(cat "$REMOTE_SCRIPTS")" "sudo -n test -f '/root/test/rollback.jar'"
 expect "health requests have a network timeout" "$(cat "$REMOTE_SCRIPTS")" '--connect-timeout 2 --max-time "$request_timeout"'
+
+# The generated rollback under POSIX sh: everything is staged and checked BEFORE the stop, the stopped window is renames
+# only, a failure midway leaves the service stopped naming its phase, and a hang-up never stops the window halfway.
+OUT="$(run_lane --rollback testbox --preflight /root/test)" || no "capture the generated rollback"
+cat > "$WORK/execute-rollback.sh" <<'REMOTE'
+sudo() { shift; "$@"; }
+test() {
+    case "$*" in
+        "-f /root/test/hohenheim.db.at-swap") [ "$AT_SWAP" = yes ] ;;
+        "-e /opt/hohenheim/hohenheim.db"|"-e /opt/hohenheim/hohenheim.db-wal") return 0 ;;
+        "-e "*) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+stat() { printf '2026-12-06 04:05:12.123456789 +0100\n'; }
+sqlite3() { if [ "$BAD" = yes ]; then printf 'page 3 is never used\n'; else printf 'ok\n'; fi; }
+for verb in chown chmod install; do eval "$verb() { printf '$verb %s\n' \"\$*\"; }"; done
+tee() { printf 'tee %s\n' "$*" >&2; }
+rm() { printf 'rm %s\n' "$*"; case "$*" in *"/tmp."*|*"/tmp/"*) command rm "$@" ;; esac; }
+cp() { printf 'cp %s\n' "$*"; case "$*" in *"$BREAK_CP"*) return 1 ;; esac; }
+mv() { printf 'mv %s\n' "$*"; case "$*" in *"$BREAK_MV"*) return 1 ;; esac; }
+systemctl() { printf 'service %s\n' "$1"; [ "$1" != stop ] || [ "$HUP" != yes ] || kill -HUP $$; }
+sha256sum() { :; }
+. "$ROLLBACK_SCRIPT"
+REMOTE
+run_rollback() { BREAK_CP="${BREAK_CP:-no-such}" BREAK_MV="${BREAK_MV:-no-such}" sh "$WORK/execute-rollback.sh" 2>&1; }
+order() { printf '%s\n' "$1" | /usr/bin/grep -E '^(cp |chown|service|mv |rm |@@(unchanged|left-stopped|start))' \
+    | sed 's/-[0-9]\{8\}-[0-9]\{6\}-[0-9]\{9\}/-S/g' | tr '\n' '|'; }
+OUT="$(AT_SWAP=yes BAD=no run_rollback)" || no "the rollback script runs under POSIX sh"
+expect "copy, check, owner and staging before the stop; renames after it; one start" "$(order "$OUT")" \
+"cp /root/test/hohenheim.db.at-swap /opt/hohenheim/hohenheim.db.restoring-S|\
+chown --reference=/opt/hohenheim/hohenheim.db /opt/hohenheim/hohenheim.db.restoring-S|\
+cp -a /root/test/settings /opt/hohenheim/settings.rollingback-S|service stop|\
+mv -T /opt/hohenheim/settings /opt/hohenheim/settings.rolled-back-S|\
+mv -T /opt/hohenheim/settings.rollingback-S /opt/hohenheim/settings|\
+mv -T /opt/hohenheim/hohenheim.db /opt/hohenheim/hohenheim.db.rolled-back-S|\
+mv -T /opt/hohenheim/hohenheim.db-wal /opt/hohenheim/hohenheim.db.rolled-back-S-wal|\
+mv -T /opt/hohenheim/hohenheim.db.restoring-S /opt/hohenheim/hohenheim.db|\
+mv -T /opt/hohenheim/hohenheim-server.jar.rollingback-S /opt/hohenheim/hohenheim-server.jar|service start|@@start 0|"
+expect "the copy is checked read-only" "$(cat "$ROLLBACK_SCRIPT")" \
+    "sqlite3 'file:/opt/hohenheim/hohenheim.db.restoring-"
+expect "the swap moment is reported" "$OUT" "@@swapped-at 2026-12-06 04:05:12"
+expect "the rollback records itself" "$OUT" "tee -a /root/test/rollbacks"
+OUT="$(HUP=yes AT_SWAP=yes BAD=no run_rollback)" || no "a rollback hung up on in its window goes on"
+expect "a hang-up in the window does not stop it" "$(order "$OUT")" "/opt/hohenheim/hohenheim-server.jar|service start|@@start 0|"
+if OUT="$(AT_SWAP=yes BAD=yes run_rollback)"; then
+    no "a damaged copy fails the rollback script"
+else
+    expect "a damaged copy is removed and nothing stopped" "$(order "$OUT")" \
+        "cp /root/test/hohenheim.db.at-swap /opt/hohenheim/hohenheim.db.restoring-S|rm -f /opt/hohenheim/hohenheim.db.restoring-S|@@unchanged 4|"
+    expect "it says what the check said" "$OUT" "@@bad-copy page 3 is never used"
+fi
+if OUT="$(BREAK_CP='-a /root/test/settings' AT_SWAP=yes BAD=no run_rollback)"; then
+    no "a failed settings staging fails the rollback script"
+else
+    expect "a failed staging stops nothing" "$(order "$OUT")" "service" no
+    expect "and says nothing changed" "$OUT" "@@unchanged"
+fi
+if OUT="$(BREAK_MV='hohenheim.db.restoring-' AT_SWAP=yes BAD=no run_rollback)"; then
+    no "a failed database rename fails the rollback script"
+else
+    expect "a failure midway never starts the older jar on no database" "$(order "$OUT")" "service start" no
+    expect "it names the phase it stopped in" "$OUT" "@@left-stopped database-aside"
+fi
+if OUT="$(BREAK_MV='/opt/hohenheim/settings /opt/hohenheim/settings.rolled-back' AT_SWAP=yes BAD=no run_rollback)"; then
+    no "a failed first rename fails the rollback script"
+else
+    expect "a failure before anything moved restarts the service as it was" "$OUT" "@@unchanged-restarted"
+    expect "with one start" "$(order "$OUT")" "service stop|mv -T /opt/hohenheim/settings /opt/hohenheim/settings.rolled-back-S|service start|"
+fi
+OUT="$(AT_SWAP=no BAD=no run_rollback)" || no "the rollback script without a swap runs"
+expect "no swap reached: the database is never moved" "$(order "$OUT")" "hohenheim.db" no
+expect "and that is said" "$OUT" "@@not-swapped"
+
+# The generated rehearsal under POSIX sh runs the jar in the running service's own environment, so the jar resolves the
+# live database (ZENIT__DATABASE__URL included) as the service does.
+OUT="$(run_lane testbox "$JAR")" || no "capture the generated rehearsal"
+cat > "$WORK/execute-rehearse.sh" <<'REMOTE'
+sudo() { while :; do case "$1" in -n) shift ;; -u) shift 2 ;; *) break ;; esac; done; "$@"; }
+for verb in install sqlite3 chown cp; do eval "$verb() { :; }"; done
+cd() { :; }
+systemctl() {
+    case "$*" in
+        *MainPID*) printf '%s\n' "${PID:-42}" ;;
+        *ExecStart*) printf '{ path=/nonexistent/java ; argv[]=java }\n' ;;
+        *Environment*) printf 'JAVA_TOOL_OPTIONS=-Xmx1g ZENIT__DATABASE__URL=jdbc:sqlite:/declared.db\n' ;;
+    esac
+}
+cat() { printf 'HOME=/root\000ZENIT__DATABASE__URL=jdbc:postgresql://db/hoh\000'; }
+env() { while :; do case "$1" in *=*) export "$1"; shift ;; *) break ;; esac; done; "$@"; }
+java() { printf 'java saw %s\n' "$ZENIT__DATABASE__URL"; }
+. "$REHEARSE_SCRIPT"
+REMOTE
+OUT="$(sh "$WORK/execute-rehearse.sh" 2>&1)" || no "the rehearsal script runs under POSIX sh"
+expect "the jar sees the running service's database url" "$OUT" "java saw jdbc:postgresql://db/hoh"
+expect "and says whose environment it is" "$OUT" "@@environment of the running service (pid 42)"
+OUT="$(PID=0 sh "$WORK/execute-rehearse.sh" 2>&1)" || no "the rehearsal script runs with the service stopped"
+expect "a stopped service's declared environment is used" "$OUT" "java saw jdbc:sqlite:/declared.db"
 
 # A responding server that never finishes its request must still exhaust the
 # wall-clock budget. Exercise the emitted POSIX shell with a timeout-aware curl.
