@@ -18,11 +18,11 @@
         {% if data.networks %}
         <pl-table>
             <pl-table-header><pl-table-row>
-                <pl-table-head columnWidth="fill">{{ t("net_network", scope: "own_network") }}</pl-table-head>
-                <pl-table-head columnWidth="fit">{{ t("net_column_apps", scope: "own_network") }}</pl-table-head>
-                <pl-table-head columnWidth="fit">{{ t("net_way_out", scope: "own_network") }}</pl-table-head>
-                <pl-table-head columnWidth="fit">{{ t("net_vpn", scope: "own_network") }}</pl-table-head>
-                <pl-table-head columnWidth="fit">{{ t("net_subnet", scope: "own_network") }}</pl-table-head>
+                <pl-table-head columnWidth="fill" nowrap={% true %}>{{ t("net_network", scope: "own_network") }}</pl-table-head>
+                <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("net_column_apps", scope: "own_network") }}</pl-table-head>
+                <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("net_way_out", scope: "own_network") }}</pl-table-head>
+                <pl-table-head columnWidth="fit" nowrap={% true %} data-hh-server-networks-vpn-head>{{ t("net_vpn", scope: "own_network") }}</pl-table-head>
+                <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("net_subnet", scope: "own_network") }}</pl-table-head>
             </pl-table-row></pl-table-header>
             <pl-table-body>
                 {% each data.networks as network key network.key %}

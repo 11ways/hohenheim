@@ -299,6 +299,11 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                 + incusName + " or on the local network. Its own page says which.", "step 6: the line under it");
             assertThat(page.locator("pl-nav-tab:has-text('Networks'), [role='tab']:has-text('Networks')").count())
                 .as("step 6: no Networks tab").isZero();
+            Object vpnHeadLines = page.locator("[data-hh-server-networks-vpn-head]").evaluate("head => {"
+                + " const words = document.createRange(); words.selectNodeContents(head);"
+                + " return new Set([...words.getClientRects()].map(rect => Math.round(rect.top))).size; }");
+            assertThat(((Number) vpnHeadLines).intValue()).as("step 6: Over the VPN heads its column on one line")
+                .isEqualTo(1);
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("1-server.png")).setFullPage(true));
             navigateToApp(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.NETWORKS, networkId,
                 HohenheimSlugs.Tab.SUMMARY).toUrl());
