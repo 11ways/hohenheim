@@ -8,6 +8,7 @@ import be.elevenways.protoblast.server.process.ProcessOutcome;
 import be.elevenways.protoblast.server.process.Subprocess;
 import be.elevenways.protoblast.server.process.Termination;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -21,6 +22,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 
 /**
  * Synthesizes a MINIMAL docker-format image tar and loads it, which is how tests get
@@ -62,7 +65,7 @@ public final class TestImages {
             Path layerRoot = work.resolve("layerdir");
             Files.createDirectories(layerRoot);
             Files.writeString(layerRoot.resolve("marker.txt"), marker + "\n");
-            return buildAndLoad(docker, work, layerRoot, tag, "[\"/bin/true\"]", marker, null);
+            return buildAndLoad(docker, work, layerRoot, tag, "[\"/bin/true\"]", marker, null, List.of());
         } finally {
             deleteRecursively(work);
         }
@@ -98,7 +101,7 @@ public final class TestImages {
 
             return buildAndLoad(docker, work, layerRoot, tag,
                 "[\"/bin/busybox\",\"nc\",\"-lk\",\"-p\",\"8080\",\"-e\",\"" + RESPONDER_SCRIPT + "\"]",
-                statusLine + " " + body, null);
+                statusLine + " " + body, null, List.of());
         } finally {
             deleteRecursively(work);
         }
@@ -119,10 +122,104 @@ public final class TestImages {
             Files.createDirectories(layerRoot.resolve(dataDirectory.substring(1)));
             String quoted = command.replace("\\", "\\\\").replace("\"", "\\\"");
             return buildAndLoad(docker, work, layerRoot, tag, "[\"/bin/sh\",\"-c\",\"" + quoted + "\"]",
-                "non-root " + uid + " " + command, uid);
+                "non-root " + uid + " " + command, uid, List.of());
         } finally {
             deleteRecursively(work);
         }
+    }
+
+    /**
+     * Load a busybox image whose {@code /bin/busybox} (every applet of it, {@code sh} and {@code sleep} included) carries
+     * the FILE capability {@code cap_net_bind_service+ep}, running {@code command} under {@code /bin/sh -c}: the shape
+     * of {@code coturn/coturn}'s {@code /usr/bin/turnserver}, without a registry.
+     *
+     * AIDEV-NOTE: the capability is a {@code security.capability} xattr, which no unprivileged process can set on a
+     * host file, so it rides a second layer written here as a PAX {@code SCHILY.xattr} record over the same bytes; the
+     * daemon (root) sets it while it unpacks the layer.
+     *
+     * @return the loaded image's content-addressed id
+     */
+    public static String loadFileCapability(DockerClient docker, String tag, String command) throws IOException {
+        Path work = Files.createTempDirectory("hohenheim-test-image");
+        try {
+            Path layerRoot = borrowBusybox(docker, work);
+            Path capped = work.resolve("capped.tar");
+            writeCappedLayer(capped, "bin/busybox", Files.readAllBytes(layerRoot.resolve("bin/busybox")));
+            String quoted = command.replace("\\", "\\\\").replace("\"", "\\\"");
+            return buildAndLoad(docker, work, layerRoot, tag, "[\"/bin/sh\",\"-c\",\"" + quoted + "\"]",
+                "file capability " + command, null, List.of(capped));
+        } finally {
+            deleteRecursively(work);
+        }
+    }
+
+    /** CAP_NET_BIND_SERVICE's bit in a capability set. */
+    private static final int CAP_NET_BIND_SERVICE = 10;
+
+    /**
+     * Write a one-entry layer tar: {@code path} with {@code content}, mode 0755, owned by root, carrying
+     * {@code cap_net_bind_service+ep} as a {@code vfs_cap_data} revision 2 xattr.
+     */
+    private static void writeCappedLayer(Path target, String path, byte[] content) throws IOException {
+        ByteBuffer capability = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN);
+        // magic_etc: VFS_CAP_REVISION_2 with the effective flag, then permitted/inheritable of the low and high words.
+        capability.putInt(0x02000001).putInt(1 << CAP_NET_BIND_SERVICE).putInt(0).putInt(0).putInt(0);
+        byte[] key = " SCHILY.xattr.security.capability=".getBytes(StandardCharsets.US_ASCII);
+        int base = key.length + capability.capacity() + 1;
+        int length = base + 1;
+        while (length != base + String.valueOf(length).length()) {
+            length = base + String.valueOf(length).length();
+        }
+        ByteArrayOutputStream record = new ByteArrayOutputStream();
+        record.write(String.valueOf(length).getBytes(StandardCharsets.US_ASCII));
+        record.write(key);
+        record.write(capability.array());
+        record.write('\n');
+        long mtime = Now.instant().getEpochSecond();
+        ByteArrayOutputStream tar = new ByteArrayOutputStream();
+        tar.write(tarHeader("PaxHeaders/busybox", 0644, record.size(), mtime, 'x'));
+        tar.write(padded(record.toByteArray()));
+        tar.write(tarHeader(path, 0755, content.length, mtime, '0'));
+        tar.write(padded(content));
+        tar.write(new byte[1024]);
+        Files.write(target, tar.toByteArray());
+    }
+
+    /** @return a ustar header block for a root-owned entry */
+    private static byte[] tarHeader(String name, int mode, long size, long mtime, char type) {
+        byte[] header = new byte[512];
+        put(header, 0, name);
+        put(header, 100, String.format("%07o", mode));
+        put(header, 108, "0000000");
+        put(header, 116, "0000000");
+        put(header, 124, String.format("%011o", size));
+        put(header, 136, String.format("%011o", mtime));
+        put(header, 148, "        ");
+        header[156] = (byte) type;
+        put(header, 257, "ustar");
+        put(header, 263, "00");
+        put(header, 265, "root");
+        put(header, 297, "root");
+        long sum = 0;
+        for (byte b : header) {
+            sum += b & 0xFF;
+        }
+        put(header, 148, String.format("%06o", sum));
+        header[154] = 0;
+        header[155] = ' ';
+        return header;
+    }
+
+    private static void put(byte[] header, int offset, String text) {
+        byte[] bytes = text.getBytes(StandardCharsets.US_ASCII);
+        System.arraycopy(bytes, 0, header, offset, bytes.length);
+    }
+
+    /** @return {@code data} followed by zeros up to the next 512-byte block */
+    private static byte[] padded(byte[] data) {
+        byte[] block = new byte[(data.length + 511) / 512 * 512];
+        System.arraycopy(data, 0, block, 0, data.length);
+        return block;
     }
 
     /**
@@ -183,9 +280,13 @@ public final class TestImages {
             java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x"));
     }
 
-    /** @param user the uid the image runs as and owns its layer's entries, or null for root and the files' own */
+    /**
+     * @param user        the uid the image runs as and owns its layer's entries, or null for root and the files' own
+     * @param extraLayers layer tars applied over {@code layerRoot}'s, in order
+     */
     private static String buildAndLoad(DockerClient docker, Path work, Path layerRoot,
-                                       String tag, String cmdJson, String marker, Integer user)
+                                       String tag, String cmdJson, String marker, Integer user,
+                                       List<Path> extraLayers)
             throws IOException {
         Path layer = work.resolve("layer.tar");
         List<String> tar = new ArrayList<>(List.of("tar", "-cf", layer.toString()));
@@ -194,13 +295,20 @@ public final class TestImages {
         }
         tar.addAll(List.of("-C", layerRoot.toString(), "."));
         run(work, tar);
-        String layerDigest = sha256(Files.readAllBytes(layer));
+        List<Path> layers = new ArrayList<>(List.of(layer));
+        layers.addAll(extraLayers);
+        List<String> diffIds = new ArrayList<>();
+        List<String> layerNames = new ArrayList<>();
+        for (Path each : layers) {
+            diffIds.add("\"sha256:" + sha256(Files.readAllBytes(each)) + "\"");
+            layerNames.add("\"" + work.relativize(each) + "\"");
+        }
 
         String created = Now.instant().toString().replaceAll("\\.\\d+Z$", "Z");
         String config = "{\"architecture\":\"amd64\",\"os\":\"linux\",\"created\":\"" + created
             + "\",\"config\":{\"Cmd\":" + cmdJson + (user == null ? "" : ",\"User\":\"" + user + "\"")
             + "},\"rootfs\":{\"type\":\"layers\","
-            + "\"diff_ids\":[\"sha256:" + layerDigest + "\"]},"
+            + "\"diff_ids\":[" + String.join(",", diffIds) + "]},"
             + "\"history\":[{\"created\":\"" + created + "\",\"created_by\":\""
             + marker.replace("\"", "'").replace("\n", " ") + "\"}]}";
         byte[] configBytes = config.getBytes(StandardCharsets.UTF_8);
@@ -208,11 +316,15 @@ public final class TestImages {
         Files.write(work.resolve(configName), configBytes);
         Files.writeString(work.resolve("manifest.json"),
             "[{\"Config\":\"" + configName + "\",\"RepoTags\":[\"" + tag
-                + "\"],\"Layers\":[\"layer.tar\"]}]");
+                + "\"],\"Layers\":[" + String.join(",", layerNames) + "]}]");
 
         Path imageTar = work.resolve("image.tar");
-        run(work, List.of("tar", "-cf", imageTar.toString(), "-C", work.toString(),
-            configName, "layer.tar", "manifest.json"));
+        List<String> image = new ArrayList<>(List.of("tar", "-cf", imageTar.toString(), "-C", work.toString(),
+            configName, "manifest.json"));
+        for (Path each : layers) {
+            image.add(work.relativize(each).toString());
+        }
+        run(work, image);
         docker.loadImage(imageTar);
         String id = idOf(docker, tag);
         if (id == null) {

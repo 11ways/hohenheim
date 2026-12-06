@@ -5607,10 +5607,16 @@
     "text": "Netto",
     "scope": "spamservice_reputation"
   },
-  "capabilities": {
-    "text": "Capabilities",
-    "scope": "hohenheim_field"
-  },
+  "capabilities": [
+    {
+      "text": "Capabilities",
+      "scope": "hohenheim_field"
+    },
+    {
+      "text": "Linux-capabilities die het image naast de gewone set nodig heeft om te starten, gekozen uit de aangeboden namen; elke andere naam wordt geweigerd. Een image waarvan het programma een bestandscapability draagt (de turnserver van coturn draagt NET_BIND_SERVICE) start zonder die capability zelfs niet.",
+      "scope": "help"
+    }
+  ],
   "command": [
     {
       "text": "Commando",

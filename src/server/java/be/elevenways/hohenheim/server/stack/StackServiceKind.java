@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.HohenheimFormSections;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
+import be.elevenways.hohenheim.server.docker.CapabilitiesField;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.Egress;
@@ -17,7 +18,6 @@ import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.PortPublication;
 import be.elevenways.hohenheim.server.util.EnvVars;
-import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.field.DoubleField;
 import be.elevenways.zenit.common.orm.field.IntegerField;
@@ -115,9 +115,7 @@ public final class StackServiceKind implements InstanceKindHandler {
     public static final StringMapField PUBLISHED_PORTS = SETTINGS_SCHEMA.addField(
         InstanceKindFields.publishedPorts());
 
-    public static final ListField<String> CAPABILITIES = SETTINGS_SCHEMA.addField(
-        ListField.builder(StringField.builder().name("capability").build()).name("capabilities")
-            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("capabilities")).build());
+    public static final CapabilitiesField CAPABILITIES = SETTINGS_SCHEMA.addField(CapabilitiesField.field(HARDENING));
 
     public static final StringField HEALTH_CMD = SETTINGS_SCHEMA.addField(
         StringField.builder().name("health_cmd")
@@ -172,31 +170,10 @@ public final class StackServiceKind implements InstanceKindHandler {
         return ContainerHardening.declaring(HARDENING, "service " + name, capabilities);
     }
 
-    /**
-     * The profile a RESOLVED spec carries: {@link #hardeningFor}, degrading to the bare
-     * tier baseline when the stored declaration is not satisfiable.
-     *
-     * AIDEV-NOTE: found 2026-08-07 by ContainerHardeningTest's refusal journey. specFor
-     * runs on EVERY resolve -- stop, status and DESTROY included -- so a throw here made a
-     * service carrying an illegal capability row UNDELETABLE, the same trap the stack
-     * teardown path already refuses to fall into for nftables. Degrading is safe because
-     * it can only ever NARROW: the container is created from this profile, so the worst
-     * case is the baseline. The REFUSAL is not lost, it moved to the two places that are
-     * about authoring a declaration -- {@code StackParts.services()} (the form) and
-     * {@link StackInstances#deploy} (the runtime funnel) -- both calling
-     * {@link #hardeningFor}, so there is one definition and no second copy of the rule.
-     */
+    /** The profile a RESOLVED spec carries: {@link #hardeningFor}'s rule, degrading as {@link CapabilitiesField#resolved}. */
     private static ContainerHardening.@NonNull Profile resolvedHardening(@NonNull String name,
-                                                                         @NonNull List<String> capabilities) {
-        try {
-            return hardeningFor(name, capabilities);
-        } catch (IllegalArgumentException notDeclarable) {
-            Blast.log("STACK: service", name,
-                "declares a capability that is not declarable; resolving it with the bare"
-                    + " tier baseline so it stays stoppable and deletable -", 
-                notDeclarable.getMessage());
-            return HARDENING;
-        }
+                                                                         @NonNull Map<String, Object> settings) {
+        return CapabilitiesField.resolved(HARDENING, "service " + name, settings);
     }
 
     // Every field here is written from the stack's compose file, so this form is a
@@ -258,7 +235,6 @@ public final class StackServiceKind implements InstanceKindHandler {
         String name = trimmed(settings.get(SERVICE_NAME.getName()));
 
         List<String> command = PrimitiveCoercion.toTextList(settings.get(COMMAND.getName()));
-        List<String> capabilities = PrimitiveCoercion.toTextList(settings.get(CAPABILITIES.getName()));
 
         Map<String, String> volumes = new LinkedHashMap<>();
         EnvVars.toMap(settings.get(VOLUMES.getName())).forEach((volume, path) -> {
@@ -285,7 +261,7 @@ public final class StackServiceKind implements InstanceKindHandler {
         // folds the instance's secret variable rows (where the stack's env now lives) into
         // this key, on top of whatever a pre-upgrade row still carries in plaintext.
         return InstanceSpec.forInstance(instanceId, trimmed(settings.get(IMAGE.getName())), settings,
-                defaultFootprintMb(settings), resolvedHardening(name, capabilities))
+                defaultFootprintMb(settings), resolvedHardening(name, settings))
             .command(command.isEmpty() ? null : command)
             .env(EnvVars.toMap(settings.get(ENVIRONMENT_VARIABLES.getName())))
             .volumes(volumes)

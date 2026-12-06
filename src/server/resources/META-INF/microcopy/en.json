@@ -5607,10 +5607,16 @@
     "text": "Net",
     "scope": "spamservice_reputation"
   },
-  "capabilities": {
-    "text": "Capabilities",
-    "scope": "hohenheim_field"
-  },
+  "capabilities": [
+    {
+      "text": "Capabilities",
+      "scope": "hohenheim_field"
+    },
+    {
+      "text": "Linux capabilities the image needs to start beyond the usual set, chosen from the names offered; any other name is refused. An image whose program carries a file capability (coturn's turnserver carries NET_BIND_SERVICE) cannot even start without it.",
+      "scope": "help"
+    }
+  ],
   "command": [
     {
       "text": "Command",

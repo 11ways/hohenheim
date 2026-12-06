@@ -21,6 +21,7 @@ import be.elevenways.hohenheim.server.cms.PutOnline;
 import be.elevenways.hohenheim.server.dns.DynamicDnsService;
 import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
 import be.elevenways.hohenheim.server.docker.ContainerSettings;
+import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.instance.InstanceOperationHandlers;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.InstanceCapacity;
@@ -1222,6 +1223,26 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             assertThat(Objects.requireNonNull(ApplicationReleases.ownedServing(shopId)).get(InstanceModel.ID))
                 .as("step 7: the old release still serves").isEqualTo(serving.get(InstanceModel.ID));
             settle("step 7");
+
+            // 7a. Its image's program carries a file capability (coturn's turnserver carries NET_BIND_SERVICE): the
+            //     Docker app declares it by the tool and the profile its container is created from carries it beside
+            //     the baseline (ContainerHardeningTest proves that profile's CapAdd in a real kernel); a name off the
+            //     allow-list is refused in words and the declaration stays.
+            McpHttpSession.Answer capable = admin.call("app_docker_container_set", Map.of("code", code,
+                "capabilities", List.of("NET_BIND_SERVICE")));
+            assertThat(capable.error()).as("step 7a: " + capable.text()).isFalse();
+            List<String> added = new ArrayList<>(ContainerHardening.SERVICE.capabilities());
+            added.add("NET_BIND_SERVICE");
+            assertThat(new DockerContainerKind().specFor(appId, RawValues.map(Models.get(InstanceModel.class)
+                    .findById(appId).get(InstanceModel.SETTINGS))).hardening().capabilities())
+                .as("step 7a: the declaration joins the baseline and nothing else").isEqualTo(added);
+            McpHttpSession.Answer escape = admin.call("app_docker_container_set", Map.of("code", code,
+                "capabilities", List.of("SYS_ADMIN")));
+            assertThat(escape.error()).as("step 7a: " + escape.text()).isTrue();
+            assertThat(escape.text()).as("step 7a: in words naming the allow-list")
+                .contains("Only these capabilities can be declared").contains("NET_BIND_SERVICE");
+            assertThat(RawValues.map(Models.get(InstanceModel.class).findById(appId).get(InstanceModel.SETTINGS))
+                .get("capabilities")).as("step 7a: the declaration stays").isEqualTo(List.of("NET_BIND_SERVICE"));
 
             // 8. delete with its data.
             for (String deleted : List.of(code, shopCode, templatedCode)) {

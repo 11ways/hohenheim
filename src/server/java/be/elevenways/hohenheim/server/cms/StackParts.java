@@ -12,7 +12,7 @@ import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.model.StackServiceModel;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.server.ports.PortHolders;
-import be.elevenways.hohenheim.server.docker.ContainerHardening;
+import be.elevenways.hohenheim.server.docker.CapabilitiesField;
 import be.elevenways.hohenheim.server.stack.StackInstances;
 import be.elevenways.hohenheim.server.stack.StackRuntime;
 import be.elevenways.hohenheim.server.stack.StackServiceKind;
@@ -40,18 +40,14 @@ import be.elevenways.zenit.cms.common.resource.RowSave;
 import be.elevenways.zenit.cms.common.schema.ColumnSpec;
 import be.elevenways.zenit.cms.common.schema.FilterSpec;
 import be.elevenways.zenit.cms.common.schema.TableSpec;
-import be.elevenways.zenit.common.edit.Array;
 import be.elevenways.zenit.common.edit.FieldFormEntryRegistry;
 import be.elevenways.zenit.common.edit.FieldLabels;
-import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.zenit.common.edit.FormSection;
 import be.elevenways.zenit.common.edit.FormSpec;
-import be.elevenways.zenit.common.edit.OptionSource;
 import be.elevenways.zenit.common.edit.RelationPick;
 import be.elevenways.zenit.common.operation.ResultStep;
 import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.datasource.Row;
-import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.validation.Violations;
@@ -216,12 +212,9 @@ public final class StackParts {
             .add(StackServiceModel.IMAGE)
             .add(FieldFormEntryRegistry.INSTANCE.deriveEntry(StackServiceModel.COMMAND))
             .add(FieldFormEntryRegistry.INSTANCE.deriveEntry(StackServiceModel.ENVIRONMENT))
-            // A CLOSED multi-select over the allow-list, not free text: the capabilities a service may declare are
-            // enumerated in ContainerHardening, and the form offers exactly that set.
-            .add(Array.of(StackServiceModel.CAPABILITIES, StringField.builder().name("capability").build())
-                .tags()
-                .options(OptionSource.of(capabilityOptions()))
-                .build())
+            // The chips over the allow-list a Docker container app's settings draw too (CapabilitiesField): the
+            // capabilities a service may declare are enumerated in ContainerHardening, and the form offers that set.
+            .add(CapabilitiesField.entry(StackServiceModel.CAPABILITIES))
             .add(FieldFormEntryRegistry.INSTANCE.deriveEntry(StackServiceModel.MOUNTS))
             .add(FieldFormEntryRegistry.INSTANCE.deriveEntry(StackServiceModel.PORTS))
             .add(FieldFormEntryRegistry.INSTANCE.deriveEntry(StackServiceModel.DEPENDS_ON))
@@ -723,7 +716,8 @@ public final class StackParts {
      * deployment log three clicks later.
      *
      * AIDEV-NOTE: a SECOND reader of the same allow-list, never a second list: ContainerHardening.declaring stays THE
-     * authority (it runs on the deploy path), and this call only moves the moment of refusal earlier.
+     * authority (it runs on the deploy path), and this call only moves the moment of refusal earlier. The judgement
+     * and its words are CapabilitiesField's, which a container app's settings field runs too.
      */
     private static void validCapabilities(@NonNull Map<String, Object> submitted) {
         // Only if sent: a write that leaves the capabilities alone carries no key for them.
@@ -731,26 +725,10 @@ public final class StackParts {
         if (!submitted.containsKey(key) || !(submitted.get(key) instanceof List<?> declared)) {
             return;
         }
-        List<String> names = new ArrayList<>();
-        for (Object entry : declared) {
-            names.add(String.valueOf(entry));
+        Microcopy refused = CapabilitiesField.refusal(StackServiceKind.HARDENING, declared);
+        if (refused != null) {
+            throw Violations.ofField(key, declared, refused);
         }
-        try {
-            ContainerHardening.declaring(StackServiceKind.HARDENING, "this service", names);
-        } catch (IllegalArgumentException notDeclarable) {
-            throw Violations.ofField(StackServiceModel.CAPABILITIES.getName(), names,
-                HohenheimMicrocopy.VIOLATIONS.of("capability_not_declarable")
-                    .withArg("capabilities", String.join(", ", ContainerHardening.DECLARABLE.keySet())));
-        }
-    }
-
-    /** The allow-list as closed form options; the names are policy tokens, never localized. */
-    private static @NonNull List<FieldOption<String>> capabilityOptions() {
-        List<FieldOption<String>> options = new ArrayList<>();
-        for (String capability : ContainerHardening.DECLARABLE.keySet()) {
-            options.add(FieldOption.of(capability, Microcopy.literal(capability)));
-        }
-        return options;
     }
 
     // -- the config file's write rule ---------------------------------------------------------------------------------

@@ -329,23 +329,25 @@ class StackAdminTest extends HohenheimTestBase {
     @Test
     void aDeclarableCapabilityIsStoredAndAnEscapeIsRefusedAtTheForm() throws Exception {
         int stackId = createStack("admin-stack-capabilities");
-        // 1. THE POSITIVE ANCHOR: a name on the allow-list lands on the record.
+        // 1. THE POSITIVE ANCHOR: names on the allow-list land on the record, NET_BIND_SERVICE among them (an image
+        //    whose program carries it as a file capability, coturn's turnserver, cannot start without it).
         Map<String, Object> capable = service(stackId, "capok");
-        capable.put("capabilities", List.of("NET_RAW"));
+        capable.put("capabilities", List.of("NET_RAW", "NET_BIND_SERVICE"));
         PanelResourceCalls.create(ADMIN, SERVICES, capable, operator());
         Row stored = serviceNamed(stackId, "capok");
         assertThat(stored)
             .as("step 1: a declarable capability must not block the save").isNotNull();
         assertThat((List<String>) stored.get(StackServiceModel.CAPABILITIES))
             .as("step 1: the declaration is stored as declared")
-            .containsExactly("NET_RAW");
+            .containsExactly("NET_RAW", "NET_BIND_SERVICE");
 
-        // 2. THE REFUSAL: an escape never becomes a row at all.
+        // 2. THE REFUSAL: an escape never becomes a row at all, and the form says which names it takes.
         Map<String, Object> escape = service(stackId, "capbad");
         escape.put("capabilities", List.of("SYS_ADMIN"));
-        assertThat(refusal(() -> PanelResourceCalls.create(ADMIN, SERVICES, escape, operator())).fieldName())
-            .as("step 2: SYS_ADMIN must fail the form, not the deploy")
-            .isEqualTo("capabilities");
+        Violation refused = refusal(() -> PanelResourceCalls.create(ADMIN, SERVICES, escape, operator()));
+        assertThat(List.of(refused.fieldName(), refused.message().key()))
+            .as("step 2: SYS_ADMIN must fail the form, not the deploy, in the allow-list's words")
+            .containsExactly("capabilities", "capability_not_declarable");
         assertThat(serviceNamed(stackId, "capbad")).as("step 2: and no row is stored").isNull();
     }
 

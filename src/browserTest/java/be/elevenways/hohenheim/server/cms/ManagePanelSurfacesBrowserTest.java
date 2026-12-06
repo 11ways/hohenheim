@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.HohenheimCapabilities;
+import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.task.UpdateSystemIpAddresses;
 import be.elevenways.hohenheim.site.SiteOperations;
 import be.elevenways.hohenheim.test.ApiSupport;
@@ -260,18 +261,21 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
         + " readonly=false options= binding=";
 
     /** The rest of a switch setting's control line. */
-    private static final String SWITCH = " kind=zenitforms:control/boolean input=checkbox required=false"
+    private static final String SWITCH = " kind=zenitforms:control/boolean input=toggle required=false"
         + " readonly=false options= binding=";
 
     /**
      * The settings other waves added to the template forms' kinds, by variant: guest options, pools, imports, the
-     * start order (start_order, start_wait_seconds), a container's swap limit, a machine's TPM and its guest drivers,
-     * and a system container's published ports.
+     * start order (start_order, start_wait_seconds), a container's swap limit and declared capabilities, a machine's
+     * TPM and its guest drivers, a system container's published ports, and who may reach a machine (only_listed,
+     * listed_ports). The VPN's way in is a new kind with no stored sibling, so its controls are stored facts.
      */
     private static final Map<String, List<String>> KIND_SETTINGS = Map.of(
         "hohenheim:application", List.of("start_order at=31" + NUMBER, "start_wait_seconds at=32" + DURATION),
         "hohenheim:docker_container", List.of("swap_limit_mb at=18" + NUMBER, "start_order at=19" + NUMBER,
-            "start_wait_seconds at=20" + DURATION),
+            "start_wait_seconds at=20" + DURATION, "capabilities at=21 kind=zenitforms:form/array input=text"
+                + " required=false readonly=false options=" + String.join(",", ContainerHardening.DECLARABLE.keySet())
+                + " binding=min:0,max:-1,tags:true,closed:false"),
         "hohenheim:static_site", List.of("start_order at=18" + NUMBER, "start_wait_seconds at=19" + DURATION),
         "hohenheim:system_container", List.of(
             "nesting at=9" + SWITCH,
@@ -279,25 +283,31 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
                 + " options=hidden,local_network binding=searchable:false,clearable:false,presentation:DEFAULT",
             "mac_address at=11 kind=zenitforms:control/string input=text required=false readonly=false options="
                 + " binding=",
-            "storage_pool at=12 kind=zenitforms:control/string input=text required=false readonly=false options="
+            "only_listed at=12" + SWITCH,
+            "listed_ports at=13 kind=zenitforms:form/key-value input=text required=false readonly=false options="
                 + " binding=",
-            "swap_limit_mb at=13" + NUMBER, "start_order at=14" + NUMBER, "start_wait_seconds at=15" + DURATION,
-            "published_ports at=16 kind=zenitforms:form/key-value input=text required=false readonly=false options="
+            "storage_pool at=14 kind=zenitforms:control/string input=text required=false readonly=false options="
                 + " binding=",
-            "srv_service at=17 kind=zenitforms:control/string input=text required=false readonly=false options="
+            "swap_limit_mb at=15" + NUMBER, "start_order at=16" + NUMBER, "start_wait_seconds at=17" + DURATION,
+            "published_ports at=18 kind=zenitforms:form/key-value input=text required=false readonly=false options="
                 + " binding=",
-            "game_package at=18 kind=zenitforms:control/text input=multiline required=false readonly=false options="
+            "srv_service at=19 kind=zenitforms:control/string input=text required=false readonly=false options="
+                + " binding=",
+            "game_package at=20 kind=zenitforms:control/text input=multiline required=false readonly=false options="
                 + " binding="),
         "hohenheim:vm", List.of(
             "mac_address at=14 kind=zenitforms:control/string input=text required=false readonly=false options="
                 + " binding=",
-            "storage_pool at=15 kind=zenitforms:control/string input=text required=false readonly=false options="
+            "only_listed at=15" + SWITCH,
+            "listed_ports at=16 kind=zenitforms:form/key-value input=text required=false readonly=false options="
                 + " binding=",
-            "legacy_bios at=16" + SWITCH,
-            "tpm at=17" + SWITCH,
-            "guest_drivers at=18 kind=zenitforms:form/select input=select required=false readonly=false"
+            "storage_pool at=17 kind=zenitforms:control/string input=text required=false readonly=false options="
+                + " binding=",
+            "legacy_bios at=18" + SWITCH,
+            "tpm at=19" + SWITCH,
+            "guest_drivers at=20 kind=zenitforms:form/select input=select required=false readonly=false"
                 + " options=virtio,standard binding=searchable:false,clearable:false,presentation:DEFAULT",
-            "start_order at=19" + NUMBER, "start_wait_seconds at=20" + DURATION),
+            "start_order at=21" + NUMBER, "start_wait_seconds at=22" + DURATION),
         "hohenheim:workspace", List.of(
             "storage_pool at=21 kind=zenitforms:control/string input=text required=false readonly=false options="
                 + " binding=",
@@ -308,7 +318,10 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
      *
      * AIDEV-NOTE: never a recapture: the Addresses list's three check columns, its Uptime tab and Watch something
      * elsewhere (waves K5 to K7, board FO147), an own address's slow limit (K6), and the settings and the imported
-     * image origin the guest-option, pool and import waves gave the machine kinds' template forms. The test kind
+     * image origin the guest-option, pool, import and capability waves gave the machine kinds' template forms.
+     * Changed controls no addition declares are edited in place in the stored set: the stack service kind's
+     * capabilities (chips over the allow-list, CapabilitiesField), every boolean drawn as a switch since zenit-forms
+     * made that the default, the kind choice that gained the VPN's way in, and that kind's own controls. The test kind
      * FakeDeviceDaemon.Kind once leaked into the kind choice here; it is package-private again, so no declaration
      * covers it and a leak fails this test.
      */

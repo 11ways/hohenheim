@@ -76,7 +76,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * ONE command, and the verdict is only half of it: a {@code --class} filter disables the
  * slow-tag exclusion so this class really runs, but on a host with no daemon every method
  * ABORTS and the run is still green. The gate is the SKIP COUNT -- {@code zd_test} returns
- * it as data and the LIVE LANE REPORT names each skip and the need behind it. Six methods
+ * it as data and the LIVE LANE REPORT names each skip and the need behind it. Seven methods
  * ran and zero skipped is the pass; anything else did not test this boundary.
  *
  * AIDEV-NOTE: the {@code -Dhohenheim.live.require=...} policy that would turn those skips
@@ -123,6 +123,9 @@ class ContainerHardeningTest {
 
     /** CAP_NET_RAW (bit 13): in Docker's default set, in NO hohenheim profile. */
     private static final long NET_RAW = 1L << 13;
+
+    /** CAP_NET_BIND_SERVICE (bit 10): in Docker's default set, declarable, in NO hohenheim profile. */
+    private static final long NET_BIND_SERVICE = 1L << 10;
 
     /** The postgres line that means the server really came up. */
     private static final String READY_LINE = "database system is ready to accept connections";
@@ -689,7 +692,7 @@ class ContainerHardeningTest {
         // capabilities both ways and the funnel normalizes rather than refusing.
         Map<String, List<String>> declared = new LinkedHashMap<>();
         declared.put("plain", List.of());
-        declared.put("raw", List.of("cap_net_raw"));
+        declared.put("raw", List.of("cap_net_raw", "net_bind_service"));
         int[] ids = stackRecords(stackName, declared);
         try {
             stacks.deploy(ids[0], "capability test");
@@ -699,9 +702,10 @@ class ContainerHardeningTest {
                 "step 1: undeclaring sibling", SERVICE_CAPS, pids);
 
             // 2. THE POSITIVE ANCHOR: the declaring service has SERVICE plus NET_RAW and
-            //    nothing else, read out of pid 1's bounding set inside the container.
+            //    NET_BIND_SERVICE and nothing else, read out of pid 1's bounding set inside
+            //    the container.
             assertKernelState(docker, stackContainer(ids[2]),
-                "step 2: declaring service", SERVICE_CAPS | NET_RAW, pids);
+                "step 2: declaring service", SERVICE_CAPS | NET_RAW | NET_BIND_SERVICE, pids);
 
             // 3. Everything the declaration may NOT move is still in place on the
             //    declaring container: drop-ALL, no-new-privileges, never privileged.
@@ -751,6 +755,71 @@ class ContainerHardeningTest {
                 // that proves this refusal real DOES create the container, and without
                 // this it stays on the daemon for the next run to inherit (observed).
                 stacks.destroy(refusedIds[0], true);
+            }
+        }
+    }
+
+    /**
+     * An image whose program carries a FILE capability (coturn's turnserver ships with
+     * {@code cap_net_bind_service+ep}) runs as a Docker container app only when the app
+     * declares it, asserted from the KERNEL: it refuses to exec a binary whose effective
+     * file capabilities are not all in the bounding set.
+     *
+     * AIDEV-NOTE: the undeclaring app is the negative anchor and the defect this row exists
+     * for. NET_BIND_SERVICE used to be refused as "grants nothing" (Docker sets
+     * ip_unprivileged_port_start=0), true for a bind and false for an exec: such an image
+     * could not start at all. The image is synthesized with the xattr in its layer
+     * ({@link TestImages#loadFileCapability}); every applet of its busybox carries it, so the
+     * shell that starts pid 1 is the binary under test.
+     */
+    @Test
+    void aFileCapabilityImageRunsOnlyWithItsDeclaredCapability() throws IOException {
+        LiveLane.require(LiveLane.Need.DOCKER_SOCKET, Files.exists(SOCKET),
+            "Docker socket not present");
+        DockerClient docker = new DockerClient();
+        LiveLane.requireImage(docker, TEST_IMAGE);
+        LiveLane.require(LiveLane.Need.NETNS, PrivateNetns.available(),
+            "no private netns: the instance tier refuses to"
+            + " deploy where its network policy cannot be enforced");
+
+        String tag = "hohenheim-test-filecap:" + Long.toHexString(System.nanoTime());
+        TestImages.loadFileCapability(docker, tag, "exec sleep 300");
+        PrivateNetns netns = new PrivateNetns();
+        DockerInstanceRuntime runtime = new DockerInstanceRuntime(docker, netns.enforcingPolicy());
+        String undeclared = runtime.create(new DockerContainerKind().specFor(999_109, Map.of("image", tag)));
+        String declared = null;
+        try {
+            // 1. THE NEGATIVE ANCHOR: undeclared, the kernel refuses the exec of pid 1: the
+            //    start itself answers, runc's init exits 255 at once and the container's own
+            //    log says why (measured against Docker 29: State.Error stays empty).
+            Throwable startFailed = catchThrowable(() -> runtime.start(undeclared));
+            waitForExit(docker, undeclared);
+            Map<?, ?> state = (Map<?, ?>) docker.inspectContainer(undeclared).get("State");
+            assertThat(List.of(state.get("Running"), ((Number) state.get("ExitCode")).intValue()))
+                .withFailMessage("step 1: a file-capability binary ran without its capability"
+                    + " in the bounding set: %s (start: %s)", state, startFailed)
+                .isEqualTo(List.of(Boolean.FALSE, 255));
+            assertThat(BlastString.lower(docker.containerLogs(undeclared, true, true, LOG_TAIL)))
+                .as("step 1: the exec was refused for the capability, not for anything else")
+                .contains("exec /bin/sh: operation not permitted");
+
+            // 2. THE POSITIVE ANCHOR: the app declaring NET_BIND_SERVICE starts, and pid 1's
+            //    bounding set is SERVICE plus exactly that one.
+            declared = runtime.create(new DockerContainerKind().specFor(999_110, Map.of("image", tag,
+                DockerContainerKind.CAPABILITIES.getName(), List.of("NET_BIND_SERVICE"))));
+            runtime.start(declared);
+            assertKernelState(docker, declared, "step 2: declaring app",
+                SERVICE_CAPS | NET_BIND_SERVICE, ContainerHardening.pidsLimit());
+        } finally {
+            runtime.destroy(undeclared);
+            if (declared != null) {
+                runtime.destroy(declared);
+            }
+            netns.close();
+            try {
+                docker.removeImage(tag, true);
+            } catch (IOException ignored) {
+                // best effort: the image only exists on a run that got past the load
             }
         }
     }

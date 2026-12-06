@@ -118,14 +118,18 @@ public final class ContainerHardening {
      * blocked an ordinary connect() to a neighbour, which is what the network policy is
      * for -- a service that genuinely needs it declares it, see {@link #DECLARABLE}),
      * SETPCAP, SETFCAP, MKNOD,
-     * SYS_CHROOT, AUDIT_WRITE, KILL and NET_BIND_SERVICE are all gone.
+     * SYS_CHROOT, AUDIT_WRITE, KILL and NET_BIND_SERVICE are all gone from this baseline.
+     * NET_BIND_SERVICE is gone for a reason of its own: it grants no bind here (Docker sets
+     * {@code net.ipv4.ip_unprivileged_port_start=0}), so a workload needs it only when its
+     * binary carries it as a FILE capability, and that workload declares it.
      */
     public static final Profile SERVICE = new Profile("service",
         List.of("CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"));
 
     /**
-     * THE closed set of capabilities an OPERATOR-authored workload may declare on top of
-     * {@link #SERVICE}, each with the reason it is on the list.
+     * THE closed set of capabilities a container workload's author (a stack service, a
+     * Docker container app) may declare on top of {@link #SERVICE}, each with the reason it
+     * is on the list.
      *
      * AIDEV-NOTE: an ALLOW-list, never a deny-list, and never open-ended. The input is
      * compose-shaped content, and "CapAdd takes whatever string you type" is a privilege
@@ -146,9 +150,13 @@ public final class ContainerHardening {
      * {@code MKNOD} is only harmless while the device cgroup stays restrictive, and this
      * class refuses {@code DeviceCgroupRules} rather than verifying it. {@code SETPCAP} and
      * {@code SETFCAP} exist to move capabilities around, which is the thing being bounded.
-     * {@code NET_BIND_SERVICE} is not refused for danger but for pointlessness: Docker sets
-     * {@code net.ipv4.ip_unprivileged_port_start=0} in every container, so it grants
-     * nothing and a knob nobody can observe is theater.
+     * {@code NET_BIND_SERVICE} IS on the list, and the reason it once was not is the trap:
+     * it was refused as "grants nothing" because Docker sets
+     * {@code net.ipv4.ip_unprivileged_port_start=0} in every container. True for a bind,
+     * wrong for an exec: the kernel refuses to exec a binary whose FILE capabilities with
+     * the effective bit are not all in the bounding set ("Operation not permitted"), and
+     * {@code coturn/coturn} ships {@code /usr/bin/turnserver} with
+     * {@code cap_net_bind_service+ep}, so without the declaration that image cannot even start.
      */
     public static final Map<String, String> DECLARABLE =
         Collections.unmodifiableMap(BlastCollection.orderedStrings(
@@ -164,7 +172,12 @@ public final class ContainerHardening {
         "KILL", "signal a process owned by another uid: multi-uid supervisors (s6-overlay,"
             + " supervisord) need it to stop their children. Bounded by the pid namespace.",
         "AUDIT_WRITE", "write audit records: login/su in several base images refuse to run"
-            + " without it. In Docker's own default set."));
+            + " without it. In Docker's own default set.",
+        "NET_BIND_SERVICE", "bind a port below 1024: a binary carrying it as a FILE capability"
+            + " (coturn's turnserver, setcap cap_net_bind_service+ep) cannot even be executed"
+            + " without it in the bounding set. It is in Docker's own default set, and inside"
+            + " the workload's own network namespace it allows only a bind the process can"
+            + " already make there (Docker sets net.ipv4.ip_unprivileged_port_start=0)."));
 
     /**
      * Refusal reasons for capabilities an operator is likely to reach for, so the error
@@ -185,9 +198,7 @@ public final class ContainerHardening {
         "MKNOD", "it is only harmless while the device cgroup stays restrictive, and this"
             + " policy refuses DeviceCgroupRules rather than verifying it",
         "SETFCAP", "moving capabilities around is exactly what this policy bounds",
-        "SETPCAP", "moving capabilities around is exactly what this policy bounds",
-        "NET_BIND_SERVICE", "it grants nothing here: Docker sets"
-            + " net.ipv4.ip_unprivileged_port_start=0 in every container");
+        "SETPCAP", "moving capabilities around is exactly what this policy bounds");
 
     /**
      * THE closed set of HostConfig keys a caller may set, each with the reason it is on

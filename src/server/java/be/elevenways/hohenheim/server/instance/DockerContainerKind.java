@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.instance.StartOrder;
 import be.elevenways.hohenheim.instance.WorkloadIsolation;
 import be.elevenways.hohenheim.ports.PublishedPort;
+import be.elevenways.hohenheim.server.docker.CapabilitiesField;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.ContainerSettings;
 import be.elevenways.hohenheim.server.game.GamePackages;
@@ -175,6 +176,9 @@ public final class DockerContainerKind implements InstanceKindHandler {
     /** The wait after it came up before the next app starts ({@link StartOrder}). */
     public static final IntegerField START_WAIT = SETTINGS_SCHEMA.addField(StartOrder.waitField());
 
+    /** What its image needs beyond {@link #HARDENING} to start ({@link CapabilitiesField}), a stack service's field. */
+    public static final CapabilitiesField CAPABILITIES = SETTINGS_SCHEMA.addField(CapabilitiesField.field(HARDENING));
+
     // Image, tag, command, port and what the container carries are the create decisions;
     // HOW the port is published and what it may consume have safe defaults and fold.
     // AIDEV-NOTE: after the fields -- Schema.addSection validates membership eagerly.
@@ -191,7 +195,7 @@ public final class DockerContainerKind implements InstanceKindHandler {
         // it stops has a working default too (its stop signal, then the default grace).
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.RUNTIME,
             List.of(CONSOLE_KIND.getName(), PLAY_PAGE.getName(), GAME_PACKAGE.getName(), STOP_COMMAND.getName(),
-                STOP_GRACE.getName())));
+                STOP_GRACE.getName(), CAPABILITIES.getName())));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.serverStart());
     }
 
@@ -278,7 +282,8 @@ public final class DockerContainerKind implements InstanceKindHandler {
      */
     @Override
     public @NonNull InstanceSpec specFor(int instanceId, @NonNull Map<String, Object> settings) {
-        return ContainerSettings.spec(instanceId, settings, defaultFootprintMb(settings), HARDENING)
+        return ContainerSettings.spec(instanceId, settings, defaultFootprintMb(settings),
+                CapabilitiesField.resolved(HARDENING, "app " + instanceId, settings))
             .binds(InstanceVolumes.declaredMounts(instanceId))
             .deviceFiles(InstanceDevices.deviceFilesOf(instanceId))
             .publications(publicationsOf(settings))
@@ -300,7 +305,7 @@ public final class DockerContainerKind implements InstanceKindHandler {
 
     /**
      * Materialize every declared volume on the host before the container binds it, after refusing an app whose named
-     * volumes are not moved yet ({@link ContainerVolumeMoves}).
+     * volumes are not moved yet ({@link ContainerVolumeMoves}) or whose declared capabilities no deploy could honour.
      *
      * @return the folders never filled from the image, whoever made them (a template, volume_set, the Volumes tab):
      *     their first use is this deploy's, once (the volume's recorded fill)
@@ -309,6 +314,7 @@ public final class DockerContainerKind implements InstanceKindHandler {
     public @NonNull Map<String, String> prepareForDeploy(int instanceId, @NonNull String serverName,
                                                          @NonNull Map<String, Object> settings) {
         ContainerVolumeMoves.requireMoved(this, instanceId, settings);
+        CapabilitiesField.requireDeclarable(HARDENING, settings);
         InstanceVolumes.materializeAll(instanceId, serverName, null);
         return InstanceVolumes.unfilled(instanceId);
     }
