@@ -75,7 +75,7 @@ public final class IncusInstanceRuntime
         implements InstanceRuntime, ConsoleStreamSupport, NativeSnapshotSupport,
         InstallSupport, AppUpdateSupport, DeviceAttachSupport, RootDiskSizeSupport,
         RootDiskUsageSupport, ExecSupport, ImagePublishSupport, GuestAddressSupport, StatsStreamSupport,
-        PtySupport, InstanceFileSupport {
+        PtySupport, InstanceFileSupport, FileStagingSupport {
 
     /** The public image server system-container aliases resolve against. */
     public static final String IMAGE_SERVER = "https://images.linuxcontainers.org";
@@ -1449,5 +1449,35 @@ public final class IncusInstanceRuntime
                 + "). A same-named foreign instance is a name collision, not a leftover.");
         }
         return existing;
+    }
+
+    // -- FileStagingSupport -----------------------------------------------------
+
+    /**
+     * A system container's files are written through the daemon's sftp, running or stopped, so before its first start
+     * as a Docker app's are.
+     *
+     * AIDEV-NOTE: a virtual machine is refused: its disk is reached only through its agent, which answers only while
+     * the machine runs, so nothing can be in place before it starts ({@link #stagesFiles} says so first).
+     *
+     * @throws IOException for a virtual machine, a foreign instance, or a write the daemon refuses
+     */
+    @Override
+    public void stageFiles(@NonNull String handle, @NonNull List<FileStagingSupport.StagedFile> staged,
+                           @NonNull Map<String, String> ownerLabels) throws IOException {
+        if (staged.isEmpty()) {
+            return;
+        }
+        if (!this.stagesFiles()) {
+            throw new IOException("A virtual machine's files are written only through its agent while it runs,"
+                + " so Hohenheim cannot place files in '" + handle + "' before it starts");
+        }
+        this.files.stage(handle, staged, ownerLabels);
+    }
+
+    /** @return true for a system container; a virtual machine's files wait for its agent */
+    @Override
+    public boolean stagesFiles() {
+        return this.type == IncusWorkloadType.CONTAINER;
     }
 }

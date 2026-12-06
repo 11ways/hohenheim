@@ -2,6 +2,8 @@ package be.elevenways.hohenheim.server.mcp;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.instance.AppLinkOperations;
+import be.elevenways.hohenheim.instance.CertificateHandOverOperations;
+import be.elevenways.hohenheim.instance.HandOverRenewal;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.cms.AppNetworkReads;
 import be.elevenways.hohenheim.server.traffic.AppDestinations;
@@ -69,6 +71,32 @@ final class HohenheimAppNetworkTools {
     static @NonNull McpResponse unlinked(@NonNull McpToolContext context, @Nullable Integer removed) {
         return McpResponse.create().line(removed != null && removed > 0
             ? "link removed: the two apps no longer reach each other, closed at once" : "no link removed");
+    }
+
+    /** What a hand-over says: the certificate, the folder and its two files, when they reach the app, and renewals. */
+    static @NonNull McpResponse handedOver(@NonNull McpToolContext context,
+                                           CertificateHandOverOperations.@Nullable HandedOver handed) {
+        if (handed == null) {
+            return McpResponse.create().line("certificate: nothing handed over");
+        }
+        HandOverRenewal renewal = HandOverRenewal.of(handed.onRenewal());
+        return McpResponse.create()
+            .line("handed over: certificate " + handed.certificate() + " as " + handed.folder() + "/fullchain.pem and "
+                + handed.folder() + "/privkey.pem; the key now also lives in the app")
+            .line(handed.ordering() ? "ordering: no certificate of this server covered " + handed.certificate()
+                    + ", so Hohenheim orders one by DNS-01 in the domain it answers; the files are written into the app"
+                    + " once it is issued, and app read says how the order went"
+                : handed.written() ? "written into the app now; it reads them at its next start, or when it watches them"
+                : "written as the app is next made; it has no container now")
+            .line("on renewal: the files are written again, then " + (renewal == null ? handed.onRenewal()
+                : context.access().text(renewal.label())));
+    }
+
+    /** What a take-back says. */
+    static @NonNull McpResponse takenBack(@NonNull McpToolContext context, @Nullable Integer removed) {
+        return McpResponse.create().line(removed != null && removed > 0
+            ? "taken back: the two files left the app where it has a container, and are no longer written"
+            : "nothing taken back");
     }
 
     /**

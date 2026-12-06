@@ -476,6 +476,29 @@ public final class CertificateOperationHandlers {
         return new Challenge(CertificateModel.CHALLENGE_HTTP, null);
     }
 
+    /**
+     * @return whether this server orders a certificate for the names by itself: Let's Encrypt is on and the automatic
+     *         challenge is DNS-01 into zones this server answers as their primary, so the names need not reach it
+     */
+    public static boolean ordersByItself(@NonNull List<String> hostnames) {
+        return letsEncryptUnavailable() == null
+            && CertificateModel.CHALLENGE_DNS.equals(automaticChallenge(hostnames).type());
+    }
+
+    /**
+     * Places Hohenheim's own order for the names ({@link #ordersByItself}) through {@link #order}, on the automatic
+     * challenge, spending the caller's orders as every order does.
+     *
+     * @return the issued certificate's id
+     * @throws Violations the order's refusal or failure, in words
+     * @throws DomainRefusal {@link ZenitRefusalReason#RATE_LIMITED} when the caller's orders of the hour are spent
+     */
+    public static int orderByItself(@NonNull List<String> hostnames, @NonNull AccessContext access) {
+        Challenge challenge = automaticChallenge(hostnames);
+        return order(new CertificateOperations.Order(hostnames, null, null, challenge.type(), challenge.publisher()),
+            access, null, OrderPreCheck.Placement.AUTOMATIC);
+    }
+
     /** Where the internal publisher may write each name's challenge record: the names it cannot, and why. */
     private record ZoneReach(@NonNull List<String> unhosted, @NonNull List<String> replicated,
                              @Nullable String owningPeer) {

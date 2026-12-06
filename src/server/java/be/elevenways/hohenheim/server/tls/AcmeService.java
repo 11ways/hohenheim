@@ -220,7 +220,7 @@ public class AcmeService {
     /** declaring maps every requested SAN to the domain row that authorized it. */
     private record DnsOrderContext(Order order, Signing signing, List<String> hostnames,
                                    List<DnsAuthorization> authorizations,
-                                   Map<String, Integer> declaring) {}
+                                   Map<String, CertificateAuthority.Declared> declaring) {}
 
     /**
      * Whose key an order certifies: Hohenheim's own, made fresh for the order, or the requester's, named by its signing
@@ -611,7 +611,7 @@ public class AcmeService {
         // entry points reach the CA (this one, the manual DNS lane, the renewal sweep), and
         // a handler-layer check is the exact bypass shape SiteDomainRouteInvariant's route
         // invariant documents. Do NOT move it up into HohenheimHandlers.
-        Map<String, Integer> declaring = CertificateAuthority.authorize(requester, hostnames);
+        Map<String, CertificateAuthority.Declared> declaring = CertificateAuthority.authorize(requester, hostnames);
 
         // Claim the order key BEFORE saving a row: a concurrent identical request of the
         // same owner shares the leader's certificate row instead of minting a duplicate
@@ -782,7 +782,7 @@ public class AcmeService {
 
         // The FULL new name set is authorized, never the added ones: the stored row proves
         // an authority that existed when it was issued, and says nothing about this actor.
-        Map<String, Integer> declaring = CertificateAuthority.authorize(requester, hostnames);
+        Map<String, CertificateAuthority.Declared> declaring = CertificateAuthority.authorize(requester, hostnames);
         synchronized (this.nameSets) {
             signing.requireNamesFree(requester.subject(), hostnames, certificateId);
         }
@@ -848,7 +848,8 @@ public class AcmeService {
     private OrderResult leadOrder(String orderKey, OrderFlight flight, List<String> hostnames,
                                   @Nullable String email, String challengeType,
                                   @Nullable String dnsPublisher,
-                                  Map<String, Integer> declaring, Signing signing) throws Exception {
+                                  Map<String, CertificateAuthority.Declared> declaring, Signing signing)
+            throws Exception {
         try {
             requireValidHostnames(hostnames, CertificateModel.CHALLENGE_DNS.equals(challengeType));
             OrderResult result = performAcmeOrderUncoalesced(hostnames, email, challengeType,
@@ -940,7 +941,7 @@ public class AcmeService {
                                                          CertificateAuthority.Requester requester)
             throws Exception {
         // Same enforcement point as requestCertificate: before the row, before the CA.
-        Map<String, Integer> declaring = CertificateAuthority.authorize(requester, hostnames);
+        Map<String, CertificateAuthority.Declared> declaring = CertificateAuthority.authorize(requester, hostnames);
 
         requireValidHostnames(hostnames, true);
         requester.spendOrder();
@@ -1387,7 +1388,7 @@ public class AcmeService {
         try {
             // No stored requester is an unattended order; a stored one is re-decided as the pair it is.
             boolean unattended = certRow.get(CertificateModel.REQUESTED_BY_USER_ID) == null;
-            Map<String, Integer> declaring = CertificateAuthority.authorize(unattended
+            Map<String, CertificateAuthority.Declared> declaring = CertificateAuthority.authorize(unattended
                 ? CertificateAuthority.Requester.SYSTEM
                 : CertificateAuthority.Requester.ofSubject(CertificateModel.requesterOf(certRow)), hostnames);
 
@@ -1534,7 +1535,8 @@ public class AcmeService {
     private OrderResult performAcmeOrder(List<String> hostnames, @Nullable String email,
                                          String challengeType, @Nullable String dnsPublisher,
                                          int certificateId, @Nullable PrincipalRef owner,
-                                         Map<String, Integer> declaring, Signing signing) throws Exception {
+                                         Map<String, CertificateAuthority.Declared> declaring, Signing signing)
+            throws Exception {
         String orderKey = certificateOrderKey(hostnames, email, null, signing, owner);
         OrderFlight leader = new OrderFlight(true, new CompletableFuture<>());
         leader.certificateId().set(certificateId);
@@ -1588,7 +1590,7 @@ public class AcmeService {
     private OrderResult performAcmeOrderUncoalesced(List<String> hostnames, @Nullable String email,
                                                      String challengeType,
                                                      @Nullable String dnsPublisher,
-                                                     Map<String, Integer> declaring,
+                                                     Map<String, CertificateAuthority.Declared> declaring,
                                                      Signing signing) throws Exception {
 
         if (CertificateModel.CHALLENGE_DNS.equals(challengeType)) {
@@ -1655,7 +1657,8 @@ public class AcmeService {
     }
 
     private DnsOrderContext prepareDnsOrder(List<String> hostnames, @Nullable String email,
-                                            Map<String, Integer> declaring, Signing signing) throws Exception {
+                                            Map<String, CertificateAuthority.Declared> declaring, Signing signing)
+            throws Exception {
         Account account = ensureAccount(normalizeAccountEmail(email));
         return dnsOrderOf(createOrder(account, hostnames), hostnames, declaring, signing);
     }
@@ -1665,8 +1668,8 @@ public class AcmeService {
      *
      * @throws RuntimeException naming a name whose authorization offers no DNS-01 challenge
      */
-    private static DnsOrderContext dnsOrderOf(Order order, List<String> hostnames, Map<String, Integer> declaring,
-                                              Signing signing) {
+    private static DnsOrderContext dnsOrderOf(Order order, List<String> hostnames,
+                                              Map<String, CertificateAuthority.Declared> declaring, Signing signing) {
         List<DnsAuthorization> authorizations = new ArrayList<>();
         for (Authorization auth : order.getAuthorizations()) {
             if (auth.getStatus() == Status.VALID) {
@@ -1684,7 +1687,7 @@ public class AcmeService {
     }
 
     /**
-     * The declaring domain row for one authorization.
+     * The declaring record for one authorization: a site's domain row, or a certificate hand-over.
      *
      * AIDEV-NOTE: the ACME identifier of a wildcard SAN drops the leading wildcard label, so
      * the wildcard over example.com is authorized under identifier example.com -- both
@@ -1694,17 +1697,18 @@ public class AcmeService {
                                                                   DnsAuthorization authorization) {
         String identifier = authorization.identifier() != null
             ? authorization.identifier().toLowerCase(Locale.ROOT) : "";
-        Integer domainId = context.declaring().get(identifier);
-        if (domainId == null) {
-            for (Map.Entry<String, Integer> declared : context.declaring().entrySet()) {
-                if (identifier.equals(wildcardSanBase(declared.getKey()))) {
-                    domainId = declared.getValue();
+        CertificateAuthority.Declared declared = context.declaring().get(identifier);
+        if (declared == null) {
+            for (Map.Entry<String, CertificateAuthority.Declared> entry : context.declaring().entrySet()) {
+                if (identifier.equals(wildcardSanBase(entry.getKey()))) {
+                    declared = entry.getValue();
                     break;
                 }
             }
         }
         return new GeneratedDnsRecords.Attribution(GeneratedDnsRecords.SOURCE_ACME,
-            SiteDomainModel.MODEL_ID.toString(), domainId);
+            declared == null ? SiteDomainModel.MODEL_ID.toString() : declared.model().toString(),
+            declared == null ? null : declared.id());
     }
 
     private void completeDnsAuthorizations(List<DnsAuthorization> authorizations, PollBudget polls)

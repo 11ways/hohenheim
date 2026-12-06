@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.mcp;
 
 import be.elevenways.hohenheim.instance.AppLinkOperations;
+import be.elevenways.hohenheim.instance.CertificateHandOverOperations;
 import be.elevenways.hohenheim.instance.InstanceLogOperations;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.site.SiteOperations;
@@ -16,7 +17,8 @@ import java.util.List;
 /**
  * Hohenheim's tools over the acts of one app or site that no create-or-change tool takes: a site's addresses taken out
  * of the route table and back, a machine's install ISO put in and taken out, an app's push webhook registered, an
- * app's link to another app made and removed, and an app's deploys and builds listed.
+ * app's link to another app made and removed, a certificate handed to an app and taken back, and an app's deploys
+ * and builds listed.
  *
  * AIDEV-NOTE: each was a tool per panel button (site_pause, site_resume, app_attach_media, app_detach_media,
  * app_connect_webhook, app_list_deploys); the variants of one act are now one tool's argument. They stay tools of
@@ -70,7 +72,15 @@ final class HohenheimRecordActionTools {
             .route(AppLinkOperations.LINK, HohenheimAppNetworkTools::linked, REMOVE, "false")
             .route(AppLinkOperations.UNLINK, HohenheimAppNetworkTools::unlinked, REMOVE, "true")
             .build();
-        return List.of(pause, media, webhook, link, deploys);
+        // A certificate of the app's server handed to it as two files in a folder of it; remove takes it back.
+        McpHostTool certificate = McpCodeTool.builder("app_certificate",
+                HohenheimTools.words("mcp_tool_app_certificate"), HohenheimTools.destroys())
+            .code(HohenheimTools.words("mcp_code_app_certificate"))
+            .flag(REMOVE, HohenheimTools.words("mcp_app_certificate_remove"))
+            .route(CertificateHandOverOperations.HAND_OVER, HohenheimAppNetworkTools::handedOver, REMOVE, "false")
+            .route(CertificateHandOverOperations.TAKE_BACK, HohenheimAppNetworkTools::takenBack, REMOVE, "true")
+            .build();
+        return List.of(pause, media, webhook, link, deploys, certificate);
     }
 
     /** @return whether the webhook was made at the provider or brought up to date there */

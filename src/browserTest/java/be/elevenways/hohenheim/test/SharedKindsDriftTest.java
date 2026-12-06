@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.model.ArtifactOperationModel;
 import be.elevenways.hohenheim.model.ArtifactSourceModel;
 import be.elevenways.hohenheim.model.BanModel;
 import be.elevenways.hohenheim.model.BuildOperationModel;
+import be.elevenways.hohenheim.model.CertificateHandOverModel;
 import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.ControllerIdentityModel;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
@@ -96,6 +97,8 @@ class SharedKindsDriftTest {
         entry(BanModel.class, "produced: the automatic blocking of addresses"),
         entry(BuildOperationModel.class, "produced: the build history"),
         entry(CertificateModel.class, "produced: issued by ACME for this server's own names"),
+        entry(CertificateHandOverModel.class, "the install itself: a certificate only this server holds, handed to an"
+            + " app of it"),
         entry(InstallMediaFetchModel.class, "produced: a download of install media"),
         entry(FolderMoveModel.class, "produced: the journal of a folder's move between storage areas in flight"),
         entry(DiskPoolJournalModel.class, "produced: the journal of a disk pool's operation in flight"),

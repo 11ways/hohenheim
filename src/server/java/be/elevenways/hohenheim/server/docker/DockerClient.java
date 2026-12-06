@@ -812,6 +812,11 @@ public class DockerClient {
         request("POST", DockerPaths.container(id) + "/restart?t=" + graceSeconds, null);
     }
 
+    /** Send {@code signal} ({@code HUP}) to a running container's first process. */
+    public void signalContainer(String id, String signal) throws IOException {
+        request("POST", DockerPaths.container(id) + "/kill?signal=" + signal, null);
+    }
+
     /**
      * Remove a container and the anonymous volumes it created; {@code force} kills it first if running.
      *

@@ -66,6 +66,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.Objects;
 import java.util.Map;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -1314,21 +1315,30 @@ public final class InstanceService {
      */
     private static void stageConfigFiles(@NonNull Resolved resolved, int instanceId, boolean withdrawing)
             throws IOException {
+        stageConfigFiles(resolved, instanceId, withdrawing, file -> true);
+    }
+
+    /** {@link #stageConfigFiles(Resolved, int, boolean)} of the files {@code which} picks alone. */
+    private static void stageConfigFiles(@NonNull Resolved resolved, int instanceId, boolean withdrawing,
+                                         @NonNull Predicate<Row> which) throws IOException {
         List<Row> files = OwnedFileParts.applicable(resolved.row(),
-            Models.get(InstanceFileModel.class).findByInstanceId(instanceId));
+            Models.get(InstanceFileModel.class).findByInstanceId(instanceId)).stream().filter(which).toList();
         if (files.isEmpty()) {
             return;
         }
-        if (!(resolved.runtime() instanceof FileStagingSupport staging)) {
+        if (!(resolved.runtime() instanceof FileStagingSupport staging) || !staging.stagesFiles()) {
             throw HohenheimViolations.instanceRefusal("files_unsupported", resolved.row(), null);
         }
         List<FileStagingSupport.StagedFile> staged = new ArrayList<>();
         for (Row file : files) {
-            String content = file.get(InstanceFileModel.CONTENT);
             String mode = file.get(InstanceFileModel.MODE);
+            // A generated file is written from what declared it (a certificate's chain and key), never from the row.
+            String rendered = GeneratedInstanceFiles.rendered(file);
+            String content = rendered != null ? rendered
+                : InstanceVariables.substitute(Objects.requireNonNullElse(file.get(InstanceFileModel.CONTENT), ""),
+                    resolved.variables());
             staged.add(new FileStagingSupport.StagedFile(
-                file.get(InstanceFileModel.CONTAINER_PATH),
-                InstanceVariables.substitute(content == null ? "" : content, resolved.variables()),
+                file.get(InstanceFileModel.CONTAINER_PATH), content,
                 mode == null || mode.isBlank() ? "0644" : mode));
         }
         staging.stageFiles(resolved.spec().handle(),
@@ -1346,6 +1356,15 @@ public final class InstanceService {
      * @throws IOException when the container is there but the push fails
      */
     public void restageConfigFiles(int instanceId, boolean withdrawing) throws IOException {
+        restageConfigFiles(instanceId, withdrawing, file -> true);
+    }
+
+    /**
+     * {@link #restageConfigFiles(int, boolean)} of the files {@code which} picks alone: a write that changed only those
+     * (a renewed certificate's two files) leaves every other file of the container as it is.
+     */
+    public void restageConfigFiles(int instanceId, boolean withdrawing, @NonNull Predicate<Row> which)
+            throws IOException {
         Resolved resolved = resolve(instanceId);
         ContainerState state = resolved.liveStatus().state();
         if (state == ContainerState.ABSENT) {
@@ -1359,7 +1378,7 @@ public final class InstanceService {
                 "will be staged at the next deploy");
             return;
         }
-        stageConfigFiles(resolved, instanceId, withdrawing);
+        stageConfigFiles(resolved, instanceId, withdrawing, which);
     }
 
     // -- resolution -----------------------------------------------------------

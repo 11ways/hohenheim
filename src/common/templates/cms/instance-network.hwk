@@ -1,12 +1,16 @@
 {#- Network tab on an app (InstanceNetworkPage): the span choices, what the app received and sent over the span and
     what its sites answered visitors, received and sent per step, where the app sends data, then the app's sites with
     the requests each brought. Every figure is a read of the counted totals, so the page is the same at every load.
-    The app's links to other apps are one read-only line (AppLinks.networkLine), drawn only when it has any. -#}
+    The app's links to other apps are one read-only line (AppLinks.networkLine), drawn only when it has any.
+    For an administrator, the certificates handed to the app (board FO154 screen 7): one line each with its Take back,
+    and the Hand it a certificate dialog in the heading (CertificateHandOvers). -#}
 {% declare title: String %}
 {% declare head: RecordHeadState = null %}
 {% declare view: AppNetworkView %}
 {% declare destinations: AppDestinationsView %}
 {% declare links: String = null %}
+{% declare handOver: InvokeActionState = null %}
+{% declare certificates: List<HandedCertificateView> %}
 {% extend "zenitcms:shell" var:title=title %}
 
 {% block "main" %}
@@ -80,5 +84,39 @@
             {% /if %}
         </pl-card-content>
     </pl-card>
+
+    {% if handOver != null || certificates %}
+    <section data-hh-app-certificates>
+        <pl-section-header>
+            <h2>{{ t("certificates_handed_title", scope: "app_network") }}</h2>
+            {% if handOver != null %}
+            <pl-section-header-actions data-hh-app-certificate-hand-over>
+                {% render "zenitcms:action/invoke" var:action=handOver %}
+            </pl-section-header-actions>
+            {% /if %}
+        </pl-section-header>
+        {% if certificates %}
+        {#- The carrier form every line's Take back submits through by form=, so its gate comes with it. -#}
+        <form id="hh-certificate-actions-form" method="post">
+            {% csrf() %}
+        </form>
+        <pl-list variant="card">
+            {% each certificates as index, handed %}
+            <pl-list-item leading="none" data-hh-app-certificate={% index %}>
+                <pl-list-item-title variant="sentence">{{ t("certificate_handed_for", scope: "app_network") }} {% if handed.target != null %}<a use:Zenit.route={% handed.target %}>{{ handed.name }}</a>{% else %}{{ handed.name }}{% /if %}, {{ t("certificate_handed_files_in", scope: "app_network") }} <span class="font-mono">{{ handed.folder }}</span>. {{ handed.renewal }}</pl-list-item-title>
+                {% if handed.ordering != null || handed.failure != null %}
+                <pl-list-item-meta>{% if handed.ordering != null %}<span data-hh-app-certificate-ordering>{{ handed.ordering }}</span>{% /if %}{% if handed.failure != null %} <pl-badge variant="warning" data-hh-app-certificate-failure>{{ handed.failure }}</pl-badge>{% /if %}</pl-list-item-meta>
+                {% /if %}
+                {% if handed.takeBack != null %}
+                <pl-list-item-trailing>{% render "zenitcms:action/invoke-button" var:action=handed.takeBack var:size="sm" var:variant=ButtonVariant.GHOST var:formId="hh-certificate-actions-form" %}</pl-list-item-trailing>
+                {% /if %}
+            </pl-list-item>
+            {% /each %}
+        </pl-list>
+        {% else %}
+        <p class="text-muted" data-hh-app-certificates-none>{{ t("certificates_handed_none", scope: "app_network") }}</p>
+        {% /if %}
+    </section>
+    {% /if %}
 </section>
 {% /block %}

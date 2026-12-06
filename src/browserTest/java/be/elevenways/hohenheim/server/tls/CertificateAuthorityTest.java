@@ -206,13 +206,13 @@ class CertificateAuthorityTest extends HohenheimHttpTestBase {
     void theSiteOwnerGetsThroughForItsOwnHostname() {
         String owned = "owned." + ZONE;
 
-        Map<String, Integer> declaring = CertificateAuthority.authorize(tenant, List.of(owned));
+        Map<String, CertificateAuthority.Declared> declaring = CertificateAuthority.authorize(tenant, List.of(owned));
         assertThat(declaring)
             .describedAs("the owner is authorized and the declaring domain row is named")
             .containsKey(owned);
         assertThat(declaring.get(owned))
             .describedAs("the declaring row is the tenant's own domain row")
-            .isEqualTo(domainIdOf(owned));
+            .isEqualTo(new CertificateAuthority.Declared(SiteDomainModel.MODEL_ID, domainIdOf(owned)));
 
         // End to end through the service: the gate opens, the order is created and stamped
         // with the requester, and the failure that follows is a HOSTNAME failure -- not an

@@ -323,6 +323,35 @@ final class IncusFileLane {
         });
     }
 
+    /**
+     * Writes every staged file in one session, each missing folder on its way made first, owned as the folder it goes
+     * into, as the Docker lane stages them.
+     */
+    void stage(@NonNull String handle, @NonNull List<FileStagingSupport.StagedFile> staged,
+               @NonNull Map<String, String> ownerLabels) throws IOException {
+        this.requireOurs(handle, ownerLabels, "stage config files into");
+        this.session(handle, sftp -> {
+            for (FileStagingSupport.StagedFile file : staged) {
+                String parent = PosixPaths.parentOf(file.containerPath());
+                makeFolders(sftp, parent);
+                sftp.write(file.containerPath(), new ByteArrayInputStream(
+                    file.content().getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                    ownedAs(sftp, parent, parseMode(file.mode())));
+            }
+            return null;
+        });
+    }
+
+    /** Makes {@code folder} and every missing folder above it, outermost first. */
+    private static void makeFolders(@NonNull IncusSftp sftp, @NonNull String folder) throws IOException {
+        if (folder.isEmpty() || "/".equals(folder) || exists(sftp, folder)) {
+            return;
+        }
+        String parent = PosixPaths.parentOf(folder);
+        makeFolders(sftp, parent);
+        sftp.makeDirectory(folder, ownedAs(sftp, parent, DIRECTORY_MODE));
+    }
+
     void rename(@NonNull String handle, @NonNull String from, @NonNull String to,
                 @NonNull Map<String, String> ownerLabels) throws IOException {
         this.requireOurs(handle, ownerLabels, "rename a file in");

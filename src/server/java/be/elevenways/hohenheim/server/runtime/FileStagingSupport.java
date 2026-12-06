@@ -20,6 +20,14 @@ public interface FileStagingSupport {
                       @NonNull String mode) {}
 
     /**
+     * @return whether this driver's workloads take files before they start at all; a driver answering false is
+     *         refused in words as one without file staging is
+     */
+    default boolean stagesFiles() {
+        return true;
+    }
+
+    /**
      * Write the files into the workload (before its first start, or into a PRESENT
      * container on the materialize-on-change path; Docker: the archive API, so remote
      * daemons work identically). The workload must carry {@code ownerLabels} -- a

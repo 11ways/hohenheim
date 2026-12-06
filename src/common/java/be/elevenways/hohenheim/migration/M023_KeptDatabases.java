@@ -73,9 +73,9 @@ import java.util.List;
  * column (null: its console), so every stored server keeps showing its console; down() drops it before every other.
  * A run of ports held as one claim, and a certificate handed to an app (lane hh-v1, wave V1, 2026-12-06):
  * port_allocations.last_port, one nullable column (null: one port), so every stored claim stays the one port it held;
- * certificate_hand_overs, a new table (an app, a certificate of this server, the name asked, the folder in the app, what
- * a renewal does, when its files were last written), one per app and folder, gone with its app or its certificate.
- * down() drops both first of all.
+ * certificate_hand_overs, a new table (an app, a certificate of this server or none while it is ordered for it, the
+ * name asked, the folder in the app, what a renewal does, when its files were last written, why and when its order or
+ * last renewal failed), one per app and folder, gone with its app or its certificate. down() drops both first of all.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -276,12 +276,13 @@ public final class M023_KeptDatabases extends HohenheimMigration {
             table.addColumn("instance_id", ColumnType.INTEGER,
                 column -> column.nullable(false).references("instances", "id").onDelete(ForeignKeyAction.CASCADE));
             table.addColumn("certificate_id", ColumnType.INTEGER,
-                column -> column.nullable(false).references("certificates", "id").onDelete(ForeignKeyAction.CASCADE));
+                column -> column.nullable(true).references("certificates", "id").onDelete(ForeignKeyAction.CASCADE));
             table.addColumn("name", ColumnType.STRING, column -> column.nullable(false).maxLength(253));
             table.addColumn("folder", ColumnType.STRING, column -> column.nullable(false).maxLength(255));
             table.addColumn("on_renewal", ColumnType.STRING, column -> column.nullable(false).maxLength(16));
             table.addColumn("written_at", ColumnType.DATETIME, column -> column.nullable(true));
             table.addColumn("renewal_error", ColumnType.STRING, column -> column.nullable(true).maxLength(1000));
+            table.addColumn("renewal_failed_at", ColumnType.DATETIME, column -> column.nullable(true));
             table.timestamps();
             table.unique("certificate_hand_overs_folder", List.of("instance_id", "folder"));
         });

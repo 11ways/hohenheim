@@ -6,13 +6,23 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimTemplateIds;
 import be.elevenways.hohenheim.instance.AppNetworkView;
+import be.elevenways.hohenheim.instance.CertificateHandOverOperations;
+import be.elevenways.hohenheim.instance.HandedCertificateView;
+import be.elevenways.hohenheim.model.CertificateHandOverModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.instance.AppLinks;
+import be.elevenways.hohenheim.server.instance.CertificateHandOvers;
 import be.elevenways.plumage.chart.ChartPoint;
 import be.elevenways.plumage.chart.ChartSeries;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.cms.common.action.ActionPlacement;
+import be.elevenways.zenit.cms.common.action.ActionStyle;
+import be.elevenways.zenit.cms.common.action.CmsActionResult;
+import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
+import be.elevenways.zenit.cms.common.action.PanelAction;
+import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.panel.PanelRequest;
 import be.elevenways.zenit.cms.common.resource.RecordTab;
 import be.elevenways.zenit.common.conduit.Conduit;
@@ -31,6 +41,7 @@ import be.elevenways.zenit.traffic.common.TrafficGranularity;
 import be.elevenways.zenit.traffic.common.TrafficMeasure;
 import be.elevenways.zenit.traffic.common.TrafficWindow;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -67,6 +78,38 @@ public final class InstanceNetworkPage implements RecordTab.Rendered<Row> {
             app.get(InstanceModel.ID), HohenheimCapabilities.MANAGE);
     }
 
+    /** The tab's Hand it a certificate; one instance, so the invoke route binds the action this page drew. */
+    private static final PanelAction<Row> HAND_OVER = PanelAction.<Row, CertificateHandOverOperations.HandedOver>places(
+            CertificateHandOverOperations.HAND_OVER, ActionPlacement.ROW,
+            (request, handed) -> CmsActionResult.refreshWithToast(HohenheimMicrocopy.APP_NETWORK.of(
+                handed != null && handed.ordering() ? "certificate_handed_ordering"
+                    : handed != null && handed.written() ? "certificate_handed_written" : "certificate_handed_later")))
+        .confirmation(handOverDialog(null))
+        .dynamicConfirmation(app -> handOverDialog(Microcopy.literal(InstanceModel.nameOf(app))))
+        .build();
+
+    /** Each handed certificate's Take back, drawn per line with its folder as the item. */
+    private static final PanelAction<Row> TAKE_BACK = PanelAction.<Row, Integer>places(
+            CertificateHandOverOperations.TAKE_BACK, ActionPlacement.ROW,
+            (request, removed) -> CmsActionResult.refreshWithToast(
+                HohenheimMicrocopy.APP_NETWORK.of("certificate_taken_back")))
+        .perItem(CertificateHandOverOperations.FOLDER.getName())
+        .build();
+
+    @Override
+    public @NonNull List<PanelAction<Row>> actions() {
+        return List.of(HAND_OVER, TAKE_BACK);
+    }
+
+    /** @return the hand-over dialog, the app's name alone as its subtitle (none before the app is known) */
+    private static @NonNull ConfirmationSpec handOverDialog(@Nullable Microcopy app) {
+        ConfirmationSpec.Builder dialog = ConfirmationSpec.builder()
+            .title(HohenheimMicrocopy.APP_NETWORK.of("certificate_hand_over"))
+            .confirmLabel(HohenheimMicrocopy.APP_NETWORK.of("certificate_hand_over_confirm"))
+            .style(ActionStyle.DEFAULT);
+        return app == null ? dialog.build() : dialog.body(app).build();
+    }
+
     @Override
     public @NonNull ActionResult<?> render(@NonNull PanelRequest request, @NonNull Row app) {
         Conduit conduit = request.conduit();
@@ -81,7 +124,36 @@ public final class InstanceNetworkPage implements RecordTab.Rendered<Row> {
         vars.put("view", view(conduit, read, window));
         vars.put("destinations", AppDestinationsCard.view(read.destinations()));
         vars.put("links", AppLinks.networkLine(app, access));
+        String pageUrl = CmsRoutes.subpage(request.panelSlug(), HohenheimSlugs.INSTANCES, app.get(InstanceModel.ID),
+            this.slug()).toUrl();
+        vars.put("handOver", CmsSupport.tabAction(request, HAND_OVER, HohenheimSlugs.INSTANCES, app, this.slug(),
+            pageUrl));
+        vars.put("certificates", handedCertificates(request, app, pageUrl));
         return new RenderTemplateResult(HohenheimTemplateIds.INSTANCE_NETWORK, vars);
+    }
+
+    /** @return the certificates handed to the app as its Network tab lists them; empty for a reader not offered them */
+    private @NonNull List<HandedCertificateView> handedCertificates(@NonNull PanelRequest request, @NonNull Row app,
+                                                                    @NonNull String pageUrl) {
+        List<HandedCertificateView> lines = new ArrayList<>();
+        if (!HohenheimAccess.isAdmin(request.access())) {
+            return lines;
+        }
+        Conduit conduit = request.conduit();
+        for (Row handOver : CertificateHandOvers.of(app.get(InstanceModel.ID))) {
+            String folder = String.valueOf((Object) handOver.get(CertificateHandOverModel.FOLDER));
+            Integer certificate = handOver.get(CertificateHandOverModel.CERTIFICATE_ID);
+            Microcopy failure = CertificateHandOvers.failure(handOver);
+            Microcopy ordering = CertificateHandOvers.ordering(handOver);
+            lines.add(new HandedCertificateView(String.valueOf((Object) handOver.get(CertificateHandOverModel.NAME)),
+                certificate == null ? null
+                    : CmsRoutes.open(request.panelSlug(), HohenheimSlugs.CERTIFICATES, certificate),
+                folder, CertificateHandOvers.renewal(handOver).sentence().asString(conduit),
+                failure == null ? null : failure.asString(conduit),
+                ordering == null ? null : ordering.asString(conduit),
+                CmsSupport.tabAction(request, TAKE_BACK, HohenheimSlugs.INSTANCES, app, this.slug(), folder, pageUrl)));
+        }
+        return lines;
     }
 
     private static @NonNull AppNetworkView view(@NonNull Conduit conduit, AppNetworkReads.@NonNull Read read,

@@ -72,6 +72,8 @@ public final class HohenheimSystemPurposes {
      * removed once no app here uses it, made this server's own when its link ends.
      */
     public static final @NonNull SystemPurpose GIT_CONNECTION_COPIES = declare("git_connection_copies");
+    /** A certificate handed to an app written into it again after its renewal, and the app restarted or signalled. */
+    public static final @NonNull SystemPurpose CERTIFICATE_HAND_OVER = declare("certificate_hand_over");
 
     private HohenheimSystemPurposes() {
     }

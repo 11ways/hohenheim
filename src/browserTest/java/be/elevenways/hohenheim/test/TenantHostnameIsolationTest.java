@@ -143,7 +143,7 @@ class TenantHostnameIsolationTest extends HohenheimHttpTestBase {
         CertificateAuthority.Requester tenant = CertificateAuthority.Requester.ofSubject(PrincipalRef.account(aliceId));
         assertThat(CertificateAuthority.authorize(tenant, List.of("a." + ZONE)))
             .as("step 5: the order is authorized and attributed to the deciding row")
-            .containsEntry("a." + ZONE, aliceDomainId);
+            .containsEntry("a." + ZONE, new CertificateAuthority.Declared(SiteDomainModel.MODEL_ID, aliceDomainId));
         for (String foreign : List.of("zzz." + ZONE, "**." + ZONE, "b." + ZONE, "a.nobody.test")) {
             assertThatThrownBy(() -> CertificateAuthority.authorize(tenant, List.of(foreign)))
                 .as("step 5: " + foreign + " is refused with the neutral answer, served or not")

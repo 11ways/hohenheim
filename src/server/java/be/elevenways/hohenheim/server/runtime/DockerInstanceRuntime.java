@@ -78,7 +78,7 @@ public final class DockerInstanceRuntime
                    FileStagingSupport, InstallSupport, PreDeploySupport,
                    ConsoleStreamSupport, LinkNetworkSupport, InstanceFileSupport,
                    StatsStreamSupport, ExecSupport, PtySupport, FolderFirstUseSupport, CreatedBindingSupport,
-                   LandingCreateSupport {
+                   LandingCreateSupport, SignalSupport {
 
     private final @NonNull DockerClient docker;
     private final @NonNull WorkloadNetworkPolicy policy;
@@ -706,6 +706,12 @@ public final class DockerInstanceRuntime
                     new java.io.ByteArrayInputStream(entry.content()), entry.owner());
             }
         });
+    }
+
+    @Override
+    public void hangUp(@NonNull String handle, @NonNull Map<String, String> ownerLabels) throws IOException {
+        requireOurs(handle, ownerLabels, "send a signal to");
+        this.docker.signalContainer(handle, "HUP");
     }
 
     /**
@@ -2090,12 +2096,15 @@ public final class DockerInstanceRuntime
         Map<String, Object> bindings = new LinkedHashMap<>();
         requirePublishable(spec);
         for (PortPublication publication : spec.publications()) {
-            String portKey = publication.containerPort() + "/" + publication.protocol();
-            String hostPort = publication.preallocatedPort() != null
-                ? String.valueOf(publication.preallocatedPort()) : "";
-            exposed.put(portKey, Map.of());
-            bindings.put(portKey, List.of(Map.of("HostIp", publication.hostBindAddress(),
-                "HostPort", hostPort)));
+            // A run is one binding per port to the daemon, the same number outside and inside.
+            for (int offset = 0; offset < publication.portCount(); offset++) {
+                String portKey = (publication.containerPort() + offset) + "/" + publication.protocol();
+                String hostPort = publication.preallocatedPort() != null
+                    ? String.valueOf(publication.preallocatedPort() + offset) : "";
+                exposed.put(portKey, Map.of());
+                bindings.put(portKey, List.of(Map.of("HostIp", publication.hostBindAddress(),
+                    "HostPort", hostPort)));
+            }
         }
         if (!exposed.isEmpty()) {
             containerSpec.put("ExposedPorts", exposed);

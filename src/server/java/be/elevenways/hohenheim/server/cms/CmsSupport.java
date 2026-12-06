@@ -372,8 +372,21 @@ public final class CmsSupport {
     public static @Nullable InvokeActionState tabAction(@NonNull PanelRequest request, @NonNull PanelAction<Row> action,
                                                         @NonNull String resourceSlug, @NonNull Row record,
                                                         @NonNull String tabSlug, @NonNull String pageUrl) {
+        return tabAction(request, action, resourceSlug, record, tabSlug, null, pageUrl);
+    }
+
+    /**
+     * {@link #tabAction(PanelRequest, PanelAction, String, Row, String, String)} of an action drawn once per item the
+     * tab lists ({@code PanelAction.OperationBuilder#perItem}), carrying that item.
+     *
+     * @param item the item this copy of the action acts on, null for an action not drawn per item
+     */
+    public static @Nullable InvokeActionState tabAction(@NonNull PanelRequest request, @NonNull PanelAction<Row> action,
+                                                        @NonNull String resourceSlug, @NonNull Row record,
+                                                        @NonNull String tabSlug, @Nullable String item,
+                                                        @NonNull String pageUrl) {
         PanelResource<Row> resource = rowEntry(request.panel(), resourceSlug);
-        for (RowOffer offer : PanelActionOffers.tabOffers(List.of(action), resource, record, tabSlug, null, request,
+        for (RowOffer offer : PanelActionOffers.tabOffers(List.of(action), resource, record, tabSlug, item, request,
                 ReturnPath.of(pageUrl))) {
             if (offer.invoke() != null) {
                 return offer.invoke();

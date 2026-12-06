@@ -35,6 +35,7 @@ import be.elevenways.hohenheim.server.runtime.CreatedBindingSupport;
 import be.elevenways.hohenheim.server.runtime.VolumeSnapshotSupport;
 import be.elevenways.hohenheim.server.runtime.WorkloadAttribution;
 import be.elevenways.hohenheim.server.runtime.WorkloadLiveness;
+import be.elevenways.hohenheim.server.runtime.SignalSupport;
 import be.elevenways.hohenheim.server.util.ArchiveTree;
 import be.elevenways.hohenheim.server.util.Json;
 import be.elevenways.hohenheim.server.util.StreamRead;
@@ -858,7 +859,14 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
 
     private class FakeReleaseRuntime implements InstanceRuntime, LinkNetworkSupport, PreDeploySupport,
             ImageIdentitySupport, FileStagingSupport, InstanceFileSupport, VolumeSnapshotSupport,
-            FolderFirstUseSupport, WorkloadAttribution, CreatedBindingSupport {
+            FolderFirstUseSupport, WorkloadAttribution, CreatedBindingSupport, SignalSupport {
+
+        /** A hang-up is a call the journey counts ({@code hangup:<handle>}); the workload keeps running. */
+        @Override
+        public void hangUp(@NonNull String handle, @NonNull Map<String, String> ownerLabels) throws IOException {
+            require(handle);
+            FakeDockerDaemon.this.calls.add("hangup:" + handle);
+        }
 
         /** The one binding the container was created with: its container port on the host port it asked for. */
         @Override

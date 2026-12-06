@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.cluster;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.BuildHookModel;
+import be.elevenways.hohenheim.model.CertificateHandOverModel;
 import be.elevenways.hohenheim.model.EnvironmentModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
@@ -81,6 +82,12 @@ final class MoveLosses {
                 PreviewDeploymentModel.STATUS_RUNNING))).count();
         if (previews > 0) {
             return words("move_server_keeps_previews", name).withArg("count", previews);
+        }
+        // A certificate handed to it is one of this server's: taken back first, one of the other's is handed there.
+        long handed = Models.get(CertificateHandOverModel.class).find().noCache()
+            .where(CertificateHandOverModel.INSTANCE_ID.eq(appId)).count();
+        if (handed > 0) {
+            return words("move_server_keeps_certificate_hand_overs", name).withArg("count", handed);
         }
         // A device of its server stays with its server: taken back first, the app is given the other's there.
         Microcopy devices = InstanceDevices.heldDevicesLoss(app);

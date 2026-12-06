@@ -156,8 +156,8 @@ channels, projects, protected paths,
 runtime images, hosts with their storage areas, site sign-in providers, sites with their addresses and redirects,
 stacks with their files and services, and the backups, snapshots and database dumps (which say what exists of an
 app's data). Not shared: what the system produces (artifact and build operations, artifact sources, blocked
-addresses, certificates, install media fetches, app logs, port allocations, preview deployments, reconcile findings,
-release operations, released
+addresses, certificates and their hand-overs to apps, install media fetches, app logs, port allocations, preview
+deployments, reconcile findings, release operations, released
 addresses, site outages and sessions, stack deployments, webhook deliveries) and what belongs to the install itself
 (its controller identity, its Spamservice installation, its system users, its people's dev handles under its own dev
 base domain, its linked servers and join codes). A kind
@@ -294,7 +294,8 @@ restart before the home heard one leaves its name in `held_by`, never in "Used o
 A move between servers takes along the app's folders, settings, variables, files, sites, addresses, certificates,
 databases and Git connections. What it does not take along refuses it in words before anything of the app stops,
 naming the thing and what to do (`MoveLosses`): an environment grouping, being made by another record here, schedules,
-build hooks, running previews, and its sites' redirects and protected paths. The backup target of the app and of
+build hooks, running previews, certificates handed to it, and its sites' redirects and protected paths. The backup
+target of the app and of
 each database it takes along travels by its name; the server it goes to refuses at its ticket, still before anything
 stops, when it holds no target of that name. A template link binds to one server's catalog, so it is dropped by
 design and the run's outcome says so ("... runs without one").

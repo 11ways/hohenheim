@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.tls;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.model.CertificateHandOverModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.HohenheimCapabilities;
@@ -10,6 +11,8 @@ import be.elevenways.hohenheim.server.cms.HohenheimPanel;
 import be.elevenways.protoblast.common.util.BlastString;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.Principal;
@@ -41,6 +44,10 @@ import static be.elevenways.hohenheim.RawValues.trimmed;
  * exists (a soft-deleted site owns nothing, exactly as its grants do not survive its
  * delete). This half binds EVERYONE, admins included; there is no legitimate reason to hold
  * a certificate for a name this installation cannot serve.
+ * The one other way an installation serves a name: an administrator handed a certificate for it to an app
+ * ({@link CertificateHandOverModel}), which answers the name itself on its own ports. Such a name is served for an
+ * administrator (and the unattended and stored-administrator lanes that renew it) alone: a person managing sites
+ * learns only the neutral refusal for it, and the order's challenge records are attributed to the hand-over.
  *
  * AUTHORITY -- the caller must hold {@link HohenheimCapabilities#MANAGE} on the site of every
  * row that DECIDES the name ({@link HostnameAuthority.Snapshot#deciding}: the most specific
@@ -259,28 +266,42 @@ public final class CertificateAuthority {
     }
 
     /**
+     * The record that declares a requested name served, the one its generated challenge record is attributed to.
+     *
+     * @param model the declaring record's model: a site's domain row, or a certificate hand-over
+     * @param id    its primary key
+     */
+    public record Declared(@NonNull Identifier model, int id) {
+    }
+
+    /**
      * Decide the whole hostname list, or refuse the first name that fails.
      *
-     * @return every requested name (canonicalized) mapped to the domain row that DECLARES
-     *         it, which is the record a generated challenge is attributed to
+     * @return every requested name (canonicalized) mapped to the record that DECLARES it
      * @throws Refused on the first name the caller may not obtain a certificate for
      */
-    public static @NonNull Map<String, Integer> authorize(@NonNull Requester requester,
-                                                          @NonNull List<String> hostnames) {
+    public static @NonNull Map<String, Declared> authorize(@NonNull Requester requester,
+                                                           @NonNull List<String> hostnames) {
         // AIDEV-NOTE: the covering-rows walk lives in HostnameAuthority.Snapshot -- a tenant
         // DNS write asks the SAME question and two copies of it would be two answers. Only
         // the certificate-specific halves (LE exclusion, TLS passthrough) stay here.
         HostnameAuthority.Snapshot snapshot = HostnameAuthority.Snapshot.load();
 
         boolean admin = requester.isAdmin();
-        Map<String, Integer> declaring = new LinkedHashMap<>();
+        Map<String, Declared> declaring = new LinkedHashMap<>();
 
         for (String raw : hostnames) {
             String hostname = BlastString.lower(trimmed(raw));
             List<Row> covering = snapshot.covering(hostname);
 
             if (covering.isEmpty()) {
-                throw refused(admin, Refusal.NOT_SERVED, hostname);
+                Row handedOver = admin ? Models.get(CertificateHandOverModel.class).findNamed(hostname) : null;
+                if (handedOver == null) {
+                    throw refused(admin, Refusal.NOT_SERVED, hostname);
+                }
+                declaring.put(hostname, new Declared(CertificateHandOverModel.MODEL_ID,
+                    handedOver.get(CertificateHandOverModel.ID)));
+                continue;
             }
             // The AUTHORITY half asks the deciding tier only -- the SAME rows a tenant DNS
             // write is judged on, so the two lanes can never disagree about a name.
@@ -313,7 +334,7 @@ public final class CertificateAuthority {
             }
             // Attributed to the row that ROUTES the name, never to a broader wildcard that
             // happens to be listed first.
-            declaring.put(hostname, deciding.get(0).get(SiteDomainModel.ID));
+            declaring.put(hostname, new Declared(SiteDomainModel.MODEL_ID, deciding.get(0).get(SiteDomainModel.ID)));
         }
 
         return declaring;
