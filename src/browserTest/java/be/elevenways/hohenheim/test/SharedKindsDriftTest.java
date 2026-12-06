@@ -221,9 +221,10 @@ class SharedKindsDriftTest {
         }
         assertThat(secrets).as("the probe reaches the shared kinds' secrets").contains(
             "hohenheim:database_engine.root_password", "hohenheim:database.db_password",
-            "hohenheim:instance_variable.secret_value", "hohenheim:git_provider.access_token");
+            "hohenheim:instance_variable.secret_value", "hohenheim:git_provider.access_token",
+            "hohenheim:vpn_connection.access_token");
         assertThat(problems).as("the split of shared and not shared kinds").isEmpty();
-        assertThat(shared).as("the shared kinds").hasSize(50);
+        assertThat(shared).as("the shared kinds").hasSize(51);
     }
 
     @Test

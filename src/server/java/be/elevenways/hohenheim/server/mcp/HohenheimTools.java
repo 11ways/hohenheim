@@ -111,6 +111,7 @@ public final class HohenheimTools extends McpToolCollection {
         for (McpHostTool tool : HohenheimDnsMoveTools.declared()) this.addTool(tool);
         for (McpHostTool tool : HohenheimAppNetworkTools.declared()) this.addTool(tool);
         for (McpHostTool tool : HohenheimRecordActionTools.declared()) this.addTool(tool);
+        for (McpHostTool tool : HohenheimVpnTools.declared()) this.addTool(tool);
     }
 
     /** @return the collection of every hand-declared tool */

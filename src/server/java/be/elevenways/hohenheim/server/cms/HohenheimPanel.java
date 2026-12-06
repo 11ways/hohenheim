@@ -219,6 +219,8 @@ public final class HohenheimPanel extends Panel {
         // What is this server running: every bundled module's git commit.
         PanelEntry buildInfo = new BuildInfoPage();
         peers.add(buildInfo);
+        // The one VPN connection, an operator's, on every node (board FO154 frame 6).
+        peers.add(new VpnConnectionPage());
         SettingsPage settings = settingsPage(peers);
         if (settings != null) {
             peers.add(settings);
@@ -249,7 +251,7 @@ public final class HohenheimPanel extends Panel {
             activity.slug(), inbox.slug(), deliveries.slug());
         addCluster(peers, cluster("settings", HohenheimSlugs.Cluster.CONFIGURE, "gear", 80), SettingsPage.DEFAULT_SLUG,
             HohenheimSlugs.INSTANCE_TEMPLATES, HohenheimSlugs.RUNTIME_IMAGES, HohenheimSlugs.GIT_PROVIDERS,
-            TaskAdmin.SCHEDULES_SLUG, TaskAdmin.RUNS_SLUG, buildInfo.slug());
+            HohenheimSlugs.VPN, TaskAdmin.SCHEDULES_SLUG, TaskAdmin.RUNS_SLUG, buildInfo.slug());
         return peers;
     }
 

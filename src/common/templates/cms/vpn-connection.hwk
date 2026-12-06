@@ -1,0 +1,35 @@
+{#- The one VPN connection (board FO154 frame 6): the page header and its lead, the refusal while the VPN refuses the
+    token, the save operation's PAGE form (address and token, tested before anything is stored), what the last asking
+    found, the test operation's PAGE form, and the way to the VPN's own panel. Both forms are the framework's
+    (zenitcms:form/page-action), posted through the hosting panel's one invoke route. -#}
+{% declare title: String %}
+{% declare pageLead: Microcopy %}
+{% declare refusal: Microcopy = null %}
+{% declare save: PageFormState = null %}
+{% declare test: PageFormState = null %}
+{% declare lines: List<Microcopy> %}
+{% declare panelUrl: String = "" %}
+{#- True on the Settings cluster's landing, headed by its cluster (CmsClusterDecorator): the page header draws no h1. -#}
+{% declare headedByCluster: Boolean = false %}
+{% extend "zenitcms:shell" var:title=title %}
+
+{% block "main" %}
+<section class="cms-resource-form-page" data-hh-vpn>
+    {% render "zenitcms:page-header" var:title=title var:lead=pageLead %}
+    {% if refusal != null %}
+    <pl-alert variant="destructive" data-hh-vpn-refused><pl-alert-description>{{ refusal }}</pl-alert-description></pl-alert>
+    {% /if %}
+    {% if save != null %}
+    {% render "zenitcms:form/page-action" var:page=save %}
+    {% /if %}
+    {% each lines as line %}
+    <p class="text-muted" data-hh-vpn-line>{{ line }}</p>
+    {% /each %}
+    {% if test != null %}
+    {% render "zenitcms:form/page-action" var:page=test var:inline=true %}
+    {% /if %}
+    {% if panelUrl != "" %}
+    <p class="text-muted" data-hh-vpn-panel>{{ t("vpn_own_panel", scope: "vpn") }} <a href={% panelUrl %} target="_blank" rel="noopener">{{ t("vpn_own_panel_open", scope: "vpn") }}</a></p>
+    {% /if %}
+</section>
+{% /block %}

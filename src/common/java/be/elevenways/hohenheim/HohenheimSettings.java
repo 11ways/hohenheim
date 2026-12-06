@@ -1082,6 +1082,13 @@ public class HohenheimSettings {
         public static final Consumer SPAMSERVICE_PRIVATE_NETWORKS = PrivateNetworkOptIn.consumer(
             HohenheimIds.id("spamservice_private_networks"), "hohenheim.security.spamservice_allow_private_networks");
 
+        /**
+         * Explicit operator opt-in for a VPN management server on a private network: without it the address an
+         * administrator gives reaches the public internet only.
+         */
+        public static final Consumer VPN_PRIVATE_NETWORKS = PrivateNetworkOptIn.consumer(
+            HohenheimIds.id("vpn_private_networks"), "hohenheim.security.vpn_allow_private_networks");
+
     }
 
     // --- Managed processes ---

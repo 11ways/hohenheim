@@ -109,6 +109,8 @@ public final class HohenheimSlugs {
     public static final String NETWORKS = "networks";
     /** The apps on a network of one's own: under its network's Apps tab (NetworkMemberModel). */
     public static final String NETWORK_MEMBERS = "network-members";
+    /** The one VPN connection, a tab under Settings beside Git connections (board FO154 frame 6). */
+    public static final String VPN = "vpn";
 
     private HohenheimSlugs() {
     }

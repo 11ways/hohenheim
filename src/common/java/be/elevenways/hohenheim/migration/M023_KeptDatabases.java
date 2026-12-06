@@ -80,7 +80,12 @@ import java.util.List;
  * A network of one's own (lane hh-net1, wave F4, 2026-12-06): networks (one server's, unique per server and name,
  * gone with its server) and network_members (an app's fixed address and name on one, unique per network and app and
  * per network and address, gone with its network), both shared kinds born here; dns_zones.inside_only marks the one
- * zone answered only on the inside listener, a column false for every stored zone; down() undoes them first.
+ * zone answered only on the inside listener, a column false for every stored zone; down() undoes them right after
+ * the VPN connection.
+ * The one VPN connection (lane hh-v3, wave V3, 2026-12-06): vpn_connections, a new table (the management address, the
+ * access token encrypted, when it was set, when the VPN last answered and how many devices it knew, since when it
+ * refuses the token or does not answer), a shared kind whose generation is born here; down() unbirths it and drops the
+ * table before every other block.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -324,10 +329,26 @@ public final class M023_KeptDatabases extends HohenheimMigration {
         StoredGenerations.birthStep(builder, "hohenheim:network_member");
         builder.alterTable("dns_zones", table -> table.addColumn("inside_only", ColumnType.BOOLEAN,
             column -> column.nullable(false).defaultValue(false)));
+        // The one VPN connection (lane hh-v3, wave V3, 2026-12-06).
+        builder.createTable("vpn_connections", table -> {
+            table.id();
+            table.addColumn("address", ColumnType.STRING, column -> column.nullable(true).maxLength(500));
+            table.addColumn("access_token", ColumnType.TEXT, column -> column.nullable(true));
+            table.addColumn("token_set_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("answered_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("devices", ColumnType.INTEGER, column -> column.nullable(true));
+            table.addColumn("refused_since", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("unanswered_since", ColumnType.DATETIME, column -> column.nullable(true));
+            table.timestamps();
+        });
+        StoredGenerations.birthStep(builder, "hohenheim:vpn_connection");
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // The one VPN connection (lane hh-v3, wave V3, 2026-12-06).
+        StoredGenerations.unbirthStep(builder, "hohenheim:vpn_connection");
+        builder.dropTable("vpn_connections");
         // A network of one's own and its apps, and the zone answered only inside (lane hh-net1, wave F4).
         builder.alterTable("dns_zones", table -> table.dropColumn("inside_only"));
         StoredGenerations.unbirthStep(builder, "hohenheim:network_member");

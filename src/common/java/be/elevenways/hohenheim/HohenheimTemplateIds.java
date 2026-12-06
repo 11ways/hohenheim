@@ -122,6 +122,8 @@ public final class HohenheimTemplateIds {
     public static final Identifier CELL_STATE_WORDS = Identifier.of("hohenheim", "cms/cell/state-words");
     /** A network of one's own's one page (NetworkPage). */
     public static final Identifier NETWORK_PAGE = Identifier.of("hohenheim", "cms/network-page");
+    /** Settings, VPN: the one VPN connection (board FO154 frame 6). */
+    public static final Identifier VPN_CONNECTION = Identifier.of("hohenheim", "cms/vpn-connection");
 
     private HohenheimTemplateIds() {
     }

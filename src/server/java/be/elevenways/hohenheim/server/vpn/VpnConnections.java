@@ -1,0 +1,178 @@
+package be.elevenways.hohenheim.server.vpn;
+
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.model.VpnConnectionModel;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.QueryBuilder;
+import be.elevenways.zenit.common.security.Secret;
+import be.elevenways.zenit.common.validation.Violations;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.net.URI;
+import java.time.Instant;
+import java.util.Objects;
+import java.util.function.Function;
+import java.util.function.UnaryOperator;
+
+/**
+ * THE one home of the stored VPN connection: its save (tested first), its test, the client over it, and what a call
+ * learns about whether the VPN still answers and accepts the token.
+ *
+ * AIDEV-NOTE: a save stores nothing unless NetBird at that address answered and accepted that token, as the spam
+ * service's save does, so a stored row is always a VPN that once answered. The stored token goes only to the address
+ * it was saved for: a new address takes its own token. A call's outcome is written only when it changes the state
+ * (refused, not answering, answering again), so the shared row's generation does not move with every read.
+ *
+ * AIDEV-NOTE: what an exchange observed (answered_at, devices, refused_since, unanswered_since) is written as a column
+ * update of the row as it is now, never a save of the row loaded before an exchange of up to 20 s, and only while the
+ * row still holds the address and token that were asked: a save meanwhile is never undone. Those observed columns
+ * get no activity line, as no person changed anything; never add a write a person causes to that path, which keeps
+ * its operation and its line (save, and every change in the VPN).
+ *
+ * @author Jelle De Loecker
+ * @since 0.10.0
+ */
+public final class VpnConnections {
+
+    private VpnConnections() {
+    }
+
+    private static @NonNull VpnConnectionModel model() {
+        return Models.get(VpnConnectionModel.class);
+    }
+
+    /** @return the stored connection, null while none is set */
+    public static @Nullable Row stored() {
+        return model().findById(VpnConnectionModel.SINGLETON_ID);
+    }
+
+    /** @return the host of an address, the way the answers name the VPN */
+    public static @NonNull String hostOf(@NonNull String address) {
+        String host = URI.create(address).getHost();
+        return host == null ? address : host;
+    }
+
+    /**
+     * Saves the connection after the VPN at {@code address} answered and accepted the token.
+     *
+     * @param token the token given, null to keep the stored one (for the same address only)
+     * @return what the save did
+     * @throws Violations naming the address or the token, or the VPN's own refusal; nothing is stored then
+     */
+    public static @NonNull Microcopy save(@Nullable String address, @Nullable Secret token) {
+        if (address == null || address.isBlank()) {
+            throw Violations.ofField("address", address, HohenheimMicrocopy.VPN.of("vpn_address_required"));
+        }
+        String normalized;
+        try {
+            normalized = NetbirdApi.normalized(address);
+        } catch (NetbirdApi.InsecureAddress clear) {
+            throw Violations.ofField("address", address, HohenheimMicrocopy.VPN.of("vpn_address_not_https"));
+        } catch (IllegalArgumentException wrong) {
+            throw Violations.ofField("address", address, HohenheimMicrocopy.VPN.of("vpn_address_invalid"));
+        }
+        Row row = stored();
+        String stored = row != null && normalized.equals(row.get(VpnConnectionModel.ADDRESS))
+            ? row.get(VpnConnectionModel.ACCESS_TOKEN) : null;
+        String key = token != null ? token.reveal().strip() : stored;
+        if (key == null || key.isBlank()) {
+            throw Violations.ofField("token", null, HohenheimMicrocopy.VPN.of("vpn_token_required"));
+        }
+        int devices;
+        try {
+            devices = new NetbirdApi(normalized, key).devices();
+        } catch (NetbirdApi.Refused refused) {
+            throw Violations.ofForm(refused.words());
+        }
+        row = stored();
+        if (row == null) {
+            row = model().createEmptyRow();
+            row.set(VpnConnectionModel.ID, VpnConnectionModel.SINGLETON_ID);
+        }
+        Instant now = Now.instant();
+        row.set(VpnConnectionModel.ADDRESS, normalized);
+        if (token != null || stored == null) {
+            row.set(VpnConnectionModel.ACCESS_TOKEN, key);
+            row.set(VpnConnectionModel.TOKEN_SET_AT, now);
+        }
+        row.set(VpnConnectionModel.ANSWERED_AT, now);
+        row.set(VpnConnectionModel.DEVICES, devices);
+        row.set(VpnConnectionModel.REFUSED_SINCE, null);
+        row.set(VpnConnectionModel.UNANSWERED_SINCE, null);
+        model().save(row);
+        return HohenheimMicrocopy.VPN.of("vpn_saved").withArg("host", hostOf(normalized)).withArg("devices", devices);
+    }
+
+    /**
+     * Asks the stored VPN how many devices it knows, and keeps what it answered.
+     *
+     * @throws Violations while none is set, or saying why it did not answer
+     */
+    public static @NonNull Microcopy test() {
+        Row asked = requireStored();
+        int devices = call(api -> api.devices());
+        observed(asked, columns -> columns.assign(VpnConnectionModel.ANSWERED_AT, Now.instant())
+            .assign(VpnConnectionModel.DEVICES, devices));
+        return HohenheimMicrocopy.VPN.of("vpn_answered")
+            .withArg("host", hostOf(asked.get(VpnConnectionModel.ADDRESS))).withArg("devices", devices);
+    }
+
+    /**
+     * Runs one exchange with the stored VPN, writing what it learned when that changes the state.
+     *
+     * @throws Violations while none is set, or saying why the VPN did not answer what was asked
+     */
+    public static <R> R call(@NonNull Function<NetbirdApi, R> exchange) {
+        Row asked = requireStored();
+        NetbirdApi api = new NetbirdApi(asked.get(VpnConnectionModel.ADDRESS),
+            asked.get(VpnConnectionModel.ACCESS_TOKEN));
+        try {
+            R answered = exchange.apply(api);
+            if (asked.get(VpnConnectionModel.REFUSED_SINCE) != null
+                    || asked.get(VpnConnectionModel.UNANSWERED_SINCE) != null) {
+                observed(asked, columns -> columns.assign(VpnConnectionModel.REFUSED_SINCE, null)
+                    .assign(VpnConnectionModel.UNANSWERED_SINCE, null));
+            }
+            return answered;
+        } catch (NetbirdApi.Refused refused) {
+            learned(asked, refused.failure());
+            throw Violations.ofForm(refused.words());
+        }
+    }
+
+    /** Writes a refused token or a VPN that stopped answering, once, from when it began. */
+    private static void learned(@NonNull Row asked, NetbirdApi.@NonNull Failure failure) {
+        Instant now = Now.instant();
+        if (failure == NetbirdApi.Failure.TOKEN_REFUSED) {
+            observed(asked, columns -> columns.where(VpnConnectionModel.REFUSED_SINCE.isNull())
+                .assign(VpnConnectionModel.REFUSED_SINCE, now).assign(VpnConnectionModel.UNANSWERED_SINCE, null));
+        } else if (failure == NetbirdApi.Failure.NO_ANSWER) {
+            observed(asked, columns -> columns.where(VpnConnectionModel.UNANSWERED_SINCE.isNull())
+                .assign(VpnConnectionModel.UNANSWERED_SINCE, now));
+        }
+    }
+
+    /** Updates these observed columns of the row as it is now, while it still holds the connection that was asked. */
+    private static void observed(@NonNull Row asked, @NonNull UnaryOperator<QueryBuilder<Row>> columns) {
+        Row now = stored();
+        if (now == null || !Objects.equals(now.get(VpnConnectionModel.ADDRESS), asked.get(VpnConnectionModel.ADDRESS))
+                || !Objects.equals(now.get(VpnConnectionModel.ACCESS_TOKEN),
+                    asked.get(VpnConnectionModel.ACCESS_TOKEN))) {
+            return;
+        }
+        columns.apply(model().find().where(VpnConnectionModel.ID.eq(VpnConnectionModel.SINGLETON_ID))).updateAll();
+    }
+
+    private static @NonNull Row requireStored() {
+        Row row = stored();
+        if (row == null || row.get(VpnConnectionModel.ADDRESS) == null
+                || row.get(VpnConnectionModel.ACCESS_TOKEN) == null) {
+            throw Violations.ofForm(HohenheimMicrocopy.VPN.of("vpn_not_set"));
+        }
+        return row;
+    }
+}
