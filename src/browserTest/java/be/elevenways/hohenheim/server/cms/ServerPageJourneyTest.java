@@ -125,11 +125,11 @@ class ServerPageJourneyTest extends HohenheimHttpTestBase {
 
             // 2a. The header says since when it runs; the figures now are the last minute's: one core of four busy,
             //     memory in use of its total, and its bytes a second in and out.
-            assertThat(busyPage).as("step 2a: running since its boot, a day ago, its day in digits day first (board"
-                + " FO158 screen 2)").containsPattern("running since \\d{2}/\\d{2}/\\d{4}, 1 day");
+            assertThat(busyPage).as("step 2a: running since its boot, a day ago, its day in digits year first (board"
+                + " FO158 screen 2)").containsPattern("running since \\d{4}-\\d{2}-\\d{2}, 1 day");
             assertThat(texts(busyPage, "data-hh-traffic-span[^>]*>(.*?)</span>")).as("step 2a: the span in digits")
                 .singleElement().asString()
-                .matches("\\d{2}/\\d{2}/\\d{4} \\d{2}:\\d{2} to \\d{2}/\\d{2}/\\d{4} \\d{2}:\\d{2}");
+                .matches("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} to \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}");
             assertThat(nowText(busyPage, "processor")).as("step 2a: one core of four").isEqualTo("25%");
             assertThat(busyPage).as("step 2a: of its cores").contains("of 4 cores");
             assertThat(nowText(busyPage, "memory")).as("step 2a: memory in use").isEqualTo(size(usage.usedBytes()));
