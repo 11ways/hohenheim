@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.cms.ServerScreenLinks;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.KeyedRegistry;
@@ -23,6 +24,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
 
 /**
  * THE home of what a server's own screen shows: the operator's choice ({@link HostModel#SCREEN}, spelled by
@@ -30,11 +32,12 @@ import java.util.Objects;
  * the heartbeat), an outside address asked every minute from the server itself, and the helper's
  * {@code screen-show} arm that makes the screen show what is chosen.
  *
- * AIDEV-NOTE: the choice is the DESIRED state, never what shows: a choice whose programs are missing is kept and shown
- * once they are installed (the minute's task applies it again after a fresh read), and the read says what shows. A
- * page's address (a screen link's, a credential) reaches the helper only on its stdin and only when chosen; an apply
- * after that gives none and the helper opens the one it keeps. Nothing here mints or ends a link
- * (ServerScreenActions does, an account being needed for it).
+ * AIDEV-NOTE: the choice is the DESIRED state, never what shows: a choice whose programs are missing, or made while an
+ * app has the screen's card whole ({@link HostDevices#screenTaken}), is kept and shown once it can be (the minute's
+ * task applies it again after a fresh read), and the read says what shows. While an app has the card no helper arm
+ * that shows or asks is called at all. A page's address (a screen link's, a credential) is made only in {@link #apply},
+ * where it reaches the helper on its stdin at once (ServerScreenLinks); an apply while its link lives gives none and
+ * the helper opens the one it keeps.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -55,6 +58,9 @@ public final class ServerScreens {
     static final String READ_KEY = "screen";
     static final String ASK_KEY = "screen_ask";
     static final String APPLY_KEY = "screen_apply";
+
+    /** The key of who chose what the screen shows: the account a later apply makes the page's link as. */
+    static final String CHOSEN_KEY = "screen_chosen";
 
     /** How long one apply may take: the unit's start asks Hohenheim first, up to 20 seconds, then starts a browser. */
     private static final long SHOW_SECONDS = 90;
@@ -169,8 +175,43 @@ public final class ServerScreens {
      *
      * @param at      when it was tried
      * @param refused the helper's words when it was refused, null when it was done
+     * @param unmade  why no page's link could be made for it, the helper not asked; null when none was needed or made
      */
-    public record Applied(@Nullable Instant at, @Nullable String refused) {
+    public record Applied(@Nullable Instant at, @Nullable String refused, @Nullable Unmade unmade) {
+    }
+
+    /** Why a page's link could not be made where a choice of a page was applied: one vocabulary, each with words. */
+    public enum Unmade {
+
+        /** Hohenheim knows no address it is reached at: no main address set, and no request to take one from. */
+        NO_BASE,
+
+        /** The account that chose the page is gone, or may no longer make the controller's links. */
+        NO_ACCOUNT;
+
+        /** @return the stored token */
+        public @NonNull String token() {
+            return this.name().toLowerCase(Locale.ROOT);
+        }
+
+        /** @return the member a token names, null for none or one this build does not know */
+        static @Nullable Unmade ofToken(@Nullable Object token) {
+            for (Unmade unmade : values()) {
+                if (unmade.token().equals(token)) {
+                    return unmade;
+                }
+            }
+            return null;
+        }
+
+        /** @return why, the server named */
+        public @NonNull Microcopy words(@NonNull String server) {
+            return switch (this) {
+                case NO_BASE -> HohenheimMicrocopy.VIOLATIONS.of("screen_no_base").withArg("server", server);
+                case NO_ACCOUNT -> HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_no_chooser")
+                    .withArg("server", server);
+            };
+        }
     }
 
     // -- the choice ----------------------------------------------------------------------------------------------------
@@ -219,13 +260,31 @@ public final class ServerScreens {
         return null;
     }
 
-    /** Stores the choice on the server's row. */
-    public static void store(@NonNull Row server, @NonNull Chosen chosen) {
+    /**
+     * Stores the choice on the server's row, with the account that chose it.
+     *
+     * @param by the account a later apply makes a page's link as, null for a chooser that is no account
+     */
+    public static void store(@NonNull Row server, @NonNull Chosen chosen, @Nullable UUID by) {
         Row fresh = Objects.requireNonNull(Models.get(HostModel.class).findById(server.get(HostModel.ID)),
             "a server chosen for is stored");
         fresh.set(HostModel.SCREEN, chosen.spelled());
+        Map<String, Object> kept = new LinkedHashMap<>();
+        kept.put("by", by == null ? null : by.toString());
+        HostPreflight.recordKeyed(fresh, Map.of(CHOSEN_KEY, kept), Now.instant());
         Models.get(HostModel.class).save(fresh);
         server.set(HostModel.SCREEN, chosen.spelled());
+        server.set(HostModel.CAPABILITIES, fresh.get(HostModel.CAPABILITIES));
+    }
+
+    /** @return the account that chose what the server's screen shows, null when none was kept */
+    public static @Nullable UUID chosenBy(@NonNull Row server) {
+        Map<?, ?> kept = stored(server, CHOSEN_KEY);
+        try {
+            return kept != null && kept.get("by") instanceof String by ? UUID.fromString(by) : null;
+        } catch (IllegalArgumentException unreadable) {
+            return null;
+        }
     }
 
     // -- the helper's read ---------------------------------------------------------------------------------------------
@@ -309,37 +368,58 @@ public final class ServerScreens {
         return kept;
     }
 
-    // -- applying the choice -------------------------------------------------------------------------------------------
-
     /**
-     * Makes the server's screen show what is chosen through its helper, then reads it again.
+     * Makes the server's screen show what is chosen through its helper, then reads it again; a page's link is made
+     * first where none lives (ServerScreenLinks), its address the helper's alone. Nothing is asked of the helper while
+     * an app has the screen's card.
      *
-     * @param address the screen's page address, given only when a link was made for it now; null keeps the one the
-     *                helper holds
-     * @return the helper's words when it refused, null when the screen shows it now
+     * @return why it does not show it: the helper's words, or why no page's link could be made; null when it shows it
+     *         now, or while an app has the card
      */
-    public static @Nullable String apply(@NonNull Row server, @Nullable String address) {
+    public static @Nullable Microcopy apply(@NonNull Row server) {
+        if (HostDevices.screenTaken(server)) {
+            return null;
+        }
+        String name = ServerPrograms.nameOf(server);
         ScreenShows.Helper helper = chosen(server).shows().helper();
+        ServerScreenLinks.Made made = helper == ScreenShows.Helper.PAGE && !ServerScreenLinks.live(server)
+            ? ServerScreenLinks.make(server) : null;
+        if (made != null && made.unmade() != null) {
+            keepApplied(server, null, made.unmade());
+            return made.unmade().words(name);
+        }
+        String address = made == null ? null : made.address();
         HostShell shell = HostShell.forHost(server);
         HostShell.Result result = shell.runGiving(PrivilegedHelper.throughHelper(shell,
             PrivilegedHelper.Verb.SCREEN_SHOW, helper.word()), address == null ? "" : address + "\n", SHOW_SECONDS);
         String refused = result.ok() ? null : lastWords(result.text());
+        if (refused != null && made != null) {
+            // The helper did not take the fresh address: its link ends, so the next apply makes and gives another.
+            ServerScreenLinks.end(server, Objects.requireNonNull(made.maker()));
+        }
+        keepApplied(server, refused, null);
+        observe(server);
+        return refused == null ? null : Microcopy.literal(refused);
+    }
+
+    private static void keepApplied(@NonNull Row server, @Nullable String refused, @Nullable Unmade unmade) {
         Row fresh = Models.get(HostModel.class).findById(server.get(HostModel.ID));
         if (fresh != null) {
             Map<String, Object> kept = new LinkedHashMap<>();
             kept.put("refused", refused);
+            kept.put("unmade", unmade == null ? null : unmade.token());
             HostPreflight.recordKeyed(fresh, Map.of(APPLY_KEY, kept), Now.instant());
             Models.get(HostModel.class).save(fresh);
+            server.set(HostModel.CAPABILITIES, fresh.get(HostModel.CAPABILITIES));
         }
-        observe(server);
-        return refused;
     }
 
     /** @return the last apply of the server's choice, its time null when it was never applied */
     public static @NonNull Applied appliedOf(@NonNull Row server) {
         Map<?, ?> kept = stored(server, APPLY_KEY);
         return new Applied(HostPreflight.factMeasuredAt(server, APPLY_KEY),
-            kept == null || !(kept.get("refused") instanceof String refused) ? null : refused);
+            kept == null || !(kept.get("refused") instanceof String refused) ? null : refused,
+            kept == null ? null : Unmade.ofToken(kept.get("unmade")));
     }
 
     /** @return a helper's answer as an operator reads it: its last line, without the helper's own prefix */
@@ -355,14 +435,15 @@ public final class ServerScreens {
 
     /**
      * Applies each server's choice again where its screen does not show it, once a read newer than the last try says
-     * so (after a restart of the server, or once a missing program was installed and the heartbeat read it again).
+     * so (after a restart of the server, once a missing program was installed and the heartbeat read it again, or once
+     * an app gave the screen's card back); a server whose card an app has is passed over, read from its row alone.
      *
      * @return how many servers were applied to
      */
     public static int applyWhereNotShown() {
         int applied = 0;
         for (Row server : Models.get(HostModel.class).find().all()) {
-            if (server.get(HostModel.QUARANTINED_AT) != null) {
+            if (server.get(HostModel.QUARANTINED_AT) != null || HostDevices.screenTaken(server)) {
                 continue;
             }
             Read read = readOf(server);
@@ -374,7 +455,7 @@ public final class ServerScreens {
             if (tried != null && (read.readAt() == null || !read.readAt().isAfter(tried))) {
                 continue;
             }
-            apply(server, null);
+            apply(server);
             applied++;
         }
         return applied;
@@ -403,12 +484,13 @@ public final class ServerScreens {
      * Asks the server's chosen outside address now, from the server itself, and keeps what it answered; a page that
      * stopped answering while the browser showed it has the screen's page shown again.
      *
-     * @return whether an address was asked: false where none is chosen
+     * @return whether an address was asked: false where none is chosen, or while an app has the screen's card (its
+     *         screen shows no page then, and nothing is asked of the server for it)
      */
     public static boolean askNow(@NonNull Row server) {
         Chosen chosen = chosen(server);
         String address = chosen.shows().helper() == ScreenShows.Helper.PAGE ? addressOf(chosen) : null;
-        if (address == null) {
+        if (address == null || HostDevices.screenTaken(server)) {
             return false;
         }
         Asked before = askedOf(server);
@@ -426,7 +508,7 @@ public final class ServerScreens {
             Models.get(HostModel.class).save(fresh);
             server.set(HostModel.CAPABILITIES, fresh.get(HostModel.CAPABILITIES));
             if (before.answer() == Answer.PAGE && answer != Answer.PAGE && address.equals(before.address())) {
-                apply(fresh, null);
+                apply(fresh);
             }
         }
         return true;
@@ -479,16 +561,20 @@ public final class ServerScreens {
     // -- words -----------------------------------------------------------------------------------------------------
 
     /**
+     * Why the server's screen cannot be chosen now.
+     *
+     * @param taken whether an app has the screen's card now ({@link HostDevices#screenTakenBy}): the read then sees no
+     *              display, which is the app's, so the choice is kept for when the card is the server's again
      * @return why the server's screen cannot be chosen for now, in words, null when it can: no display connected (as
      *         its helper last read it) or a helper older than the screen's arms
      */
-    public static @Nullable Microcopy notChoosable(@NonNull Row server) {
+    public static @Nullable Microcopy notChoosable(@NonNull Row server, boolean taken) {
         Microcopy older = PrivilegedHelperCheck.verbRefusal(server, PrivilegedHelper.Verb.SCREEN_SHOW);
         if (older != null) {
             return older;
         }
         Read read = readOf(server);
-        return read != null && read.connected() == null
+        return !taken && read != null && read.connected() == null
             ? HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_no_display").withArg("server", ServerPrograms.nameOf(server))
             : null;
     }
@@ -502,7 +588,8 @@ public final class ServerScreens {
 
     /**
      * The read lines of servers' screens: one per server whose helper read its screen, saying its display and what it
-     * shows, or that none is connected; one query.
+     * shows, that an app has its card (and what shows once it is the server's again), that none is connected, or why
+     * a page chosen cannot be opened; one query, two more where any app has a screen's card.
      */
     public static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
                                                                             @NonNull AccessContext access) {
@@ -517,7 +604,9 @@ public final class ServerScreens {
         if (ids.isEmpty()) {
             return lines;
         }
-        for (Row server : Models.get(HostModel.class).find().where(HostModel.ID.in(ids)).all()) {
+        List<Row> servers = Models.get(HostModel.class).find().where(HostModel.ID.in(ids)).all();
+        Map<Integer, List<String>> takenBy = HostDevices.screenTakenBy(servers);
+        for (Row server : servers) {
             Read read = readOf(server);
             if (read == null) {
                 continue;
@@ -525,11 +614,20 @@ public final class ServerScreens {
             String name = ServerPrograms.nameOf(server);
             Display display = read.connected();
             Chosen chosen = chosen(server);
-            Microcopy line = display == null
-                ? HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_no_display").withArg("server", name)
-                : HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_read_line").withArg("display", display.words())
+            List<String> apps = takenBy.getOrDefault(server.get(HostModel.ID), List.of());
+            boolean showing = read.showing(chosen.shows().helper());
+            Unmade unmade = showing ? null : appliedOf(server).unmade();
+            Microcopy line = !apps.isEmpty()
+                ? HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_read_held").withArg("server", name)
+                    .withArg("app", Microcopy.list(apps.stream().map(Microcopy::literal).toList()))
                     .withArg("shows", chosen.words(name))
-                    .withArg("showing", read.showing(chosen.shows().helper()) ? "yes" : "no");
+                : display == null
+                ? HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_no_display").withArg("server", name)
+                : unmade != null
+                ? HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_read_unmade").withArg("display", display.words())
+                    .withArg("shows", chosen.words(name)).withArg("why", unmade.words(name))
+                : HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_read_line").withArg("display", display.words())
+                    .withArg("shows", chosen.words(name)).withArg("showing", showing ? "yes" : "no");
             lines.put(String.valueOf((Object) server.get(HostModel.ID)),
                 List.of(new RecordReadLines.Line(READ_LINE, access.text(line))));
         }

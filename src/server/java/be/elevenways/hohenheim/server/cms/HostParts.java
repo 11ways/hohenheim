@@ -207,7 +207,7 @@ public final class HostParts {
             .availability(Availability.batch((servers, access) -> DeleteImpact.hostsInUse(servers))).handle(call -> {
             IncusTrust.releaseAfterRemoval(call.subject());
             // The server's screen link goes with it: a page still open on it stops at once.
-            ServerScreenActions.end(call.subject(), call.subjectAccess());
+            ServerScreenLinks.end(call.subject(), call.subjectAccess());
             Models.get(HostModel.class).delete(call.subject());
             HostOptions.refresh();
             return 1;

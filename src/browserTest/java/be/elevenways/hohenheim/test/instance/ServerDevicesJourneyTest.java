@@ -10,7 +10,7 @@ import be.elevenways.hohenheim.model.InstanceDeviceModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.cms.HostParts;
-import be.elevenways.hohenheim.server.cms.ServerScreenActions;
+import be.elevenways.hohenheim.server.cms.ServerScreenLinks;
 import be.elevenways.hohenheim.server.cms.ServerScreenPages;
 import be.elevenways.hohenheim.server.cms.TrafficTvLinkLevel;
 import be.elevenways.hohenheim.server.host.HostDevices;
@@ -19,6 +19,7 @@ import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.ProgramUses;
+import be.elevenways.hohenheim.server.host.ScreenShows;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.host.ServerRestart;
 import be.elevenways.hohenheim.server.host.ServerScreens;
@@ -28,6 +29,7 @@ import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.runtime.LandingSupport;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
+import be.elevenways.hohenheim.server.task.ShowServerScreens;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
@@ -50,10 +52,13 @@ import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.task.DefaultTaskContext;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
+import be.elevenways.zenit.server.setting.ServerSettings;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import com.microsoft.playwright.BrowserContext;
+import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Route;
 import com.microsoft.playwright.options.WaitForSelectorState;
@@ -88,7 +93,8 @@ import static org.assertj.core.api.Assertions.catchThrowableOfType;
  * devices, the Add a device dialog, the app's Devices tab, the move that meets a held device) are drawn in the
  * journey's own browser at the board's width and kept as screenshots under build/. The real daemon's half is
  * IncusServerDevicesLiveTest. A server's own screen (board screens 6 and 7) is the third journey: what it shows chosen
- * by tool, its page opened signed out through its screen link and drawn in place, and its words on the glass.
+ * by tool, its page opened signed out through its screen link and drawn in place, its words on the glass, its tab in
+ * the strip, and its card's row and tab while an app holds the card.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -775,6 +781,7 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
         List<Integer> apps = new ArrayList<>();
         List<Integer> servers = new ArrayList<>();
         BrowserContext signedOut = null;
+        String mainUrlBefore = ServerSettings.VALUES.getValue(ServerSettings.Network.MAIN_URL);
         try (FakeIncusSocket daemon = FakeIncusSocket.start()) {
             daemon.daemon.resources = lambikResources();
             int lambikId = socketHost(daemon, "screen");
@@ -947,16 +954,120 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
                 .endsWith("/admin/hosts/" + lambikId + "/page/screen");
             page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/screen-devices-row.png"))
                 .setFullPage(true));
+
+            // 10. The Screen tab stands in Lambik's strip; a server whose screen was never read has none, and its
+            //     route is the ordinary not-found.
+            assertThat(page.locator("[data-cms-record-tabs] a[href$='/admin/hosts/" + lambikId + "/page/screen']")
+                .count()).as("step 10: in Lambik's strip").isEqualTo(1);
+            int unreadId = socketHost(daemon, "screen-unread");
+            servers.add(unreadId);
+            assertThat(adminGet("/admin/hosts/" + unreadId + "/page/overview").body()).as("step 10: never read")
+                .doesNotContain("/admin/hosts/" + unreadId + "/page/screen");
+            assertThat(adminGet("/admin/hosts/" + unreadId + "/page/screen").statusCode()).as("step 10: no route")
+                .isEqualTo(404);
+
+            // 11. No display connected: the tab still shows, and says so in place of the choice.
+            lambik.display = false;
+            ServerScreens.observe(server(lambikId));
+            navigateToApp("/admin/hosts/" + lambikId + "/page/screen");
+            waitForHydration();
+            assertThat(page.locator("[data-hh-screen-waits]").textContent()).as("step 11: no display")
+                .contains("No display is connected to " + name + ": its own screen has nothing to show on");
+            assertThat(page.locator("[data-hh-screen-choose]").count()).as("step 11: no choice").isZero();
+
+            // 12. The card given whole to the machine, Lambik restarted, its read seeing no display (as on the real
+            //     Lambik): the card's row says, in the board's honest state, that the screen is dark between the
+            //     machine's runs, and still links to the Screen tab; Lambik's read says who holds the card; the tab
+            //     leads with the machine holding the card and offers the choice behind a Save.
+            InstanceDevices devices = new InstanceDevices();
+            devices.give(winId, DeviceType.GPU, "gpu", "pci:0000:01:00.0");
+            lambik.restart();
+            observe(lambikId);
+            assertThat(admin.call("read", Map.of("codes", List.of(code))).text()).as("step 12: Lambik's read")
+                .contains("screen: The graphics card is held by " + PREFIX + "screen-win: the screen is its monitor."
+                    + " Chosen for when the card is " + name + "'s again: its console")
+                .doesNotContain("No display is connected");
+            navigateToApp("/admin/hosts/" + lambikId + "/page/overview");
+            waitForHydration();
+            assertThat(page.locator(".hh-devices pl-table-row:has-text('Radeon Pro 5700 XT')").first().textContent())
+                .as("step 12: the row, held").contains(PREFIX + "screen-win. " + name + "'s screen is dark between"
+                    + " its runs: " + name + " has not tried this card");
+            assertThat(page.locator("[data-device-screen]").getAttribute("href")).as("step 12: still its link")
+                .endsWith("/admin/hosts/" + lambikId + "/page/screen");
+            page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/screen-devices-row-held.png"))
+                .setFullPage(true));
+            navigateToApp("/admin/hosts/" + lambikId + "/page/screen");
+            waitForHydration();
+            assertThat(page.locator("[data-hh-screen-now]").textContent().strip()).as("step 12: the tab's lead")
+                .isEqualTo(PREFIX + "screen-win holds the graphics card: this screen is its monitor now, and dark"
+                    + " while it does not run. What is chosen here, its console, shows only once the card is " + name
+                    + "'s again.");
+            assertThat(page.locator("[data-hh-screen-waits]").count()).as("step 12: the app's, no refusal").isZero();
+            String save = "[data-hh-screen-choose] [data-cms-page-action-submit]";
+            assertThat(page.locator(save).textContent().strip()).as("step 12: the button saves").isEqualTo("Save");
+            page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/screen-choice-held.png"))
+                .setFullPage(true));
+
+            // 13. Traffic, a page, saved through the tab while held: kept, said so, no link made and nothing of any
+            //     kind asked of Lambik's helper; the minute's task while held asks nothing either.
+            lambik.calls.clear();
+            page.locator("[data-hh-screen-choose]").getByText("Traffic, live",
+                new Locator.GetByTextOptions().setExact(true)).click();
+            page.locator(save).click();
+            String toast = "pl-toast[data-flash-toast][open]";
+            page.waitForSelector(toast, new Page.WaitForSelectorOptions().setTimeout(15_000));
+            assertThat(page.locator(toast).textContent()).as("step 13: the toast")
+                .contains("Kept: " + name + "'s screen shows Traffic of every site once the graphics card is " + name
+                    + "'s again. Nothing changes on the screen now.");
+            assertThat(ServerScreens.chosen(server(lambikId)).shows().helper()).as("step 13: stored, a page")
+                .isEqualTo(ScreenShows.Helper.PAGE);
+            assertThat(ServerScreens.chosenBy(server(lambikId))).as("step 13: with who chose it").isNotNull();
+            assertThat(screenLinks(lambikId)).as("step 13: no link made at the save").isZero();
+            ShowServerScreens minute = new ShowServerScreens();
+            minute.executor(new DefaultTaskContext(minute));
+            assertThat(lambik.calls).as("step 13: no helper call of any kind while held").isEmpty();
+            assertThat(screenLinks(lambikId)).as("step 13: still none").isZero();
+
+            // 14. The card given back, Lambik restarted on its own driver, its display read again. With no address
+            //     Hohenheim is set to be reached at, the minute's task makes no link and the read says why; once one
+            //     is set, the task makes a live link and gives the helper its address, and the page opens.
+            devices.detach(winId, "gpu");
+            lambik.drivers.put("0000:01:00.0", "amdgpu");
+            lambik.drivers.put("0000:01:00.1", "snd_hda_intel");
+            lambik.restart();
+            lambik.display = true;
+            observe(lambikId);
+            ServerScreens.observe(server(lambikId));
+            lambik.calls.clear();
+            minute.executor(new DefaultTaskContext(minute));
+            assertThat(shown(lambik)).as("step 14: no base, the helper not asked").isEmpty();
+            assertThat(admin.call("read", Map.of("codes", List.of(code))).text()).as("step 14: the read says why")
+                .contains("screen: Built-in display, 5120 x 2880. Chosen: Traffic of every site; it does not show it: "
+                    + name + "'s screen cannot open a page: Hohenheim does not know the address it is reached at.");
+            ServerSettings.VALUES.setValue(ServerSettings.Network.MAIN_URL, baseUrl());
+            ServerScreens.observe(server(lambikId));
+            lambik.calls.clear();
+            lambik.given.clear();
+            minute.executor(new DefaultTaskContext(minute));
+            assertThat(shown(lambik)).as("step 14: the page, shown once").containsExactly("screen-show page");
+            Matcher released = Pattern.compile("^https?://[^\\s]+/screen/(znsl_[A-Za-z0-9_-]+)\\n$")
+                .matcher(lambik.given.getFirst());
+            assertThat(released.find()).as("step 14: a fresh address on stdin: " + lambik.given).isTrue();
+            assertThat(screenLinks(lambikId)).as("step 14: one link, live").isEqualTo(1);
+            assertThat(httpGet("/screen/" + released.group(1), null).statusCode()).as("step 14: its page opens")
+                .isEqualTo(200);
         } finally {
             if (signedOut != null) {
                 signedOut.close();
             }
             HostShell.SHELLS.restoreInstalled(shellsBefore);
+            ServerSettings.VALUES.setValue(ServerSettings.Network.MAIN_URL, mainUrlBefore);
             for (int app : apps) {
+                rows(app).forEach(row -> HardDeletes.row(Models.get(InstanceDeviceModel.class), row));
                 HardDeletes.byId(Models.get(InstanceModel.class), app);
             }
             for (int server : servers) {
-                ServerScreenActions.end(server(server), operator);
+                ServerScreenLinks.end(server(server), operator);
                 HardDeletes.byId(Models.get(HostModel.class), server);
             }
         }

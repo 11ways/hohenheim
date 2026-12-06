@@ -14,7 +14,7 @@ control CREATE%20name at=0 kind=zenitforms:control/string input=text required=tr
 control CREATE%20kind at=1 kind=zenitforms:form/select input=text required=false readonly=false options=webhook,mail binding=searchable:false,clearable:true,presentation:DEFAULT
 control CREATE%20format at=2 kind=zenitforms:form/select input=select required=false readonly=false options=slack,discord,generic binding=searchable:false,clearable:true,presentation:DEFAULT
 control CREATE%20url at=3 kind=zenitforms:control/string input=secret required=false readonly=false options= binding=
-control CREATE%20events at=4 kind=zenitforms:form/array input=text required=false readonly=false options=cert_renewal_failed,cert_expiring,deploy_failed,backup_failed,process_crash_loop,instance_crash_loop,stack_health,host_unreachable,auto_ban_budget_exhausted,spamservice_outage,spamservice_recovered,proxy_listener_down,workload_isolation,dns_secondary_stale,dns_delegation_broken,database_move_leftover,folder_move_leftover,app_move_addresses,data_integrity,site_down,site_recovered,linked_server_down,linked_server_recovered,linked_server_restored,site_files_leftover,storage_degraded,storage_recovered,drive_failing,drive_recovered,disk_full,disk_room,storage_vanished,drive_vanished binding=min:0,max:-1,tags:false,closed:true
+control CREATE%20events at=4 kind=zenitforms:form/array input=text required=false readonly=false options=cert_renewal_failed,cert_expiring,deploy_failed,backup_failed,process_crash_loop,instance_crash_loop,stack_health,host_unreachable,auto_ban_budget_exhausted,spamservice_outage,spamservice_recovered,proxy_listener_down,workload_isolation,dns_secondary_stale,dns_delegation_broken,database_move_leftover,folder_move_leftover,app_move_addresses,data_integrity,site_down,site_recovered,linked_server_down,linked_server_recovered,linked_server_restored,site_files_leftover,storage_degraded,storage_recovered,drive_failing,drive_recovered,disk_full,disk_room,storage_vanished,drive_vanished,memory_short,memory_room,processor_busy,processor_calm,too_hot,cooled binding=min:0,max:-1,tags:false,closed:true
 
 case admin.notifications.tenant admin notifications tenant v2
 admission - verdict=zenit:forbidden
@@ -38,8 +38,8 @@ tab access at=2 landing=false view=false
 control CREATE%20name at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20kind at=1 kind=zenitforms:form/select input=select required=false readonly=false options=zenit:storage_local_folder,zenit:storage_sftp,zenit:storage_s3 binding=searchable:false,clearable:true,presentation:SEGMENTS
 control CREATE%20settings at=2 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:kind,sibling:kind,variants:zenit:storage_local_folder%252Czenit:storage_sftp%252Czenit:storage_s3
-control CREATE%20shared at=3 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
-control CREATE%20private_addresses_allowed at=4 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20shared at=3 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
+control CREATE%20private_addresses_allowed at=4 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control CREATE%20settings[zenit:storage_local_folder]/settings.folder at=0 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
 control CREATE%20settings[zenit:storage_sftp]/settings.host at=0 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
 control CREATE%20settings[zenit:storage_sftp]/settings.port at=1 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
@@ -55,7 +55,7 @@ control CREATE%20settings[zenit:storage_s3]/settings.bucket at=2 kind=zenitforms
 control CREATE%20settings[zenit:storage_s3]/settings.prefix at=3 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[zenit:storage_s3]/settings.access_key at=4 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
 control CREATE%20settings[zenit:storage_s3]/settings.secret_key at=5 kind=zenitforms:control/string input=secret required=true readonly=false options= binding=
-control CREATE%20settings[zenit:storage_s3]/settings.path_style at=6 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20settings[zenit:storage_s3]/settings.path_style at=6 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control CREATE%20settings[zenit:storage_s3]/settings.part_mib at=7 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[zenit:storage_s3]/settings.page at=8 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 
@@ -112,12 +112,12 @@ control CREATE%20name at=0 kind=zenitforms:control/string input=text required=tr
 control CREATE%20kind at=1 kind=zenitforms:form/select input=text required=false readonly=false options=webhook,mail binding=searchable:false,clearable:true,presentation:DEFAULT
 control CREATE%20format at=2 kind=zenitforms:form/select input=select required=false readonly=false options=slack,discord,generic binding=searchable:false,clearable:true,presentation:DEFAULT
 control CREATE%20url at=3 kind=zenitforms:control/string input=secret required=false readonly=false options= binding=
-control CREATE%20events at=4 kind=zenitforms:form/array input=text required=false readonly=false options=cert_renewal_failed,cert_expiring,deploy_failed,backup_failed,process_crash_loop,instance_crash_loop,stack_health,host_unreachable,auto_ban_budget_exhausted,spamservice_outage,spamservice_recovered,proxy_listener_down,workload_isolation,dns_secondary_stale,dns_delegation_broken,database_move_leftover,folder_move_leftover,app_move_addresses,data_integrity,site_down,site_recovered,linked_server_down,linked_server_recovered,linked_server_restored,site_files_leftover,storage_degraded,storage_recovered,drive_failing,drive_recovered,disk_full,disk_room,storage_vanished,drive_vanished binding=min:0,max:-1,tags:false,closed:true
+control CREATE%20events at=4 kind=zenitforms:form/array input=text required=false readonly=false options=cert_renewal_failed,cert_expiring,deploy_failed,backup_failed,process_crash_loop,instance_crash_loop,stack_health,host_unreachable,auto_ban_budget_exhausted,spamservice_outage,spamservice_recovered,proxy_listener_down,workload_isolation,dns_secondary_stale,dns_delegation_broken,database_move_leftover,folder_move_leftover,app_move_addresses,data_integrity,site_down,site_recovered,linked_server_down,linked_server_recovered,linked_server_restored,site_files_leftover,storage_degraded,storage_recovered,drive_failing,drive_recovered,disk_full,disk_room,storage_vanished,drive_vanished,memory_short,memory_room,processor_busy,processor_calm,too_hot,cooled binding=min:0,max:-1,tags:false,closed:true
 control EDIT%20name at=0 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
 control EDIT%20kind at=1 kind=zenitforms:form/select input=text required=false readonly=false options=webhook,mail binding=searchable:false,clearable:true,presentation:DEFAULT
 control EDIT%20format at=2 kind=zenitforms:form/select input=select required=false readonly=false options=slack,discord,generic binding=searchable:false,clearable:true,presentation:DEFAULT
 control EDIT%20url at=3 kind=zenitforms:control/string input=secret required=false readonly=false options= binding=
-control EDIT%20events at=4 kind=zenitforms:form/array input=text required=false readonly=false options=cert_renewal_failed,cert_expiring,deploy_failed,backup_failed,process_crash_loop,instance_crash_loop,stack_health,host_unreachable,auto_ban_budget_exhausted,spamservice_outage,spamservice_recovered,proxy_listener_down,workload_isolation,dns_secondary_stale,dns_delegation_broken,database_move_leftover,folder_move_leftover,app_move_addresses,data_integrity,site_down,site_recovered,linked_server_down,linked_server_recovered,linked_server_restored,site_files_leftover,storage_degraded,storage_recovered,drive_failing,drive_recovered,disk_full,disk_room,storage_vanished,drive_vanished binding=min:0,max:-1,tags:false,closed:true
+control EDIT%20events at=4 kind=zenitforms:form/array input=text required=false readonly=false options=cert_renewal_failed,cert_expiring,deploy_failed,backup_failed,process_crash_loop,instance_crash_loop,stack_health,host_unreachable,auto_ban_budget_exhausted,spamservice_outage,spamservice_recovered,proxy_listener_down,workload_isolation,dns_secondary_stale,dns_delegation_broken,database_move_leftover,folder_move_leftover,app_move_addresses,data_integrity,site_down,site_recovered,linked_server_down,linked_server_recovered,linked_server_restored,site_files_leftover,storage_degraded,storage_recovered,drive_failing,drive_recovered,disk_full,disk_room,storage_vanished,drive_vanished,memory_short,memory_room,processor_busy,processor_calm,too_hot,cooled binding=min:0,max:-1,tags:false,closed:true
 
 case admin.backup-targets.operator.target admin backup-targets operator v2
 admission - verdict=admitted
@@ -144,8 +144,8 @@ tab access at=2 landing=false view=false
 control CREATE%20name at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20kind at=1 kind=zenitforms:form/select input=select required=false readonly=false options=zenit:storage_local_folder,zenit:storage_sftp,zenit:storage_s3 binding=searchable:false,clearable:true,presentation:SEGMENTS
 control CREATE%20settings at=2 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:kind,sibling:kind,variants:zenit:storage_local_folder%252Czenit:storage_sftp%252Czenit:storage_s3
-control CREATE%20shared at=3 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
-control CREATE%20private_addresses_allowed at=4 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20shared at=3 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
+control CREATE%20private_addresses_allowed at=4 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control CREATE%20settings[zenit:storage_local_folder]/settings.folder at=0 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
 control CREATE%20settings[zenit:storage_sftp]/settings.host at=0 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
 control CREATE%20settings[zenit:storage_sftp]/settings.port at=1 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
@@ -161,14 +161,14 @@ control CREATE%20settings[zenit:storage_s3]/settings.bucket at=2 kind=zenitforms
 control CREATE%20settings[zenit:storage_s3]/settings.prefix at=3 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[zenit:storage_s3]/settings.access_key at=4 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
 control CREATE%20settings[zenit:storage_s3]/settings.secret_key at=5 kind=zenitforms:control/string input=secret required=true readonly=false options= binding=
-control CREATE%20settings[zenit:storage_s3]/settings.path_style at=6 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20settings[zenit:storage_s3]/settings.path_style at=6 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control CREATE%20settings[zenit:storage_s3]/settings.part_mib at=7 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[zenit:storage_s3]/settings.page at=8 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20name at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20kind at=1 kind=zenitforms:form/select input=select required=false readonly=false options=zenit:storage_local_folder,zenit:storage_sftp,zenit:storage_s3,hohenheim:filesystem binding=searchable:false,clearable:true,presentation:SEGMENTS
 control EDIT%20settings at=2 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:kind,sibling:kind,variants:zenit:storage_local_folder%252Czenit:storage_sftp%252Czenit:storage_s3
-control EDIT%20shared at=3 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
-control EDIT%20private_addresses_allowed at=4 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control EDIT%20shared at=3 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
+control EDIT%20private_addresses_allowed at=4 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control EDIT%20settings[zenit:storage_local_folder]/settings.folder at=0 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
 control EDIT%20settings[zenit:storage_sftp]/settings.host at=0 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
 control EDIT%20settings[zenit:storage_sftp]/settings.port at=1 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
@@ -184,7 +184,7 @@ control EDIT%20settings[zenit:storage_s3]/settings.bucket at=2 kind=zenitforms:c
 control EDIT%20settings[zenit:storage_s3]/settings.prefix at=3 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20settings[zenit:storage_s3]/settings.access_key at=4 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
 control EDIT%20settings[zenit:storage_s3]/settings.secret_key at=5 kind=zenitforms:control/string input=secret required=true readonly=false options= binding=
-control EDIT%20settings[zenit:storage_s3]/settings.path_style at=6 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control EDIT%20settings[zenit:storage_s3]/settings.path_style at=6 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control EDIT%20settings[zenit:storage_s3]/settings.part_mib at=7 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20settings[zenit:storage_s3]/settings.page at=8 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 
@@ -216,7 +216,7 @@ control CREATE%20duration at=2 kind=zenitforms:form/select input=select required
 control EDIT%20ip at=0 kind=zenitforms:control/string input=text required=false readonly=true options= binding=
 control EDIT%20reason at=1 kind=zenitforms:control/string input=text required=false readonly=true options= binding=
 control EDIT%20expires_at at=2 kind=zenitforms:control/datetime input=datetime required=false readonly=true options= binding=
-control EDIT%20active at=3 kind=zenitforms:control/boolean input=checkbox required=false readonly=true options= binding=
+control EDIT%20active at=3 kind=zenitforms:control/boolean input=toggle required=false readonly=true options= binding=
 control EDIT%20lifted_at at=4 kind=zenitforms:control/datetime input=datetime required=false readonly=true options= binding=
 control EDIT%20lifted_by at=5 kind=zenitforms:control/string input=text required=false readonly=true options= binding=
 
@@ -247,7 +247,7 @@ control CREATE%20duration at=2 kind=zenitforms:form/select input=select required
 control EDIT%20ip at=0 kind=zenitforms:control/string input=text required=false readonly=true options= binding=
 control EDIT%20reason at=1 kind=zenitforms:control/string input=text required=false readonly=true options= binding=
 control EDIT%20expires_at at=2 kind=zenitforms:control/datetime input=datetime required=false readonly=true options= binding=
-control EDIT%20active at=3 kind=zenitforms:control/boolean input=checkbox required=false readonly=true options= binding=
+control EDIT%20active at=3 kind=zenitforms:control/boolean input=toggle required=false readonly=true options= binding=
 control EDIT%20lifted_at at=4 kind=zenitforms:control/datetime input=datetime required=false readonly=true options= binding=
 control EDIT%20lifted_by at=5 kind=zenitforms:control/string input=text required=false readonly=true options= binding=
 

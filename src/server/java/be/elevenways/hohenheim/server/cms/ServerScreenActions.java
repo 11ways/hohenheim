@@ -7,7 +7,7 @@ import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimTemplateIds;
 import be.elevenways.hohenheim.host.ServerScreenCard;
 import be.elevenways.hohenheim.model.HostModel;
-import be.elevenways.hohenheim.server.ControllerIdentity;
+import be.elevenways.hohenheim.server.host.HostDevices;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
@@ -20,8 +20,6 @@ import be.elevenways.hohenheim.server.host.ServerScreens;
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
-import be.elevenways.protoblast.common.time.Now;
-import be.elevenways.zenit.auth.server.ShareLinks;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
 import be.elevenways.zenit.cms.common.action.ActionStyle;
 import be.elevenways.zenit.cms.common.action.CmsActionResult;
@@ -47,11 +45,10 @@ import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.result.ActionResult;
 import be.elevenways.zenit.common.result.RenderTemplateResult;
-import be.elevenways.zenit.common.routing.RouteScope;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.security.PrincipalRef;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.validation.Violations;
-import be.elevenways.zenit.server.http.ExternalUrls;
 import be.elevenways.zenit.server.operation.OperationHandlers;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -62,17 +59,19 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
 
 /**
- * What a server's own screen shows, chosen by an operator: the one operation (on the server's Screen tab, reached
- * from its graphics card's row in Devices, board FO157 screen 6) and the one mechanism behind it and server_set's
- * {@code screen} ({@link #choose}): the choice stored, the screen's link made or ended, the helper asked.
+ * What a server's own screen shows, chosen by an operator: the one operation (on the server's Screen tab, in its strip
+ * and reached from its graphics card's row in Devices, board FO157 screen 6) and the one mechanism behind it and
+ * server_set's {@code screen} ({@link #choose}): the choice stored with who chose it, a link of a choice of no page
+ * ended, the helper asked to show it.
  *
- * AIDEV-NOTE: a page's link is made by the operator's account (a share link needs one), anew at every choice of a
- * page, every earlier link of that server's screen ended first; its address goes to the server's helper alone and is
- * never answered, shown or logged. A choice whose programs are missing is kept and said so: Install what is missing
- * installs them (ProgramUses.SERVER_SCREEN), and the minute's task shows it once a read finds them
- * (ServerScreens.applyWhereNotShown).
+ * AIDEV-NOTE: a page's link is never made here: it is made where its address goes to the helper
+ * (ServerScreens.apply, through ServerScreenLinks), as the account that chose, so a choice kept for later (its
+ * programs missing, or an app holding the screen's card) opens a live page when it is shown. A choice whose programs
+ * are missing is kept and said so: Install what is missing installs them (ProgramUses.SERVER_SCREEN), and the
+ * minute's task shows it once a read finds them (ServerScreens.applyWhereNotShown).
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -162,21 +161,26 @@ public final class ServerScreenActions {
 
     /**
      * THE choice of what a server's own screen shows: refused in words where it cannot be chosen (no display, a
-     * helper older than its arms, no address Hohenheim is reached at for a page), else stored, its link made or ended,
-     * the helper asked to show it. A page chosen while the screen shows a page of Hohenheim's keeps its link and asks
-     * the helper nothing: the open page draws the new choice in place.
+     * helper older than its arms), else stored with who chose it, a link of a choice of no page ended, and the helper
+     * asked to show it. A page chosen while the screen shows a page of Hohenheim's asks the helper nothing: the open
+     * page draws the new choice in place. While an app has the screen's card nothing is asked of the server at all.
      *
-     * @return what it did, in words: the screen shows it now, or it waits for programs or the helper's say
+     * @return what it did, in words: the screen shows it now, or it waits for programs or the helper's say (or a page's
+     *         link that cannot be made), or it is kept while an app has the screen's card
      * @throws DomainRefusal {@code screen_refused} in its words
      */
     public static @NonNull Microcopy choose(@NonNull Row server, ServerScreens.@NonNull Chosen chosen,
                                             @NonNull AccessContext caller) {
         String name = ServerPrograms.nameOf(server);
         ScreenShows.Helper helper = chosen.shows().helper();
+        // An app that has the card whole makes the screen its monitor: the choice is kept for when the card is the
+        // server's again, the helper is not asked (its stored check judges), and the read's missing display is the
+        // app's, not a refusal.
+        boolean taken = HostDevices.screenTaken(server);
         if (helper != ScreenShows.Helper.CONSOLE) {
             // The verb runs now: a stored check that refuses it is asked once again first.
-            Microcopy not = ServerScreens.notChoosable(PrivilegedHelperCheck.askedForVerb(server,
-                PrivilegedHelper.Verb.SCREEN_SHOW));
+            Microcopy not = ServerScreens.notChoosable(taken ? server
+                : PrivilegedHelperCheck.askedForVerb(server, PrivilegedHelper.Verb.SCREEN_SHOW), taken);
             if (not != null) {
                 throw new DomainRefusal(HohenheimRefusalReason.SCREEN_REFUSED, "screen of " + name + " not chosen",
                     not);
@@ -185,26 +189,18 @@ public final class ServerScreenActions {
         ServerScreens.Chosen before = ServerScreens.chosen(server);
         ServerScreens.Read read = ServerScreens.readOf(server);
         boolean inPlace = helper == ScreenShows.Helper.PAGE && before.shows().helper() == ScreenShows.Helper.PAGE
-            && read != null && read.showing(ScreenShows.Helper.PAGE) && linked(server);
-        String address = null;
-        if (helper == ScreenShows.Helper.PAGE && !inPlace) {
-            Conduit conduit = RouteScope.currentConduit();
-            String base = ExternalUrls.requesterBaseOrNull(conduit);
-            if (base == null) {
-                throw new DomainRefusal(HohenheimRefusalReason.SCREEN_REFUSED, "no base for the screen of " + name,
-                    HohenheimMicrocopy.VIOLATIONS.of("screen_no_base").withArg("server", name));
-            }
-            end(server, caller);
-            ShareLinks.Minted minted = ShareLinks.create(caller, TrafficTvLinkLevel.SCREEN_LEVEL,
-                ControllerIdentity.recordId(), null, TrafficTvLinkLevel.screenScope(server.get(HostModel.ID)));
-            address = TrafficTvLinkLevel.screenUrlFor(base, minted.token());
-        } else if (helper != ScreenShows.Helper.PAGE) {
-            end(server, caller);
+            && read != null && read.showing(ScreenShows.Helper.PAGE) && ServerScreenLinks.live(server);
+        if (helper != ScreenShows.Helper.PAGE) {
+            ServerScreenLinks.end(server, caller);
         }
         // The browser that shows an outside page itself is out of the open page's reach: it starts on it anew.
         boolean outside = ServerScreens.addressOf(before) != null
             && ServerScreens.askedOf(server).answer() == ServerScreens.Answer.PAGE;
-        ServerScreens.store(server, chosen);
+        ServerScreens.store(server, chosen, accountOf(caller));
+        if (taken) {
+            return HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_saved_held").withArg("server", name)
+                .withArg("shows", chosen.words(name));
+        }
         if (ServerScreens.addressOf(chosen) != null) {
             ServerScreens.askNow(server);
         }
@@ -226,7 +222,7 @@ public final class ServerScreenActions {
                 .withArg("shows", shows).withArg("programs", Microcopy.list(missing.stream()
                     .map(Microcopy::literal).toList())).withArg("action", ServerPrograms.INSTALL_ACTION);
         }
-        String refused = ServerScreens.apply(server, address);
+        Microcopy refused = ServerScreens.apply(server);
         if (refused != null) {
             return HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_waits_helper").withArg("server", name)
                 .withArg("shows", shows).withArg("said", refused);
@@ -235,23 +231,13 @@ public final class ServerScreenActions {
             .withArg("shows", shows);
     }
 
-    /** @return whether a live link was made for the server's screen */
-    private static boolean linked(@NonNull Row server) {
-        String scope = TrafficTvLinkLevel.screenScope(server.get(HostModel.ID));
-        return ShareLinks.listAt(TrafficTvLinkLevel.SCREEN_LEVEL, ControllerIdentity.recordId()).stream()
-            .anyMatch(link -> scope.equals(link.scope()) && link.isLive(Now.instant()));
-    }
-
-    /** Ends every link made for the server's screen: an open page stops at once. */
-    public static void end(@NonNull Row server, @NonNull AccessContext caller) {
-        String scope = TrafficTvLinkLevel.screenScope(server.get(HostModel.ID));
-        // Asked first: ending needs the record's administration, which a server without a link must not ask for.
-        if (ShareLinks.listAt(TrafficTvLinkLevel.SCREEN_LEVEL, ControllerIdentity.recordId()).stream()
-                .noneMatch(link -> scope.equals(link.scope()))) {
-            return;
-        }
-        ShareLinks.revokeAt(caller, TrafficTvLinkLevel.SCREEN_LEVEL, ControllerIdentity.recordId(),
-            link -> scope.equals(link.scope()));
+    /**
+     * @return the account a chooser acts as, which a later apply makes a page's link as; null for a chooser that owns
+     *         no account (its page's link then cannot be made, and the read says so)
+     */
+    private static @Nullable UUID accountOf(@NonNull AccessContext caller) {
+        PrincipalRef own = caller.principal().privateReference();
+        return own != null && own.kind().account() ? own.id() : null;
     }
 
     /** @return the presets that open the choice on what is chosen now */
@@ -275,14 +261,25 @@ public final class ServerScreenActions {
         return presets;
     }
 
-    /** The Screen tab of a server: kept out of the strip, reached from its graphics card's row in Devices. */
+    /**
+     * The Screen tab of a server, in its strip wherever its helper read the screen (connected or not), and reached
+     * from its graphics card's row in Devices too; a server whose screen was never read has none.
+     */
     public static final class Tab implements RecordTab.Rendered<Row> {
+
+        private static final ConfirmationSpec SHOW = ConfirmationSpec.of(
+            HohenheimMicrocopy.HOHENHEIM.of("set_server_screen"), HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_show"),
+            HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_show_lead"), ActionStyle.DEFAULT);
+
+        /** While an app has the card: the choice is saved, and nothing changes on the screen now. */
+        private static final ConfirmationSpec SAVE = ConfirmationSpec.of(
+            HohenheimMicrocopy.HOHENHEIM.of("set_server_screen"), HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_save"),
+            HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_save_lead"), ActionStyle.DEFAULT);
 
         private static final PanelAction<Row> CHOOSE = PanelAction.<Row, Microcopy>places(SET, ActionPlacement.PAGE,
                 (request, told) -> CmsActionResult.refreshWithToast(told))
-            .confirmation(ConfirmationSpec.of(HohenheimMicrocopy.HOHENHEIM.of("set_server_screen"),
-                HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_show"),
-                HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_show_lead"), ActionStyle.DEFAULT))
+            .confirmation(SHOW)
+            .dynamicConfirmation(server -> HostDevices.screenTaken(server) ? SAVE : SHOW)
             .selectedByRoute(server -> String.valueOf((Object) server.get(HostModel.ID)))
             .build();
 
@@ -290,8 +287,11 @@ public final class ServerScreenActions {
         @Override public @NonNull Microcopy label() { return HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_tab"); }
         @Override public @NonNull String slug() { return HohenheimSlugs.Tab.SCREEN; }
         @Override public @NonNull Icon icon() { return Icon.of("display"); }
-        @Override public boolean inTabs() { return false; }
-        @Override public @Nullable String standsUnder() { return RecordOverview.SLUG; }
+
+        @Override
+        public boolean visibleFor(@NonNull Row server, @NonNull AccessContext access) {
+            return ServerScreens.readOf(server) != null;
+        }
 
         @Override
         public @NonNull List<PanelAction<Row>> actions() {
@@ -303,7 +303,8 @@ public final class ServerScreenActions {
             Conduit conduit = request.conduit();
             String name = ServerPrograms.nameOf(server);
             Microcopy display = ServerScreens.displayWords(server);
-            Microcopy waits = ServerScreens.notChoosable(server);
+            List<String> takenBy = HostDevices.screenTakenBy(server);
+            Microcopy waits = ServerScreens.notChoosable(server, !takenBy.isEmpty());
             PageFormState form = null;
             if (waits == null) {
                 try {
@@ -314,11 +315,15 @@ public final class ServerScreenActions {
                 }
             }
             ServerScreens.Chosen chosen = ServerScreens.chosen(server);
+            Microcopy shows = takenBy.isEmpty()
+                ? HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_now").withArg("server", name)
+                    .withArg("shows", chosen.words(name))
+                : HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_held_lead").withArg("server", name)
+                    .withArg("app", Microcopy.list(takenBy.stream().map(Microcopy::literal).toList()))
+                    .withArg("shows", chosen.words(name));
             ServerScreenCard card = new ServerScreenCard(
                 HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_title").withArg("server", name).asString(conduit),
-                display == null ? null : display.asString(conduit),
-                HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_now").withArg("server", name)
-                    .withArg("shows", chosen.words(name)).asString(conduit),
+                display == null ? null : display.asString(conduit), shows.asString(conduit),
                 waits == null ? null : waits.asString(conduit), form,
                 HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_note").withArg("server", name).asString(conduit));
             Map<String, Object> vars = new HashMap<>();
