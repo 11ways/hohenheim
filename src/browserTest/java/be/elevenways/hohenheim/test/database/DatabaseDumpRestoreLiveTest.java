@@ -71,6 +71,8 @@ class DatabaseDumpRestoreLiveTest {
         LiveLane.require(LiveLane.Need.DOCKER_SOCKET, Files.exists(SOCKET), "Docker socket not present");
         DockerClient docker = new DockerClient();
         LiveLane.requireImage(docker, PG_IMAGE);
+        // A persistent database keeps its data in a Hohenheim folder, which a volume root without quotas refuses.
+        LiveLane.requireLocalVolumeRoot();
 
         DatabaseService service = new DatabaseService();
         String name = "dumprt" + System.nanoTime();

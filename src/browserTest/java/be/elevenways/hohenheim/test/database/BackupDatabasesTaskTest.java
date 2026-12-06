@@ -64,6 +64,9 @@ class BackupDatabasesTaskTest {
         LiveLane.requireImage(docker, PG_IMAGE);
 
         APP.renewDatabase();
+        // A persistent database keeps its data in a Hohenheim folder, which a volume root without quotas refuses; asked
+        // after the renewal, so the detection is stored in the database the test runs on.
+        LiveLane.requireLocalVolumeRoot();
         DatabaseService service = new DatabaseService();
         Integer previousRetention = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.BACKUP_RETENTION);
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.BACKUP_RETENTION, 1);
