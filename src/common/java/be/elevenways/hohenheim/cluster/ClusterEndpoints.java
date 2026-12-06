@@ -246,6 +246,19 @@ public final class ClusterEndpoints {
         .rateLimit(TOOL_LIMIT)
         .build();
 
+    /**
+     * A server this one manages or is managed by asks whether a zone this one is the primary of holds an ACME
+     * challenge name, or has a challenge value written or removed there (server LinkedChallenges): both ways of a
+     * link may, with the link key.
+     */
+    public static final Endpoint<Object> CHALLENGE = Endpoint.<Object>builder()
+        .identifier(HohenheimIds.id("cluster_challenge"))
+        .addRoute(EndpointRoute.builder().setMethod(HttpMethod.POST)
+            .addStatic("api").addDelimiter().addStatic("cluster").addDelimiter().addStatic("challenge").build())
+        .authenticatesItself()
+        .rateLimit(LINK_LIMIT)
+        .build();
+
     private static Endpoint<Object> moveStep(String step) {
         return Endpoint.<Object>builder()
             .identifier(HohenheimIds.id("cluster_move_" + step))

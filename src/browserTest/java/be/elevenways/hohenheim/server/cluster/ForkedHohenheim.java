@@ -10,7 +10,9 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.cluster.LinkFailure;
 import be.elevenways.hohenheim.cluster.LinkState;
+import be.elevenways.hohenheim.instance.CertificateHandOverOperations;
 import be.elevenways.hohenheim.model.AccessListModel;
+import be.elevenways.hohenheim.model.CertificateHandOverModel;
 import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.ControllerIdentityModel;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
@@ -1472,6 +1474,51 @@ public final class ForkedHohenheim implements AutoCloseable {
                     } catch (Exception failed) {
                         throw new IllegalStateException(failed);
                     }
+                }
+                // "acme DIRECTORY": this server orders from the ACME directory at DIRECTORY, Let's Encrypt on, a DNS-01
+                // order waiting no propagation time: "ok".
+                case "acme" -> {
+                    Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.LETSENCRYPT_ENABLED, true);
+                    Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.ACME_DIRECTORY_URL, words[1]);
+                    Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.LETSENCRYPT_EMAIL, "acme-test@example.com");
+                    Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.DNS_PROPAGATION_SECONDS, 0);
+                    yield "ok";
+                }
+                // "hand-cert ID NAME FOLDER": an administrator hands the certificate for NAME to app ID in FOLDER, as
+                // app_certificate does: "handed <certificate> ordering <true|false>", or "refused <words>".
+                case "hand-cert" -> {
+                    CertificateHandOverOperations.HandedOver handed = OperationPipeline.invoke(OperationRequest.of(
+                            CertificateHandOverOperations.HAND_OVER, CmsPlacementSurface.ADMIN_ACTION)
+                        .caller(TenantConduits.operator())
+                        .subjects(List.of(Models.get(InstanceModel.class).findById(Integer.parseInt(words[1]))))
+                        .form(Map.of("name", words[2], "folder", words[3]))).value();
+                    yield "handed " + handed.certificate() + " ordering " + handed.ordering();
+                }
+                // "hand-state ID FOLDER": "hand-state <certificate id, or none> <written> <its failure, or ->" of the
+                // hand-over of app ID in FOLDER; "hand-state gone" for none.
+                case "hand-state" -> {
+                    Row handOver = Models.get(CertificateHandOverModel.class).findAt(Integer.parseInt(words[1]),
+                        words[2]);
+                    yield handOver == null ? "hand-state gone" : "hand-state "
+                        + Objects.requireNonNullElse(handOver.get(CertificateHandOverModel.CERTIFICATE_ID), "none")
+                        + " " + (handOver.get(CertificateHandOverModel.WRITTEN_AT) != null) + " "
+                        + Objects.requireNonNullElse(handOver.get(CertificateHandOverModel.RENEWAL_ERROR), "-");
+                }
+                // "app-file ID PATH": "app-file <hash of what app ID's workload holds at PATH> <whether it is a
+                // certificate chain>", or "app-file none".
+                case "app-file" -> {
+                    String held = FakeNativeDaemons.stagedFile(fakeHost(), Integer.parseInt(words[1]), words[2]);
+                    yield held == null ? "app-file none" : "app-file " + Integer.toHexString(held.hashCode()) + " "
+                        + held.startsWith("-----BEGIN CERTIFICATE-----");
+                }
+                // "renew-cert NAME": the certificate of NAME renews now as the renewal sweep renews it: "renewed
+                // <whether it was issued>".
+                case "renew-cert" -> {
+                    Row certificate = Models.get(CertificateModel.class).find().noCache()
+                        .where(CertificateModel.DOMAIN_NAMES_TEXT.eq(words[1])).first();
+                    yield "renewed " + ServerMain.getProxyServer().getAcmeService().renewCertificate(
+                        Objects.requireNonNull(certificate, "a certificate of " + words[1]),
+                        Models.get(CertificateModel.class));
                 }
                 default -> "unknown " + command;
             };

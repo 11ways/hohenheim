@@ -74,7 +74,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * process is an init the signal does not reach, so the choice is refused there.
  *
  * AIDEV-NOTE: a name no certificate of this server covers is ordered for the hand-over when the name lies in a zone
- * this server answers (board FO154: DNS-01, so it need not reach this server from outside), through the certificate
+ * this server, or a server it is linked with, answers as its primary (board FO154: DNS-01, so it need not reach this
+ * server from outside; a linked server's zone takes the challenge over the link, LinkedZones), through the certificate
  * operations' own order on the caller's orders of the hour. The hand-over is saved first with no certificate: it is
  * what declares the name served (CertificateAuthority), and its line says the certificate is being ordered. The order
  * runs on its own background job; once issued, its files are written and the app acted on as a renewal acts.
@@ -300,13 +301,15 @@ public final class CertificateHandOvers {
     }
 
     /**
-     * @throws Violations {@code certificate_hand_over_no_certificate} when this server cannot order a certificate for
-     *                    the name by itself, or the caller's spent orders in their own words
+     * @throws Violations {@code certificate_hand_over_no_certificate} naming why this server cannot order a certificate
+     *                    for the name by itself, or the caller's spent orders in their own words
      */
     private static void requireOrderable(@NonNull String name, @NonNull AccessContext caller) {
-        if (!CertificateOperationHandlers.ordersByItself(List.of(name))) {
+        Microcopy why = CertificateOperationHandlers.whyNotByItself(List.of(name));
+        if (why != null) {
             throw Violations.ofField(CertificateHandOverOperations.NAME.getName(), name,
-                HohenheimMicrocopy.VIOLATIONS.of("certificate_hand_over_no_certificate").withArg("name", name));
+                HohenheimMicrocopy.VIOLATIONS.of("certificate_hand_over_no_certificate").withArg("name", name)
+                    .withArg("reason", why));
         }
         Microcopy spent = CertificateOrderBudget.spent(caller);
         if (spent != null) {

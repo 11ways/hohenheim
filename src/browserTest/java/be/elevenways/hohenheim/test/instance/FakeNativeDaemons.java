@@ -188,6 +188,15 @@ public final class FakeNativeDaemons {
         return true;
     }
 
+    /**
+     * @return what a file staged into an instance's workload on a host holds, for a test in another package or process
+     *         (a linked server's journey); null while nothing is staged at that path
+     */
+    public static @Nullable String stagedFile(int serverId, int instanceId, @NonNull String path) {
+        FakeWorkload workload = daemonOf(serverId).get(handleOf(instanceId));
+        return workload == null ? null : workload.files.get(path);
+    }
+
     /** The volume store of a host record, created on first use. */
     static Map<String, FakeVolume> volumesOf(int serverId) {
         return VOLUME_STORES.computeIfAbsent(HostModel.nameOf(serverId),

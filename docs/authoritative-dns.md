@@ -180,6 +180,11 @@ request is refused naming the owning peer, and the operator requests it on that
 instance, or uses HTTP-01 or the manual DNS mode instead. A replica's serial
 belongs to its primary and is never bumped locally.
 
+A zone neither primary nor replicated here may still be one a server this instance is LINKED with (docs/cluster.md)
+answers as its primary: the challenge is then written and removed there over the cluster link (`LinkedZones`,
+`LinkedChallenges`), and that server answers only once its own name server serves it. This instance needs no DNS
+server of its own for that.
+
 The product flow should also weave existing features together:
 
 - Offer to create A/AAAA/CNAME records from a site's domains and listener IPs.

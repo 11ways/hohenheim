@@ -112,6 +112,7 @@ public final class ClusterHandlers {
         ClusterNudge.install();
         ClusterCodes.install();
         ClusterCalls.install();
+        LinkedChallenges.install();
         HeldRows.SEAM.installSole(LinkedServers.SHOWN);
         offerStates();
         ClusterEndpoints.GENERATIONS.setHandler(conduit -> asMaster(conduit, (master, caller) -> {
@@ -213,6 +214,7 @@ public final class ClusterHandlers {
                 return refusal(conduit, ZenitRefusalReason.BAD_REQUEST);
             }
         }));
+        ClusterEndpoints.CHALLENGE.setHandler(ClusterHandlers::challenge);
         ClusterEndpoints.JOIN.setHandler(ClusterHandlers::join);
         ClusterEndpoints.STATUS.setHandler(conduit -> {
             Row row = LinkedServers.byKey(keyOf(conduit));
@@ -463,6 +465,26 @@ public final class ClusterHandlers {
         AccessContext person = order.caller();
         return new JsonResult<>(ExecutionIdentity.supply(ExecutionIdentity.caller(person, CallerChannel.of(person)),
             () -> ConnectionHandOvers.asked(person, row, body)));
+    }
+
+    /**
+     * A server this one manages or is managed by asks about, writes or removes an ACME challenge value in a zone this
+     * one is the primary of (LinkedChallenges): 401 for a key that names no linked server or a link not confirmed
+     * here, 400 for a body that is no challenge call.
+     */
+    private static @NonNull ActionResult<Object> challenge(@NonNull Conduit conduit) {
+        Row row = LinkedServers.byKey(keyOf(conduit));
+        LinkRole role = row == null ? null : LinkedServers.roleOf(row);
+        if (row == null || role == null || role == LinkRole.MANAGED_BY && !LinkedServers.confirmed(row)
+                || role == LinkRole.MANAGES && row.get(LinkedServerModel.CONFIRMED_AT) == null) {
+            return unknownKey(conduit);
+        }
+        Map<String, Object> body = bodyOf(conduit);
+        Map<String, Object> answer = body == null ? null : LinkedChallenges.answer(body);
+        if (answer == null) {
+            return refusal(conduit, ZenitRefusalReason.BAD_REQUEST);
+        }
+        return new JsonResult<>(answer);
     }
 
     private static @NonNull ActionResult<Object> refused(@NonNull Conduit conduit, @NonNull JoinRefusal refusal) {

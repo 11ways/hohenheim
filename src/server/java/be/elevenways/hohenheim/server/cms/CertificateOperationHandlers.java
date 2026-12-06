@@ -461,32 +461,44 @@ public final class CertificateOperationHandlers {
     record Challenge(@NonNull String type, @Nullable String publisher) {}
 
     /**
-     * THE challenge of an order nobody chose one for: DNS-01 through the internal publisher when this server runs DNS
-     * and may publish into the zone of every name, else HTTP-01.
+     * THE challenge of an order nobody chose one for: DNS-01 through the internal publisher when it may publish into
+     * the zone of every name, a zone of this server's own needing this server's DNS server running, else HTTP-01.
      *
      * AIDEV-NOTE: DNS-01 first because it needs no route: a name served by a stream only (a mail host's MX name) has
      * no HTTPS site, and while the proxy answers an HTTP-01 challenge for ANY Host before routing (SiteDispatcher), that
-     * still needs the name to resolve to this proxy's port 80. A zone hosted here needs neither.
+     * still needs the name to resolve to this proxy's port 80. A zone hosted here needs neither, and neither does a
+     * zone a server this one is linked with is the primary of (LinkedZones): that server writes and serves the record.
      */
     static @NonNull Challenge automaticChallenge(@NonNull List<String> hostnames) {
-        var dnsServer = ServerMain.getDnsServer();
-        if (dnsServer != null && dnsServer.isRunning() && zoneReach(hostnames).publishable()) {
+        ZoneReach reach = zoneReach(hostnames);
+        if (reach.refusal() == null && (!reach.fromHere() || dnsServerRunning())) {
             return new Challenge(CertificateModel.CHALLENGE_DNS, CertificateModel.DNS_PUBLISHER_INTERNAL);
         }
         return new Challenge(CertificateModel.CHALLENGE_HTTP, null);
     }
 
     /**
-     * @return whether this server orders a certificate for the names by itself: Let's Encrypt is on and the automatic
-     *         challenge is DNS-01 into zones this server answers as their primary, so the names need not reach it
+     * Why this server cannot order a certificate for the names by itself: Let's Encrypt is off, or the automatic
+     * challenge is no DNS-01 into zones this server or a server it is linked with answers as their primary, so the
+     * names would have to reach it.
+     *
+     * @return the reason in words, null when it can
      */
-    public static boolean ordersByItself(@NonNull List<String> hostnames) {
-        return letsEncryptUnavailable() == null
-            && CertificateModel.CHALLENGE_DNS.equals(automaticChallenge(hostnames).type());
+    public static @Nullable Microcopy whyNotByItself(@NonNull List<String> hostnames) {
+        Microcopy unavailable = letsEncryptUnavailable();
+        if (unavailable != null) {
+            return unavailable;
+        }
+        ZoneReach reach = zoneReach(hostnames);
+        if (reach.refusal() != null) {
+            return reach.refusal();
+        }
+        return reach.fromHere() && !dnsServerRunning()
+            ? HohenheimMicrocopy.CERTIFICATE_REQUEST_ERROR.of("dns_server_disabled") : null;
     }
 
     /**
-     * Places Hohenheim's own order for the names ({@link #ordersByItself}) through {@link #order}, on the automatic
+     * Places Hohenheim's own order for the names ({@link #whyNotByItself}) through {@link #order}, on the automatic
      * challenge, spending the caller's orders as every order does.
      *
      * @return the issued certificate's id
@@ -499,37 +511,48 @@ public final class CertificateOperationHandlers {
             access, null, OrderPreCheck.Placement.AUTOMATIC);
     }
 
-    /** Where the internal publisher may write each name's challenge record: the names it cannot, and why. */
-    private record ZoneReach(@NonNull List<String> unhosted, @NonNull List<String> replicated,
-                             @Nullable String owningPeer) {
-
-        boolean publishable() {
-            return this.unhosted.isEmpty() && this.replicated.isEmpty();
-        }
+    /**
+     * Where the internal publisher may write each name's challenge record.
+     *
+     * @param refusal  why it cannot for the first name it cannot, in words naming every name refused alike; null when
+     *                 it can for all
+     * @param fromHere whether a name's record is written from this server (its own zone, or a replica's primary over
+     *                 the peer channel), which needs this server's DNS server running
+     */
+    private record ZoneReach(@Nullable Microcopy refusal, boolean fromHere) {
     }
 
+    /**
+     * AIDEV-NOTE: a name of a zone no server here holds asks the linked servers over the network (LinkedZones), once
+     * per name: an order names a handful.
+     */
     private static @NonNull ZoneReach zoneReach(@NonNull List<String> hostnames) {
         InternalDnsTxtPublisher internal = new InternalDnsTxtPublisher();
-        List<String> unhosted = new ArrayList<>();
-        List<String> replicated = new ArrayList<>();
-        String owningPeer = null;
+        InternalDnsTxtPublisher.Refusal first = null;
+        List<String> refused = new ArrayList<>();
+        boolean fromHere = false;
         for (String hostname : hostnames) {
             String wildcardBase = AcmeService.wildcardSanBase(hostname);
             String base = wildcardBase != null ? wildcardBase : hostname;
-            InternalDnsTxtPublisher.Refusal refusal = internal.refusalFor("_acme-challenge." + base);
+            String challenge = "_acme-challenge." + base;
+            InternalDnsTxtPublisher.Refusal refusal = internal.refusalFor(challenge);
             if (refusal == null) {
+                fromHere |= internal.writtenFromHere(challenge);
                 continue;
             }
-            if (InternalDnsTxtPublisher.REFUSAL_NOT_PRIMARY.equals(refusal.key())) {
-                replicated.add(base);
-                if (owningPeer == null) {
-                    owningPeer = refusal.peer();
-                }
-            } else {
-                unhosted.add(base);
+            if (first == null) {
+                first = refusal;
+            }
+            if (first.key().equals(refusal.key())) {
+                refused.add(base);
             }
         }
-        return new ZoneReach(unhosted, replicated, owningPeer);
+        if (first == null) {
+            return new ZoneReach(null, fromHere);
+        }
+        Microcopy words = HohenheimMicrocopy.CERTIFICATE_REQUEST_ERROR.of(first.key())
+            .withArg("hostnames", String.join(", ", refused));
+        return new ZoneReach(first.peer() == null ? words : words.withArg("peer", first.peer()), fromHere);
     }
 
     /** @return whether this server's own DNS server runs: hosted DNS-01 publishing needs it, whatever zones it holds */
@@ -538,20 +561,19 @@ public final class CertificateOperationHandlers {
         return dnsServer != null && dnsServer.isRunning();
     }
 
-    /** Hosted DNS publishes only into zones this server is the primary of. */
+    /**
+     * Hosted DNS publishes only into zones this server or a server it is linked with is the primary of; one of its own
+     * needs its DNS server running.
+     */
     private static void refuseUnhostedZones(@NonNull List<String> hostnames) {
-        if (!dnsServerRunning()) {
+        ZoneReach reach = zoneReach(hostnames);
+        // Without a running DNS server here, the server says so first unless a linked server takes every name: what
+        // it said before linked servers took challenges.
+        if (!dnsServerRunning() && (reach.refusal() != null || reach.fromHere())) {
             throw refused(HohenheimMicrocopy.CERTIFICATE_REQUEST_ERROR.of("dns_server_disabled"));
         }
-        ZoneReach reach = zoneReach(hostnames);
-        if (!reach.unhosted().isEmpty()) {
-            throw refused(HohenheimMicrocopy.CERTIFICATE_REQUEST_ERROR.of("zone_not_hosted")
-                .withArg("hostnames", String.join(", ", reach.unhosted())));
-        }
-        if (!reach.replicated().isEmpty()) {
-            throw refused(HohenheimMicrocopy.CERTIFICATE_REQUEST_ERROR.of("zone_not_primary")
-                .withArg("hostnames", String.join(", ", reach.replicated()))
-                .withArg("peer", String.valueOf(reach.owningPeer())));
+        if (reach.refusal() != null) {
+            throw refused(reach.refusal());
         }
     }
 

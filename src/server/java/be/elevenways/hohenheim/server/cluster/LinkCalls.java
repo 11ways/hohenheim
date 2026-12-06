@@ -249,6 +249,16 @@ final class LinkCalls {
         return send(request(baseUrl, ClusterEndpoints.ASK, body, key), toolFetcher());
     }
 
+    /**
+     * @param key the key this server presents to the linked server
+     * @return the answer of the linked server at {@code baseUrl} to this server asking whether a zone it is the
+     *         primary of holds an ACME challenge name, or to write or remove a challenge value there; it waits a tool
+     *         call's deadline, the zone's secondaries waited for in it
+     */
+    static @NonNull Answer challenge(@NonNull String baseUrl, @NonNull String key, @NonNull Map<String, Object> body) {
+        return send(request(baseUrl, ClusterEndpoints.CHALLENGE, body, key), toolFetcher());
+    }
+
     private static @NonNull Answer call(@NonNull String baseUrl, @NonNull Endpoint<?> endpoint,
                                         @NonNull Map<String, Object> body, @Nullable String key) {
         return send(request(baseUrl, endpoint, body, key), fetcher());

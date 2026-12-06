@@ -4148,7 +4148,7 @@
     "scope": "certificate_request"
   },
   "zone_not_hosted": {
-    "text": "No enabled hosted DNS zone covers: {$hostnames}",
+    "text": "No enabled DNS zone of this server covers {$hostnames}, and it is linked with no other Hohenheim server whose zone could cover them",
     "scope": "certificate_request_error"
   },
   "zone_not_primary": {
@@ -4157,6 +4157,18 @@
   },
   "dns_server_disabled": {
     "text": "The DNS server is not running; enable it in the settings first",
+    "scope": "certificate_request_error"
+  },
+  "zone_not_hosted_linked": {
+    "text": "Neither this server nor {$peer} answers a zone covering {$hostnames} as its primary",
+    "scope": "certificate_request_error"
+  },
+  "zone_linked_refused": {
+    "text": "{$peer} refused to take the challenge record for {$hostnames}: it does not know this server's link any more; link the two servers again",
+    "scope": "certificate_request_error"
+  },
+  "zone_linked_silent": {
+    "text": "{$peer} did not answer, so whether its zone covers {$hostnames} is unknown; try again once it answers",
     "scope": "certificate_request_error"
   },
   "dns_listener": {
@@ -24242,7 +24254,7 @@
   "port_entry_last": {"text": "The last port of a run of ports, the same numbers on the server as inside; left out, the entry is one port.", "scope": "help"},
   "certificate_hand_over_name_required": {"text": "Name the name the certificate is for.", "scope": "violations"},
   "certificate_hand_over_renewal_unknown": {"text": "What happens on renewal is restart, signal or nothing.", "scope": "violations"},
-  "certificate_hand_over_no_certificate": {"text": "This server holds no certificate for {$name} whose key it keeps, and cannot order one by itself: the name lies in no domain this server answers as its primary, or Let's Encrypt is off. Order one first (Certificates, or certificate_order), then hand it over.", "scope": "violations"},
+  "certificate_hand_over_no_certificate": {"text": "This server holds no certificate for {$name} whose key it keeps, and cannot order one by itself ({$reason}). Order one first (Certificates, or certificate_order), then hand it over.", "scope": "violations"},
   "certificate_hand_over_not_an_app": {"text": "'{$name}' is run for another record, and that record's own settings say what it is given; a certificate is handed to an app.", "scope": "violations"},
   "certificate_hand_over_releases": {"text": "App {$name} runs as releases of its source, and Hohenheim writes no files into a release; hand the certificate to an app that runs its own container.", "scope": "violations"},
   "certificate_hand_over_no_files": {"text": "App {$name} ({$kind}) cannot take files before it starts: a virtual machine's disk is reached only through its agent while it runs. Hand the certificate to a container app or a system container.", "scope": "violations"},

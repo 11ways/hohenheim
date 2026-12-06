@@ -74,6 +74,7 @@ Linked servers are reached on the public internet only, unless the host declares
 | move abort | `/api/cluster/move/abort` | the open `transfer` | `aborted`; whatever arrived is removed |
 | connection | `/api/cluster/connection` | the key of a server this one manages, and the `order` the master gave the carried write it runs | `handed` and `home` (the home's name); or `refusal` |
 | connection hand | `/api/cluster/connection/hand` | no key: the single-use `ticket` the server asking minted (ten minutes, one connection) and a `proof` made with the hand-over's agreed key | `received` and `token` (the receiving server's controller identity); 401 for an unknown or expired ticket, 403 for a spent one, another connection or a wrong proof |
+| challenge | `/api/cluster/challenge` | the key of a server this one manages or is managed by, its link confirmed here | `op` `holds` (`name`): `holds`; `op` `publish` (`name`, `value`): `holds` and `served`, once this server's own name server serves it and its zone's secondaries were waited for; `op` `cleanup` (`name`, `value`): `removed`; 400 for a `name` that is no `_acme-challenge` name or a `value` that is no ACME digest |
 
 The join body carries `code`, the master's `name`, `base_url`, `token`, `build`, `key` (the key the managed
 server presents to the master) and `ticket` (see "One code per thing"). A join refusal answers one of `no_such_code`,
@@ -90,6 +91,14 @@ server's master: a request with no key, with an API key or any other bearer that
 answers 401; a server this one manages, presenting its own valid key, answers 403. Changed and codes answer only a
 server this one manages (codes also the server a valid ticket names) and 403 to its master. A refusal names its
 reason's code alone.
+
+Challenge is how a server orders a DNS-01 certificate for a name of a zone a server it is linked with answers as its
+primary (`LinkedChallenges`, behind the internal publisher's `LinkedZones`): the asking server asks its linked servers
+in order which holds the zone, has that one write the TXT value and remove it after the order, a renewal the same.
+The answering server writes only into a zone it is the primary of, stamps the row as the internal publisher stamps its
+own (`managed_by` acme, `generated_by` acme, declared by the linked-server kind) and sweeps such a row left over an
+hour (`ProbeLinkedServers`). An order's refusal names what is missing: no link, the linked server refusing the key,
+a linked server silent, or no zone of any of them holding the name.
 
 A call body carries `person` and `name` (the person as the master knows them), the master's word (core `MasterWord`):
 `permissions` (the declared permissions the caller holds there, see "Assistants"), `capabilities` (per model, the

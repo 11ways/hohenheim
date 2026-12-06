@@ -19,17 +19,25 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import org.xbill.DNS.Name;
 import org.xbill.DNS.Record;
 import org.xbill.DNS.TXTRecord;
+import org.xbill.DNS.TextParseException;
 import org.xbill.DNS.Type;
 
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * First-party ACME DNS-01 publisher: writes the TXT value into a zone this
- * controller is PRIMARY for, or forwards it to the owning primary over the peer
- * admin channel when the zone is replicated here. Only the exact published value
- * is removed on cleanup, so concurrent orders for the same name coexist.
+ * controller is PRIMARY for, forwards it to the owning primary over the peer
+ * admin channel when the zone is replicated here, or has a server this one is
+ * linked with write it into a zone that server is primary for ({@link LinkedZones}).
+ * Only the exact published value is removed on cleanup, so concurrent orders for
+ * the same name coexist.
+ *
+ * AIDEV-NOTE: the order is fixed: a zone of this server's own first, then a replica's primary over its peer
+ * channel, then the linked servers. A linked server is asked over the network, so it is asked only for a name no zone
+ * here can carry; a replica without a peer channel still says so in its own words when no linked server takes it.
  */
 public final class InternalDnsTxtPublisher implements DnsTxtPublisher {
 
@@ -83,7 +91,8 @@ public final class InternalDnsTxtPublisher implements DnsTxtPublisher {
     }
 
     /**
-     * @return why this name cannot be published, or null when it can
+     * @return why this name cannot be published, or null when it can; a linked server's refusal carries its words'
+     *         key ({@link LinkedZones}) and the servers it names
      *
      * AIDEV-NOTE: this used to be a bare {@code findZoneFor != null}, which merges
      * primaries AND secondaries: a DNS-01 order on a zone this controller only
@@ -95,18 +104,34 @@ public final class InternalDnsTxtPublisher implements DnsTxtPublisher {
      */
     public @Nullable Refusal refusalFor(@NonNull String fqdn) {
         String name = DnsNames.canonicalName(fqdn);
-        if (this.store.findPrimaryZoneFor(name) != null) {
+        if (this.ownTarget(name) != null) {
+            return null;
+        }
+        LinkedZones.Reach linked = LinkedZones.SEAM.require().reach(name);
+        if (linked instanceof LinkedZones.Held) {
             return null;
         }
         DnsZoneSnapshot zone = this.store.findServingZoneFor(name);
-        if (zone == null) {
-            return new Refusal(REFUSAL_NOT_HOSTED, null);
+        if (zone != null) {
+            return new Refusal(REFUSAL_NOT_PRIMARY, peerLabel(zone, owningPeer(zone)));
         }
-        Row peer = owningPeer(zone);
-        if (DnsPeerApi.forPeer(peer) != null) {
-            return null;
+        if (linked instanceof LinkedZones.Missed missed) {
+            return new Refusal(missed.key(), missed.servers());
         }
-        return new Refusal(REFUSAL_NOT_PRIMARY, peerLabel(zone, peer));
+        return new Refusal(REFUSAL_NOT_HOSTED, null);
+    }
+
+    /**
+     * @return whether the name's challenge is written in a zone of this server's own or of a replica's primary, which
+     *         needs this server's own DNS server running; false for one a linked server writes, or none
+     */
+    public boolean writtenFromHere(@NonNull String fqdn) {
+        return this.ownTarget(DnsNames.canonicalName(fqdn)) != null;
+    }
+
+    /** @return whether a zone this server is the primary of holds the name */
+    public boolean holdsHere(@NonNull String fqdn) {
+        return this.store.findPrimaryZoneFor(DnsNames.canonicalName(fqdn)) != null;
     }
 
     /** @return true when at least one zone here can carry a challenge */
@@ -123,7 +148,14 @@ public final class InternalDnsTxtPublisher implements DnsTxtPublisher {
     @Override
     public void publish(@NonNull DnsTxtRecord record) throws Exception {
         Target target = requireTarget(record.name());
-        DnsZoneSnapshot zone = target.zone();
+        if (target.linked() != null) {
+            if (!LinkedZones.SEAM.require().publish(target.linked(), record)) {
+                Blast.log("ACME: linked server", target.linked().name(), "did not serve the challenge for",
+                    record.name(), "within the propagation window");
+            }
+            return;
+        }
+        DnsZoneSnapshot zone = Objects.requireNonNull(target.zone(), "a zone of this server or a peer");
         String owner = this.relativeOwner(zone, record.name());
 
         DnsPeerApi api = target.api();
@@ -143,7 +175,30 @@ public final class InternalDnsTxtPublisher implements DnsTxtPublisher {
             awaitReplica(zone, record);
             return;
         }
+        this.writeHere(zone, record);
+    }
 
+    /**
+     * Writes the challenge into the zone this server is the primary of that holds its name, for a server linked with
+     * this one, under the attribution the caller's scope stamps; waits for the zone's secondaries as a local challenge
+     * does.
+     *
+     * @return whether this server's own name server serves the value now
+     * @throws IllegalStateException when no zone this server is the primary of holds the name; nothing was written
+     */
+    public boolean publishHere(@NonNull DnsTxtRecord record) throws TextParseException {
+        String name = DnsNames.canonicalName(record.name());
+        DnsZoneSnapshot zone = this.store.findPrimaryZoneFor(name);
+        if (zone == null) {
+            throw new IllegalStateException("No zone this server is the primary of contains " + name);
+        }
+        this.writeHere(zone, record);
+        return this.servesTxt(zone.getOriginString(), Name.fromString(name + "."), record.value());
+    }
+
+    /** Writes the challenge row into a zone of this server's own, bumps it and waits for its secondaries. */
+    private void writeHere(@NonNull DnsZoneSnapshot zone, @NonNull DnsTxtRecord record) {
+        String owner = this.relativeOwner(zone, record.name());
         DnsRecordModel model = Models.get(DnsRecordModel.class);
         Row row = model.createEmptyRow();
         row.set(DnsRecordModel.ZONE_ID, zone.getZoneId());
@@ -162,7 +217,11 @@ public final class InternalDnsTxtPublisher implements DnsTxtPublisher {
     @Override
     public void cleanup(@NonNull DnsTxtRecord record) throws Exception {
         Target target = requireTarget(record.name());
-        DnsZoneSnapshot zone = target.zone();
+        if (target.linked() != null) {
+            LinkedZones.SEAM.require().cleanup(target.linked(), record);
+            return;
+        }
+        DnsZoneSnapshot zone = Objects.requireNonNull(target.zone(), "a zone of this server or a peer");
         String owner = this.relativeOwner(zone, record.name());
 
         DnsPeerApi api = target.api();
@@ -178,37 +237,67 @@ public final class InternalDnsTxtPublisher implements DnsTxtPublisher {
             refreshReplica(zone);
             return;
         }
+        this.cleanupIn(zone, record);
+    }
 
-        Models.get(DnsRecordModel.class).find()
+    /**
+     * Removes exactly this challenge value from the zone this server is the primary of that holds its name, for a
+     * server linked with this one.
+     *
+     * @return how many rows went; 0 when no zone here holds the name
+     */
+    public int cleanupHere(@NonNull DnsTxtRecord record) {
+        DnsZoneSnapshot zone = this.store.findPrimaryZoneFor(DnsNames.canonicalName(record.name()));
+        return zone == null ? 0 : this.cleanupIn(zone, record);
+    }
+
+    private int cleanupIn(@NonNull DnsZoneSnapshot zone, @NonNull DnsTxtRecord record) {
+        int removed = Models.get(DnsRecordModel.class).find()
             .where(DnsRecordModel.ZONE_ID.eq(zone.getZoneId()))
-            .and(DnsRecordModel.NAME.eq(owner))
+            .and(DnsRecordModel.NAME.eq(this.relativeOwner(zone, record.name())))
             .and(DnsRecordModel.TYPE.eq(DnsRecordModel.TYPE_TXT))
             .and(DnsRecordModel.VALUE.eq(record.value()))
             .and(DnsRecordModel.MANAGED_BY.eq(DnsRecordModel.MANAGED_BY_ACME))
             .delete();
 
         this.store.bumpSerialAndReload(zone.getZoneId());
+        return removed;
     }
 
-    /** Where a challenge is written: this controller's own zone, or a peer's over the admin channel. */
-    private record Target(@NonNull DnsZoneSnapshot zone, @Nullable DnsPeerApi api) {}
+    /**
+     * Where a challenge is written: this controller's own zone, a peer's over the admin channel, or a linked server's
+     * over the cluster link ({@code zone} null then).
+     */
+    private record Target(@Nullable DnsZoneSnapshot zone, @Nullable DnsPeerApi api,
+                          LinkedZones.@Nullable Held linked) {}
 
-    private @NonNull Target requireTarget(@NonNull String recordName) {
-        String fqdn = DnsNames.canonicalName(recordName);
+    /** @return the target in a zone of this server's own or of a replica's primary, null for none */
+    private @Nullable Target ownTarget(@NonNull String fqdn) {
         DnsZoneSnapshot primary = this.store.findPrimaryZoneFor(fqdn);
         if (primary != null) {
-            return new Target(primary, null);
+            return new Target(primary, null, null);
         }
         DnsZoneSnapshot zone = this.store.findServingZoneFor(fqdn);
         DnsPeerApi api = zone != null ? DnsPeerApi.forPeer(owningPeer(zone)) : null;
-        if (zone == null || api == null) {
-            Refusal refusal = refusalFor(fqdn);
-            throw new IllegalStateException(refusal != null && REFUSAL_NOT_PRIMARY.equals(refusal.key())
-                ? "Zone containing " + fqdn + " is replicated from " + refusal.peer()
-                    + "; no admin channel to that primary is configured"
-                : "No enabled hosted DNS zone contains " + fqdn);
+        return api != null ? new Target(zone, api, null) : null;
+    }
+
+    private @NonNull Target requireTarget(@NonNull String recordName) {
+        String fqdn = DnsNames.canonicalName(recordName);
+        Target own = this.ownTarget(fqdn);
+        if (own != null) {
+            return own;
         }
-        return new Target(zone, api);
+        if (LinkedZones.SEAM.require().reach(fqdn) instanceof LinkedZones.Held held) {
+            return new Target(null, null, held);
+        }
+        Refusal refusal = refusalFor(fqdn);
+        throw new IllegalStateException(refusal != null && REFUSAL_NOT_PRIMARY.equals(refusal.key())
+            ? "Zone containing " + fqdn + " is replicated from " + refusal.peer()
+                + "; no admin channel to that primary is configured"
+            : refusal != null && refusal.peer() != null
+                ? "No zone of this server or of " + refusal.peer() + " takes " + fqdn + " (" + refusal.key() + ")"
+                : "No enabled hosted DNS zone contains " + fqdn);
     }
 
     /**

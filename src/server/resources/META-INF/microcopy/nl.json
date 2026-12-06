@@ -4148,7 +4148,7 @@
     "scope": "certificate_request"
   },
   "zone_not_hosted": {
-    "text": "Geen ingeschakelde gehoste DNS-zone dekt: {$hostnames}",
+    "text": "Geen ingeschakelde DNS-zone van deze server dekt {$hostnames}, en hij is met geen andere Hohenheim-server verbonden waarvan een zone ze zou kunnen dekken",
     "scope": "certificate_request_error"
   },
   "zone_not_primary": {
@@ -4157,6 +4157,18 @@
   },
   "dns_server_disabled": {
     "text": "De DNS-server draait niet; schakel die eerst in bij de instellingen",
+    "scope": "certificate_request_error"
+  },
+  "zone_not_hosted_linked": {
+    "text": "Noch deze server noch {$peer} beantwoordt een zone die {$hostnames} dekt als primaire",
+    "scope": "certificate_request_error"
+  },
+  "zone_linked_refused": {
+    "text": "{$peer} weigerde het challenge-record voor {$hostnames}: die kent de verbinding met deze server niet meer; verbind de twee servers opnieuw",
+    "scope": "certificate_request_error"
+  },
+  "zone_linked_silent": {
+    "text": "{$peer} antwoordde niet, dus of zijn zone {$hostnames} dekt is onbekend; probeer het opnieuw zodra die antwoordt",
     "scope": "certificate_request_error"
   },
   "dns_listener": {
@@ -24242,7 +24254,7 @@
   "port_entry_last": {"text": "De laatste poort van een reeks poorten, op de server dezelfde nummers als binnenin; weggelaten is de regel een enkele poort.", "scope": "help"},
   "certificate_hand_over_name_required": {"text": "Geef de naam waarvoor het certificaat is.", "scope": "violations"},
   "certificate_hand_over_renewal_unknown": {"text": "Wat er bij verlenging gebeurt is herstarten, een signaal of niets.", "scope": "violations"},
-  "certificate_hand_over_no_certificate": {"text": "Deze server heeft geen certificaat voor {$name} waarvan hij de sleutel bewaart, en kan er zelf geen aanvragen: de naam ligt in geen domein dat deze server als primaire beantwoordt, of Let's Encrypt staat uit. Vraag er eerst een aan (Certificaten, of certificate_order) en geef het dan.", "scope": "violations"},
+  "certificate_hand_over_no_certificate": {"text": "Deze server heeft geen certificaat voor {$name} waarvan hij de sleutel bewaart, en kan er zelf geen aanvragen ({$reason}). Vraag er eerst een aan (Certificaten, of certificate_order) en geef het dan.", "scope": "violations"},
   "certificate_hand_over_not_an_app": {"text": "'{$name}' draait voor een ander record, en wat het krijgt staat in de instellingen van dat record; een certificaat geeft u aan een app.", "scope": "violations"},
   "certificate_hand_over_releases": {"text": "App {$name} draait als releases van zijn bron, en Hohenheim schrijft geen bestanden in een release; geef het certificaat aan een app die zijn eigen container draait.", "scope": "violations"},
   "certificate_hand_over_no_files": {"text": "App {$name} ({$kind}) kan geen bestanden krijgen voor hij start: de schijf van een virtuele machine is alleen via zijn agent bereikbaar terwijl hij draait. Geef het certificaat aan een container-app of een systeemcontainer.", "scope": "violations"},
