@@ -1252,6 +1252,14 @@
     "text": "another program on this host",
     "scope": "attention_detail"
   },
+  "listener_address_in_use": {
+    "text": "Port {$port} on {$address} is already held by {$holder}, so nothing listens there. Set {$address_setting} to an address of this server that program does not use, such as its public address, or stop that program; {$port_setting} moves the port.",
+    "scope": "attention_detail"
+  },
+  "listener_address_failed": {
+    "text": "Nothing could listen on {$address} port {$port}: {$reason}. Check {$address_setting} and {$port_setting}.",
+    "scope": "attention_detail"
+  },
   "degraded": [
     {
       "text": "Degraded",
@@ -15697,7 +15705,7 @@
   "settings.hohenheim.database.url.label": "Database URL (deprecated)",
   "settings.hohenheim.database.url.help": "Deprecated: SQLite JDBC URL used instead of the path when zenit's database.url is unset; any engine other than SQLite is refused at boot.",
   "settings.hohenheim.dns.bind_address.label": "Bind address",
-  "settings.hohenheim.dns.bind_address.help": "Address the DNS listeners bind to.",
+  "settings.hohenheim.dns.bind_address.help": "Address the public DNS listeners bind to; 0.0.0.0 is every address of this server, which is refused where another program (systemd-resolved, Incus's dnsmasq) already holds the port on one of them: then name this server's public address. A refused bind leaves the listeners down and says why.",
   "settings.hohenheim.dns.enabled.label": "DNS server",
   "settings.hohenheim.dns.enabled.help": "Serves the configured DNS zones authoritatively on UDP and TCP; the registrar must delegate each zone to this server, and production delegations need at least two name servers.",
   "settings.hohenheim.dns.federation_name.label": "Federation name",

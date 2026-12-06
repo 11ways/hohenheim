@@ -221,9 +221,14 @@ public final class DnsFixtures {
 
     /** Asks the server on the port one question over TCP, as one length-prefixed message. */
     public static Message tcpQuery(int port, String name, int type) throws Exception {
+        return tcpQuery("127.0.0.1", port, name, type);
+    }
+
+    /** Asks the server at the address and port one question over TCP, as one length-prefixed message. */
+    public static Message tcpQuery(String address, int port, String name, int type) throws Exception {
         Message query = Message.newQuery(Record.newRecord(Name.fromString(name + "."), type, DClass.IN));
         byte[] wire = query.toWire(65535);
-        try (Socket socket = new Socket("127.0.0.1", port)) {
+        try (Socket socket = new Socket(address, port)) {
             socket.setSoTimeout(5000);
             DataOutputStream out = new DataOutputStream(socket.getOutputStream());
             out.writeShort(wire.length);

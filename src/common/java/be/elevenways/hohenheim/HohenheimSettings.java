@@ -453,7 +453,10 @@ public class HohenheimSettings {
         public static final SettingDefinition<String> BIND_ADDRESS = GROUP.buildSetting("bind_address", String.class)
             .hostOnly()
             .defaultValue("0.0.0.0")
-            .description("Address the DNS listeners bind to")
+            .description("Address the public DNS listeners bind to; 0.0.0.0 is every address of this server, which is"
+                + " refused where another program (systemd-resolved, Incus's dnsmasq) already holds the port on one"
+                + " of them: then name this server's public address. A refused bind leaves the listeners down and"
+                + " says why; nothing else is tried")
             .restartRequired()
             .build();
 

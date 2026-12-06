@@ -27,7 +27,7 @@ import java.time.Duration;
  * @author Jelle De Loecker
  * @since  0.1.0
  */
-final class ListenerBindFailures {
+public final class ListenerBindFailures {
 
     private static final String PERMISSION_DENIED = "Permission denied";
     private static final String ADDRESS_IN_USE = "Address already in use";
@@ -99,15 +99,41 @@ final class ListenerBindFailures {
             .withArg("name", name).withArg("port", String.valueOf(port)).withArg("protocol", protocol.token())
             .withArg("reason", String.valueOf(failure.getMessage()));
         if (IN_USE.equals(refusal)) {
-            words = words.withArg("holder", holderOf(port, protocol));
+            // A UDP-only stream asks the UDP tables; one forwarding TCP fails on its TCP bind first.
+            words = words.withArg("holder", holderOf(port, !protocol.forwardsTcp()));
         }
         return words;
     }
 
+    /**
+     * A listener bound to one address the operator chose (its setting, {@code 0.0.0.0} for every address) that the
+     * kernel refused: the address and port, who holds them when the kernel says they are taken, and the settings that
+     * move it; a failure this does not know keeps its raw message.
+     *
+     * AIDEV-NOTE: measured on daystrom 2026-12-06 with the binds DnsServer makes: systemd-resolved holds 53 on
+     * 127.0.0.53 and 127.0.0.54 and Incus's dnsmasq on its bridge's address, so 0.0.0.0:53 (and [::]:53) is refused
+     * "Address already in use" over UDP and TCP, while the server's own LAN address binds beside them.
+     *
+     * @param udp whether the listener binds UDP first, so a taken port is looked up in the UDP tables
+     */
+    public static @NonNull Microcopy explainAt(@NonNull Throwable failure, @NonNull String address, int port,
+                                               boolean udp, @NonNull SettingDefinition<String> addressSetting,
+                                               @NonNull SettingDefinition<Integer> portSetting) {
+        String refusal = refusalOf(failure);
+        if (PRIVILEGED.equals(refusal)) {
+            return explain(failure, port, portSetting);
+        }
+        Microcopy words = HohenheimMicrocopy.ATTENTION_DETAIL.of("listener_address_"
+                + (IN_USE.equals(refusal) ? "in_use" : "failed"))
+            .withArg("address", address).withArg("port", String.valueOf(port))
+            .withArg("address_setting", addressSetting.getPath()).withArg("port_setting", portSetting.getPath());
+        return IN_USE.equals(refusal) ? words.withArg("holder", holderOf(port, udp))
+            : words.withArg("reason", String.valueOf(failure.getMessage()));
+    }
+
     /** @return who holds a port this process could not bind: the account its socket runs as, when the kernel says */
-    private static @NonNull Microcopy holderOf(int port, @NonNull StreamProtocol protocol) {
-        // A UDP-only stream asks the UDP tables; one forwarding TCP fails on its TCP bind first.
-        Integer uid = LoopbackPeers.listenerOwnerOf(port, !protocol.forwardsTcp());
+    private static @NonNull Microcopy holderOf(int port, boolean udp) {
+        Integer uid = LoopbackPeers.listenerOwnerOf(port, udp);
         if (uid == null) {
             return HohenheimMicrocopy.ATTENTION_DETAIL.of("stream_port_holder_unknown");
         }

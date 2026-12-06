@@ -1,8 +1,10 @@
 package be.elevenways.hohenheim.server.dns;
 
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.server.proxy.ListenerBindFailures;
 import be.elevenways.hohenheim.server.util.Watchdog;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.util.Closeables;
@@ -93,30 +95,38 @@ public final class DnsServer {
     }
 
     private volatile boolean running;
-    private volatile @Nullable String startupError;
+    private volatile @Nullable Microcopy startupFailure;
     private @Nullable DatagramSocket udpSocket;
     private @Nullable ServerSocket tcpSocket;
     /* One runner per transport and start: its loop, then a virtual thread per query or connection. */
     private @Nullable JobRunner udpThreads;
     private @Nullable JobRunner tcpThreads;
 
-    /** @return true when the server is enabled in settings and both listeners bound */
+    /**
+     * Binds the public listeners where the settings say, and nowhere else: a refused bind leaves them down and says why
+     * in the operator's words ({@link #getStartupFailure}).
+     *
+     * @return true when the server is enabled in settings and both listeners bound
+     */
     public boolean startIfEnabled() {
         Boolean enabled = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Dns.ENABLED);
         if (!Boolean.TRUE.equals(enabled)) {
             return false;
         }
 
-        String bindAddress = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Dns.BIND_ADDRESS);
-        Integer port = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Dns.PORT);
+        String setAddress = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Dns.BIND_ADDRESS);
+        String bindAddress = setAddress == null || setAddress.isBlank() ? "0.0.0.0" : setAddress.trim();
+        Integer setPort = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Dns.PORT);
+        int port = setPort != null ? setPort : 53;
 
         try {
-            this.start(bindAddress != null ? bindAddress : "0.0.0.0", port != null ? port : 53);
+            this.start(bindAddress, port);
             return true;
         }
         catch (IOException e) {
-            this.startupError = e.getMessage();
-            Blast.log("DNS: failed to bind listeners:", e.getMessage());
+            this.startupFailure = ListenerBindFailures.explainAt(e, bindAddress, port, true,
+                HohenheimSettings.Dns.BIND_ADDRESS, HohenheimSettings.Dns.PORT);
+            Blast.log("DNS: failed to bind listeners on", bindAddress + ":" + port, "-", e.getMessage());
             return false;
         }
     }
@@ -204,7 +214,7 @@ public final class DnsServer {
         this.udpThreads = udpRunner;
         this.tcpThreads = tcpRunner;
         this.running = true;
-        this.startupError = null;
+        this.startupFailure = null;
 
         udpRunner.startBlockingThread(() -> this.udpLoop(udpBound, udpRunner));
         tcpRunner.startBlockingThread(() -> this.tcpLoop(tcpBound, tcpRunner));
@@ -251,9 +261,9 @@ public final class DnsServer {
         return this.secondaryService;
     }
 
-    /** @return the bind failure message from the last enabled start attempt, or null */
-    public @Nullable String getStartupError() {
-        return this.startupError;
+    /** @return why the last enabled start bound no listener, in the operator's words; null once one started */
+    public @Nullable Microcopy getStartupFailure() {
+        return this.startupFailure;
     }
 
     public int getUdpPort() {

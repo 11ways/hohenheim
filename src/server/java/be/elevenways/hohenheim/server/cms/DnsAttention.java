@@ -20,6 +20,7 @@ import be.elevenways.zenit.cms.server.page.SettingsPage;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import org.checkerframework.checker.nullness.qual.NonNull;
 import org.xbill.DNS.Type;
 
 import java.util.ArrayList;
@@ -28,7 +29,6 @@ import java.util.List;
 import java.util.Map;
 
 import static be.elevenways.hohenheim.server.cms.AttentionItems.item;
-import static be.elevenways.hohenheim.server.cms.AttentionItems.literal;
 import static be.elevenways.hohenheim.HohenheimSlugs.ADMIN;
 
 /**
@@ -46,16 +46,7 @@ public final class DnsAttention {
 
     /** DNS listeners that failed to bind, and enabled zones a resolver cannot delegate to. */
     static void dnsIssues(List<AttentionItem> items) {
-        Boolean enabled = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Dns.ENABLED);
-        var dnsServer = ServerMain.getDnsServer();
-        if (Boolean.TRUE.equals(enabled) && (dnsServer == null || !dnsServer.isRunning())) {
-            String reason = dnsServer != null ? dnsServer.getStartupError() : null;
-            items.add(item(AttentionSeverity.ERROR, "sitemap",
-                HohenheimMicrocopy.ATTENTION_TITLE.of("dns_listener"),
-                literal(reason),
-                CmsRoutes.list(ADMIN, SettingsPage.DEFAULT_SLUG),
-                HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_settings")));
-        }
+        items.addAll(listener());
         for (DnsZoneSnapshot zone : DnsZoneStore.INSTANCE.zones()) {
             if (zone.getRrset(zone.getOrigin(), Type.NS) == null) {
                 items.add(item(AttentionSeverity.WARNING, "sitemap",
@@ -68,6 +59,25 @@ public final class DnsAttention {
         }
         staleDnsSecondaries(items);
         brokenDnsDelegations(items);
+    }
+
+    /**
+     * The public listeners switched on but not listening, in the words of why and what to change: the dashboard's item
+     * and the band of the DNS zones list alike.
+     *
+     * @return one item, or none while they listen or are switched off
+     */
+    public static @NonNull List<AttentionItem> listener() {
+        Boolean enabled = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Dns.ENABLED);
+        var dnsServer = ServerMain.getDnsServer();
+        if (!Boolean.TRUE.equals(enabled) || (dnsServer != null && dnsServer.isRunning())) {
+            return List.of();
+        }
+        return List.of(item(AttentionSeverity.ERROR, "sitemap",
+            HohenheimMicrocopy.ATTENTION_TITLE.of("dns_listener"),
+            dnsServer != null ? dnsServer.getStartupFailure() : null,
+            CmsRoutes.list(ADMIN, SettingsPage.DEFAULT_SLUG),
+            HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_settings")));
     }
 
     /**

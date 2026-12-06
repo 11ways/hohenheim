@@ -1252,6 +1252,14 @@
     "text": "een ander programma op deze host",
     "scope": "attention_detail"
   },
+  "listener_address_in_use": {
+    "text": "Poort {$port} op {$address} is al bezet door {$holder}, dus daar luistert niets. Zet {$address_setting} op een adres van deze server dat dat programma niet gebruikt, zoals zijn publieke adres, of stop dat programma; {$port_setting} verplaatst de poort.",
+    "scope": "attention_detail"
+  },
+  "listener_address_failed": {
+    "text": "Er kon niets luisteren op {$address} poort {$port}: {$reason}. Controleer {$address_setting} en {$port_setting}.",
+    "scope": "attention_detail"
+  },
   "degraded": [
     {
       "text": "Verminderd",
@@ -15697,7 +15705,7 @@
   "settings.hohenheim.database.url.label": "Database-URL (verouderd)",
   "settings.hohenheim.database.url.help": "Verouderd: SQLite-JDBC-URL die in plaats van het pad gebruikt wordt wanneer database.url van zenit leeg is; elke andere engine dan SQLite wordt bij het opstarten geweigerd.",
   "settings.hohenheim.dns.bind_address.label": "Bindadres",
-  "settings.hohenheim.dns.bind_address.help": "Adres waaraan de DNS-listeners binden.",
+  "settings.hohenheim.dns.bind_address.help": "Adres waaraan de publieke DNS-listeners binden; 0.0.0.0 is elk adres van deze server, wat geweigerd wordt waar een ander programma (systemd-resolved, de dnsmasq van Incus) de poort al op een ervan bezet: geef dan het publieke adres van deze server op. Een geweigerde binding laat de listeners uit en zegt waarom.",
   "settings.hohenheim.dns.enabled.label": "DNS-server",
   "settings.hohenheim.dns.enabled.help": "Beantwoordt de ingestelde DNS-zones gezaghebbend via UDP en TCP; de registrar moet elke zone naar deze server delegeren, en productiedelegaties hebben minstens twee naamservers nodig.",
   "settings.hohenheim.dns.federation_name.label": "Federatienaam",

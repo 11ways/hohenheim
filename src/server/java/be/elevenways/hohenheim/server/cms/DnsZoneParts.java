@@ -94,6 +94,8 @@ public final class DnsZoneParts {
                 .mapValues((row, values) -> parts.valuesFromRow(row)))
             .list(ResourceList.rows(parts.tableSpec()).chrome(ListChrome.MINIMAL).facets().ruleFilters()
                 .search(parts.searchFields().toArray(Field<?, ?>[]::new))
+                // The public listeners down say so above the zones they would serve, as the dashboard's item does.
+                .widgets(scope -> AttentionCollector.band(DnsAttention.listener()))
                 .computed(parts.tableSpec().column("secondaries"), (row, request) -> secondarySummary(row))
                 .computed(parts.tableSpec().column("record_count"), (row, request) -> recordCount(row))
                 .rowLink((row, request) -> CmsRoutes.subpage(request.panelSlug(), HohenheimSlugs.DNS_ZONES,
