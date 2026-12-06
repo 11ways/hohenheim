@@ -659,32 +659,12 @@ public final class ContainerVolumeMoves {
      */
     static long[] requireSame(@NonNull Row app, @NonNull String volume, @NonNull Map<String, Tar.Entry> held,
                               @NonNull Map<String, Tar.Entry> moved) throws IOException {
-        long entries = 0;
-        long bytes = 0;
-        for (Map.Entry<String, Tar.Entry> each : held.entrySet()) {
-            Tar.Entry entry = each.getValue();
-            Tar.Entry landed = moved.get(each.getKey());
-            if (landed == null || landed.kind() != entry.kind() || landed.size() != entry.size()
-                    || !landed.owner().equals(entry.owner()) || landed.mode() != entry.mode()) {
-                throw new IOException("Volume '" + volume + "' of " + app.get(InstanceModel.NAME) + ": '"
-                    + entry.name() + "' " + (landed == null ? "is missing in its folder" : "differs in its folder ("
-                    + describe(landed) + " instead of " + describe(entry) + ")"));
-            }
-            entries++;
-            bytes += entry.kind() == Tar.Kind.FILE ? entry.size() : 0;
+        String difference = Tar.firstDifference(held, moved);
+        if (difference != null) {
+            throw new IOException("Volume '" + volume + "' of " + app.get(InstanceModel.NAME) + " in its folder: "
+                + difference);
         }
-        for (String name : moved.keySet()) {
-            if (!held.containsKey(name)) {
-                throw new IOException("Volume '" + volume + "' of " + app.get(InstanceModel.NAME) + ": '" + name
-                    + "' is in its folder but was never in its named volume");
-            }
-        }
-        return new long[] {entries, bytes};
-    }
-
-    private static @NonNull String describe(Tar.@NonNull Entry entry) {
-        return entry.kind() + " " + entry.size() + " bytes, " + entry.owner().uid() + ":" + entry.owner().gid()
-            + " mode " + Integer.toOctalString(entry.mode());
+        return new long[] {held.size(), Tar.fileBytes(held)};
     }
 
     /** Takes the named volumes out of the app's stored settings, as its kind keeps them, nothing else of them. */

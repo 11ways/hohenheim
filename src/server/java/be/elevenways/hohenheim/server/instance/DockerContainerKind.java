@@ -293,6 +293,9 @@ public final class DockerContainerKind implements InstanceKindHandler {
     /** Its volumes mount into its container; placement demands quota only for an app that declares one. */
     @Override public boolean supportsVolumes() { return true; }
 
+    /** Its root holds no CAP_SYS_ADMIN to remount with (ContainerHardening). */
+    @Override public boolean keepsMountsReadOnly(@NonNull Map<String, Object> settings) { return true; }
+
     /**
      * A container app that declares no volume places on any host; one that declares a volume needs a host whose volume
      * root can quota and snapshot (coordinator's ruling 2026-12-01).

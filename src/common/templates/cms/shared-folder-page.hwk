@@ -38,8 +38,8 @@
                 <pl-table-row attr:data-hh-shared-folder-use={% use.key %}>
                     <pl-table-cell nowrap={% true %}>{% if use.href != "" %}<a href={% use.href %}>{{ use.app }}</a>{% else %}{{ use.app }}{% /if %}</pl-table-cell>
                     <pl-table-cell nowrap={% true %}><span class="font-mono" data-hh-shared-folder-use-inside>{{ use.inside }}</span></pl-table-cell>
-                    <pl-table-cell nowrap={% true %} data-hh-shared-folder-use-access>{{ use.access }}</pl-table-cell>
-                    <pl-table-cell nowrap={% true %}>{% if use.takeAway != null %}{% render "zenitcms:action/invoke-button" var:action=use.takeAway var:size="sm" var:variant=ButtonVariant.GHOST var:formId="hh-shared-folder-uses-form" %}{% /if %}</pl-table-cell>
+                    <pl-table-cell nowrap={% true %} data-hh-shared-folder-use-access>{{ use.access }}{% if use.waits != null %}<div class="text-muted" data-hh-shared-folder-use-waits>{{ use.waits }}</div>{% /if %}</pl-table-cell>
+                    <pl-table-cell nowrap={% true %}>{% if use.restart != null %}{% render "zenitcms:action/invoke-button" var:action=use.restart var:size="sm" var:variant=ButtonVariant.GHOST var:formId="hh-shared-folder-uses-form" %}{% /if %}{% if use.takeAway != null %}{% render "zenitcms:action/invoke-button" var:action=use.takeAway var:size="sm" var:variant=ButtonVariant.GHOST var:formId="hh-shared-folder-uses-form" %}{% /if %}</pl-table-cell>
                 </pl-table-row>
                 {% /each %}
             </pl-table-body>

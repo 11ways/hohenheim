@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 22;
+    public static final int VERSION = 23;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -349,10 +349,11 @@ public final class PrivilegedHelper {
 
         /**
          * {@code <path> <group>}: a shared folder's group, setgid bit and default ACL on the folder itself; only
-         * {@code <area>/shared/<name>} and a group of the shared window the host does not name. Asked only when a
-         * shared folder is made, so an older helper refuses that in words (since 21).
+         * {@code <area>/shared/<name>}, a group of the shared window the host does not name and the one the machine's
+         * ledger lets that folder hold, entered there once the folder has it (since 23). Asked when a shared folder is
+         * made, so an older helper refuses that in words.
          */
-        VOLUME_SHARE("volume-share", 21, false, true),
+        VOLUME_SHARE("volume-share", 23, false, true),
 
         /**
          * {@code up <management address> <peer name>}, a setup key on stdin, {@code | down}: the NetBird client the
@@ -360,7 +361,18 @@ public final class PrivilegedHelper {
          * VPN and removed with forwarding put back as it was found. Asked only while an operator has a server route its
          * local network into the VPN, so an older helper refuses that in words (since 22).
          */
-        VPN_ROUTE("vpn-route", 22, false, true);
+        VPN_ROUTE("vpn-route", 22, false, true),
+
+        /**
+         * {@code <path> claim [<group>]|map|release}, or {@code list}: a shared folder's group number from the
+         * machine's ledger, the one truth every Hohenheim installation on that machine shares: claim prints the number
+         * the folder holds (a folder on disk without a line, by the group it carries), else enters and prints the
+         * lowest one no other shared folder on the machine holds, and claim with a group enters exactly that one;
+         * claim refuses a folder that is not there; map lets unprivileged guests map the folder's group through
+         * {@code /etc/subgid} (shadow's usermod); release drops the folder's line and that mapping once the folder is
+         * gone; list prints the ledger's lines of folders on the helper's own storage (since 23).
+         */
+        VOLUME_GROUP("volume-group", 23, false, true);
 
         private final String token;
         private final int since;

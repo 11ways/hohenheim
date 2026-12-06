@@ -98,7 +98,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("22 3b37ca361128863acb29cc1085909e4b6a69753923abc4b589a0b5881a309505");
+            .isEqualTo("23 4629450f71c819dda588341ad751af68305e5e61e17a3ec51629556ad8fbe06b");
 
         // 7. The SMART read is one text: the helper's smart-health arm runs exactly the lines a root controller runs
         //    itself, so the two cannot drift apart (one waking sleeping drives, one dropping smartctl's status).
@@ -265,5 +265,29 @@ class PrivilegedHelperDriftTest {
                 assertThat(body).as("step 15: the helper says what %s reads", trouble).contains(trouble.said());
             }
         }
+        // 16. (SF2) A shared folder's group number is the machine's: both shared-folder arms of helper 23 read one
+        //     ledger under one lock, whichever installation calls, asked only when a folder is made or shared, so no
+        //     server is told to bring its helper level for them.
+        for (PrivilegedHelper.Verb verb : List.of(PrivilegedHelper.Verb.VOLUME_SHARE,
+                PrivilegedHelper.Verb.VOLUME_GROUP)) {
+            assertThat(verb.since()).as("step 16: %s is since 23", verb.token()).isEqualTo(23);
+            assertThat(verb.optional()).as("step 16: %s is optional", verb.token()).isTrue();
+        }
+        assertThat(PrivilegedHelper.needed()).as("step 16: no server is asked for helper 23").isLessThan(23);
+        assertThat(body).as("step 16: one ledger of the machine's, outside every storage area")
+            .contains("\nSHARED_GROUPS=/etc/hohenheim/shared-groups\n")
+            .as("step 16: each arm reads it under its lock, and so does the list an installation settles from")
+            .contains("        shared_ledger \"$folder\"\n").contains("            shared_ledger \"\"\n");
+
+        // 17. (SF2e) Both arms judge a group held from one reading of the ledger and the disk, a group is a plain
+        //     number with no leading zero, and root's subordinate groups change only through shadow's usermod.
+        assertThat(body).as("step 17: the share and the claim read what other folders hold through one function")
+            .contains("        case \" $(shared_groups_elsewhere \"$folder\" | tr '\\n' ' ') \" in")
+            .contains("            taken=\" $(shared_groups_elsewhere \"$folder\" | tr '\\n' ' ') \"")
+            .as("step 17: a group is checked by one function")
+            .contains("    local plain='^[1-9][0-9]{0,4}$'\n    [[ \"$1\" =~ $plain ]] ")
+            .as("step 17: subgid through usermod alone")
+            .contains("--add-subgids \"$1-$1\" root").contains("--del-subgids \"$1-$1\" root")
+            .doesNotContain("> \"$SUBGID\"").doesNotContain(">> \"$SUBGID\"");
     }
 }

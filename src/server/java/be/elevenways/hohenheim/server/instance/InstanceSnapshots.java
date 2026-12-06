@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.server.backup.BackupArchive;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.instance.InstanceService.Resolved;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
+import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.server.runtime.LandingSupport;
@@ -1489,18 +1490,42 @@ public final class InstanceSnapshots {
     }
 
     /**
-     * Logical volume name to container path of the daemon's named volumes, from the instance settings: none for a kind
-     * that mounts declared host volumes, whose named volumes left over from before must be moved first.
+     * Logical volume name to container path of the daemon's volumes, from the instance settings, and those the
+     * workload's image keeps beside them ({@link VolumeSnapshotSupport#imageVolumes}): THE list every lane that
+     * captures, moves, restores or removes an app's data reads. A kind that mounts declared host volumes has none of
+     * its own once its named volumes moved; those left over from before must be moved first.
      *
-     * @throws Violations {@code container_volumes_not_moved} naming the move, for such a kind's app that still has them
+     * @throws Violations {@code container_volumes_not_moved} naming the move, for such a kind's app that still has them;
+     *                    {@code instance_unreachable} when the daemon cannot say what the image declares
      */
     static @NonNull Map<String, String> logicalVolumes(@NonNull Resolved resolved) {
+        return logicalVolumes(resolved, resolved.runtime());
+    }
+
+    /** {@link #logicalVolumes(Resolved)} with the image's volumes read from {@code runtime} (a move's other end). */
+    static @NonNull Map<String, String> logicalVolumes(@NonNull Resolved resolved, @NonNull InstanceRuntime runtime) {
+        Map<String, String> volumes = new LinkedHashMap<>();
         if (resolved.handler().supportsVolumes()) {
             ContainerVolumeMoves.requireMoved(resolved.handler(), resolved.row().get(InstanceModel.ID),
                 InstanceModel.settingsOf(resolved.row()));
-            return Map.of();
+        } else {
+            volumes.putAll(logicalVolumes(resolved.row()));
         }
-        return logicalVolumes(resolved.row());
+        putImageVolumes(resolved, runtime, volumes);
+        return volumes;
+    }
+
+    /** Adds the volumes the workload's image keeps, as the runtime reads them off its image. */
+    private static void putImageVolumes(@NonNull Resolved resolved, @NonNull InstanceRuntime runtime,
+                                        @NonNull Map<String, String> volumes) {
+        if (!(runtime instanceof VolumeSnapshotSupport support)) {
+            return;
+        }
+        try {
+            support.imageVolumes(resolved.spec()).forEach(volumes::putIfAbsent);
+        } catch (IOException unread) {
+            throw HohenheimViolations.instanceRefusal("instance_unreachable", resolved.row(), unread);
+        }
     }
 
     /**
@@ -1516,11 +1541,13 @@ public final class InstanceSnapshots {
     /**
      * Where the daemon tars of a backup land in a new record: its named volumes, or for a kind that mounts declared
      * host volumes those, which a backup made while they were named volumes carries as daemon tars
-     * ({@link ContainerVolumeMoves#declareRestored}).
+     * ({@link ContainerVolumeMoves#declareRestored}); and the volumes its image keeps.
      */
     static @NonNull Map<String, String> daemonRestoreTargets(@NonNull Resolved resolved) {
-        return resolved.handler().supportsVolumes()
-            ? InstanceVolumes.declaredPaths(resolved.row().get(InstanceModel.ID)) : logicalVolumes(resolved.row());
+        Map<String, String> targets = new LinkedHashMap<>(resolved.handler().supportsVolumes()
+            ? InstanceVolumes.declaredPaths(resolved.row().get(InstanceModel.ID)) : logicalVolumes(resolved.row()));
+        putImageVolumes(resolved, resolved.runtime(), targets);
+        return targets;
     }
 
     /** Refuse an ABSENT or UNREACHABLE workload with a named violation. */

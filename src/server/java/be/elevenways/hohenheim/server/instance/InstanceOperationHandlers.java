@@ -279,6 +279,11 @@ public final class InstanceOperationHandlers {
         OperationHandlers.attach(InstanceOperations.MOVE_VOLUMES).source(SUBJECTS)
             .applies(instance -> ContainerVolumeMoves.unmoved(instance))
             .handle(call -> new ContainerVolumeMoves().move(instanceId(call)));
+        // Applies while a remake kept an old volume of the app (its health names each); one a container still mounts
+        // is refused by its daemon, named.
+        OperationHandlers.attach(InstanceOperations.DROP_OLD_VOLUMES).source(SUBJECTS)
+            .applies(instance -> !KeptOldVolumes.of(instance).isEmpty())
+            .handle(call -> KeptOldVolumes.remove(instanceId(call)));
         OperationHandlers.attach(InstanceOperations.CAPTURE_TEMPLATE).source(SUBJECTS)
             .applies(instance -> authored(instance)
                 && InstanceModel.STATUS_STOPPED.equals(instance.get(InstanceModel.STATUS))

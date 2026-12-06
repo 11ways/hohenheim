@@ -88,4 +88,26 @@ public interface VolumeSnapshotSupport extends ImageIdentitySupport {
     void removeVolumesForRestore(@NonNull InstanceSpec spec,
                                  @NonNull Map<String, String> logicalVolumes,
                                  @NonNull Collection<String> names) throws IOException;
+
+    /**
+     * The volumes the workload's image keeps beside the declared ones (a Dockerfile's VOLUME no mount covers), by the
+     * logical name every lane speaks of them by: they are the app's data, captured, moved and restored with the rest.
+     *
+     * @return logical name to container path; none for a runtime that keeps none
+     * @throws IOException when the daemon cannot say what the image declares
+     */
+    default @NonNull Map<String, String> imageVolumes(@NonNull InstanceSpec spec) throws IOException {
+        return Map.of();
+    }
+
+    /**
+     * Removes every volume the runtime keeps for the workload's image, whatever path its image declares now: only the
+     * app's delete with its data asks it, never a destroy of its workload.
+     *
+     * @return the daemon names removed or observed absent
+     * @throws IOException when the daemon refused one
+     */
+    default @NonNull List<String> removeImageVolumes(@NonNull InstanceSpec spec) throws IOException {
+        return List.of();
+    }
 }

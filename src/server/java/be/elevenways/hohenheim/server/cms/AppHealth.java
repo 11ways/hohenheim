@@ -19,7 +19,9 @@ import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler;
+import be.elevenways.hohenheim.server.instance.KeptOldVolumes;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
+import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.proxy.RoutingProblem;
 import be.elevenways.hohenheim.server.proxy.StreamBindFailure;
 import be.elevenways.hohenheim.server.sitetype.SiteHealth;
@@ -640,7 +642,9 @@ final class AppHealth {
      * AIDEV-NOTE: ONE notice per workload. An application's database password is part of its release fingerprint
      * (ApplicationReleases.configPending), so its rotation already reads as changes not live; the attachment's
      * credential generation (InstanceDatabaseLinks.staleCredentials) is the fact for every workload no release
-     * fingerprint covers, and is never asked of an application.
+     * fingerprint covers, and is never asked of an application. A shared folder given, changed or taken away after the
+     * workload started (SharedFolders.waits) is no part of any fingerprint: every kind asks Restart for it, which makes
+     * the workload anew with the folders as they are, and it speaks only where nothing else did.
      */
     private static @NonNull RecordHealth changesNotLiveOr(@NonNull Row instance, @NonNull InstanceFacts facts,
                                                           @NonNull RecordHealth running) {
@@ -650,18 +654,51 @@ final class AppHealth {
         }
         if (!kind.releaseManaged()) {
             Row database = facts.staleCredentialsOf(instance);
-            return database == null ? running : RecordHealth.attention(Headline.CREDENTIALS_NOT_LIVE.copy())
-                .detail(HohenheimMicrocopy.APP_HEALTH.of("credentials_not_live_detail")
-                    .withArg("database", facts.staleNamed().apply(database)))
-                .fixedBy(InstanceOperations.RESTART.id());
+            return database == null ? foldersWaitingOr(instance, facts, running)
+                : RecordHealth.attention(Headline.CREDENTIALS_NOT_LIVE.copy())
+                    .detail(HohenheimMicrocopy.APP_HEALTH.of("credentials_not_live_detail")
+                        .withArg("database", facts.staleNamed().apply(database)))
+                    .fixedBy(InstanceOperations.RESTART.id());
         }
         if (ApplicationReleases.deploying(instance.get(InstanceModel.ID))
                 || !ApplicationReleases.configPending(instance)) {
-            return running;
+            return foldersWaitingOr(instance, facts, running);
         }
         return RecordHealth.attention(Headline.CHANGES_NOT_LIVE.copy())
             .detail(HohenheimMicrocopy.APP_HEALTH.of("changes_not_live_detail"))
             .fixedBy(InstanceOperations.DEPLOY.id());
+    }
+
+    /**
+     * @return the running verdict, or the notice that a shared folder's use mounts nothing (one that only reads, on a
+     *         workload whose root could make it writable), else that a shared folder's change waits for the restart
+     */
+    private static @NonNull RecordHealth foldersWaitingOr(@NonNull Row instance, @NonNull InstanceFacts facts,
+                                                          @NonNull RecordHealth running) {
+        List<String> unmounted = facts.foldersUnmountedOf(instance);
+        if (!unmounted.isEmpty()) {
+            return RecordHealth.attention(Headline.SHARED_FOLDER_UNMOUNTED.copy())
+                .detail(HohenheimMicrocopy.APP_HEALTH.of("shared_folder_unmounted_detail")
+                    .withArg("count", unmounted.size()).withArg("folders", String.join(", ", unmounted)));
+        }
+        List<String> folders = facts.foldersWaitingOf(instance);
+        return folders.isEmpty() ? oldVolumesOr(instance, running)
+            : RecordHealth.attention(Headline.SHARED_FOLDERS_WAIT.copy())
+                .detail(HohenheimMicrocopy.APP_HEALTH.of("shared_folders_wait_detail")
+                    .withArg("count", folders.size()).withArg("folders", String.join(", ", folders)))
+                .fixedBy(InstanceOperations.RESTART.id());
+    }
+
+    /**
+     * @return the running verdict, or the notice that a remake kept an old volume of the app rather than remove it
+     *         unread (KeptOldVolumes), fixed by the app's removal of them once nothing in them is wanted
+     */
+    private static @NonNull RecordHealth oldVolumesOr(@NonNull Row instance, @NonNull RecordHealth running) {
+        List<String> paths = KeptOldVolumes.pathsOf(instance);
+        return paths.isEmpty() ? running : RecordHealth.attention(Headline.OLD_VOLUME_KEPT.copy())
+            .detail(HohenheimMicrocopy.APP_HEALTH.of("old_volume_kept_detail")
+                .withArg("count", paths.size()).withArg("paths", String.join(", ", paths)))
+            .fixedBy(InstanceOperations.DROP_OLD_VOLUMES.id());
     }
 
     // -- stacks ----------------------------------------------------------------------
@@ -1101,7 +1138,10 @@ final class AppHealth {
         NOT_RUNNING("not_running"),
         CHANGES_NOT_LIVE("changes_not_live"),
         CREDENTIALS_NOT_LIVE("credentials_not_live"),
-        UNREACHABLE_OUTSIDE("unreachable_outside");
+        SHARED_FOLDERS_WAIT("shared_folders_wait"),
+        SHARED_FOLDER_UNMOUNTED("shared_folder_unmounted"),
+        UNREACHABLE_OUTSIDE("unreachable_outside"),
+        OLD_VOLUME_KEPT("old_volume_kept");
 
         private final String key;
 
@@ -1189,14 +1229,16 @@ final class AppHealth {
      * Everything a page of instance verdicts reads: the sites serving each, those sites' own facts, the row whose
      * status speaks for each one's runtime, when each was last deployed and which attached database's password each
      * runs behind (both read once, and only when a healthy verdict asks) and the names those databases are shown by
-     * (read once, on the first named), and each host's placement answer, asked once per host however many of its
-     * instances the page holds.
+     * (read once, on the first named), which shared folders' changes each running one has not got yet (read once, only
+     * when asked), and each host's placement answer, asked once per host however many of its instances the page holds.
      */
     private record InstanceFacts(@NonNull Map<Integer, List<Row>> sitesByInstance, @NonNull SiteFacts sites,
                                  @NonNull Map<Integer, Row> runtimes,
                                  @NonNull Supplier<Map<Integer, Instant>> deploys,
                                  @NonNull Supplier<Map<Integer, Row>> staleCredentials,
                                  @NonNull Function<Row, @Nullable String> staleNamed,
+                                 @NonNull Supplier<Map<Integer, List<String>>> foldersWaiting,
+                                 @NonNull Supplier<Map<Integer, List<String>>> foldersUnmounted,
                                  OwnedInstances.@NonNull Placements placements) {
 
         /** @return the host this instance's placement asks, read once for the page */
@@ -1220,11 +1262,15 @@ final class AppHealth {
             Supplier<Map<Integer, Row>> staleRead = () -> stale.updateAndGet(read -> read != null ? read
                 : InstanceDatabaseLinks.staleCredentials(idsOf(instances)));
             AtomicReference<Function<Row, @Nullable String>> staleNames = new AtomicReference<>();
-            return new InstanceFacts(sitesByInstance, SiteFacts.of(serving, access),
-                ApplicationReleases.runtimeRows(instances),
+            Map<Integer, Row> runtimes = ApplicationReleases.runtimeRows(instances);
+            AtomicReference<Map<Integer, List<String>>> waiting = new AtomicReference<>();
+            AtomicReference<Map<Integer, List<String>>> unmounted = new AtomicReference<>();
+            return new InstanceFacts(sitesByInstance, SiteFacts.of(serving, access), runtimes,
                 () -> deploys.updateAndGet(read -> read != null ? read : lastDeploys(instances)), staleRead,
                 database -> staleNames.updateAndGet(read -> read != null ? read
                     : TenantDatabases.shownNamesOf(List.copyOf(staleRead.get().values()))).apply(database),
+                () -> waiting.updateAndGet(read -> read != null ? read : foldersWaitingAmong(instances, runtimes)),
+                () -> unmounted.updateAndGet(read -> read != null ? read : SharedFolders.unmountedAmong(instances)),
                 OwnedInstances.Placements.of(instances));
         }
 
@@ -1241,6 +1287,29 @@ final class AppHealth {
         /** @return the first attached database whose password this instance was deployed before, null for none */
         @Nullable Row staleCredentialsOf(@NonNull Row instance) {
             return this.staleCredentials.get().get((Integer) instance.get(InstanceModel.ID));
+        }
+
+        /** @return the shared folders whose change this running instance waits to restart for, none for none */
+        @NonNull List<String> foldersWaitingOf(@NonNull Row instance) {
+            return this.foldersWaiting.get().getOrDefault((Integer) instance.get(InstanceModel.ID), List.of());
+        }
+
+        /** @return the shared folders this instance's uses only read and its workload mounts not, none for none */
+        @NonNull List<String> foldersUnmountedOf(@NonNull Row instance) {
+            return this.foldersUnmounted.get().getOrDefault((Integer) instance.get(InstanceModel.ID), List.of());
+        }
+
+        /** @return per stored instance, the shared folders its running workload has not got yet */
+        private static @NonNull Map<Integer, List<String>> foldersWaitingAmong(@NonNull List<Row> instances,
+                                                                               @NonNull Map<Integer, Row> runtimes) {
+            Map<Integer, Row> asked = new HashMap<>();
+            for (Row instance : instances) {
+                Integer id = instance.get(InstanceModel.ID);
+                if (id != null) {
+                    asked.put(id, runtimes.getOrDefault(id, instance));
+                }
+            }
+            return SharedFolders.waitingAmong(asked);
         }
 
         /** @return the ids of the stored instances among these rows */

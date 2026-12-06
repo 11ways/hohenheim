@@ -316,6 +316,12 @@ public final class SystemContainerKind implements InstanceKindHandler {
         return true;
     }
 
+    /** Only an unprivileged one: a privileged one's root remounts a read-only disk writable (InstanceKindHandler). */
+    @Override
+    public boolean keepsMountsReadOnly(@NonNull Map<String, Object> settings) {
+        return !RawValues.isOn(settings, PRIVILEGED_FLAG);
+    }
+
     @Override
     public boolean keepsOwnDisk() {
         return true;
@@ -334,12 +340,19 @@ public final class SystemContainerKind implements InstanceKindHandler {
         IncusSpecs.requirePoolPlaceable(serverName, settings);
     }
 
-    /** Materialize every declared folder, given to the host uid the container's root maps to, before its device. */
+    /**
+     * Materialize every declared folder, given to the host uid the container's root maps to, before its device; an
+     * unprivileged container that writes in a shared folder has the folder's group made mappable for it first
+     * ({@link SharedFolders#prepareGuestWriters}), as its id map passes that group through (IncusDefinitions).
+     */
     @Override
     public @NonNull Map<String, String> prepareForDeploy(int instanceId, @NonNull String serverName,
                                                          @NonNull Map<String, Object> settings) {
         if (InstanceVolumes.declaresAny(instanceId)) {
             InstanceVolumes.materializeAll(instanceId, serverName, volumeOwnerUid(instanceId, serverName));
+        }
+        if (!RawValues.isOn(settings, PRIVILEGED_FLAG)) {
+            SharedFolders.prepareGuestWriters(instanceId);
         }
         return Map.of();
     }

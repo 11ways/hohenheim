@@ -293,6 +293,9 @@ public final class ApplicationKind implements InstanceKindHandler {
     /** Its declared volumes mount into every release; placement demands quota via the default. */
     @Override public boolean supportsVolumes() { return true; }
 
+    /** Its releases are Docker containers, whose root holds no CAP_SYS_ADMIN to remount with (ContainerHardening). */
+    @Override public boolean keepsMountsReadOnly(@NonNull Map<String, Object> settings) { return true; }
+
     /** May name a runtime image as its build base; optional, unlike the workspace. */
     @Override public boolean usesRuntimeImage() { return true; }
 

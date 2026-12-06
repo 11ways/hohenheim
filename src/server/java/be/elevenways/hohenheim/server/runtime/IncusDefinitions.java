@@ -1,17 +1,21 @@
 package be.elevenways.hohenheim.server.runtime;
 
-import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusNetworkPolicy;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.instance.SharedFolders;
+import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.zenit.common.text.Texts;
+import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -86,6 +90,69 @@ public final class IncusDefinitions {
         // In the create's own definition and every converge, never a write after it: a refused write cannot leave a
         // made guest behind with the daemon's own start (ServerStarts).
         applyStartPolicy(config, spec.controllerStarts());
+        applySharedGroups(spec, type, config);
+    }
+
+    /** The config key of the lines a guest's id map gains beside its default map. */
+    static final String RAW_IDMAP_KEY = "raw.idmap";
+
+    /**
+     * The config key naming the groups whose {@code gid N N} lines {@link #applySharedGroups} wrote into
+     * {@link #RAW_IDMAP_KEY}, space separated: the only lines it ever takes out again.
+     */
+    static final String SHARED_GROUPS_KEY = USER_PREFIX + "hohenheim.shared_groups";
+
+    /**
+     * Pass the group of every shared folder the app writes in straight through an unprivileged system container's id
+     * map ({@code gid N N}), so what it writes there carries the folder's group on the server; the lines this wrote
+     * before ({@link #SHARED_GROUPS_KEY}) are rewritten from the app's uses on every converge, every other line stays.
+     *
+     * AIDEV-NOTE: measured on daystrom 2026-12-06 (Incus 7.3, sf2- guests): with {@code root:N:1} in /etc/subgid (the
+     * helper's volume-group map writes it, SharedFolders.prepareGuestWriters asks it before such a guest is made) a
+     * guest given {@code gid N N} writes as N on the server, and a guest without the line keeps the default map whole;
+     * without the subgid line the guest does not start. The daemon takes the key while the guest runs and maps it at
+     * the guest's next start, which the restart that brings a changed use makes. A privileged container and a virtual
+     * machine use the server's numbers as they are, so they get no line. An operator's own line is never taken, even
+     * one of a shared folder's group: only what the record key names is this driver's (review of 2026-12-06).
+     */
+    static void applySharedGroups(@NonNull InstanceSpec spec, @NonNull IncusWorkloadType type,
+                                  @NonNull Map<String, Object> config) {
+        List<String> lines = new ArrayList<>();
+        if (config.get(RAW_IDMAP_KEY) instanceof String held) {
+            for (String line : held.split("\n")) {
+                if (!line.isBlank()) {
+                    lines.add(line);
+                }
+            }
+        }
+        if (config.remove(SHARED_GROUPS_KEY) instanceof String written) {
+            for (String group : written.trim().split("\\s+")) {
+                if (!group.isEmpty()) {
+                    lines.remove("gid " + group + " " + group);
+                }
+            }
+        }
+        Integer instanceId = OwnerLabels.instanceIdOf(OwnerLabels.parse(spec.ownerLabels()));
+        List<String> ours = new ArrayList<>();
+        if (type == IncusWorkloadType.CONTAINER && instanceId != null
+                && !IncusInstanceRuntime.PROFILE_PRIVILEGED.equals(spec.hardening().name())) {
+            for (int group : SharedFolders.writerGroupsOf(instanceId)) {
+                String line = "gid " + group + " " + group;
+                // An operator's own line already passes it through: kept as theirs, never written twice.
+                if (!lines.contains(line)) {
+                    lines.add(line);
+                    ours.add(String.valueOf(group));
+                }
+            }
+        }
+        if (lines.isEmpty()) {
+            config.remove(RAW_IDMAP_KEY);
+        } else {
+            config.put(RAW_IDMAP_KEY, String.join("\n", lines));
+        }
+        if (!ours.isEmpty()) {
+            config.put(SHARED_GROUPS_KEY, String.join(" ", ours));
+        }
     }
 
     /** The config key of the daemon's nesting switch. */
@@ -206,7 +273,9 @@ public final class IncusDefinitions {
      * makes a converge look like it is eating an operator's configuration.
      */
     static boolean isManagedKey(@NonNull String key) {
-        return key.startsWith(USER_PREFIX) || key.startsWith("environment.")
+        // The record of the id map's lines is read by the converge that rewrites them (applySharedGroups), which
+        // writes or drops it itself: cleared first, it would forget which lines are this driver's.
+        return (key.startsWith(USER_PREFIX) && !key.equals(SHARED_GROUPS_KEY)) || key.startsWith("environment.")
             || key.startsWith("limits.") || key.startsWith("cloud-init.")
             || key.equals("security.privileged") || key.equals("security.secureboot")
             || key.equals(NESTING_KEY) || key.equals("security.csm");
@@ -345,7 +414,13 @@ public final class IncusDefinitions {
             device.put("source", bind.getKey());
             device.put("path", bind.getValue());
             if (readOnly) {
-                // A shared folder the app's use only reads: the mount refuses its writes (Daystrom 2026-12-06).
+                // A shared folder the app's use only reads: the mount refuses its writes (Daystrom 2026-12-06), unless
+                // root inside can remount it, which a privileged container's can: SharedFolders.mountsOf mounts no
+                // such use, so this only refuses a spec that names one anyway; never mounted writable instead.
+                if (IncusInstanceRuntime.PROFILE_PRIVILEGED.equals(spec.hardening().name())) {
+                    throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("incus_read_only_mount_privileged")
+                        .withArg("container", spec.handle()).withArg("path", bind.getKey()));
+                }
                 device.put("readonly", "true");
             }
             devices.put(BIND_DEVICE_PREFIX + (++index), device);

@@ -210,6 +210,9 @@ public final class WorkspaceKind implements InstanceKindHandler {
     /** Mounts every declared volume plus its {@code home}; placement demands quota for them. */
     @Override public boolean supportsVolumes() { return true; }
 
+    /** A Docker container or an unprivileged system container: neither root may remount (InstanceKindHandler). */
+    @Override public boolean keepsMountsReadOnly(@NonNull Map<String, Object> settings) { return true; }
+
     /**
      * The volume root's quota, and on an Incus server its storage pool ({@link IncusSpecs#requirePoolPlaceable}); a
      * pool named for a Docker server is refused, since a Docker server has none.
@@ -258,7 +261,7 @@ public final class WorkspaceKind implements InstanceKindHandler {
         HostService servers = new HostService();
         return new DockerInstanceRuntime(servers.clientFor(serverName),
             WorkloadNetworkPolicy.forHost(serverName),
-            NetworkPosture.PRIVATE, Egress.OPEN, servers.transportFor(serverName));
+            NetworkPosture.PRIVATE, Egress.OPEN, servers.transportFor(serverName), serverName);
     }
 
     @Override

@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.server.instance.InstanceSnapshots;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
+import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.hohenheim.test.live.LiveLane;
 import be.elevenways.zenit.common.Zenit;
@@ -523,7 +524,11 @@ class InstanceSnapshotRetentionTest {
             database.set(DatabaseModel.STATUS, DatabaseModel.STATUS_ACTIVE);
             Models.get(DatabaseModel.class).save(database);
             int databaseId = database.get(DatabaseModel.ID);
-            int instanceId = volumeInstanceRecord("snap-credentials", hostId);
+            // Its image keeps a volume at /var/cache: in the snapshot and its restore as the declared one is (SF2e).
+            FakeNativeDaemons.IMAGE_VOLUMES.put("fake/kept-image", List.of("/var/cache"));
+            int instanceId = volumeInstanceRecord("snap-credentials", hostId, "fake/kept-image");
+            String cache = FakeNativeDaemons.volumeNameOf(instanceId, DockerInstanceRuntime.keptImageLogical(
+                "/var/cache"));
             Row link = Models.get(InstanceDatabaseModel.class).createEmptyRow();
             link.set(InstanceDatabaseModel.INSTANCE_ID, instanceId);
             link.set(InstanceDatabaseModel.DATABASE_ID, databaseId);
@@ -531,9 +536,13 @@ class InstanceSnapshotRetentionTest {
             Models.get(InstanceDatabaseModel.class).save(link);
             try {
                 // 1. Deployed at generation 0 and captured; the capture hands the workload back through a deploy.
+                // AIDEV-NOTE: the volume is empty at the capture: this fake incus host cannot measure a daemon's
+                // free room, so a restore with daemon bytes to place is refused here as restore_capacity_unknown.
                 service.deploy(instanceId);
                 int snapshotId = snapshots.create(instanceId, "credentials");
                 assertThat(deployedGeneration(link)).as("step 1 anchor: deployed with generation 0").isZero();
+                // 1b. Its image's volume is written to after the snapshot.
+                FakeNativeDaemons.volumesOf(hostId).get(cache).data.put("later", "written-after-it");
 
                 // 2. Stopped, and the database's password changes twice: the attachment is behind.
                 service.stop(instanceId);
@@ -551,6 +560,9 @@ class InstanceSnapshotRetentionTest {
                     .isEqualTo(2);
                 assertThat(InstanceDatabaseLinks.staleCredentials(List.of(instanceId)))
                     .as("step 3: and it no longer reads as behind").isEmpty();
+                assertThat(FakeNativeDaemons.volumesOf(hostId).get(cache).data)
+                    .as("step 3: THE ASSERTION, the volume its image keeps holds what the snapshot captured, nothing")
+                    .isEmpty();
             } finally {
                 service.destroy(instanceId);
                 HardDeletes.byId(Models.get(InstanceDatabaseModel.class), link.get(InstanceDatabaseModel.ID));
@@ -567,11 +579,16 @@ class InstanceSnapshotRetentionTest {
 
     /** An instance of the VOLUME-snapshot fake kind, with one logical volume declared. */
     private static int volumeInstanceRecord(String name, int serverId) {
+        return volumeInstanceRecord(name, serverId, "fake/image");
+    }
+
+    /** An instance of the VOLUME-snapshot fake kind of that image, with one logical volume declared. */
+    private static int volumeInstanceRecord(String name, int serverId, String image) {
         Row row = Models.get(InstanceModel.class).createEmptyRow();
         row.set(InstanceModel.NAME, name);
         row.set(InstanceModel.KIND,
             FakeNativeDaemons.FakeVolumeSnapshotKind.ID.toString());
-        row.set(InstanceModel.SETTINGS, Map.of("image", "fake/image",
+        row.set(InstanceModel.SETTINGS, Map.of("image", image,
             "volumes", Map.of("data", "/var/data")));
         row.set(InstanceModel.HOST_ID, serverId);
         Models.get(InstanceModel.class).save(row);

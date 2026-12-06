@@ -365,6 +365,12 @@ public final class VmKind implements InstanceKindHandler {
         return true;
     }
 
+    /** Its shared directory is read only on the server's side, whatever the guest remounts (InstanceKindHandler). */
+    @Override
+    public boolean keepsMountsReadOnly(@NonNull Map<String, Object> settings) {
+        return true;
+    }
+
     @Override
     public boolean keepsOwnDisk() {
         return true;

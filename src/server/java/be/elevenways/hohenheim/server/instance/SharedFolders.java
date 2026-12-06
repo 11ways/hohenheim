@@ -1,17 +1,21 @@
 package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceStatus;
 import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.SharedFolderUseModel;
+import be.elevenways.hohenheim.model.SharedGroupReleaseModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
-import be.elevenways.hohenheim.RawValues;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.context.RemoveFromDatasource;
 import be.elevenways.zenit.common.orm.datasource.context.SaveToDatasource;
@@ -21,14 +25,18 @@ import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.time.Instant;
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * THE rules of shared folders ({@link SharedFolderModel}) and the apps using them ({@link SharedFolderUseModel}),
@@ -40,13 +48,23 @@ import java.util.regex.Pattern;
  * {@link InstanceVolumes#requireMountableBy} adds for it is a use row of the mounting app (or of the application a
  * release was generated for), answered by {@link #readOnlyFor}.
  *
- * AIDEV-NOTE: whose files: one group per folder, from {@link PrivilegedHelper#SHARED_GROUP_FIRST} up, given with the
+ * AIDEV-NOTE: whose files: one group per folder, from {@link PrivilegedHelper#SHARED_GROUP_FIRST} up, handed out by
+ * the machine's helper from its ledger (volume-group), so two installations on one machine never share one, and given
+ * with the
  * setgid bit and a default ACL by the helper's volume-share arm, so what one writer makes the next may change whatever
  * umask either has; who OWNS a file is whoever wrote it, and nothing relies on it. Measured on Daystrom 2026-12-06: a
  * Docker container with the group as an extra group writes and renames another writer's files, one without it is
- * refused; an unprivileged Incus container given {@code raw.idmap "gid N N"} (with {@code root:N:1} in /etc/subgid)
- * writes with the folder's group and every other container's map stays as it was. That idmap is not written yet, so
- * an unprivileged system container may only read one ({@link #beforeUseWrite}).
+ * refused; an unprivileged Incus container given {@code raw.idmap "gid N N"} (with {@code root:N:1} in /etc/subgid,
+ * which the same arm writes) writes with the folder's group and every other container's map stays as it was
+ * (IncusDefinitions.applySharedGroups).
+ *
+ * AIDEV-NOTE: a use reaches an app when its workload is next MADE, which every restart and start of Hohenheim does
+ * (InstanceService.deployWorkloadNow; an unmoved Docker app's own container is made again when the folders and groups
+ * it was made with differ, InstanceService.madeOtherwise); the mount, its read-only flag, the Docker groups and the
+ * Incus id map are all
+ * fixed for a workload's life. So a use taken away from an app that runs is kept, marked {@code taken_away_at} and
+ * mounting nothing, until that app's next workload is made ({@link #settleTakenAway}), and {@link #waits} says which
+ * change a running app has not got yet; the app's health asks for the restart that brings it (AppHealth).
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -60,6 +78,8 @@ public final class SharedFolders {
     private static final Pattern NAME = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$");
 
     private static final String DOOMED = "hohenheim.shared-folder.doomed";
+
+    private static final String CLAIMED = "hohenheim.shared-folder.claimed";
 
     private static volatile boolean installed;
 
@@ -123,21 +143,71 @@ public final class SharedFolders {
     }
 
     /**
-     * The mounts an app's uses add, a release's those of the application it was generated for.
+     * The mounts an app's uses add, a release's those of the application it was generated for, read in one query of
+     * its uses and one of their folders.
+     *
+     * AIDEV-NOTE: a use that only reads mounts nothing on a workload whose kind cannot keep a mount read only (a
+     * privileged system container's root remounts it writable, InstanceKindHandler.keepsMountsReadOnly): never
+     * mounted writable instead. Such a use can only be one written before that rule (2026-12-06); the app's health
+     * names it with what to do ({@link #unmountedAmong}), and the workload starts without it.
      *
      * @return in the order the uses were made
      */
     public static @NonNull List<Mount> mountsOf(int instanceId) {
+        Row instance = Models.get(InstanceModel.class).findById(instanceId);
+        int owner = instance == null ? instanceId : ApplicationReleases.linkOwnerOf(instance);
+        // Judged on the app the uses belong to, as a use's own write is: a release runs its application's kind.
+        boolean keepsReadOnly = keepsReadOnly(instance == null || owner == instanceId ? instance
+            : Models.get(InstanceModel.class).findById(owner));
+        List<Row> uses = new ArrayList<>();
+        for (Row use : Models.get(SharedFolderUseModel.class).findOfApp(owner)) {
+            if (use.get(SharedFolderUseModel.TAKEN_AWAY_AT) == null
+                    && (Boolean.TRUE.equals(use.get(SharedFolderUseModel.WRITES)) || keepsReadOnly)) {
+                uses.add(use);
+            }
+        }
+        if (uses.isEmpty()) {
+            return List.of();
+        }
+        Map<Integer, Row> folders = foldersOf(uses);
+        Map<Integer, Row> servers = new HashMap<>();
         List<Mount> mounts = new ArrayList<>();
-        for (Row use : Models.get(SharedFolderUseModel.class).findOfApp(ownerOf(instanceId))) {
-            Row folder = Models.get(SharedFolderModel.class).findById(use.get(SharedFolderUseModel.FOLDER_ID));
-            if (folder == null || serverOf(folder) == null) {
+        for (Row use : uses) {
+            Row folder = folders.get((Integer) use.get(SharedFolderUseModel.FOLDER_ID));
+            Integer serverId = folder == null ? null : folder.get(SharedFolderModel.SERVER_ID);
+            if (serverId == null) {
                 continue;
             }
-            mounts.add(new Mount(hostPathOf(folder), use.get(SharedFolderUseModel.CONTAINER_PATH),
-                Boolean.TRUE.equals(use.get(SharedFolderUseModel.WRITES)), folder.get(SharedFolderModel.GROUP_ID)));
+            if (!servers.containsKey(serverId)) {
+                servers.put(serverId, Models.get(HostModel.class).findById(serverId));
+            }
+            Row server = servers.get(serverId);
+            if (server == null) {
+                continue;
+            }
+            mounts.add(new Mount(pathOn(areaOf(folder, server), folder.get(SharedFolderModel.NAME)),
+                use.get(SharedFolderUseModel.CONTAINER_PATH), Boolean.TRUE.equals(use.get(SharedFolderUseModel.WRITES)),
+                folder.get(SharedFolderModel.GROUP_ID)));
         }
         return mounts;
+    }
+
+    /** @return whether a workload of this instance keeps a read-only mount read only; false for none */
+    private static boolean keepsReadOnly(@Nullable Row instance) {
+        InstanceKindHandler handler = instance == null ? null : InstanceKinds.handlerOf(instance);
+        return handler != null && handler.keepsMountsReadOnly(InstanceModel.settingsOf(instance));
+    }
+
+    /** @return the folders these uses name, by id, in one query */
+    private static @NonNull Map<Integer, Row> foldersOf(@NonNull Collection<Row> uses) {
+        Set<Integer> ids = new LinkedHashSet<>();
+        uses.forEach(use -> ids.add(use.get(SharedFolderUseModel.FOLDER_ID)));
+        Map<Integer, Row> folders = new HashMap<>();
+        for (Row folder : Models.get(SharedFolderModel.class).find().noCache()
+                .where(SharedFolderModel.ID.in(List.copyOf(ids))).all()) {
+            folders.put(folder.get(SharedFolderModel.ID), folder);
+        }
+        return folders;
     }
 
     /**
@@ -148,22 +218,32 @@ public final class SharedFolders {
      */
     public static @Nullable Boolean readOnlyFor(@NonNull String hostPath, int instanceId) {
         try {
-            for (Mount mount : mountsOf(instanceId)) {
-                if (mount.hostPath().equals(hostPath)) {
-                    return !mount.writes();
-                }
-            }
-            return null;
+            return readOnlyAmong(mountsOf(instanceId), hostPath);
         } catch (RuntimeException unreadable) {
             // "Cannot verify" and "permitted" are never the same answer here (InstanceVolumes.mayMountVolumesOf).
             return null;
         }
     }
 
+    /** @return {@link #readOnlyFor} answered from mounts read once ({@link #mountsOf}) */
+    public static @Nullable Boolean readOnlyAmong(@NonNull List<Mount> mounts, @NonNull String hostPath) {
+        for (Mount mount : mounts) {
+            if (mount.hostPath().equals(hostPath)) {
+                return !mount.writes();
+            }
+        }
+        return null;
+    }
+
     /** @return the groups of the folders an app may write in, which its workload runs in as extra groups */
     public static @NonNull Set<Integer> writerGroupsOf(int instanceId) {
+        return writerGroupsAmong(mountsOf(instanceId));
+    }
+
+    /** @return {@link #writerGroupsOf} answered from mounts read once ({@link #mountsOf}) */
+    public static @NonNull Set<Integer> writerGroupsAmong(@NonNull List<Mount> mounts) {
         Set<Integer> groups = new LinkedHashSet<>();
-        for (Mount mount : mountsOf(instanceId)) {
+        for (Mount mount : mounts) {
             if (mount.writes()) {
                 groups.add(mount.group());
             }
@@ -179,14 +259,154 @@ public final class SharedFolders {
 
     /** @return the folders an app uses, by name, so a move can name what it would lose */
     public static @NonNull List<String> usedBy(int instanceId) {
-        List<String> names = new ArrayList<>();
+        List<Row> held = new ArrayList<>();
         for (Row use : Models.get(SharedFolderUseModel.class).findOfApp(instanceId)) {
-            Row folder = Models.get(SharedFolderModel.class).findById(use.get(SharedFolderUseModel.FOLDER_ID));
-            if (folder != null) {
-                names.add(folder.get(SharedFolderModel.NAME));
+            if (use.get(SharedFolderUseModel.TAKEN_AWAY_AT) == null) {
+                held.add(use);
             }
         }
-        return names;
+        return namesByApp(held).getOrDefault(instanceId, List.of());
+    }
+
+    /**
+     * The read-only uses of these apps that mount nothing, as their workloads cannot keep a mount read only
+     * ({@link #mountsOf}), read in two queries for a page of apps.
+     *
+     * @return per app id with any, those folders' names in the order the uses were made
+     */
+    public static @NonNull Map<Integer, List<String>> unmountedAmong(@NonNull Collection<Row> apps) {
+        List<Integer> asked = new ArrayList<>();
+        for (Row app : apps) {
+            Integer id = app.get(InstanceModel.ID);
+            if (id != null && !keepsReadOnly(app)) {
+                asked.add(id);
+            }
+        }
+        if (asked.isEmpty()) {
+            return Map.of();
+        }
+        List<Row> unmounted = new ArrayList<>();
+        for (Row use : Models.get(SharedFolderUseModel.class).findOfApps(asked)) {
+            if (use.get(SharedFolderUseModel.TAKEN_AWAY_AT) == null
+                    && !Boolean.TRUE.equals(use.get(SharedFolderUseModel.WRITES))) {
+                unmounted.add(use);
+            }
+        }
+        return namesByApp(unmounted);
+    }
+
+    /** @return per app id, the names of the folders these uses name, in the order of the uses; one folder query */
+    private static @NonNull Map<Integer, List<String>> namesByApp(@NonNull List<Row> uses) {
+        if (uses.isEmpty()) {
+            return Map.of();
+        }
+        Map<Integer, Row> folders = foldersOf(uses);
+        Map<Integer, List<String>> byApp = new HashMap<>();
+        for (Row use : uses) {
+            Row folder = folders.get((Integer) use.get(SharedFolderUseModel.FOLDER_ID));
+            if (folder != null) {
+                byApp.computeIfAbsent(use.get(SharedFolderUseModel.INSTANCE_ID), id -> new ArrayList<>())
+                    .add(folder.get(SharedFolderModel.NAME));
+            }
+        }
+        return byApp;
+    }
+
+    /**
+     * Lets unprivileged system containers map the group of each folder this one writes in before it is made: the
+     * helper's map, which writes the machine's {@code /etc/subgid} line for that group only for a folder such a
+     * guest writes in (the line goes again when the folder's number is released).
+     */
+    public static void prepareGuestWriters(int instanceId) {
+        List<Row> writing = new ArrayList<>();
+        for (Row use : Models.get(SharedFolderUseModel.class).findOfApp(ownerOf(instanceId))) {
+            if (use.get(SharedFolderUseModel.TAKEN_AWAY_AT) == null
+                    && Boolean.TRUE.equals(use.get(SharedFolderUseModel.WRITES))) {
+                writing.add(use);
+            }
+        }
+        for (Row folder : writing.isEmpty() ? List.<Row>of() : foldersOf(writing).values()) {
+            Row server = serverOf(folder);
+            if (server != null) {
+                StorageAreas.Area area = areaOf(folder, server);
+                StorageAreas.operations(server, area).mapGroup(pathOn(area, folder.get(SharedFolderModel.NAME)));
+            }
+        }
+    }
+
+    // -- what reaches a running app -----------------------------------------------------------
+
+    /**
+     * Takes a folder away from an app: one whose workload runs keeps it until that workload is next made, so its row
+     * stays, marked taken away and mounting nothing; any other app's row goes at once.
+     *
+     * @return whether the app still holds the folder until it restarts
+     */
+    public static boolean takeAway(@NonNull Row use) {
+        Integer appId = use.get(SharedFolderUseModel.INSTANCE_ID);
+        Row app = appId == null ? null : Models.get(InstanceModel.class).findById(appId);
+        if (app != null && holdsWorkload(ApplicationReleases.runtimeRows(List.of(app)).getOrDefault(appId, app))) {
+            if (use.get(SharedFolderUseModel.TAKEN_AWAY_AT) == null) {
+                use.set(SharedFolderUseModel.TAKEN_AWAY_AT, Now.instant());
+                Models.get(SharedFolderUseModel.class).save(use);
+            }
+            return true;
+        }
+        Models.get(SharedFolderUseModel.class).delete(use);
+        return false;
+    }
+
+    /** Deletes the uses taken away from an app once a workload of it is made without them. */
+    public static void settleTakenAway(int instanceId) {
+        SharedFolderUseModel model = Models.get(SharedFolderUseModel.class);
+        for (Row use : model.findOfApp(ownerOf(instanceId))) {
+            if (use.get(SharedFolderUseModel.TAKEN_AWAY_AT) != null) {
+                model.delete(use);
+            }
+        }
+    }
+
+    /**
+     * Whether a use waits for its app's next restart: the app's workload runs, and the use was taken away, given or
+     * changed after that workload started.
+     *
+     * @param runtime the row whose status speaks for the app's workload (ApplicationReleases.runtimeRows), null for
+     *                none
+     */
+    public static boolean waits(@NonNull Row use, @Nullable Row runtime) {
+        if (runtime == null || !holdsWorkload(runtime)) {
+            return false;
+        }
+        if (use.get(SharedFolderUseModel.TAKEN_AWAY_AT) != null) {
+            return true;
+        }
+        Instant started = runtime.get(InstanceModel.STARTED_AT);
+        Instant changed = Objects.requireNonNullElse(use.get(SharedFolderUseModel.UPDATED_AT),
+            use.get(SharedFolderUseModel.CREATED_AT));
+        return started != null && changed != null && changed.isAfter(started);
+    }
+
+    /**
+     * The folders whose change each of these apps has not got yet ({@link #waits}), read in two queries for a page of
+     * apps.
+     *
+     * @param runtimes per app id, the row whose status speaks for its workload
+     * @return per app id with any, the waiting folders' names in the order the uses were made
+     */
+    public static @NonNull Map<Integer, List<String>> waitingAmong(@NonNull Map<Integer, Row> runtimes) {
+        List<Row> waiting = new ArrayList<>();
+        for (Row use : Models.get(SharedFolderUseModel.class).findOfApps(List.copyOf(runtimes.keySet()))) {
+            if (waits(use, runtimes.get((Integer) use.get(SharedFolderUseModel.INSTANCE_ID)))) {
+                waiting.add(use);
+            }
+        }
+        return namesByApp(waiting);
+    }
+
+    /** @return whether a runtime row's workload runs, which a restart takes down and makes anew */
+    private static boolean holdsWorkload(@NonNull Row runtime) {
+        InstanceStatus status = InstanceStatus.forToken(runtime.get(InstanceModel.STATUS));
+        return status != null && status.stoppable();
     }
 
     /** @return how much the folder holds now, null where its area cannot say */
@@ -254,27 +474,48 @@ public final class SharedFolders {
                 row.set(SharedFolderModel.AREA_ID, null);
             }
         }
-        row.set(SharedFolderModel.GROUP_ID, nextGroup());
-    }
-
-    /** @return the lowest group of the shared window no folder of this installation holds */
-    private static int nextGroup() {
-        Set<Integer> taken = new HashSet<>();
-        for (Row folder : Models.get(SharedFolderModel.class).find().noCache().all()) {
-            taken.add(folder.get(SharedFolderModel.GROUP_ID));
-        }
-        for (int group = PrivilegedHelper.SHARED_GROUP_FIRST; group <= PrivilegedHelper.SHARED_GROUP_LAST; group++) {
-            if (!taken.contains(group)) {
-                return group;
+        // The machine's helper hands the number out from its ledger, whichever installation asks (VolumeOperations),
+        // for a folder that is there, so the folder is made first; both are given back when this save does not
+        // commit: nothing is left holding a number for a folder that is not.
+        StorageAreas.Area area = areaOf(row, server);
+        Claimed claimed = new Claimed(StorageAreas.operations(server, area), pathOn(area, name), new AtomicBoolean());
+        context.setAttribute(CLAIMED, claimed);
+        model.getResolvedDatasource().afterTransactionOutcome(committed -> {
+            if (!committed) {
+                claimed.giveBack();
             }
-        }
-        throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("shared_folder_groups_spent")
-            .withArg("count", PrivilegedHelper.SHARED_GROUP_LAST - PrivilegedHelper.SHARED_GROUP_FIRST + 1));
+        });
+        claimed.made().set(claimed.operations().create(claimed.path()));
+        row.set(SharedFolderModel.GROUP_ID, claimed.operations().claimGroup(claimed.path(), null));
     }
 
     /**
-     * Makes the folder on its area when it is made (its size limit, its group), and follows a changed size limit;
-     * the area's own operations refuse in words what its filesystem cannot do.
+     * A number claimed for a folder being made, and whether its save made the folder's directory.
+     *
+     * AIDEV-NOTE: the save runs in a transaction (SharedFolderModel saves atomically), so a refusal after the claim (a
+     * later hook, the insert, the folder's group in {@link #afterFolderSave}) rolls the row back and lands here: the
+     * directory goes only when this save made it, and the number only once the directory is gone, as the helper's
+     * release refuses while it is there.
+     */
+    private record Claimed(@NonNull VolumeOperations operations, @NonNull String path, @NonNull AtomicBoolean made) {
+
+        void giveBack() {
+            try {
+                if (this.made.get()) {
+                    this.operations.destroy(this.path);
+                }
+                this.operations.releaseGroup(this.path);
+            } catch (RuntimeException failed) {
+                // After the transaction, with nobody left to tell: what stays on the machine is named in the log.
+                Blast.log("SHARED FOLDER: the number claimed for", this.path, "was not given back -",
+                    failed.getMessage());
+            }
+        }
+    }
+
+    /**
+     * Gives the folder its size limit and its group once it is saved (made in {@link #beforeFolderWrite}), and follows
+     * a changed size limit; the area's own operations refuse in words what its filesystem cannot do.
      */
     private static void afterFolderSave(@NonNull SaveToDatasource context) {
         Row row = context.getRow();
@@ -289,6 +530,94 @@ public final class SharedFolders {
         operations.create(path);
         operations.setQuota(path, quota == null || quota <= 0 ? null : quota);
         operations.share(path, row.get(SharedFolderModel.GROUP_ID));
+    }
+
+    /**
+     * Settles every shared folder of this installation against its machine's ledger, at boot and daily
+     * (SettleSharedGroups): each folder is entered with its OWN number, and each number a removed folder of this
+     * installation held and its removal could not give back (SharedGroupReleaseModel) is given back.
+     *
+     * AIDEV-NOTE: the claim names the row's number, so a machine whose ledger or folder says another, or where
+     * another folder holds it, refuses; that refusal is the folder's own (its ledger_refusal, said on its page), as
+     * nothing here can choose between the two numbers. A server whose helper does not do the verb yet is asked again
+     * at a later run. Only a line this installation recorded, still in the ledger with the number it recorded, is
+     * released, each on its own; the helper refuses while its folder is there or its storage area is not mounted.
+     */
+    public static void settleLedgers() {
+        SharedFolderModel model = Models.get(SharedFolderModel.class);
+        Map<Integer, List<Row>> byServer = new LinkedHashMap<>();
+        for (Row folder : model.find().noCache().all()) {
+            Integer serverId = folder.get(SharedFolderModel.SERVER_ID);
+            if (serverId != null) {
+                byServer.computeIfAbsent(serverId, id -> new ArrayList<>()).add(folder);
+            }
+        }
+        for (Row server : Models.get(HostModel.class).find().noCache().all()) {
+            if (PrivilegedHelperCheck.verbRefusal(PrivilegedHelperCheck.askedForVerb(server,
+                    PrivilegedHelper.Verb.VOLUME_GROUP), PrivilegedHelper.Verb.VOLUME_GROUP) != null) {
+                continue;
+            }
+            Set<String> held = new LinkedHashSet<>();
+            for (Row folder : byServer.getOrDefault((Integer) server.get(HostModel.ID), List.of())) {
+                String path = hostPathOf(folder);
+                held.add(path);
+                String refusal = null;
+                try {
+                    StorageAreas.operations(server, areaOf(folder, server)).claimGroup(path,
+                        folder.get(SharedFolderModel.GROUP_ID));
+                } catch (RuntimeException refused) {
+                    refusal = HohenheimViolations.reasonOf(refused);
+                }
+                if (!Objects.equals(refusal, folder.get(SharedFolderModel.LEDGER_REFUSAL))) {
+                    model.find().where(SharedFolderModel.ID.eq(folder.get(SharedFolderModel.ID)))
+                        .assign(SharedFolderModel.LEDGER_REFUSAL, refusal).updateAll();
+                }
+            }
+            giveBackReleases(server, held);
+        }
+    }
+
+    /**
+     * Gives back each number a removed folder of this installation held on the server, recorded at its removal:
+     * each line on its own, a refusal (the folder there, its area not mounted) logged and kept for the next settling.
+     *
+     * @param held the paths this installation's rows hold now, never released
+     */
+    private static void giveBackReleases(@NonNull Row server, @NonNull Set<String> held) {
+        SharedGroupReleaseModel releases = Models.get(SharedGroupReleaseModel.class);
+        List<Row> recorded = releases.find().noCache()
+            .where(SharedGroupReleaseModel.SERVER_ID.eq(server.get(HostModel.ID))).all();
+        if (recorded.isEmpty()) {
+            return;
+        }
+        Map<String, Integer> ledger;
+        VolumeOperations operations;
+        try {
+            operations = StorageAreas.operations(server, StorageAreas.first(server));
+            ledger = operations.sharedGroups();
+        } catch (RuntimeException unread) {
+            Blast.log("SHARED FOLDER: the ledger of", server.get(HostModel.NAME), "was not read -",
+                unread.getMessage());
+            return;
+        }
+        for (Row release : recorded) {
+            String path = release.get(SharedGroupReleaseModel.HOST_PATH);
+            Integer group = release.get(SharedGroupReleaseModel.GROUP_ID);
+            try {
+                if (!held.contains(path) && Objects.equals(ledger.get(path), group)) {
+                    operations.releaseGroup(path);
+                    Blast.log("SHARED FOLDER: gave back number", group, "of", path, "on",
+                        server.get(HostModel.NAME), "- its folder is gone");
+                }
+                // Given back now, held by a row of the path again, or no longer named with this number in the
+                // ledger: nothing is left to give back.
+                releases.find().where(SharedGroupReleaseModel.ID.eq(release.get(SharedGroupReleaseModel.ID)))
+                    .delete();
+            } catch (RuntimeException kept) {
+                Blast.log("SHARED FOLDER: the number of", path, "on", server.get(HostModel.NAME),
+                    "was not given back yet -", kept.getMessage());
+            }
+        }
     }
 
     private static void beforeFolderRemove(@NonNull RemoveFromDatasource context) {
@@ -312,32 +641,62 @@ public final class SharedFolders {
             Row server = serverOf(row);
             if (server != null) {
                 StorageAreas.Area area = areaOf(row, server);
-                doomed.add(new Gone(server, area, pathOn(area, row.get(SharedFolderModel.NAME))));
+                doomed.add(new Gone(server, area, pathOn(area, row.get(SharedFolderModel.NAME)),
+                    row.get(SharedFolderModel.GROUP_ID)));
             }
         });
         context.setAttribute(DOOMED, List.copyOf(doomed));
     }
 
     /** One folder a removal takes, kept from before its statement to after it. */
-    private record Gone(@NonNull Row server, StorageAreas.@NonNull Area area, @NonNull String path) {
+    private record Gone(@NonNull Row server, StorageAreas.@NonNull Area area, @NonNull String path,
+                        @NonNull Integer group) {
     }
 
-    /** Deletes the folder and its files on its area once its row went. */
+    /**
+     * Records the number each removed folder held (SharedGroupReleaseModel) with the removal of its row, and once that
+     * committed deletes the folder and its files on its area and gives the number back, forgetting the record: a
+     * removal rolled back keeps the folder its row still names, and a give-back that failed is the settling's.
+     */
     private static void afterFolderRemove(@NonNull RemoveFromDatasource context) {
-        if (!(context.getAttribute(DOOMED) instanceof List<?> doomed)) {
+        if (!(context.getAttribute(DOOMED) instanceof List<?> doomed) || doomed.isEmpty()) {
             return;
         }
+        SharedGroupReleaseModel releases = Models.get(SharedGroupReleaseModel.class);
         for (Object each : doomed) {
             if (each instanceof Gone gone) {
-                try {
-                    StorageAreas.operations(gone.server(), gone.area()).destroy(gone.path());
-                } catch (RuntimeException failed) {
-                    // A removal never waits on its machine: what is left there is named in the log.
-                    Blast.log("SHARED FOLDER: left", gone.path(), "on", gone.server().get(HostModel.NAME), "-",
-                        failed.getMessage());
-                }
+                Integer serverId = gone.server().get(HostModel.ID);
+                releases.find().where(SharedGroupReleaseModel.SERVER_ID.eq(serverId))
+                    .where(SharedGroupReleaseModel.HOST_PATH.eq(gone.path())).delete();
+                Row release = releases.createEmptyRow();
+                release.set(SharedGroupReleaseModel.SERVER_ID, serverId);
+                release.set(SharedGroupReleaseModel.HOST_PATH, gone.path());
+                release.set(SharedGroupReleaseModel.GROUP_ID, gone.group());
+                releases.save(release);
             }
         }
+        Models.get(SharedFolderModel.class).getResolvedDatasource().afterTransactionOutcome(committed -> {
+            if (!committed) {
+                return;
+            }
+            for (Object each : doomed) {
+                if (each instanceof Gone gone) {
+                    try {
+                        VolumeOperations operations = StorageAreas.operations(gone.server(), gone.area());
+                        operations.destroy(gone.path());
+                        // Given back only once the folder is gone: a number still on disk stays held on its machine.
+                        operations.releaseGroup(gone.path());
+                        releases.find().where(SharedGroupReleaseModel.SERVER_ID.eq(gone.server().get(HostModel.ID)))
+                            .where(SharedGroupReleaseModel.HOST_PATH.eq(gone.path())).delete();
+                    } catch (RuntimeException failed) {
+                        // A removal never waits on its machine: what is left there is named in the log, and the
+                        // number recorded is given back by the next settling (settleLedgers).
+                        Blast.log("SHARED FOLDER: left", gone.path(), "on", gone.server().get(HostModel.NAME), "-",
+                            failed.getMessage());
+                    }
+                }
+            }
+        });
     }
 
     // -- the uses' rules ----------------------------------------------------------------------
@@ -379,7 +738,22 @@ public final class SharedFolders {
             throw Violations.ofField(SharedFolderUseModel.INSTANCE_ID.getName(), appId,
                 HohenheimMicrocopy.VIOLATIONS.of("shared_folder_use_no_folders").withArg("app", appName));
         }
-        if (stored == null && model.findPair(folderId, appId) != null) {
+        // Read only is the mount, so it is offered only where the app's root cannot undo it (a privileged system
+        // container's can): such an app reads and writes, or does without.
+        if (!Boolean.TRUE.equals(row.afterWrite(SharedFolderUseModel.WRITES, stored))
+                && !handler.keepsMountsReadOnly(InstanceModel.settingsOf(app))) {
+            throw Violations.ofField(SharedFolderUseModel.WRITES.getName(), false,
+                HohenheimMicrocopy.VIOLATIONS.of("shared_folder_use_reads_undone").withArg("app", appName)
+                    .withArg("folder", folderName));
+        }
+        Row pair = stored != null ? stored : model.findPair(folderId, appId);
+        if (pair != null && pair.get(SharedFolderUseModel.TAKEN_AWAY_AT) != null) {
+            // Taken away while it ran: the app holds it until its next restart, and the row says so until then.
+            throw Violations.ofField(SharedFolderUseModel.INSTANCE_ID.getName(), appId,
+                HohenheimMicrocopy.VIOLATIONS.of("shared_folder_use_leaving").withArg("app", appName)
+                    .withArg("folder", folderName));
+        }
+        if (stored == null && pair != null) {
             throw Violations.ofField(SharedFolderUseModel.INSTANCE_ID.getName(), appId,
                 HohenheimMicrocopy.VIOLATIONS.of("shared_folder_use_twice").withArg("app", appName)
                     .withArg("folder", folderName));
@@ -392,18 +766,11 @@ public final class SharedFolders {
                 HohenheimMicrocopy.VIOLATIONS.of("shared_folder_use_path_invalid"));
         }
         row.set(SharedFolderUseModel.CONTAINER_PATH, inside);
-        boolean writes = Boolean.TRUE.equals(row.afterWrite(SharedFolderUseModel.WRITES, stored));
-        if (writes && handler instanceof SystemContainerKind && !RawValues.isOn(InstanceModel.settingsOf(app),
-                SystemContainerKind.PRIVILEGED_FLAG)) {
-            throw Violations.ofField(SharedFolderUseModel.WRITES.getName(), true,
-                HohenheimMicrocopy.VIOLATIONS.of("shared_folder_use_unprivileged_writes").withArg("app", appName)
-                    .withArg("folder", folderName));
-        }
     }
 
     /** @return the uses of one folder by app id, for a page that lists them */
     public static @NonNull Map<Integer, Row> usesByApp(int folderId) {
-        Map<Integer, Row> uses = new java.util.LinkedHashMap<>();
+        Map<Integer, Row> uses = new LinkedHashMap<>();
         for (Row use : Models.get(SharedFolderUseModel.class).findOf(folderId)) {
             uses.put(use.get(SharedFolderUseModel.INSTANCE_ID), use);
         }

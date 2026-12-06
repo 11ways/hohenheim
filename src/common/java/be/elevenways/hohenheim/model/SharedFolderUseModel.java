@@ -32,7 +32,8 @@ import java.util.Map;
  * AIDEV-NOTE: the rows are the authority both container drivers ask (InstanceVolumes.requireMountableBy): a shared
  * folder's path is mountable only by an app holding a row, read only unless the row says it writes, and that is the
  * MOUNT, never a file permission, so the kernel refuses the write whatever user the app runs as. A changed row takes
- * effect at the app's next start.
+ * effect when the app's workload is next made (its restart); a row taken away from a running app stays, marked
+ * {@link #TAKEN_AWAY_AT} and mounting nothing, until then, so its pages can say the app still holds it.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -71,6 +72,11 @@ public class SharedFolderUseModel extends Model {
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 
+    /** When the folder was taken away from the running app; null while the app uses it. Mounts nothing when set. */
+    public static final DateTimeField TAKEN_AWAY_AT = SCHEMA.addField(DateTimeField.builder().name("taken_away_at")
+        .nullable(true).label(HohenheimMicrocopy.SHARED_FOLDER.of("sf_taken_away_at"))
+        .help(HohenheimMicrocopy.SHARED_FOLDER.of("sf_taken_away_at_help")).build());
+
     public static final BelongsTo<SharedFolderModel> FOLDER = SCHEMA.addRelation(BelongsTo.to(SharedFolderModel.class)
         .name("folder").localKey(FOLDER_ID).remoteKey(SharedFolderModel.ID).build());
 
@@ -96,9 +102,15 @@ public class SharedFolderUseModel extends Model {
         return find().noCache().where(INSTANCE_ID.eq(instanceId)).orderBy(ID, SortOrder.ASC).all();
     }
 
-    /** @return the app's use of that folder, null for none */
+    /** @return the app's use of that folder, taken away or not, null for none */
     public @Nullable Row findPair(int folderId, int instanceId) {
         return find().noCache().where(FOLDER_ID.eq(folderId)).and(INSTANCE_ID.eq(instanceId)).first();
+    }
+
+    /** @return the uses of these apps, oldest first, taken away or not */
+    public @NonNull List<Row> findOfApps(@NonNull List<Integer> instanceIds) {
+        return instanceIds.isEmpty() ? List.of()
+            : find().noCache().where(INSTANCE_ID.in(instanceIds)).orderBy(ID, SortOrder.ASC).all();
     }
 
     private static final Noun NOUN = new Noun(Map.of(

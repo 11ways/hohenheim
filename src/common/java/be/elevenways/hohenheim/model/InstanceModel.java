@@ -880,6 +880,14 @@ public class InstanceModel extends Model {
         .filterable(false).build());
 
     /**
+     * The old anonymous volumes a remake of the app's container kept rather than remove unread (a path a named volume
+     * now covers, or one its image no longer declares), one {@code <server>\t<volume>\t<path>} line each; null for none
+     * (KeptOldVolumes). Removed by the app's own removal of them or its delete with its data.
+     */
+    public static final TextField OLD_VOLUMES = SCHEMA.addField(TextField.builder().name("old_volumes")
+        .filterable(false).build());
+
+    /**
      * The columns only an operation holding the record's claim writes, through InstanceOperationGuard's fenced
      * statements: a configuration save of an existing record never carries them.
      *
@@ -892,7 +900,7 @@ public class InstanceModel extends Model {
         WORKLOAD_KILLED_AT, INSTALL_STATE, INSTALL_ERROR, RUNTIME_ROLE, IMAGE_FINGERPRINT, MIGRATE_TARGET_ID,
         MIGRATE_RESERVED_MB, STOPPAGE_CAUSE, STOPPAGE_DETAIL, STOPPAGE_AT, RESTART_WITHHELD, STARTED_AT,
         RESTORE_WAY_BACK, RESTORE_SETTLED, RESTORE_RESTART, RESTORE_BACKUP_ID, RESTORE_PUT_BACK, LANDING, LANDING_MADE,
-        RESTORE_MADE);
+        RESTORE_MADE, OLD_VOLUMES);
 
     /**
      * The {@link #OPERATION_OWNED} columns a change records: every create carried their first values, and a

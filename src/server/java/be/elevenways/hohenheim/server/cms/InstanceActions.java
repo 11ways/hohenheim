@@ -81,7 +81,7 @@ final class InstanceActions {
             exposeAction(),
             rollbackAction(),
             dropKeptReleaseAction(), installAction(), reinstallAction(), captureTemplateAction(), moveVolumesAction(),
-            migrateAction(), heldMigrateAction(), destroyWithDataAction(), checkHostAction());
+            migrateAction(), heldMigrateAction(), destroyWithDataAction(), checkHostAction(), dropOldVolumesAction());
     }
 
     /**
@@ -365,6 +365,23 @@ final class InstanceActions {
             .disabledWhen((row, access) -> OwnedInstances.placementReasonOf(row, false, access))
             .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.INSTANCE.of("move_volumes"),
                 HohenheimMicrocopy.INSTANCE.of("move_volumes_confirm"), ActionStyle.DEFAULT))
+            .build();
+    }
+
+    /**
+     * Remove the old volumes a remake of the app's container kept: offered on its page while it keeps any (its health
+     * names each and asks for this), with a destructive confirmation.
+     */
+    private static @NonNull PanelAction<Row> dropOldVolumesAction() {
+        return PanelAction.<Row, Integer>places(InstanceOperations.DROP_OLD_VOLUMES, ActionPlacement.ROW,
+                (request, removed) -> CmsActionResult.refreshWithToast(
+                    HohenheimMicrocopy.INSTANCE.of("old_volumes_dropped_toast")
+                        .withArg("name", request.subject().get(InstanceModel.NAME))
+                        .withArg("count", removed == null ? 0 : removed)))
+            .inlineInRow(false)
+            .disabledWhen((row, access) -> OwnedInstances.placementReasonOf(row, false, access))
+            .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.INSTANCE.of("drop_old_volumes"),
+                HohenheimMicrocopy.INSTANCE.of("drop_old_volumes_confirm"), ActionStyle.DESTRUCTIVE))
             .build();
     }
 

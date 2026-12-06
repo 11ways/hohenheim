@@ -154,6 +154,47 @@ public final class OwnerLabels {
     public static boolean removeIfOwnedBy(@NonNull DockerClient docker, @NonNull String containerName,
                                           @NonNull Identifier model, @Nullable Object recordId)
             throws IOException {
+        return removeIfOwnedBy(docker, containerName, model, recordId, true);
+    }
+
+    /**
+     * {@link #removeIfOwnedBy(DockerClient, String, Identifier, Object)}, its anonymous volumes going with it only when
+     * asked.
+     *
+     * @param withAnonymousVolumes false to keep every volume the container mounts (a remake's old container)
+     */
+    public static boolean removeIfOwnedBy(@NonNull DockerClient docker, @NonNull String containerName,
+                                          @NonNull Identifier model, @Nullable Object recordId,
+                                          boolean withAnonymousVolumes)
+            throws IOException {
+        if (!presentAndOwned(docker, containerName, model, recordId)) {
+            return false;
+        }
+        if (withAnonymousVolumes) {
+            docker.removeContainer(containerName, true);
+        } else {
+            docker.removeContainerKeepingVolumes(containerName, true);
+        }
+        return true;
+    }
+
+    /**
+     * {@link #removeIfOwnedBy(DockerClient, String, Identifier, Object)} of a helper container
+     * ({@link DockerClient#removeHelperContainer}): every volume it was given stays, those the daemon made for it go.
+     */
+    public static boolean removeHelperIfOwnedBy(@NonNull DockerClient docker, @NonNull String containerName,
+                                                @NonNull Identifier model, @Nullable Object recordId)
+            throws IOException {
+        return presentAndOwned(docker, containerName, model, recordId) && docker.removeHelperContainer(containerName);
+    }
+
+    /**
+     * @return false when no container holds the name
+     * @throws NotOurs when one does that is not attributably the record's
+     */
+    private static boolean presentAndOwned(@NonNull DockerClient docker, @NonNull String containerName,
+                                           @NonNull Identifier model, @Nullable Object recordId)
+            throws IOException {
         Map<String, Object> inspect;
         try {
             inspect = docker.inspectContainer(containerName);
@@ -179,7 +220,6 @@ public final class OwnerLabels {
                 + "). A same-named foreign container is a name collision, not a replace target;"
                 + " remove it explicitly if it is debris.");
         }
-        docker.removeContainer(containerName, true);
         return true;
     }
 

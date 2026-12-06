@@ -33,6 +33,7 @@ import be.elevenways.hohenheim.server.host.HostAdmission;
 import be.elevenways.hohenheim.server.host.HostLeases;
 import be.elevenways.hohenheim.server.quota.ChargedModel;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
+import be.elevenways.hohenheim.server.runtime.CreatedBindingSupport;
 import be.elevenways.hohenheim.server.runtime.FileStagingSupport;
 import be.elevenways.hohenheim.server.runtime.FolderFirstUseSupport;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
@@ -626,18 +627,23 @@ public final class InstanceService {
             // quota and ownership, the runtime image built if the host does not have it.
             // Before create, because a bind whose source does not exist is silently
             // created root-owned by the daemon. A restore's folders take its files only.
-            // An unmoved app's own container is started as it is: nothing is prepared or made anew for it, unless its
-            // configuration publishes elsewhere than its claims (an older build's "HostPort":"", R16 B1).
+            // An unmoved app's own container is started as it is: nothing is prepared or made anew for it, unless it
+            // was made otherwise than it is declared now (madeOtherwise).
             String handle;
             if (existing == null) {
                 prepareHost(resolved, instanceId, restoreVolumes == null);
                 handle = createPrepared(resolved, instanceId, spec);
-            } else if (PortPublications.holdsClaims(resolved.runtime(), spec)) {
-                handle = resolved.spec().handle();
-                // A container started as it is was made before: who may reach it is written again, as a create does.
-                PortReach.apply(resolved, instanceId, spec);
             } else {
-                handle = remakeOnClaims(resolved, instanceId, spec);
+                List<Microcopy> otherwise = madeOtherwise(resolved, spec);
+                if (otherwise.isEmpty()) {
+                    handle = resolved.spec().handle();
+                    // A container started as it is was made before: who may reach it is written again, as a create
+                    // does, and a folder taken away that it does not mount is let go of, as a create lets it go.
+                    PortReach.apply(resolved, instanceId, spec);
+                    SharedFolders.settleTakenAway(instanceId);
+                } else {
+                    handle = remakeAsDeclared(resolved, instanceId, spec, otherwise);
+                }
             }
             if (restoreVolumes != null) {
                 restoreVolumes.restore(resolved);
@@ -758,6 +764,9 @@ public final class InstanceService {
         // is logged there and never fails this deploy, whose run has no step to say it in from here (S2).
         InstanceConsoles.keepReplacedOutput(resolved, instanceId);
         String handle = resolved.runtime().create(spec, this.progress);
+        // The workload is made with the app's uses as they are now: a folder taken away while the last one ran is
+        // let go of here, as this one no longer mounts it (SharedFolders).
+        SharedFolders.settleTakenAway(instanceId);
         // Pin honesty, recorded from DAEMON truth right after create: the resolved image identity behind the mutable
         // alias is what the record answers with, and what an absent-workload recreate resolves from.
         pinResolvedImage(resolved, spec);
@@ -788,19 +797,41 @@ public final class InstanceService {
     }
 
     /**
-     * Makes an unmoved app's own container again on the host ports it holds, as it ran: from the image that container
-     * runs (never built or pulled again), over its named volumes, through {@link #createPrepared}.
+     * What an unmoved app's own container was made otherwise than it is declared now, each as the words its remake
+     * tells: its host ports (an older build's {@code "HostPort":""}, R16 B1), and its host folders and groups (a
+     * shared folder given, changed or taken away since it was made, SharedFolders).
      *
-     * AIDEV-NOTE: the one re-create an unmoved app gets outside its move (R16 B1): its container's configuration asks
-     * the daemon for a host port other than its claim, so started as it is it would serve where neither the proxy nor
-     * the firewall look. The move's own hand-back makes it over its named volumes the same way. Every start that
-     * reaches it, a person's power start or restart, says so to its caller (R17 item 5); a crash's automatic restart
-     * has no caller and logs it.
+     * @return empty when it can be started as it is
+     */
+    private static @NonNull List<Microcopy> madeOtherwise(@NonNull Resolved resolved, @NonNull InstanceSpec spec)
+            throws IOException {
+        List<Microcopy> otherwise = new ArrayList<>();
+        if (!PortPublications.holdsClaims(resolved.runtime(), spec)) {
+            otherwise.add(HohenheimMicrocopy.INSTANCE.of("container_made_again"));
+        }
+        if (resolved.runtime() instanceof CreatedBindingSupport created && !created.createdWithBinds(spec)) {
+            otherwise.add(HohenheimMicrocopy.INSTANCE.of("container_made_again_folders"));
+        }
+        return otherwise;
+    }
+
+    /**
+     * Makes an unmoved app's own container again as it is declared now: from the image that container runs (never
+     * built or pulled again), over its named volumes, through {@link #createPrepared}.
      *
+     * AIDEV-NOTE: the one re-create an unmoved app gets outside its move (R16 B1): started as it is, a container whose
+     * configuration asks the daemon for a host port other than its claim would serve where neither the proxy nor the
+     * firewall look, and one made before a shared folder was given or taken away would never get that change (its
+     * health asking for a restart that does not help). Only what differs makes it again (madeOtherwise). The move's
+     * own hand-back makes it over its named volumes the same way. Every start that reaches it, a person's power start
+     * or restart, says so to its caller (R17 item 5); a crash's automatic restart has no caller and logs it.
+     *
+     * @param told what differed, in the words the caller is told
      * @return the new container's handle
      * @throws IOException when the daemon no longer has its image, or refused the create
      */
-    private @NonNull String remakeOnClaims(@NonNull Resolved resolved, int instanceId, @NonNull InstanceSpec claimed)
+    private @NonNull String remakeAsDeclared(@NonNull Resolved resolved, int instanceId,
+                                             @NonNull InstanceSpec claimed, @NonNull List<Microcopy> told)
             throws IOException {
         InstanceSpec spec = ContainerVolumeMoves.namedVolumeSpec(resolved.row(), claimed);
         if (resolved.runtime() instanceof ImageIdentitySupport support) {
@@ -810,9 +841,9 @@ public final class InstanceService {
             }
         }
         Blast.log("INSTANCE: the container of instance", instanceId,
-            "publishes elsewhere than its claimed host ports; made again on them from the image it runs");
+            "was made otherwise than it is declared now; made again from the image it runs:", told);
         String handle = createPrepared(resolved, instanceId, spec);
-        OperationTold.tell(HohenheimMicrocopy.INSTANCE.of("container_made_again"));
+        told.forEach(OperationTold::tell);
         return handle;
     }
 
@@ -1719,6 +1750,9 @@ public final class InstanceService {
         String serverName = HostModel.canonicalNameOf(row.get(InstanceModel.HOST_ID));
         List<String> removed = new ArrayList<>(removeNamedVolumes(row, serverName));
         removed.addAll(InstanceVolumes.destroyAll(instanceId, serverName));
+        // The old volumes a removal of its container kept rather than remove unread are its data too: read anew, as
+        // the destroy just before this may have noted more.
+        KeptOldVolumes.remove(instanceId);
         return removed;
     }
 
@@ -1750,9 +1784,6 @@ public final class InstanceService {
             case MOVED, NONE -> false;
         };
         Map<String, String> logical = ownersVolumes ? Map.of() : InstanceSnapshots.logicalVolumes(row);
-        if (logical.isEmpty()) {
-            return List.of();
-        }
         InstanceRuntime runtime = handler.runtimeFor(serverName);
         if (!(runtime instanceof VolumeSnapshotSupport volumes)) {
             return List.of();
@@ -1766,12 +1797,18 @@ public final class InstanceService {
         // A container app whose named volumes were never moved onto folders: its spec mounts them again, by the one
         // derivation of their names (ContainerVolumeMoves), so the daemon removes them owner-verified.
         InstanceSpec spec = ContainerVolumeMoves.namedVolumeSpec(row, handler.specFor(instanceId, settings));
+        List<String> removed = new ArrayList<>();
         try {
-            volumes.removeVolumesForRestore(spec, logical, logical.keySet());
+            if (!logical.isEmpty()) {
+                volumes.removeVolumesForRestore(spec, logical, logical.keySet());
+                removed.addAll(spec.volumes().keySet());
+            }
+            // The volumes its image keeps are its own whoever's its named volumes are: by its handle and its labels.
+            removed.addAll(volumes.removeImageVolumes(spec));
         } catch (IOException e) {
             throw HohenheimViolations.instanceRefusal("instance_data_destroy_failed", row, e);
         }
-        return new ArrayList<>(spec.volumes().keySet());
+        return removed;
     }
 
     /**

@@ -200,6 +200,12 @@ public final class DatabaseContainerKind implements InstanceKindHandler {
         return true;
     }
 
+    /** Its root holds no CAP_SYS_ADMIN to remount with (ContainerHardening). */
+    @Override
+    public boolean keepsMountsReadOnly(@NonNull Map<String, Object> settings) {
+        return true;
+    }
+
     /**
      * A database rewrites its files in place, which copy-on-write fragments: its folders are made overwritten in place
      * where the host's storage can, and said to copy on write where it cannot (ZFS), never refused for it.

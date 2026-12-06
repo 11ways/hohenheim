@@ -29,10 +29,13 @@ public record SharedFolderPageView(@NonNull Microcopy livesOn, @NonNull Microcop
      * @param href     the app's page, empty for a reader who does not open it
      * @param inside   where the folder is inside the app
      * @param access   "May read" or "Read and write"
-     * @param takeAway its Take away, null for a reader offered none
+     * @param waits    what the running app gets at its next restart (the folder, or losing it), null for nothing
+     * @param takeAway its Take away, null for a reader offered none or a folder already taken away
+     * @param restart  the app's own Restart while a change waits for it, null otherwise
      */
     @HawkeyeClass
     public record Use(@NonNull String key, @NonNull String app, @NonNull String href, @NonNull String inside,
-                      @NonNull Microcopy access, @Nullable InvokeActionState takeAway) {
+                      @NonNull Microcopy access, @Nullable Microcopy waits, @Nullable InvokeActionState takeAway,
+                      @Nullable InvokeActionState restart) {
     }
 }

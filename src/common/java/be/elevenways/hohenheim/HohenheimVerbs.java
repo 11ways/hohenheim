@@ -69,6 +69,10 @@ public final class HohenheimVerbs {
     public static final OperationVerb MOVE_VOLUMES = OperationVerb.declare(HohenheimVerbs.class, "move_volumes",
         Effect.WRITES);
 
+    /** Removes the old volumes a remake of the subject's container kept rather than remove unread. */
+    public static final OperationVerb DROP_OLD_VOLUMES = OperationVerb.declare(HohenheimVerbs.class,
+        "drop_old_volumes", Effect.DESTROYS);
+
     /** Puts install media in the subject's drive. */
     public static final OperationVerb ATTACH_MEDIA = OperationVerb.declare(HohenheimVerbs.class, "attach_media",
         Effect.WRITES);

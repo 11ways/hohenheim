@@ -136,6 +136,35 @@ public interface VolumeOperations {
     void share(@NonNull String hostPath, int group);
 
     /**
+     * Claim a shared folder's group number from its machine; refused for a folder that is not there.
+     *
+     * AIDEV-NOTE: the machine's helper keeps the ledger of every shared folder's number, whichever Hohenheim
+     * installation made it, so two installations sharing one machine never hand one number out twice; asked again for
+     * the same folder it answers the same number. A folder on the machine's storage that the ledger does not name yet
+     * (made by a helper older than 23) holds its number all the same: claimed, it is entered with the group it carries,
+     * and no other claim is handed that group.
+     *
+     * @param own the number the folder must hold (a folder's row already names it), null for any the machine hands out
+     * @return the number the folder holds on its machine
+     */
+    int claimGroup(@NonNull String hostPath, @Nullable Integer own);
+
+    /**
+     * Let unprivileged system containers of the folder's machine map its group straight through their id map, asked
+     * only before such a container that writes in it is made; refused for a folder the ledger does not name.
+     */
+    void mapGroup(@NonNull String hostPath);
+
+    /**
+     * Give a shared folder's group number back to its machine once the folder is gone, and its mapping for guests with
+     * it; refused while the folder is there.
+     */
+    void releaseGroup(@NonNull String hostPath);
+
+    /** @return the machine's ledger lines of folders on this helper's own storage: host path to group number */
+    @NonNull Map<String, Integer> sharedGroups();
+
+    /**
      * Capture a snapshot's contents ({@link #snapshot}) as a tar at {@code target}, numeric owners kept.
      *
      * AIDEV-NOTE: never the live volume: a snapshot is the one point in time the whole volume is read at, so the
@@ -304,6 +333,10 @@ public interface VolumeOperations {
 
         @Override public void own(@NonNull String hostPath, int uid) { throw refuse(); }
         @Override public void share(@NonNull String hostPath, int group) { throw refuse(); }
+        @Override public int claimGroup(@NonNull String hostPath, @Nullable Integer own) { throw refuse(); }
+        @Override public void mapGroup(@NonNull String hostPath) { throw refuse(); }
+        @Override public void releaseGroup(@NonNull String hostPath) { throw refuse(); }
+        @Override public @NonNull Map<String, Integer> sharedGroups() { throw refuse(); }
 
         @Override public long archive(@NonNull String snapshotPath, @NonNull Path target, long maxBytes) {
             throw refuse();

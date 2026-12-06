@@ -1147,7 +1147,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=22
+HELPER_VERSION=23
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -1173,6 +1173,16 @@ VPN_ROUTE_UNIT=/etc/systemd/system/hohenheim-vpn-route.service
 VPN_ROUTE_INTERFACE=wt0
 # The ranges vpn_route_ranges accepted, as an nft set's elements.
 VPN_ROUTE_SET=""
+# Which group number each shared folder of this machine holds, one "<group> <folder>" line each, whichever Hohenheim
+# installation made it: the machine's one truth (volume-group hands numbers out from it, volume-share checks it), so
+# two installations sharing the machine never give one number to two folders. Rewritten whole and crash-safe
+# (replace_file) under the lock of its own lock file, which a rewrite never replaces.
+SHARED_GROUPS=/etc/hohenheim/shared-groups
+SHARED_GROUPS_LOCK="$SHARED_GROUPS.lock"
+# The subordinate groups of the machine's accounts, where root's delegated range lets unprivileged guests map groups;
+# written only through shadow's usermod, whose files lie under SHADOW_PREFIX (the machine's own: empty).
+SHADOW_PREFIX=
+SUBGID="$SHADOW_PREFIX/etc/subgid"
 
 refuse() {
     printf 'hohenheim-helper: refused: %s\n' "$*" >&2
@@ -1240,6 +1250,8 @@ usage() {
     printf '       hohenheim-helper volume-share <path> <group>\n' >&2
     printf '       hohenheim-helper vpn-route up <https management address> <peer name> <ranges> < setup key\n' >&2
     printf '       hohenheim-helper vpn-route ranges <ranges> | down\n' >&2
+    printf '       hohenheim-helper volume-group <path> claim [<group>]|map|release\n' >&2
+    printf '       hohenheim-helper volume-group list\n' >&2
     exit 64
 }
 
@@ -1341,6 +1353,86 @@ pick_root() {
             "$candidate"/*) [ -z "$candidate" ] || { VOLUME_ROOT="$candidate"; return 0; } ;;
         esac
     done <<< "$(pool_roots)"
+}
+
+# Holds the lock of the ledger of shared groups on fd 6 until the helper ends and reads the ledger; sets GROUP_OF to
+# the group the folder $1 holds there, empty for none.
+shared_ledger() {
+    local folder="$1" group path
+    mkdir -p -- "${SHARED_GROUPS%/*}" || refuse "the ledger of shared groups cannot be made"
+    exec 6>>"$SHARED_GROUPS_LOCK" || refuse "the lock of the shared groups cannot be opened"
+    flock -w 60 6 || refuse "another change of the shared groups works on this machine now; nothing was done"
+    GROUP_OF=""
+    [ -e "$SHARED_GROUPS" ] || return 0
+    while read -r group path; do
+        [ "$path" != "$folder" ] || GROUP_OF="$group"
+    done < "$SHARED_GROUPS"
+}
+
+# Refuses a shared folder's group number that is not one plain decimal of the shared window (no sign, no leading zero,
+# so "08001" never passes a comparison as text that 8001 would fail) or that the machine's own group database names.
+shared_group() {
+    local plain='^[1-9][0-9]{0,4}$'
+    [[ "$1" =~ $plain ]] || refuse "'$1' is not a plain numeric group"
+    if [ "$1" -lt "$SHARED_GROUP_FIRST" ] || [ "$1" -gt "$SHARED_GROUP_LAST" ]; then
+        refuse "group $1 is outside $SHARED_GROUP_FIRST..$SHARED_GROUP_LAST"
+    fi
+    ! getent group "$1" >/dev/null 2>&1 || refuse "group $1 is one of this machine's own groups"
+}
+
+# Replaces the file $1 whole with the text $2 and the mode $3, crash-safe: the text goes to a new file beside it,
+# flushed, then renamed over it, so a reader or a crash sees the old text or the new one, never part of either.
+replace_file() {
+    local target="$1" text="$2" mode="$3" fresh
+    fresh="$(mktemp -- "$target.XXXXXX")" || refuse "'$target' cannot be rewritten; it is as it was"
+    if ! { printf '%s' "$text" > "$fresh" && chmod "$mode" -- "$fresh" && sync -- "$fresh" \
+            && mv -f -- "$fresh" "$target"; }; then
+        rm -f -- "$fresh"
+        refuse "'$target' could not be rewritten; it is as it was"
+    fi
+}
+
+# Enters "<group $1> <folder $2>" in the ledger of shared groups; the caller holds its lock (shared_ledger).
+ledger_enter() {
+    local held=""
+    [ ! -e "$SHARED_GROUPS" ] || held="$(cat -- "$SHARED_GROUPS")"
+    replace_file "$SHARED_GROUPS" "${held:+$held$'\n'}$1 $2"$'\n' 0644
+}
+
+# Prints, one per line, the group every OTHER shared folder of this machine holds than the folder $1: its line in the
+# ledger, and the group a folder on this machine's storage areas (<root>/shared/<name>) carries, the ledger's or not (a
+# folder a helper older than 23 made has no line there and still holds its number). The one reading of what is taken,
+# for a claim and a share alike; the caller holds the ledger's lock (shared_ledger).
+shared_groups_elsewhere() {
+    local folder="$1" root group path
+    if [ -e "$SHARED_GROUPS" ]; then
+        while read -r group path; do
+            [ "$path" = "$folder" ] || printf '%s\n' "$group"
+        done < "$SHARED_GROUPS"
+    fi
+    while read -r root; do
+        [ -n "$root" ] && [ -d "$root/shared" ] && [ ! -L "$root/shared" ] || continue
+        find "$root/shared" -mindepth 1 -maxdepth 1 -type d -printf '%G %p\n' 2>/dev/null \
+            | while read -r group path; do [ "$path" = "$folder" ] || printf '%s\n' "$group"; done || true
+    done <<< "$(printf '%s\n' "$VOLUME_ROOT_FIRST" ${AREA_ROOTS[@]+"${AREA_ROOTS[@]}"}; pool_roots)"
+}
+
+# Lets the machine's root map group $1 straight into an unprivileged guest: "root:<group>:1" in $SUBGID, only where
+# root delegates a range there (Incus). Written by shadow's own usermod, which takes shadow's lock on the file and adds
+# nothing a second time (shadow 4.20 on Daystrom, 2026-12-06: a second add of a held range leaves the file as it was).
+subgid_add() {
+    [ -f "$SUBGID" ] && [ ! -L "$SUBGID" ] && grep -q '^root:' "$SUBGID" || return 0
+    command -v usermod >/dev/null 2>&1 || refuse "usermod is missing (package passwd); nothing was changed"
+    usermod ${SHADOW_PREFIX:+--prefix "$SHADOW_PREFIX"} --add-subgids "$1-$1" root \
+        || refuse "group $1 could not be added to root's subordinate groups in $SUBGID"
+}
+
+# Takes "root:<group $1>:1" out of $SUBGID again through shadow's own usermod, every other line kept as it is.
+subgid_drop() {
+    [ -f "$SUBGID" ] && [ ! -L "$SUBGID" ] && grep -qxF "root:$1:1" "$SUBGID" || return 0
+    command -v usermod >/dev/null 2>&1 || refuse "usermod is missing (package passwd); nothing was changed"
+    usermod ${SHADOW_PREFIX:+--prefix "$SHADOW_PREFIX"} --del-subgids "$1-$1" root \
+        || refuse "group $1 could not be taken out of root's subordinate groups in $SUBGID"
 }
 
 # Refuses a pool name that is not Hohenheim's own: a lowercase letter, then up to 15 lowercase letters or digits.
@@ -3538,13 +3630,16 @@ case "$verb" in
             shared/*) ;;
             *) refuse "'$1' is not a shared folder" ;;
         esac
-        case "$2" in
-            ''|*[!0-9]*) refuse "'$2' is not a numeric group" ;;
+        shared_group "$2"
+        # The ledger and the folders on disk are the machine's truth, read as a claim reads them: a group another
+        # folder holds is refused, and a folder made by a helper older than 23 (no line yet) is entered with the group
+        # it is given once it has it.
+        folder="$VOLUME_ROOT/$rel"
+        shared_ledger "$folder"
+        case " $(shared_groups_elsewhere "$folder" | tr '\n' ' ') " in
+            *" $2 "*) refuse "group $2 is held by another shared folder of this machine" ;;
         esac
-        if [ "${#2}" -gt 5 ] || [ "$2" -lt "$SHARED_GROUP_FIRST" ] || [ "$2" -gt "$SHARED_GROUP_LAST" ]; then
-            refuse "group $2 is outside $SHARED_GROUP_FIRST..$SHARED_GROUP_LAST"
-        fi
-        ! getent group "$2" >/dev/null 2>&1 || refuse "group $2 is one of this machine's own groups"
+        [ -z "$GROUP_OF" ] || [ "$GROUP_OF" = "$2" ] || refuse "'$1' holds group $GROUP_OF on this machine, not $2"
         command -v setfacl >/dev/null 2>&1 || refuse "setfacl is missing (package acl); nothing was changed"
         if on_zfs; then
             zfs_dataset "$rel"
@@ -3554,6 +3649,88 @@ case "$verb" in
         chgrp -h "$2" .
         chmod 2775 .
         setfacl -m "g:$2:rwx,d:g:$2:rwx,d:o::rx" .
+        # Written only once the folder has its group: a share that failed half way enters nothing.
+        [ -n "$GROUP_OF" ] || ledger_enter "$2" "$folder"
+        ;;
+    volume-group)
+        # A shared folder's group number, from the machine's ledger whichever installation asks. claim prints the
+        # number the folder holds there; a folder on disk that has none yet (a helper older than 23 made it) is entered
+        # with the group it carries; else the lowest of the shared window that no other folder holds (the ledger, the
+        # folders on the storage areas) nor the machine's own groups, entered first. claim <group> enters the folder
+        # with exactly that number, refused where the ledger or the folder itself says another or another folder holds
+        # it. claim asks a folder that is there. map lets an unprivileged guest map the folder's group (subgid_add),
+        # asked only for one that writes in it. release drops the folder's line and that mapping once the folder is
+        # gone from its mounted storage area, never while it is there or the area is not mounted. Only a folder of
+        # <area>/shared/<name>. list prints every ledger line whose
+        # folder lies on this helper's own storage, what an installation reconciles against its rows.
+        if [ $# -eq 1 ] && [ "$1" = list ]; then
+            shared_ledger ""
+            [ -e "$SHARED_GROUPS" ] || exit 0
+            while read -r group path; do
+                while read -r root; do
+                    [ -n "$root" ] || continue
+                    case "$path" in "$root"/shared/*) printf '%s %s\n' "$group" "$path"; break ;; esac
+                done <<< "$(printf '%s\n' "$VOLUME_ROOT_FIRST" ${AREA_ROOTS[@]+"${AREA_ROOTS[@]}"}; pool_roots)"
+            done < "$SHARED_GROUPS"
+            exit 0
+        fi
+        [ $# -eq 2 ] || { [ $# -eq 3 ] && [ "$2" = claim ]; } || usage
+        case "$2" in claim|map|release) ;; *) usage ;; esac
+        volume "$1"
+        rel="$BELOW"
+        case "$rel" in
+            shared/*) ;;
+            *) refuse "'$1' is not a shared folder" ;;
+        esac
+        wanted="${3:-}"
+        [ -z "$wanted" ] || shared_group "$wanted"
+        folder="$VOLUME_ROOT/$rel"
+        shared_ledger "$folder"
+        if [ "$2" = release ]; then
+            # A storage area that is not mounted shows none of its folders: gone is told only on the mounted one.
+            mountpoint -q "$VOLUME_ROOT" 2>/dev/null || refuse "$VOLUME_ROOT is not mounted, so whether '$1' is gone cannot be told"
+            [ ! -e "$folder" ] && [ ! -L "$folder" ] || refuse "'$1' is still there, so it keeps its group"
+            if [ -n "$GROUP_OF" ]; then
+                kept="$(grep -vxF -- "$GROUP_OF $folder" "$SHARED_GROUPS" || true)"
+                replace_file "$SHARED_GROUPS" "${kept:+$kept$'\n'}" 0644
+                subgid_drop "$GROUP_OF"
+            fi
+            exit 0
+        fi
+        [ -d "$folder" ] && [ ! -L "$folder" ] || refuse "'$1' is not there"
+        if [ "$2" = map ]; then
+            [ -n "$GROUP_OF" ] || refuse "'$1' holds no group on this machine yet"
+            subgid_add "$GROUP_OF"
+            exit 0
+        fi
+        if [ -n "$GROUP_OF" ]; then
+            [ -z "$wanted" ] || [ "$GROUP_OF" = "$wanted" ] || refuse "'$1' holds group $GROUP_OF on this machine, not $wanted"
+        else
+            taken=" $(shared_groups_elsewhere "$folder" | tr '\n' ' ') "
+            own="$(stat -c %g -- "$folder")"
+            if [ -n "$wanted" ]; then
+                case "$taken" in *" $wanted "*) refuse "group $wanted is held by another shared folder of this machine" ;; esac
+                if [ "$own" -ge "$SHARED_GROUP_FIRST" ] && [ "$own" -le "$SHARED_GROUP_LAST" ] && [ "$own" != "$wanted" ]; then
+                    refuse "'$1' carries group $own, not $wanted"
+                fi
+                GROUP_OF="$wanted"
+            elif [ "$own" -ge "$SHARED_GROUP_FIRST" ] && [ "$own" -le "$SHARED_GROUP_LAST" ]; then
+                case "$taken" in
+                    *" $own "*) refuse "'$1' carries group $own, which another shared folder of this machine holds" ;;
+                esac
+                GROUP_OF="$own"
+            else
+                for ((group = SHARED_GROUP_FIRST; group <= SHARED_GROUP_LAST; group++)); do
+                    case "$taken" in *" $group "*) continue ;; esac
+                    ! getent group "$group" >/dev/null 2>&1 || continue
+                    GROUP_OF="$group"
+                    break
+                done
+                [ -n "$GROUP_OF" ] || refuse "every group of $SHARED_GROUP_FIRST..$SHARED_GROUP_LAST is held on this machine"
+            fi
+            ledger_enter "$GROUP_OF" "$folder"
+        fi
+        printf '%s\n' "$GROUP_OF"
         ;;
     vpn-route)
         # A server routing its local network into the VPN. up: the NetBird client programs-install brought (and this

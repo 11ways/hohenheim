@@ -1,6 +1,8 @@
 package be.elevenways.hohenheim.test.host;
 
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.docker.DockerClient;
+import be.elevenways.hohenheim.server.docker.ProcessDockerTransport;
 import be.elevenways.hohenheim.server.host.HostKeys;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.test.live.LiveLane;
@@ -162,6 +164,19 @@ public final class LiveRemoteHost {
      */
     public @NonNull Shell verifiedShell() throws IOException {
         return new Shell(scanVerifiedKeyLine());
+    }
+
+    /** @return this host's Docker daemon, over the product's own pinned ssh argv to {@code docker system dial-stdio} */
+    public @NonNull DockerClient docker() throws IOException {
+        return new DockerClient(this.dockerTransport());
+    }
+
+    /** @return the transport {@link #docker} speaks over, for a test that steers what one exchange answers */
+    public @NonNull ProcessDockerTransport dockerTransport() throws IOException {
+        List<String> argv = HostKeys.pinnedArgv("hohenheim-livetest", scanVerifiedKeyLine(), this.target,
+            List.of("-o", "IdentitiesOnly=yes", "-i", this.identityPath.toString(), "-o", "ConnectTimeout=10"));
+        argv.addAll(ProcessDockerTransport.DIAL_STDIO);
+        return new ProcessDockerTransport(argv);
     }
 
     /** @return this machine's own host name, what a remote {@code uname -n} must differ from; empty when unknown */

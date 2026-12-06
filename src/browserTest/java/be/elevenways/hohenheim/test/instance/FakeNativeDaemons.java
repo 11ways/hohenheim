@@ -27,6 +27,7 @@ import be.elevenways.hohenheim.server.runtime.LinkNetworkSupport;
 import be.elevenways.hohenheim.server.runtime.LandingCreateSupport;
 import be.elevenways.hohenheim.server.runtime.InstallSupport;
 import be.elevenways.hohenheim.server.runtime.AppUpdateSupport;
+import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
@@ -78,6 +79,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 /**
  * The shared in-memory "daemons" every daemon-free instance journey runs against: three
@@ -447,6 +449,9 @@ public final class FakeNativeDaemons {
      * with its spec, before any name is looked at.
      */
     public static final AtomicReference<Consumer<InstanceSpec>> BEFORE_LANDING = new AtomicReference<>();
+
+    /** image -> the container paths it declares as volumes (a Dockerfile's VOLUME), which the volume lane keeps. */
+    public static final Map<String, List<String>> IMAGE_VOLUMES = new ConcurrentHashMap<>();
 
     /** The pool every fake volume a copy makes is noted in: the fake daemon keeps volumes in one map. */
     static final String FAKE_POOL = "default";
@@ -1641,7 +1646,9 @@ public final class FakeNativeDaemons {
         public @NonNull String create(@NonNull InstanceSpec spec) throws IOException {
             String handle = this.inner.create(spec);
             OwnerLabels.Owner owner = OwnerLabels.parse(spec.ownerLabels());
-            for (String materialized : spec.volumes().keySet()) {
+            List<String> made = new ArrayList<>(spec.volumes().keySet());
+            made.addAll(keptOf(spec).keySet());
+            for (String materialized : made) {
                 // Docker's semantics on purpose: an existing volume is REUSED, never
                 // recreated -- which is exactly why the migration transport must remove
                 // destination debris before restoring, or the restore merges over it.
@@ -1653,6 +1660,35 @@ public final class FakeNativeDaemons {
                 });
             }
             return handle;
+        }
+
+        /** The kept volumes of the paths the spec's image declares that nothing covers, by the real driver's rule. */
+        private static @NonNull Map<String, String> keptOf(@NonNull InstanceSpec spec) {
+            return DockerInstanceRuntime.keptImageVolumes(spec, IMAGE_VOLUMES.getOrDefault(spec.image(), List.of()));
+        }
+
+        @Override
+        public @NonNull Map<String, String> imageVolumes(@NonNull InstanceSpec spec) {
+            Map<String, String> logical = new LinkedHashMap<>();
+            keptOf(spec).values().forEach(path -> logical.put(DockerInstanceRuntime.keptImageLogical(path), path));
+            return logical;
+        }
+
+        /** As the Docker driver: every kept image volume of the handle the record owns, whatever path it held. */
+        @Override
+        public @NonNull List<String> removeImageVolumes(@NonNull InstanceSpec spec) {
+            OwnerLabels.Owner owner = OwnerLabels.parse(spec.ownerLabels());
+            List<String> removed = new ArrayList<>();
+            this.volumes.entrySet().removeIf(volume -> {
+                boolean ours = volume.getKey().matches(Pattern.quote(spec.handle() + "-image-")
+                    + "[0-9a-f]{12}") && owner != null && owner.model().equals(volume.getValue().ownerModel)
+                    && owner.id().equals(volume.getValue().ownerId);
+                if (ours) {
+                    removed.add(volume.getKey());
+                }
+                return ours;
+            });
+            return removed;
         }
 
         /**
@@ -1669,12 +1705,14 @@ public final class FakeNativeDaemons {
                 throw new IOException("Container '" + spec.handle() + "' already exists at the server and was left"
                     + " as it is");
             }
-            for (String volume : spec.volumes().keySet()) {
+            List<String> lands = new ArrayList<>(spec.volumes().keySet());
+            lands.addAll(keptOf(spec).keySet());
+            for (String volume : lands) {
                 if (this.volumes.containsKey(volume)) {
                     throw new IOException("Volume '" + volume + "' already exists at the server and was left as it is");
                 }
             }
-            spec.volumes().keySet().forEach(volume -> made.volume(new MadeVolume(null, volume)));
+            lands.forEach(volume -> made.volume(new MadeVolume(null, volume)));
             made.workload(spec.handle());
             return create(spec);
         }

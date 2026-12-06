@@ -254,12 +254,13 @@ public final class InstanceVolumes {
     }
 
     /**
+     * @param shared the mounting instance's shared-folder mounts, read once for all its binds (SharedFolders.mountsOf)
      * @return whether the driver mounts that path read only for that instance: a shared folder its use only reads;
      *         an own folder, or a path the containment rule refuses anyway, never
      */
-    public static boolean readOnlyMount(@NonNull String hostPath, int instanceId) {
-        return instanceOfHostPath(hostPath) == null && Boolean.TRUE.equals(SharedFolders.readOnlyFor(hostPath,
-            instanceId));
+    public static boolean readOnlyMount(@NonNull String hostPath, @NonNull List<SharedFolders.Mount> shared) {
+        return instanceOfHostPath(hostPath) == null && Boolean.TRUE.equals(SharedFolders.readOnlyAmong(shared,
+            hostPath));
     }
 
     /**

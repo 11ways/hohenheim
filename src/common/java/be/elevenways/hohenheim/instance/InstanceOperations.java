@@ -543,6 +543,25 @@ public final class InstanceOperations {
             .register();
 
     /**
+     * Removes the old anonymous volumes a remake of the app's container kept rather than remove unread (a path a
+     * named volume or folder covers now, or one its image no longer declares), which its health names; OPERATOR-ONLY,
+     * as delete with data is, applicable while it keeps any.
+     */
+    public static final Operation<Row, Void, Integer> DROP_OLD_VOLUMES =
+        Operation.declare(HohenheimIds.id("drop_old_volumes"))
+            .happened(OperationSentences.of("drop_old_volumes"))
+            .label(HohenheimMicrocopy.INSTANCE.of("drop_old_volumes").withFallback("Remove old volumes"))
+            .description(HohenheimMicrocopy.HOHENHEIM.of("drop_old_volumes_description"))
+            .icon(Icon.of("trash-can"))
+            .one(INSTANCE)
+            .verb(HohenheimVerbs.DROP_OLD_VOLUMES)
+            .result(Integer.class)
+            .gate(HohenheimSources.OPERATOR)
+            .command(COMMAND_FACET)
+            .facts(OperationFact.REACHES_OUTSIDE, OperationFact.DESTRUCTIVE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
+            .register();
+
+    /**
      * What a volume move carried.
      *
      * @param volumes the volumes now on Hohenheim folders, by name

@@ -378,17 +378,34 @@ public final class CmsSupport {
             @NonNull PanelRequest request, @NonNull String resourceSlug, @NonNull List<Row> rows,
             @NonNull String pageUrl) {
         PanelResource<Row> resource = declaredRowEntry(request.panel(), resourceSlug);
-        if (resource == null || rows.isEmpty()) {
+        if (resource == null) {
             return row -> null;
         }
         Operation<?, ?, ?> operation = resource.operationOf(ResourceVerb.DELETE);
-        Identifier delete = operation != null ? operation.id() : SynthesizedRowActions.DELETE;
+        return rowOffers(request, resourceSlug, rows, pageUrl,
+            operation != null ? operation.id() : SynthesizedRowActions.DELETE);
+    }
+
+    /**
+     * One row action of a resource, by its id, as its list offers it to this viewer on each row, returning to the
+     * page: a page that draws another resource's rows (the apps using a folder) offers their own actions so.
+     *
+     * @param resourceSlug the slug of the resource the rows are of
+     * @return per row, the action; null where the viewer is offered none or the panel holds no such resource
+     */
+    public static @NonNull Function<Row, @Nullable InvokeActionState> rowOffers(
+            @NonNull PanelRequest request, @NonNull String resourceSlug, @NonNull List<Row> rows,
+            @NonNull String pageUrl, @NonNull Identifier actionId) {
+        PanelResource<Row> resource = declaredRowEntry(request.panel(), resourceSlug);
+        if (resource == null || rows.isEmpty()) {
+            return row -> null;
+        }
         Function<Row, List<RowOffer>> offers = PanelActionOffers.rowsForRender(request, resource, null, rows,
             request.access(), ReturnPath.of(pageUrl));
         return row -> {
             for (RowOffer offer : offers.apply(row)) {
                 InvokeActionState action = offer.invoke();
-                if (action != null && delete.equals(action.id())) {
+                if (action != null && actionId.equals(action.id())) {
                     return action;
                 }
             }

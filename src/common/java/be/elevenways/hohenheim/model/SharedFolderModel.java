@@ -17,6 +17,7 @@ import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.field.LongField;
 import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.orm.field.TextField;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.ModelRef;
 import be.elevenways.zenit.common.orm.model.Schema;
@@ -81,6 +82,13 @@ public class SharedFolderModel extends Model {
     public static final IntegerField GROUP_ID = SCHEMA.addField(IntegerField.builder().name("group_id")
         .label(HohenheimMicrocopy.SHARED_FOLDER.of("sf_group")).visibleIn(EditView.DETAIL).build());
 
+    /**
+     * Why the folder's machine refused to enter it in its ledger of group numbers with its own number, the helper's
+     * own words; null while the ledger holds it (SharedFolders.settleLedgers).
+     */
+    public static final TextField LEDGER_REFUSAL = SCHEMA.addField(TextField.builder().name("ledger_refusal")
+        .label(HohenheimMicrocopy.SHARED_FOLDER.of("sf_ledger_refusal")).visibleIn(EditView.DETAIL).build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 
@@ -89,6 +97,9 @@ public class SharedFolderModel extends Model {
     static {
         AssistantNoun.declare(MODEL_ID, SharedFolderModel.class, "shared_folder");
         SCHEMA.setDisplayFields(NAME);
+        // The row and the folder's making on its server commit together: a folder that could not be made, or given
+        // its group, leaves no row, and the number claimed for it is given back (SharedFolders).
+        SCHEMA.saveAtomically();
     }
 
     /** @return the shared folders of one server, by name */

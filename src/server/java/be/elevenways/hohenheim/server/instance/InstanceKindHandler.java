@@ -383,6 +383,20 @@ public interface InstanceKindHandler extends InstanceKindInfo {
     }
 
     /**
+     * Whether a folder this kind's workload mounts read only stays read only whatever root inside it does, the fact a
+     * shared folder's read-only use rests on (SharedFolders).
+     *
+     * AIDEV-NOTE: false unless a kind declares it, so a kind that forgets is never given a read-only use it could
+     * undo. Measured on daystrom 2026-12-06 (Incus 7.3): root in a PRIVILEGED system container remounts an Incus
+     * {@code readonly=true} disk writable and writes, also when its source is a read-only bind on the server; root in
+     * an unprivileged one is refused the remount; a virtual machine's root remounts its virtiofs share writable and is
+     * still refused every write (the server side of the share is read only).
+     */
+    default boolean keepsMountsReadOnly(@NonNull Map<String, Object> settings) {
+        return false;
+    }
+
+    /**
      * How a running app of this kind is held still for the instant its folders are snapshotted (a backup, a
      * snapshot): its game package's say, else stopped for the instant and started again.
      *

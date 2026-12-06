@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.resource.ListChrome;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
@@ -43,8 +44,8 @@ import java.util.List;
  * {@code shared_folder_app_set} and {@code delete} tools run.
  *
  * AIDEV-NOTE: an operator surface as shared folders are (SharedFolderParts); every rule of a use (the same server, a
- * path inside the app, who may write) is the model's write hooks (SharedFolders). A change takes effect when the app
- * next starts.
+ * path inside the app, who may write) is the model's write hooks (SharedFolders). A change takes effect when the app's
+ * workload is next made, its restart; a running app keeps a folder taken away until then (SharedFolders.takeAway).
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -65,8 +66,9 @@ public final class SharedFolderUseParts {
         .build();
 
     /**
-     * Takes a shared folder away from an app, at its next start: the use resource's delete, an operation so the
-     * folder's page offers it as each row's Take away.
+     * Takes a shared folder away from an app, at once from one that does not run and at its next restart from one
+     * that does: the use resource's delete, an operation so the folder's page offers it as each row's Take away. Its
+     * result is the rows deleted: 0 for a running app's, whose row stays marked until its restart.
      *
      * AIDEV-NOTE: not PanelRecordWrites.deletion, whose authority asks the resource's delete, which is this operation:
      * that asked itself until the stack ran out. An operator's decision, as the use's resource is the operator's.
@@ -90,7 +92,7 @@ public final class SharedFolderUseParts {
             .authorize((use, input, access) -> HohenheimAccess.isAdmin(access) ? null
                 : new DomainRefusal(ZenitRefusalReason.NOT_FOUND, "shared folder use "
                     + use.get(SharedFolderUseModel.ID) + " is not this caller's to take away"))
-            .handle(call -> Models.get(SharedFolderUseModel.class).delete(call.subject()) ? 1 : 0);
+            .handle(call -> SharedFolders.takeAway(call.subject()) ? 0 : 1);
     }
 
     private SharedFolderUseParts() {
@@ -111,6 +113,8 @@ public final class SharedFolderUseParts {
             .column(ColumnSpec.fromField(SharedFolderUseModel.FOLDER_ID).relation(folder).build())
             .column(ColumnSpec.fromField(SharedFolderUseModel.CONTAINER_PATH).copyable().build())
             .column(ColumnSpec.fromField(SharedFolderUseModel.WRITES).build())
+            // A folder taken away from the running app says when; it goes from the list at the app's next restart.
+            .column(ColumnSpec.fromField(SharedFolderUseModel.TAKEN_AWAY_AT).build())
             .column(ColumnSpec.fromField(SharedFolderUseModel.INSTANCE_ID).relation(app).hidden().build())
             .build();
         return PanelResource.builder(HohenheimIds.id("shared_folder_use"), HohenheimSlugs.SHARED_FOLDER_USES, USE)

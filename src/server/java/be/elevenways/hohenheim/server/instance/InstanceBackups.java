@@ -1849,7 +1849,7 @@ public final class InstanceBackups {
                     LandingJournal.noting(resolved.row())));
         } else {
             VolumeSnapshotSupport support = InstanceSnapshots.requireSupport(resolved);
-            Map<String, String> volumes = InstanceSnapshots.daemonRestoreTargets(resolved);
+            // Read once its image is here and its workload made (below): the volumes the image keeps are among them.
             // Its host ports claimed as a deploy claims them: the container it lands in publishes what it declares,
             // and the deploy that starts it reuses these claims.
             InstanceSpec spec = PortPublications.ensureClaimed(resolved, newId);
@@ -1872,6 +1872,7 @@ public final class InstanceBackups {
                 resolved.runtime().create(spec);
             }
             InstanceDatabaseLinks.stampDeployed(credentials);
+            Map<String, String> volumes = InstanceSnapshots.daemonRestoreTargets(resolved);
             Map<String, Path> tars = BackupArchive.extractVolumes(opened,
                 staging.resolve("volumes"));
             support.restoreVolumes(spec, volumes, tars);

@@ -107,7 +107,7 @@ public final class VolumeHelper implements AutoCloseable {
 
         docker.ensureImage(PinnedImages.ALPINE, null);
         removeExited(docker, applicationId);
-        OwnerLabels.removeIfOwnedBy(docker, handle, InstanceModel.MODEL_ID, applicationId);
+        OwnerLabels.removeHelperIfOwnedBy(docker, handle, InstanceModel.MODEL_ID, applicationId);
         docker.createContainer(handle, spec, ContainerHardening.SERVICE);
         VolumeHelper helper = new VolumeHelper(docker,
             new DockerInstanceRuntime(docker, WorkloadNetworkPolicy.forHost(serverName)), handle, labels,
@@ -142,7 +142,7 @@ public final class VolumeHelper implements AutoCloseable {
     @Override
     public void close() {
         try {
-            this.docker.removeContainer(this.handle, true);
+            this.docker.removeHelperContainer(this.handle);
         } catch (IOException | RuntimeException unremoved) {
             Blast.log("FILES: could not remove volume helper", this.handle, "-", unremoved.getMessage());
         }

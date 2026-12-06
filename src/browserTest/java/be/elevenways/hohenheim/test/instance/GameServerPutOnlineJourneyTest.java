@@ -56,6 +56,7 @@ import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.instance.PublishedPortNumbers;
+import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.instance.TemplatePortability;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.hohenheim.server.dns.DnsZoneStore;
@@ -682,6 +683,58 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             assertThat(List.of(daemon.isRunning(handle), statusOf(appId), daemon.hostPortOf(handle)))
                 .as("step 2e: started with its image back, on its port again")
                 .containsExactly(true, InstanceModel.STATUS_RUNNING, gamePort);
+
+            // 2g. A shared folder given to it while unmoved arrives at its next restart: its health waits for it, and
+            //     the restart makes its container again from the image it ran, the folder bound and its group added,
+            //     saying so; then nothing waits. A restart with nothing changed starts it as it is. Taken away while it
+            //     runs, its next restart makes it again without the folder and the use goes. Red on a7f44daa8: started
+            //     as it was, it never got the folder and its health kept asking.
+            Row films = Models.get(SharedFolderModel.class).createEmptyRow();
+            films.set(SharedFolderModel.SERVER_ID, hostId);
+            films.set(SharedFolderModel.NAME, "kept-world-films");
+            Models.get(SharedFolderModel.class).save(films);
+            int filmsId = films.get(SharedFolderModel.ID);
+            String filmsPath = SharedFolders.hostPathOf(films);
+            String filmsGroup = String.valueOf((Object) films.get(SharedFolderModel.GROUP_ID));
+            Row filmsUse = Models.get(SharedFolderUseModel.class).createEmptyRow();
+            filmsUse.set(SharedFolderUseModel.FOLDER_ID, filmsId);
+            filmsUse.set(SharedFolderUseModel.INSTANCE_ID, appId);
+            filmsUse.set(SharedFolderUseModel.CONTAINER_PATH, "/films");
+            filmsUse.set(SharedFolderUseModel.WRITES, true);
+            Models.get(SharedFolderUseModel.class).save(filmsUse);
+            try {
+                assertThat(SharedFolders.waitingAmong(Map.of(appId, Models.get(InstanceModel.class).findById(appId))))
+                    .as("step 2g: its health waits for the restart").containsEntry(appId, List.of("kept-world-films"));
+                int beforeFolder = daemon.callCount("create:" + handle);
+                List<String> folderTold = OperationTold.around(() -> {
+                    new InstanceService().restart(appId, DeployTrigger.MANUAL);
+                    return null;
+                }).told().stream().map(MicrocopyText::say).toList();
+                assertThat(List.of(daemon.callCount("create:" + handle) - beforeFolder, daemon.isRunning(handle),
+                        daemon.bindsOf(handle).get(filmsPath), daemon.groupsOf(handle), daemon.hostPortOf(handle),
+                        String.valueOf(daemon.filesOf(handle).text("/data/world/level.dat")), daemon.hasVolume(named),
+                        folderTold))
+                    .as("step 2g: THE ASSERTION, made again once with the folder in its group, on its port and files")
+                    .containsExactly(1, true, "/films", Set.of(filmsGroup), gamePort, "seed=42", true,
+                        List.of(MicrocopyText.say(HohenheimMicrocopy.INSTANCE.of("container_made_again_folders"))));
+                assertThat(SharedFolders.waitingAmong(Map.of(appId, Models.get(InstanceModel.class).findById(appId))))
+                    .as("step 2g: nothing waits any more").isEmpty();
+                int asItIs = daemon.callCount("create:" + handle);
+                new InstanceService().restart(appId, DeployTrigger.MANUAL);
+                assertThat(List.of(daemon.callCount("create:" + handle) - asItIs, daemon.isRunning(handle)))
+                    .as("step 2g: nothing changed, started as it is").containsExactly(0, true);
+                assertThat(SharedFolders.takeAway(Models.get(SharedFolderUseModel.class).findPair(filmsId, appId)))
+                    .as("step 2g: taken away while it runs, it keeps it").isTrue();
+                new InstanceService().restart(appId, DeployTrigger.MANUAL);
+                assertThat(List.of(daemon.callCount("create:" + handle) - asItIs, daemon.bindsOf(handle)
+                        .containsKey(filmsPath), daemon.groupsOf(handle),
+                        Models.get(SharedFolderUseModel.class).findPair(filmsId, appId) == null))
+                    .as("step 2g: THE ASSERTION, made again without it, and its use went")
+                    .containsExactly(1, false, Set.of(), true);
+            } finally {
+                HardDeletes.where(Models.get(SharedFolderUseModel.class), SharedFolderUseModel.FOLDER_ID.eq(filmsId));
+                Models.get(SharedFolderModel.class).delete(Models.get(SharedFolderModel.class).findById(filmsId));
+            }
 
             // 2c. (R14 U2, U1) An unmoved app whose container is gone could only start made anew: a start is refused
             //     in words naming the move before anything is touched, its automatic restart the same, which its

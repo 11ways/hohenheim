@@ -7913,7 +7913,7 @@
     "scope": "instance"
   },
   "reinstall_clear_confirm": {
-    "text": "Reinstall {$name}? This template's policy WIPES its data volumes first. Type the app name to confirm.",
+    "text": "Reinstall {$name}? This template's policy WIPES its data first: its volumes and folders, the volumes its image keeps included. Type the app name to confirm.",
     "scope": "instance"
   },
   "required": [
@@ -20821,7 +20821,7 @@
   "connect_push_webhook_description": {"text": "Registers the push webhook at the git provider the app's source comes from, or brings it up to date, so a push starts a deploy. Stores a webhook secret when the app has none.", "scope": "hohenheim"},
   "snapshot_instance_description": {"text": "Takes a snapshot of the app's volumes on its host, which restore can put back later. Its folders are snapshotted at one instant, the app held still for that instant as its kind or game package says (its saving paused, or stopped for it and started again), never for the whole copy.", "scope": "hohenheim"},
   "install_instance_description": {"text": "Runs the install step of the app's template, or resumes or retries it, while that install is not done.", "scope": "hohenheim"},
-  "reinstall_instance_description": {"text": "Runs the template's install step again as the template's data policy says: preserve runs it over the existing volumes; clear first removes the app and its volumes, which cannot be undone.", "scope": "hohenheim"},
+  "reinstall_instance_description": {"text": "Runs the template's install step again as the template's data policy says: preserve runs it over the existing volumes; clear first removes the app and its data (its volumes and folders, the volumes its image keeps included), which cannot be undone.", "scope": "hohenheim"},
   "destroy_instance_data_description": {"text": "Deletes the app and removes its volumes and their data from the host. This cannot be undone; delete keeps the data.", "scope": "hohenheim"},
   "delete_instance_description": {"text": "Deletes the app: its container is removed and its ports released. Its volumes and their data stay on the host, where the reconciler reports them; delete with data removes those too.", "scope": "hohenheim"},
   "attach_install_media_description": {"text": "Puts an ISO that is on the machine's host into the machine's drive, to boot an installer from. Only for a virtual machine with no ISO attached.", "scope": "hohenheim"},
@@ -24898,7 +24898,7 @@
   "mcp_tool_shared_folder_set": {"text": "Makes or changes a shared folder of a server: a folder several of its apps use, each at its own place inside it (shared_folder_app_set). name and area_id only when making it (area_id left out: the server's first storage area); quota_bytes is its size limit, none to let it fill its area. Every app that may write runs in the folder's own group, so each may change what another made. Administrators only. Delete it with delete, refused while an app uses it; its files go with it. Answers the folder's code (SF1).", "scope": "hohenheim"},
   "mcp_code_shared_folder_set": {"text": "The shared folder to change, by its code (SF1); leave out to make one.", "scope": "hohenheim"},
   "shared_folder_thing": {"text": "a shared folder", "scope": "hohenheim"},
-  "mcp_tool_shared_folder_app_set": {"text": "Gives an app a shared folder of its own server, or changes that: folder (SF1, only when giving it) appears inside the app at container_path when it next restarts; writes true lets it add, change and delete files there, else the folder is mounted read only. A system container that is not privileged may only read one for now. Administrators only. Take it away with delete. Answers the use's code (FU1).", "scope": "hohenheim"},
+  "mcp_tool_shared_folder_app_set": {"text": "Gives an app a shared folder of its own server, or changes that: folder (SF1, only when giving it) appears inside the app at container_path when it next restarts; writes true lets it add, change and delete files there, else the folder is mounted read only. A running app gets a change, and loses a folder taken away with delete, when it restarts; until then a use taken away shows taken_away_at. Administrators only. Take it away with delete. Answers the use's code (FU1).", "scope": "hohenheim"},
   "mcp_code_shared_folder_app_set": {"text": "The app's use of a shared folder to change, by its code (FU1); leave out to give one.", "scope": "hohenheim"},
   "shared_folder_app_thing": {"text": "a shared folder of an app", "scope": "hohenheim"},
   "shared_folder_fixed": {"text": "A shared folder's server, name, storage and group never change: make a new folder instead", "scope": "violations"},
@@ -24906,7 +24906,6 @@
   "shared_folder_name_invalid": {"text": "A folder's name is letters, digits, dots, - and _ (64 at most), starts with a letter or digit and is not only digits", "scope": "violations"},
   "shared_folder_name_taken": {"text": "Server {$server} already has a shared folder called {$name}: choose another name", "scope": "violations"},
   "shared_folder_area_unknown": {"text": "Choose storage of server {$server}", "scope": "violations"},
-  "shared_folder_groups_spent": {"text": "Every one of the {$count :integer} groups for shared folders is taken: delete a folder first", "scope": "violations"},
   "shared_folder_in_use": {"text": ".match {$count :integer}\none {{Shared folder {$name} is still used by {$apps}: take it away there first}}\n* {{Shared folder {$name} is still used by {$count :integer} apps ({$apps}): take it away there first}}", "scope": "violations"},
   "shared_folder_use_fixed": {"text": "An app's shared folder and app never change: take it away and give it again", "scope": "violations"},
   "shared_folder_use_no_folder": {"text": "Choose a shared folder", "scope": "violations"},
@@ -24915,7 +24914,6 @@
   "shared_folder_use_no_folders": {"text": "App {$app} is of a kind that mounts no folders", "scope": "violations"},
   "shared_folder_use_twice": {"text": "App {$app} already uses shared folder {$folder}: change that instead", "scope": "violations"},
   "shared_folder_use_path_invalid": {"text": "Inside the app is a full path, like /media/films", "scope": "violations"},
-  "shared_folder_use_unprivileged_writes": {"text": "App {$app} is a system container that is not privileged, which may only read shared folder {$folder} for now", "scope": "violations"},
   "shared_folder_share_failed": {"text": "Shared folder '{$path}' could not be given its group on the {$backend} storage: {$reason}", "scope": "violations"},
   "storage_area_shared_folders": {"text": ".match {$count :integer}\none {{{$area} holds shared folder {$folders}: delete it first}}\n* {{{$area} holds {$count :integer} shared folders ({$folders}): delete them first}}", "scope": "violations"},
   "migrate_shared_folder_use": {"text": "App {$name} uses shared folders of its server ({$folders}), which live there alone, so it cannot move. Take them away first.", "scope": "violations"},
@@ -24966,5 +24964,34 @@
   "vpn_lan_trouble_not_removed": {"text": "the NetBird client could not be removed from {$server}; its forwarding is already as it was found.", "scope": "vpn"},
   "vpn_lan_trouble_not_joined": {"text": "the client on {$server} came up, but its device is not in Hohenheim's group in the VPN.", "scope": "vpn"},
   "use_vpn_lan_route": {"text": "routing its local network into the VPN", "scope": "host_program"},
-  "refused_vpn_lan_route": {"text": "It cannot route its local network into the VPN", "scope": "host_program"}
+  "refused_vpn_lan_route": {"text": "It cannot route its local network into the VPN", "scope": "host_program"},
+  "shared_folders_wait": [{"text": "A shared folder waits for a restart", "scope": "app_health"}, {"text": "{$name} waits for a restart to get its shared folders", "scope": "attention_title"}],
+  "shared_folders_wait_detail": {"text": ".match {$count :integer}\none {{Shared folder {$folders} was given, changed or taken away after this app started. It gets that change when it restarts.}}\n* {{Shared folders {$folders} were given, changed or taken away after this app started. It gets those changes when it restarts.}}", "scope": "app_health"},
+  "sf_use_arrives": {"text": "At its next restart", "scope": "shared_folder"},
+  "sf_use_leaves": {"text": "Taken away: it keeps it until it restarts", "scope": "shared_folder"},
+  "sf_taken_away_at": {"text": "Taken away", "scope": "shared_folder"},
+  "sf_taken_away_at_help": {"text": "When it was taken away from the running app, which keeps it until it restarts.", "scope": "shared_folder"},
+  "shared_folder_use_leaving": {"text": "App {$app} keeps shared folder {$folder} until it restarts, as it was taken away: restart it first", "scope": "violations"},
+  "shared_folder_group_failed": {"text": "Shared folder '{$path}' could not be given a group number by its server ({$backend} storage): {$reason}", "scope": "violations"},
+  "shared_folder_use_reads_undone": {"text": "App {$app} can only be given shared folder {$folder} to read and write: its root could make a folder it only reads writable again (a privileged system container)", "scope": "violations"},
+  "container_made_again_folders": {"text": "Its container was made again from the image it ran, with the shared folders and groups it is given now.", "scope": "instance"},
+  "incus_read_only_mount_privileged": {"text": "Container {$container} is privileged, so its root could make '{$path}' writable, which its use only reads: give it the folder to read and write, or make it unprivileged", "scope": "violations"},
+  "shared_folder_unmounted": [{"text": "A shared folder is not mounted", "scope": "app_health"}, {"text": "{$name} does not get a shared folder it may only read", "scope": "attention_title"}],
+  "shared_folder_unmounted_detail": {"text": ".match {$count :integer}\none {{Shared folder {$folders} is given to this app to read only, which its root could undo (a privileged system container), so it is not mounted. Give it the folder to read and write, or take it away, on the folder's page.}}\n* {{Shared folders {$folders} are given to this app to read only, which its root could undo (a privileged system container), so they are not mounted. Give it each folder to read and write, or take it away, on the folder's page.}}", "scope": "app_health"},
+  "deploy_failed_volume_carry": {"text": "what its old container held at {$path}, where its image keeps a volume, could not be copied into the volume Hohenheim keeps there now, so the old container was left stopped with that data as it was; deploy it again, and see the server log if this repeats", "scope": "violations"},
+  "deploy_failed_volume_carry_room": {"text": "copying what its old container held at {$path} into the volume Hohenheim keeps there now takes {$needed :bytes} free on the server's Docker data disk, with its reserve, and {$available :bytes} are free, so nothing was copied and the old container was left stopped with that data as it was; make room on that disk and deploy it again", "scope": "violations"},
+  "old_volumes_remove_failed": {"text": "The old volume of {$path} could not be removed: {$reason}", "scope": "violations"},
+  "drop_old_volumes": [
+    {"text": "{$actor} removed the old volumes of {$subject}", "scope": "hohenheim", "target": "happened"},
+    {"text": "Remove old volumes", "scope": "instance"}
+  ],
+  "drop_old_volumes_confirm": {"text": "Remove the old volumes a remake of this app's container kept? What they hold is gone for good; the app itself does not use them.", "scope": "instance"},
+  "old_volumes_dropped_toast": {"text": ".match {$count :integer}\none {{{$name}: 1 old volume removed}}\n* {{{$name}: {$count :number} old volumes removed}}", "scope": "instance"},
+  "drop_old_volumes_description": {"text": "Removes the old volumes a remake of a container app kept rather than remove unread: a path its image declared that a folder or named volume covers now, or one its image no longer declares.", "scope": "hohenheim"},
+  "mcp_old_volumes": {"text": "Removes only the old volumes a remake of the app's container kept (its health names each), which cannot be undone; the app itself stays.", "scope": "hohenheim"},
+  "settle_shared_groups": [{"text": "Settle the shared folders' group numbers", "scope": "hohenheim", "target": "task_label"}, {"text": "Enters every shared folder in its server's ledger of group numbers with its own number, and gives back the number of a folder that is gone.", "scope": "hohenheim", "target": "task_description"}],
+  "old_volume_kept": [{"text": "An old volume is kept", "scope": "app_health"}, {"text": "{$name} keeps an old volume", "scope": "attention_title"}],
+  "old_volume_kept_detail": {"text": ".match {$count :integer}\none {{An old volume of {$paths} is kept: a remake of this app's container found it holding data where the app no longer reads it, and did not remove it unread. Remove it once nothing in it is wanted.}}\n* {{Old volumes of {$paths} are kept: a remake of this app's container found them holding data where the app no longer reads it, and did not remove them unread. Remove them once nothing in them is wanted.}}", "scope": "app_health"},
+  "sf_ledger_refusal": {"text": "Refused by its server's ledger", "scope": "shared_folder"},
+  "sf_group_line_refused": {"text": "Every app that may write runs in group {$group}, but its server refused to enter this folder in its ledger with that number: {$reason}. Until that is settled another installation on that server may hand the number out again.", "scope": "shared_folder"}
 }

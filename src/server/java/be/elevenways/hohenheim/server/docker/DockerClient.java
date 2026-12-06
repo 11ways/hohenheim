@@ -28,10 +28,13 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
@@ -877,6 +880,88 @@ public class DockerClient {
     }
 
     /**
+     * Remove a container and keep every volume it mounts, its anonymous ones included: what a remake does with the
+     * container it replaces, whose anonymous volumes may hold what the app wrote (DockerInstanceRuntime.remake).
+     */
+    public void removeContainerKeepingVolumes(String id, boolean force) throws IOException {
+        request("DELETE", DockerPaths.container(id) + (force ? "?force=true" : ""), null);
+    }
+
+    /** The daemon's name of an anonymous volume: 64 hex. */
+    private static final Pattern ANONYMOUS_VOLUME = Pattern.compile("^[0-9a-f]{64}$");
+
+    /** @return whether a volume name is of the daemon's anonymous shape */
+    public static boolean isAnonymousVolume(@NonNull String name) {
+        return ANONYMOUS_VOLUME.matcher(name).matches();
+    }
+
+    /**
+     * Removes a helper container (a carrier, a reader, a files sibling, a one-shot) keeping every volume it was given
+     * by name, the app's own anonymous ones included; only the anonymous volumes the daemon made for it alone (a path
+     * its image declares that none of its mounts covers) go with it.
+     *
+     * AIDEV-NOTE: never {@code rm -v} on a container mounting another's volume (review of 2026-12-06): a helper mounts
+     * an app's old anonymous volume by its name, and the volumes it made are told apart by that: a mounted volume no
+     * requested mount names as its source is one the daemon made for this container.
+     *
+     * @return true when a container was removed, false when none existed
+     */
+    public boolean removeHelperContainer(@NonNull String id) throws IOException {
+        Map<String, Object> inspect;
+        try {
+            inspect = inspectContainer(id);
+        } catch (ApiException e) {
+            if (e.isNotFound()) {
+                return false;
+            }
+            throw e;
+        }
+        Set<String> given = new HashSet<>();
+        Object hostConfig = inspect.get("HostConfig");
+        if (hostConfig instanceof Map<?, ?> host) {
+            if (host.get("Mounts") instanceof List<?> mounts) {
+                for (Object mount : mounts) {
+                    if (mount instanceof Map<?, ?> each && each.get("Source") != null) {
+                        given.add(String.valueOf(each.get("Source")));
+                    }
+                }
+            }
+            if (host.get("Binds") instanceof List<?> binds) {
+                for (Object bind : binds) {
+                    given.add(String.valueOf(bind).split(":", 2)[0]);
+                }
+            }
+        }
+        List<String> own = new ArrayList<>();
+        if (inspect.get("Mounts") instanceof List<?> mounts) {
+            for (Object mount : mounts) {
+                if (mount instanceof Map<?, ?> each && "volume".equals(each.get("Type"))
+                        && each.get("Name") instanceof String name && isAnonymousVolume(name) && !given.contains(name)) {
+                    own.add(name);
+                }
+            }
+        }
+        try {
+            removeContainerKeepingVolumes(id, true);
+        } catch (ApiException e) {
+            if (e.isNotFound()) {
+                return false;
+            }
+            throw e;
+        }
+        for (String volume : own) {
+            try {
+                removeVolume(volume, false);
+            } catch (ApiException e) {
+                if (!e.isNotFound()) {
+                    throw e;
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
      * @return the container's full {@code /json} inspection (State, NetworkSettings, ...)
      */
     @SuppressWarnings("unchecked")
@@ -1524,6 +1609,13 @@ public class DockerClient {
         DockerWire.upload(streamTransport(), timeoutMillis, LONG_OP_TIMEOUT_MS, "PUT",
             archivePath(containerId, targetDir), "application/x-tar",
             out -> Files.copy(tarFile, out), DockerWire.MAX_ERROR_BODY);
+    }
+
+    /** {@link #putArchiveTar} of a tar read off {@code tar} as it arrives (another container's archive), never spooled. */
+    public void putArchiveStream(String containerId, String targetDir, InputStream tar) throws IOException {
+        DockerWire.upload(streamTransport(), timeoutMillis, LONG_OP_TIMEOUT_MS, "PUT",
+            archivePath(containerId, targetDir), "application/x-tar",
+            tar::transferTo, DockerWire.MAX_ERROR_BODY);
     }
 
     /**

@@ -4,7 +4,9 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.host.DiskSpace;
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
+import be.elevenways.hohenheim.server.util.PosixPaths;
 import be.elevenways.hohenheim.server.util.Tar;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.validation.Violations;
@@ -21,6 +23,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -64,6 +67,18 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
      */
     public static final List<String> SEEN = new CopyOnWriteArrayList<>();
 
+    /**
+     * Each fake host's ledger of shared folders' group numbers, as its helper keeps it ({@code volume-group}), by
+     * {@code <server>} then folder path: a test enters another installation's folder here to hold a number.
+     */
+    public static final Map<String, Map<String, Integer>> SHARED_GROUPS = new ConcurrentHashMap<>();
+
+    /** The shared folder paths whose share the fake host refuses, as a helper whose chgrp fails does. */
+    public static final Set<String> SHARE_FAILS = ConcurrentHashMap.newKeySet();
+
+    /** The storage area roots the fake hosts show as not mounted: a release under one is refused, as the helper does. */
+    public static final Set<String> UNMOUNTED = ConcurrentHashMap.newKeySet();
+
     /** Consumed by the next snapshot, run before it is taken: a test noting what holds then, or failing it. */
     public static final AtomicReference<Runnable> DURING_SNAPSHOT = new AtomicReference<>();
 
@@ -97,6 +112,9 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         RESTORED_OWNERS.clear();
         IN_PLACE.clear();
         SEEN.clear();
+        SHARED_GROUPS.clear();
+        SHARE_FAILS.clear();
+        UNMOUNTED.clear();
         accounting = Accounting.ON;
         DURING_SNAPSHOT.set(null);
         return fake;
@@ -327,7 +345,81 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
 
         @Override
         public void share(@NonNull String hostPath, int group) {
+            if (SHARE_FAILS.contains(hostPath)) {
+                throw new IllegalStateException("the fake host refused to give " + hostPath + " group " + group);
+            }
             SEEN.add("share " + hostPath + " " + group);
+        }
+
+        /**
+         * The machine's ledger, as the helper's volume-group arm keeps it: refused for a folder that is not there, the
+         * number asked for when given (refused when another folder holds it), else the lowest number no folder holds.
+         */
+        @Override
+        public int claimGroup(@NonNull String hostPath, @Nullable Integer own) {
+            if (!Files.isDirectory(dir(hostPath))) {
+                throw new IllegalStateException("claimed a group for " + hostPath + ", which is not there");
+            }
+            Map<String, Integer> ledger = SHARED_GROUPS.computeIfAbsent(this.server, name -> new LinkedHashMap<>());
+            synchronized (ledger) {
+                Integer held = ledger.get(hostPath);
+                if (held != null && own != null && !held.equals(own)) {
+                    throw new IllegalStateException(hostPath + " holds group " + held + " on this machine, not " + own);
+                }
+                if (held == null && own != null) {
+                    if (ledger.containsValue(own)) {
+                        throw new IllegalStateException("group " + own + " is held by another shared folder");
+                    }
+                    held = own;
+                    ledger.put(hostPath, held);
+                } else if (held == null) {
+                    held = PrivilegedHelper.SHARED_GROUP_FIRST;
+                    while (ledger.containsValue(held)) {
+                        held++;
+                    }
+                    ledger.put(hostPath, held);
+                }
+                SEEN.add("group " + hostPath + " " + held);
+                return held;
+            }
+        }
+
+        /** The ledger's lines of folders on this fake host's own storage, as the helper lists only its own roots'. */
+        @Override
+        public @NonNull Map<String, Integer> sharedGroups() {
+            Map<String, Integer> ledger = SHARED_GROUPS.getOrDefault(this.server, Map.of());
+            Map<String, Integer> own = new LinkedHashMap<>();
+            synchronized (ledger) {
+                ledger.forEach((path, group) -> {
+                    if (Files.isDirectory(dir(PosixPaths.parentOf(path)))) {
+                        own.put(path, group);
+                    }
+                });
+            }
+            return own;
+        }
+
+        @Override
+        public void mapGroup(@NonNull String hostPath) {
+            if (!SHARED_GROUPS.getOrDefault(this.server, Map.of()).containsKey(hostPath)) {
+                throw new IllegalStateException("mapped the group of " + hostPath + ", which the ledger does not name");
+            }
+            SEEN.add("map " + hostPath);
+        }
+
+        @Override
+        public void releaseGroup(@NonNull String hostPath) {
+            for (String root : UNMOUNTED) {
+                if (hostPath.startsWith(root + "/")) {
+                    throw new IllegalStateException(root + " is not mounted, so whether '" + hostPath
+                        + "' is gone cannot be told");
+                }
+            }
+            if (Files.exists(dir(hostPath))) {
+                throw new IllegalStateException("released the group of " + hostPath + " while it is there");
+            }
+            SHARED_GROUPS.getOrDefault(this.server, new LinkedHashMap<>()).remove(hostPath);
+            SEEN.add("release " + hostPath);
         }
 
         @Override

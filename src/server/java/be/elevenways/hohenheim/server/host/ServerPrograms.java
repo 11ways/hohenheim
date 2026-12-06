@@ -204,7 +204,8 @@ public final class ServerPrograms {
         }
         server("sh", "dash", InstallerStep.DEBIAN);
         server("bash", "bash", InstallerStep.DEBIAN);
-        // The account of a server's own screen (the screen-show arm): made, given its groups, read.
+        // The account of a server's own screen (the screen-show arm): made, given its groups, read. usermod also gives
+        // root a shared folder's group in /etc/subgid and takes it back (the volume-group arm), shadow's lock taken.
         server("useradd", "passwd", InstallerStep.DEBIAN);
         server("usermod", "passwd", InstallerStep.DEBIAN);
         server("getent", "libc-bin", InstallerStep.DEBIAN);

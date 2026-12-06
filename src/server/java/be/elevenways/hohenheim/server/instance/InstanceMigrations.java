@@ -1104,7 +1104,7 @@ public final class InstanceMigrations {
                                @NonNull String serverName, @NonNull String otherEnd) throws IOException {
         InstanceDevices.deleteVolumesOn(runtime, resolved);
         if (runtime instanceof VolumeSnapshotSupport volumes) {
-            Map<String, String> logical = InstanceSnapshots.logicalVolumes(resolved);
+            Map<String, String> logical = InstanceSnapshots.logicalVolumes(resolved, runtime);
             volumes.removeVolumesForRestore(resolved.spec(), logical, logical.keySet());
         }
         try {

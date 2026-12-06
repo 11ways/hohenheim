@@ -186,6 +186,61 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
         return next != null && next.startsWith(below);
     }
 
+    /**
+     * Takes the folder at the path and everything under it out of this filesystem: what a volume mounted there
+     * holds, which goes with the volume and not with the container.
+     *
+     * @return the nodes by their path below the folder, the folder itself under {@code ""}
+     */
+    public synchronized @NonNull Map<String, Node> takeUnder(@NonNull String path) {
+        Map<String, Node> taken = new TreeMap<>();
+        Node root = this.nodes.remove(path);
+        if (root != null) {
+            taken.put("", root);
+        }
+        String below = path + "/";
+        this.nodes.tailMap(below, true).entrySet().removeIf(entry -> {
+            if (!entry.getKey().startsWith(below)) {
+                return false;
+            }
+            taken.put(entry.getKey().substring(path.length()), entry.getValue());
+            return true;
+        });
+        return taken;
+    }
+
+    /** @return what {@link #takeUnder} would take, the folder kept as it is: a second mount's view of one volume */
+    public synchronized @NonNull Map<String, Node> copyUnder(@NonNull String path) {
+        Map<String, Node> copied = new TreeMap<>();
+        Node root = this.nodes.get(path);
+        if (root != null) {
+            copied.put("", root);
+        }
+        String below = path + "/";
+        this.nodes.tailMap(below, true).forEach((name, node) -> {
+            if (name.startsWith(below)) {
+                copied.put(name.substring(path.length()), node);
+            }
+        });
+        return copied;
+    }
+
+    /**
+     * Mounts what a volume holds ({@link #takeUnder}) at the path, in place of whatever was there; a volume that holds
+     * nothing yet shows a fresh root folder.
+     */
+    public synchronized @NonNull FakeContainerFiles putUnder(@NonNull String path, @NonNull Map<String, Node> held) {
+        this.takeUnder(path);
+        ensureParents(path);
+        this.nodes.put(path, held.getOrDefault("", new Node(Kind.DIRECTORY, new byte[0], "", 0755)));
+        held.forEach((below, node) -> {
+            if (!below.isEmpty()) {
+                this.nodes.put(path + below, node);
+            }
+        });
+        return this;
+    }
+
     public synchronized @Nullable String ownerOf(@NonNull String path) {
         Node node = this.nodes.get(path);
         return node == null ? null : node.owner;

@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
+import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.IncusMachineImport;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
@@ -103,6 +104,14 @@ public enum DeployFailure {
     /** Something Hohenheim did not make holds the container name the workload needs; it was left as it is. */
     NAME_HELD("deploy_failed_name_held", failure -> failure instanceof OwnerLabels.NotOurs),
 
+    /** The Docker data disk has not the room the copy of what its old container held into its kept volumes takes. */
+    VOLUME_CARRY_ROOM("deploy_failed_volume_carry_room",
+        failure -> failure instanceof DockerInstanceRuntime.CarryFailed carry && carry.room()),
+
+    /** What its old container held where its image keeps a volume could not be carried into that volume. */
+    VOLUME_CARRY_FAILED("deploy_failed_volume_carry",
+        failure -> failure instanceof DockerInstanceRuntime.CarryFailed),
+
     /** Nothing above: said to be unknown, with where the server log has it. */
     UNKNOWN("deploy_failed_unknown", failure -> false);
 
@@ -154,6 +163,10 @@ public enum DeployFailure {
         for (Throwable link : chain) {
             if (link instanceof DockerClient.ContainerExitedException exited) {
                 return words.withArg("exit", exited.exitCode()).withArg("lines", exited.lastLines());
+            }
+            if (link instanceof DockerInstanceRuntime.CarryFailed carry) {
+                return carry.room() ? words.withArg("path", carry.path()).withArg("needed", carry.needed())
+                    .withArg("available", carry.available()) : words.withArg("path", carry.path());
             }
         }
         return words;

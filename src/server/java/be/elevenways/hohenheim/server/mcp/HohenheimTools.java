@@ -90,6 +90,7 @@ public final class HohenheimTools extends McpToolCollection {
     private static final String WITH_DATA = "with_data";
     private static final String FORCE = "force";
     private static final String PERMANENT = "permanent";
+    private static final String OLD_VOLUMES = "old_volumes";
     private static final String DROP = "drop";
     private static final String ACTION = "action";
     private static final String CONSOLE = "console";
@@ -137,11 +138,16 @@ public final class HohenheimTools extends McpToolCollection {
             .flag(WITH_DATA, words("mcp_with_data"))
             .flag(FORCE, words("mcp_force"))
             .flag(PERMANENT, words("mcp_permanent"))
+            .flag(OLD_VOLUMES, words("mcp_old_volumes"))
             // An app goes to the trash, with its data or without; one already there is deleted for good, its folders
             // with it and its backups kept (R17 P11).
-            .route(InstanceOperations.DELETE, null, WITH_DATA, "false", PERMANENT, "false")
-            .route(InstanceOperations.DESTROY_WITH_DATA, null, WITH_DATA, "true", PERMANENT, "false")
-            .route(InstancePurges.PURGE, null, WITH_DATA, "false", PERMANENT, "true")
+            .route(InstanceOperations.DELETE, null, WITH_DATA, "false", PERMANENT, "false", OLD_VOLUMES, "false")
+            .route(InstanceOperations.DESTROY_WITH_DATA, null, WITH_DATA, "true", PERMANENT, "false", OLD_VOLUMES,
+                "false")
+            .route(InstancePurges.PURGE, null, WITH_DATA, "false", PERMANENT, "true", OLD_VOLUMES, "false")
+            // The old volumes a remake of its container kept (its health names them) go alone, the app staying.
+            .route(InstanceOperations.DROP_OLD_VOLUMES, null, WITH_DATA, "false", PERMANENT, "false", OLD_VOLUMES,
+                "true")
             .route(InstanceBackupOperations.DELETE_BACKUP, null)
             .route(InstanceSnapshotOperations.DELETE, null)
             .route(InstanceAttachmentOperations.DETACH_DEVICE, null)

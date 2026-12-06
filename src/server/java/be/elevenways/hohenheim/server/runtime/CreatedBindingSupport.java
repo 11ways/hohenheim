@@ -6,8 +6,8 @@ import java.io.IOException;
 import java.util.List;
 
 /**
- * The half of the driver seam that reads the host bindings a created workload's own configuration asks the daemon for:
- * what a start of that container binds, whatever was claimed for it since.
+ * The half of the driver seam that reads what a created workload's own configuration asks the daemon for, which a
+ * start of that container keeps whatever was claimed or given since: its host bindings, host folders and groups.
  *
  * AIDEV-NOTE: an older Hohenheim created a container with {@code "HostPort":""} and recorded the port the daemon picked
  * as its claim; started again, such a container binds whatever port is free (R16 B1). Only this configuration tells it
@@ -25,4 +25,12 @@ public interface CreatedBindingSupport {
      * @throws IOException when the workload is absent or the daemon unreachable
      */
     @NonNull List<InstanceStatus.PublishedPort> createdBindings(@NonNull String handle) throws IOException;
+
+    /**
+     * Whether the container was created with exactly the host folders, their read-only flags and the extra groups a
+     * create of this spec would give it: a shared folder given or taken away since reaches it only when made again.
+     *
+     * @throws IOException when the workload is absent or the daemon unreachable
+     */
+    boolean createdWithBinds(@NonNull InstanceSpec spec) throws IOException;
 }

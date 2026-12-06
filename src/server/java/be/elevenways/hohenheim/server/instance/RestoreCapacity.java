@@ -23,6 +23,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.LongSupplier;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -179,14 +180,31 @@ public final class RestoreCapacity {
     }
 
     private static long availableBytes(int serverId, DockerClient docker) throws IOException {
+        return availableBytes(Models.get(HostModel.class).findById(serverId), docker);
+    }
+
+    /**
+     * What the Docker data disk of the named server has free, read as a restore reads it.
+     *
+     * @throws IOException when the server is unknown or its disk does not say
+     */
+    public static long dockerAvailableBytes(@NonNull String serverName, @NonNull DockerClient docker)
+            throws IOException {
+        Row server = Models.get(HostModel.class).findByName(serverName);
+        if (server == null) {
+            throw new IOException("Server '" + serverName + "' is not known here");
+        }
+        return availableBytes(server, docker);
+    }
+
+    private static long availableBytes(@Nullable Row server, DockerClient docker) throws IOException {
         Map<String, Object> info = docker.info();
         String dockerRoot = info.get("DockerRootDir") instanceof String root && !root.isBlank()
             ? root : "/var/lib/docker";
-        Row server = Models.get(HostModel.class).findById(serverId);
         if (!HostMode.SSH.declaredBy(server)) {
             return Files.getFileStore(existingAncestor(Path.of(dockerRoot))).getUsableSpace();
         }
-        return remoteAvailable(server, dockerRoot);
+        return remoteAvailable(Objects.requireNonNull(server), dockerRoot);
     }
 
     /** df needs an existing path; walk up until one exists (containerized roots). */

@@ -7913,7 +7913,7 @@
     "scope": "instance"
   },
   "reinstall_clear_confirm": {
-    "text": "{$name} herinstalleren? Het beleid van dit sjabloon WIST eerst de datavolumes. Typ de app-naam om te bevestigen.",
+    "text": "{$name} herinstalleren? Het beleid van dit sjabloon WIST eerst de gegevens: de volumes en mappen, ook de volumes die het image bewaart. Typ de app-naam om te bevestigen.",
     "scope": "instance"
   },
   "required": [
@@ -20821,7 +20821,7 @@
   "connect_push_webhook_description": {"text": "Registreert de push-webhook bij de git-provider waar de bron van de app vandaan komt, of werkt hem bij, zodat een push een deploy start. Bewaart een webhookgeheim als de app er nog geen heeft.", "scope": "hohenheim"},
   "snapshot_instance_description": {"text": "Neemt een snapshot van de volumes van de app op haar host, die herstellen later kan terugzetten. De mappen worden op een moment vastgelegd, de app stilgehouden voor dat moment zoals haar soort of spelpakket zegt (haar opslaan gepauzeerd, of ervoor gestopt en opnieuw gestart), nooit voor de hele kopie.", "scope": "hohenheim"},
   "install_instance_description": {"text": "Voert de installatiestap van het sjabloon van de app uit, of hervat of herhaalt die, zolang die installatie niet klaar is.", "scope": "hohenheim"},
-  "reinstall_instance_description": {"text": "Voert de installatiestap van het sjabloon opnieuw uit zoals het gegevensbeleid van het sjabloon zegt: bewaren voert hem uit over de bestaande volumes; wissen verwijdert eerst de app en de volumes, wat niet ongedaan kan worden.", "scope": "hohenheim"},
+  "reinstall_instance_description": {"text": "Voert de installatiestap van het sjabloon opnieuw uit zoals het gegevensbeleid van het sjabloon zegt: bewaren voert hem uit over de bestaande volumes; wissen verwijdert eerst de app en de gegevens (de volumes en mappen, ook de volumes die het image bewaart), wat niet ongedaan kan worden.", "scope": "hohenheim"},
   "destroy_instance_data_description": {"text": "Verwijdert de app en wist de volumes en hun gegevens van de host. Dit kan niet ongedaan worden; verwijderen bewaart de gegevens.", "scope": "hohenheim"},
   "delete_instance_description": {"text": "Verwijdert de app: de container verdwijnt en de poorten komen vrij. De volumes en hun gegevens blijven op de host, waar de reconciler ze meldt; verwijderen met gegevens wist die ook.", "scope": "hohenheim"},
   "attach_install_media_description": {"text": "Plaatst een ISO van de host van de machine in het station van de machine, om een installatieprogramma van op te starten. Alleen voor een virtuele machine zonder ISO.", "scope": "hohenheim"},
@@ -24898,7 +24898,7 @@
   "mcp_tool_shared_folder_set": {"text": "Maakt of wijzigt een gedeelde map van een server: een map die meerdere van zijn apps gebruiken, elk op een eigen plaats erin (shared_folder_app_set). name en area_id enkel bij het maken (zonder area_id: de eerste opslag van de server); quota_bytes is haar groottelimiet, geen om haar opslag te laten vullen. Elke app die mag schrijven draait in de eigen groep van de map, zodat elk kan wijzigen wat een ander maakte. Enkel beheerders. Verwijder ze met delete, geweigerd zolang een app ze gebruikt; haar bestanden gaan mee. Antwoordt de code van de map (SF1).", "scope": "hohenheim"},
   "mcp_code_shared_folder_set": {"text": "De gedeelde map om te wijzigen, met haar code (SF1); laat weg om er een te maken.", "scope": "hohenheim"},
   "shared_folder_thing": {"text": "een gedeelde map", "scope": "hohenheim"},
-  "mcp_tool_shared_folder_app_set": {"text": "Geeft een app een gedeelde map van zijn eigen server, of wijzigt dat: folder (SF1, enkel bij het geven) verschijnt in de app op container_path wanneer ze opnieuw start; writes true laat haar er bestanden toevoegen, wijzigen en verwijderen, anders wordt de map alleen-lezen gekoppeld. Een systeemcontainer die niet bevoorrecht is mag er voorlopig enkel een lezen. Enkel beheerders. Neem ze weg met delete. Antwoordt de code van het gebruik (FU1).", "scope": "hohenheim"},
+  "mcp_tool_shared_folder_app_set": {"text": "Geeft een app een gedeelde map van zijn eigen server, of wijzigt dat: folder (SF1, enkel bij het geven) verschijnt in de app op container_path wanneer ze opnieuw start; writes true laat haar er bestanden toevoegen, wijzigen en verwijderen, anders wordt de map alleen-lezen gekoppeld. Een draaiende app krijgt een wijziging, en verliest een met delete weggenomen map, wanneer ze herstart; tot dan toont een weggenomen gebruik taken_away_at. Enkel beheerders. Neem ze weg met delete. Antwoordt de code van het gebruik (FU1).", "scope": "hohenheim"},
   "mcp_code_shared_folder_app_set": {"text": "Het gebruik van een gedeelde map door een app om te wijzigen, met zijn code (FU1); laat weg om er een te geven.", "scope": "hohenheim"},
   "shared_folder_app_thing": {"text": "een gedeelde map van een app", "scope": "hohenheim"},
   "shared_folder_fixed": {"text": "De server, naam, opslag en groep van een gedeelde map veranderen nooit: maak in de plaats een nieuwe map", "scope": "violations"},
@@ -24906,7 +24906,6 @@
   "shared_folder_name_invalid": {"text": "De naam van een map bestaat uit letters, cijfers, punten, - en _ (hoogstens 64), begint met een letter of cijfer en is niet enkel cijfers", "scope": "violations"},
   "shared_folder_name_taken": {"text": "Server {$server} heeft al een gedeelde map met de naam {$name}: kies een andere naam", "scope": "violations"},
   "shared_folder_area_unknown": {"text": "Kies opslag van server {$server}", "scope": "violations"},
-  "shared_folder_groups_spent": {"text": "Elk van de {$count :integer} groepen voor gedeelde mappen is in gebruik: verwijder eerst een map", "scope": "violations"},
   "shared_folder_in_use": {"text": ".match {$count :integer}\none {{Gedeelde map {$name} wordt nog gebruikt door {$apps}: neem ze daar eerst weg}}\n* {{Gedeelde map {$name} wordt nog gebruikt door {$count :integer} apps ({$apps}): neem ze daar eerst weg}}", "scope": "violations"},
   "shared_folder_use_fixed": {"text": "De gedeelde map en de app veranderen nooit: neem ze weg en geef ze opnieuw", "scope": "violations"},
   "shared_folder_use_no_folder": {"text": "Kies een gedeelde map", "scope": "violations"},
@@ -24915,7 +24914,6 @@
   "shared_folder_use_no_folders": {"text": "App {$app} is van een soort die geen mappen koppelt", "scope": "violations"},
   "shared_folder_use_twice": {"text": "App {$app} gebruikt gedeelde map {$folder} al: wijzig dat in de plaats", "scope": "violations"},
   "shared_folder_use_path_invalid": {"text": "In de app is een volledig pad, zoals /media/films", "scope": "violations"},
-  "shared_folder_use_unprivileged_writes": {"text": "App {$app} is een systeemcontainer die niet bevoorrecht is, en mag gedeelde map {$folder} voorlopig enkel lezen", "scope": "violations"},
   "shared_folder_share_failed": {"text": "Gedeelde map '{$path}' kon haar groep niet krijgen op de {$backend}-opslag: {$reason}", "scope": "violations"},
   "storage_area_shared_folders": {"text": ".match {$count :integer}\none {{{$area} bevat gedeelde map {$folders}: verwijder die eerst}}\n* {{{$area} bevat {$count :integer} gedeelde mappen ({$folders}): verwijder die eerst}}", "scope": "violations"},
   "migrate_shared_folder_use": {"text": "App {$name} gebruikt gedeelde mappen van zijn server ({$folders}), die enkel daar bestaan, dus kan hij niet verhuizen. Neem ze eerst weg.", "scope": "violations"},
@@ -24966,5 +24964,34 @@
   "vpn_lan_trouble_not_removed": {"text": "de NetBird-client kon niet van {$server} verwijderd worden; zijn doorsturen staat al terug zoals het was.", "scope": "vpn"},
   "vpn_lan_trouble_not_joined": {"text": "de client op {$server} startte, maar zijn apparaat staat niet in de groep van Hohenheim in het VPN.", "scope": "vpn"},
   "use_vpn_lan_route": {"text": "zijn lokale netwerk naar het VPN routeren", "scope": "host_program"},
-  "refused_vpn_lan_route": {"text": "Hij kan zijn lokale netwerk niet naar het VPN routeren", "scope": "host_program"}
+  "refused_vpn_lan_route": {"text": "Hij kan zijn lokale netwerk niet naar het VPN routeren", "scope": "host_program"},
+  "shared_folders_wait": [{"text": "Een gedeelde map wacht op een herstart", "scope": "app_health"}, {"text": "{$name} wacht op een herstart voor zijn gedeelde mappen", "scope": "attention_title"}],
+  "shared_folders_wait_detail": {"text": ".match {$count :integer}\none {{Gedeelde map {$folders} werd gegeven, gewijzigd of weggenomen nadat deze app startte. Ze krijgt die wijziging wanneer u haar herstart.}}\n* {{Gedeelde mappen {$folders} werden gegeven, gewijzigd of weggenomen nadat deze app startte. Ze krijgt die wijzigingen wanneer u haar herstart.}}", "scope": "app_health"},
+  "sf_use_arrives": {"text": "Bij haar volgende herstart", "scope": "shared_folder"},
+  "sf_use_leaves": {"text": "Weggenomen: ze houdt ze tot ze herstart", "scope": "shared_folder"},
+  "sf_taken_away_at": {"text": "Weggenomen", "scope": "shared_folder"},
+  "sf_taken_away_at_help": {"text": "Wanneer ze werd weggenomen van de draaiende app, die ze houdt tot ze herstart.", "scope": "shared_folder"},
+  "shared_folder_use_leaving": {"text": "App {$app} houdt gedeelde map {$folder} tot ze herstart, want ze werd weggenomen: herstart ze eerst", "scope": "violations"},
+  "shared_folder_group_failed": {"text": "Gedeelde map '{$path}' kon geen groepsnummer krijgen van haar server ({$backend}-opslag): {$reason}", "scope": "violations"},
+  "shared_folder_use_reads_undone": {"text": "App {$app} kan gedeelde map {$folder} alleen krijgen om te lezen en te schrijven: haar root kan een map die ze alleen leest weer beschrijfbaar maken (een geprivilegieerde systeemcontainer)", "scope": "violations"},
+  "container_made_again_folders": {"text": "Zijn container is opnieuw gemaakt van de image die hij draaide, met de gedeelde mappen en groepen die hij nu krijgt.", "scope": "instance"},
+  "incus_read_only_mount_privileged": {"text": "Container {$container} is geprivilegieerd, dus zijn root kan '{$path}' beschrijfbaar maken, terwijl zijn gebruik die alleen leest: geef hem de map om te lezen en te schrijven, of maak hem ongeprivilegieerd", "scope": "violations"},
+  "shared_folder_unmounted": [{"text": "Een gedeelde map is niet gekoppeld", "scope": "app_health"}, {"text": "{$name} krijgt een gedeelde map die hij alleen mag lezen niet", "scope": "attention_title"}],
+  "shared_folder_unmounted_detail": {"text": ".match {$count :integer}\none {{Gedeelde map {$folders} is aan deze app gegeven om alleen te lezen, wat haar root ongedaan kan maken (een geprivilegieerde systeemcontainer), dus is ze niet gekoppeld. Geef haar de map om te lezen en te schrijven, of neem ze weg, op de pagina van de map.}}\n* {{Gedeelde mappen {$folders} zijn aan deze app gegeven om alleen te lezen, wat haar root ongedaan kan maken (een geprivilegieerde systeemcontainer), dus zijn ze niet gekoppeld. Geef haar elke map om te lezen en te schrijven, of neem ze weg, op de pagina van de map.}}", "scope": "app_health"},
+  "deploy_failed_volume_carry": {"text": "wat haar oude container bewaarde op {$path}, waar haar image een volume houdt, kon niet worden gekopieerd naar het volume dat Hohenheim daar nu bewaart, dus bleef de oude container gestopt met die gegevens zoals ze waren; deploy haar opnieuw, en bekijk het serverlogboek als dit opnieuw gebeurt", "scope": "violations"},
+  "deploy_failed_volume_carry_room": {"text": "wat haar oude container bewaarde op {$path} kopieren naar het volume dat Hohenheim daar nu bewaart vraagt {$needed :bytes} vrij op de Docker-gegevensschijf van de server, met haar reserve, en er is {$available :bytes} vrij, dus werd niets gekopieerd en bleef de oude container gestopt met die gegevens zoals ze waren; maak ruimte op die schijf en deploy haar opnieuw", "scope": "violations"},
+  "old_volumes_remove_failed": {"text": "Het oude volume van {$path} kon niet worden verwijderd: {$reason}", "scope": "violations"},
+  "drop_old_volumes": [
+    {"text": "{$actor} verwijderde de oude volumes van {$subject}", "scope": "hohenheim", "target": "happened"},
+    {"text": "Oude volumes verwijderen", "scope": "instance"}
+  ],
+  "drop_old_volumes_confirm": {"text": "De oude volumes verwijderen die een hermaak van de container van deze app bewaarde? Wat ze bevatten is voorgoed weg; de app zelf gebruikt ze niet.", "scope": "instance"},
+  "old_volumes_dropped_toast": {"text": ".match {$count :integer}\none {{{$name}: 1 oud volume verwijderd}}\n* {{{$name}: {$count :number} oude volumes verwijderd}}", "scope": "instance"},
+  "drop_old_volumes_description": {"text": "Verwijdert de oude volumes die een hermaak van een container-app bewaarde in plaats van ze ongelezen te verwijderen: een pad dat haar image opgaf en dat nu een map of benoemd volume bedekt, of een pad dat haar image niet meer opgeeft.", "scope": "hohenheim"},
+  "mcp_old_volumes": {"text": "Verwijdert alleen de oude volumes die een hermaak van de container van de app bewaarde (haar gezondheid noemt elk), wat niet ongedaan kan worden; de app zelf blijft.", "scope": "hohenheim"},
+  "settle_shared_groups": [{"text": "De groepsnummers van de gedeelde mappen regelen", "scope": "hohenheim", "target": "task_label"}, {"text": "Schrijft elke gedeelde map in het register van groepsnummers van haar server in met haar eigen nummer, en geeft het nummer terug van een map die weg is.", "scope": "hohenheim", "target": "task_description"}],
+  "old_volume_kept": [{"text": "Een oud volume wordt bewaard", "scope": "app_health"}, {"text": "{$name} bewaart een oud volume", "scope": "attention_title"}],
+  "old_volume_kept_detail": {"text": ".match {$count :integer}\none {{Een oud volume van {$paths} wordt bewaard: een hermaak van de container van deze app vond het met gegevens waar de app ze niet meer leest, en verwijderde het niet ongelezen. Verwijder het zodra u niets meer nodig hebt dat erin staat.}}\n* {{Oude volumes van {$paths} worden bewaard: een hermaak van de container van deze app vond ze met gegevens waar de app ze niet meer leest, en verwijderde ze niet ongelezen. Verwijder ze zodra u niets meer nodig hebt dat erin staat.}}", "scope": "app_health"},
+  "sf_ledger_refusal": {"text": "Geweigerd door het register van zijn server", "scope": "shared_folder"},
+  "sf_group_line_refused": {"text": "Elke app die mag schrijven draait in groep {$group}, maar haar server weigerde deze map met dat nummer in zijn register in te schrijven: {$reason}. Tot dat geregeld is kan een andere installatie op die server het nummer opnieuw uitdelen.", "scope": "shared_folder"}
 }

@@ -858,6 +858,145 @@ public final class Tar {
     }
 
     /**
+     * Compares two listings of one folder entry by entry (kind, size, owner, mode), and that nothing is beside them.
+     *
+     * @return the first entry that is missing, differs or is extra, in words; null when they are the same
+     */
+    public static @Nullable String firstDifference(@NonNull Map<String, Entry> held,
+                                                   @NonNull Map<String, Entry> landed) {
+        for (Map.Entry<String, Entry> each : held.entrySet()) {
+            Entry entry = each.getValue();
+            Entry copy = landed.get(each.getKey());
+            if (copy == null) {
+                return "'" + entry.name() + "' is missing in the copy";
+            }
+            if (copy.kind() != entry.kind() || copy.size() != entry.size() || !copy.owner().equals(entry.owner())
+                    || copy.mode() != entry.mode()) {
+                return "'" + entry.name() + "' differs in the copy (" + describe(copy) + " instead of "
+                    + describe(entry) + ")";
+            }
+        }
+        for (String name : landed.keySet()) {
+            if (!held.containsKey(name)) {
+                return "'" + name + "' is in the copy but never was in what was copied";
+            }
+        }
+        return null;
+    }
+
+    /** @return the bytes the files of a listing hold */
+    public static long fileBytes(@NonNull Map<String, Entry> entries) {
+        long bytes = 0;
+        for (Entry entry : entries.values()) {
+            bytes += entry.kind() == Kind.FILE ? entry.size() : 0;
+        }
+        return bytes;
+    }
+
+    private static @NonNull String describe(@NonNull Entry entry) {
+        return entry.kind() + " " + entry.size() + " bytes, " + entry.owner().uid() + ":" + entry.owner().gid()
+            + " mode " + Integer.toOctalString(entry.mode());
+    }
+
+    /**
+     * An archive passed on byte for byte as it is read, its entries listed as they pass: what a copy streamed from one
+     * daemon call into another counts without holding a second copy.
+     *
+     * AIDEV-NOTE: it is read by the consumer (the upload) alone, which pulls each entry's header and body through a
+     * strict {@link Reader}; an archive cut short fails that read, so the upload never ends as if it were whole, and
+     * {@link #whole} says whether the end-of-archive marker passed.
+     */
+    public static final class Passing extends InputStream {
+
+        private final InputStream source;
+        private final Reader reader;
+        private final ByteArrayOutputStream pending = new ByteArrayOutputStream();
+        private final Map<String, Entry> entries = new LinkedHashMap<>();
+        private byte @NonNull [] buffered = new byte[0];
+        private int position;
+        private @Nullable InputStream body;
+        private boolean ended;
+
+        public Passing(@NonNull InputStream source) {
+            this.source = source;
+            this.reader = new Reader(new InputStream() {
+                @Override
+                public int read() throws IOException {
+                    int value = source.read();
+                    if (value >= 0) {
+                        Passing.this.pending.write(value);
+                    }
+                    return value;
+                }
+
+                @Override
+                public int read(byte @NonNull [] buffer, int offset, int length) throws IOException {
+                    int read = source.read(buffer, offset, length);
+                    if (read > 0) {
+                        Passing.this.pending.write(buffer, offset, read);
+                    }
+                    return read;
+                }
+            });
+        }
+
+        @Override
+        public int read() throws IOException {
+            byte[] one = new byte[1];
+            return this.read(one, 0, 1) < 0 ? -1 : one[0] & 0xFF;
+        }
+
+        @Override
+        public int read(byte @NonNull [] buffer, int offset, int length) throws IOException {
+            if (length == 0) {
+                return 0;
+            }
+            while (this.position >= this.buffered.length) {
+                if (this.ended) {
+                    // What follows the marker (its second zero block, the record's padding) passes as it is.
+                    return this.source.read(buffer, offset, length);
+                }
+                this.advance();
+                this.buffered = this.pending.toByteArray();
+                this.pending.reset();
+                this.position = 0;
+            }
+            int count = Math.min(length, this.buffered.length - this.position);
+            System.arraycopy(this.buffered, this.position, buffer, offset, count);
+            this.position += count;
+            return count;
+        }
+
+        /** Reads the next piece through the reader: a part of the current body, else the next header. */
+        private void advance() throws IOException {
+            if (this.body != null) {
+                byte[] chunk = new byte[64 * 1024];
+                if (this.body.read(chunk, 0, chunk.length) >= 0) {
+                    return;
+                }
+                this.body = null;
+            }
+            Entry entry = this.reader.next();
+            if (entry == null) {
+                this.ended = true;
+                return;
+            }
+            this.entries.put(entry.name().replaceAll("/+$", ""), entry);
+            this.body = this.reader.body();
+        }
+
+        /** @return whether the archive's end-of-archive marker passed: nothing of it was cut off */
+        public boolean whole() {
+            return this.ended;
+        }
+
+        /** @return the entries that passed so far, by their names, a directory's trailing slash dropped */
+        public @NonNull Map<String, Entry> entries() {
+            return this.entries;
+        }
+    }
+
+    /**
      * Validated relative segments; "." segments dropped, anything escaping refused.
      *
      * @throws IOException for an absolute name, a NUL or a {@code ..} segment

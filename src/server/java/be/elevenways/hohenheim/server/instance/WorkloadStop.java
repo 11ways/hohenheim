@@ -1,8 +1,11 @@
 package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.instance.InstanceKindFields;
+import be.elevenways.hohenheim.model.DatabaseEngineModel;
+import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
+import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.text.Texts;
@@ -32,6 +35,26 @@ public record WorkloadStop(@Nullable String command, int graceSeconds, boolean t
 
     /** The longest grace a stop waits; a stop asked of the daemon must still answer within its request's time. */
     public static final int MOST_GRACE_SECONDS = 300;
+
+    /** The least a database engine is given to stop before its files are copied: a store killed mid-write is torn. */
+    public static final int ENGINE_CARRY_GRACE_SECONDS = 60;
+
+    /**
+     * How long a workload is given to stop before what its container holds is copied (a remake's carry): its own
+     * grace, at least {@link #ENGINE_CARRY_GRACE_SECONDS} for a database server's or a database's engine.
+     *
+     * @param instanceId the app the workload runs, null for one no app row names (the default grace)
+     */
+    public static int carryGraceSeconds(@Nullable Integer instanceId) {
+        Row instance = instanceId == null ? null : Models.get(InstanceModel.class).findById(instanceId);
+        if (instance == null) {
+            return InstanceKindFields.STOP_GRACE_SECONDS;
+        }
+        int grace = of(instance).graceSeconds();
+        Identifier owner = OwnedInstances.knownAs(instance).model();
+        boolean engine = DatabaseEngineModel.MODEL_ID.equals(owner) || DatabaseModel.MODEL_ID.equals(owner);
+        return engine ? Math.max(grace, ENGINE_CARRY_GRACE_SECONDS) : grace;
+    }
 
     /** @return how this workload stops */
     public static @NonNull WorkloadStop of(@NonNull Row instance) {

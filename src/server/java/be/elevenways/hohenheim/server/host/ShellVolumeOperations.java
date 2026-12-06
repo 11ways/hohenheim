@@ -12,7 +12,9 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * What every implemented backend does alike over a host shell: owning, archiving and restoring a volume's folder,
@@ -58,18 +60,59 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
             "volume_own_failed", hostPath);
     }
 
+    /**
+     * AIDEV-NOTE: through the helper alone, a root controller too, as a pool's verbs are: its arm is the one place
+     * that refuses a path other than {@code <area>/shared/<name>}, a symlink, a group outside the window or one the
+     * machine names, and that lets unprivileged guests map the group. A root-shell copy of its commands checked none of
+     * that (review of 2026-12-06), so there is none; a server without the helper is refused in words.
+     */
     @Override
     public void share(@NonNull String hostPath, int group) {
-        String quoted = HostShell.quote(hostPath);
-        // The legacy commands for a root shell: the helper's arm runs the same ones (install-host.sh volume-share), a
-        // ZFS dataset first told to keep POSIX ACLs.
-        String legacy = "if [ \"$(stat -f -c %T " + quoted + ")\" = zfs ]; then " + this.sudo
-            + "zfs set acltype=posixacl xattr=sa \"$(zfs list -H -o name " + quoted + ")\" || exit 1; fi; "
-            + this.sudo + "chgrp -h " + group + " " + quoted + " && " + this.sudo + "chmod 2775 " + quoted + " && "
-            + this.sudo + "setfacl -m " + HostShell.quote("g:" + group + ":rwx,d:g:" + group + ":rwx,d:o::rx") + " "
-            + quoted;
-        run(privileged(PrivilegedHelper.Verb.VOLUME_SHARE, legacy, hostPath, String.valueOf(group)),
-            "shared_folder_share_failed", hostPath);
+        run(PrivilegedHelper.throughHelper(this.shell, PrivilegedHelper.Verb.VOLUME_SHARE, hostPath,
+            String.valueOf(group)), "shared_folder_share_failed", hostPath);
+    }
+
+    /** Through the helper alone, as {@link #share}: its ledger is the machine's, not this controller's. */
+    @Override
+    public int claimGroup(@NonNull String hostPath, @Nullable Integer own) {
+        String script = own == null
+            ? PrivilegedHelper.throughHelper(this.shell, PrivilegedHelper.Verb.VOLUME_GROUP, hostPath, "claim")
+            : PrivilegedHelper.throughHelper(this.shell, PrivilegedHelper.Verb.VOLUME_GROUP, hostPath, "claim",
+                String.valueOf(own));
+        String answer = run(script, "shared_folder_group_failed", hostPath).text().trim();
+        String last = answer.substring(answer.lastIndexOf('\n') + 1).trim();
+        if (!last.matches("[1-9]\\d{0,4}")) {
+            throw failure("shared_folder_group_failed", hostPath, answer);
+        }
+        return Integer.parseInt(last);
+    }
+
+    /** Through the helper alone, as {@link #share}: only its arm may write the machine's subordinate groups. */
+    @Override
+    public void mapGroup(@NonNull String hostPath) {
+        run(PrivilegedHelper.throughHelper(this.shell, PrivilegedHelper.Verb.VOLUME_GROUP, hostPath, "map"),
+            "shared_folder_group_failed", hostPath);
+    }
+
+    @Override
+    public void releaseGroup(@NonNull String hostPath) {
+        run(PrivilegedHelper.throughHelper(this.shell, PrivilegedHelper.Verb.VOLUME_GROUP, hostPath, "release"),
+            "shared_folder_group_failed", hostPath);
+    }
+
+    /** Through the helper alone, as {@link #share}; a line the helper prints in any other shape is no line. */
+    @Override
+    public @NonNull Map<String, Integer> sharedGroups() {
+        Map<String, Integer> groups = new LinkedHashMap<>();
+        String answer = run(PrivilegedHelper.throughHelper(this.shell, PrivilegedHelper.Verb.VOLUME_GROUP, "list"),
+            "shared_folder_group_failed", "list").text();
+        for (String line : answer.split("\n")) {
+            int space = line.indexOf(' ');
+            if (space > 0 && line.substring(0, space).matches("[1-9]\\d{0,4}") && line.startsWith("/", space + 1)) {
+                groups.put(line.substring(space + 1).trim(), Integer.parseInt(line.substring(0, space)));
+            }
+        }
+        return groups;
     }
 
     @Override

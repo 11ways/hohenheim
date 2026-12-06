@@ -110,6 +110,13 @@ import java.util.List;
  * lan_policies, lan_trouble, lan_trouble_detail, lan_trouble_at, lan_failures, lan_left_trouble and
  * lan_left_trouble_at (what Hohenheim did on servers and made in the VPN for it, and what it met, all null); down()
  * drops all nineteen before every other block.
+ * A shared folder taken away from a running app (lane hh-sf2, wave SF1, 2026-12-06): shared_folder_uses.taken_away_at,
+ * when the folder was taken away from an app that still holds it until its next restart, null on every stored row;
+ * down() drops it before every other block.
+ * Kept image volumes are data everywhere (lane hh-sf2b, wave SF2e, 2026-12-06): instances.old_volumes, the old
+ * anonymous volumes a remake kept rather than remove unread, and shared_folders.ledger_refusal, why the folder's
+ * machine refused to enter it in its ledger with its own number; null on every stored row; down() drops both before
+ * every other block.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -437,10 +444,35 @@ public final class M023_KeptDatabases extends HohenheimMigration {
             table.addColumn("lan_left_trouble", ColumnType.STRING, column -> column.nullable(true).maxLength(32));
             table.addColumn("lan_left_trouble_at", ColumnType.DATETIME, column -> column.nullable(true));
         });
+        // A shared folder taken away from a running app (lane hh-sf2, wave SF1, 2026-12-06).
+        builder.alterTable("shared_folder_uses", table -> table.addColumn("taken_away_at", ColumnType.DATETIME,
+            column -> column.nullable(true)));
+        // Kept image volumes are data everywhere (lane hh-sf2b, wave SF2e, 2026-12-06).
+        builder.alterTable("instances", table -> table.addColumn("old_volumes", ColumnType.TEXT,
+            column -> column.nullable(true)));
+        builder.alterTable("shared_folders", table -> table.addColumn("ledger_refusal", ColumnType.TEXT,
+            column -> column.nullable(true)));
+        // The group numbers this installation's removed shared folders held, until given back (wave SF2f).
+        builder.createTable("shared_group_releases", table -> {
+            table.id();
+            table.addColumn("server_id", ColumnType.INTEGER,
+                column -> column.nullable(false).references("servers", "id").onDelete(ForeignKeyAction.CASCADE));
+            table.addColumn("host_path", ColumnType.STRING, column -> column.nullable(false).maxLength(512));
+            table.addColumn("group_id", ColumnType.INTEGER, column -> column.nullable(false));
+            table.timestamps();
+            table.unique("shared_group_releases_path", List.of("server_id", "host_path"));
+        });
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // The group numbers this installation's removed shared folders held, until given back (wave SF2f).
+        builder.dropTable("shared_group_releases");
+        // Kept image volumes are data everywhere (lane hh-sf2b, wave SF2e, 2026-12-06).
+        builder.alterTable("shared_folders", table -> table.dropColumn("ledger_refusal"));
+        builder.alterTable("instances", table -> table.dropColumn("old_volumes"));
+        // A shared folder taken away from a running app (lane hh-sf2, wave SF1, 2026-12-06).
+        builder.alterTable("shared_folder_uses", table -> table.dropColumn("taken_away_at"));
         // A server routing its local network into the VPN (lane hh-vr1, wave VR1, 2026-12-06).
         builder.alterTable("vpn_connections", table -> {
             for (String column : List.of("lan_server_id", "lan_ranges", "lan_groups", "lan_host_id", "lan_left",

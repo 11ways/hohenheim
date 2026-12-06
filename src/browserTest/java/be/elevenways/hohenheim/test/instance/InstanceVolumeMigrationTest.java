@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.instance.InstanceMigrations;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
+import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -25,6 +26,7 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -59,10 +61,15 @@ class InstanceVolumeMigrationTest {
 
     /** A volume-kind instance with two declared logical volumes. */
     private static int volumeInstance(String name, int serverId) {
+        return volumeInstance(name, serverId, "fake/image");
+    }
+
+    /** A volume-kind instance of that image with two declared logical volumes. */
+    private static int volumeInstance(String name, int serverId, String image) {
         Row row = Models.get(InstanceModel.class).createEmptyRow();
         row.set(InstanceModel.NAME, name);
         row.set(InstanceModel.KIND, FakeNativeDaemons.FakeVolumeSnapshotKind.ID.toString());
-        row.set(InstanceModel.SETTINGS, Map.of("image", "fake/image",
+        row.set(InstanceModel.SETTINGS, Map.of("image", image,
             "volumes", Map.of("data", "/var/data", "world", "/srv/world")));
         row.set(InstanceModel.HOST_ID, serverId);
         Models.get(InstanceModel.class).save(row);
@@ -86,15 +93,19 @@ class InstanceVolumeMigrationTest {
             int src = HostFixtures.admittedIncusHost("vmig-src");
             int dst = HostFixtures.admittedIncusHost("vmig-dst");
             InstanceService service = new InstanceService();
-            int id = volumeInstance("vol-mover", src);
+            // The image keeps a volume at /var/cache beside the declared ones: the app's data as they are (SF2e).
+            FakeNativeDaemons.IMAGE_VOLUMES.put("fake/kept-image", List.of("/var/cache"));
+            int id = volumeInstance("vol-mover", src, "fake/kept-image");
             String handle = FakeNativeDaemons.handleOf(id);
+            String cache = DockerInstanceRuntime.keptImageLogical("/var/cache");
 
-            // 1. Deploy on the source and give BOTH volumes distinguishable state.
+            // 1. Deploy on the source and give ALL THREE volumes distinguishable state.
             assertThat(service.deploy(id).state())
                 .as("step 1: the workload deploys and runs on the source host")
                 .isEqualTo(ContainerState.RUNNING);
             volumeOn(src, id, "data").data.put("marker", "v1");
             volumeOn(src, id, "world").data.put("level", "overworld");
+            volumeOn(src, id, cache).data.put("warm", "cache-v1");
             assertThat(InstanceCapacity.bookedMbOn(src))
                 .as("step 1: the source carries the workload's 128 MB charge")
                 .isEqualTo(128);
@@ -143,6 +154,12 @@ class InstanceVolumeMigrationTest {
             assertThat(volumeOn(dst, id, "world").data)
                 .as("step 4: the second volume arrived too")
                 .containsEntry("level", "overworld");
+            assertThat(volumeOn(dst, id, cache).data)
+                .as("step 4: THE ASSERTION, the volume its image keeps arrived with its data (SF2e)")
+                .containsEntry("warm", "cache-v1");
+            assertThat(volumeOn(src, id, cache))
+                .as("step 4: THE ASSERTION, and the source's went only as the move's cleanup of its volumes")
+                .isNull();
 
             // 5. The memory charge moved with the record.
             assertThat(InstanceCapacity.bookedMbOn(src))

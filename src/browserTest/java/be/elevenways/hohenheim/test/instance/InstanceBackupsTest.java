@@ -41,6 +41,7 @@ import be.elevenways.hohenheim.instance.GuestMacAddress;
 import be.elevenways.hohenheim.instance.VariableKind;
 import be.elevenways.hohenheim.server.instance.InstanceCopies;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
+import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.LandingSupport;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
@@ -877,40 +878,55 @@ class InstanceBackupsTest {
                         InstanceModel.STATUS_STOPPED, Map.of("note", "first"), true);
 
                 // 8. (G4) A restore of the volume lane's backup to a new app lands only under names nothing holds: a
-                //    workload or a named volume holding one refuses it naming it, the holder untouched (a create
-                //    used to take the volume over and merge the backup into it), and no record stays.
+                //    workload, a named volume or (SF2e) the volume its image keeps holding one refuses it naming it,
+                //    the holder untouched (a create used to take the volume over and merge the backup into it, and a
+                //    take-back would have removed what the landing never made), and no record stays.
                 FakeNativeDaemons.FakeWorkload heldWorkload = new FakeNativeDaemons.FakeWorkload();
                 FakeNativeDaemons.FakeVolume heldVolume = new FakeNativeDaemons.FakeVolume();
                 heldVolume.data.put("note", "the holder's");
-                for (String held : List.of("workload", "volume")) {
+                String cache = DockerInstanceRuntime.keptImageLogical("/var/cache");
+                for (String held : List.of("workload", "volume", "image volume")) {
                     String[] handle = new String[1];
+                    String[] holds = new String[2];
                     FakeNativeDaemons.BEFORE_LANDING.set(spec -> {
                         handle[0] = spec.handle();
+                        holds[0] = spec.handle() + "-" + ("image volume".equals(held) ? cache : "data");
                         if ("workload".equals(held)) {
                             FakeNativeDaemons.daemonOf(volumeHost).put(spec.handle(), heldWorkload);
                         } else {
-                            FakeNativeDaemons.volumesOf(volumeHost).put(spec.handle() + "-data", heldVolume);
+                            if ("image volume".equals(held)) {
+                                holds[1] = spec.image();
+                                FakeNativeDaemons.IMAGE_VOLUMES.put(spec.image(), List.of("/var/cache"));
+                            }
+                            FakeNativeDaemons.volumesOf(volumeHost).put(holds[0], heldVolume);
                         }
                     });
                     long appsBefore = Models.get(InstanceModel.class).find().count();
-                    Throwable refused = catchThrowable(() -> backups.restoreToNew(backup.get(InstanceBackupModel.ID),
-                        "in-place-held", volumeHost));
-                    InstanceService.recoverInterrupted();
+                    Throwable refused;
+                    try {
+                        refused = catchThrowable(() -> backups.restoreToNew(backup.get(InstanceBackupModel.ID),
+                            "in-place-held", volumeHost));
+                        InstanceService.recoverInterrupted();
+                    } finally {
+                        if (holds[1] != null) {
+                            FakeNativeDaemons.IMAGE_VOLUMES.remove(holds[1]);
+                        }
+                    }
                     assertThat(List.of(violationKeys(refused),
                             String.valueOf(((Violations) refused).all().getFirst().message().args().get("reason"))
                                 .contains("already exists"),
                             Models.get(InstanceModel.class).find().count(),
                             FakeNativeDaemons.daemonOf(volumeHost).get(handle[0]) == ("workload".equals(held)
                                 ? heldWorkload : null),
-                            FakeNativeDaemons.volumesOf(volumeHost).get(handle[0] + "-data") == ("volume".equals(held)
-                                ? heldVolume : null),
+                            "workload".equals(held) || FakeNativeDaemons.volumesOf(volumeHost).get(holds[0])
+                                == heldVolume,
                             Map.copyOf(heldVolume.data)))
                         .as("step 8 (a %s holds its name): THE ASSERTION, refused naming it, no record, the holder"
                             + " untouched (%s)", held, refused)
                         .containsExactly("instance_restore_failed ", true, appsBefore, true, true,
                             Map.of("note", "the holder's"));
                     FakeNativeDaemons.daemonOf(volumeHost).remove(handle[0]);
-                    FakeNativeDaemons.volumesOf(volumeHost).remove(handle[0] + "-data");
+                    FakeNativeDaemons.volumesOf(volumeHost).remove(holds[0]);
                 }
             } finally {
                 Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.RETENTION, 7);

@@ -25,6 +25,7 @@ import be.elevenways.hohenheim.server.instance.InstanceMigrations;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceSnapshots;
 import be.elevenways.hohenheim.server.instance.InstanceStats;
+import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.proxy.ProxyReloadHooks;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.quota.QuotaReconciler;
@@ -310,6 +311,10 @@ public class ServerMain {
         // This start's own first judgement of every app, so an app that never stopped reads running in seconds: the
         // task's boot run is shared with a start moments before (a deploy starts twice) and may be left out.
         recover(ReconcileInstanceStatus::askAfterStart);
+        // Every shared folder enters its machine's ledger of group numbers with its own number, which a helper older
+        // than 23 never wrote, so another installation's claim passes its number by; SettleSharedGroups asks again
+        // daily. Asks each server's helper: off the boot thread.
+        recover(SharedFolders::settleLedgers);
     }
 
     private static void recoverReleases() {

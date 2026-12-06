@@ -293,7 +293,8 @@ public final class HohenheimMcpModule implements ZenitModule {
             SharedFolderModel.GROUP_ID).search(SharedFolderModel.NAME));
         made.put(SharedFolderUseModel.MODEL_ID, RecordSource.of(SharedFolderUseModel.REF).project(
             SharedFolderUseModel.FOLDER_ID, SharedFolderUseModel.INSTANCE_ID, SharedFolderUseModel.CONTAINER_PATH,
-            SharedFolderUseModel.WRITES).search(SharedFolderUseModel.CONTAINER_PATH));
+            SharedFolderUseModel.WRITES, SharedFolderUseModel.TAKEN_AWAY_AT)
+            .search(SharedFolderUseModel.CONTAINER_PATH));
         // A config file's content is encrypted and never projected: a list shows its path and mode, by its owner.
         made.put(InstanceFileModel.MODEL_ID, RecordSource.of(InstanceFileModel.REF).project(
             InstanceFileModel.CONTAINER_PATH, InstanceFileModel.MODE, InstanceFileModel.INSTANCE_ID)

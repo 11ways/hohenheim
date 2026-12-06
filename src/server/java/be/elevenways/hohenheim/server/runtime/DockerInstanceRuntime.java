@@ -3,11 +3,16 @@ package be.elevenways.hohenheim.server.runtime;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.ControllerScope;
+import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.docker.*;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.instance.KeptOldVolumes;
+import be.elevenways.hohenheim.server.instance.RestoreCapacity;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
+import be.elevenways.hohenheim.server.instance.WorkloadStop;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
+import be.elevenways.protoblast.diagnostic.DigestAlgorithm;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.hohenheim.server.util.ArchiveTree;
 import be.elevenways.hohenheim.server.util.PermissionBits;
@@ -47,6 +52,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.Set;
 import java.util.function.LongConsumer;
+import java.util.regex.Pattern;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -102,6 +108,9 @@ public final class DockerInstanceRuntime
      */
     private final @Nullable DockerTransport ptyTransport;
 
+    /** The server whose daemon this is, null for a runtime built without one (a carry then refuses: no room read). */
+    private final @Nullable String serverName;
+
     public DockerInstanceRuntime(@NonNull DockerClient docker,
                                  @NonNull WorkloadNetworkPolicy policy) {
         this(docker, policy, NetworkPosture.PRIVATE, Egress.OPEN);
@@ -130,11 +139,22 @@ public final class DockerInstanceRuntime
                                  @NonNull NetworkPosture posture,
                                  @NonNull Egress egress,
                                  @Nullable DockerTransport ptyTransport) {
+        this(docker, policy, posture, egress, ptyTransport, null);
+    }
+
+    /** @param serverName the server whose daemon this is, whose Docker data disk a remake's carry judges */
+    public DockerInstanceRuntime(@NonNull DockerClient docker,
+                                 @NonNull WorkloadNetworkPolicy policy,
+                                 @NonNull NetworkPosture posture,
+                                 @NonNull Egress egress,
+                                 @Nullable DockerTransport ptyTransport,
+                                 @Nullable String serverName) {
         this.docker = docker;
         this.policy = policy;
         this.posture = posture;
         this.egress = egress;
         this.ptyTransport = ptyTransport;
+        this.serverName = serverName;
     }
 
     /**
@@ -144,7 +164,7 @@ public final class DockerInstanceRuntime
      */
     public static @NonNull DockerInstanceRuntime onHost(@NonNull String serverName, @NonNull Egress egress) {
         return new DockerInstanceRuntime(new HostService().clientFor(serverName),
-            WorkloadNetworkPolicy.forHost(serverName), NetworkPosture.PRIVATE, egress);
+            WorkloadNetworkPolicy.forHost(serverName), NetworkPosture.PRIVATE, egress, null, serverName);
     }
 
     /** The KIND-declared network posture this runtime was built with. */
@@ -208,7 +228,10 @@ public final class DockerInstanceRuntime
                 this.egress)
             : null;
         this.docker.ensureImage(spec.image(), null);
-        OwnerLabels.removeIfOwnedBy(this.docker, spec.handle(), owner.model(), owner.id());
+        Map<String, String> kept = keptImageVolumes(spec);
+        // The container it replaces goes keeping its volumes: what they hold at the kept paths is carried into the
+        // kept ones and proven first, and every other anonymous one of it is kept and noted (remake).
+        remake(this.docker, spec, kept, this::dockerRoom, this.serverName);
         boolean freshVolume = false;
         for (String volume : spec.volumes().keySet()) {
             try {
@@ -220,7 +243,7 @@ public final class DockerInstanceRuntime
                 freshVolume = true;
             }
         }
-        this.docker.createContainer(spec.handle(), buildSpec(spec, network), spec.hardening());
+        this.docker.createContainer(spec.handle(), buildSpec(spec, network, kept), spec.hardening());
         // An extra card joins after the create and before the first start, never as its default route.
         for (NetworkCard card : spec.networkCards()) {
             if (!card.takesWayOut()) {
@@ -237,7 +260,7 @@ public final class DockerInstanceRuntime
                 Blast.log("FILES: could not give the new volumes of", spec.handle(), "to its user -",
                     unadopted.getMessage());
             } finally {
-                OwnerLabels.removeIfOwnedBy(this.docker, OneShot.FILES.beside(spec.handle()), owner.model(),
+                OwnerLabels.removeHelperIfOwnedBy(this.docker, OneShot.FILES.beside(spec.handle()), owner.model(),
                     owner.id());
             }
         }
@@ -286,24 +309,637 @@ public final class DockerInstanceRuntime
         // A one-shot sibling a controller crash or a lost removal left behind dies with its workload, and first: it
         // sits on the workload's network, which the teardown below could not remove while it is attached.
         removeBeside(handle, OneShot.values());
-        try {
-            this.docker.stopContainer(handle, 10);
-        } catch (IOException ignored) {
-            // stop is a courtesy; the force-remove below is the authority
-        }
-        try {
-            this.docker.removeContainer(handle, true);
-        } catch (DockerClient.ApiException e) {
-            if (!e.isNotFound()) {
-                throw e;   // refused: NOT gone
-            }
-            // 404 = observed absent, which is the outcome destroy exists for.
-        }
+        removeWorkload(this.docker, handle, this::dockerRoom, this.serverName);
         // The network and its kernel chains are OURS and nothing else uses them, so they
         // die with the workload -- unlike a named volume, there is nothing in them to lose.
         if (this.posture == NetworkPosture.PRIVATE) {
             WorkloadNetworks.teardown(this.docker, this.policy, handle);
         }
+    }
+
+    /**
+     * Removes the workload's container keeping every volume it mounts: an app's goes as a remake's does
+     * ({@link #retire}), so an older one's anonymous volumes at the paths its image declares are carried into the
+     * kept volumes first (a move, a snapshot or a restore then reads them by their logical name) and every other one
+     * is kept and noted; a container this controller cannot attribute is removed keeping its volumes.
+     *
+     * @param server the server whose daemon this is, null for the app's own (where KeptOldVolumes notes them)
+     * @throws CarryFailed when an old volume could not be carried; the container and its volumes are as they were
+     */
+    public static void removeWorkload(@NonNull DockerClient docker, @NonNull String handle, @NonNull CarryRoom room,
+                                      @Nullable String server) throws IOException {
+        Map<String, Object> inspect;
+        try {
+            inspect = docker.inspectContainer(handle);
+        } catch (DockerClient.ApiException e) {
+            if (!e.isNotFound()) {
+                throw e;
+            }
+            return;   // observed absent, which is the outcome destroy exists for
+        }
+        OwnerLabels.Owner owner = OwnerLabels.parse(
+            RawValues.map(inspect.get("Config")).get("Labels") instanceof Map<?, ?> labels ? labels : null);
+        if (owner != null && OwnerLabels.isOurs(owner)) {
+            // By the reference it was made from: a path that image no longer declares keeps its old volume, noted.
+            Object reference = RawValues.map(inspect.get("Config")).get("Image");
+            InstanceSpec retiring = InstanceSpec.builder(handle, String.valueOf(reference instanceof String named
+                    && !named.isBlank() ? named : inspect.get("Image")), ResourceLimits.none(),
+                ContainerHardening.STRICT, OwnerLabels.of(owner.model(), owner.id())).build();
+            Map<String, String> kept = new LinkedHashMap<>(keptImageVolumes(docker, retiring));
+            // A path a named volume of its own covers (an older Hohenheim's) is no kept path: that volume stays as is.
+            volumeMountsOf(inspect).forEach((volume, path) -> {
+                if (!KeptOldVolumes.anonymous(volume) && !keptImageVolumeName(handle, path).equals(volume)) {
+                    kept.values().remove(path);
+                }
+            });
+            retire(docker, retiring, owner, inspect, kept, room, server);
+            return;
+        }
+        try {
+            docker.stopContainer(handle, 10);
+        } catch (IOException ignored) {
+            // stop is a courtesy; the removal below is the authority
+        }
+        try {
+            docker.removeContainerKeepingVolumes(handle, true);
+        } catch (DockerClient.ApiException e) {
+            if (!e.isNotFound()) {
+                throw e;   // refused: NOT gone
+            }
+        }
+    }
+
+    /** What a kept image volume's name adds to its workload's handle: {@code <handle>-image-<12 hex of its path>}. */
+    static final String KEPT_IMAGE_VOLUME = "-image-";
+
+    /**
+     * The volumes the workload's image declares, kept over every remake: the app's data, as its declared volumes are,
+     * so they go only with its delete with its data (InstanceService.removeNamedVolumes), never with its container.
+     *
+     * AIDEV-NOTE: removed by the exact name a kept volume of this handle has ({@code <handle>-image-<12 hex>}) AND the
+     * daemon's owner labels of this record, whatever path its image declares now: an image that dropped a VOLUME
+     * leaves its volume kept until then.
+     */
+    @Override
+    public @NonNull List<String> removeImageVolumes(@NonNull InstanceSpec spec) throws IOException {
+        OwnerLabels.Owner owner = OwnerLabels.parse(spec.ownerLabels());
+        if (owner == null) {
+            throw new IOException("InstanceSpec '" + spec.handle() + "' carries no valid owner labels; a removal"
+                + " cannot verify volume ownership without them");
+        }
+        Pattern exact = Pattern.compile(Pattern.quote(spec.handle() + KEPT_IMAGE_VOLUME) + "[0-9a-f]{12}");
+        List<String> removed = new ArrayList<>();
+        for (Object listed : this.docker.listVolumes()) {
+            if (listed instanceof Map<?, ?> volume && volume.get("Name") instanceof String name
+                    && exact.matcher(name).matches()
+                    && OwnerLabels.matches(OwnerLabels.parse(volume.get("Labels") instanceof Map<?, ?> labels
+                        ? labels : null), owner)) {
+                try {
+                    this.docker.removeVolume(name, false);
+                } catch (DockerClient.ApiException e) {
+                    if (!e.isNotFound()) {
+                        throw e;
+                    }
+                }
+                removed.add(name);
+            }
+        }
+        return removed;
+    }
+
+    /** The kept image volumes, by the logical name a snapshot, backup or move speaks ({@code image-<12 hex>}). */
+    @Override
+    public @NonNull Map<String, String> imageVolumes(@NonNull InstanceSpec spec) throws IOException {
+        Map<String, String> logical = new LinkedHashMap<>();
+        keptImageVolumes(spec).values().forEach(path -> logical.put(keptImageLogical(path), path));
+        return logical;
+    }
+
+    /** {@link #keptImageVolumes(InstanceSpec, Collection)} of the paths the daemon's image of the spec declares. */
+    private @NonNull Map<String, String> keptImageVolumes(@NonNull InstanceSpec spec) throws IOException {
+        return keptImageVolumes(this.docker, spec);
+    }
+
+    /** {@link #keptImageVolumes(InstanceSpec, Collection)} of the paths that daemon's image of the spec declares. */
+    private static @NonNull Map<String, String> keptImageVolumes(@NonNull DockerClient docker,
+                                                                 @NonNull InstanceSpec spec) throws IOException {
+        Map<String, Object> image;
+        try {
+            image = docker.inspectImage(spec.image());
+        } catch (DockerClient.ApiException e) {
+            if (!e.isNotFound()) {
+                throw e;
+            }
+            // Only a daemon that lost the image since ensureImage answers this: its create refuses the spec anyway.
+            return Map.of();
+        }
+        List<String> declared = new ArrayList<>();
+        if (image.get("Config") instanceof Map<?, ?> config && config.get("Volumes") instanceof Map<?, ?> volumes) {
+            volumes.keySet().forEach(path -> declared.add(String.valueOf(path)));
+        }
+        return keptImageVolumes(spec, declared);
+    }
+
+    /**
+     * The named volume per path the spec's image declares a volume at (a Dockerfile's VOLUME) that no mount of the
+     * spec covers, by name: kept over every remake of the workload, as an anonymous one is not.
+     *
+     * AIDEV-NOTE: the daemon gives such a path an ANONYMOUS volume when nothing is mounted there, and a container
+     * removed with {@code rm -v} goes with its anonymous volumes ({@code DockerClient.removeContainer}, R14 P6), so
+     * whatever an app wrote there was lost at each remake: a moved app's every restart, a shared folder's change, a
+     * remake on claims (review of 2026-12-06). A named volume of a fixed name is never removed with a container and is
+     * mounted again by name, also by a create a crash interrupted; the daemon fills a new one with what the image holds
+     * at the path, as it fills an anonymous one. It is the app's data as its declared volumes are: in the one list of
+     * them (InstanceSnapshots.logicalVolumes, by {@link #keptImageLogical}), so snapshots, backups and moves carry it,
+     * and it goes only with the app's delete with its data ({@link #removeImageVolumes}), never with a destroy.
+     *
+     * @param declared the container paths the image declares as volumes
+     */
+    public static @NonNull Map<String, String> keptImageVolumes(@NonNull InstanceSpec spec,
+                                                                @NonNull Collection<String> declared) {
+        Set<String> covered = new HashSet<>(spec.volumes().values());
+        covered.addAll(spec.binds().values());
+        covered.addAll(spec.tmpfs().keySet());
+        Map<String, String> kept = new LinkedHashMap<>();
+        for (String path : declared) {
+            if (!covered.contains(path)) {
+                kept.put(keptImageVolumeName(spec.handle(), path), path);
+            }
+        }
+        return kept;
+    }
+
+    /** @return the kept volume a workload's image declares at that path ({@link #keptImageVolumes}) */
+    public static @NonNull String keptImageVolumeName(@NonNull String handle, @NonNull String path) {
+        return handle + "-" + keptImageLogical(path);
+    }
+
+    /** @return the logical name of the kept volume at that path, the same whatever the workload's handle */
+    public static @NonNull String keptImageLogical(@NonNull String path) {
+        return KEPT_IMAGE_VOLUME.substring(1) + DigestAlgorithm.SHA_256.hex(path.getBytes(StandardCharsets.UTF_8))
+            .substring(0, 12);
+    }
+
+    /** Where a carrier mounts each old volume it copies from: {@code <this>/<n>/<basename of its path>}. */
+    private static final String CARRY_SOURCE = "/hohenheim-carry";
+
+    /** What the Docker data disk of a runtime's server has free, the room a carry judges before it copies. */
+    @FunctionalInterface
+    public interface CarryRoom {
+        long freeBytes() throws IOException;
+    }
+
+    /** The free room of this runtime's server's Docker data disk; refused for a runtime built without its server. */
+    private long dockerRoom() throws IOException {
+        if (this.serverName == null) {
+            throw new IOException("the server of this runtime is not known, so the room on its Docker data disk"
+                + " cannot be judged");
+        }
+        return RestoreCapacity.dockerAvailableBytes(this.serverName, this.docker);
+    }
+
+    /**
+     * Removes the container a create replaces through {@link #retire}, keeping every volume it mounts.
+     *
+     * @param kept   the new container's kept image volumes, by name ({@link #keptImageVolumes})
+     * @param server the server whose daemon this is, null for the app's own (where KeptOldVolumes notes them)
+     * @return the old anonymous volumes kept, container path by volume name
+     * @throws CarryFailed naming the path whose files could not be carried, or the room the copy lacks; the old
+     *                     container and every volume it mounts are as they were
+     */
+    public static @NonNull Map<String, String> remake(@NonNull DockerClient docker, @NonNull InstanceSpec spec,
+                                                      @NonNull Map<String, String> kept, @NonNull CarryRoom room,
+                                                      @Nullable String server) throws IOException {
+        OwnerLabels.Owner owner = OwnerLabels.parse(spec.ownerLabels());
+        if (owner == null) {
+            throw new IOException("InstanceSpec '" + spec.handle() + "' carries no valid owner labels; an"
+                + " unattributable instance container is forbidden by design");
+        }
+        Map<String, Object> old = ownWorkload(docker, spec, owner);
+        if (old == null) {
+            // None, or another record's under the name: refused, left as it is.
+            OwnerLabels.removeIfOwnedBy(docker, spec.handle(), owner.model(), owner.id(), false);
+            return Map.of();
+        }
+        return retire(docker, spec, owner, old, kept, room, server);
+    }
+
+    /**
+     * THE removal of an app's container, every one but the delete with its data's: every volume it mounts is kept.
+     * What it holds on another volume at a kept path is carried into the kept volume and proven first ({@link #carry}),
+     * that old volume removed only then; every other anonymous volume of it is noted on the app (KeptOldVolumes),
+     * logged and named by the app's health, before the container goes.
+     *
+     * AIDEV-NOTE: never {@code rm -v} here (review of 2026-12-06): an anonymous volume holds what the app wrote
+     * wherever its image declared a VOLUME that nothing covered when the container was made, and a path a named volume
+     * or folder covers now, or one the image no longer declares, would otherwise lose that data unread. A remake, a
+     * destroy (a move's source, a snapshot restore, a release's candidate) and so a delete with data all come here;
+     * the delete with data then removes the kept volumes and the noted ones (InstanceService.removeData).
+     *
+     * @param old  the container as the daemon inspects it, this record's
+     * @param kept the kept image volumes, by name
+     * @return the old anonymous volumes kept, container path by volume name
+     */
+    private static @NonNull Map<String, String> retire(@NonNull DockerClient docker, @NonNull InstanceSpec spec,
+                                                       OwnerLabels.@NonNull Owner owner,
+                                                       @NonNull Map<String, Object> old,
+                                                       @NonNull Map<String, String> kept, @NonNull CarryRoom room,
+                                                       @Nullable String server) throws IOException {
+        Map<String, String> carried = new LinkedHashMap<>();
+        heldAtKeptPaths(old, spec, kept).forEach((path, volume) -> carried.put(volume, path));
+        Map<String, String> left = new LinkedHashMap<>();
+        volumeMountsOf(old).forEach((volume, path) -> {
+            if (!carried.containsKey(volume) && !kept.containsValue(path) && KeptOldVolumes.anonymous(volume)) {
+                left.put(volume, path);
+            }
+        });
+        Integer instanceId = OwnerLabels.instanceIdOf(owner);
+        if (!carried.isEmpty()) {
+            carry(docker, spec, owner, old, carried, room);
+        } else if (running(old)) {
+            try {
+                docker.stopContainer(spec.handle(), WorkloadStop.carryGraceSeconds(instanceId));
+            } catch (IOException ignored) {
+                // stop is a courtesy; the removal below is the authority
+            }
+        }
+        if (instanceId != null && !left.isEmpty()) {
+            // Noted before the container goes: a crash between the two leaves a note, never a volume nobody names.
+            KeptOldVolumes.keep(instanceId, server, left);
+        }
+        OwnerLabels.removeIfOwnedBy(docker, spec.handle(), owner.model(), owner.id(), false);
+        Map<String, String> unremoved = new LinkedHashMap<>();
+        for (Map.Entry<String, String> volume : carried.entrySet()) {
+            if (!KeptOldVolumes.anonymous(volume.getKey())) {
+                continue;
+            }
+            try {
+                docker.removeVolume(volume.getKey(), false);
+            } catch (DockerClient.ApiException absent) {
+                if (!absent.isNotFound()) {
+                    unremoved.put(volume.getKey(), volume.getValue());
+                }
+            } catch (IOException | RuntimeException stays) {
+                unremoved.put(volume.getKey(), volume.getValue());
+            }
+        }
+        if (!unremoved.isEmpty()) {
+            // Its files are in the kept volume, proven: what stays is a copy no container mounts, noted as kept.
+            Blast.log("VOLUMES: the carried old volumes", unremoved.keySet(), "of", spec.handle(), "were not removed");
+            if (instanceId != null) {
+                KeptOldVolumes.keep(instanceId, server, unremoved);
+            }
+        }
+        Map<String, String> all = new LinkedHashMap<>(left);
+        all.putAll(unremoved);
+        return all;
+    }
+
+    /** @return whether the inspected container runs */
+    private static boolean running(@NonNull Map<String, Object> inspect) {
+        return RawValues.map(inspect.get("State")).get("Running") instanceof Boolean running && running;
+    }
+
+    /** What a fresh volume a carry fills beside a kept volume already held adds to its name, until it is proven. */
+    private static final String CARRY_NEXT = "-next";
+
+    /**
+     * Copies each old volume into the kept image volume at its path, volume to volume, and proves the copy: the
+     * archive's entries and bytes are counted as it streams from the old volume into the kept one, and the kept one's
+     * listing read back must hold exactly those (kind, size, owner, mode of each).
+     *
+     * AIDEV-NOTE: a never-started carrier of the workload's image mounts the OLD VOLUME ITSELF ({@link #CARRY_SOURCE})
+     * beside the kept one at its path, both {@code NoCopy}, so a mount nested under the path in the old container is
+     * never walked and the image lays nothing under the carried files. The daemon's archive API is the copier, as for
+     * a volume move; it carries no xattr but {@code security.capability} (Daystrom 2026-12-06, Docker 29). Before it:
+     * every helper of the app mounting an old volume and any carrier left over go, the room the copies take (their
+     * sizes, twice where a kept volume is already held, and {@link DatabaseBackups#DUMP_FREE_RESERVE_BYTES}) must be
+     * free on the Docker data disk, and only then is the workload stopped with its own grace
+     * (WorkloadStop.carryGraceSeconds). A copy only ever fills a volume it made: a kept volume already held (a carry a
+     * crash cut short) gets a fresh one beside it ({@link #CARRY_NEXT}), which once proven replaces it by a second
+     * proven copy. A refused or failed carry removes only the volumes it made; the old ones are as they were.
+     *
+     * @param carried container path by old volume name
+     */
+    private static void carry(@NonNull DockerClient docker, @NonNull InstanceSpec spec,
+                              OwnerLabels.@NonNull Owner owner, @NonNull Map<String, Object> old,
+                              @NonNull Map<String, String> carried, @NonNull CarryRoom room) throws IOException {
+        String handle = spec.handle();
+        String carrier = OneShot.CARRY.beside(handle);
+        String all = String.join(", ", carried.values());
+        List<String> made = new ArrayList<>();
+        boolean proven = false;
+        try {
+            OwnerLabels.removeHelperIfOwnedBy(docker, carrier, owner.model(), owner.id());
+            for (OneShot helper : OneShot.values()) {
+                if (helper != OneShot.CARRY && mountsAny(docker, helper.beside(handle), carried.keySet())) {
+                    OwnerLabels.removeHelperIfOwnedBy(docker, helper.beside(handle), owner.model(), owner.id());
+                }
+            }
+            Map<String, Long> sizes = docker.volumeSizes();
+            long needed = DatabaseBackups.DUMP_FREE_RESERVE_BYTES;
+            Map<String, String> sources = new LinkedHashMap<>();
+            Map<String, String> into = new LinkedHashMap<>();
+            for (Map.Entry<String, String> volume : carried.entrySet()) {
+                Long size = sizes.get(volume.getKey());
+                if (size == null || size < 0) {
+                    throw new IOException("the daemon does not say how much the old volume of "
+                        + volume.getValue() + " holds");
+                }
+                String keptName = keptImageVolumeName(handle, volume.getValue());
+                boolean held = volumeExists(docker, keptName);
+                needed = Math.addExact(needed, held ? Math.multiplyExact(size, 2) : size);
+                sources.put(volume.getValue(), volume.getKey());
+                into.put(volume.getValue(), held ? keptName + CARRY_NEXT : keptName);
+            }
+            long free = room.freeBytes();
+            if (free < needed) {
+                throw CarryFailed.room(all, needed, free);
+            }
+            if (running(old)) {
+                // A store read while it is written is torn; the removal was about to end this container anyway.
+                docker.stopContainer(handle, WorkloadStop.carryGraceSeconds(OwnerLabels.instanceIdOf(owner)));
+            }
+            for (String target : into.values()) {
+                if (target.endsWith(CARRY_NEXT)) {
+                    // A fresh volume an earlier carry of this record left unproven: what it holds was never the app's.
+                    removeOwnVolume(docker, target, owner);
+                }
+                made.add(target);
+            }
+            copyProven(docker, spec, carrier, sources, into);
+            Map<String, String> swapFrom = new LinkedHashMap<>();
+            Map<String, String> swapInto = new LinkedHashMap<>();
+            into.forEach((path, target) -> {
+                if (target.endsWith(CARRY_NEXT)) {
+                    swapFrom.put(path, target);
+                    swapInto.put(path, keptImageVolumeName(handle, path));
+                }
+            });
+            if (!swapFrom.isEmpty()) {
+                // The proven copy replaces the kept volume held: removed only now, then filled again from the copy.
+                for (String keptName : swapInto.values()) {
+                    docker.removeVolume(keptName, false);
+                    made.add(keptName);
+                }
+                copyProven(docker, spec, carrier, swapFrom, swapInto);
+                for (String next : swapFrom.values()) {
+                    docker.removeVolume(next, false);
+                    made.remove(next);
+                }
+            }
+            proven = true;
+        } catch (CarryFailed refused) {
+            throw refused;
+        } catch (IOException | RuntimeException failed) {
+            throw new CarryFailed(all, failed);
+        } finally {
+            try {
+                OwnerLabels.removeHelperIfOwnedBy(docker, carrier, owner.model(), owner.id());
+            } catch (IOException | RuntimeException left) {
+                // The next carry or the workload's destroy removes it; it never ran and holds no file of its own.
+                Blast.log("VOLUMES: could not remove the carrier", carrier, "-", left.getMessage());
+            }
+            if (!proven) {
+                // Only the volumes this carry made go: the old volume, and a kept one it did not make, are untouched.
+                for (String volume : made) {
+                    try {
+                        docker.removeVolume(volume, false);
+                    } catch (DockerClient.ApiException absent) {
+                        if (!absent.isNotFound()) {
+                            Blast.log("VOLUMES: could not remove the unproven volume", volume, "-",
+                                absent.getMessage());
+                        }
+                    } catch (IOException | RuntimeException left) {
+                        Blast.log("VOLUMES: could not remove the unproven volume", volume, "-", left.getMessage());
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Copies each source volume into the target volume at its path through one never-started carrier, and proves it.
+     *
+     * @param sources old volume by container path
+     * @param into    the volume it is copied into by container path, made empty by the carrier's mount
+     * @throws CarryFailed naming the path whose copy failed or does not read back the same
+     */
+    private static void copyProven(@NonNull DockerClient docker, @NonNull InstanceSpec spec, @NonNull String carrier,
+                                   @NonNull Map<String, String> sources, @NonNull Map<String, String> into)
+            throws IOException {
+        String handle = spec.handle();
+        List<Map<String, Object>> mounts = new ArrayList<>();
+        Map<String, String> sourceAt = new LinkedHashMap<>();
+        int index = 0;
+        for (Map.Entry<String, String> volume : sources.entrySet()) {
+            String source = CARRY_SOURCE + "/" + index++ + "/" + PosixPaths.nameOf(volume.getKey());
+            sourceAt.put(volume.getKey(), source);
+            mounts.add(Map.of("Type", "volume", "Source", volume.getValue(), "Target", source,
+                "VolumeOptions", Map.of("NoCopy", true)));
+            mounts.add(Map.of("Type", "volume", "Source", into.get(volume.getKey()), "Target", volume.getKey(),
+                "VolumeOptions", Map.of("NoCopy", true, "Labels", spec.ownerLabels())));
+        }
+        OwnerLabels.Owner owner = Objects.requireNonNull(OwnerLabels.parse(spec.ownerLabels()));
+        OwnerLabels.removeHelperIfOwnedBy(docker, carrier, owner.model(), owner.id());
+        docker.createContainer(carrier, neverStartedBody(spec, mounts), spec.hardening());
+        try {
+            for (Map.Entry<String, String> each : sourceAt.entrySet()) {
+                String path = each.getKey();
+                try {
+                    // Rooted at the path's basename (the daemon's envelope), so it lands at the parent, root included.
+                    Map<String, Tar.Entry> passed = docker.readArchiveTar(carrier, each.getValue(), Long.MAX_VALUE,
+                        in -> {
+                            Tar.Passing passing = new Tar.Passing(in);
+                            docker.putArchiveStream(carrier, PosixPaths.parentOf(path), passing);
+                            if (!passing.whole()) {
+                                throw new IOException("the copy ended before the old volume's archive did");
+                            }
+                            return passing.entries();
+                        });
+                    Map<String, Tar.Entry> landed = docker.readArchiveTar(carrier, path, Long.MAX_VALUE,
+                        Tar::entriesOf);
+                    String difference = Tar.firstDifference(passed, landed);
+                    if (difference != null) {
+                        throw new IOException("the volume copied into does not hold what was copied: " + difference);
+                    }
+                    Blast.log("VOLUMES: carried", passed.size(), "entries,", Tar.fileBytes(passed), "bytes of",
+                        handle, "at", path, "into", into.get(path), ", read back the same");
+                } catch (IOException | RuntimeException failed) {
+                    throw new CarryFailed(path, failed);
+                }
+            }
+        } finally {
+            OwnerLabels.removeHelperIfOwnedBy(docker, carrier, owner.model(), owner.id());
+        }
+    }
+
+    /** @return whether the daemon holds a volume of that name */
+    private static boolean volumeExists(@NonNull DockerClient docker, @NonNull String name) throws IOException {
+        try {
+            docker.inspectVolume(name);
+            return true;
+        } catch (DockerClient.ApiException e) {
+            if (e.isNotFound()) {
+                return false;
+            }
+            throw e;
+        }
+    }
+
+    /** Removes the volume when the daemon attributes it to the owner; absent is removed, another's is refused. */
+    private static void removeOwnVolume(@NonNull DockerClient docker, @NonNull String name,
+                                        OwnerLabels.@NonNull Owner owner) throws IOException {
+        Map<String, Object> inspect;
+        try {
+            inspect = docker.inspectVolume(name);
+        } catch (DockerClient.ApiException e) {
+            if (e.isNotFound()) {
+                return;
+            }
+            throw e;
+        }
+        if (!OwnerLabels.matches(OwnerLabels.parse(inspect.get("Labels") instanceof Map<?, ?> labels ? labels : null),
+                owner)) {
+            throw new IOException("Volume '" + name + "' is not this app's and was left as it is");
+        }
+        docker.removeVolume(name, false);
+    }
+
+    /** @return whether the named container (a helper of the workload) exists and mounts any of these volumes */
+    private static boolean mountsAny(@NonNull DockerClient docker, @NonNull String container,
+                                     @NonNull Set<String> volumes) throws IOException {
+        try {
+            return volumeMountsOf(docker.inspectContainer(container)).keySet().stream().anyMatch(volumes::contains);
+        } catch (DockerClient.ApiException e) {
+            if (e.isNotFound()) {
+                return false;
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * A remake refused because what the old container held at a path could not be carried into its kept volume, or the
+     * Docker data disk has not the room the copy takes; nothing of the old container went.
+     */
+    public static final class CarryFailed extends IOException {
+
+        private final @NonNull String path;
+        private final long needed;
+        private final long available;
+
+        CarryFailed(@NonNull String path, @NonNull Throwable cause) {
+            super("Could not carry what the old container held at " + path + " into its kept volume: "
+                + cause.getMessage(), cause);
+            this.path = path;
+            this.needed = -1;
+            this.available = -1;
+        }
+
+        private CarryFailed(@NonNull String path, long needed, long available) {
+            super("The Docker data disk has " + available + " bytes free, and carrying what the old container held at "
+                + path + " takes " + needed);
+            this.path = path;
+            this.needed = needed;
+            this.available = available;
+        }
+
+        static @NonNull CarryFailed room(@NonNull String path, long needed, long available) {
+            return new CarryFailed(path, needed, available);
+        }
+
+        /** @return the container path (or paths) whose files were not carried */
+        public @NonNull String path() {
+            return this.path;
+        }
+
+        /** @return whether the copy was refused for want of room, before anything was copied */
+        public boolean room() {
+            return this.needed >= 0;
+        }
+
+        /** @return the bytes the copy takes with its reserve, -1 for a copy that failed */
+        public long needed() {
+            return this.needed;
+        }
+
+        /** @return the bytes the Docker data disk has free, -1 for a copy that failed */
+        public long available() {
+            return this.available;
+        }
+    }
+
+    /** @return the workload's container as the daemon inspects it, null when there is none or it is not this record's */
+    private static @Nullable Map<String, Object> ownWorkload(@NonNull DockerClient docker, @NonNull InstanceSpec spec,
+                                                             OwnerLabels.@NonNull Owner owner) throws IOException {
+        Map<String, Object> inspect;
+        try {
+            inspect = docker.inspectContainer(spec.handle());
+        } catch (DockerClient.ApiException e) {
+            if (e.isNotFound()) {
+                return null;
+            }
+            throw e;
+        }
+        // A container of another record under the name is the remake's refusal (removeIfOwnedBy), never read here.
+        return OwnerLabels.matches(OwnerLabels.parse(RawValues.map(inspect.get("Config")).get("Labels")
+            instanceof Map<?, ?> labels ? labels : null), owner) ? inspect : null;
+    }
+
+    /**
+     * @param kept the kept image volumes, by name ({@link #keptImageVolumes})
+     * @return per kept path, the other volume the inspected container mounts there (an older container's anonymous
+     *         one, which holds the app's files until a remake carries them)
+     */
+    private static @NonNull Map<String, String> heldAtKeptPaths(@NonNull Map<String, Object> inspect,
+                                                                @NonNull InstanceSpec spec,
+                                                                @NonNull Map<String, String> kept) {
+        Map<String, String> held = new LinkedHashMap<>();
+        volumeMountsOf(inspect).forEach((name, path) -> {
+            if (kept.containsValue(path) && !keptImageVolumeName(spec.handle(), path).equals(name)) {
+                held.put(path, name);
+            }
+        });
+        return held;
+    }
+
+    /** @return the volumes the inspected container mounts, container path by volume name */
+    private static @NonNull Map<String, String> volumeMountsOf(@NonNull Map<String, Object> inspect) {
+        Map<String, String> mounted = new LinkedHashMap<>();
+        if (inspect.get("Mounts") instanceof List<?> mounts) {
+            for (Object listed : mounts) {
+                if (listed instanceof Map<?, ?> mount && "volume".equals(mount.get("Type"))
+                        && mount.get("Name") instanceof String name && mount.get("Destination") instanceof String path) {
+                    mounted.put(name, path);
+                }
+            }
+        }
+        return mounted;
+    }
+
+    /**
+     * The volumes a sibling of the workload (its files sibling, install, pre-deploy) mounts at the paths its image
+     * declares: the kept ones its create mounts, except where the workload's container still mounts an older
+     * anonymous volume, which holds the app's files until its remake carries them.
+     *
+     * AIDEV-NOTE: the sibling must see and write what the app runs on; a sibling with nothing at those paths got a
+     * fresh anonymous volume of its own, so a stopped app's files view showed an empty /data and a write there was
+     * lost with the sibling (review of 2026-12-06).
+     *
+     * @return container path by volume name, as {@link #keptImageVolumes} answers it
+     */
+    private @NonNull Map<String, String> siblingImageVolumes(@NonNull InstanceSpec spec) throws IOException {
+        Map<String, String> kept = keptImageVolumes(spec);
+        OwnerLabels.Owner owner = OwnerLabels.parse(spec.ownerLabels());
+        Map<String, Object> workload = kept.isEmpty() || owner == null ? null : ownWorkload(this.docker, spec, owner);
+        if (workload == null) {
+            return kept;
+        }
+        Map<String, String> held = heldAtKeptPaths(workload, spec, kept);
+        Map<String, String> mounted = new LinkedHashMap<>();
+        kept.forEach((name, path) -> mounted.put(held.getOrDefault(path, name), path));
+        return mounted;
     }
 
     // -- LandingCreateSupport -------------------------------------------------
@@ -323,6 +959,21 @@ public final class DockerInstanceRuntime
         }
         List<MadeVolume> volumes = new ArrayList<>();
         for (String volume : spec.volumes().keySet()) {
+            try {
+                this.docker.inspectVolume(volume);
+                throw new IOException("Volume '" + volume + "' already exists at the server and was left as it is;"
+                    + " a restore lands only on volumes it creates");
+            } catch (DockerClient.ApiException absent) {
+                if (!absent.isNotFound()) {
+                    throw absent;
+                }
+            }
+            volumes.add(new MadeVolume(null, volume));
+        }
+        // Its kept image volumes too, the app's data as its declared ones are: made by its create, so noted here, and
+        // one already held refused as a declared one is (a take-back never removes what this landing did not make).
+        this.docker.ensureImage(spec.image(), null);
+        for (String volume : keptImageVolumes(spec).keySet()) {
             try {
                 this.docker.inspectVolume(volume);
                 throw new IOException("Volume '" + volume + "' already exists at the server and was left as it is;"
@@ -528,7 +1179,7 @@ public final class DockerInstanceRuntime
         for (Map.Entry<String, String> volume : logicalVolumes.entrySet()) {
             // Resolving through the SPEC's materialized map (by container path) keeps the
             // volume-naming convention in ONE place -- the kind that materialized it.
-            requireMaterialized(spec, volume.getValue());
+            requireMaterialized(spec, volume.getKey(), volume.getValue());
             Path file = directory.resolve(volume.getKey() + ".tar");
             long size = this.docker.getArchiveTar(spec.handle(), volume.getValue(),
                 file, maxBytesPerVolume);
@@ -545,9 +1196,9 @@ public final class DockerInstanceRuntime
         }
         Map<String, Long> sizes = null;
         long total = 0;
-        for (String containerPath : logicalVolumes.values()) {
-            String materialized = requireMaterialized(spec, containerPath);
-            if (!spec.volumes().containsKey(materialized)) {
+        for (Map.Entry<String, String> volume : logicalVolumes.entrySet()) {
+            String materialized = requireMaterialized(spec, volume.getKey(), volume.getValue());
+            if (spec.binds().containsKey(materialized)) {
                 // A bind of a host folder: the daemon counts no folder it does not own.
                 return null;
             }
@@ -581,7 +1232,7 @@ public final class DockerInstanceRuntime
                     + "' which this instance's settings do not declare; restore refuses a"
                     + " payload it cannot place");
             }
-            requireMaterialized(spec, containerPath);
+            requireMaterialized(spec, tar.getKey(), containerPath);
             // The captured tar is rooted at the directory's basename (Docker's archive
             // envelope), so it extracts at the PARENT of the mount path.
             this.docker.putArchiveTar(spec.handle(), PosixPaths.parentOf(containerPath), tar.getValue());
@@ -603,13 +1254,14 @@ public final class DockerInstanceRuntime
                 + " labels; a restore cannot verify volume ownership without them");
         }
         // A files sibling still sleeping on these volumes would hold them: the daemon refuses to remove a volume in use.
-        OwnerLabels.removeIfOwnedBy(this.docker, OneShot.FILES.beside(spec.handle()), owner.model(), owner.id());
+        OwnerLabels.removeHelperIfOwnedBy(this.docker, OneShot.FILES.beside(spec.handle()), owner.model(),
+            owner.id());
         for (String name : names) {
             String containerPath = logicalVolumes.get(name);
             if (containerPath == null) {
                 continue;
             }
-            String materialized = requireMaterialized(spec, containerPath);
+            String materialized = requireMaterialized(spec, name, containerPath);
             Map<String, Object> inspect;
             try {
                 inspect = this.docker.inspectVolume(materialized);
@@ -1070,13 +1722,13 @@ public final class DockerInstanceRuntime
         body.put("Cmd", List.of("0"));
         body.put("HostConfig", new LinkedHashMap<>(Map.of("NetworkMode", "none", "Mounts", mounts)));
         synchronized (FILES_SIBLING_LOCKS.computeIfAbsent(reader, name -> new Object())) {
-            OwnerLabels.removeIfOwnedBy(this.docker, reader, owner.model(), owner.id());
+            OwnerLabels.removeHelperIfOwnedBy(this.docker, reader, owner.model(), owner.id());
             try {
                 this.docker.createContainer(reader, body, ContainerHardening.STRICT);
                 return this.docker.readArchiveFile(reader, path, maxBytes, reading);
             } finally {
                 try {
-                    OwnerLabels.removeIfOwnedBy(this.docker, reader, owner.model(), owner.id());
+                    OwnerLabels.removeHelperIfOwnedBy(this.docker, reader, owner.model(), owner.id());
                 } catch (IOException | RuntimeException kept) {
                     // The read's own outcome stands; the next read of this app removes the reader first.
                     Blast.log("FILES: the reader container", reader, "stays until the next read -", kept.getMessage());
@@ -1273,7 +1925,7 @@ public final class DockerInstanceRuntime
                 OwnerLabels.Owner owner = OwnerLabels.parse(RawValues.map(RawValues.map(
                     this.docker.inspectContainer(handle).get("Config")).get("Labels")));
                 if (owner != null) {
-                    OwnerLabels.removeIfOwnedBy(this.docker, handle, owner.model(), owner.id());
+                    OwnerLabels.removeHelperIfOwnedBy(this.docker, handle, owner.model(), owner.id());
                 }
             } catch (IOException | RuntimeException kept) {
                 Blast.log("FILES: the files container", handle, "stays until it sleeps out -", kept.getMessage());
@@ -1509,6 +2161,8 @@ public final class DockerInstanceRuntime
         FILES("files"),
         /** The never-started container of the workload's image an empty folder's first files are read from. */
         SEED("seed"),
+        /** The never-started container of the workload's image a remake carries an old volume's files through. */
+        CARRY("carry"),
         /** The never-started container a file on the workload's mounts is read through while it is written. */
         READER("reader");
 
@@ -1569,19 +2223,23 @@ public final class DockerInstanceRuntime
     /** The running files sibling, started when none runs; under its lock. */
     private @NonNull String filesSibling(@NonNull InstanceSpec spec, OwnerLabels.@NonNull Owner owner,
                                          @NonNull String sibling) throws IOException {
+        Map<String, String> imageVolumes = this.siblingImageVolumes(spec);
         if (this.status(sibling).state() == ContainerState.RUNNING) {
             requireOurs(sibling, spec.ownerLabels(), "reach the files through");
-            // A sibling of an image or user the app has since left would write as someone the app no longer is.
-            Map<String, Object> config = RawValues.map(this.docker.inspectContainer(sibling).get("Config"));
+            // A sibling of an image or user the app has since left would write as someone the app no longer is, and
+            // one on other volumes at the image's paths (made before the app's remake) writes where it no longer runs.
+            Map<String, Object> inspect = this.docker.inspectContainer(sibling);
+            Map<String, Object> config = RawValues.map(inspect.get("Config"));
             if (spec.image().equals(config.get("Image"))
-                    && (spec.runUser() == null || String.valueOf(spec.runUser()).equals(config.get("User")))) {
+                    && (spec.runUser() == null || String.valueOf(spec.runUser()).equals(config.get("User")))
+                    && volumeMountsOf(inspect).entrySet().containsAll(imageVolumes.entrySet())) {
                 return sibling;
             }
         }
         this.docker.ensureImage(spec.image(), null);
-        OwnerLabels.removeIfOwnedBy(this.docker, sibling, owner.model(), owner.id());
+        OwnerLabels.removeHelperIfOwnedBy(this.docker, sibling, owner.model(), owner.id());
         Map<String, Object> containerSpec = buildSpec(spec.asOneShot(List.of(String.valueOf(FILES_SIBLING_SECONDS)),
-            Map.of()), null);
+            Map.of()), null, imageVolumes);
         containerSpec.put("Entrypoint", List.of("sleep"));
         @SuppressWarnings("unchecked")
         Map<String, Object> hostConfig = (Map<String, Object>) containerSpec.get("HostConfig");
@@ -1728,7 +2386,7 @@ public final class DockerInstanceRuntime
             Set<String> filled = new LinkedHashSet<>();
             String started = null;
             try {
-                OwnerLabels.removeIfOwnedBy(this.docker, sibling, owner.model(), owner.id());
+                OwnerLabels.removeHelperIfOwnedBy(this.docker, sibling, owner.model(), owner.id());
                 started = this.filesSibling(spec, owner, sibling);
                 boolean seeded = false;
                 for (String root : containerPaths) {
@@ -1765,8 +2423,9 @@ public final class DockerInstanceRuntime
                 }
                 throw failed;
             } finally {
-                OwnerLabels.removeIfOwnedBy(this.docker, seed, owner.model(), owner.id());
-                OwnerLabels.removeIfOwnedBy(this.docker, sibling, owner.model(), owner.id());
+                // The seed mounts nothing of the app's: the anonymous volumes it was made with are its own, and go.
+                OwnerLabels.removeHelperIfOwnedBy(this.docker, seed, owner.model(), owner.id());
+                OwnerLabels.removeHelperIfOwnedBy(this.docker, sibling, owner.model(), owner.id());
             }
         }
     }
@@ -1774,14 +2433,28 @@ public final class DockerInstanceRuntime
     /** Creates a never-started container of the workload's image: owner-labelled, no network, no mount. */
     private void createSeed(@NonNull InstanceSpec spec, OwnerLabels.@NonNull Owner owner, @NonNull String seed)
             throws IOException {
-        OwnerLabels.removeIfOwnedBy(this.docker, seed, owner.model(), owner.id());
+        OwnerLabels.removeHelperIfOwnedBy(this.docker, seed, owner.model(), owner.id());
+        this.docker.createContainer(seed, neverStartedBody(spec, List.of()), spec.hardening());
+    }
+
+    /**
+     * The body of a never-started container of the workload's image: owner-labelled, no network, its sleep never run.
+     *
+     * @param mounts what it mounts, none for a seed
+     */
+    private static @NonNull Map<String, Object> neverStartedBody(@NonNull InstanceSpec spec,
+                                                                 @NonNull List<Map<String, Object>> mounts) {
+        Map<String, Object> hostConfig = new LinkedHashMap<>(Map.of("NetworkMode", "none"));
+        if (!mounts.isEmpty()) {
+            hostConfig.put("Mounts", mounts);
+        }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("Image", spec.image());
         body.put("Labels", spec.ownerLabels());
         body.put("Entrypoint", List.of("sleep"));
         body.put("Cmd", List.of("0"));
-        body.put("HostConfig", new LinkedHashMap<>(Map.of("NetworkMode", "none")));
-        this.docker.createContainer(seed, body, spec.hardening());
+        body.put("HostConfig", hostConfig);
+        return body;
     }
 
     /**
@@ -1829,7 +2502,7 @@ public final class DockerInstanceRuntime
         String handle = OneShot.INSTALL.beside(spec.handle());
         // Idempotent resume: a leftover install container WE own is replaced; a
         // same-named foreign container stays a refusal inside removeIfOwnedBy.
-        OwnerLabels.removeIfOwnedBy(this.docker, handle, owner.model(), owner.id());
+        OwnerLabels.removeHelperIfOwnedBy(this.docker, handle, owner.model(), owner.id());
 
         Map<String, Object> containerSpec = new LinkedHashMap<>();
         containerSpec.put("Image", installImage);
@@ -1855,6 +2528,7 @@ public final class DockerInstanceRuntime
                 "Target", containerPath,
                 "VolumeOptions", Map.of("Labels", spec.ownerLabels())));
         });
+        mounts.addAll(imageVolumeMounts(spec, this.siblingImageVolumes(spec)));
         addOwnedBinds(spec, mounts, hostConfig);
         if (!mounts.isEmpty()) {
             hostConfig.put("Mounts", mounts);
@@ -1887,9 +2561,9 @@ public final class DockerInstanceRuntime
             : null;
         this.docker.ensureImage(spec.image(), null);
         String handle = OneShot.PRE_DEPLOY.beside(spec.handle());
-        OwnerLabels.removeIfOwnedBy(this.docker, handle, owner.model(), owner.id());
-        return runToCompletion(handle, buildSpec(spec.asOneShot(argv, env), network), spec.hardening(), timeoutMs,
-            tailLines, beforeStart, "pre-deploy");
+        OwnerLabels.removeHelperIfOwnedBy(this.docker, handle, owner.model(), owner.id());
+        return runToCompletion(handle, buildSpec(spec.asOneShot(argv, env), network, this.siblingImageVolumes(spec)),
+            spec.hardening(), timeoutMs, tailLines, beforeStart, "pre-deploy");
     }
 
     /**
@@ -1930,7 +2604,7 @@ public final class DockerInstanceRuntime
             }
         } finally {
             try {
-                this.docker.removeContainer(handle, true);
+                this.docker.removeHelperContainer(handle);
             } catch (IOException ignored) {
                 // A leftover one-shot is re-removed by the next attempt's removeIfOwnedBy and by
                 // destroy; never mask the run's real outcome with cleanup noise.
@@ -1971,7 +2645,7 @@ public final class DockerInstanceRuntime
                 OwnerLabels.Owner owner = OwnerLabels.parse(inspect.get("Config") instanceof Map<?, ?> config
                     && config.get("Labels") instanceof Map<?, ?> labels ? labels : null);
                 if (OwnerLabels.matches(owner, InstanceModel.MODEL_ID, scoped.discriminator())) {
-                    this.docker.removeContainer(sibling, true);
+                    this.docker.removeHelperContainer(sibling);
                 } else {
                     Blast.log("INSTANCE: left container", sibling, "alone beside", handle,
                         "- it is not attributably ours");
@@ -1986,6 +2660,15 @@ public final class DockerInstanceRuntime
     /** The materialized named volume or owner-managed bind behind a container path. */
     private static String requireMaterialized(InstanceSpec spec, String containerPath)
             throws IOException {
+        return requireMaterialized(spec, null, containerPath);
+    }
+
+    /**
+     * The materialized named volume, owner-managed bind or kept image volume behind a container path; a kept image
+     * volume only by its own logical name ({@link #keptImageLogical}), so an inventory naming another is refused.
+     */
+    private static String requireMaterialized(InstanceSpec spec, @Nullable String logical, String containerPath)
+            throws IOException {
         for (Map.Entry<String, String> entry : spec.volumes().entrySet()) {
             if (entry.getValue().equals(containerPath)) {
                 return entry.getKey();
@@ -1995,6 +2678,9 @@ public final class DockerInstanceRuntime
             if (entry.getValue().equals(containerPath)) {
                 return entry.getKey();
             }
+        }
+        if (logical != null && logical.equals(keptImageLogical(containerPath))) {
+            return keptImageVolumeName(spec.handle(), containerPath);
         }
         throw new IOException("Instance '" + spec.handle() + "' declares no volume mounted at '"
             + containerPath + "'; the snapshot inventory and the instance settings disagree");
@@ -2059,7 +2745,21 @@ public final class DockerInstanceRuntime
         return List.copyOf(published);
     }
 
-    private static Map<String, Object> buildSpec(InstanceSpec spec, String network) {
+    /** @return the mounts of the volumes at the paths the image declares, by name ({@link #keptImageVolumes}) */
+    private static @NonNull List<Map<String, Object>> imageVolumeMounts(@NonNull InstanceSpec spec,
+                                                                         @NonNull Map<String, String> volumes) {
+        List<Map<String, Object>> mounts = new ArrayList<>();
+        volumes.forEach((volumeName, containerPath) -> mounts.add(Map.of(
+            "Type", "volume",
+            "Source", volumeName,
+            "Target", containerPath,
+            "VolumeOptions", Map.of("Labels", spec.ownerLabels()))));
+        return mounts;
+    }
+
+    /** @param keptImageVolumes the volumes at the paths the image declares, by name ({@link #imageVolumeMounts}) */
+    private static Map<String, Object> buildSpec(InstanceSpec spec, String network,
+                                                 Map<String, String> keptImageVolumes) {
         Map<String, Object> containerSpec = new LinkedHashMap<>();
         containerSpec.put("Image", spec.image());
         containerSpec.put("Labels", spec.ownerLabels());
@@ -2162,6 +2862,7 @@ public final class DockerInstanceRuntime
                 "Target", containerPath,
                 "VolumeOptions", Map.of("Labels", spec.ownerLabels())));
         });
+        mounts.addAll(imageVolumeMounts(spec, keptImageVolumes));
         addOwnedBinds(spec, mounts, hostConfig);
         // DECLARED discardable storage: RAM-backed, size-capped, gone with the container.
         // There is no daemon-side object to attribute and none is needed, which is
@@ -2194,38 +2895,83 @@ public final class DockerInstanceRuntime
 
     /**
      * Adds the spec's Hohenheim-owned host directories as bind mounts and the groups of the shared folders its app
-     * writes in as extra groups.
-     *
-     * AIDEV-NOTE: a bind of a path under a storage area, which ContainerHardening confines; no VolumeOptions, since
-     * the directory is the controller's and outlives every container that mounts it. Whether a mount is read only
-     * and which groups the workload runs in are read off the app's shared-folder use rows (never the spec), and
-     * the funnel checks both against the same rows.
+     * writes in as extra groups, as {@link #ownedBinds} derives them.
      */
     private static void addOwnedBinds(@NonNull InstanceSpec spec, @NonNull List<Map<String, Object>> mounts,
                                       @NonNull Map<String, Object> hostConfig) {
-        Integer instanceId = OwnerLabels.instanceIdOf(OwnerLabels.parse(spec.ownerLabels()));
-        spec.binds().forEach((hostPath, containerPath) -> {
-            if (containerPath == null || containerPath.isBlank()) {
-                return;
-            }
+        OwnedBinds owned = ownedBinds(spec);
+        for (OwnedBinds.Bind bind : owned.binds()) {
             Map<String, Object> mount = new LinkedHashMap<>();
             mount.put("Type", "bind");
-            mount.put("Source", hostPath);
-            mount.put("Target", containerPath);
-            if (instanceId != null && InstanceVolumes.readOnlyMount(hostPath, instanceId)) {
+            mount.put("Source", bind.source());
+            mount.put("Target", bind.target());
+            if (bind.readOnly()) {
                 mount.put("ReadOnly", true);
             }
             mounts.add(mount);
-        });
-        if (instanceId != null && !spec.binds().isEmpty()) {
-            List<String> groups = new ArrayList<>();
-            for (Integer group : SharedFolders.writerGroupsOf(instanceId)) {
-                groups.add(String.valueOf(group));
+        }
+        if (!owned.groups().isEmpty()) {
+            hostConfig.put("GroupAdd", List.copyOf(owned.groups()));
+        }
+    }
+
+    /**
+     * The host directories a create binds into a spec's container and the extra groups it runs in, compared as sets.
+     *
+     * @param binds  each bind: its host path, its path inside, and whether it is read only
+     * @param groups the extra groups, as the daemon's {@code GroupAdd} spells them
+     */
+    public record OwnedBinds(@NonNull Set<Bind> binds, @NonNull Set<String> groups) {
+
+        /** One host directory bound into the container. */
+        public record Bind(@NonNull String source, @NonNull String target, boolean readOnly) {
+        }
+    }
+
+    /**
+     * What a create of this spec binds and adds, the ONE derivation the create body and {@link #createdWithBinds} read.
+     *
+     * AIDEV-NOTE: a bind of a path under a storage area, which ContainerHardening confines; no VolumeOptions, since
+     * the directory is the controller's and outlives every container that mounts it. Whether a mount is read only
+     * and which groups the workload runs in are read off the app's shared-folder use rows (never the spec), once for
+     * every bind, and the funnel checks both against the same rows.
+     */
+    public static @NonNull OwnedBinds ownedBinds(@NonNull InstanceSpec spec) {
+        Integer instanceId = OwnerLabels.instanceIdOf(OwnerLabels.parse(spec.ownerLabels()));
+        List<SharedFolders.Mount> shared = instanceId == null || spec.binds().isEmpty() ? List.of()
+            : SharedFolders.mountsOf(instanceId);
+        Set<OwnedBinds.Bind> binds = new LinkedHashSet<>();
+        spec.binds().forEach((hostPath, containerPath) -> {
+            if (containerPath != null && !containerPath.isBlank()) {
+                binds.add(new OwnedBinds.Bind(hostPath, containerPath, InstanceVolumes.readOnlyMount(hostPath, shared)));
             }
-            if (!groups.isEmpty()) {
-                hostConfig.put("GroupAdd", groups);
+        });
+        Set<String> groups = new LinkedHashSet<>();
+        for (Integer group : SharedFolders.writerGroupsAmong(shared)) {
+            groups.add(String.valueOf(group));
+        }
+        return new OwnedBinds(Collections.unmodifiableSet(binds), Collections.unmodifiableSet(groups));
+    }
+
+    /** The container's {@code HostConfig.Mounts} of type bind and its {@code GroupAdd}, against the spec's. */
+    @Override
+    public boolean createdWithBinds(@NonNull InstanceSpec spec) throws IOException {
+        Map<String, Object> inspect = this.docker.inspectContainer(spec.handle());
+        Map<?, ?> hostConfig = inspect.get("HostConfig") instanceof Map<?, ?> map ? map : Map.of();
+        Set<OwnedBinds.Bind> binds = new LinkedHashSet<>();
+        if (hostConfig.get("Mounts") instanceof List<?> mounts) {
+            for (Object each : mounts) {
+                if (each instanceof Map<?, ?> mount && "bind".equals(mount.get("Type"))) {
+                    binds.add(new OwnedBinds.Bind(String.valueOf(mount.get("Source")),
+                        String.valueOf(mount.get("Target")), Boolean.TRUE.equals(mount.get("ReadOnly"))));
+                }
             }
         }
+        Set<String> groups = new LinkedHashSet<>();
+        if (hostConfig.get("GroupAdd") instanceof List<?> added) {
+            added.forEach(group -> groups.add(String.valueOf(group)));
+        }
+        return new OwnedBinds(binds, groups).equals(ownedBinds(spec));
     }
 
     /**

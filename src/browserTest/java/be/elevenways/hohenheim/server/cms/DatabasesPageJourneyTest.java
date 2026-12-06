@@ -7,6 +7,7 @@ import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.hohenheim.AttentionItem;
 import be.elevenways.hohenheim.AttentionSubject;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.WorkloadTier;
 import be.elevenways.hohenheim.app.DashboardStat;
@@ -18,7 +19,9 @@ import be.elevenways.hohenheim.server.database.DatabaseContainerKind;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.instance.InstanceCapacity;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.InstanceSnapshots;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.instance.KeptOldVolumes;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.test.database.EngineHandles;
 import be.elevenways.hohenheim.test.database.DumpTargetFixture;
@@ -57,16 +60,17 @@ import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.docker.DockerReconciler;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
+import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
 import java.net.http.HttpResponse;
+import java.nio.file.Files;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -617,8 +621,10 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
      * owns: a stop says which databases and apps lose it, a stopped server reads not running and the apps using it
      * say their database is down, a start or stop that would do nothing answers ok saying so, a restart that could
      * not start the server again is refused before it stops, and a dedicated database's own server powers the same
-     * way. No container Hohenheim removes (a restart, a move, an app's delete) leaves an anonymous volume behind, and
-     * a named one survives a removal (R14 item 4 and P6).
+     * way. No container Hohenheim remakes or removes (a restart, a move, an app's delete) leaves an anonymous volume
+     * behind or loses what its image's declared volume holds: that is a kept volume of its own name, which goes only
+     * with the app's delete, and a named one an older Hohenheim made survives even that (R14 item 4 and P6, review of
+     * 2026-12-06); what such a volume of an older Hohenheim's container held is carried into the kept one at the remake.
      */
     @Test
     void aDatabaseServerIsStartedStoppedAndRestartedLikeAnApp() throws Exception {
@@ -633,15 +639,15 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
             HostFixtures.makeLocalPlaceable(16L * 1024);
             HostFixtures.giveLocalVolumeQuota();
             // The engine's image declares a volume beside its data, as mongo's declares /data/configdb: every
-            // container made from it gets an anonymous volume there.
+            // container made from it keeps that path in a named volume of its own (DockerInstanceRuntime).
             daemon.declaresVolumes("postgres:17-alpine", POSTGRES_DATA, "/etc/postgresql");
             daemon.declaresVolumes("fake/app:v1", "/cache");
             McpHttpSession admin = McpCalls.presetSession(Objects.requireNonNull(McpHostServers.routed(
                 HohenheimMcpModule.SERVER_NAME)), URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME),
                 TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
 
-            // 1. A shared postgres server runs, holding one database an app uses; its container has its anonymous
-            //    volume.
+            // 1. A shared postgres server runs, holding one database an app uses; the volume its image declares is
+            //    kept under the workload's own name, and no anonymous volume is made.
             Row server = row(cleanup, Models.get(DatabaseEngineModel.class), Map.of(
                 DatabaseEngineModel.NAME.getName(), PREFIX + "power-server", DatabaseEngineModel.ENGINE.getName(),
                 DatabaseModel.ENGINE_POSTGRES, DatabaseEngineModel.ROOT_USER.getName(), "postgres",
@@ -667,10 +673,11 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
                 TenantConduits.operator());
             String appCode = McpCalls.code(InstanceModel.MODEL_ID, shopApp.get(InstanceModel.ID),
                 TenantConduits.operator());
+            String keptConfig = DockerInstanceRuntime.keptImageVolumeName(handle, "/etc/postgresql");
             assertThat(List.of(daemon.isRunning(handle), DatabaseVerdict.ofEngine(server).state(),
-                    daemon.anonymousVolumesOf(handle).size()))
-                .as("step 1: it runs, with the anonymous volume its image declares")
-                .containsExactly(true, DatabaseVerdict.State.RUNNING, 1);
+                    daemon.anonymousVolumesOf(handle).size(), daemon.hasVolume(keptConfig)))
+                .as("step 1: it runs, the volume its image declares kept, none anonymous")
+                .containsExactly(true, DatabaseVerdict.State.RUNNING, 0, true);
 
             // 2. Stopped by tool: the answer says which database and app cannot reach it now; it reads not running,
             //    and the app's read says its database is down, in the verdict's words.
@@ -712,15 +719,19 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
                 .contains(DatabasePower.START_SERVER.id(), DatabasePower.STOP_SERVER.id(),
                     DatabasePower.RESTART_SERVER.id());
 
-            // 5. Restarted by tool: it runs again, on a new container, and the old one's anonymous volume went with
-            //    it (P6).
+            // 5. Restarted by tool: it runs again, on a container made anew over the same kept volume, and no
+            //    anonymous volume is made or left (P6, review of 2026-12-06: a remake lost what the image's volume
+            //    held).
             int starts = daemon.callCount("start:" + handle);
+            int remade = daemon.callCount("create:" + handle);
             McpHttpSession.Answer restarted = admin.call("power", Map.of("code", serverCode, "action", "restart"));
             assertThat(restarted.error()).as("step 5: " + restarted.text()).isFalse();
             assertThat(restarted.text()).as("step 5: restarted").contains("status: running");
             assertThat(daemon.callCount("start:" + handle)).as("step 5: started anew").isGreaterThan(starts);
-            assertThat(daemon.anonymousVolumes()).as("step 5: THE ASSERTION, no anonymous volume left behind")
-                .isEqualTo(daemon.anonymousVolumesOf(handle)).hasSize(1);
+            assertThat(List.of(daemon.callCount("create:" + handle) > remade, daemon.hasVolume(keptConfig),
+                    daemon.anonymousVolumes().isEmpty()))
+                .as("step 5: THE ASSERTION, made anew, its kept volume still there, nothing anonymous")
+                .containsExactly(true, true, true);
             // 5b. (R17 P1) A start of the running server changes nothing: no container is made or started, and the
             //     ok answer says it runs already, as an app's does. Its page's Start stays dead saying so.
             int made = daemon.callCount("create:" + handle);
@@ -736,6 +747,61 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
             assertThat(say(pageStart.disabledFor(Models.get(DatabaseEngineModel.class)
                     .findById(serverId), TenantConduits.operator())))
                 .as("step 5b: its page's Start is dead in words").isEqualTo("It is running already");
+            // 5c. (SF2d, SF2e) Its container as a Hohenheim before kept volumes made it: /etc/postgresql on an
+            //     anonymous volume, holding a file of its own owner and mode. A restart whose copy of that volume ends
+            //     short is refused in words naming the path, and its container and that anonymous volume stay, with
+            //     the file.
+            daemon.madeBeforeKeptVolumes(handle);
+            daemon.filesOf(handle).directory("/etc/postgresql", "70:70")
+                .file("/etc/postgresql/carried.conf", "max_connections = 7\n")
+                .owned("/etc/postgresql/carried.conf", "70:70", 0640);
+            Set<String> anonymousConfig = daemon.anonymousVolumesOf(handle);
+            assertThat(List.of(anonymousConfig.size(), daemon.hasVolume(keptConfig)))
+                .as("step 5c anchor: one anonymous volume, no kept one").containsExactly(1, false);
+            // A kept volume an earlier carry left beside it (one a crash cut short), holding a file of its own.
+            daemon.seedVolume(keptConfig, OwnerLabels.of(InstanceModel.MODEL_ID, engine.get(InstanceModel.ID)));
+            daemon.seedVolumeFile(keptConfig, "/left.conf", "from a cut carry\n");
+            daemon.shortenNextArchiveRead(600);
+            McpHttpSession.Answer uncarried = admin.call("power", Map.of("code", serverCode, "action", "restart"));
+            assertThat(uncarried.error()).as("step 5c: " + uncarried.text()).isTrue();
+            assertThat(uncarried.text()).as("step 5c: THE ASSERTION, refused in words naming the path")
+                .contains("/etc/postgresql").contains("could not be copied into the volume Hohenheim keeps there now");
+            assertThat(List.of(daemon.exists(handle), daemon.anonymousVolumesOf(handle).equals(anonymousConfig),
+                    String.valueOf(daemon.filesOf(handle).text("/etc/postgresql/carried.conf")),
+                    daemon.exists(handle + "-carry"), String.valueOf(daemon.volumeText(keptConfig, "/left.conf")),
+                    daemon.hasVolume(keptConfig + "-next")))
+                .as("step 5c: THE ASSERTION, its container and anonymous volume stay, with the file; no carrier; the"
+                    + " kept volume it found is as it was, and the fresh one the copy filled is gone")
+                .containsExactly(true, true, "max_connections = 7\n", false, "from a cut carry\n", false);
+            // 5c'. A Docker data disk without the room the copy takes (its size and the reserve) refuses it in words
+            //      before anything is copied, the container and its volume again as they were.
+            daemon.dockerRoomIs(1024);
+            McpHttpSession.Answer roomless = admin.call("power", Map.of("code", serverCode, "action", "restart"));
+            daemon.dockerRoomIs(Long.MAX_VALUE / 2);
+            assertThat(roomless.text()).as("step 5c': THE ASSERTION, refused for want of room, in words")
+                .contains("/etc/postgresql").contains("free on the server's Docker data disk");
+            assertThat(List.of(daemon.exists(handle), daemon.anonymousVolumesOf(handle).equals(anonymousConfig),
+                    String.valueOf(daemon.volumeText(keptConfig, "/left.conf"))))
+                .as("step 5c': nothing copied, nothing removed").containsExactly(true, true, "from a cut carry\n");
+            // 5d. Restarted again: the file is carried into a fresh volume with its owner and mode, read off the old
+            //     volume itself by the carrier and proven, which then replaces the kept volume found; the anonymous
+            //     volume goes only once the copy was proven, after the old container went keeping its volumes.
+            McpHttpSession.Answer carried = admin.call("power", Map.of("code", serverCode, "action", "restart"));
+            assertThat(carried.text()).as("step 5d: restarted").contains("status: running");
+            List<String> acts = daemon.calls();
+            assertThat(acts.lastIndexOf("archive-read:" + handle + "-carry"))
+                .as("step 5d: read through the carrier before the old container went")
+                .isGreaterThanOrEqualTo(0).isLessThan(acts.lastIndexOf("destroy:" + handle));
+            assertThat(List.of(daemon.hasVolume(keptConfig), daemon.anonymousVolumes().isEmpty(),
+                    String.valueOf(daemon.filesOf(handle).text("/etc/postgresql/carried.conf")),
+                    String.valueOf(daemon.filesOf(handle).ownerOf("/etc/postgresql/carried.conf")),
+                    daemon.filesOf(handle).modeOf("/etc/postgresql/carried.conf"),
+                    String.valueOf(daemon.filesOf(handle).ownerOf("/etc/postgresql")),
+                    String.valueOf(daemon.filesOf(handle).text("/etc/postgresql/left.conf")),
+                    daemon.hasVolume(keptConfig + "-next")))
+                .as("step 5d: THE ASSERTION, kept volume holds the file as it was and nothing of the one it replaced,"
+                    + " nothing anonymous or fresh left")
+                .containsExactly(true, true, "max_connections = 7\n", "70:70", 0640, "70:70", "null", false);
 
             // 6. A dedicated database's own server is stopped and started by its code the same way; nothing uses it.
             Row own = row(cleanup, Models.get(DatabaseModel.class), Map.of(DatabaseModel.NAME.getName(),
@@ -841,8 +907,8 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
                     .findById(legacyEngine).get(InstanceModel.STATUS))))
                 .as("step 7: THE ASSERTION, nothing stopped").containsExactly(true, InstanceModel.STATUS_RUNNING);
 
-            // 8. Stopped and moved onto its folder, it restarts; the move left no anonymous volume behind (P6): the
-            //    daemon holds only those of the containers still there (the two servers' and the dedicated one's).
+            // 8. Stopped and moved onto its folder, it restarts; neither the move nor the restart left an anonymous
+            //    volume behind (P6), and its image's volume is kept under its own name.
             assertThat(admin.call("power", Map.of("code", legacyCode, "action", "stop")).error())
                 .as("step 8: stopped").isFalse();
             McpHttpSession.Answer moved = admin.call("volume_move", Map.of("code", legacyCode));
@@ -852,15 +918,79 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer legacyRestarted = admin.call("power", Map.of("code", legacyCode,
                 "action", "restart"));
             assertThat(legacyRestarted.text()).as("step 8: and restarts").contains("status: running");
-            Set<String> running = new LinkedHashSet<>(daemon.anonymousVolumesOf(handle));
-            running.addAll(daemon.anonymousVolumesOf(legacyHandle));
-            // The dedicated database's stopped container is still there, and so is its own.
-            running.addAll(daemon.anonymousVolumesOf(ownHandle));
-            assertThat(daemon.anonymousVolumes()).as("step 8: THE ASSERTION, none left behind by the move")
-                .isEqualTo(running).isNotEmpty();
+            assertThat(List.of(daemon.anonymousVolumes().isEmpty(),
+                    daemon.hasVolume(DockerInstanceRuntime.keptImageVolumeName(legacyHandle, "/etc/postgresql"))))
+                .as("step 8: THE ASSERTION, nothing anonymous left by the move, its image's volume kept")
+                .containsExactly(true, true);
 
-            // 9. An app deleted by tool: its container's anonymous volume goes with it, and the named volume an older
-            //    Hohenheim made for it stays: a removal never takes data.
+            // 8b. (SF2e) An app whose container a Hohenheim before kept volumes made, /cache on an anonymous volume
+            //     holding a file, and a folder declared at /cache since: its restart keeps that old volume rather than
+            //     remove it unread, its health names it, and the app's own removal of it (delete old_volumes) takes it,
+            //     the app staying.
+            Row old = row(cleanup, Models.get(InstanceModel.class), Map.of(InstanceModel.NAME.getName(),
+                PREFIX + "power-old-app", InstanceModel.KIND.getName(), "hohenheim:docker_container",
+                InstanceModel.SETTINGS.getName(), new LinkedHashMap<>(Map.of("image", "fake/app", "tag", "v1")),
+                InstanceModel.HOST_ID.getName(), HostModel.localHostId()));
+            int oldId = old.get(InstanceModel.ID);
+            new InstanceService().deploy(oldId);
+            String oldHandle = FakeDockerDaemon.handleOf(oldId);
+            daemon.madeBeforeKeptVolumes(oldHandle);
+            daemon.filesOf(oldHandle).file("/cache/warm.bin", "warm\n");
+            Set<String> oldCache = daemon.anonymousVolumesOf(oldHandle);
+            InstanceVolumes.declare(oldId, "cache", "/cache", null, false);
+            cleanup.add(() -> Models.get(InstanceVolumeModel.class).find()
+                .where(InstanceVolumeModel.INSTANCE_ID.eq(oldId)).delete());
+            String oldCode = McpCalls.code(InstanceModel.MODEL_ID, oldId, TenantConduits.operator());
+            McpHttpSession.Answer oldRestarted = admin.call("power", Map.of("code", oldCode, "action", "restart"));
+            assertThat(oldRestarted.text()).as("step 8b: restarted").contains("status: running");
+            Row oldRow = Models.get(InstanceModel.class).findById(oldId);
+            assertThat(List.of(oldCache.size(), daemon.anonymousVolumes().containsAll(oldCache),
+                    KeptOldVolumes.pathsOf(oldRow),
+                    AppHealth.instanceReading(oldRow, false, null).health().headline().key()))
+                .as("step 8b: THE ASSERTION, the old volume kept, noted on the app, named by its health")
+                .containsExactly(1, true, List.of("/cache"), "old_volume_kept");
+            McpHttpSession.Answer dropped = admin.call("delete", Map.of("code", oldCode, "old_volumes", true));
+            assertThat(dropped.error()).as("step 8b: " + dropped.text()).isFalse();
+            Row droppedRow = Models.get(InstanceModel.class).findById(oldId);
+            assertThat(List.of(daemon.anonymousVolumes().isEmpty(), KeptOldVolumes.pathsOf(droppedRow).isEmpty(),
+                    daemon.isRunning(oldHandle),
+                    "old_volume_kept".equals(AppHealth.instanceReading(droppedRow, false, null).health().headline()
+                        .key())))
+                .as("step 8b: THE ASSERTION, removed by the app's tool, the app still running, its health clean")
+                .containsExactly(true, true, true, false);
+
+            // 8c. (SF2f) A snapshot of an app whose container a Hohenheim before kept volumes made (/cache on an
+            //     anonymous volume) is restored: what it held is carried into the kept volume as its container goes,
+            //     the snapshot's /cache is put back there, and no anonymous volume is left unread.
+            Row snapped = row(cleanup, Models.get(InstanceModel.class), Map.of(InstanceModel.NAME.getName(),
+                PREFIX + "power-snap-app", InstanceModel.KIND.getName(), "hohenheim:docker_container",
+                InstanceModel.SETTINGS.getName(), new LinkedHashMap<>(Map.of("image", "fake/app", "tag", "v1")),
+                InstanceModel.HOST_ID.getName(), HostModel.localHostId()));
+            int snappedId = snapped.get(InstanceModel.ID);
+            new InstanceService().deploy(snappedId);
+            String snappedHandle = FakeDockerDaemon.handleOf(snappedId);
+            daemon.madeBeforeKeptVolumes(snappedHandle);
+            daemon.filesOf(snappedHandle).file("/cache/state.txt", "at the snapshot\n");
+            // The volume lane writes real payloads: under a root this journey owns, never the configured one.
+            String snapshotPath = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Backup.SNAPSHOT_PATH);
+            cleanup.add(() -> Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.SNAPSHOT_PATH, snapshotPath));
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.SNAPSHOT_PATH,
+                Files.createTempDirectory("dbpage-snapshots").toAbsolutePath().toString());
+            InstanceSnapshots snapshots = new InstanceSnapshots();
+            int snapshotId = snapshots.create(snappedId, "old-style");
+            cleanup.add(() -> HardDeletes.where(Models.get(InstanceSnapshotModel.class),
+                InstanceSnapshotModel.INSTANCE_ID.eq(snappedId)));
+            daemon.filesOf(snappedHandle).file("/cache/state.txt", "after it\n");
+            snapshots.restore(snapshotId);
+            String snappedKept = DockerInstanceRuntime.keptImageVolumeName(snappedHandle, "/cache");
+            assertThat(List.of(String.valueOf(daemon.volumeText(snappedKept, "/state.txt")),
+                    daemon.anonymousVolumesOf(snappedHandle).isEmpty(), daemon.anonymousVolumes().isEmpty()))
+                .as("step 8c: THE ASSERTION, restored into its kept volume by its logical name, nothing anonymous")
+                .containsExactly("at the snapshot\n", true, true);
+
+            // 9. An app deleted by tool: its container goes, and the kept volume of its image is its data, kept as its
+            //    folders are, and so is the named volume an older Hohenheim made for it; deleted for good, with its
+            //    data, the kept volume goes too.
             Row deleted = row(cleanup, Models.get(InstanceModel.class), Map.of(InstanceModel.NAME.getName(),
                 PREFIX + "power-gone-app", InstanceModel.KIND.getName(), "hohenheim:docker_container",
                 InstanceModel.SETTINGS.getName(), new LinkedHashMap<>(Map.of("image", "fake/app", "tag", "v1")),
@@ -870,14 +1000,24 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
             String deletedHandle = FakeDockerDaemon.handleOf(deletedId);
             String named = deletedHandle + "-vol-data";
             daemon.seedVolume(named, OwnerLabels.of(InstanceModel.MODEL_ID, deletedId));
-            assertThat(daemon.anonymousVolumesOf(deletedHandle)).as("step 9 anchor: its anonymous volume").hasSize(1);
-            McpHttpSession.Answer gone = admin.call("delete", Map.of("code", McpCalls.code(
-                InstanceModel.MODEL_ID, deletedId, TenantConduits.operator())));
+            String keptCache = DockerInstanceRuntime.keptImageVolumeName(deletedHandle, "/cache");
+            assertThat(daemon.hasVolume(keptCache)).as("step 9 anchor: its image's kept volume").isTrue();
+            // (SF2f) Its container as a Hohenheim before kept volumes made it: /cache on an anonymous volume.
+            daemon.madeBeforeKeptVolumes(deletedHandle);
+            daemon.filesOf(deletedHandle).file("/cache/warm.bin", "kept by its delete\n");
+            String deletedCode = McpCalls.code(InstanceModel.MODEL_ID, deletedId, TenantConduits.operator());
+            McpHttpSession.Answer gone = admin.call("delete", Map.of("code", deletedCode));
             assertThat(gone.error()).as("step 9: " + gone.text()).isFalse();
-            assertThat(List.of(daemon.exists(deletedHandle), daemon.anonymousVolumes().equals(running),
-                    daemon.hasVolume(named)))
-                .as("step 9: THE ASSERTION, its container and anonymous volume gone, its named volume kept")
-                .containsExactly(false, true, true);
+            assertThat(List.of(daemon.exists(deletedHandle), daemon.hasVolume(keptCache),
+                    daemon.anonymousVolumes().isEmpty(), daemon.hasVolume(named),
+                    String.valueOf(daemon.volumeText(keptCache, "/warm.bin"))))
+                .as("step 9: THE ASSERTION, its container gone, what its anonymous volume held carried into its kept"
+                    + " volume, which is kept, nothing anonymous")
+                .containsExactly(false, true, true, true, "kept by its delete\n");
+            McpHttpSession.Answer purged = admin.call("delete", Map.of("code", deletedCode, "permanent", true));
+            assertThat(purged.error()).as("step 9b: " + purged.text()).isFalse();
+            assertThat(daemon.hasVolume(keptCache))
+                .as("step 9b: THE ASSERTION, deleted for good, its kept volume goes with its data").isFalse();
         } finally {
             for (int i = cleanup.size() - 1; i >= 0; i--) {
                 cleanup.get(i).run();
