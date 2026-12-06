@@ -212,6 +212,8 @@ class IncusPublishedPortsTest extends HohenheimTestBase {
         + "br0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n";
 
     private static final String KEPT = "ct state established,related accept";
+    private static final String ITSELF = "iifname \"lo\" ip daddr 127.0.0.1 accept";
+    private static final String ITSELF6 = "iifname \"lo\" ip6 daddr ::1 accept";
 
     /**
      * Published-port spellings naming who may reach them: the stored spelling and the prerouting rules of the claimed
@@ -222,9 +224,10 @@ class IncusPublishedPortsTest extends HohenheimTestBase {
         String game = "fib daddr type local udp dport 61000-61009 ";
         return Stream.of(
             Arguments.of("8080:80/tcp from local, 10.47.0.2", "8080:80/tcp from local,10.47.0.2",
-                List.of(KEPT, web + "ip saddr 10.47.0.0/16 accept", web + "ip saddr 10.47.0.2 accept", web + "drop")),
+                List.of(KEPT, ITSELF, ITSELF6, web + "ip saddr 10.47.0.0/16 accept",
+                    web + "ip saddr 10.47.0.2 accept", web + "drop")),
             Arguments.of("61000-61009/udp from 2001:db8::1/32", "61000-61009:61000-61009/udp from 2001:db8::/32",
-                List.of(KEPT, game + "ip6 saddr 2001:db8::/32 accept", game + "drop")),
+                List.of(KEPT, ITSELF, ITSELF6, game + "ip6 saddr 2001:db8::/32 accept", game + "drop")),
             Arguments.of("8080:80/tcp", "8080:80/tcp", List.of()),
             Arguments.of("127.0.0.1:8080:80/tcp from local", "port_from_loopback", null),
             Arguments.of("8080:80/tcp from 10.0.0.300", "port_from_invalid", null));

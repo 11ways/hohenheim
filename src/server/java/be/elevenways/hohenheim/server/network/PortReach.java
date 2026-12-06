@@ -59,6 +59,19 @@ public final class PortReach {
     /** The first rule of every chain: the replies and the rest of a connection already let in. */
     static final String ESTABLISHED = "ct state established,related accept";
 
+    /**
+     * The second rules of a port chain: the server itself on its loopback address, the way Hohenheim's readiness
+     * probe of a published port and the server's own clients reach it.
+     *
+     * AIDEV-NOTE: a connection to 127.0.0.1 passes prerouting on the loopback with a loopback source, which no port's
+     * sources name; without these a port letting in only its local network dropped the readiness probe, and every app
+     * made from a template with such a port never started (the Kerberos KDC's, Daystrom 2026-12-06). Only the loopback
+     * DESTINATION: a packet to one of the server's other addresses that arrives on the loopback is judged by its
+     * source like any other.
+     */
+    static final List<String> ITSELF = List.of("iifname \"lo\" ip daddr 127.0.0.1 accept",
+        "iifname \"lo\" ip6 daddr ::1 accept");
+
     private PortReach() {
     }
 
@@ -92,6 +105,7 @@ public final class PortReach {
             rules.add(match + " drop");
         }
         if (!rules.isEmpty()) {
+            rules.addAll(0, ITSELF);
             rules.addFirst(ESTABLISHED);
         }
         return List.copyOf(rules);
