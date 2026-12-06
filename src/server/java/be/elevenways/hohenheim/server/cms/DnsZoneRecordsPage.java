@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.server.dns.DnsPeerApi;
 import be.elevenways.hohenheim.server.dns.DnsZoneSnapshot;
 import be.elevenways.hohenheim.server.dns.DnsZoneStore;
 import be.elevenways.hohenheim.server.dns.SecondaryZoneService;
+import be.elevenways.hohenheim.server.network.PrivateNames;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.typed.CoreTypes;
@@ -267,6 +268,19 @@ public final class DnsZoneRecordsPage implements RecordTab.Rendered<Row> {
         vars.put("pager", Pager.of(page.window(), page.total(), number -> pageUrl(listTarget, search, number)));
         vars.put("addRecordTarget", addRecordTarget);
         vars.put("head", recordHead(conduit));
+        // Board FO154 screen 5: a private zone lists its names with what made each; a real zone carrying the label
+        // says where they live, with its form's Change.
+        if (Boolean.TRUE.equals(zone.get(DnsZoneModel.INSIDE_ONLY))) {
+            vars.put("privateZone", true);
+            vars.put("privateNames", PrivateNames.namesOf(records, Objects.requireNonNullElse(origin, ""),
+                networkId -> CmsRoutes.subpage(PANEL, HohenheimSlugs.NETWORKS, networkId, HohenheimSlugs.Tab.SUMMARY)
+                    .toUrl(), CmsRoutes.list(PANEL, HohenheimSlugs.VPN).toUrl()));
+        } else {
+            // The Change link's verdict is asked only of a zone that carries the label.
+            vars.put("livingHere", PrivateNames.viewOf(zone, zone.get(DnsZoneModel.PRIVATE_NAMES) != null
+                && zoneEditable(request, zone, accessContext)
+                ? CmsRoutes.detail(PANEL, HohenheimSlugs.DNS_ZONES, zoneId).toUrl() : null));
+        }
         // Tokens an assistant's dns_record_set made for this viewer's account, shown here once (TokenDisclosures).
         vars.put("disclosedTokens", Objects.toString(TokenDisclosures.DYNDNS.claim(accessContext, zoneId), ""));
         // Promoted seam: the framework's own quick-add builder. The zone preset it needs
@@ -274,6 +288,16 @@ public final class DnsZoneRecordsPage implements RecordTab.Rendered<Row> {
         vars.put("quickAdd", QuickAddState.of(panel, resource, accessContext, PageAddress.of(conduit), refreshUrl,
             addRecordTarget == null ? null : addRecordTarget.toUrl()));
         return new RenderTemplateResult(TEMPLATE, vars);
+    }
+
+    /** @return whether the reader may change the zone's own form, where its private names' label is set */
+    private boolean zoneEditable(@NonNull PanelRequest request, @NonNull Row zone, @NonNull AccessContext access) {
+        if (this.hostReadOnly(request.conduit())
+                || !(request.panel().entryBySlug(HohenheimSlugs.DNS_ZONES) instanceof PanelResource<?> entry)) {
+            return false;
+        }
+        @SuppressWarnings("unchecked") PanelResource<Row> zones = (PanelResource<Row>) entry;
+        return ResourceVerbs.editableBy(request, zones, zone, access);
     }
 
     /** Everything the template declares, for the branch that has no record resource to read. */

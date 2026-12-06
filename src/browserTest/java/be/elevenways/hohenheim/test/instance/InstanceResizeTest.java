@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.instance.StartOrder;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.ports.ListedPort;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
@@ -182,7 +183,32 @@ class InstanceResizeTest {
                 InstanceModel.STATUS_RUNNING, DOCKER, Apply.PORTS),
             Arguments.of("a Docker app's empty port fields publish nothing more", limits(512, null),
                 with(with(with(limits(512, null), "port_protocol", ""), "port_exposure", ""), "host_port", ""),
-                InstanceModel.STATUS_RUNNING, DOCKER, Apply.NONE));
+                InstanceModel.STATUS_RUNNING, DOCKER, Apply.NONE),
+            Arguments.of("who may reach a running container's port, alone: in place", with(limits(512, null),
+                    PublishedPort.FIELD, Map.of("game", "25565/tcp")), with(limits(512, null), PublishedPort.FIELD,
+                    Map.of("game", "25565/tcp from local")), InstanceModel.STATUS_RUNNING, SYSTEM_CONTAINER,
+                Apply.REACH),
+            Arguments.of("who may reach a running Docker app's port, alone: in place", with(limits(512, null),
+                    PublishedPort.FIELD, Map.of("game", "25565/tcp from 10.0.0.5")), with(limits(512, null),
+                    PublishedPort.FIELD, Map.of("game", "25565/tcp")), InstanceModel.STATUS_RUNNING, DOCKER,
+                Apply.REACH),
+            Arguments.of("who may reach it and memory: one ports apply brings both", with(limits(512, null),
+                    PublishedPort.FIELD, Map.of("game", "25565/tcp")), with(limits(1024, null), PublishedPort.FIELD,
+                    Map.of("game", "25565/tcp from local")), InstanceModel.STATUS_RUNNING, SYSTEM_CONTAINER,
+                Apply.PORTS),
+            Arguments.of("who may reach it and a moved port: the ports apply", with(limits(512, null),
+                    PublishedPort.FIELD, Map.of("game", "30001:25565/tcp")), with(limits(512, null),
+                    PublishedPort.FIELD, Map.of("game", "30002:25565/tcp from local")), InstanceModel.STATUS_RUNNING,
+                SYSTEM_CONTAINER, Apply.PORTS),
+            Arguments.of("only what is listed, turned on for a running VM: in place", limits(512, null),
+                with(limits(512, null), ListedPort.ONLY_LISTED, true), InstanceModel.STATUS_RUNNING, VM, Apply.REACH),
+            Arguments.of("a listed port added to a running VM: in place", limits(512, null),
+                with(limits(512, null), ListedPort.FIELD, Map.of("ssh", "22/tcp from local")),
+                InstanceModel.STATUS_RUNNING, VM, Apply.REACH),
+            Arguments.of("who may reach a stopped container's port waits for its start", with(limits(512, null),
+                    PublishedPort.FIELD, Map.of("game", "25565/tcp")), with(limits(512, null), PublishedPort.FIELD,
+                    Map.of("game", "25565/tcp from local")), InstanceModel.STATUS_STOPPED, SYSTEM_CONTAINER,
+                Apply.NONE));
     }
 
     @ParameterizedTest(name = "{0}")

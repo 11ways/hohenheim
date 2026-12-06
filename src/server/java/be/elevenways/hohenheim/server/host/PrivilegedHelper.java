@@ -57,7 +57,13 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 19;
+    public static final int VERSION = 20;
+
+    /**
+     * The helper version whose nft verbs take Hohenheim's own bridge-family tables (who may reach a card on the local
+     * network): an older one refuses that family, so it never wrote one.
+     */
+    public static final int BRIDGE_TABLES = 20;
 
     /**
      * The list of cards a server leaves alone from its first moment, one {@code <address> <vendor>:<device>} per line,
@@ -524,13 +530,19 @@ public final class PrivilegedHelper {
      * keeps the legacy grant (F37: the local lanes fell back to the legacy argv, which an installer had revoked).
      */
     public static @NonNull Lane localLane(@NonNull Verb verb) {
+        return localLane(verb, verb.since());
+    }
+
+    /** {@link #localLane(Verb)}, asking at least {@code minimum} of the helper, as the minimum's snippet does. */
+    public static @NonNull Lane localLane(@NonNull Verb verb, int minimum) {
         Path helper = Path.of(PATH);
         if (!Files.isExecutable(helper)) {
             return Lane.LEGACY;
         }
         try {
             List<String> lines = Files.readAllLines(helper);
-            return lines.contains(dispatchArm(verb)) && versionIn(lines) >= verb.since() ? Lane.HELPER : Lane.TOO_OLD;
+            return lines.contains(dispatchArm(verb)) && versionIn(lines) >= Math.max(verb.since(), minimum)
+                ? Lane.HELPER : Lane.TOO_OLD;
         } catch (IOException unreadable) {
             return Lane.TOO_OLD;
         }

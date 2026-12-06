@@ -20,7 +20,9 @@
 
     {#- The connections (board FO154 screen 4): each line with the press ending it (Leave a network, Remove a link)
         where its kind names the row ending it, then how the app leaves, then who may reach it as a table: who, which
-        of its ports, and what they connect to. -#}
+        of its ports, and what they connect to, each port rule with its Remove (AppReach). The heading carries the
+        Allow something to reach it dialog; a workload on the local network says first whether only what is listed
+        reaches it, the switch posting the press that turns it the other way. -#}
     <pl-card data-hh-app-connections>
         <pl-card-header>
             <pl-card-title>{{ t("net_connected_to", scope: "own_network") }}</pl-card-title>
@@ -35,9 +37,8 @@
                 <li attr:data-hh-app-connected-line={% line.key %}>{% if line.href != "" %}<a href={% line.href %}>{{ line.text }}</a>{% else %}{{ line.text }}{% /if %}{% if line.remove != null %} {% render "zenitcms:action/invoke-button" var:action=line.remove var:size="sm" var:variant=ButtonVariant.GHOST var:formId="hh-app-connections-form" %}{% /if %}</li>
                 {% /each %}
             </ul>
-            {% else %}
-            <p class="text-muted" data-hh-app-connected-none>{{ t("net_connected_to_none", scope: "own_network") }}</p>
             {% /if %}
+            {#- With nothing connected, the way out says so too: "No network. It is hidden behind ..." (screen 7). -#}
             <p data-hh-app-way-out>{{ connections.wayOut }}</p>
         </pl-card-content>
     </pl-card>
@@ -45,14 +46,43 @@
     <pl-card data-hh-app-reaching>
         <pl-card-header>
             <pl-card-title>{{ t("net_who_may_reach", scope: "own_network") }}</pl-card-title>
+            {% if connections.portsAlone %}
+            <pl-card-description data-hh-app-reach-unread>{{ t("reach_passed_on_unread", scope: "own_network") }}</pl-card-description>
+            {% /if %}
+            {% if connections.allow != null %}
+            <pl-card-header-actions data-hh-app-reach-allow>
+                {% render "zenitcms:action/invoke" var:action=connections.allow %}
+            </pl-card-header-actions>
+            {% /if %}
         </pl-card-header>
         <pl-card-content>
+            <form id="hh-app-reaching-form" method="post">
+                {% csrf() %}
+            </form>
+            {% if connections.onlyListed != null %}
+            {% let listSwitch = connections.onlyListed %}
+            {% if listSwitch.press != null %}
+            <form id="hh-app-only-listed-form" method="post" action={% listSwitch.press.targetHref %}>
+                {% csrf() %}
+            </form>
+            {% /if %}
+            <pl-field layout="inline" data-hh-app-only-listed attr:data-on={% listSwitch.on ? true : null %}>
+                {% if listSwitch.press != null %}
+                <pl-switch size="sm" checked={% listSwitch.on %}
+                           event:change={% Browser.submitForm("hh-app-only-listed-form") %}></pl-switch>
+                {% else %}
+                <pl-switch size="sm" checked={% listSwitch.on %} disabled={% true %}></pl-switch>
+                {% /if %}
+                <pl-label>{{ t("reach_only_listed_line", scope: "own_network") }}</pl-label>
+            </pl-field>
+            {% /if %}
             {% if connections.reaching %}
             <pl-table textSize="small" density="snug" data-hh-app-reaching-lines>
                 <pl-table-header><pl-table-row>
                     <pl-table-head columnWidth="fill">{{ t("net_column_who", scope: "own_network") }}</pl-table-head>
-                    <pl-table-head columnWidth="fit">{{ t("net_column_its_port", scope: "own_network") }}</pl-table-head>
+                    <pl-table-head columnWidth="fit">{% if connections.runs %}{{ t("net_column_its_ports", scope: "own_network") }}{% else %}{{ t("net_column_its_port", scope: "own_network") }}{% /if %}</pl-table-head>
                     <pl-table-head columnWidth="fit">{{ t("net_column_connect_to", scope: "own_network") }}</pl-table-head>
+                    <pl-table-head columnWidth="fit"></pl-table-head>
                 </pl-table-row></pl-table-header>
                 <pl-table-body>
                     {% each connections.reaching as line key line.key %}
@@ -60,6 +90,7 @@
                         <pl-table-cell>{% if line.href != "" %}<a href={% line.href %}>{{ line.text }}</a>{% else %}{{ line.text }}{% /if %}</pl-table-cell>
                         <pl-table-cell nowrap={% true %}>{% if line.port != null %}{{ line.port }}{% /if %}</pl-table-cell>
                         <pl-table-cell nowrap={% true %}>{% if line.reachedAt != null %}<span class="font-mono">{{ line.reachedAt }}</span>{% /if %}</pl-table-cell>
+                        <pl-table-cell nowrap={% true %}>{% if line.remove != null %}{% render "zenitcms:action/invoke-button" var:action=line.remove var:size="sm" var:variant=ButtonVariant.GHOST var:formId="hh-app-reaching-form" %}{% /if %}</pl-table-cell>
                     </pl-table-row>
                     {% /each %}
                 </pl-table-body>

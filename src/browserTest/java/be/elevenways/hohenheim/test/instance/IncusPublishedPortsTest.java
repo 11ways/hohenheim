@@ -1,30 +1,40 @@
 package be.elevenways.hohenheim.test.instance;
 
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.ports.ListedPort;
+import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.incus.IncusClient;
+import be.elevenways.hohenheim.server.network.PortReach;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.IncusWorkloadType;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
+import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.server.runtime.PortPublication;
 import be.elevenways.hohenheim.server.util.Json;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
+import be.elevenways.zenit.common.validation.Violations;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowableOfType;
 
 /**
  * A machine's published ports on an Incus daemon, a virtual machine's and a system container's alike: one NAT proxy per
@@ -187,6 +197,84 @@ class IncusPublishedPortsTest extends HohenheimTestBase {
         assertThat(running.publishedFor(10013, "udp").hostPort()).as("step 2: one in the middle, on its number")
             .isEqualTo(10013);
         incus.destroy(machine.handle());
+    }
+
+    /**
+     * A server's routes: a default route out of ens18, its LAN, one single address beside it, Incus's bridge and a LAN
+     * bridge a guest card may be plugged into.
+     */
+    private static final String ROUTES = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow"
+        + "\tIRTT\n"
+        + "ens18\t00000000\t01002F0A\t0003\t0\t0\t100\t00000000\t0\t0\t0\n"
+        + "ens18\t00002F0A\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0\n"
+        + "ens18\t63012F0A\t00000000\t0005\t0\t0\t0\tFFFFFFFF\t0\t0\t0\n"
+        + "incusbr0\t0000C80A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n"
+        + "br0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n";
+
+    private static final String KEPT = "ct state established,related accept";
+
+    /**
+     * Published-port spellings naming who may reach them: the stored spelling and the prerouting rules of the claimed
+     * port, or the refusal's key.
+     */
+    static Stream<Arguments> reaches() {
+        String web = "fib daddr type local tcp dport 8080 ";
+        String game = "fib daddr type local udp dport 61000-61009 ";
+        return Stream.of(
+            Arguments.of("8080:80/tcp from local, 10.47.0.2", "8080:80/tcp from local,10.47.0.2",
+                List.of(KEPT, web + "ip saddr 10.47.0.0/16 accept", web + "ip saddr 10.47.0.2 accept", web + "drop")),
+            Arguments.of("61000-61009/udp from 2001:db8::1/32", "61000-61009:61000-61009/udp from 2001:db8::/32",
+                List.of(KEPT, game + "ip6 saddr 2001:db8::/32 accept", game + "drop")),
+            Arguments.of("8080:80/tcp", "8080:80/tcp", List.of()),
+            Arguments.of("127.0.0.1:8080:80/tcp from local", "port_from_loopback", null),
+            Arguments.of("8080:80/tcp from 10.0.0.300", "port_from_invalid", null));
+    }
+
+    /**
+     * Who may reach a published port is a prerouting rule list on the server's own port, written before either
+     * runtime's forwarding, the local network read from the server's connected routes (never a single address).
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("reaches")
+    void aPortNamingWhoMayReachItIsFilteredOnTheServersOwnPort(String spelled, String stored, List<String> rules) {
+        List<String> local = NetworkSubnets.localNetworksOf(ROUTES, null);
+        assertThat(local).as("the local network is the default route's connected block")
+            .containsExactly("10.47.0.0/16");
+        if (rules == null) {
+            Violations refused = catchThrowableOfType(Violations.class, () -> PublishedPort.parse("web", spelled));
+            assertThat((Object) refused).as("refused").isNotNull();
+            assertThat(refused.all().getFirst().message().key()).as("by its key").isEqualTo(stored);
+            return;
+        }
+        PublishedPort port = PublishedPort.parse("web", spelled);
+        assertThat(port.spec()).as("its stored spelling").isEqualTo(stored);
+        assertThat(PublishedPort.parse("web", port.spec())).as("which reads back as itself").isEqualTo(port);
+        assertThat(PortReach.reachRules(List.of(PortPublication.of(port)), local)).as("its prerouting rules")
+            .isEqualTo(rules);
+    }
+
+    /**
+     * A bridged LAN card letting in only what is listed: its replies and DHCP answers, each listed port from its
+     * sources (none named is anyone), every other new connection dropped; the local network is its bridge's block.
+     */
+    @Test
+    void aListedCardLetsInOnlyItsListedPorts() {
+        List<String> local = NetworkSubnets.localNetworksOf(ROUTES, "br0");
+        List<ListedPort> listed = new ArrayList<>();
+        for (String spelled : List.of("22/tcp from local", "8000-8010/udp", "443 from 203.0.113.9")) {
+            ListedPort port = ListedPort.parse("p" + listed.size(), spelled);
+            assertThat(ListedPort.parse(port.name(), port.spec())).as("%s reads back as itself", spelled)
+                .isEqualTo(port);
+            listed.add(port);
+        }
+        String card = "ether daddr 10:66:6a:00:00:01 ";
+        assertThat(PortReach.listedRules("10:66:6A:00:00:01", listed, local)).containsExactly(
+            card + KEPT,
+            card + "udp sport 67 udp dport 68 accept",
+            card + "ip saddr 192.168.1.0/24 tcp dport 22 accept",
+            card + "udp dport 8000-8010 accept",
+            card + "ip saddr 203.0.113.9 tcp dport 443 accept",
+            card + "ct state new drop");
     }
 
     private static IncusInstanceRuntime runtime(FakeIncusTransport daemon, IncusWorkloadType type) {

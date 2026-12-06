@@ -66,6 +66,9 @@ public final class FakeIncusTransport implements IncusTransport {
     /** The default pool's total size; a restore's capacity probe reads it (the pool reports nothing used). */
     volatile long poolTotalBytes = 100L * 1024 * 1024 * 1024;
 
+    /** Each instance's guest interfaces by handle, the {@code network} its GET /state reports beside the status. */
+    public final Map<String, Map<String, Object>> instanceNetworks = new LinkedHashMap<>();
+
     /** The default profile's bridge and its subnet, as `incus network show incusbr0` reports it. */
     static final String BRIDGE = "incusbr0";
     public volatile String bridgeAddress = "10.120.5.1/24";
@@ -465,9 +468,15 @@ public final class FakeIncusTransport implements IncusTransport {
                 && path.endsWith("/state")) {
             String name = path.substring("/1.0/instances/".length(),
                 path.length() - "/state".length());
-            return this.instances.containsKey(name)
-                ? sync(Map.of("status", this.instanceStatus))
-                : notFound("Instance not found");
+            if (!this.instances.containsKey(name)) {
+                return notFound("Instance not found");
+            }
+            Map<String, Object> state = new LinkedHashMap<>();
+            state.put("status", this.instanceStatus);
+            if (this.instanceNetworks.containsKey(name)) {
+                state.put("network", this.instanceNetworks.get(name));
+            }
+            return sync(state);
         }
         if ("GET".equals(method) && path.startsWith("/1.0/instances/")
                 && !path.contains("/state") && !path.contains("/exec")) {

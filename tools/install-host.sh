@@ -209,7 +209,7 @@ Options:
 Root surface: the service user gets NO unrestricted root binary. Every nftables
 (proxy and firewall roles) and volume operation goes through
 /usr/local/libexec/hohenheim/hohenheim-helper, which confines nft to rulesets on
-stdin inside Hohenheim's own inet hohenheim_* tables and its other verbs' arguments
+stdin inside Hohenheim's own inet and bridge hohenheim_* tables and its other verbs' arguments
 to the volume root, and is the only file the hohenheim-helper sudoers line names.
 A re-run replaces the pre-helper hohenheim-volumes and hohenheim-nft grants.
 Every sudoers file is validated with visudo -cf BEFORE it is installed.
@@ -1144,7 +1144,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=19
+HELPER_VERSION=20
 
 refuse() {
     printf 'hohenheim-helper: refused: %s\n' "$*" >&2
@@ -1182,7 +1182,7 @@ usage() {
     printf '       hohenheim-helper volume-read <snapshot>\n' >&2
     printf '       hohenheim-helper volume-write <path> <uid|keep>\n' >&2
     printf '       hohenheim-helper nft-apply < ruleset\n' >&2
-    printf '       hohenheim-helper nft-list table inet <table> | chain inet <table> <chain> | table bridge incus\n' >&2
+    printf '       hohenheim-helper nft-list table inet|bridge <table> | chain inet|bridge <table> <chain> | table bridge incus\n' >&2
     printf '       hohenheim-helper helper-version\n' >&2
     printf '       hohenheim-helper smart-health\n' >&2
     printf '       hohenheim-helper helper-roots\n' >&2
@@ -2164,9 +2164,16 @@ case "$verb" in
         ;;
     nft-apply)
         # One command per line, refused WHOLE before nft reads any of it: add, flush or
-        # delete of a table, chain, set, rule or element in an inet hohenheim_* table. No
-        # quote, comment, include, define or variable fits the character set, and a ';' is
-        # allowed only inside braces, so no line carries a second command.
+        # delete of a table, chain, set, rule or element in an inet or bridge hohenheim_*
+        # table. No quote, comment, include, define or variable fits the character set, and
+        # a ';' is allowed only inside braces, so no line carries a second command. The
+        # bridge family takes only what WorkloadNetworkPolicy writes there: its table bare,
+        # base chains filtering the forward hook at priority -10 with policy accept, and
+        # rules of PortReach.listedRules' grammar alone, so no chain of it can reroute,
+        # copy or jump a frame, or filter earlier, elsewhere or by default
+        # (NftHelperConfinementTest binds the three).
+        bridge_chain='{ type filter hook forward priority -10 ; policy accept ; }'
+        bridge_rule='^ether daddr ([0-9a-f]{2}:){5}[0-9a-f]{2} (ct state established,related accept|udp sport 67 udp dport 68 accept|((ip saddr [0-9./]+|ip6 saddr [0-9A-Fa-f:./]+) )?(tcp|udp) dport [0-9]{1,5}(-[0-9]{1,5})? accept|ct state new drop)$'
         [ $# -eq 0 ] || refuse "nft-apply reads its ruleset from stdin only"
         ruleset="$(head -c 1048577)"
         [ "${#ruleset}" -le 1048576 ] || refuse "the ruleset is larger than 1 MiB"
@@ -2182,7 +2189,23 @@ case "$verb" in
                 "delete table"|"delete chain"|"delete set"|"delete element") ;;
                 *) refuse "'$command $object' is not a command the helper applies" ;;
             esac
-            [ "$family" = inet ] || refuse "'$family' is not the inet family"
+            [ "$family" = inet ] || [ "$family" = bridge ] || refuse "'$family' is not the inet or bridge family"
+            if [ "$family" = bridge ]; then
+                read -r _ _ _ _ chain spec <<< "$line"
+                case "$command $object" in
+                    "add table"|"delete table")
+                        [ -z "$chain" ] || refuse "a bridge table line names nothing after the table" ;;
+                    "add chain")
+                        [[ "$chain" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || refuse "'$chain' is not a plain chain name"
+                        [ "$spec" = "$bridge_chain" ] || refuse "a bridge chain is '$bridge_chain' and nothing else" ;;
+                    "flush chain"|"delete chain")
+                        [[ "$chain" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || refuse "'$chain' is not a plain chain name" ;;
+                    "add rule")
+                        [[ "$chain" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || refuse "'$chain' is not a plain chain name"
+                        [[ "$spec" =~ $bridge_rule ]] || refuse "'$spec' is not a rule of an app's listed chain" ;;
+                    *) refuse "'$command $object' is not a command the helper applies to a bridge table" ;;
+                esac
+            fi
             nft_table "$table"
             depth=0
             for ((i = 0; i < ${#line}; i++)); do
@@ -2204,12 +2227,11 @@ case "$verb" in
     nft-list)
         chain_name='^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$'
         case "$#:${1:-}:${2:-}" in
-            3:table:inet) nft_table "$3" ;;
-            4:chain:inet)
+            3:table:inet|3:table:bridge) [ "$2" = bridge ] && [ "$3" = incus ] || nft_table "$3" ;;
+            4:chain:inet|4:chain:bridge)
                 nft_table "$3"
                 [[ "$4" =~ $chain_name ]] || refuse "'$4' is not a plain chain name"
                 ;;
-            3:table:bridge) [ "$3" = incus ] || refuse "the bridge family lists only Incus's own table" ;;
             *) usage ;;
         esac
         nft list "$@"

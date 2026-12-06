@@ -7,7 +7,11 @@ import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.HostKeys;
+import be.elevenways.hohenheim.server.instance.InstanceKinds;
+import be.elevenways.hohenheim.server.instance.InstanceResize;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.network.PortReach;
+import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.host.LiveIncusHost;
 import be.elevenways.protoblast.testsupport.time.Poll;
@@ -39,7 +43,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * A run of ports on a Docker app against the REAL remote Docker daemon of the primary live host: one ledger claim for
  * the run, the container bound on every port of it with the same numbers inside, a listener on a port in the middle
- * reached from this controller on that number, and destroy freeing the claim.
+ * reached from this controller on that number, refused once the run names a foreign source alone and reached again
+ * from the local network, and destroy freeing the claim and the reach chain.
  *
  * AIDEV-NOTE: Docker binds a run port by port, a docker-proxy per port and address family (measured on Daystrom,
  * 2026-12-06: 256 UDP ports, 512 helper processes, about 700 MB, 10 s to start), which is why a run holds at most
@@ -120,12 +125,49 @@ class DockerPortRunLiveTest {
             Poll.until("a line through port " + MIDDLE + " of the run", Duration.ofSeconds(60), Duration.ofSeconds(2),
                 () -> "hohrun-ok".equals(lineFrom(daemonHost, MIDDLE)));
 
-            // 3. Destroy removes the container and frees the claim.
+            // 3. Who may reach the run, applied in place without a restart: one foreign address alone and this
+            //    controller is refused on it; the server's local network, which this controller is on, lets it in.
+            String reach = WorkloadNetworkPolicy.reachChain(PortReach.keyOf(instanceId));
+            reachFrom(service, FIRST + "-" + LAST + "/tcp from 198.51.100.7");
+            assertThat(ruleset()).as("step 3: the app's reach chain").contains("chain " + reach)
+                .contains("tcp dport " + FIRST + "-" + LAST + " ip saddr 198.51.100.7 accept");
+            Poll.until("this controller refused on port " + MIDDLE, Duration.ofSeconds(30), Duration.ofSeconds(2),
+                () -> lineFrom(daemonHost, MIDDLE) == null);
+            reachFrom(service, FIRST + "-" + LAST + "/tcp from local");
+            Poll.until("the local network reaches port " + MIDDLE, Duration.ofSeconds(30), Duration.ofSeconds(2),
+                () -> "hohrun-ok".equals(lineFrom(daemonHost, MIDDLE)));
+
+            // 4. Destroy removes the container and its reach chain, and frees the claim.
             service.destroy(instanceId);
-            assertThat(PortLedger.claimsOf(InstanceModel.MODEL_ID, instanceId)).as("step 3: the claim is freed")
+            assertThat(PortLedger.claimsOf(InstanceModel.MODEL_ID, instanceId)).as("step 4: the claim is freed")
                 .noneMatch(claim -> !PortLedger.isReleasing(claim));
-            assertThat(lineFrom(daemonHost, MIDDLE)).as("step 3: nothing answers on it").isNull();
+            assertThat(lineFrom(daemonHost, MIDDLE)).as("step 4: nothing answers on it").isNull();
+            assertThat(ruleset()).as("step 4: its reach chain is gone")
+                .doesNotContain("chain " + reach);
         });
+    }
+
+    /** @return the server's whole nft ruleset, read over the operator's own session */
+    private static String ruleset() {
+        try {
+            return remote.hostCommand("nft", "list", "ruleset");
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    /** Saves the run's spelling and applies it as the panel's save does: in place, its sources alone moved. */
+    private static void reachFrom(InstanceService service, String spelled) {
+        Row row = Models.get(InstanceModel.class).findById(instanceId);
+        Map<String, Object> before = InstanceModel.settingsOf(row);
+        Map<String, Object> after = new LinkedHashMap<>(before);
+        after.put("published_ports", Map.of("run", spelled));
+        assertThat(InstanceResize.applyOf(before, after, InstanceModel.STATUS_RUNNING,
+                InstanceKinds.getHandler("hohenheim:docker_container")))
+            .as("only who may reach it moved").isEqualTo(InstanceResize.Apply.REACH);
+        row.set(InstanceModel.SETTINGS, after);
+        Models.get(InstanceModel.class).save(row);
+        service.applyReach(instanceId);
     }
 
     private static int record(int hostId) {

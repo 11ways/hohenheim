@@ -255,6 +255,54 @@ public final class NetworkSubnets {
         return routes;
     }
 
+    /**
+     * THE read of a server's local network: the blocks its routes reach directly (no gateway) by one device, the
+     * device its default route leaves by unless one is named; single-address routes are left out.
+     *
+     * AIDEV-NOTE: a guest on the local network names its parent (the host bridge it is plugged into), whose blocks
+     * are its local network; an app hidden behind its server is reached through the server's own, the default route's.
+     *
+     * @param device the device whose blocks are read, null for the default route's
+     * @return each block as {@code address/prefix}, empty when the device reaches none
+     * @throws IOException when the server's routes cannot be read
+     */
+    public static @NonNull List<String> localNetworks(@NonNull HostShell host, @Nullable String device)
+            throws IOException {
+        HostShell.Result read = host.run(ROUTE_TABLE);
+        if (!read.ok()) {
+            throw new IOException("the server's routes could not be read (" + read.text().trim() + ")");
+        }
+        return localNetworksOf(read.text(), device);
+    }
+
+    /** @return {@link #localNetworks}' answer for a {@code /proc/net/route} listing */
+    public static @NonNull List<String> localNetworksOf(@NonNull String table, @Nullable String device) {
+        String wanted = device;
+        List<String[]> lines = new ArrayList<>();
+        for (String line : table.split("\n")) {
+            String[] fields = line.trim().split("\\s+");
+            if (fields.length >= 8 && !fields[0].toLowerCase(Locale.ROOT).equals("iface")) {
+                lines.add(fields);
+                if (wanted == null && "00000000".equals(fields[1]) && "00000000".equals(fields[7])) {
+                    wanted = fields[0];
+                }
+            }
+        }
+        List<String> blocks = new ArrayList<>();
+        for (String[] fields : lines) {
+            if (!fields[0].equals(wanted) || !"00000000".equals(fields[2])) {
+                continue;
+            }
+            for (Route route : parseRoutes(String.join(" ", fields))) {
+                String block = IpLiterals.cidr(route.range());
+                if (route.range().prefixLength() < 32 && !blocks.contains(block)) {
+                    blocks.add(block);
+                }
+            }
+        }
+        return blocks;
+    }
+
     /** @return whether a Docker refusal says the block overlaps a network another create made first */
     private static boolean overlapRefusal(DockerClient.@NonNull ApiException refused) {
         String message = String.valueOf(refused.getMessage()).toLowerCase(Locale.ROOT);

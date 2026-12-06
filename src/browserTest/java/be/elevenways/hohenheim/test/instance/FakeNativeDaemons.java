@@ -1317,6 +1317,12 @@ public final class FakeNativeDaemons {
         }
 
         @Override
+        public @Nullable MainCard mainCard(@NonNull String handle) throws IOException {
+            // A card on a managed network: no fake guest sits on the local network, where a list is the only way in.
+            return this.daemon.containsKey(handle) ? new MainCard(null, null, null) : null;
+        }
+
+        @Override
         public @Nullable Integer exitCode(@NonNull String handle) throws IOException {
             return require(handle).running ? null : 0;
         }

@@ -11,10 +11,15 @@ import be.elevenways.hohenheim.instance.CertificateHandOverOperations;
 import be.elevenways.hohenheim.instance.HandedCertificateView;
 import be.elevenways.hohenheim.model.CertificateHandOverModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.ports.ListedPort;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.instance.AppReach;
 import be.elevenways.hohenheim.server.instance.CertificateHandOvers;
+import be.elevenways.hohenheim.server.instance.GuestAddresses;
 import be.elevenways.hohenheim.server.instance.WorkloadLinks;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
+import be.elevenways.hohenheim.server.network.PortReach;
+import be.elevenways.hohenheim.server.runtime.GuestAddressSupport;
 import be.elevenways.plumage.chart.ChartPoint;
 import be.elevenways.plumage.chart.ChartSeries;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -31,6 +36,7 @@ import be.elevenways.zenit.cms.common.resource.RecordTab;
 import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.data.DataBucket;
 import be.elevenways.zenit.common.data.DataSeries;
+import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.StorageKeyed;
 import be.elevenways.zenit.common.result.ActionResult;
@@ -101,9 +107,48 @@ public final class InstanceNetworkPage implements RecordTab.Rendered<Row> {
         .perItem(CertificateHandOverOperations.FOLDER.getName())
         .build();
 
+    /** The tab's Allow something to reach it, of an app its server publishes (board FO154 screen 4). */
+    private static final PanelAction<Row> ALLOW = allowAction(AppReach.ALLOW);
+
+    /** The same, of a workload on the local network, whose list says what reaches it. */
+    private static final PanelAction<Row> ALLOW_LISTED = allowAction(AppReach.ALLOW_LISTED);
+
+    /** Each port rule's Remove, drawn per line with the entry's name as the item. */
+    private static final PanelAction<Row> REMOVE_REACH = PanelAction.<Row, String>places(AppReach.REMOVE,
+            ActionPlacement.ROW, (request, removed) -> CmsActionResult.refreshWithToast(
+                HohenheimMicrocopy.OWN_NETWORK.of("reach_removed")))
+        .perItem(AppReach.NAME.getName())
+        .build();
+
+    /** The "Only what is listed here" switch, drawn as the press turning it the other way. */
+    private static final PanelAction<Row> ONLY_LISTED = PanelAction.<Row, Boolean>places(AppReach.ONLY_LISTED,
+            ActionPlacement.ROW, (request, on) -> CmsActionResult.refreshWithToast(HohenheimMicrocopy.OWN_NETWORK
+                .of(Boolean.TRUE.equals(on) ? "reach_only_listed_on" : "reach_only_listed_off")))
+        .perItem(AppReach.ON.getName())
+        .build();
+
     @Override
     public @NonNull List<PanelAction<Row>> actions() {
-        return List.of(HAND_OVER, TAKE_BACK);
+        return List.of(HAND_OVER, TAKE_BACK, ALLOW, ALLOW_LISTED, REMOVE_REACH, ONLY_LISTED);
+    }
+
+    /** @return an Allow dialog titled by the board's words, the app's name under the title */
+    private static <I> @NonNull PanelAction<Row> allowAction(@NonNull Operation<Row, I, String> operation) {
+        return PanelAction.<Row, String>places(operation, ActionPlacement.ROW,
+                (request, allowed) -> CmsActionResult.refreshWithToast(HohenheimMicrocopy.OWN_NETWORK
+                    .of("reach_allowed")))
+            .inputValues((app, request) -> Map.of(AppReach.WHO.getName(), AppReach.LOCAL))
+            .confirmation(allowDialog(null))
+            .dynamicConfirmation(app -> allowDialog(Microcopy.literal(InstanceModel.nameOf(app))))
+            .build();
+    }
+
+    private static @NonNull ConfirmationSpec allowDialog(@Nullable Microcopy app) {
+        ConfirmationSpec.Builder dialog = ConfirmationSpec.builder()
+            .title(HohenheimMicrocopy.OWN_NETWORK.of("reach_allow"))
+            .confirmLabel(HohenheimMicrocopy.OWN_NETWORK.of("reach_allow_confirm"))
+            .style(ActionStyle.DEFAULT);
+        return app == null ? dialog.build() : dialog.body(app).build();
     }
 
     /** @return the hand-over dialog, the app's name alone as its subtitle (none before the app is known) */
@@ -164,7 +209,8 @@ public final class InstanceNetworkPage implements RecordTab.Rendered<Row> {
     /**
      * The tab's "Connected to" and "Who may reach it": every kind of link and every network of one's own, read through
      * the one seam (WorkloadLinks.seenFrom), with how the app leaves between them; a connection whose kind names the
-     * row ending it offers that row's own delete, worded as the board says it (Leave, Remove).
+     * row ending it offers that row's own delete, worded as the board says it (Leave, Remove). Then the app's port
+     * rules (PortReach), each with its Remove; a workload on the local network says its address there first.
      */
     static @NonNull AppConnectionsView connections(@NonNull PanelRequest request, @NonNull Row app) {
         List<WorkloadLinks.Seen> seen = WorkloadLinks.seenFrom(app.get(InstanceModel.ID));
@@ -195,7 +241,49 @@ public final class InstanceNetworkPage implements RecordTab.Rendered<Row> {
                 case REACHES_IT -> reaching.add(line);
             }
         }
-        return new AppConnectionsView(connected, OwnNetworks.wayOutOf(app), reaching);
+        boolean listed = AppReach.listed(app);
+        String address = listed ? localAddress(app) : null;
+        if (listed) {
+            connected.addFirst(new AppConnectionsView.Line("local_network", address == null
+                ? HohenheimMicrocopy.OWN_NETWORK.of("net_connected_local_unknown")
+                : HohenheimMicrocopy.OWN_NETWORK.of("net_connected_local").withArg("address", address), "", null,
+                null, null));
+        }
+        boolean linked = !reaching.isEmpty();
+        boolean runs = false;
+        for (PortReach.Line rule : PortReach.linesOf(app, AppReach.serverName(app), address)) {
+            runs |= rule.run();
+            reaching.add(new AppConnectionsView.Line(rule.key(), rule.who(), "", rule.port(), rule.reachedAt(),
+                CmsSupport.tabAction(request, REMOVE_REACH, HohenheimSlugs.INSTANCES, app, HohenheimSlugs.Tab.NETWORK,
+                    rule.name(), pageUrl)));
+        }
+        boolean onlyListed = ListedPort.onlyListed(InstanceModel.settingsOf(app));
+        return new AppConnectionsView(connected, connected.isEmpty()
+                ? HohenheimMicrocopy.OWN_NETWORK.of("net_connected_none_hidden")
+                    .withArg("server", AppReach.serverName(app))
+                : OwnNetworks.wayOutOf(app), reaching,
+            CmsSupport.tabAction(request, listed ? ALLOW_LISTED : ALLOW, HohenheimSlugs.INSTANCES, app,
+                HohenheimSlugs.Tab.NETWORK, pageUrl),
+            listed ? new AppConnectionsView.ListSwitch(onlyListed, CmsSupport.tabAction(request, ONLY_LISTED,
+                HohenheimSlugs.INSTANCES, app, HohenheimSlugs.Tab.NETWORK, String.valueOf(!onlyListed), pageUrl))
+                : null,
+            runs, !linked && !listed && !reaching.isEmpty());
+    }
+
+    /** @return the workload's first address on the local network, read from its server now; null when none is read */
+    private static @Nullable String localAddress(@NonNull Row app) {
+        for (GuestAddressSupport.GuestInterface nic : GuestAddresses.of(app).interfaces()) {
+            if (!nic.primary()) {
+                continue;
+            }
+            for (String address : nic.addresses()) {
+                if (address.indexOf(':') < 0) {
+                    int slash = address.indexOf('/');
+                    return slash < 0 ? address : address.substring(0, slash);
+                }
+            }
+        }
+        return null;
     }
 
     private static @NonNull AppNetworkView view(@NonNull Conduit conduit, AppNetworkReads.@NonNull Read read,

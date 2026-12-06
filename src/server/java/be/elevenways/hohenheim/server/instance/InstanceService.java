@@ -28,6 +28,7 @@ import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.game.GameDomains;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
+import be.elevenways.hohenheim.server.network.PortReach;
 import be.elevenways.hohenheim.server.host.HostAdmission;
 import be.elevenways.hohenheim.server.host.HostLeases;
 import be.elevenways.hohenheim.server.quota.ChargedModel;
@@ -633,6 +634,8 @@ public final class InstanceService {
                 handle = createPrepared(resolved, instanceId, spec);
             } else if (PortPublications.holdsClaims(resolved.runtime(), spec)) {
                 handle = resolved.spec().handle();
+                // A container started as it is was made before: who may reach it is written again, as a create does.
+                PortReach.apply(resolved, instanceId, spec);
             } else {
                 handle = remakeOnClaims(resolved, instanceId, spec);
             }
@@ -766,6 +769,9 @@ public final class InstanceService {
         // here, BEFORE start, with their policy enforced -- a workload must never serve without its links. Every
         // registered hook, in declared weight order; each gates itself.
         InstancePreStartHooks.run(resolved, instanceId);
+        // Who may reach it is in the kernel before anything forwards a port to it (PortReach): a move's destination,
+        // a restore and a deploy alike.
+        PortReach.apply(resolved, instanceId, spec);
         return handle;
     }
 
@@ -1065,6 +1071,8 @@ public final class InstanceService {
             // must not outlive its record as an orphan -- removed when the daemon
             // still attributes it to this record, and ONLY then.
             destroyAbandonedMigrationCopy(resolved);
+            // Who might reach its ports goes with it: a chain left behind would filter the next holder of the port.
+            PortReach.remove(instanceId, resolved.serverId());
         } catch (IOException e) {
             stampGuardedError(resolved, HohenheimActivityAction.WORKLOAD_REMOVE_FAILED, e.getMessage());
             PortLedger.releaseOwner(InstanceModel.MODEL_ID, instanceId);
@@ -1886,6 +1894,7 @@ public final class InstanceService {
             HohenheimAccess.requireOperationCapability(instanceId, HohenheimCapabilities.POWER);
             InstanceSpec spec = PortPublications.ensureClaimed(resolved, instanceId);
             try {
+                PortReach.apply(resolved, instanceId, spec);
                 resolved.runtime().updatePublications(spec);
                 resolved.runtime().updateCeilings(spec);
                 PortPublications.verifyPublished(resolved, spec, resolved.runtime().status(spec.handle()));
@@ -1898,6 +1907,30 @@ public final class InstanceService {
             }
             // A game address rides the game port's host port, which this may have moved.
             GameDomains.afterInstanceDeploy(instanceId);
+            return null;
+        });
+    }
+
+    /**
+     * Bring a live workload's saved change of who may reach it to its server's kernel, nothing restarting: its ports
+     * as they are held and its list, written again (PortReach); a stopped workload takes it at its next start.
+     *
+     * @throws Violations the kernel's refusal in its words; the workload runs on with the rules it had
+     */
+    public void applyReach(int instanceId) {
+        if (MoveWork.waitsOut(liveRow(instanceId), DeployTrigger.SYSTEM)) {
+            return;
+        }
+        operation(instanceId, () -> {
+            Resolved resolved = resolve(instanceId);
+            if (!InstanceResize.isLive(resolved.row().get(InstanceModel.STATUS))) {
+                return null;
+            }
+            try {
+                PortReach.apply(resolved, instanceId, PortPublications.heldSpec(resolved, instanceId));
+            } catch (IOException refused) {
+                throw DeployFailure.refusal(resolved.row(), refused);
+            }
             return null;
         });
     }

@@ -18,6 +18,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * THE {@code nft} invocation seam of the application: one interface, one production
@@ -91,7 +92,7 @@ public interface NftRunner {
                         legacy.append(' ').append(HostShell.quote(arg));
                     }
                     // ONE remote argument: ssh hands it to the remote shell as written.
-                    String remote = PrivilegedHelper.snippet(call.verb(), legacy.toString(),
+                    String remote = PrivilegedHelper.snippet(call.verb(), call.minimum(), legacy.toString(),
                         call.args().toArray(String[]::new));
                     return Result.of(HostKeys.sshArgv(server, List.of(remote)),
                         call.stdin(), SSH_TIMEOUT_SECONDS);
@@ -135,6 +136,25 @@ public interface NftRunner {
             }
             return new HelperCall(PrivilegedHelper.Verb.NFT_APPLY, List.of(),
                 String.join(" ", nftArgs) + '\n');
+        }
+
+        /**
+         * @return the helper version the call needs: {@link PrivilegedHelper#BRIDGE_TABLES} for one naming a bridge
+         *         table of Hohenheim's own (Incus's bridge table was listed before), else the verb's own
+         */
+        int minimum() {
+            boolean bridge;
+            if (this.verb == PrivilegedHelper.Verb.NFT_LIST) {
+                bridge = this.args.size() >= 3 && "bridge".equals(this.args.get(1))
+                    && !"incus".equals(this.args.get(2));
+            } else {
+                bridge = false;
+                for (String line : Objects.requireNonNullElse(this.stdin, "").split("\n")) {
+                    String[] words = line.trim().split("\\s+");
+                    bridge |= words.length >= 3 && "bridge".equals(words[2]);
+                }
+            }
+            return bridge ? Math.max(this.verb.since(), PrivilegedHelper.BRIDGE_TABLES) : this.verb.since();
         }
     }
 
@@ -195,7 +215,7 @@ public interface NftRunner {
         @Override
         public @NonNull Result run(@NonNull List<String> nftArgs, @Nullable String stdin) {
             HelperCall call = HelperCall.of(nftArgs, stdin);
-            return switch (PrivilegedHelper.localLane(call.verb())) {
+            return switch (PrivilegedHelper.localLane(call.verb(), call.minimum())) {
                 case HELPER -> Result.of(PrivilegedHelper.argv(call.verb(), call.args().toArray(String[]::new)),
                     call.stdin(), COMMAND_TIMEOUT_SECONDS);
                 // Refused in words before anything runs, as the ssh lane's snippet refuses it: the installer revoked

@@ -2,6 +2,8 @@ package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.ports.ListedPort;
+import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
@@ -13,7 +15,9 @@ import be.elevenways.zenit.common.security.ExecutionIdentity;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -71,7 +75,10 @@ public final class InstanceResize {
         PORTS,
 
         /** A setting the workload takes only by a restart moved. */
-        RESTART
+        RESTART,
+
+        /** Only who may reach it moved: the kernel's rules, applied without touching the workload (PortReach). */
+        REACH
     }
 
     /**
@@ -116,14 +123,35 @@ public final class InstanceResize {
         if (kind != null && !Objects.equals(kind.restartBound(old), kind.restartBound(fresh))) {
             return Apply.RESTART;
         }
-        if (kind != null && !Objects.equals(kind.publishedPorts(old), kind.publishedPorts(fresh))) {
+        if (kind != null && !Objects.equals(withoutSources(kind.publishedPorts(old)),
+                withoutSources(kind.publishedPorts(fresh)))) {
             return Apply.PORTS;
         }
+        boolean reach = kind != null && (!Objects.equals(kind.publishedPorts(old), kind.publishedPorts(fresh))
+            || !Objects.equals(old.get(ListedPort.FIELD), fresh.get(ListedPort.FIELD))
+            || ListedPort.onlyListed(old) != ListedPort.onlyListed(fresh));
         ResourceLimits oldLimits = ResourceLimits.fromSettings(old);
         ResourceLimits freshLimits = ResourceLimits.fromSettings(fresh);
-        return Objects.equals(oldLimits.memoryMb(), freshLimits.memoryMb())
+        boolean ceilings = !(Objects.equals(oldLimits.memoryMb(), freshLimits.memoryMb())
             && Objects.equals(oldLimits.cpus(), freshLimits.cpus())
-            && Objects.equals(oldLimits.swapMb(), freshLimits.swapMb()) ? Apply.NONE : Apply.CEILINGS;
+            && Objects.equals(oldLimits.swapMb(), freshLimits.swapMb()));
+        // Who may reach it alone is the kernel's, applied in place; with a ceiling, the ports apply brings both.
+        return reach ? (ceilings ? Apply.PORTS : Apply.REACH) : ceilings ? Apply.CEILINGS : Apply.NONE;
+    }
+
+    /** @return the kind's published ports as their numbers alone, who may reach each left out, nested lists too */
+    private static @Nullable Object withoutSources(@Nullable Object ports) {
+        if (ports instanceof PublishedPort published) {
+            return published.withFrom(null);
+        }
+        if (!(ports instanceof List<?> list)) {
+            return ports;
+        }
+        List<Object> numbers = new ArrayList<>(list.size());
+        for (Object port : list) {
+            numbers.add(withoutSources(port));
+        }
+        return numbers;
     }
 
     /** @return whether {@code status} means a workload is running the definition it was last given */
@@ -183,6 +211,7 @@ public final class InstanceResize {
                     case CEILINGS -> service.applyCeilings(instanceId);
                     case PORTS -> service.applyPublications(instanceId);
                     case RESTART -> service.restart(instanceId, DeployTrigger.SYSTEM);
+                    case REACH -> service.applyReach(instanceId);
                 }
             } catch (RuntimeException refused) {
                 // The service already stamped the record and named the refusal; this line

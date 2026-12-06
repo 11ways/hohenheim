@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.incus.IncusKernelIsolation;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
+import be.elevenways.hohenheim.server.network.PortReach;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -156,9 +157,12 @@ public class VerifyIncusIsolation extends ScheduledTask {
                 break;
             }
         }
-        // Networks of one's own carry the rules of their ONE state on their machine's kernel, which a restart forgets.
+        // Networks of one's own carry the rules of their ONE state on their machine's kernel, which a restart forgets,
+        // and so does every app's who-may-reach-it (PortReach), Docker apps' included: one sweep of both.
         if (!cut.happened()) {
-            for (OwnNetworks.Swept network : OwnNetworks.sweep(id -> new InstanceService().stop(id))) {
+            List<OwnNetworks.Swept> swept = new ArrayList<>(OwnNetworks.sweep(id -> new InstanceService().stop(id)));
+            swept.addAll(PortReach.sweep(id -> new InstanceService().stop(id)));
+            for (OwnNetworks.Swept network : swept) {
                 outcomes.add(new HostOutcome("network " + network.network(), network.verifiable(), network.enforced(),
                     network.repaired(), network.stopped(), network.errors()));
             }

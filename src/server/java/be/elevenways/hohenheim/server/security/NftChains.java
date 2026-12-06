@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.security;
 
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -56,6 +57,7 @@ final class NftChains {
     }
 
     private final @NonNull NftRunner runner;
+    private final @NonNull String family;
     private final @NonNull Supplier<String> table;
 
     /**
@@ -68,8 +70,19 @@ final class NftChains {
      * any database existed. Resolve at every use, never once.
      */
     NftChains(@NonNull NftRunner runner, @NonNull Supplier<String> table) {
+        this(runner, "inet", table);
+    }
+
+    /** @param family the table's nft family: {@code inet}, or {@code bridge} for frames a host bridge passes on */
+    NftChains(@NonNull NftRunner runner, @NonNull String family, @NonNull Supplier<String> table) {
         this.runner = runner;
+        this.family = family;
         this.table = table;
+    }
+
+    /** @return the table's nft family */
+    @NonNull String family() {
+        return this.family;
     }
 
     /**
@@ -78,13 +91,22 @@ final class NftChains {
      */
     <T> T exclusively(@NonNull TableMutation<T> mutation) throws IOException {
         ReentrantLock lock = TABLE_LOCKS.computeIfAbsent(
-            this.runner.kernel() + ' ' + this.table.get(), ignored -> new ReentrantLock());
+            this.runner.kernel() + ' ' + this.family + ' ' + this.table.get(), ignored -> new ReentrantLock());
         lock.lock();
         try {
             return mutation.run();
         } finally {
             lock.unlock();
         }
+    }
+
+    /**
+     * @return whether a failed listing observed the chain or table absent: nft says so, or a helper older than the
+     *         bridge tables refuses the bridge family, which its nft-apply refuses too, so it never wrote one
+     */
+    private boolean absent(NftRunner.@NonNull Result listed) {
+        return listed.failureText().contains("No such file or directory")
+            || ("bridge".equals(this.family) && listed.failureText().contains(PrivilegedHelper.TOO_OLD));
     }
 
     /**
@@ -95,9 +117,9 @@ final class NftChains {
      */
     @Nullable List<String> read(@NonNull String chain) throws IOException {
         NftRunner.Result listed = this.runner.run(
-            List.of("list", "chain", "inet", this.table.get(), chain), null);
+            List.of("list", "chain", this.family, this.table.get(), chain), null);
         if (!listed.ok()) {
-            if (listed.failureText().contains("No such file or directory")) {
+            if (absent(listed)) {
                 return null;   // observed absent (the whole point of a kernel-truth check)
             }
             throw new IOException("Could not read back the network policy chain '" + chain
@@ -187,8 +209,8 @@ final class NftChains {
             return;
         }
         NftRunner.Result removed = this.runner.run(List.of("-f", "-"),
-            "flush chain inet " + this.table.get() + ' ' + chain + '\n'
-                + "delete chain inet " + this.table.get() + ' ' + chain + '\n');
+            "flush chain " + this.family + " " + this.table.get() + ' ' + chain + '\n'
+                + "delete chain " + this.family + " " + this.table.get() + ' ' + chain + '\n');
         if (!removed.ok()) {
             throw new IOException("Could not remove the network policy chain '" + chain
                 + "' (exit " + removed.exitCode() + "): " + removed.failureText());
@@ -233,10 +255,10 @@ final class NftChains {
 
         String table = this.table.get();
         NftRunner.Result listed = this.runner.run(
-            List.of("list", "table", "inet", table), null);
+            List.of("list", "table", this.family, table), null);
 
         if (!listed.ok()) {
-            if (listed.failureText().contains("No such file or directory")) {
+            if (absent(listed)) {
                 return;   // observed absent: the outcome this method exists for
             }
             throw new IOException("Could not read back the policy table '" + table
@@ -245,25 +267,25 @@ final class NftChains {
 
         for (String line : listed.stdout().split("\n")) {
             String rendered = line.trim();
-            // The kernel renders the table as `table inet <name> {` ... `}`; ANY other
+            // The kernel renders the table as `table <family> <name> {` ... `}`; ANY other
             // declaration line means something still lives in it. Unrecognised content
             // keeps the table, which is the fail-closed direction here.
             if (rendered.isEmpty() || rendered.equals("}")
-                    || rendered.startsWith("table inet " + table)) {
+                    || rendered.startsWith("table " + this.family + " " + table)) {
                 continue;
             }
             return;
         }
 
         NftRunner.Result removed = this.runner.run(List.of("-f", "-"),
-            "delete table inet " + table + '\n');
+            "delete table " + this.family + " " + table + '\n');
 
         if (!removed.ok()) {
             throw new IOException("Could not remove the empty policy table '" + table
                 + "' (exit " + removed.exitCode() + "): " + removed.failureText());
         }
 
-        NftRunner.Result after = this.runner.run(List.of("list", "table", "inet", table), null);
+        NftRunner.Result after = this.runner.run(List.of("list", "table", this.family, table), null);
 
         if (after.ok()) {
             throw new IOException("The policy table '" + table + "' still exists after nft"

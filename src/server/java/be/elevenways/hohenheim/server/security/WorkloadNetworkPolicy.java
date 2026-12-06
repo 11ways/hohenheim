@@ -62,6 +62,9 @@ public final class WorkloadNetworkPolicy {
 
     private final @NonNull NftRunner runner;
     private final @NonNull NftChains chains;
+
+    /** The same table's twin in the bridge family, which only the listed chains live in. */
+    private final @NonNull NftChains bridgeChains;
     private final @NonNull BooleanSupplier enabled;
     private final @NonNull Supplier<PublicPorts> publicPorts;
     private final @NonNull HostShell host;
@@ -98,6 +101,7 @@ public final class WorkloadNetworkPolicy {
                                  @NonNull Supplier<PublicPorts> publicPorts, @NonNull HostShell host) {
         this.runner = runner;
         this.chains = new NftChains(runner, WorkloadNetworkPolicy::table);
+        this.bridgeChains = new NftChains(runner, "bridge", WorkloadNetworkPolicy::table);
         this.enabled = enabled;
         this.publicPorts = publicPorts;
         this.host = host;
@@ -297,40 +301,165 @@ public final class WorkloadNetworkPolicy {
     /** Writes one key's two chains in one nft transaction and reads them back under the table lock. */
     private void write(@NonNull String name, @NonNull String key, @NonNull List<String> forward,
                        @NonNull List<String> input) throws IOException {
+        writeChains(this.chains, "REFUSED to deploy '" + name + "'", List.of(
+            new Chain(forwardChain(key), "forward", "priority -10", forward),
+            new Chain(inputChain(key), "input", "priority -10", input)));
+    }
+
+    /**
+     * One base chain this applier writes: its name, the hook it filters and that hook's priority, and its rules as the
+     * kernel lists them.
+     */
+    private record Chain(@NonNull String name, @NonNull String hook, @NonNull String priority,
+                         @NonNull List<String> rules) {
+    }
+
+    /**
+     * The listed chain of one app as a whole nft ruleset of {@code table}'s bridge family: the shape the privileged
+     * helper takes for that family and refuses in any other (NftHelperConfinementTest binds the two).
+     */
+    static @NonNull String listedRuleset(@NonNull String table, @NonNull String key, @NonNull List<String> forward) {
+        return ruleset("bridge", table, List.of(listed(key, forward)));
+    }
+
+    /** @return an app's listed chain: the forward hook of the bridge family, before the bridge passes a frame on */
+    private static @NonNull Chain listed(@NonNull String key, @NonNull List<String> forward) {
+        return new Chain(listedChain(key), "forward", "priority -10", forward);
+    }
+
+    /** @return the one nft transaction writing base chains of one table: table, each chain flushed, then the rules */
+    private static @NonNull String ruleset(@NonNull String family, @NonNull String table,
+                                           @NonNull List<Chain> written) {
+        String prefix = family + " " + table;
         StringBuilder ruleset = new StringBuilder();
-        ruleset.append("add table inet ").append(table()).append('\n');
-        ruleset.append("add chain inet ").append(table()).append(' ').append(forwardChain(key))
-            .append(" { type filter hook forward priority -10 ; policy accept ; }\n");
-        ruleset.append("add chain inet ").append(table()).append(' ').append(inputChain(key))
-            .append(" { type filter hook input priority -10 ; policy accept ; }\n");
-        ruleset.append("flush chain inet ").append(table()).append(' ').append(forwardChain(key))
-            .append('\n');
-        ruleset.append("flush chain inet ").append(table()).append(' ').append(inputChain(key))
-            .append('\n');
-        for (String rule : forward) {
-            ruleset.append("add rule inet ").append(table()).append(' ').append(forwardChain(key))
-                .append(' ').append(rule.replace("\"", "")).append('\n');
+        ruleset.append("add table ").append(prefix).append('\n');
+        for (Chain chain : written) {
+            ruleset.append("add chain ").append(prefix).append(' ').append(chain.name())
+                .append(" { type filter hook ").append(chain.hook()).append(' ').append(chain.priority())
+                .append(" ; policy accept ; }\n");
+            ruleset.append("flush chain ").append(prefix).append(' ').append(chain.name()).append('\n');
         }
-        for (String rule : input) {
-            ruleset.append("add rule inet ").append(table()).append(' ').append(inputChain(key))
-                .append(' ').append(rule.replace("\"", "")).append('\n');
+        for (Chain chain : written) {
+            for (String rule : chain.rules()) {
+                ruleset.append("add rule ").append(prefix).append(' ').append(chain.name())
+                    .append(' ').append(rule.replace("\"", "")).append('\n');
+            }
         }
+        return ruleset.toString();
+    }
+
+    /** Writes base chains of one table in one nft transaction and reads each back under the table lock. */
+    private void writeChains(@NonNull NftChains table, @NonNull String refusal, @NonNull List<Chain> written)
+            throws IOException {
+        String ruleset = ruleset(table.family(), table(), written);
 
         // Apply and read-back under the table lock: a concurrent removeTableIfEmpty must
         // never delete the table between our write and our verify (see NftChains).
-        this.chains.exclusively(() -> {
-            NftRunner.Result applied = this.runner.run(List.of("-f", "-"), ruleset.toString());
+        table.exclusively(() -> {
+            NftRunner.Result applied = this.runner.run(List.of("-f", "-"), ruleset);
             if (!applied.ok()) {
-                throw new IOException("REFUSED to deploy '" + name + "': nft rejected"
-                    + " the network policy (exit " + applied.exitCode() + "): "
-                    + applied.failureText());
+                throw new IOException(refusal + ": nft rejected the network policy (exit " + applied.exitCode()
+                    + "): " + applied.failureText());
             }
-
-            String refusal = "REFUSED to deploy '" + name + "'";
-            this.chains.verify(refusal, forwardChain(key), "forward", forward);
-            this.chains.verify(refusal, inputChain(key), "input", input);
+            for (Chain chain : written) {
+                table.verify(refusal, chain.name(), chain.hook(), chain.rules());
+            }
             return null;
         });
+    }
+
+    // -- who may reach an app ------------------------------------------------------
+
+    /**
+     * Apply (or re-apply) the rules that keep every source a port does not let in from reaching it (PortReach): one
+     * prerouting chain per app, before any daemon's port forwarding rewrites the packet, VERIFIED read back.
+     *
+     * AIDEV-NOTE: before the forwarding on purpose. Docker forwards a published port in its own nat table and Incus's
+     * NAT proxy in its own, each at the destination-NAT priority (-100); this chain filters at -150 (nft lists it as
+     * {@code mangle}), on the server's own port, so the same rule holds for both runtimes and for whatever address the
+     * workload has behind it.
+     *
+     * @param key the app's chain key ({@link #chainKey})
+     * @throws IOException when enforcement is off, nft refuses, or the chain reads back without a rule
+     */
+    public void applyReach(@NonNull String app, @NonNull String key, @NonNull List<String> prerouting)
+            throws IOException {
+        requireEnabled(app);
+        writeChains(this.chains, "REFUSED to open the ports of '" + app + "'",
+            List.of(new Chain(reachChain(key), "prerouting", "priority -150", prerouting)));
+    }
+
+    /** @return whether an app's reach chain carries exactly {@code prerouting}, read from the kernel */
+    public boolean isEnforcedReach(@NonNull String app, @NonNull String key, @NonNull List<String> prerouting)
+            throws IOException {
+        requireEnabled(app);
+        return this.chains.carriesExactly(reachChain(key), "prerouting", prerouting);
+    }
+
+    /**
+     * Apply (or re-apply) the rules that let only what is listed reach a workload on the local network (PortReach):
+     * one chain per app in the bridge family, filtering the frames the server's bridge passes to its card, VERIFIED.
+     *
+     * AIDEV-NOTE: the bridge family, because a bridged card's frames never meet the inet hooks unless the host loads
+     * br_netfilter, which Hohenheim does not ask of a server (it would put every bridge of the host under iptables).
+     *
+     * @throws IOException when enforcement is off, nft refuses (a privileged helper older than version 20 refuses the
+     *                     bridge family by name), or the chain reads back without a rule
+     */
+    public void applyListed(@NonNull String app, @NonNull String key, @NonNull List<String> forward)
+            throws IOException {
+        requireEnabled(app);
+        writeChains(this.bridgeChains, "REFUSED to let only what is listed reach '" + app + "'",
+            List.of(listed(key, forward)));
+    }
+
+    /** @return whether an app's listed chain carries exactly {@code forward}, read from the kernel */
+    public boolean isEnforcedListed(@NonNull String app, @NonNull String key, @NonNull List<String> forward)
+            throws IOException {
+        requireEnabled(app);
+        return this.bridgeChains.carriesExactly(listedChain(key), "forward", forward);
+    }
+
+    /**
+     * Remove an app's reach and listed chains, and each table once nothing is left in it; like {@link #remove}, a
+     * removal never asks for enforcement, so an app stays deletable when it is off.
+     *
+     * @throws IOException when nft refuses, or a chain survives the delete
+     */
+    public void removeReach(@NonNull String key) throws IOException {
+        removeReachChain(key);
+        removeListedChain(key);
+    }
+
+    /** Remove an app's reach chain alone, and its table once empty; see {@link #removeReach}. */
+    public void removeReachChain(@NonNull String key) throws IOException {
+        removeChain(this.chains, reachChain(key));
+    }
+
+    /** Remove an app's listed chain alone, and its table once empty; see {@link #removeReach}. */
+    public void removeListedChain(@NonNull String key) throws IOException {
+        removeChain(this.bridgeChains, listedChain(key));
+    }
+
+    private void removeChain(@NonNull NftChains table, @NonNull String chain) throws IOException {
+        if (!isEnabled()) {
+            return;
+        }
+        table.exclusively(() -> {
+            table.remove(chain);
+            table.removeTableIfEmpty();
+            return null;
+        });
+    }
+
+    /** @return the name of an app's reach chain */
+    public static @NonNull String reachChain(@NonNull String key) {
+        return "pre_" + key;
+    }
+
+    /** @return the name of an app's listed chain, in the bridge family's table */
+    public static @NonNull String listedChain(@NonNull String key) {
+        return "lst_" + key;
     }
 
     /**

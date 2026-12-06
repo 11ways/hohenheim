@@ -27,6 +27,7 @@ import be.elevenways.zenit.cms.common.action.PanelAction;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
 import be.elevenways.zenit.cms.common.action.ActionStyle;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
+import be.elevenways.zenit.cms.common.render.table.EnumBadgeState;
 import be.elevenways.zenit.cms.common.resource.ChildList;
 import be.elevenways.zenit.cms.common.resource.ListChrome;
 import be.elevenways.zenit.cms.common.resource.QuickCreateSpec;
@@ -128,7 +129,7 @@ public final class DnsZoneParts {
     /**
      * The Secondaries tab: the framework's child list over the zone-peer entry, narrowed to the zone, with a header link
      * to the DNS peers a secondary is made from, so a zone without one is never a dead end. A secondary zone has none:
-     * its authority lives on its own primary.
+     * its authority lives on its own primary, and a private zone is never copied anywhere (DnsZoneCascades).
      */
     private static @NonNull ChildList<Row> secondariesTab() {
         return ChildList.<Row>of(DnsZonePeerParts.admin())
@@ -141,7 +142,8 @@ public final class DnsZoneParts {
                     .icon(Icon.of("handshake"))
                     .route((zone, request) -> CmsRoutes.list(request.panelSlug(), HohenheimSlugs.DNS_PEERS))
                     .build())
-            .visibleWhen((zone, access) -> !DnsZoneModel.ROLE_SECONDARY.equals(DnsZoneModel.roleOf(zone)));
+            .visibleWhen((zone, access) -> !DnsZoneModel.ROLE_SECONDARY.equals(DnsZoneModel.roleOf(zone))
+                && !Boolean.TRUE.equals(zone.get(DnsZoneModel.INSIDE_ONLY)));
     }
 
     /** One week: the ceiling for cache TTLs. */
@@ -319,7 +321,9 @@ public final class DnsZoneParts {
      * @return the summary, or null on a secondary (its inbound status column answers instead)
      */
     private static @Nullable Microcopy secondarySummary(@NonNull Row zone) {
-        SecondaryCounts counts = secondaryCountsOf(zone);
+        // A private zone is never copied anywhere (DnsZoneCascades refuses the link): no secondaries to count.
+        SecondaryCounts counts = Boolean.TRUE.equals(zone.get(DnsZoneModel.INSIDE_ONLY)) ? null
+            : secondaryCountsOf(zone);
         if (counts == null) {
             return null;
         }
@@ -354,12 +358,16 @@ public final class DnsZoneParts {
     /**
      * The line under a zone's heading on every tab: its role, its record count and how its delegation and secondaries
      * (a primary) or its transfer (a secondary) stand, the same answers as its row in the zones list. None on the
-     * create form; a status never written yet is left out rather than worded.
+     * create form; a status never written yet is left out rather than worded. A private zone's says only that it is one.
      */
     private static @Nullable RecordLead lead(@NonNull Row zone, @NonNull AccessContext access) {
         Conduit conduit = access.conduit();
         if (zone.get(DnsZoneModel.ID) == null || conduit == null) {
             return null;
+        }
+        // A private zone is Hohenheim's own (board FO154 screen 5): no role, delegation or secondaries, only that.
+        if (Boolean.TRUE.equals(zone.get(DnsZoneModel.INSIDE_ONLY))) {
+            return new RecordLead(HohenheimMicrocopy.DNS_ZONE.of("private_zone_line").asString(conduit), null);
         }
         boolean secondary = DnsZoneModel.ROLE_SECONDARY.equals(DnsZoneModel.roleOf(zone));
         List<Microcopy> parts = new ArrayList<>();
@@ -381,7 +389,6 @@ public final class DnsZoneParts {
             }
             parts.add(leadSecondaries(Objects.requireNonNull(secondaryCountsOf(zone), "a primary has counts")));
         }
-        parts.addAll(PrivateNames.linesOf(zone));
         List<String> words = new ArrayList<>();
         for (Microcopy part : parts) {
             words.add(part.asString(conduit));
@@ -430,6 +437,11 @@ public final class DnsZoneParts {
         if (DnsZoneModel.DELEGATION_STATUS.getName().equals(column.name())
             && DnsZoneModel.ROLE_SECONDARY.equals(DnsZoneModel.roleOf(row))) {
             return null;
+        }
+        // A private zone has no delegation: the column says where it lives instead (board FO154 screen 5).
+        if (DnsZoneModel.DELEGATION_STATUS.getName().equals(column.name())
+            && Boolean.TRUE.equals(row.get(DnsZoneModel.INSIDE_ONLY))) {
+            return EnumBadgeState.known("private", PrivateNames.listWords(row), null);
         }
         return row.get(column.name());
     }

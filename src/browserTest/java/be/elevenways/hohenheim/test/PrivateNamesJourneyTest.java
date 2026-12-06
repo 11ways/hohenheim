@@ -44,6 +44,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.regex.Pattern;
 
 import static be.elevenways.hohenheim.test.FakeNetbird.object;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -106,9 +107,9 @@ class PrivateNamesJourneyTest extends HohenheimHttpTestBase {
                 .contains("Saved: the VPN at vpn.example.test answered").doesNotContain("deleted");
             assertThat(writes(vpn)).as("step 1: off, nothing deleted").isZero();
 
-            // 2. The operator gives the real zone the label by tool: the ending is vpn.<zone>, its private zone is
-            //    made at once, inside only, and the zone's page says where the private names live. A second zone
-            //    with a label and the label way-in are refused in words.
+            //    made at once, inside only, and the zone's page says where the private names live, with the words of
+            //    board FO154 screen 5: a Private names card on the real zone, "Private, under" it in the zones list, and
+            //    the private zone's own lead. A second zone with a label and the label way-in are refused in words.
             McpHttpSession.Answer made = admin.call("domain_set", Map.of("origin", origin, "private_names", "vpn"));
             assertThat(made.error()).as("step 2: " + made.text()).isFalse();
             String ending = "vpn." + origin;
@@ -125,7 +126,15 @@ class PrivateNamesJourneyTest extends HohenheimHttpTestBase {
             assertThat(wayIn.text()).as("step 2: way-in").contains("never way-in");
             String page = adminGet(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.DNS_ZONES,
                 real.get(DnsZoneModel.ID), HohenheimSlugs.Tab.RECORDS).toUrl()).body();
-            assertThat(page).as("step 2: the zone's lead").contains("Private names live under " + ending);
+            assertThat(page).as("step 2: the real zone's Private names card").contains("data-hh-private-names")
+                .contains("They live under " + ending)
+                .contains("Every app on a network and every device of the VPN has a name with this ending.");
+            assertThat(adminGet(CmsRoutes.list(HohenheimSlugs.ADMIN, HohenheimSlugs.DNS_ZONES).toUrl()).body())
+                .as("step 2: the zones list").contains("Private, under " + origin);
+            assertThat(adminGet(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.DNS_ZONES,
+                privateZone.get(DnsZoneModel.ID), HohenheimSlugs.Tab.RECORDS).toUrl()).body())
+                .as("step 2: the private zone's own page")
+                .contains("Hohenheim makes these names itself.").doesNotContain("data-hh-private-names");
             assertThat(writes(vpn)).as("step 2: the label given, the switch off: nothing written").isZero();
 
             // 3. An app on a network of one's own is answered inside under the ending, "no such record" for a type it
@@ -218,6 +227,15 @@ class PrivateNamesJourneyTest extends HohenheimHttpTestBase {
             assertThat(read).as("step 4: " + read)
                 .contains("The devices are named under " + ending + ", answered on 127.0.0.1:" + port + ".")
                 .contains("The VPN sends questions for " + ending + " to 127.0.0.1:" + port + ".");
+            //    The private zone's page lists each name with what made it: the app's network, or the VPN.
+            String names = adminGet(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.DNS_ZONES,
+                privateZone.get(DnsZoneModel.ID), HohenheimSlugs.Tab.RECORDS).toUrl()).body();
+            //    (Each name is a row; its Belongs to cell is the first link after it, its words a microcopy element.)
+            assertThat(names).as("step 4: the private zone's names")
+                .containsPattern("(?s)data-hh-private-zone-name=\"" + Pattern.quote(pc)
+                    + "\".*?href=\"[^\"]*/networks/\\d+/page/summary\"><pb-microcopy[^>]*>" + Pattern.quote(lab) + "<")
+                .containsPattern("(?s)data-hh-private-zone-name=\"" + Pattern.quote(laptop)
+                    + "\".*?href=\"[^\"]*/vpn\"><pb-microcopy[^>]*>The VPN<");
 
             // 5. Colliding names: a device named like the network or way-in gets no name and the VPN's read says why;
             //    a network named like a device is refused in words.
@@ -269,7 +287,7 @@ class PrivateNamesJourneyTest extends HohenheimHttpTestBase {
                 .isEqualTo("NOERROR A:" + member[1]);
             assertThat(adminGet(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.DNS_ZONES,
                 real.get(DnsZoneModel.ID), HohenheimSlugs.Tab.RECORDS).toUrl()).body()).as("step 6: its page")
-                .contains("Private names live under " + lan + " and still answer while this zone is off");
+                .contains("They live under " + lan + " and still answer while this zone is off");
             McpHttpSession.Answer switchedOn = admin.call("domain_set", Map.of("code", origin, "enabled", true));
             assertThat(switchedOn.error()).as("step 6: " + switchedOn.text()).isFalse();
 

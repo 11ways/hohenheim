@@ -30,6 +30,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -92,6 +93,29 @@ public final class PortPublications {
     static @NonNull InstanceSpec claimedOn(InstanceService.@NonNull Resolved there, int instanceId) {
         return claimAll(there, instanceId, PortLedger.preallocatedClaimsOf(InstanceModel.MODEL_ID, instanceId),
             new HashSet<>(), false);
+    }
+
+    /**
+     * The spec as its host ports are held now, read from the ledger and never claimed: each pre-allocation-shaped
+     * publication carries the port of the claim recorded for it by name, else its declared one; a reader that must not
+     * move a claim (the reach sweep) asks this instead of {@link #ensureClaimed}.
+     */
+    public static @NonNull InstanceSpec heldSpec(InstanceService.@NonNull Resolved resolved, int instanceId) {
+        Map<String, Integer> held = new HashMap<>();
+        for (Row claim : PortLedger.preallocatedClaimsOf(InstanceModel.MODEL_ID, instanceId)) {
+            String name = claim.get(PortAllocationModel.PORT_NAME);
+            Integer port = claim.get(PortAllocationModel.PORT);
+            if (name != null && port != null && Objects.equals(claim.get(PortAllocationModel.HOST_ID),
+                    resolved.serverId())) {
+                held.put(name, port);
+            }
+        }
+        List<PortPublication> publications = new ArrayList<>();
+        for (PortPublication publication : resolved.spec().publications()) {
+            Integer port = publication.name() == null ? null : held.get(publication.name());
+            publications.add(port == null ? publication : publication.withPreallocatedPort(port));
+        }
+        return resolved.spec().withPreallocatedPorts(publications);
     }
 
     /**

@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.runtime;
 
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
 import java.util.List;
@@ -28,4 +29,20 @@ public interface GuestAddressSupport {
      * @throws IOException when the daemon cannot be asked
      */
     @NonNull List<GuestInterface> guestAddresses(@NonNull String handle, long timeoutMs) throws IOException;
+
+    /**
+     * The guest's main card as its definition holds it: what a frame the server's bridge passes to that card is
+     * addressed to (PortReach), and how it is plugged in.
+     *
+     * @param hardwareAddress the address its definition pins or the daemon minted, null for none yet
+     * @param nicType         how it joins its parent ({@code bridged}, {@code macvlan}), null for a managed network
+     * @param parent          the host device it is plugged into, null for a managed network
+     */
+    record MainCard(@Nullable String hardwareAddress, @Nullable String nicType, @Nullable String parent) {}
+
+    /**
+     * @return the guest's main card, null when the definition holds none (the workload was never made)
+     * @throws IOException when the daemon cannot be asked
+     */
+    @Nullable MainCard mainCard(@NonNull String handle) throws IOException;
 }

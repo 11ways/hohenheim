@@ -178,6 +178,12 @@ public final class VmKind implements InstanceKindHandler {
     /** The main NIC's fixed hardware address, operator-only like the mode ({@link GuestMacAddress}). */
     public static final StringField MAC_ADDRESS = SETTINGS_SCHEMA.addField(GuestMacAddress.field());
 
+    /** Whether only what LISTED_PORTS lists reaches it while it is on the local network (PortReach). */
+    public static final BooleanField ONLY_LISTED = SETTINGS_SCHEMA.addField(InstanceKindFields.onlyListed());
+
+    /** What may reach it on the local network while ONLY_LISTED is on. */
+    public static final StringMapField LISTED_PORTS = SETTINGS_SCHEMA.addField(InstanceKindFields.listedPorts());
+
     /** The Incus storage pool its disks are made on, operator-only and chosen at create ({@link GuestStoragePool}). */
     public static final StringField STORAGE_POOL = SETTINGS_SCHEMA.addField(GuestStoragePool.field());
 

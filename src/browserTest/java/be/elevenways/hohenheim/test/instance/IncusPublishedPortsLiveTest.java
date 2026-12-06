@@ -2,6 +2,8 @@ package be.elevenways.hohenheim.test.instance;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
+import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -12,8 +14,11 @@ import be.elevenways.hohenheim.server.incus.IncusEndpoint;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstanceResize;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.network.PortReach;
+import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.hohenheim.test.host.LiveIncusHost;
+import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
@@ -41,8 +46,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * An Incus machine's published ports against the REAL remote Incus daemon, a VM's and a system container's: a TCP
  * connection from this controller to the host port reaches a listener inside the guest through the NAT proxy and the
- * isolation ACL, a running system container takes a changed port list at once, and destroy removes the proxies and
- * frees the claims.
+ * isolation ACL, a port naming who may reach it refuses this controller until its sources take it in, a running
+ * system container takes a changed port list at once, and destroy removes the proxies and the reach chain and frees
+ * the claims.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -61,11 +67,15 @@ class IncusPublishedPortsLiveTest {
     private static SqlDatasource datasource;
     private static LiveIncusHost remote;
     private static String enrolledFingerprint;
+    private static Boolean savedNftables;
 
     @BeforeAll
     static void setUp() throws Exception {
         remote = LiveIncusHost.requirePrimary();
         datasource = APP.database();
+        // Who may reach a port is the server's own nft chain (PortReach), written through its ssh lane.
+        savedNftables = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.NFTABLES_ENABLED);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NFTABLES_ENABLED, true);
         Db.run(datasource, () -> {
             enrolledFingerprint = remote.enrollThroughProduct(HOST, "hohenheim-live-ports");
         });
@@ -73,6 +83,7 @@ class IncusPublishedPortsLiveTest {
 
     @AfterAll
     static void tearDown() {
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NFTABLES_ENABLED, savedNftables);
         if (remote == null) {
             return;
         }
@@ -129,6 +140,20 @@ class IncusPublishedPortsLiveTest {
                 assertThat(dnatPorts(watched)).as("step 2: the host holds a DNAT rule for the port and one for the run"
                     + " (Incus writes a run kept on its numbers as one range rule)").isEqualTo(watched);
 
+                // 2b. Who may reach the port, applied in place without a restart: one foreign address alone and this
+                //     controller is refused at the port while the run, open to anyone, still answers; the server's
+                //     local network, which this controller is on, lets it in again.
+                String reach = WorkloadNetworkPolicy.reachChain(PortReach.keyOf(id));
+                reachFrom(service, id, kind, "7777/tcp from 198.51.100.7");
+                assertThat(hostCommand("nft", "list", "ruleset")).as("step 2b: the app's reach chain")
+                    .contains("chain " + reach).contains("tcp dport " + hostPort + " ip saddr 198.51.100.7 accept");
+                Poll.until("this controller refused at host port " + hostPort, Duration.ofMillis(30_000),
+                    POLL_INTERVAL, () -> lineFrom(daemonHost, hostPort) == null);
+                assertThat(lineFrom(daemonHost, 61005)).as("step 2b: the run still answers").isEqualTo("hohrun-ok");
+                reachFrom(service, id, kind, "7777/tcp from local");
+                Poll.until("the local network reaches host port " + hostPort, Duration.ofMillis(30_000),
+                    POLL_INTERVAL, () -> "hohport-ok".equals(lineFrom(daemonHost, hostPort)));
+
                 // 3. A running system container takes a changed port list at once (a VM is made anew by its deploy,
                 //    IncusPublishedPortsTest): the run removed and a port added, saved and applied, leave the guest
                 //    running (the listener started in step 2 still answers), the new port reached, the run's rule
@@ -138,7 +163,8 @@ class IncusPublishedPortsLiveTest {
                     Map<String, Object> before = InstanceModel.settingsOf(row);
                     Map<String, Object> after = new LinkedHashMap<>(before);
                     // The kept port names its claimed number, as put-online writes it; the added one is open.
-                    after.put("published_ports", Map.of("test", hostPort + ":7777/tcp", "extra", "7778/tcp"));
+                    after.put("published_ports", Map.of("test", hostPort + ":7777/tcp from local", "extra",
+                        "7778/tcp"));
                     assertThat(InstanceResize.applyOf(before, after, InstanceModel.STATUS_RUNNING,
                             InstanceKinds.getHandler(kind)))
                         .as("step 3: the save asks for its ports").isEqualTo(InstanceResize.Apply.PORTS);
@@ -164,11 +190,13 @@ class IncusPublishedPortsLiveTest {
                     watched.add(String.valueOf(extraPort));
                 }
 
-                // 4. Destroy removes the workload, its proxies with it, and frees every claim.
+                // 4. Destroy removes the workload, its proxies and its reach chain with it, and frees every claim.
                 service.destroy(id);
                 assertThat(PortLedger.claimsOf(InstanceModel.MODEL_ID, id)).as("step 4: the claims are freed")
                     .noneMatch(claim -> !PortLedger.isReleasing(claim));
                 assertThat(dnatPorts(watched)).as("step 4: no DNAT rule for any port or the run is left").isEmpty();
+                assertThat(hostCommand("nft", "list", "ruleset")).as("step 4: its reach chain is gone")
+                    .doesNotContain("chain " + reach);
                 assertThat(lineFrom(daemonHost, hostPort)).as("step 4: nothing answers on it").isNull();
             } finally {
                 remote.forceDelete(handle);
@@ -190,6 +218,21 @@ class IncusPublishedPortsLiveTest {
         row.set(InstanceModel.HOST_ID, hostId);
         Models.get(InstanceModel.class).save(row);
         return row.get(InstanceModel.ID);
+    }
+
+    /** Saves {@code test}'s spelling and applies it as the panel's save does: in place, its sources alone moved. */
+    private static void reachFrom(InstanceService service, int id, String kind, String spelled) {
+        Row row = Models.get(InstanceModel.class).findById(id);
+        Map<String, Object> before = InstanceModel.settingsOf(row);
+        Map<String, Object> after = new LinkedHashMap<>(before);
+        Map<String, Object> ports = new LinkedHashMap<>(RawValues.map(before.get("published_ports")));
+        ports.put("test", spelled);
+        after.put("published_ports", ports);
+        assertThat(InstanceResize.applyOf(before, after, InstanceModel.STATUS_RUNNING, InstanceKinds.getHandler(kind)))
+            .as("only who may reach it moved").isEqualTo(InstanceResize.Apply.REACH);
+        row.set(InstanceModel.SETTINGS, after);
+        Models.get(InstanceModel.class).save(row);
+        service.applyReach(id);
     }
 
     /**

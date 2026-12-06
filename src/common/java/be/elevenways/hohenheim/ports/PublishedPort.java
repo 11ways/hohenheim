@@ -45,24 +45,41 @@ import java.util.regex.Pattern;
  * @param containerPort     the port inside the workload; 0 while {@code containerVariable} names it; a run's first port
  * @param protocol          {@code tcp} or {@code udp}
  * @param loopback          whether only this host may reach it, instead of the whole world
+ * AIDEV-NOTE: an entry may say who it lets in, {@code 18080:8080/tcp from local,10.47.0.2} ({@link PortFrom}): no
+ * longer anyone who reaches the server, but its local network and these addresses. The firewall drops every other
+ * source before the port reaches the workload (PortReach); a loopback entry, which only its server reaches, takes none.
+ *
+ * @param name              the port's name, its purpose when the vocabulary knows it
+ * @param hostPort          the host port, or null for one the ledger picks; a run's first port
+ * @param containerPort     the port inside the workload; 0 while {@code containerVariable} names it; a run's first port
+ * @param protocol          {@code tcp} or {@code udp}
+ * @param loopback          whether only this host may reach it, instead of the whole world
  * @param containerVariable the variable whose answer is the container port, null for a number
  * @param lastPort          the last port of a run, null for one port
+ * @param from              who it lets in, null for anyone who reaches its server
  * @since  0.9.0
  */
 public record PublishedPort(@NonNull String name, @Nullable Integer hostPort, int containerPort,
                             @NonNull String protocol, boolean loopback, @Nullable String containerVariable,
-                            @Nullable Integer lastPort) {
+                            @Nullable Integer lastPort, @Nullable PortFrom from) {
 
     /** A port inside the workload given as a number. */
     public PublishedPort(@NonNull String name, @Nullable Integer hostPort, int containerPort,
                          @NonNull String protocol, boolean loopback) {
-        this(name, hostPort, containerPort, protocol, loopback, null, null);
+        this(name, hostPort, containerPort, protocol, loopback, null, null, null);
     }
 
     /** One port, its container part a number or a variable. */
     public PublishedPort(@NonNull String name, @Nullable Integer hostPort, int containerPort,
                          @NonNull String protocol, boolean loopback, @Nullable String containerVariable) {
-        this(name, hostPort, containerPort, protocol, loopback, containerVariable, null);
+        this(name, hostPort, containerPort, protocol, loopback, containerVariable, null, null);
+    }
+
+    /** A port or a run anyone who reaches its server may reach. */
+    public PublishedPort(@NonNull String name, @Nullable Integer hostPort, int containerPort,
+                         @NonNull String protocol, boolean loopback, @Nullable String containerVariable,
+                         @Nullable Integer lastPort) {
+        this(name, hostPort, containerPort, protocol, loopback, containerVariable, lastPort, null);
     }
 
     /** The most ports one run may hold (see the class note for the measurement behind it). */
@@ -107,6 +124,22 @@ public record PublishedPort(@NonNull String name, @Nullable Integer hostPort, in
      */
     public static @NonNull PublishedPort parse(@NonNull String name, @NonNull String spec) {
         String text = spec.trim();
+        int fromAt = text.indexOf(PortFrom.SEPARATOR.trim());
+        PortFrom from = null;
+        if (fromAt >= 0) {
+            from = PortFrom.parse(MAP.path(), name, text.substring(fromAt + PortFrom.SEPARATOR.trim().length()));
+            text = text.substring(0, fromAt).trim();
+        }
+        PublishedPort port = parsePort(name, spec, text);
+        if (from != null && port.loopback) {
+            throw Violations.ofField(MAP.path(), spec, HohenheimMicrocopy.VIOLATIONS.of("port_from_loopback")
+                .withArg("name", name));
+        }
+        return from == null ? port : port.withFrom(from);
+    }
+
+    /** @return the entry Docker's own spelling, {@code text}, describes */
+    private static @NonNull PublishedPort parsePort(@NonNull String name, @NonNull String spec, @NonNull String text) {
         String protocol = TCP;
         int slash = text.indexOf('/');
         if (slash >= 0) {
@@ -250,12 +283,13 @@ public record PublishedPort(@NonNull String name, @Nullable Integer hostPort, in
         return PortPurpose.forName(this.name);
     }
 
-    /** @return Docker's spelling of this entry, the value stored under its name */
+    /** @return the value stored under its name: Docker's spelling, then whom it lets in when not anyone */
     public @NonNull String spec() {
         String host = this.hostPort == null ? null : this.lastPort != null ? this.hostPort + "-" + this.lastPort
             : String.valueOf(this.hostPort);
         String published = (host == null ? "" : host + ":") + this.containerText() + "/" + this.protocol;
-        return this.loopback ? LOOPBACK + ":" + (host == null ? ":" : "") + published : published;
+        String docker = this.loopback ? LOOPBACK + ":" + (host == null ? ":" : "") + published : published;
+        return this.from == null ? docker : docker + PortFrom.SEPARATOR + this.from.spec();
     }
 
     /** @return this entry published on {@code port} of its host; a run keeps its own numbers */
@@ -264,7 +298,7 @@ public record PublishedPort(@NonNull String name, @Nullable Integer hostPort, in
             return this;
         }
         return new PublishedPort(this.name, port, this.containerPort, this.protocol, this.loopback,
-            this.containerVariable, null);
+            this.containerVariable, null, this.from);
     }
 
     /** @return this entry on a host port the ledger picks when its deploy claims it; a run keeps its own numbers */
@@ -273,7 +307,13 @@ public record PublishedPort(@NonNull String name, @Nullable Integer hostPort, in
             return this;
         }
         return new PublishedPort(this.name, null, this.containerPort, this.protocol, this.loopback,
-            this.containerVariable, null);
+            this.containerVariable, null, this.from);
+    }
+
+    /** @return this entry letting in {@code who}, null for anyone who reaches its server */
+    public @NonNull PublishedPort withFrom(@Nullable PortFrom who) {
+        return new PublishedPort(this.name, this.hostPort, this.containerPort, this.protocol, this.loopback,
+            this.containerVariable, this.lastPort, who);
     }
 
     /** @return the settings map value for these entries, keyed by name */
@@ -293,7 +333,8 @@ public record PublishedPort(@NonNull String name, @Nullable Integer hostPort, in
                 .member("protocol", List.of(TCP, UDP), HohenheimMicrocopy.HELP.of("port_entry_protocol"))
                 .member("host_port", JsonSchemaType.INTEGER, HohenheimMicrocopy.HELP.of("port_entry_host"))
                 .member("loopback", JsonSchemaType.BOOLEAN, HohenheimMicrocopy.HELP.of("port_entry_loopback"))
-                .member("last_port", JsonSchemaType.INTEGER, HohenheimMicrocopy.HELP.of("port_entry_last")),
+                .member("last_port", JsonSchemaType.INTEGER, HohenheimMicrocopy.HELP.of("port_entry_last"))
+                .member("from", JsonSchemaType.STRING, HohenheimMicrocopy.HELP.of("port_entry_from")),
             values -> {
                 String host = PortMap.wholeNumber(values.get("host_port"));
                 String last = PortMap.wholeNumber(values.get("last_port"));
@@ -313,7 +354,9 @@ public record PublishedPort(@NonNull String name, @Nullable Integer hostPort, in
                 String protocol = values.get("protocol") == null ? TCP : String.valueOf(values.get("protocol"));
                 String published = (host == null ? "" : host + ":") + container + "/" + protocol;
                 boolean loopback = Boolean.TRUE.equals(values.get("loopback"));
-                return loopback ? LOOPBACK + ":" + (host == null ? ":" : "") + published : published;
+                String docker = loopback ? LOOPBACK + ":" + (host == null ? ":" : "") + published : published;
+                return values.get("from") instanceof String who && !who.isBlank()
+                    ? docker + PortFrom.SEPARATOR + who.strip() : docker;
             });
     }
 

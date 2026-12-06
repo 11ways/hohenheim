@@ -1071,6 +1071,25 @@ public final class IncusInstanceRuntime
 
     // -- GuestAddressSupport --------------------------------------------------
 
+    @Override
+    public @Nullable MainCard mainCard(@NonNull String handle) throws IOException {
+        Map<String, Object> definition = this.incus.instance(handle);
+        Map<String, Object> config = new LinkedHashMap<>();
+        Map<String, Object> devices = new LinkedHashMap<>();
+        if (definition.get("expanded_config") instanceof Map<?, ?> map) {
+            map.forEach((key, value) -> config.put(String.valueOf(key), value));
+        }
+        if (definition.get("expanded_devices") instanceof Map<?, ?> map) {
+            map.forEach((key, value) -> devices.put(String.valueOf(key), value));
+        }
+        if (!(devices.get(IncusNetworkPolicy.NIC) instanceof Map<?, ?> nic)) {
+            return null;
+        }
+        return new MainCard(IncusDefinitions.heldMacAddress(config, devices),
+            nic.get(IncusLanParent.NICTYPE_KEY) instanceof String type ? type : null,
+            nic.get(IncusLanParent.PARENT_KEY) instanceof String parent ? parent : null);
+    }
+
     /**
      * The guest's interfaces out of the daemon's instance state, each with the network its NIC device names.
      *

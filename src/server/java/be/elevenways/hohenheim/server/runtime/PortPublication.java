@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.runtime;
 
+import be.elevenways.hohenheim.ports.PortFrom;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -29,6 +30,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * @param lastPort          the last port of a run, null for one port
  * @param name              the name of the published port in the owner's settings it was declared as, null for a
  *                          publication no named port declares; its host port's claim records it
+ * @param from              who it lets in, null for anyone who reaches its host (PortReach filters the rest)
  */
 public record PortPublication(int containerPort,
                               @NonNull String protocol,
@@ -36,7 +38,8 @@ public record PortPublication(int containerPort,
                               @Nullable Integer declaredHostPort,
                               @Nullable Integer preallocatedPort,
                               @Nullable Integer lastPort,
-                              @Nullable String name) {
+                              @Nullable String name,
+                              @Nullable PortFrom from) {
 
     public static final String TCP = "tcp";
     public static final String UDP = "udp";
@@ -44,14 +47,14 @@ public record PortPublication(int containerPort,
     /** One port. */
     public PortPublication(int containerPort, @NonNull String protocol, boolean publicExposure,
                            @Nullable Integer declaredHostPort, @Nullable Integer preallocatedPort) {
-        this(containerPort, protocol, publicExposure, declaredHostPort, preallocatedPort, null, null);
+        this(containerPort, protocol, publicExposure, declaredHostPort, preallocatedPort, null, null, null);
     }
 
     /** A port or a run no named port declares. */
     public PortPublication(int containerPort, @NonNull String protocol, boolean publicExposure,
                            @Nullable Integer declaredHostPort, @Nullable Integer preallocatedPort,
                            @Nullable Integer lastPort) {
-        this(containerPort, protocol, publicExposure, declaredHostPort, preallocatedPort, lastPort, null);
+        this(containerPort, protocol, publicExposure, declaredHostPort, preallocatedPort, lastPort, null, null);
     }
 
     /**
@@ -69,7 +72,7 @@ public record PortPublication(int containerPort,
      */
     public static @NonNull PortPublication claimOf(@NonNull PublishedPort declared) {
         return new PortPublication(declared.containerPort(), UDP.equals(declared.protocol()) ? UDP : TCP,
-            !declared.loopback(), declared.hostPort(), null, declared.lastPort(), declared.name());
+            !declared.loopback(), declared.hostPort(), null, declared.lastPort(), declared.name(), declared.from());
     }
 
     /** Whether this publication's host port must be claimed BEFORE the container exists. */
@@ -95,6 +98,6 @@ public record PortPublication(int containerPort,
     /** A copy carrying the host port the pre-allocation step claimed. */
     public @NonNull PortPublication withPreallocatedPort(int hostPort) {
         return new PortPublication(this.containerPort, this.protocol, this.publicExposure,
-            this.declaredHostPort, hostPort, this.lastPort, this.name);
+            this.declaredHostPort, hostPort, this.lastPort, this.name, this.from);
     }
 }

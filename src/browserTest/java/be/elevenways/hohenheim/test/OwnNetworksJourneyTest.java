@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.test;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.instance.GuestNetworkMode;
 import be.elevenways.hohenheim.model.DnsRecordModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.HostModel;
@@ -11,8 +12,12 @@ import be.elevenways.hohenheim.model.NetworkMemberModel;
 import be.elevenways.hohenheim.model.NetworkModel;
 import be.elevenways.hohenheim.model.VpnConnectionModel;
 import be.elevenways.hohenheim.network.NetworkWayOut;
+import be.elevenways.hohenheim.ports.ListedPort;
+import be.elevenways.hohenheim.ports.PortLedger;
+import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
+import be.elevenways.hohenheim.server.incus.IncusNetworkPolicy;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.InstanceMigrations;
 import be.elevenways.hohenheim.server.instance.InstanceService;
@@ -28,6 +33,7 @@ import be.elevenways.hohenheim.server.vpn.VpnWayIns;
 import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.instance.FakeIncusSocket;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
@@ -67,9 +73,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * A network of one's own through the real MCP endpoint and the panel, its machine played by a recording applier: an
  * operator makes one on an Incus server in a block nothing on the machine uses, adds apps to it at fixed addresses
  * under names in the inside-only zone, gives it a way out through one of them, reads it by tool, on the server's
- * overview, on its own page and on an app's Network tab, adds an app through the page's dialog, and takes it down
- * again, every refusal said in words before anything changes and every removed app taken off at once. Each screen of
- * board FO154 it walks is saved under build/own-networks/ to compare with the board.
+ * overview, on its own page and on an app's Network tab, adds an app through the page's dialog, lets sources reach a
+ * hidden app's ports and a local-network guest's listed ports through the Allow dialog, reads the guest's address
+ * from its server, holds the private names under a real zone, and takes it down again,
+ * every refusal said in words before anything changes and every removed app taken off at once. Each screen of board
+ * FO154 it walks is saved under build/own-networks/ to compare with the board; that an allowed source reaches the
+ * port and another is refused is IncusPublishedPortsLiveTest's and DockerPortRunLiveTest's proof on Daystrom.
  *
  * AIDEV-NOTE: the applier stands in for the bridge, the Docker network, the nft chains and the route: that the apps
  * reach each other by name and address, that None and a stopped gateway fail closed, that an app outside cannot
@@ -526,6 +535,209 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                 assertThat(VpnWayIns.awaitIdle(Duration.ofSeconds(20))).as("step 7g: settled").isTrue();
             }
 
+            // 7h. Screen 7: a Docker app hidden behind its server says so, and how it leaves. Allow something to
+            //     reach it is one dialog naming the app: the four Who cards and the line that the server passes them
+            //     on; a run of UDP ports for anyone says what it becomes and that the run keeps its numbers. Allowed,
+            //     the run is a line of its ports at the same ports of the server, under a lead saying they pass
+            //     unread.
+            int door = workload(cleanUp, "door-" + tag, "hohenheim:docker_container", HostModel.localHostId(),
+                Map.of("image", "alpine", "tag", "3.22"));
+            String doorName = InstanceModel.nameOf(Objects.requireNonNull(Models.get(InstanceModel.class)
+                .findById(door)));
+            String localName = HostModel.nameOf(HostModel.localHostId());
+            navigateToApp(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.INSTANCES, door,
+                HohenheimSlugs.Tab.NETWORK).toUrl());
+            waitForHydration();
+            assertContainsText("[data-hh-app-way-out]", "No network. It is hidden behind " + localName
+                + ", and its way out is its own: through " + localName + " to the internet, and nothing else.",
+                "step 7h: how it is reached and leaves");
+            click("[data-hh-app-reach-allow] pl-button");
+            page.waitForSelector(DIALOG + " pl-choice-group[name='who']");
+            assertContainsText(DIALOG + " pl-alert-dialog-title", "Allow something to reach it", "step 7h: the dialog");
+            assertContainsText(DIALOG + " pl-alert-dialog-description", doorName, "step 7h: names the app");
+            assertThat(page.locator(DIALOG).textContent()).as("step 7h: the four cards and the line under them")
+                .contains("Anyone").contains("Whoever reaches " + localName + ".")
+                .contains("The local network").contains("Every computer on " + localName + "'s own network.")
+                .contains("These addresses").contains("One address or a range.")
+                .contains("An app").contains("One other app on " + localName + ".")
+                .contains(doorName + " is not on the local network, so they connect to " + localName
+                    + ", which passes them on.");
+            page.click(DIALOG + " pl-choice-group[name='who'] pl-choice-card[data-value='anyone'] button");
+            page.locator(DIALOG + " pl-input[name='port'] input").fill("61100-61109");
+            chooseOptionOf(DIALOG + " pl-select[name='protocol']", "udp");
+            String runSaid = "Anyone may reach " + doorName + " on ports 61100 to 61109 (UDP), at the same ports of "
+                + localName + ".";
+            page.waitForCondition(() -> page.locator(DIALOG + " [data-cms-action-input-summary]").textContent()
+                .contains(runSaid));
+            assertThat(page.locator(DIALOG + " [data-cms-action-input-summary]").textContent())
+                .as("step 7h: the run keeps its numbers").contains("A run of ports keeps its numbers: these 10 ports"
+                    + " of " + localName + " are set aside for this app.");
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("7-allow-a-run.png")));
+            waitForNavigationEnded(() -> click(OK));
+            waitForHidden(DIALOG);
+            String runLine = "[data-hh-app-reaching-line='port:port_61100_61109']";
+            page.waitForSelector(runLine);
+            assertThat(page.locator(runLine).textContent()).as("step 7h: the run's line").contains("Anyone")
+                .contains("61100 to 61109, UDP").contains(localName + ":61100 to 61109").contains("Remove");
+            assertContainsText("[data-hh-app-reach-unread]", "Hohenheim passes these on unread: the app answers them"
+                + " itself.", "step 7h: the lead");
+            assertContainsText("[data-hh-app-reaching-lines]", "Its ports", "step 7h: the column of a run");
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("7-its-own-ports.png"))
+                .setFullPage(true));
+
+            // 7i. Screen 4: the addresses card asks for them, and the port's line is published for them alone at a
+            //     port the server picks; its Remove takes the port off again, the run untouched.
+            click("[data-hh-app-reach-allow] pl-button");
+            page.waitForSelector(DIALOG + " pl-choice-group[name='who']");
+            page.click(DIALOG + " pl-choice-group[name='who'] pl-choice-card[data-value='addresses'] button");
+            page.locator(DIALOG + " pl-input[name='addresses'] input").fill("203.0.113.9/24");
+            // The dialog reads its sentence when a field is left, as a person moves on from it.
+            page.locator(DIALOG + " pl-input[name='port'] input").fill("9000");
+            page.locator(DIALOG + " pl-input[name='port'] input").press("Tab");
+            String said = "The address 203.0.113.0/24 may reach " + doorName + " on port 9000, at a free port of "
+                + localName + " that Hohenheim picks.";
+            page.waitForCondition(() -> page.locator(DIALOG + " [data-cms-action-input-summary]").textContent()
+                .contains("may reach"));
+            assertThat(page.locator(DIALOG + " [data-cms-action-input-summary]").textContent())
+                .as("step 7i: what it lets in").contains(said);
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("4-allow.png")));
+            waitForNavigationEnded(() -> click(OK));
+            waitForHidden(DIALOG);
+            String addressLine = "[data-hh-app-reaching-line='port:port_9000']";
+            page.waitForSelector(addressLine);
+            Map<String, Object> published = InstanceModel.settingsOf(Objects.requireNonNull(
+                Models.get(InstanceModel.class).findById(door)));
+            String stored = String.valueOf(((Map<?, ?>) published.get(PublishedPort.FIELD)).get("port_9000"));
+            assertThat(stored).as("step 7i: published for those addresses alone")
+                .endsWith(":9000/tcp from 203.0.113.0/24");
+            String picked = stored.substring(0, stored.indexOf(':'));
+            assertThat(page.locator(addressLine).textContent()).as("step 7i: its line")
+                .contains("The address 203.0.113.0/24").contains("9000").contains(localName + ":" + picked);
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("4-network-tab.png"))
+                .setFullPage(true));
+            click(addressLine + " pl-button");
+            page.waitForSelector("pl-toast, .pl-toast");
+            waitForHidden(addressLine);
+            assertThat(((Map<?, ?>) InstanceModel.settingsOf(Objects.requireNonNull(Models.get(InstanceModel.class)
+                    .findById(door))).get(PublishedPort.FIELD)).keySet().stream().map(String::valueOf).toList())
+                .as("step 7i: removed, the run kept").containsExactly("port_61100_61109");
+
+            // 7j. Screen 4, a guest on the local network: connected to it, leaving by it, its list switched by one
+            //     line; its Allow offers three cards (no app reaches it by a link) and lists the port at its own
+            //     address; the switch turns only what is listed on.
+            Map<String, Object> lanSettings = new LinkedHashMap<>(Map.of("image", "alpine/3.22"));
+            lanSettings.put(GuestNetworkMode.SETTING, GuestNetworkMode.LOCAL_NETWORK.token());
+            int guest = workload(cleanUp, "lan-" + tag, "hohenheim:system_container", incus, lanSettings);
+            String guestName = InstanceModel.nameOf(Objects.requireNonNull(Models.get(InstanceModel.class)
+                .findById(guest)));
+            navigateToApp(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.INSTANCES, guest,
+                HohenheimSlugs.Tab.NETWORK).toUrl());
+            waitForHydration();
+            assertContainsText("[data-hh-app-connected-line='local_network']", "The local network",
+                "step 7j: connected to it");
+            assertContainsText("[data-hh-app-way-out]", "Its way out is the local network's.", "step 7j: leaves by it");
+            assertContainsText("[data-hh-app-only-listed]", "Only what is listed here. Switched off, everything on the"
+                + " local network reaches it on every port.", "step 7j: the switch's line");
+            click("[data-hh-app-reach-allow] pl-button");
+            page.waitForSelector(DIALOG + " pl-choice-group[name='who']");
+            assertThat(page.locator(DIALOG + " pl-choice-group[name='who'] pl-choice-card").count())
+                .as("step 7j: three cards").isEqualTo(3);
+            page.locator(DIALOG + " pl-input[name='port'] input").fill("22");
+            page.locator(DIALOG + " pl-input[name='port'] input").press("Tab");
+            page.waitForCondition(() -> page.locator(DIALOG + " [data-cms-action-input-summary]").textContent()
+                .contains("The local network may reach " + guestName + " on port 22, at its own address on the local"
+                    + " network."));
+            waitForNavigationEnded(() -> click(OK));
+            waitForHidden(DIALOG);
+            String listedLine = "[data-hh-app-reaching-line='listed:port_22']";
+            page.waitForSelector(listedLine);
+            assertThat(page.locator(listedLine).textContent()).as("step 7j: its line").contains("The local network")
+                .contains("22").contains("Its own address").contains("Remove");
+            click("[data-hh-app-only-listed] pl-switch");
+            page.waitForSelector("pl-toast, .pl-toast");
+            page.waitForSelector("[data-hh-app-only-listed][data-on]");
+            assertThat(ListedPort.onlyListed(InstanceModel.settingsOf(Objects.requireNonNull(
+                Models.get(InstanceModel.class).findById(guest))))).as("step 7j: only what is listed").isTrue();
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("4-local-network-tab.png"))
+                .setFullPage(true));
+
+            // 7k. Screen 4 once its address is read: its server's daemon (a fake Incus on a socket) reports the guest
+            //     running at 10.47.1.99 on its local-network card, so the connected line names the address and the
+            //     listed port's line reads it in place of "Its own address".
+            try (FakeIncusSocket incusDaemon = FakeIncusSocket.start()) {
+                Row incusHost = Objects.requireNonNull(Models.get(HostModel.class).findById(incus));
+                incusHost.set(HostModel.MODE, HostModel.MODE_LOCAL);
+                incusHost.set(HostModel.INCUS_URL, incusDaemon.url());
+                Models.get(HostModel.class).save(incusHost);
+                String handle = new InstanceService().resolve(guest).spec().handle();
+                incusDaemon.daemon.instances.put(handle, new LinkedHashMap<>(Map.of("expanded_devices",
+                    Map.of(IncusNetworkPolicy.NIC, Map.of("type", "nic", "nictype", "macvlan", "parent", "ens18")))));
+                incusDaemon.daemon.instanceNetworks.put(handle, Map.of(IncusNetworkPolicy.NIC, Map.of("type",
+                    "broadcast", "addresses", List.of(Map.of("family", "inet", "address", "10.47.1.99", "scope",
+                        "global")))));
+                incusDaemon.daemon.instanceStatus = "Running";
+                Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(guest))
+                    .assign(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING).updateAll();
+                navigateToApp(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.INSTANCES, guest,
+                    HohenheimSlugs.Tab.NETWORK).toUrl());
+                waitForHydration();
+                assertContainsText("[data-hh-app-connected-line='local_network']", "The local network, at 10.47.1.99",
+                    "step 7k: the address read");
+                assertThat(page.locator(listedLine).textContent()).as("step 7k: the port at that address")
+                    .contains("10.47.1.99:22").doesNotContain("Its own address");
+                page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("4-local-network-read.png"))
+                    .setFullPage(true));
+            } finally {
+                Row incusHost = Objects.requireNonNull(Models.get(HostModel.class).findById(incus));
+                incusHost.set(HostModel.MODE, null);
+                incusHost.set(HostModel.INCUS_URL, null);
+                Models.get(HostModel.class).save(incusHost);
+            }
+
+            // 7l. Screen 5: a real zone given the label holds the private names. The zones list says the private
+            //     zone is private, under that zone; the real zone's Records tab has the Private names card with its
+            //     form's Change; the private zone's own page says what it is and names each name's network. The
+            //     label taken off, the names are back under the setting's ending.
+            String realOrigin = "on" + tag.toLowerCase() + ".example";
+            cleanUp.push(() -> dropLabelledZone(realOrigin));
+            McpHttpSession.Answer labelled = admin.call("domain_set", Map.of("origin", realOrigin,
+                "private_names", "vpn"));
+            assertThat(labelled.error()).as("step 7l: " + labelled.text()).isFalse();
+            String ending = "vpn." + realOrigin;
+            Row real = Objects.requireNonNull(Models.get(DnsZoneModel.class).findByOrigin(realOrigin), "step 7l");
+            Row inside = Objects.requireNonNull(Models.get(DnsZoneModel.class).findByOrigin(ending),
+                "step 7l: the private zone under it");
+            navigateToApp(CmsRoutes.list(HohenheimSlugs.ADMIN, HohenheimSlugs.DNS_ZONES).toUrl());
+            waitForHydration();
+            assertThat(page.locator("body").textContent()).as("step 7l: the zones list")
+                .contains("Private, under " + realOrigin);
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("5-zones.png")).setFullPage(true));
+            navigateToApp(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.DNS_ZONES, real.get(DnsZoneModel.ID),
+                HohenheimSlugs.Tab.RECORDS).toUrl());
+            waitForHydration();
+            assertContainsText("[data-hh-private-names-line]", "They live under " + ending, "step 7l: the card");
+            assertThat(page.locator("[data-hh-private-names-change]").getAttribute("href"))
+                .as("step 7l: Change opens the zone's form")
+                .isEqualTo(CmsRoutes.detail(HohenheimSlugs.ADMIN, HohenheimSlugs.DNS_ZONES, real.get(DnsZoneModel.ID))
+                    .toUrl());
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("5-real-zone.png")).setFullPage(true));
+            navigateToApp(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.DNS_ZONES,
+                inside.get(DnsZoneModel.ID), HohenheimSlugs.Tab.RECORDS).toUrl());
+            waitForHydration();
+            assertContainsText("[data-hh-private-zone-lead]", "Hohenheim makes these names itself. They are answered"
+                + " on your networks and to devices of the VPN, never to the world.", "step 7l: the private zone");
+            String webRow = "[data-hh-private-zone-name='web." + name + "." + ending + "']";
+            assertThat(page.locator(webRow).textContent()).as("step 7l: a name and its address").contains(webAddress);
+            assertThat(page.locator(webRow + " a").textContent().trim()).as("step 7l: it belongs to the network")
+                .isEqualTo(name);
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("5-private-zone.png"))
+                .setFullPage(true));
+            dropLabelledZone(realOrigin);
+            zone = Objects.requireNonNull(Models.get(DnsZoneModel.class).findByOrigin(OwnNetworks.ending()),
+                "step 7l: the setting's ending again");
+            assertThat(records(zone, name)).as("step 7l: the names back under it")
+                .containsEntry("web." + name, webAddress);
+
             // 8. A network holding apps is not deleted; once its way out is its own again and its apps are off, it
             //    goes, its names and its machine's parts with it.
             assertRefused(admin.call("delete", Map.of("code", networkCode)), "step 8: apps on it",
@@ -550,6 +762,21 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             OwnNetworks.overrideForTest(null);
             local.restore();
         }
+    }
+
+    /** Takes the label off a real zone, so the private names go back under the setting's ending, and removes it. */
+    private static void dropLabelledZone(@NonNull String origin) {
+        Row real = Models.get(DnsZoneModel.class).findByOrigin(origin);
+        if (real == null) {
+            return;
+        }
+        for (Row record : Models.get(DnsRecordModel.class).find()
+                .where(DnsRecordModel.ZONE_ID.eq(real.get(DnsZoneModel.ID))).all()) {
+            HardDeletes.byId(Models.get(DnsRecordModel.class), record.get(DnsRecordModel.ID));
+        }
+        real.set(DnsZoneModel.PRIVATE_NAMES, null);
+        Models.get(DnsZoneModel.class).save(real);
+        HardDeletes.byId(Models.get(DnsZoneModel.class), real.get(DnsZoneModel.ID));
     }
 
     /** @return the inside zone's names of one network, each to its address */
@@ -638,6 +865,23 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             this.destroyed.add(instanceId);
             InstanceRowCleanup.delete(instanceId);
         }
+    }
+
+    /** @return a workload of {@code kind} on {@code server}, never deployed, removed at the end with its claims */
+    private static int workload(Deque<Runnable> cleanUp, String name, String kind, int server,
+                                Map<String, Object> settings) {
+        Row row = Models.get(InstanceModel.class).createEmptyRow();
+        row.set(InstanceModel.NAME, PREFIX + name);
+        row.set(InstanceModel.KIND, kind);
+        row.set(InstanceModel.HOST_ID, server);
+        row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(settings));
+        Models.get(InstanceModel.class).save(row);
+        int id = row.get(InstanceModel.ID);
+        cleanUp.push(() -> {
+            PortLedger.releaseOwnerFully(InstanceModel.MODEL_ID, id);
+            HardDeletes.byId(Models.get(InstanceModel.class), id);
+        });
+        return id;
     }
 
     private static void assertRefused(McpHttpSession.Answer answer, String step, String words) {

@@ -15,7 +15,9 @@ import be.elevenways.hohenheim.server.database.DatabaseServerMoves;
 import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.hohenheim.server.game.GameDomains;
 import be.elevenways.hohenheim.server.instance.InstanceService.Resolved;
+import be.elevenways.hohenheim.server.network.OwnNetworkMachine;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
+import be.elevenways.hohenheim.server.network.PortReach;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.DeviceAttachSupport;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
@@ -548,6 +550,13 @@ public final class InstanceMigrations {
             // the destination's container is a new one with no output of its own (S1, F52). Best effort: a write that
             // fails is said in the move's run and the move goes on (S2).
             outputNotKept = InstanceConsoles.keepReplacedOutput(resolved, instanceId);
+            // Who may reach its ports goes from the source's machine before its copy does: a chain left there would
+            // filter the next holder of the port. A move within one machine keeps the chain its import wrote.
+            if (!OwnNetworkMachine.sameMachine(Objects.requireNonNull(Models.get(HostModel.class)
+                    .findById(resolved.serverId())), Objects.requireNonNull(Models.get(HostModel.class)
+                    .findById(targetServerId)))) {
+                PortReach.remove(instanceId, resolved.serverId());
+            }
             resolved.runtime().destroy(handle);
             if (resolved.liveStatus().state() != ContainerState.ABSENT) {
                 throw new IOException("Source copy of '" + handle + "' still exists on '"

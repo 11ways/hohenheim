@@ -97,13 +97,18 @@ public record OwnNetworkMachine(@NonNull String key, @NonNull List<Row> rows) {
         throw new IOException("no server on " + this.key + " declares an ssh lane, so its kernel cannot be reached");
     }
 
+    /** @return whether Hohenheim reaches the machine's kernel: a row declares its shell, or it is the controller's */
+    public boolean kernelReachable() {
+        return this.shellRow() != null || LOCAL.equals(this.key);
+    }
+
     /**
      * @return the applier for the machine's own kernel
      * @throws IOException when no row declares a shell on a machine that is not the controller's
      */
     public @NonNull WorkloadNetworkPolicy policy() throws IOException {
         Row lane = this.shellRow();
-        if (lane == null && !LOCAL.equals(this.key)) {
+        if (!this.kernelReachable()) {
             throw new IOException("no server on " + this.key
                 + " declares an ssh lane, so its kernel cannot be reached");
         }

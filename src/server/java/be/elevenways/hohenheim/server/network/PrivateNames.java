@@ -2,16 +2,19 @@ package be.elevenways.hohenheim.server.network;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.dns.PrivateNamesView;
 import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.DnsPeerModel;
 import be.elevenways.hohenheim.model.DnsRecordModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
+import be.elevenways.hohenheim.model.NetworkModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.dns.DnsNames;
 import be.elevenways.hohenheim.server.dns.DnsRecordCodec;
 import be.elevenways.hohenheim.server.dns.DnsValueException;
 import be.elevenways.hohenheim.server.dns.DnsZonePeers;
 import be.elevenways.hohenheim.server.dns.DnsZoneStore;
+import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
 import be.elevenways.hohenheim.server.tls.CertificateCoverage;
 import be.elevenways.hohenheim.server.vpn.VpnDeviceNames;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -27,9 +30,14 @@ import org.xbill.DNS.Name;
 import org.xbill.DNS.TextParseException;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.function.IntFunction;
 
 /**
  * THE home of where the private names live: the ending (a label under a real zone of this server, design
@@ -111,35 +119,90 @@ public final class PrivateNames {
     }
 
     /**
-     * @return the lines a zone's page says of the private names: where they live (still answering while the zone is
-     *         off) and how many certificates a change of the label stops renewing, or that a private zone lives under
-     *         its real zone
+     * @return the words the zones list gives a private zone where the others give their delegation: "Private, under
+     *         11ways.be", or "Private" alone while no real zone carries the label of its ending
      */
-    public static @NonNull List<Microcopy> linesOf(@NonNull Row zone) {
-        if (Boolean.TRUE.equals(zone.get(DnsZoneModel.INSIDE_ONLY))) {
-            Row real = realZone();
-            return List.of(real == null || !ending().equals(zone.get(DnsZoneModel.ORIGIN))
-                ? HohenheimMicrocopy.DNS_ZONE.of("private_zone_line")
-                : HohenheimMicrocopy.DNS_ZONE.of("private_zone_under").withArg("zone",
-                    String.valueOf((Object) real.get(DnsZoneModel.ORIGIN))));
-        }
+    public static @NonNull Microcopy listWords(@NonNull Row insideZone) {
+        Row real = realZone();
+        return real == null || !ending().equals(insideZone.get(DnsZoneModel.ORIGIN))
+            ? HohenheimMicrocopy.DNS_ZONE.of("private_zone_alone")
+            : HohenheimMicrocopy.DNS_ZONE.of("private_zone_under").withArg("zone",
+                String.valueOf((Object) real.get(DnsZoneModel.ORIGIN)));
+    }
+
+    /**
+     * @param changeHref the zone's own form, null where the reader may not change it
+     * @return what the real zone's page says of the private names living under it: where (still answering while the
+     *         zone is off), how many certificates a change of the label stops renewing, an outside copy answering
+     *         them; null for a zone carrying no label, a copy and a private zone
+     */
+    public static @Nullable PrivateNamesView viewOf(@NonNull Row zone, @Nullable String changeHref) {
         String ending = DnsZoneModel.privateEndingOf(zone);
-        if (ending == null || isCopy(zone)) {
-            return List.of();
+        if (ending == null || isCopy(zone) || Boolean.TRUE.equals(zone.get(DnsZoneModel.INSIDE_ONLY))) {
+            return null;
         }
-        List<Microcopy> lines = new ArrayList<>();
-        lines.add(HohenheimMicrocopy.DNS_ZONE.of(Boolean.FALSE.equals(zone.get(DnsZoneModel.ENABLED))
-            ? "private_names_line_off" : "private_names_line").withArg("ending", ending));
+        Microcopy lives = HohenheimMicrocopy.DNS_ZONE.of(Boolean.FALSE.equals(zone.get(DnsZoneModel.ENABLED))
+            ? "private_names_line_off" : "private_names_line").withArg("ending", ending);
+        List<Microcopy> notes = new ArrayList<>();
         int certificates = certificatesUnder(ending).size();
         if (certificates > 0) {
-            lines.add(HohenheimMicrocopy.DNS_ZONE.of("private_names_certificates")
+            notes.add(HohenheimMicrocopy.DNS_ZONE.of("private_names_certificates")
                 .withArg("certificates", certificates));
         }
         if (!Boolean.TRUE.equals(zone.get(DnsZoneModel.DNSSEC_ENABLED)) && copiedOutside(zone)
                 && wildcardOver(zone, ending)) {
-            lines.add(HohenheimMicrocopy.DNS_ZONE.of("private_names_outside_copy").withArg("ending", ending));
+            notes.add(HohenheimMicrocopy.DNS_ZONE.of("private_names_outside_copy").withArg("ending", ending));
         }
-        return lines;
+        return new PrivateNamesView(lives, List.copyOf(notes), changeHref);
+    }
+
+    /**
+     * @param records   rows of one private zone
+     * @param networkAt the page of a network by its id
+     * @param vpnPage   the VPN connection's page
+     * @return each row as its whole name, its address and what made it: its network, or the VPN for a device's name;
+     *         the networks read in one query, whatever the rows
+     */
+    public static @NonNull List<PrivateNamesView.Name> namesOf(@NonNull List<Row> records, @NonNull String origin,
+                                                               @NonNull IntFunction<String> networkAt,
+                                                               @NonNull String vpnPage) {
+        Set<Integer> networkIds = new HashSet<>();
+        for (Row record : records) {
+            if (madeByNetwork(record)) {
+                networkIds.add(record.get(DnsRecordModel.GENERATED_FOR_ID));
+            }
+        }
+        Map<Integer, String> networkNames = new HashMap<>();
+        if (!networkIds.isEmpty()) {
+            for (Row network : Models.get(NetworkModel.class).find()
+                    .where(NetworkModel.ID.in(List.copyOf(networkIds))).all()) {
+                networkNames.put(network.get(NetworkModel.ID), String.valueOf((Object) network.get(NetworkModel.NAME)));
+            }
+        }
+        List<PrivateNamesView.Name> names = new ArrayList<>();
+        for (Row record : records) {
+            String name = Objects.requireNonNullElse(record.get(DnsRecordModel.NAME), "@");
+            String whole = "@".equals(name) ? origin : name + "." + origin;
+            String address = Objects.requireNonNullElse(record.get(DnsRecordModel.VALUE), "");
+            Integer networkId = record.get(DnsRecordModel.GENERATED_FOR_ID);
+            String network = madeByNetwork(record) ? networkNames.get(networkId) : null;
+            if (network != null) {
+                names.add(new PrivateNamesView.Name(whole, address, Microcopy.literal(network),
+                    networkAt.apply(networkId)));
+            } else if (GeneratedDnsRecords.SOURCE_VPN_DEVICE.equals(record.get(DnsRecordModel.GENERATED_BY))) {
+                names.add(new PrivateNamesView.Name(whole, address,
+                    HohenheimMicrocopy.DNS_ZONE.of("private_zone_the_vpn"), vpnPage));
+            } else {
+                names.add(new PrivateNamesView.Name(whole, address, null, ""));
+            }
+        }
+        return names;
+    }
+
+    private static boolean madeByNetwork(@NonNull Row record) {
+        return GeneratedDnsRecords.SOURCE_OWN_NETWORK.equals(record.get(DnsRecordModel.GENERATED_BY))
+            && NetworkModel.MODEL_ID.toString().equals(record.get(DnsRecordModel.GENERATED_FOR_MODEL))
+            && record.get(DnsRecordModel.GENERATED_FOR_ID) != null;
     }
 
     /** @return whether a nameserver that is no Hohenheim keeps a copy of the zone: no rule of ours reaches it */

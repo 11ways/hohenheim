@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.instance;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.ports.ListedPort;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.edit.submit.SubmittedValueCoercion;
@@ -165,6 +166,24 @@ public final class InstanceKindFields {
         return StringMapField.builder(PublishedPort.FIELD)
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("published_ports")).help(help)
             .entries(PublishedPort.entries()).build();
+    }
+
+    /**
+     * Whether only what {@link #listedPorts} lists reaches a workload on the local network; off, everything on that
+     * network reaches every port of it.
+     */
+    public static @NonNull BooleanField onlyListed() {
+        return BooleanField.builder(ListedPort.ONLY_LISTED)
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of(ListedPort.ONLY_LISTED))
+            .help(HohenheimMicrocopy.HELP.of(ListedPort.ONLY_LISTED)).build();
+    }
+
+    /** What may reach a workload on the local network while {@link #onlyListed} is on, by name. */
+    public static @NonNull StringMapField listedPorts() {
+        return StringMapField.builder(ListedPort.FIELD)
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of(ListedPort.FIELD))
+            .help(HohenheimMicrocopy.HELP.of(ListedPort.FIELD))
+            .entries(ListedPort.entries()).build();
     }
 
     /** The SRV service a game address publishes for the game port, such as {@code minecraft}. */

@@ -1,7 +1,10 @@
 {#- Records tab on a DNS zone. The rows, their page window, their search, cells and row
     actions are the record RESOURCE's own (its listPage, rendered through the framework's
     shared row partial), so this page adds exactly what a generated list cannot know: the
-    zone scope and the zone quick add adds into. -#}
+    zone scope and the zone quick add adds into. Board FO154 screen 5: a real zone carrying
+    the private names' label says where they live in a card with its form's Change; a
+    private zone leads with what it is and lists the same page of rows as name, address and
+    what made each (a network, the VPN). -#}
 {% declare title: String %}
 {% declare zoneId: Integer %}
 {% declare origin: String %}
@@ -21,6 +24,9 @@
 {% declare head: RecordHeadState = null %}
 {#- Dynamic DNS tokens an assistant made for this viewer's account, shown once; empty when none waits. -#}
 {% declare disclosedTokens: String = "" %}
+{% declare livingHere: PrivateNamesView = null %}
+{% declare privateZone: Boolean = false %}
+{% declare privateNames: List<PrivateNamesView.Name> = null %}
 {% extend "zenitcms:shell" var:title=title %}
 
 {% block "main" %}
@@ -28,6 +34,28 @@
     {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
     {% if disclosedTokens %}
     <pl-one-time-secret heading={% t("dyndns_disclosure_title", scope: "dns_record") %} warning={% t("dyndns_disclosure_warning", scope: "dns_record") %} value={% disclosedTokens %}></pl-one-time-secret>
+    {% /if %}
+    {% if livingHere != null %}
+    <pl-card data-hh-private-names>
+        <pl-card-header>
+            <pl-card-title>{{ t("private_names_title", scope: "dns_zone") }}</pl-card-title>
+            {% if livingHere.changeHref != null %}
+            <pl-card-header-actions>
+                <a href={% livingHere.changeHref %} data-hh-private-names-change>{{ t("private_names_change", scope: "dns_zone") }}</a>
+            </pl-card-header-actions>
+            {% /if %}
+        </pl-card-header>
+        <pl-card-content>
+            <p data-hh-private-names-line>{{ livingHere.lives }}</p>
+            <p class="text-muted">{{ t("private_names_lead", scope: "dns_zone") }}</p>
+            {% each livingHere.notes as note %}
+            <p class="text-muted" data-hh-private-names-note>{{ note }}</p>
+            {% /each %}
+        </pl-card-content>
+    </pl-card>
+    {% /if %}
+    {% if privateZone %}
+    <p class="text-muted" data-hh-private-zone-lead>{{ t("private_zone_lead", scope: "dns_zone") }}</p>
     {% /if %}
     <div class="hh-tab-tools">
         {% if searchEnabled %}
@@ -60,7 +88,27 @@
         split lane pinned over the columns scrolling under it. The card is the whole
         participation contract -- the row markup is already the shared partial. -#}
     <div class="cms-list-card" data-cms-list-card>
-    {% if table.rows %}
+    {% if table.rows and privateZone %}
+    <pl-scroll-area class="cms-table-scroll" compactOnOverflow={% true %} shareOnOverflow={% true %}>
+    <pl-table textSize="small" density="snug" data-hh-private-zone-names>
+        <pl-table-header><pl-table-row>
+            <pl-table-head columnWidth="fill">{{ t("private_zone_name", scope: "dns_zone") }}</pl-table-head>
+            <pl-table-head columnWidth="fit">{{ t("private_zone_address", scope: "dns_zone") }}</pl-table-head>
+            <pl-table-head columnWidth="fit">{{ t("private_zone_belongs_to", scope: "dns_zone") }}</pl-table-head>
+        </pl-table-row></pl-table-header>
+        <pl-table-body>
+            {% each privateNames as named %}
+            <pl-table-row attr:data-hh-private-zone-name={% named.name %}>
+                <pl-table-cell nowrap={% true %}><span class="font-mono">{{ named.name }}</span></pl-table-cell>
+                <pl-table-cell nowrap={% true %}><span class="font-mono">{{ named.address }}</span></pl-table-cell>
+                <pl-table-cell nowrap={% true %}>{% if named.belongsTo != null %}{% if named.href != "" %}<a href={% named.href %}>{{ named.belongsTo }}</a>{% else %}{{ named.belongsTo }}{% /if %}{% /if %}</pl-table-cell>
+            </pl-table-row>
+            {% /each %}
+        </pl-table-body>
+    </pl-table>
+    </pl-scroll-area>
+    <pl-pager pager={% pager %} label={% t("pagination", scope: "cms") %}></pl-pager>
+    {% elseif table.rows %}
     {#- AIDEV-NOTE: the shared row partial renders its overflow/context menu items as
         native submit buttons associated by form= -- the dropdown content is PORTALLED
         out of the table, so that association is the only way the submit (and its
