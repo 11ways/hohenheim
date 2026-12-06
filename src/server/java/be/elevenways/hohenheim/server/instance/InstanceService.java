@@ -1779,7 +1779,8 @@ public final class InstanceService {
     private static @NonNull List<String> removeNamedVolumes(@NonNull Row row,
                                                             @NonNull String serverName) {
         InstanceKindHandler handler = InstanceKinds.handlerOf(row);
-        if (handler == null) {
+        // A record whose deploys generate releases runs no container of its own: each release's delete takes its own.
+        if (handler == null || handler.releaseManaged()) {
             return List.of();
         }
         // A kind whose named volumes are its owner's (a stack service's, scoped to its stack) leaves them to the
