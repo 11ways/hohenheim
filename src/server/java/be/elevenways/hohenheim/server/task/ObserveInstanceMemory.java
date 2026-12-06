@@ -9,10 +9,7 @@ import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.HostReadings.Reading;
 import be.elevenways.hohenheim.server.host.HostShell;
-import be.elevenways.hohenheim.server.instance.InstanceCapacity;
 import be.elevenways.hohenheim.server.instance.InstanceService;
-import be.elevenways.hohenheim.server.instance.MemoryHealth;
-import be.elevenways.hohenheim.server.instance.MemoryHistory;
 import be.elevenways.hohenheim.server.runtime.StatsFeed;
 import be.elevenways.hohenheim.server.runtime.StatsReading;
 import be.elevenways.hohenheim.server.runtime.StatsStreamSupport;
@@ -40,15 +37,15 @@ import java.util.Set;
 /**
  * The minute sampler: one reading of every measurable server's own kernel onto its record and into its kept levels
  * ({@link HostReadings}, {@link UsageCounting}), judged by the four rules of trouble ({@link UsageTrouble}), and one
- * reading of every running app: its processor and memory into its kept levels, its memory into {@link MemoryHistory}
- * when it holds a reservation, and its network counters into its
- * traffic totals ({@link AppCounters}), so every running app is read, a reservation or not.
+ * reading of every running app: its processor and memory into its kept levels, which the memory health checks judge
+ * (MemoryHealth), and its network counters into its traffic totals ({@link AppCounters}), so every running app is read,
+ * a reservation or not.
  *
  * AIDEV-NOTE: an app is read through the driver's own stats lane ({@link StatsStreamSupport}), one reading and closed,
- * so a third driver is sampled by its feed alone. A read that fails keeps the app's history (one blip is no reason to
- * start its windows again) and its counters' baseline; only an app that stopped running is forgotten. The host stamp
- * is a heartbeat's kind of write: HostModel captures none of the facts, so it is bookkeeping, never activity. The
- * sweep runs every {@link #SAMPLE_INTERVAL}, the finest step the kept levels have; MemoryHistory keeps its own pace.
+ * so a third driver is sampled by its feed alone. A read that fails keeps the app's counters' baseline; only an app
+ * that stopped running is forgotten. The host stamp is a heartbeat's kind of write: HostModel captures none of the
+ * facts, so it is bookkeeping, never activity. The sweep runs every {@link #SAMPLE_INTERVAL}, the finest step the kept
+ * levels have, and the memory health checks count on one reading of an app per minute.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -91,8 +88,8 @@ public class ObserveInstanceMemory extends ScheduledTask {
     }
 
     /**
-     * Reads every server whose kernel its shell reaches, then every running app: its counters always, its processor
-     * and memory into its levels, its memory into its history when it holds a reservation.
+     * Reads every server whose kernel its shell reaches, then every running app: its counters, its processor and its
+     * memory into its levels.
      *
      * AIDEV-NOTE: hosts first: their shell has its own time bound, while a daemon's stats stream answers when it
      * answers, so a wedged daemon may hold the app half of the sweep but never the hosts' readings.
@@ -118,9 +115,7 @@ public class ObserveInstanceMemory extends ScheduledTask {
                 }
             }
         }
-        Duration keep = MemoryHealth.Thresholds.current().longest();
         Set<Integer> running = new HashSet<>();
-        Set<Integer> reserving = new HashSet<>();
         UsageCounting.AppSweep apps = new UsageCounting.AppSweep();
         for (Row instance : Models.get(InstanceModel.class).find()
                 .where(InstanceModel.STATUS.eq(InstanceModel.STATUS_RUNNING))
@@ -130,10 +125,6 @@ public class ObserveInstanceMemory extends ScheduledTask {
                 continue;
             }
             running.add(id);
-            boolean reserves = InstanceCapacity.reservedMbOf(instance) > 0;
-            if (reserves) {
-                reserving.add(id);
-            }
             StatsReading reading = readingOf(id);
             int appId = ApplicationReleases.linkOwnerOf(instance);
             if (reading == null) {
@@ -142,12 +133,8 @@ public class ObserveInstanceMemory extends ScheduledTask {
             }
             AppCounters.observe(appId, id, reading);
             apps.workload(appId, UsageCounting.coresOf(id, reading), reading.memoryBytes());
-            if (reserves) {
-                MemoryHistory.record(id, new MemoryHistory.Sample(Now.instant(), reading.memoryBytes()), keep);
-            }
         }
         apps.count(Now.instant());
-        MemoryHistory.retain(reserving);
         AppCounters.retain(running);
         UsageCounting.retain(running, read);
     }

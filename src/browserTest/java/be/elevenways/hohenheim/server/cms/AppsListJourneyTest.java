@@ -5,9 +5,12 @@ import be.elevenways.hohenheim.AttentionItem;
 import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.server.cms.AppDirectory.App;
+import be.elevenways.hohenheim.server.cms.AppDirectory.HeldApp;
+import be.elevenways.hohenheim.server.cms.AppDirectory.Listed;
 import be.elevenways.hohenheim.server.cms.AppDirectory.Source;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.tls.CertificateExpiry;
+import be.elevenways.hohenheim.server.traffic.UsageCounting;
 import be.elevenways.hohenheim.CertCoverage;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
@@ -16,12 +19,16 @@ import be.elevenways.hohenheim.site.SiteHostnamesCell;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.hohenheim.test.TrafficFixtures;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.cms.common.panel.PanelRegistry;
 import be.elevenways.zenit.cms.common.resource.HealthTone;
+import be.elevenways.zenit.cms.common.resource.HeldRecords;
+import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Model;
@@ -29,11 +36,14 @@ import be.elevenways.zenit.common.orm.model.Models;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Function;
 
 import static be.elevenways.hohenheim.test.MicrocopyText.say;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -44,7 +54,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * site of its own (static files, a proxy, a redirect, a passthrough) is an address, listed with its actions on the
  * Sites list the toolbar links, its verdict and HTTPS read as its page leads with them; what another record owns (a
  * database's container, an engine's) is no app. A broken row offers its verdict's fix, its glyph and HTTPS badge
- * agree, and a certificate's expiry reads in whole days everywhere.
+ * agree, a certificate's expiry reads in whole days everywhere, and a running app's memory is its last kept minute.
  *
  * @author Jelle De Loecker
  * @since  0.2.0
@@ -390,6 +400,36 @@ class AppsListJourneyTest extends HohenheimHttpTestBase {
             assertThat(say(CertificateExpiry.inSentence(
                     Now.instant().plus(Duration.ofDays(12)).plus(Duration.ofHours(1)))))
                 .as("step 12: inside a sentence").isEqualTo("expires in 12 days");
+
+            // 13. The Memory column of a running app nobody watches reads its last kept minute; one nothing was kept
+            //     of reads no memory, never a zero; a linked server's row is never looked up here, its id being that
+            //     server's.
+            Deque<Runnable> store = new ArrayDeque<>();
+            TrafficFixtures.countUnder(store, "apps-journey");
+            cleanup.add(() -> store.forEach(Runnable::run));
+            for (Row started : List.of(fromTemplate, docker)) {
+                Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(started.get(InstanceModel.ID)))
+                    .assign(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING)
+                    .assign(InstanceModel.STARTED_AT, Now.instant())
+                    .bypassBehaviours()
+                    .updateAll();
+            }
+            UsageCounting.AppSweep sweep = new UsageCounting.AppSweep();
+            sweep.workload(fromTemplate.get(InstanceModel.ID), null, 300L * 1024 * 1024);
+            sweep.count(Now.instant());
+            @SuppressWarnings("unchecked")
+            Function<Listed, Map<String, Object>> values = Objects.requireNonNull(((PanelResource<Listed>)
+                Objects.requireNonNull(Objects.requireNonNull(PanelRegistry.getBySlug(HohenheimSlugs.ADMIN))
+                    .entryBySlug(HohenheimSlugs.APPS))).reads().values());
+            Map<String, App> running = journeyApps();
+            App lobby = running.get(PREFIX + "lobby");
+            assertThat(say((Microcopy) values.apply(lobby).get("memory")))
+                .as("step 13: the last kept minute").isEqualTo("300 MB");
+            assertThat(values.apply(running.get(PREFIX + "docker"))).as("step 13: nothing kept, no memory")
+                .doesNotContainKey("memory");
+            assertThat(values.apply(new HeldApp(lobby.cells(), new HeldRecords.Holder("linked", "Linked", false,
+                    null)))).as("step 13: a linked server's row with the same id is never looked up")
+                .doesNotContainKey("memory");
         } finally {
             for (int i = cleanup.size() - 1; i >= 0; i--) {
                 cleanup.get(i).run();

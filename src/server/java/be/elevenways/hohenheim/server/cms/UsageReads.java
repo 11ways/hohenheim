@@ -363,7 +363,7 @@ public final class UsageReads {
     }
 
     /**
-     * What each app used in its last kept minute (the sweep's minute or the one before), one store read for all of
+     * What each app used in its newest minute kept within {@link #LAST_READ}, one store read for all of
      * them, never a read of a server or a runtime: a list's figures now per row.
      *
      * @return by app id; an app not read in those minutes is absent

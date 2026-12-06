@@ -1316,7 +1316,7 @@ public class HohenheimSettings {
             .build();
 
         // The memory health checks (MemoryHealth): what the dashboard calls a sustained, a near-full and a
-        // far-too-large reservation, read from the per-app samples ObserveInstanceMemory takes.
+        // far-too-large reservation, read from the per-app memory ObserveInstanceMemory keeps in the apps' store.
         public static final SettingDefinition<Integer> MEMORY_SUSTAINED_MINUTES = GROUP
             .buildSetting("memory_sustained_minutes", Integer.class)
             .defaultValue(60)
@@ -1349,8 +1349,8 @@ public class HohenheimSettings {
             .defaultValue(7)
             .label("Far-below period")
             .suffix("d")
-            .description("How many days an app must stay far below its reserved memory before the hint; the "
-                + "samples live in memory, so the period starts again when Hohenheim restarts")
+            .description("How many days an app must stay far below its reserved memory before the hint; judged "
+                + "from the kept figures, so a restart of Hohenheim keeps the period")
             .build();
 
         public static final SettingDefinition<Integer> MEMORY_HEADROOM_PERCENT = GROUP

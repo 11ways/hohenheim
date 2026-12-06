@@ -11,7 +11,7 @@ import be.elevenways.hohenheim.server.traffic.UsageTrouble;
 import be.elevenways.protoblast.common.value.Percent;
 import be.elevenways.hohenheim.server.instance.InstanceCapacity;
 import be.elevenways.hohenheim.server.instance.MemoryHealth;
-import be.elevenways.hohenheim.server.instance.MemoryHistory;
+import be.elevenways.hohenheim.server.traffic.UsageMemory;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.protoblast.common.time.Now;
@@ -22,6 +22,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -33,9 +34,9 @@ import static be.elevenways.hohenheim.server.cms.AttentionItems.item;
  * The memory health checks as dashboard attention items: an app's use against what it reserves and may grow to, an
  * app the kernel killed for memory, and a host itself short of memory.
  *
- * Every projection reads remembered or stored facts (the sampler's {@link MemoryHistory}, the status reconciler's
- * {@code workload_killed_at}, the host's stored judgement ({@link UsageTrouble})), never a daemon, by the attention
- * surface's no-per-render-probe rule.
+ * Every projection reads kept or stored facts (each app's kept memory in the apps' store ({@link UsageMemory}), the
+ * status reconciler's {@code workload_killed_at}, the host's stored judgement ({@link UsageTrouble})), never a daemon,
+ * by the attention surface's no-per-render-probe rule.
  *
  * AIDEV-NOTE: a release's memory is its application's: an item names and opens the application, where the amounts
  * are set. The rows behind the items are read in one query per kind of row, however many apps are sampled.
@@ -45,44 +46,64 @@ import static be.elevenways.hohenheim.server.cms.AttentionItems.item;
  */
 public final class MemoryAttention {
 
+    /** The memory an app's running workloads reserve and may grow to together, in MB. */
+    private record Declared(long reservedMb, long maximumMb) {
+
+        @NonNull Declared plus(@NonNull Declared other) {
+            return new Declared(this.reservedMb + other.reservedMb, this.maximumMb + other.maximumMb);
+        }
+    }
+
     private MemoryAttention() {
     }
 
-    /** Every finding the sampled apps' histories hold ({@link MemoryHealth}), one item each. */
+    /** Every finding the running apps' kept memory holds ({@link MemoryHealth}), one item each. */
     public static void appMemory(@NonNull List<AttentionItem> items) {
         appMemory(items, MemoryHealth.Thresholds.current(), Now.instant());
     }
 
-    /** {@link #appMemory(List)} judged by these thresholds at {@code now}. */
+    /**
+     * {@link #appMemory(List)} judged by these thresholds at {@code now}.
+     *
+     * AIDEV-NOTE: an app is judged as its store keeps it, its running workloads (its releases while it deploys)
+     * added up: what they hold together against what they reserve and may grow to together.
+     */
     public static void appMemory(@NonNull List<AttentionItem> items, MemoryHealth.@NonNull Thresholds thresholds,
                                  @NonNull Instant now) {
-        Set<Integer> tracked = MemoryHistory.tracked();
-        if (tracked.isEmpty()) {
+        List<Row> workloads = Models.get(InstanceModel.class).find()
+            .where(InstanceModel.STATUS.eq(InstanceModel.STATUS_RUNNING)).all();
+        if (workloads.isEmpty()) {
             return;
         }
-        List<Row> workloads = Models.get(InstanceModel.class).find()
-            .where(InstanceModel.ID.in(List.copyOf(tracked)))
-            .where(InstanceModel.STATUS.eq(InstanceModel.STATUS_RUNNING)).all();
-        Map<Integer, Row> apps = appsOf(workloads);
+        Map<Integer, Declared> declared = new LinkedHashMap<>();
         for (Row workload : workloads) {
-            long reservedMb = InstanceCapacity.reservedMbOf(workload);
-            long maximumMb = InstanceCapacity.maximumMbOf(workload);
-            Row app = apps.get(ApplicationReleases.linkOwnerOf(workload));
-            for (MemoryHealth.Judgement judgement : MemoryHealth.judge(
-                    MemoryHistory.trackOf(workload.get(InstanceModel.ID)), reservedMb, maximumMb, thresholds, now)) {
+            declared.merge(ApplicationReleases.linkOwnerOf(workload), new Declared(
+                InstanceCapacity.reservedMbOf(workload), InstanceCapacity.maximumMbOf(workload)), Declared::plus);
+        }
+        Map<Integer, MemoryHealth.Kept> kept = UsageMemory.of(declared.keySet(), thresholds, now);
+        if (kept.isEmpty()) {
+            return;
+        }
+        Map<Integer, Row> apps = appsOf(workloads);
+        declared.forEach((owner, amounts) -> {
+            long reservedMb = amounts.reservedMb();
+            long maximumMb = amounts.maximumMb();
+            for (MemoryHealth.Judgement judgement : MemoryHealth.judge(kept.get(owner), reservedMb, maximumMb,
+                    thresholds, now)) {
                 String key = judgement.finding().key();
                 long maximumBytes = ByteUnit.MEGABYTE.bytes(maximumMb);
-                items.add(appItem(judgement.finding().severity(), key, app, HohenheimMicrocopy.ATTENTION_DETAIL.of(key)
-                    .withArg("used", judgement.usedBytes())
-                    .withArg("reserved", ByteUnit.MEGABYTE.bytes(reservedMb))
-                    .withArg("maximum", maximumBytes)
-                    .withArg("suggested", ByteUnit.MEGABYTE.bytes(judgement.suggestedMb()))
-                    .withArg("percent", maximumBytes > 0 ? Percent.share(judgement.usedBytes(), maximumBytes, 0)
-                        : Percent.of(0))
-                    .withArg("window", thresholds.sustained())
-                    .withArg("days", thresholds.farBelow().toDays())));
+                items.add(appItem(judgement.finding().severity(), key, apps.get(owner),
+                    HohenheimMicrocopy.ATTENTION_DETAIL.of(key)
+                        .withArg("used", judgement.usedBytes())
+                        .withArg("reserved", ByteUnit.MEGABYTE.bytes(reservedMb))
+                        .withArg("maximum", maximumBytes)
+                        .withArg("suggested", ByteUnit.MEGABYTE.bytes(judgement.suggestedMb()))
+                        .withArg("percent", maximumBytes > 0 ? Percent.share(judgement.usedBytes(), maximumBytes, 0)
+                            : Percent.of(0))
+                        .withArg("window", thresholds.sustained())
+                        .withArg("days", thresholds.farBelow().toDays())));
             }
-        }
+        });
     }
 
     /**

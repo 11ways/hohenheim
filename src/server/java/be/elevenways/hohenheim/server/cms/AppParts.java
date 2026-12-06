@@ -4,7 +4,6 @@ import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.instance.LiveFigureState;
 import be.elevenways.hohenheim.server.instance.InstanceFigures;
 import be.elevenways.hohenheim.server.instance.InstanceStats;
-import be.elevenways.hohenheim.server.instance.MemoryHistory;
 import be.elevenways.protoblast.common.value.Percent;
 import be.elevenways.zenit.cms.common.render.CmsTemplateIds;
 import be.elevenways.zenit.cms.common.schema.GroupedListSpec;
@@ -64,6 +63,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -256,8 +256,12 @@ public final class AppParts {
             public @NonNull RecordPage<Listed> page(TableView.@NonNull Applied<Listed> applied,
                                                     @NonNull AccessContext access) {
                 // This server's own apps: the list's held merge sets the linked servers' beside them.
-                return this.inMemory(applied, own(panelSlug, access), (app, column) -> values(app).get(column.name()),
-                    access);
+                List<Listed> apps = own(panelSlug, access);
+                Map<Integer, UsageReads.AppNow> kept = keptOf(apps);
+                // Each row's values are built once for the page, however many columns, filters and sorts read them.
+                Map<Listed, Map<String, Object>> rows = new IdentityHashMap<>();
+                return this.inMemory(applied, apps,
+                    (app, column) -> rows.computeIfAbsent(app, row -> values(row, kept)).get(column.name()), access);
             }
         };
         ResourceList.Builder<Listed> list = ResourceList.store(table(held), pages, APPS_FEED)
@@ -306,7 +310,7 @@ public final class AppParts {
             // Every app opens its record's own page, so the list has no page of its own: no key loads one.
             .reads(ResourceReads.<Listed>typed(app -> app.cells().key())
                 .load((key, access) -> null)
-                .values(AppParts::values)
+                .values(app -> values(app, keptOf(List.of(app))))
                 .build()
                 .title(app -> Microcopy.literalOrNull(app.cells().name())));
     }
@@ -340,7 +344,7 @@ public final class AppParts {
                     .map(app -> (Listed) app).toList(),
                 app -> app instanceof HeldApp linked ? linked.held() : null, app -> app.cells().key(), "held_band",
                 "list_app_count", "hohenheim_column", "list_hohenheim_count")
-            .cells((app, column) -> values(app).get(column.name()))
+            .cells((app, column) -> values(app, Map.of()).get(column.name()))
             .health(app -> app.cells().health())
             .order(Comparator.comparing((Listed app) -> app.cells().name().toLowerCase(Locale.ROOT))
                 .thenComparing(app -> app.cells().key()))
@@ -402,8 +406,12 @@ public final class AppParts {
         return table.build();
     }
 
-    /** @return every column's value of one app, keyed by the column it fills; its server is the list's own */
-    private static @NonNull Map<String, Object> values(@NonNull Listed app) {
+    /**
+     * @param kept what the apps used in their last kept minute ({@link #keptOf}); a linked server's app finds none
+     * @return every column's value of one app, keyed by the column it fills; its server is the list's own
+     */
+    private static @NonNull Map<String, Object> values(@NonNull Listed app,
+                                                       @NonNull Map<Integer, UsageReads.AppNow> kept) {
         Cells cells = app.cells();
         Map<String, Object> values = new HashMap<>();
         values.put(NAME.getName(), cells.name());
@@ -419,17 +427,32 @@ public final class AppParts {
         values.put(USED_FOR_COLUMN, cells.source() == Source.WORKLOAD && spamApp != null && spamApp == cells.id()
             ? HohenheimMicrocopy.SPAMSERVICE.of("app_used_for") : null);
         if (cells.source() == Source.WORKLOAD && cells.started() != null) {
-            figuresInto(values, cells.id());
+            figuresInto(values, cells.id(), kept.get(cells.id()));
         }
         return values;
     }
 
     /**
-     * What a running workload holds now, as this server last heard it: who is on while a viewer keeps its figure,
-     * its memory and CPU while a viewer keeps its stream, else the last memory sample the sweep recorded. Asks no
-     * server anything: an app nobody watches says nobody on and no CPU.
+     * @return what this server's running apps among these used in their last kept minute, one store read for all of
+     *         them; a linked server's app is never looked up, its id being that server's
      */
-    private static void figuresInto(@NonNull Map<String, Object> values, int instanceId) {
+    private static @NonNull Map<Integer, UsageReads.AppNow> keptOf(@NonNull List<Listed> apps) {
+        List<Integer> ids = new ArrayList<>();
+        for (Listed app : apps) {
+            if (app instanceof App && app.cells().source() == Source.WORKLOAD && app.cells().started() != null) {
+                ids.add(app.cells().id());
+            }
+        }
+        return UsageReads.lastMinute(ids);
+    }
+
+    /**
+     * What a running workload holds now, as this server last heard it: who is on while a viewer keeps its figure,
+     * its memory and CPU while a viewer keeps its stream, else the memory of its last kept minute. Asks no server
+     * anything: an app nobody watches says nobody on and no CPU, and one nothing was kept of says no memory, never 0.
+     */
+    private static void figuresInto(@NonNull Map<String, Object> values, int instanceId,
+                                    UsageReads.@Nullable AppNow kept) {
         InstanceFigures.Figure figure = InstanceFigures.last(instanceId);
         if (figure != null && figure.state() == LiveFigureState.ANSWERING && figure.label() != null) {
             values.put(ONLINE_COLUMN, HohenheimMicrocopy.APP_LIST.of("online_figure")
@@ -448,10 +471,9 @@ public final class AppParts {
             }
             return;
         }
-        MemoryHistory.Track track = MemoryHistory.trackOf(instanceId);
-        if (track != null && !track.samples().isEmpty()) {
+        if (kept != null && kept.memoryBytes() != null) {
             values.put(MEMORY_COLUMN, HohenheimMicrocopy.APP_LIST.of("memory_used")
-                .withArg("used", track.samples().getLast().usedBytes()));
+                .withArg("used", kept.memoryBytes()));
         }
     }
 

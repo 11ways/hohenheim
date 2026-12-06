@@ -15645,7 +15645,7 @@
   "settings.hohenheim.capacity.host_swap_full_percent.label": "Host swap filling",
   "settings.hohenheim.capacity.host_swap_full_percent.help": "Share of a host's swap in use at which the dashboard warns that the host is short of memory.",
   "settings.hohenheim.capacity.memory_far_below_days.label": "Far-below period",
-  "settings.hohenheim.capacity.memory_far_below_days.help": "Days an app must stay far below its reserved memory before the dashboard hints to lower it; the samples are kept in memory, so the period starts again when Hohenheim restarts.",
+  "settings.hohenheim.capacity.memory_far_below_days.help": "Days an app must stay far below its reserved memory before the dashboard hints to lower it; it is judged from the kept figures, so a restart of Hohenheim keeps the period.",
   "settings.hohenheim.capacity.memory_far_below_percent.label": "Far below reserved memory",
   "settings.hohenheim.capacity.memory_far_below_percent.help": "Share of its reserved memory that an app's highest use must stay under, for the whole far-below period, before the dashboard hints to lower it.",
   "settings.hohenheim.capacity.memory_headroom_percent.label": "Suggested memory headroom",

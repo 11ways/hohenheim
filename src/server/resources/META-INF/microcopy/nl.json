@@ -15645,7 +15645,7 @@
   "settings.hohenheim.capacity.host_swap_full_percent.label": "Swap van host loopt vol",
   "settings.hohenheim.capacity.host_swap_full_percent.help": "Deel van de swap van een host dat in gebruik is, waarbij het dashboard waarschuwt dat de host geheugen tekortkomt.",
   "settings.hohenheim.capacity.memory_far_below_days.label": "Periode ver onder",
-  "settings.hohenheim.capacity.memory_far_below_days.help": "Dagen dat een app ver onder het gereserveerde geheugen moet blijven voordat het dashboard voorstelt het te verlagen; de metingen staan in het geheugen, dus de periode begint opnieuw wanneer Hohenheim herstart.",
+  "settings.hohenheim.capacity.memory_far_below_days.help": "Dagen dat een app ver onder het gereserveerde geheugen moet blijven voordat het dashboard voorstelt het te verlagen; dit wordt beoordeeld op de bewaarde cijfers, dus een herstart van Hohenheim houdt de periode.",
   "settings.hohenheim.capacity.memory_far_below_percent.label": "Ver onder gereserveerd geheugen",
   "settings.hohenheim.capacity.memory_far_below_percent.help": "Deel van het gereserveerde geheugen waaronder het hoogste gebruik van een app de hele periode moet blijven voordat het dashboard voorstelt het te verlagen.",
   "settings.hohenheim.capacity.memory_headroom_percent.label": "Voorgestelde geheugenmarge",

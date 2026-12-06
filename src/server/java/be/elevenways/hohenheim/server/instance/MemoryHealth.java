@@ -14,14 +14,15 @@ import java.util.List;
 import static be.elevenways.hohenheim.HohenheimSettings.positiveOrDefault;
 
 /**
- * What an app's memory history ({@link MemoryHistory}) says about the two amounts it declares: use that stays above
- * what it reserves, use that stays far below it, and use close to its maximum.
+ * What an app's kept memory figures (the apps' store, read by {@code UsageMemory}) say about the two amounts it
+ * declares: use that stays above what it reserves, use that stays far below it, and use close to its maximum.
  *
- * AIDEV-NOTE: a reservation finding judges a WINDOW the history covers whole ({@link MemoryHistory.Track#covering}),
- * never one moment, so a short peak says nothing; only the maximum is judged on the newest sample, because the kernel
- * kills at the maximum the moment use reaches it. A history whose newest sample is older than
- * {@link MemoryHistory#MAX_GAP} says nothing at all: a sweep that stopped reading must not leave yesterday's verdict on
- * the dashboard.
+ * AIDEV-NOTE: a reservation finding judges a WINDOW the kept figures cover whole ({@link Track#covering}), never one
+ * moment, so a short peak says nothing; only the maximum is judged on the newest kept minute, because the kernel kills
+ * at the maximum the moment use reaches it. Figures whose newest minute is older than {@link #MAX_GAP} say nothing at
+ * all: a sweep that stopped reading must not leave yesterday's verdict on the dashboard. The figures are kept in files,
+ * so a restart of Hohenheim costs a window only the minutes it was down; a window longer than the store keeps its
+ * steps for (the Traffic keeping setting) is never covered and says nothing.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -30,6 +31,9 @@ public final class MemoryHealth {
 
     /** A suggested reservation is a whole number of these steps (MB), so it reads as a value a person would pick. */
     static final int STEP_MB = 64;
+
+    /** The longest silence a window may hold and still count as watched: a quarter of an hour of missed sweeps. */
+    public static final Duration MAX_GAP = Duration.ofMinutes(15);
 
     /** What one app's history says; the declaring home of the memory findings. */
     public enum Finding {
@@ -83,11 +87,6 @@ public final class MemoryHealth {
                 Duration.ofDays(positiveOrDefault(Capacity.MEMORY_FAR_BELOW_DAYS)),
                 positiveOrDefault(Capacity.MEMORY_HEADROOM_PERCENT));
         }
-
-        /** @return the longest window a finding judges, which is how long the history keeps its samples */
-        public @NonNull Duration longest() {
-            return this.sustained.compareTo(this.farBelow) >= 0 ? this.sustained : this.farBelow;
-        }
     }
 
     /**
@@ -99,35 +98,112 @@ public final class MemoryHealth {
     public record Judgement(@NonNull Finding finding, long usedBytes, long suggestedMb) {
     }
 
+    /**
+     * One kept step of an app's memory: a minute, an hour or a day of the apps' store.
+     *
+     * @param readings how many readings the step holds; the minute sampler reads once a minute
+     */
+    public record Step(@NonNull Instant start, @NonNull Instant end, long readings, double averageBytes,
+                       double highestBytes) {
+    }
+
+    /** An app's kept steps of one size, oldest first. */
+    public record Track(@NonNull List<Step> steps) {
+
+        /** A track with no step: an app nothing was kept of. */
+        public static final Track NONE = new Track(List.of());
+
+        public Track {
+            steps = List.copyOf(steps);
+        }
+
+        /**
+         * AIDEV-NOTE: a step holds one reading for each minute it was watched (the minute sampler's pace, the store's
+         * finest step), so its silence is the minutes it covers less its readings. A run of silence resets at a step
+         * that holds a reading, so in hour or day steps a silence is judged within one step: two of ten minutes on
+         * either side of an hour's boundary pass where minute steps would have broken the window.
+         *
+         * @return the steps overlapping the window ending at {@code now}, or null when they do not cover it: a run of
+         *     silence longer than {@link #MAX_GAP} at its start, inside it or before {@code now}
+         */
+        public @Nullable List<Step> covering(@NonNull Duration window, @NonNull Instant now) {
+            Instant start = now.minus(window);
+            List<Step> inside = this.steps.stream()
+                .filter(step -> step.end().isAfter(start) && step.start().isBefore(now)).toList();
+            if (inside.isEmpty()) {
+                return null;
+            }
+            long silent = 0;
+            Instant watched = start;
+            for (Step step : inside) {
+                Instant from = step.start().isAfter(start) ? step.start() : start;
+                Instant until = step.end().isBefore(now) ? step.end() : now;
+                silent += minutesBetween(watched, from) + Math.max(0, minutesBetween(from, until) - step.readings());
+                if (silent > MAX_GAP.toMinutes()) {
+                    return null;
+                }
+                if (step.readings() > 0) {
+                    silent = 0;
+                }
+                watched = step.end().isAfter(watched) ? step.end() : watched;
+            }
+            return silent + minutesBetween(watched, now) > MAX_GAP.toMinutes() ? null : inside;
+        }
+
+        /** @return the newest step that ends inside the last {@link #MAX_GAP}, null when none does */
+        public @Nullable Step newest(@NonNull Instant now) {
+            Instant since = now.minus(MAX_GAP);
+            for (int at = this.steps.size() - 1; at >= 0; at--) {
+                Step step = this.steps.get(at);
+                if (step.readings() > 0 && step.end().isAfter(since) && !step.start().isAfter(now)) {
+                    return step;
+                }
+            }
+            return null;
+        }
+
+        /** @return the whole minutes from one moment to a later one, 0 when it is not later */
+        private static long minutesBetween(@NonNull Instant from, @NonNull Instant to) {
+            return to.isAfter(from) ? Duration.between(from, to).toMinutes() : 0;
+        }
+    }
+
+    /**
+     * An app's kept memory over each window a finding judges, each read in the finest steps the store spans it in;
+     * one track may serve several windows.
+     *
+     * @param recent    holds the newest minute, for the maximum and for whether the figures still speak
+     * @param sustained spans {@link Thresholds#sustained()}
+     * @param farBelow  spans {@link Thresholds#farBelow()}
+     */
+    public record Kept(@NonNull Track recent, @NonNull Track sustained, @NonNull Track farBelow) {
+    }
+
     private MemoryHealth() {
     }
 
     /**
-     * @param track      the app's history, null when it has none
-     * @param reservedMb what the app reserves ({@link InstanceCapacity#reservedMbOf})
-     * @param maximumMb  what it may grow to ({@link InstanceCapacity#maximumMbOf})
-     * @return its findings, empty when all is well or the history cannot say
+     * @param kept       the app's kept memory, null when nothing of it was kept
+     * @param reservedMb what the app reserves ({@link InstanceCapacity#reservedMbOf}, its workloads' together)
+     * @param maximumMb  what it may grow to ({@link InstanceCapacity#maximumMbOf}, its workloads' together)
+     * @return its findings, empty when all is well or the kept figures cannot say
      */
-    public static @NonNull List<Judgement> judge(MemoryHistory.@Nullable Track track, long reservedMb,
-                                                 long maximumMb, @NonNull Thresholds thresholds,
-                                                 @NonNull Instant now) {
+    public static @NonNull List<Judgement> judge(@Nullable Kept kept, long reservedMb, long maximumMb,
+                                                 @NonNull Thresholds thresholds, @NonNull Instant now) {
         List<Judgement> found = new ArrayList<>();
-        if (track == null || track.samples().isEmpty()) {
-            return found;
-        }
-        MemoryHistory.Sample newest = track.samples().get(track.samples().size() - 1);
-        if (newest.at().isBefore(now.minus(MemoryHistory.MAX_GAP))) {
+        Step newest = kept == null ? null : kept.recent().newest(now);
+        if (newest == null) {
             return found;
         }
         long reservedBytes = ByteUnit.MEGABYTE.bytes(reservedMb);
-        List<MemoryHistory.Sample> sustained = reservedMb > 0 ? track.covering(thresholds.sustained(), now) : null;
-        if (sustained != null && sustained.stream().allMatch(sample -> sample.usedBytes() > reservedBytes)) {
+        List<Step> sustained = reservedMb > 0 ? kept.sustained().covering(thresholds.sustained(), now) : null;
+        if (sustained != null && sustained.stream().allMatch(step -> step.averageBytes() > reservedBytes)) {
             long peak = peakOf(sustained);
             long suggested = suggestionOf(peak, thresholds);
             found.add(new Judgement(Finding.ABOVE_RESERVED, peak,
                 maximumMb > 0 ? Math.min(suggested, maximumMb) : suggested));
         }
-        List<MemoryHistory.Sample> week = reservedMb > 0 ? track.covering(thresholds.farBelow(), now) : null;
+        List<Step> week = reservedMb > 0 ? kept.farBelow().covering(thresholds.farBelow(), now) : null;
         if (week != null) {
             long peak = peakOf(week);
             long suggested = suggestionOf(peak, thresholds);
@@ -135,19 +211,20 @@ public final class MemoryHealth {
                 found.add(new Judgement(Finding.FAR_BELOW_RESERVED, peak, suggested));
             }
         }
+        long newestBytes = Math.round(newest.highestBytes());
         if (maximumMb > 0
-                && newest.usedBytes() * 100 >= ByteUnit.MEGABYTE.bytes(maximumMb) * thresholds.nearMaximumPercent()) {
-            found.add(new Judgement(Finding.NEAR_MAXIMUM, newest.usedBytes(), 0));
+                && newestBytes * 100 >= ByteUnit.MEGABYTE.bytes(maximumMb) * thresholds.nearMaximumPercent()) {
+            found.add(new Judgement(Finding.NEAR_MAXIMUM, newestBytes, 0));
         }
         return found;
     }
 
-    private static long peakOf(@NonNull List<MemoryHistory.Sample> samples) {
-        long peak = 0;
-        for (MemoryHistory.Sample sample : samples) {
-            peak = Math.max(peak, sample.usedBytes());
+    private static long peakOf(@NonNull List<Step> steps) {
+        double peak = 0;
+        for (Step step : steps) {
+            peak = Math.max(peak, step.highestBytes());
         }
-        return peak;
+        return Math.round(peak);
     }
 
     /** @return the highest use plus the headroom, in MB, rounded up to a whole {@link #STEP_MB} */
