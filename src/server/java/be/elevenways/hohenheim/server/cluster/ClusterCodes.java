@@ -75,7 +75,17 @@ public final class ClusterCodes {
         HohenheimIds.id("cluster_join_codes"), KEY_DIGEST);
 
     /** The one numbering this process installs; one instance, so a runtime booting twice installs the same one. */
-    private static final CodeNumbering NUMBERING = ClusterCodes::sourceOf;
+    private static final CodeNumbering NUMBERING = new CodeNumbering() {
+        @Override
+        public @NonNull Source sourceOf(@NonNull Datasource datasource) {
+            return ClusterCodes.sourceOf(datasource);
+        }
+
+        @Override
+        public @Nullable String masterOf(@NonNull Datasource datasource) {
+            return ClusterCodes.masterOf(datasource);
+        }
+    };
 
     private static final JobRunnerGroup.Member REFILLS =
         RuntimeJobs.GROUP.member("hh-cluster-codes", JobRunnerGroup.StopMode.DRAIN, 1);
@@ -161,6 +171,21 @@ public final class ClusterCodes {
             throw new DomainRefusal(ZenitRefusalReason.IN_PROGRESS, "the switch of where code numbers come from "
                 + "held " + SWITCH_KEY + " past the wait");
         }
+    }
+
+    /**
+     * The name core keeps a code taken in under while this server follows its master (core's CodeNumbering.masterOf).
+     *
+     * AIDEV-NOTE: the master's address, because the master's row, its id and the join's key are new at every join: a
+     * server that leaves and joins the same master again keeps the codes of the records that moved to it meanwhile. A
+     * master reached at another address since counts as another, so those codes then take new numbers: never two
+     * things under one code, only a code that changed.
+     *
+     * @return the master's address; null on a server without a master
+     */
+    private static @Nullable String masterOf(@NonNull Datasource datasource) {
+        Row master = datasource == datasource() ? LinkedServers.master() : null;
+        return master == null ? null : master.get(LinkedServerModel.BASE_URL);
     }
 
     // --- The managed side ---

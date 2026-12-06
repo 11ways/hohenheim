@@ -2470,7 +2470,8 @@ class LinkedServersJourneyTest {
             assertThat(voidGrantHolds(renumbered)).as("step 10: in a grant the master never put in force").isTrue();
             assertThat(kuifje.ask("probe")).as("step 10: refused inside the window, it stays joining")
                 .startsWith(joining);
-            assertThat(kuifje.ask("offset 6")).isEqualTo("ok");
+            // A minute past the window a join waits for its confirmation (LinkedServers.CONFIRM_WITHIN).
+            assertThat(kuifje.ask("offset " + LinkedServers.CONFIRM_WITHIN.plusMinutes(1).toMinutes())).isEqualTo("ok");
             assertThat(kuifje.ask("probe")).as("step 10: past the window Kuifje undoes the join").isEqualTo("rows -");
             // Kuifje's clock is set back now: the task runs it records meanwhile are stamped after step 11's join, and
             // that join still renumbers each of them (core's taken-in codes, never the clock; TR556 lived on no server
@@ -2503,7 +2504,8 @@ class LinkedServersJourneyTest {
             livesOn(heldCodes, heldId.toString(), "step 11: recorded");
             assertThat(stateOf(only())).as("step 11: the master's row is not confirmed").isEqualTo(LinkState.JOINING);
             assertThat(kuifje.ask("rows")).as("step 11: nor Kuifje's").startsWith(joining);
-            assertThat(kuifje.ask("offset 6")).isEqualTo("ok");
+            // From the clock it joined on (set back to none in step 10), a minute past LinkedServers.CONFIRM_WITHIN.
+            assertThat(kuifje.ask("offset " + LinkedServers.CONFIRM_WITHIN.plusMinutes(1).toMinutes())).isEqualTo("ok");
             assertThat(kuifje.ask("probe")).as("step 11: past the window, its master out of reach, Kuifje undoes it")
                 .isEqualTo("rows -");
             assertThat(kuifje.ask("offset 0")).isEqualTo("ok");
@@ -2553,7 +2555,9 @@ class LinkedServersJourneyTest {
 
             // The expired code first, then Kuifje's clock stays ahead: the failure budget only ever moves forward.
             String late = codeOf(kuifje.ask("offer"));
-            assertThat(kuifje.ask("offset 11")).isEqualTo("ok");
+            // A minute past the code's life (LinkedServers.CODE_LIFE), from the clock it was offered on (set back to
+            // none in step 11).
+            assertThat(kuifje.ask("offset " + LinkedServers.CODE_LIFE.plusMinutes(1).toMinutes())).isEqualTo("ok");
             assertThat(refusedAdd(late)).as("step 12: an expired code")
                 .isEqualTo(english(JoinRefusal.EXPIRED.message()));
             assertThat(refusedAdd("WWWW-WWWW-WWWW")).as("step 12: a wrong code")
