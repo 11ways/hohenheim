@@ -128,6 +128,12 @@ public final class PortLedger {
      */
     public static @NonNull String portClaim(@Nullable Object hostIp, int port,
                                             @Nullable Object protocol) {
+        return portClaim(hostIp, port, port, protocol);
+    }
+
+    /** {@link #portClaim(Object, int, Object)} of a run of ports: {@code first-last} in the port's place. */
+    private static @NonNull String portClaim(@Nullable Object hostIp, int first, int last,
+                                             @Nullable Object protocol) {
         String address = trimmed(hostIp);
         if (address.equals("0.0.0.0")) {
             address = "";
@@ -138,13 +144,33 @@ public final class PortLedger {
         if (proto.isEmpty()) {
             proto = "tcp";
         }
-        return address + "|" + port + "|" + proto;
+        return address + "|" + (last == first ? String.valueOf(first) : first + "-" + last) + "|" + proto;
     }
 
     /** THE claim key: the canonical host key plus the canonical per-host claim. */
     public static @NonNull String claimKeyOf(int serverId, @Nullable Object hostIp, int port,
                                              @Nullable Object protocol) {
-        return serverId + SEPARATOR + portClaim(hostIp, port, protocol);
+        return claimKeyOf(serverId, hostIp, port, port, protocol);
+    }
+
+    /** THE claim key of a run of ports, {@code first} to {@code last}; one port when they are equal. */
+    public static @NonNull String claimKeyOf(int serverId, @Nullable Object hostIp, int first, int last,
+                                             @Nullable Object protocol) {
+        return serverId + SEPARATOR + portClaim(hostIp, first, last, protocol);
+    }
+
+    /** @return the last port a claim row holds: its run's last, else its one port */
+    public static int lastPortOf(@NonNull Row claim) {
+        Integer last = claim.get(PortAllocationModel.LAST_PORT);
+        Integer port = claim.get(PortAllocationModel.PORT);
+        return last != null ? last : port == null ? 0 : port;
+    }
+
+    /** @return the ports a claim row holds as text: its one port, or its run's {@code first-last} */
+    public static @NonNull String portsText(@NonNull Row claim) {
+        Integer port = claim.get(PortAllocationModel.PORT);
+        int last = lastPortOf(claim);
+        return port == null || last == port ? String.valueOf(port) : port + "-" + last;
     }
 
     /** The ledger row currently holding a claim key, or null when the port is unclaimed. */
@@ -173,7 +199,7 @@ public final class PortLedger {
      */
     public static @Nullable Row conflictingHolder(int serverId, @Nullable Object hostIp, int port,
                                                   @Nullable Object protocol) {
-        List<Row> overlapping = overlappingClaims(serverId, hostIp, port, protocol);
+        List<Row> overlapping = overlappingClaims(serverId, hostIp, port, port, protocol);
         return overlapping.isEmpty() ? null : overlapping.get(0);
     }
 
@@ -188,7 +214,15 @@ public final class PortLedger {
                                             @Nullable Object protocol,
                                             @Nullable Identifier ownerModel,
                                             @Nullable Integer ownerId) {
-        for (Row claim : overlappingClaims(serverId, hostIp, port, protocol)) {
+        return rivalHolder(serverId, hostIp, port, port, protocol, ownerModel, ownerId);
+    }
+
+    /** {@link #rivalHolder(int, Object, int, Object, Identifier, Integer)} of a run of ports. */
+    public static @Nullable Row rivalHolder(int serverId, @Nullable Object hostIp, int first, int last,
+                                            @Nullable Object protocol,
+                                            @Nullable Identifier ownerModel,
+                                            @Nullable Integer ownerId) {
+        for (Row claim : overlappingClaims(serverId, hostIp, first, last, protocol)) {
             if (ownerModel == null || !isOwnedBy(claim, ownerModel, ownerId)) {
                 return claim;
             }
@@ -196,18 +230,36 @@ public final class PortLedger {
         return null;
     }
 
-    /** EVERY row whose bind excludes this claim at the kernel, oldest first. */
+    /**
+     * EVERY row whose bind excludes this claim at the kernel, oldest first: a row of one port inside the run, and a
+     * run reaching into it.
+     *
+     * AIDEV-NOTE: two reads, never one OR: a one-port row is found by its own port in the run, a run row by its two
+     * ends; runs are few, so the second read stays small on a host of many claims.
+     */
     private static @NonNull List<Row> overlappingClaims(int serverId, @Nullable Object hostIp,
-                                                        int port, @Nullable Object protocol) {
-        String key = claimKeyOf(serverId, hostIp, port, protocol);
+                                                        int first, int last, @Nullable Object protocol) {
+        String key = claimKeyOf(serverId, hostIp, first, last, protocol);
         String address = canonicalAddressOf(key);
+        String proto = canonicalProtocolOf(key);
+        Model ledger = Models.get(PortAllocationModel.class);
+        List<Row> candidates = new ArrayList<>(ledger.find()
+            .where(PortAllocationModel.HOST_ID.eq(serverId))
+            .and(PortAllocationModel.PROTOCOL.eq(proto))
+            .and(PortAllocationModel.LAST_PORT.isNull())
+            .and(first == last ? PortAllocationModel.PORT.eq(first) : PortAllocationModel.PORT.between(first, last))
+            .all());
+        candidates.addAll(ledger.find()
+            .where(PortAllocationModel.HOST_ID.eq(serverId))
+            .and(PortAllocationModel.PROTOCOL.eq(proto))
+            .and(PortAllocationModel.LAST_PORT.isNotNull())
+            .and(PortAllocationModel.PORT.lte(last))
+            .and(PortAllocationModel.LAST_PORT.gte(first))
+            .all());
+        candidates.sort((one, other) -> Integer.compare(one.get(PortAllocationModel.ID),
+            other.get(PortAllocationModel.ID)));
         List<Row> overlapping = new ArrayList<>();
-        for (Row claim : Models.get(PortAllocationModel.class).find()
-                .where(PortAllocationModel.HOST_ID.eq(serverId))
-                .and(PortAllocationModel.PORT.eq(port))
-                .and(PortAllocationModel.PROTOCOL.eq(canonicalProtocolOf(key)))
-                .orderBy(PortAllocationModel.ID, SortOrder.ASC)
-                .all()) {
+        for (Row claim : candidates) {
             // A row production wrote with a null host_ip is the whole-host bind: the
             // canonical spelling of "every address" has always been the empty string.
             Object stored = claim.get(PortAllocationModel.HOST_IP);
@@ -265,7 +317,7 @@ public final class PortLedger {
     public static void claim(int serverId, @Nullable Object hostIp, int port,
                              @Nullable Object protocol, @Nullable Identifier ownerModel,
                              @Nullable Integer ownerId, @Nullable String note) {
-        claimCore(serverId, hostIp, port, protocol, ownerModel, ownerId, note, null);
+        claimCore(serverId, hostIp, port, port, protocol, ownerModel, ownerId, note, null);
     }
 
     /**
@@ -280,16 +332,30 @@ public final class PortLedger {
                                          @Nullable Object protocol,
                                          @NonNull Identifier ownerModel, int ownerId,
                                          @Nullable String note) {
-        claimCore(serverId, hostIp, port, protocol, ownerModel, ownerId, note,
+        claimCore(serverId, hostIp, port, port, protocol, ownerModel, ownerId, note,
             PortAllocationModel.MODE_PREALLOCATED);
     }
 
-    private static void claimCore(int serverId, @Nullable Object hostIp, int port,
+    /**
+     * {@link #claimPreallocated} of a run of ports, {@code first} to {@code last}, as ONE row: refused when any port of
+     * it is held by another owner, one port or a run alike.
+     *
+     * @throws PortConflict when another owner already holds (or is still releasing) a port of the run
+     */
+    public static void claimPreallocatedRun(int serverId, @Nullable Object hostIp, int first, int last,
+                                            @Nullable Object protocol,
+                                            @NonNull Identifier ownerModel, int ownerId,
+                                            @Nullable String note) {
+        claimCore(serverId, hostIp, first, last, protocol, ownerModel, ownerId, note,
+            PortAllocationModel.MODE_PREALLOCATED);
+    }
+
+    private static void claimCore(int serverId, @Nullable Object hostIp, int first, int last,
                                   @Nullable Object protocol, @Nullable Identifier ownerModel,
                                   @Nullable Integer ownerId, @Nullable String note,
                                   @Nullable String mode) {
-        String key = claimKeyOf(serverId, hostIp, port, protocol);
-        claimExclusively(serverId, key, () -> writeClaim(serverId, hostIp, port, protocol,
+        String key = claimKeyOf(serverId, hostIp, first, last, protocol);
+        claimExclusively(serverId, key, () -> writeClaim(serverId, hostIp, first, last, protocol,
             key, ownerModel, ownerId, note, mode));
     }
 
@@ -302,16 +368,16 @@ public final class PortLedger {
      * bound to. The exact-key row is preferred; any further own row overlapping the same
      * kernel resource is superseded by this claim and removed.
      */
-    private static void writeClaim(int serverId, @Nullable Object hostIp, int port,
+    private static void writeClaim(int serverId, @Nullable Object hostIp, int first, int last,
                                    @Nullable Object protocol, @NonNull String key,
                                    @Nullable Identifier ownerModel, @Nullable Integer ownerId,
                                    @Nullable String note, @Nullable String mode) {
-        Row rival = rivalHolder(serverId, hostIp, port, protocol, ownerModel, ownerId);
+        Row rival = rivalHolder(serverId, hostIp, first, last, protocol, ownerModel, ownerId);
         if (rival != null) {
             throw new PortConflict(key, rival, describeHolder(rival), null);
         }
         // No rival: every overlapping row left is the owner's own.
-        List<Row> own = overlappingClaims(serverId, hostIp, port, protocol);
+        List<Row> own = overlappingClaims(serverId, hostIp, first, last, protocol);
         Model ledger = Models.get(PortAllocationModel.class);
         Row row = null;
         for (Row claim : own) {
@@ -333,7 +399,8 @@ public final class PortLedger {
         }
         row.set(PortAllocationModel.HOST_ID, serverId);
         row.set(PortAllocationModel.HOST_IP, canonicalAddressOf(key));
-        row.set(PortAllocationModel.PORT, port);
+        row.set(PortAllocationModel.PORT, first);
+        row.set(PortAllocationModel.LAST_PORT, last == first ? null : last);
         row.set(PortAllocationModel.PROTOCOL, canonicalProtocolOf(key));
         row.set(PortAllocationModel.CLAIM_KEY, key);
         row.set(PortAllocationModel.OWNER_MODEL, ownerModel != null ? ownerModel.toString() : null);

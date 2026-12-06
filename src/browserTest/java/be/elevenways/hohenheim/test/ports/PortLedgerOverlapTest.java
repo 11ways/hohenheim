@@ -37,7 +37,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * The ledger's multi-row answers: every observed publication of one owner survives one
  * record-after call, a rival is found behind the owner's own overlapping row, an owner's
  * re-claim keeps its row, and two different-key binds of one kernel port race to exactly
- * one row.
+ * one row, and a run of ports is one row that excludes every port in it.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -168,6 +168,67 @@ class PortLedgerOverlapTest {
                 .as("step 4: the row now carries the whole-host key")
                 .isEqualTo(PortLedger.claimKeyOf(localId, "", 8410, "tcp"));
             PortLedger.releaseOwnerFully(InstanceModel.MODEL_ID, ownerId);
+        });
+    }
+
+    /**
+     * A run of ports is ONE row that excludes every port in it: a single port inside it, a run reaching into it and a
+     * run of the other protocol meet it as they would one port, and its owner's re-claim updates its row in place.
+     */
+    @Test
+    void aRunIsOneClaimThatExcludesEveryPortInIt() {
+        Db.run(datasource, () -> {
+            int localId = HostModel.localHostId();
+            int ownerId = instance("run-owner");
+            int rivalId = instance("run-rival");
+            try {
+                // 1. A run of 21 UDP ports is one preallocated row, keyed by its two ends.
+                PortLedger.claimPreallocatedRun(localId, "", 8500, 8520, "udp", InstanceModel.MODEL_ID, ownerId,
+                    null);
+                List<Row> held = PortLedger.claimsOf(InstanceModel.MODEL_ID, ownerId);
+                assertThat(held).as("step 1: one row for the run").hasSize(1);
+                Row run = held.get(0);
+                assertThat(List.of(PortLedger.portsText(run), String.valueOf(PortLedger.lastPortOf(run)),
+                        String.valueOf((Object) run.get(PortAllocationModel.CLAIM_KEY))))
+                    .as("step 1: its ports and its key")
+                    .containsExactly("8500-8520", "8520", PortLedger.claimKeyOf(localId, "", 8500, 8520, "udp"));
+
+                // 2. Each of these is refused as the run's own port would be, naming the owner: a single port in its
+                //    middle, a single port at its end, a run reaching into it, a loopback bind of a port in it.
+                for (Runnable rival : List.<Runnable>of(
+                        () -> PortLedger.claim(localId, "", 8510, "udp", InstanceModel.MODEL_ID, rivalId, null),
+                        () -> PortLedger.claim(localId, "", 8520, "udp", InstanceModel.MODEL_ID, rivalId, null),
+                        () -> PortLedger.claimPreallocatedRun(localId, "", 8480, 8500, "udp",
+                            InstanceModel.MODEL_ID, rivalId, null),
+                        () -> PortLedger.claim(localId, "127.0.0.1", 8505, "udp", InstanceModel.MODEL_ID, rivalId,
+                            null))) {
+                    assertThatThrownBy(rival::run).as("step 2: a port of the run is refused")
+                        .isInstanceOf(PortLedger.PortConflict.class).hasMessageContaining("run-owner");
+                }
+
+                // 3. Beside it, and in the other protocol, the same numbers are free.
+                PortLedger.claim(localId, "", 8521, "udp", InstanceModel.MODEL_ID, rivalId, null);
+                PortLedger.claimPreallocatedRun(localId, "", 8500, 8520, "tcp", InstanceModel.MODEL_ID, rivalId,
+                    null);
+                assertThat(PortLedger.claimsOf(InstanceModel.MODEL_ID, rivalId))
+                    .as("step 3: the port after the run and the TCP run are the rival's").hasSize(2);
+
+                // 4. A run of a single port inside it is found as its holder; the owner's re-claim keeps its row.
+                assertThat((Object) PortLedger.rivalHolder(localId, "", 8515, 8516, "udp", InstanceModel.MODEL_ID,
+                        rivalId).get(PortAllocationModel.OWNER_ID))
+                    .as("step 4: the run holds 8515-8516").isEqualTo(ownerId);
+                Integer runId = run.get(PortAllocationModel.ID);
+                PortLedger.claimPreallocatedRun(localId, "", 8500, 8520, "udp", InstanceModel.MODEL_ID, ownerId,
+                    "again");
+                assertThat(PortLedger.claimsOf(InstanceModel.MODEL_ID, ownerId))
+                    .as("step 4: the re-claim updated the one row").singleElement()
+                    .satisfies(again -> assertThat((Object) again.get(PortAllocationModel.ID)).isEqualTo(runId));
+            } finally {
+                PortLedger.releaseOwnerFully(InstanceModel.MODEL_ID, ownerId);
+                PortLedger.releaseOwnerFully(InstanceModel.MODEL_ID, rivalId);
+                HardDeletes.byId(Models.get(InstanceModel.class), ownerId);
+                HardDeletes.byId(Models.get(InstanceModel.class), rivalId);
+            }
         });
     }
 

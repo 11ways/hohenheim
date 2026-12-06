@@ -107,14 +107,7 @@ class WorkspaceDockerLiveTest {
 
         Db.run(datasource, () -> {
             // The real ssh ceremony; the daemon-trust half is not needed for a docker host.
-            remote.enrol(HOST);
-            remote.enrollSshLaneThroughProduct(HOST);
-            Row host = Models.get(HostModel.class).findByName(HOST);
-            host.set(HostModel.RUNTIME, HostModel.RUNTIME_DOCKER);
-            host.set(HostModel.MODE, HostModel.MODE_SSH);
-            host.set(HostModel.INCUS_URL, null);
-            Models.get(HostModel.class).save(host);
-            remote.admitThroughProduct(HOST);
+            remote.enrollDockerThroughProduct(HOST);
         });
 
         // Per-workload network policy must be ENFORCEABLE for the sandboxed build lane to

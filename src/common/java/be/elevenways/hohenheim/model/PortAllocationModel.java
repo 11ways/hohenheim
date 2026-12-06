@@ -45,6 +45,10 @@ public class PortAllocationModel extends Model {
     public static final IntegerField PORT = SCHEMA.addField(
         IntegerField.builder().name("port").build());
 
+    /** The last port of a run of ports held as ONE claim ({@link #PORT} its first), null for one port. */
+    public static final IntegerField LAST_PORT = SCHEMA.addField(
+        IntegerField.builder().name("last_port").build());
+
     /** Lowercase protocol token, {@code tcp} or {@code udp}. */
     public static final StringField PROTOCOL = SCHEMA.addField(
         StringField.builder().name("protocol").build());

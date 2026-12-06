@@ -28,6 +28,7 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -90,31 +91,44 @@ class IncusPublishedPortsLiveTest {
             int id = vmRecord(hostId);
             String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
             try {
-                // 1. Deploy claims the port and lands a NAT proxy to the guest's pinned address.
+                // 1. Deploy claims the port and the run of ports, the run as ONE claim, and lands a NAT proxy for
+                //    each to the guest's pinned address.
                 service.deploy(id);
                 List<Row> claims = PortLedger.claimsOf(InstanceModel.MODEL_ID, id);
-                assertThat(claims).as("step 1: one claim for the published port").hasSize(1);
-                int hostPort = claims.get(0).get(PortAllocationModel.PORT);
+                assertThat(claims).as("step 1: one claim for the port, one for the run").hasSize(2);
+                Row single = claims.stream().filter(claim -> claim.get(PortAllocationModel.LAST_PORT) == null)
+                    .findFirst().orElseThrow();
+                assertThat(claims).as("step 1: the run is one claim of its two ends")
+                    .anySatisfy(claim -> assertThat(PortLedger.portsText(claim)).isEqualTo("61000-61009"));
+                int hostPort = single.get(PortAllocationModel.PORT);
                 String devices = query("/1.0/instances/" + handle);
                 assertThat(devices).as("step 1: the proxy listens on every host address at the claimed port")
-                    .contains("tcp:0.0.0.0:" + hostPort).contains("\"nat\": \"true\"");
+                    .contains("tcp:0.0.0.0:" + hostPort).contains("\"nat\": \"true\"")
+                    .contains("tcp:0.0.0.0:61000-61009");
 
                 // 2. A listener in the guest, reached from this controller through the host port: NAT, Docker's
-                //    forward chain and the isolation ACL (whose egress rejects private ranges) all let it through.
+                //    forward chain and the isolation ACL (whose egress rejects private ranges) all let it through. A
+                //    listener on a port in the middle of the run is reached on that same number.
                 Poll.until("VM agent up", Duration.ofMillis(600_000), POLL_INTERVAL,
                     () -> execQuietly(handle, "echo up").contains("up"));
                 exec(handle, "setsid sh -c 'while true; do echo hohport-ok | nc -l -p 7777; done'"
                     + " >/dev/null 2>&1 </dev/null &");
+                exec(handle, "setsid sh -c 'while true; do echo hohrun-ok | nc -l -p 61005; done'"
+                    + " >/dev/null 2>&1 </dev/null &");
                 String daemonHost = IncusEndpoint.parse(remote.url()).host();
                 Poll.until("a line through host port " + hostPort, Duration.ofMillis(120_000), POLL_INTERVAL,
                     () -> "hohport-ok".equals(lineFrom(daemonHost, hostPort)));
+                Poll.until("a line through port 61005 of the run", Duration.ofMillis(60_000), POLL_INTERVAL,
+                    () -> "hohrun-ok".equals(lineFrom(daemonHost, 61005)));
+                List<String> watched = List.of(String.valueOf(hostPort), "61000-61009");
+                assertThat(dnatPorts(watched)).as("step 2: the host holds a DNAT rule for the port and one for the run"
+                    + " (Incus writes a run kept on its numbers as one range rule)").isEqualTo(watched);
 
-                // 3. Destroy removes the workload, its proxy with it, and frees the claim.
+                // 3. Destroy removes the workload, its proxies with it, and frees both claims.
                 service.destroy(id);
-                assertThat(PortLedger.claimsOf(InstanceModel.MODEL_ID, id)).as("step 3: the claim is freed")
+                assertThat(PortLedger.claimsOf(InstanceModel.MODEL_ID, id)).as("step 3: the claims are freed")
                     .noneMatch(claim -> !PortLedger.isReleasing(claim));
-                assertThat(hostCommand("sh", "-c", "nft list ruleset | grep -c 'dport " + hostPort + " ' || true"))
-                    .as("step 3: no DNAT rule for the port is left").isEqualTo("0");
+                assertThat(dnatPorts(watched)).as("step 3: no DNAT rule for the port or the run is left").isEmpty();
                 assertThat(lineFrom(daemonHost, hostPort)).as("step 3: nothing answers on it").isNull();
             } finally {
                 remote.forceDelete(handle);
@@ -126,7 +140,9 @@ class IncusPublishedPortsLiveTest {
         Map<String, Object> settings = new LinkedHashMap<>();
         settings.put("image", "alpine/3.22/cloud");
         settings.put("memory_limit_mb", 512);
-        settings.put("published_ports", Map.of("test", "7777/tcp"));
+        // AIDEV-NOTE: the run lies above Linux's ephemeral range (32768-60999): the port probe tries to bind it on the
+        // controller, where any outgoing connection may hold a port of a run inside that range for a moment.
+        settings.put("published_ports", Map.of("test", "7777/tcp", "run", "61000-61009/tcp"));
         Row row = Models.get(InstanceModel.class).createEmptyRow();
         row.set(InstanceModel.NAME, "ports-live-vm");
         row.set(InstanceModel.KIND, "hohenheim:vm");
@@ -163,6 +179,21 @@ class IncusPublishedPortsLiveTest {
             return "";
         }
     }
+
+    /** @return those of {@code ports} (a port or a run) the host's nftables ruleset holds a TCP DNAT rule for */
+    private static List<String> dnatPorts(List<String> ports) {
+        // AIDEV-NOTE: argv only: the ssh transport joins its arguments into one remote line, so a quoted sh -c
+        // pipeline loses its quoting; the ruleset is read whole and searched here.
+        String ruleset = hostCommand("nft", "list", "ruleset");
+        List<String> held = new ArrayList<>();
+        for (String port : ports) {
+            if (ruleset.contains("tcp dport " + port + " dnat ")) {
+                held.add(port);
+            }
+        }
+        return held;
+    }
+
 
     private static String hostCommand(String... command) {
         try {

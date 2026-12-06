@@ -25,8 +25,9 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * A machine's published ports on an Incus daemon: one NAT proxy per port, forwarding every host address to the guest's
- * eth0, which is pinned to a free address of the bridge, kept by a converge, re-pinned on an import's destination.
+ * A machine's published ports on an Incus daemon: one NAT proxy per port or run of ports, forwarding every host
+ * address to the guest's eth0, which is pinned to a free address of the bridge, kept by a converge, re-pinned on an
+ * import's destination.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -124,6 +125,39 @@ class IncusPublishedPortsTest extends HohenheimTestBase {
         // 6. Destroy takes the machine and its proxies.
         incus.destroy(machine.handle());
         assertThat(daemon.instances).as("step 6: the machine is gone").doesNotContainKey(machine.handle());
+    }
+
+    /**
+     * A run of ports is ONE NAT proxy taking the run on both sides, read back as every port of it, so the start check
+     * and the status see each port on its own number.
+     */
+    @Test
+    void aRunOfPortsIsOneNatProxyReadBackAsEveryPort() throws Exception {
+        FakeIncusTransport daemon = new FakeIncusTransport();
+        IncusInstanceRuntime incus = runtime(daemon);
+        InstanceSpec machine = InstanceSpec.builder("ports-run-vm", "alpine/3.22/cloud", ResourceLimits.none(),
+                new ContainerHardening.Profile("fake", List.of()),
+                OwnerLabels.of(InstanceModel.MODEL_ID, Math.abs("ports-run-vm".hashCode())))
+            .publications(List.of(new PortPublication(10000, "udp", true, 10000, 10000, 10019)))
+            .build();
+
+        // 1. One proxy device for the 20 UDP ports, its listen and connect the same run.
+        incus.create(machine);
+        Map<String, Object> devices = devicesOf(daemon, machine.handle());
+        assertThat(devices.keySet().stream().filter(name -> name.startsWith("hohport-")).toList())
+            .as("step 1: one device for the run").containsExactly("hohport-udp-10000-10019");
+        assertThat(devices.get("hohport-udp-10000-10019")).as("step 1: the run on both sides")
+            .isEqualTo(Map.of("type", "proxy", "nat", "true", "listen", "udp:0.0.0.0:10000-10019",
+                "connect", "udp:" + ((Map<?, ?>) devices.get("eth0")).get("ipv4.address") + ":10000-10019"));
+
+        // 2. Running, the status holds every port of the run on its own number.
+        incus.start(machine.handle());
+        daemon.instanceStatus = "Running";
+        InstanceStatus running = incus.status(machine.handle());
+        assertThat(running.publishedPorts()).as("step 2: twenty ports").hasSize(20);
+        assertThat(running.publishedFor(10013, "udp").hostPort()).as("step 2: one in the middle, on its number")
+            .isEqualTo(10013);
+        incus.destroy(machine.handle());
     }
 
     private static IncusInstanceRuntime runtime(FakeIncusTransport daemon) {

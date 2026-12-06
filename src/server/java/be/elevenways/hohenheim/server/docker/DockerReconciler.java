@@ -574,8 +574,12 @@ public final class DockerReconciler {
             if (port == null) {
                 continue;
             }
-            boolean bound = stillPublished(address, port, protocol, published)
-                || (local && !probe.isFree(address, port, protocol));
+            // A run of ports is released only once every port of it was seen free.
+            boolean bound = false;
+            for (int each = port; each <= PortLedger.lastPortOf(claim) && !bound; each++) {
+                bound = stillPublished(address, each, protocol, published)
+                    || (local && !probe.isFree(address, each, protocol));
+            }
             if (bound) {
                 retained++;
             } else {

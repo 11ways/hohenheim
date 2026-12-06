@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.ports;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.zenit.common.edit.JsonSchemaType;
 import be.elevenways.zenit.common.orm.field.MapEntries;
 import be.elevenways.zenit.common.validation.Violations;
@@ -32,22 +33,40 @@ import java.util.regex.Pattern;
  * stays what an ask reads. An unresolved entry is never published ({@link #requireResolved}). Found 2026-11-30: an
  * imported server listening on its own server-port was asked on 25565 and read unhealthy.
  *
+ * AIDEV-NOTE: an entry may be a RUN of ports, {@code first-last} (Docker's own spelling, {@code 49152-49407/udp} or
+ * {@code 49152-49407:49152-49407/udp}): the same numbers outside and inside, so its host part is fixed from the start
+ * and never moved, claimed in the ledger as ONE claim. At most {@link #RUN_CEILING} ports: measured on Daystrom
+ * 2026-12-06, Docker starts two helper processes per published port (IPv4 and IPv6 docker-proxy), 512 of them and
+ * about 700 MB of memory for 256 UDP ports, and needed 10 s to create and start such a container; an Incus NAT proxy
+ * device takes the whole run as one kernel rule and costs nothing per port.
+ *
  * @param name              the port's name, its purpose when the vocabulary knows it
- * @param hostPort          the host port, or null for one the ledger picks
- * @param containerPort     the port inside the workload; 0 while {@code containerVariable} names it
+ * @param hostPort          the host port, or null for one the ledger picks; a run's first port
+ * @param containerPort     the port inside the workload; 0 while {@code containerVariable} names it; a run's first port
  * @param protocol          {@code tcp} or {@code udp}
  * @param loopback          whether only this host may reach it, instead of the whole world
  * @param containerVariable the variable whose answer is the container port, null for a number
+ * @param lastPort          the last port of a run, null for one port
  * @since  0.9.0
  */
 public record PublishedPort(@NonNull String name, @Nullable Integer hostPort, int containerPort,
-                            @NonNull String protocol, boolean loopback, @Nullable String containerVariable) {
+                            @NonNull String protocol, boolean loopback, @Nullable String containerVariable,
+                            @Nullable Integer lastPort) {
 
     /** A port inside the workload given as a number. */
     public PublishedPort(@NonNull String name, @Nullable Integer hostPort, int containerPort,
                          @NonNull String protocol, boolean loopback) {
-        this(name, hostPort, containerPort, protocol, loopback, null);
+        this(name, hostPort, containerPort, protocol, loopback, null, null);
     }
+
+    /** One port, its container part a number or a variable. */
+    public PublishedPort(@NonNull String name, @Nullable Integer hostPort, int containerPort,
+                         @NonNull String protocol, boolean loopback, @Nullable String containerVariable) {
+        this(name, hostPort, containerPort, protocol, loopback, containerVariable, null);
+    }
+
+    /** The most ports one run may hold (see the class note for the measurement behind it). */
+    public static final int RUN_CEILING = 256;
 
     /** A container part naming a variable: {@code {{KEY}}}, KEY a variable key. */
     private static final Pattern VARIABLE = Pattern.compile("\\{\\{([A-Z][A-Z0-9_]*)}}");
@@ -83,7 +102,8 @@ public record PublishedPort(@NonNull String name, @Nullable Integer hostPort, in
     /**
      * @return the entry Docker's port spelling describes
      * @throws Violations when the spelling is not {@code [bind:][host:]container[/protocol]} with ports in 1-65535, or
-     *         binds an address that is neither loopback nor the whole host
+     *         binds an address that is neither loopback nor the whole host, or is a run that moves its numbers or holds
+     *         more than {@link #RUN_CEILING} ports
      */
     public static @NonNull PublishedPort parse(@NonNull String name, @NonNull String spec) {
         String text = spec.trim();
@@ -93,22 +113,25 @@ public record PublishedPort(@NonNull String name, @Nullable Integer hostPort, in
             protocol = BlastString.lower(text.substring(slash + 1).trim());
             text = text.substring(0, slash).trim();
         }
-        Integer host = null;
+        String hostText = null;
         boolean loopback = false;
         int colon = text.lastIndexOf(':');
         if (colon >= 0) {
             String front = text.substring(0, colon).trim();
             text = text.substring(colon + 1).trim();
             int bindColon = front.lastIndexOf(':');
-            String hostText = bindColon >= 0 ? front.substring(bindColon + 1).trim() : front;
+            hostText = bindColon >= 0 ? front.substring(bindColon + 1).trim() : front;
             if (bindColon >= 0) {
                 loopback = loopbackBind(name, front.substring(0, bindColon).trim());
             }
-            host = hostText.isEmpty() ? null : port(name, spec, hostText);
         }
         if (!TCP.equals(protocol) && !UDP.equals(protocol)) {
             throw invalid(name, spec);
         }
+        if (text.indexOf('-') > 0) {
+            return run(name.trim(), spec, hostText, text, protocol, loopback);
+        }
+        Integer host = hostText == null || hostText.isEmpty() ? null : port(name, spec, hostText);
         Matcher variable = VARIABLE.matcher(text);
         if (variable.matches()) {
             return new PublishedPort(name.trim(), host, 0, protocol, loopback, variable.group(1));
@@ -116,8 +139,95 @@ public record PublishedPort(@NonNull String name, @Nullable Integer hostPort, in
         return new PublishedPort(name.trim(), host, port(name, spec, text), protocol, loopback);
     }
 
-    /** @return the container part as it is spelled: its number, or the {@code {{KEY}}} naming its variable */
+    /**
+     * @return the run {@code inside} spells, its host part the same numbers (or its first port alone); a run of one
+     *         port ({@code 5-5}) is that one port, its host part read as a single port's
+     * @throws Violations {@code port_run_moved} for a host part naming other numbers, {@code port_run_too_long} past
+     *         the ceiling
+     */
+    private static @NonNull PublishedPort run(@NonNull String name, @NonNull String spec, @Nullable String hostText,
+                                              @NonNull String inside, @NonNull String protocol, boolean loopback) {
+        int[] ports = range(name, spec, inside);
+        int[] outside = null;
+        if (hostText != null && !hostText.isEmpty()) {
+            outside = hostText.indexOf('-') > 0 ? range(name, spec, hostText)
+                : new int[] {port(name, spec, hostText), port(name, spec, hostText)};
+        }
+        boolean single = ports[0] == ports[1];
+        boolean kept = outside == null || (single ? outside[0] == outside[1]
+            : outside[0] == ports[0] && (outside[1] == ports[1] || outside[1] == outside[0]));
+        if (!kept) {
+            throw Violations.ofField(MAP.path(), spec, HohenheimMicrocopy.VIOLATIONS.of("port_run_moved")
+                .withArg("name", name).withArg("spec", spec));
+        }
+        if (single) {
+            return new PublishedPort(name, outside == null ? null : outside[0], ports[0], protocol, loopback);
+        }
+        int count = ports[1] - ports[0] + 1;
+        if (count > RUN_CEILING) {
+            throw Violations.ofField(MAP.path(), spec, HohenheimMicrocopy.VIOLATIONS.of("port_run_too_long")
+                .withArg("name", name).withArg("count", count).withArg("ceiling", RUN_CEILING));
+        }
+        return new PublishedPort(name, ports[0], ports[0], protocol, loopback, null, ports[1]);
+    }
+
+    /** @return the first and last port {@code text} ({@code first-last}, first not above last) spells */
+    private static int @NonNull [] range(@NonNull String name, @NonNull String spec, @NonNull String text) {
+        int dash = text.indexOf('-');
+        if (dash <= 0) {
+            throw invalid(name, spec);
+        }
+        int first = port(name, spec, text.substring(0, dash).trim());
+        int last = port(name, spec, text.substring(dash + 1).trim());
+        if (last < first) {
+            throw invalid(name, spec);
+        }
+        return new int[] {first, last};
+    }
+
+    /**
+     * Refuses two entries of one app that reach the same port inside it over the same protocol: the daemon keeps one
+     * binding per port inside, so the other would be lost and the app fail at its start.
+     *
+     * AIDEV-NOTE: an entry whose container part is still a variable is not judged here; its number is known only once
+     * the deploy substitutes it, and the deploy's own publication meets the same daemon.
+     *
+     * @throws Violations {@code port_container_overlap} naming both entries and the first port they share
+     */
+    public static void requireApart(@NonNull List<PublishedPort> ports) {
+        for (int index = 0; index < ports.size(); index++) {
+            PublishedPort one = ports.get(index);
+            for (PublishedPort other : ports.subList(index + 1, ports.size())) {
+                if (one.containerVariable != null || other.containerVariable != null
+                        || !one.protocol.equals(other.protocol)) {
+                    continue;
+                }
+                if (one.containerPort <= other.lastContainerPort() && other.containerPort <= one.lastContainerPort()) {
+                    throw Violations.ofField(MAP.path(), other.spec(),
+                        HohenheimMicrocopy.VIOLATIONS.of("port_container_overlap").withArg("name", one.name)
+                            .withArg("other", other.name)
+                            .withArg("port", Math.max(one.containerPort, other.containerPort))
+                            .withArg("protocol", BlastString.upper(one.protocol)));
+                }
+            }
+        }
+    }
+
+    /** @return the last port inside the workload this entry reaches: its run's last, or its one port */
+    private int lastContainerPort() {
+        return this.lastPort != null ? this.lastPort : this.containerPort;
+    }
+
+    /** @return whether this entry is a run of ports rather than one */
+    public boolean isRun() {
+        return this.lastPort != null;
+    }
+
+    /** @return the container part as it is spelled: its number, its run, or the {@code {{KEY}}} naming its variable */
     public @NonNull String containerText() {
+        if (this.lastPort != null) {
+            return this.containerPort + "-" + this.lastPort;
+        }
         return this.containerVariable == null ? String.valueOf(this.containerPort)
             : "{{" + this.containerVariable + "}}";
     }
@@ -142,21 +252,28 @@ public record PublishedPort(@NonNull String name, @Nullable Integer hostPort, in
 
     /** @return Docker's spelling of this entry, the value stored under its name */
     public @NonNull String spec() {
-        String published = (this.hostPort == null ? "" : this.hostPort + ":") + this.containerText() + "/"
-            + this.protocol;
-        return this.loopback ? LOOPBACK + ":" + (this.hostPort == null ? ":" : "") + published : published;
+        String host = this.hostPort == null ? null : this.lastPort != null ? this.hostPort + "-" + this.lastPort
+            : String.valueOf(this.hostPort);
+        String published = (host == null ? "" : host + ":") + this.containerText() + "/" + this.protocol;
+        return this.loopback ? LOOPBACK + ":" + (host == null ? ":" : "") + published : published;
     }
 
-    /** @return this entry published on {@code port} of its host */
+    /** @return this entry published on {@code port} of its host; a run keeps its own numbers */
     public @NonNull PublishedPort withHostPort(int port) {
+        if (this.lastPort != null) {
+            return this;
+        }
         return new PublishedPort(this.name, port, this.containerPort, this.protocol, this.loopback,
-            this.containerVariable);
+            this.containerVariable, null);
     }
 
-    /** @return this entry on a host port the ledger picks when its deploy claims it */
+    /** @return this entry on a host port the ledger picks when its deploy claims it; a run keeps its own numbers */
     public @NonNull PublishedPort withoutHostPort() {
+        if (this.lastPort != null) {
+            return this;
+        }
         return new PublishedPort(this.name, null, this.containerPort, this.protocol, this.loopback,
-            this.containerVariable);
+            this.containerVariable, null);
     }
 
     /** @return the settings map value for these entries, keyed by name */
@@ -175,12 +292,24 @@ public record PublishedPort(@NonNull String name, @Nullable Integer hostPort, in
                     HohenheimMicrocopy.HELP.of("port_entry_container_variable"))
                 .member("protocol", List.of(TCP, UDP), HohenheimMicrocopy.HELP.of("port_entry_protocol"))
                 .member("host_port", JsonSchemaType.INTEGER, HohenheimMicrocopy.HELP.of("port_entry_host"))
-                .member("loopback", JsonSchemaType.BOOLEAN, HohenheimMicrocopy.HELP.of("port_entry_loopback")),
+                .member("loopback", JsonSchemaType.BOOLEAN, HohenheimMicrocopy.HELP.of("port_entry_loopback"))
+                .member("last_port", JsonSchemaType.INTEGER, HohenheimMicrocopy.HELP.of("port_entry_last")),
             values -> {
                 String host = PortMap.wholeNumber(values.get("host_port"));
+                String last = PortMap.wholeNumber(values.get("last_port"));
                 String container = values.get("container_variable") instanceof String key && !key.isBlank()
                     ? "{{" + key.strip() + "}}"
                     : Objects.requireNonNullElse(PortMap.wholeNumber(values.get("container_port")), "");
+                if (last != null) {
+                    // A run: the host part, when given, spells the same count of ports from its own first.
+                    String first = container;
+                    container = first + "-" + last;
+                    Long start = RawValues.parsedLong(first);
+                    Long hostStart = RawValues.parsedLong(host);
+                    Long end = RawValues.parsedLong(last);
+                    host = host == null || start == null || hostStart == null || end == null ? host
+                        : host + "-" + (hostStart + end - start);
+                }
                 String protocol = values.get("protocol") == null ? TCP : String.valueOf(values.get("protocol"));
                 String published = (host == null ? "" : host + ":") + container + "/" + protocol;
                 boolean loopback = Boolean.TRUE.equals(values.get("loopback"));

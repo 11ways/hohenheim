@@ -17,21 +17,32 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * port -- REQUIRES pre-allocation: the claim is written BEFORE the container is created
  * and the daemon binding is verified against it after start.
  *
- * @param containerPort     port INSIDE the container
+ * AIDEV-NOTE: a RUN of ports ({@code lastPort} set) is published at the same numbers outside and inside: its host
+ * port is always declared (its first port), so it is always pre-allocated, as ONE ledger claim of the whole run.
+ *
+ * @param containerPort     port INSIDE the container; a run's first port
  * @param protocol          {@code tcp} or {@code udp} (lowercase)
  * @param publicExposure    true = bind the whole host ({@code 0.0.0.0}); false = loopback
  * @param declaredHostPort  operator-fixed host port, or null to auto-allocate
  * @param preallocatedPort  the host port asked of the daemon: the claim the deploy made BEFORE create, or a
  *                          record-after publication's last observed number; null lets the kernel pick
+ * @param lastPort          the last port of a run, null for one port
  */
 public record PortPublication(int containerPort,
                               @NonNull String protocol,
                               boolean publicExposure,
                               @Nullable Integer declaredHostPort,
-                              @Nullable Integer preallocatedPort) {
+                              @Nullable Integer preallocatedPort,
+                              @Nullable Integer lastPort) {
 
     public static final String TCP = "tcp";
     public static final String UDP = "udp";
+
+    /** One port. */
+    public PortPublication(int containerPort, @NonNull String protocol, boolean publicExposure,
+                           @Nullable Integer declaredHostPort, @Nullable Integer preallocatedPort) {
+        this(containerPort, protocol, publicExposure, declaredHostPort, preallocatedPort, null);
+    }
 
     /**
      * @return the publication a declared published port asks for, its host port pre-allocated when it names one
@@ -48,12 +59,17 @@ public record PortPublication(int containerPort,
      */
     public static @NonNull PortPublication claimOf(@NonNull PublishedPort declared) {
         return new PortPublication(declared.containerPort(), UDP.equals(declared.protocol()) ? UDP : TCP,
-            !declared.loopback(), declared.hostPort(), null);
+            !declared.loopback(), declared.hostPort(), null, declared.lastPort());
     }
 
     /** Whether this publication's host port must be claimed BEFORE the container exists. */
     public boolean requiresPreallocation() {
         return !TCP.equals(this.protocol) || this.publicExposure || this.declaredHostPort != null;
+    }
+
+    /** @return how many ports this publication holds: one, or every port of its run */
+    public int portCount() {
+        return this.lastPort == null ? 1 : this.lastPort - this.containerPort + 1;
     }
 
     /** The daemon bind address this publication declares. */
@@ -69,6 +85,6 @@ public record PortPublication(int containerPort,
     /** A copy carrying the host port the pre-allocation step claimed. */
     public @NonNull PortPublication withPreallocatedPort(int hostPort) {
         return new PortPublication(this.containerPort, this.protocol, this.publicExposure,
-            this.declaredHostPort, hostPort);
+            this.declaredHostPort, hostPort, this.lastPort);
     }
 }

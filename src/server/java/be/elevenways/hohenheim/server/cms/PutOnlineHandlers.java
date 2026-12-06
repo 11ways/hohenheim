@@ -270,10 +270,16 @@ final class PutOnlineHandlers {
         return template == null ? scope : withPorts(scope, template);
     }
 
-    /** @return the scope with its Ports step asking one host port per port the template declares */
+    /**
+     * @return the scope with its Ports step asking one host port per single port the template declares; a run of ports
+     *         keeps its own numbers outside, so none is asked for it
+     */
     private static @NonNull InputScope withPorts(@NonNull InputScope scope, @NonNull Row template) {
         FormSpec.Builder ports = FormSpec.builder();
         for (PublishedPort port : PutOnline.offeredPorts(template)) {
+            if (port.isRun()) {
+                continue;
+            }
             ports.add(IntegerField.builder().name(port.name())
                 .label(PutOnline.portLabel(port))
                 .help(HohenheimMicrocopy.PUT_ONLINE.of("port_host_help")
@@ -338,7 +344,7 @@ final class PutOnlineHandlers {
         }
         for (PublishedPort port : ports) {
             Violations taken = port.hostPort() == null || serverId == null ? null
-                : PortPublications.takenRefusal(serverId, port.hostPort(), port.protocol());
+                : PortPublications.takenRefusal(serverId, port);
             if (taken != null) {
                 return new DomainRefusal(ZenitRefusalReason.INVALID, "port " + port.hostPort() + " is taken",
                     fieldOf.apply(port), taken.all().getFirst().message());

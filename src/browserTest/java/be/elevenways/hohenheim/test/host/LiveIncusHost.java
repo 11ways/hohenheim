@@ -680,6 +680,21 @@ public final class LiveIncusHost {
     }
 
     /**
+     * The host as a Docker-over-ssh server: the real ssh ceremony, the runtime declared Docker (the field an operator
+     * sets in the host form, the one fixture shortcut), then the real preflight and admission.
+     */
+    public void enrollDockerThroughProduct(String hostName) {
+        enrol(hostName);
+        enrollSshLaneThroughProduct(hostName);
+        Row host = Models.get(HostModel.class).findByName(hostName);
+        host.set(HostModel.RUNTIME, HostModel.RUNTIME_DOCKER);
+        host.set(HostModel.MODE, HostModel.MODE_SSH);
+        host.set(HostModel.INCUS_URL, null);
+        Models.get(HostModel.class).save(host);
+        admitThroughProduct(hostName);
+    }
+
+    /**
      * Walk the PRODUCT's ssh trust ceremony for this host's admin lane, doing only the
      * parts an operator does out of band: declare the target, install the product's
      * minted public key in the remote's authorized_keys, and compare the scanned

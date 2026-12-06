@@ -937,11 +937,11 @@ public final class PutOnline {
                 if (port == null) {
                     continue;
                 }
-                String spelled = port.containerPort() + "/" + port.protocol();
+                String spelled = port.containerText() + "/" + port.protocol();
                 Microcopy words = port.hostPort() == null
                     ? HohenheimMicrocopy.PUT_ONLINE.of("summary_port_row_free").withArg("port", spelled)
                     : HohenheimMicrocopy.PUT_ONLINE.of("summary_port_row").withArg("port", spelled)
-                        .withArg("host", String.valueOf(port.hostPort()));
+                        .withArg("host", port.isRun() ? port.containerText() : String.valueOf(port.hostPort()));
                 lines.add(new SummaryLine(portLabel(port), words.withFilter("workload", workload)));
             }
         }

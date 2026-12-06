@@ -71,6 +71,11 @@ import java.util.List;
  * card or install media), so every stored device stays as it was; down() drops it right after the screen's.
  * What a server's own screen is chosen to show (lane px-screen, wave P3, 2026-12-05): servers.screen, one nullable
  * column (null: its console), so every stored server keeps showing its console; down() drops it before every other.
+ * A run of ports held as one claim, and a certificate handed to an app (lane hh-v1, wave V1, 2026-12-06):
+ * port_allocations.last_port, one nullable column (null: one port), so every stored claim stays the one port it held;
+ * certificate_hand_overs, a new table (an app, a certificate of this server, the name asked, the folder in the app, what
+ * a renewal does, when its files were last written), one per app and folder, gone with its app or its certificate.
+ * down() drops both first of all.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -263,10 +268,30 @@ public final class M023_KeptDatabases extends HohenheimMigration {
         // What a server's own screen is chosen to show (lane px-screen, wave P3, 2026-12-05).
         builder.alterTable("servers", table -> table.addColumn("screen", ColumnType.TEXT,
             column -> column.nullable(true)));
+        // A run of ports held as one claim, and a certificate handed to an app (lane hh-v1, wave V1, 2026-12-06).
+        builder.alterTable("port_allocations", table -> table.addColumn("last_port", ColumnType.INTEGER,
+            column -> column.nullable(true)));
+        builder.createTable("certificate_hand_overs", table -> {
+            table.id();
+            table.addColumn("instance_id", ColumnType.INTEGER,
+                column -> column.nullable(false).references("instances", "id").onDelete(ForeignKeyAction.CASCADE));
+            table.addColumn("certificate_id", ColumnType.INTEGER,
+                column -> column.nullable(false).references("certificates", "id").onDelete(ForeignKeyAction.CASCADE));
+            table.addColumn("name", ColumnType.STRING, column -> column.nullable(false).maxLength(253));
+            table.addColumn("folder", ColumnType.STRING, column -> column.nullable(false).maxLength(255));
+            table.addColumn("on_renewal", ColumnType.STRING, column -> column.nullable(false).maxLength(16));
+            table.addColumn("written_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("renewal_error", ColumnType.STRING, column -> column.nullable(true).maxLength(1000));
+            table.timestamps();
+            table.unique("certificate_hand_overs_folder", List.of("instance_id", "folder"));
+        });
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // A run of ports held as one claim, and a certificate handed to an app (lane hh-v1, wave V1, 2026-12-06).
+        builder.dropTable("certificate_hand_overs");
+        builder.alterTable("port_allocations", table -> table.dropColumn("last_port"));
         // What a server's own screen is chosen to show (lane px-screen, wave P3, 2026-12-05).
         builder.alterTable("servers", table -> table.dropColumn("screen"));
         // A device of the server given to an app (lane px-devices, wave P1, 2026-12-05).

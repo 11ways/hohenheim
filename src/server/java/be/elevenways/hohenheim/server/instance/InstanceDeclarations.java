@@ -99,6 +99,7 @@ public final class InstanceDeclarations {
         collect(refused, () -> requirePoolOnIncus(row, stored));
         collect(refused, () -> requireProgramsOnItsServer(row, stored));
         collect(refused, () -> requireSwapBesideMemory(RawValues.map(row.afterWrite(InstanceModel.SETTINGS, stored))));
+        collect(refused, () -> requirePortsApart(row, stored));
         if (stored != null) {
             // The form offers exactly InstanceKinds.kindChangesOf; this is the write's half of the same answer.
             collect(refused, () -> InstanceKinds.requireKindChange(stored,
@@ -230,6 +231,20 @@ public final class InstanceDeclarations {
             throw Violations.ofField(InstanceModel.SETTINGS.getName() + "." + PublishedPort.FIELD,
                 settings.get(PublishedPort.FIELD), HohenheimMicrocopy.VIOLATIONS.of("vm_lan_ports"));
         }
+    }
+
+    /**
+     * Two published ports of one app reach different ports inside it ({@link PublishedPort#requireApart}); judged when
+     * the write sets the map, so a stored overlap from before this rule never locks an unrelated edit.
+     */
+    private static void requirePortsApart(@NonNull Row row, @Nullable Row stored) {
+        Map<String, Object> settings = RawValues.map(row.afterWrite(InstanceModel.SETTINGS, stored));
+        Object declared = settings.get(PublishedPort.FIELD);
+        if (declared == null || stored != null
+                && Objects.equals(declared, InstanceModel.settingsOf(stored).get(PublishedPort.FIELD))) {
+            return;
+        }
+        PublishedPort.requireApart(PublishedPort.of(settings));
     }
 
     /**

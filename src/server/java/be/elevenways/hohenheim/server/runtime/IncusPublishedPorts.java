@@ -44,7 +44,8 @@ final class IncusPublishedPorts {
 
     /** @return the device name of one publication, derived from it so a converge finds its own */
     static @NonNull String deviceName(@NonNull PortPublication publication) {
-        return DEVICE_PREFIX + publication.protocol() + "-" + publication.containerPort();
+        return DEVICE_PREFIX + publication.protocol() + "-" + publication.containerPort()
+            + (publication.lastPort() == null ? "" : "-" + publication.lastPort());
     }
 
     /**
@@ -82,16 +83,24 @@ final class IncusPublishedPorts {
                 throw new IOException("REFUSED to publish port " + publication.containerPort() + "/"
                     + publication.protocol() + " of '" + spec.handle() + "': no host port was claimed for it");
             }
+            // A run is ONE device: a NAT proxy takes "first-last" on both sides as one kernel rule (measured on
+            // Incus 7.3, 2026-12-06: 256 UDP ports, one nft dnat rule, no helper process, a start of 0.4 s).
+            String run = publication.lastPort() == null ? "" : "-" + (hostPort + publication.portCount() - 1);
+            String inside = publication.lastPort() == null ? "" : "-" + publication.lastPort();
             Map<String, Object> device = new LinkedHashMap<>();
             device.put("type", "proxy");
             device.put("nat", "true");
-            device.put("listen", publication.protocol() + ":" + WILDCARD + ":" + hostPort);
-            device.put("connect", publication.protocol() + ":" + guestAddress + ":" + publication.containerPort());
+            device.put("listen", publication.protocol() + ":" + WILDCARD + ":" + hostPort + run);
+            device.put("connect", publication.protocol() + ":" + guestAddress + ":" + publication.containerPort()
+                + inside);
             devices.put(name, device);
         }
     }
 
-    /** @return the bindings the managed proxy devices of one instance definition declare, in device order */
+    /**
+     * @return the bindings the managed proxy devices of one instance definition declare, in device order, a run's
+     *         device as one binding per port
+     */
     static @NonNull List<InstanceStatus.PublishedPort> publishedOf(@NonNull Map<String, Object> instance) {
         List<InstanceStatus.PublishedPort> published = new ArrayList<>();
         if (!(instance.get("devices") instanceof Map<?, ?> devices)) {
@@ -103,8 +112,10 @@ final class IncusPublishedPorts {
                 Address listen = Address.parse(device.get("listen"));
                 Address connect = Address.parse(device.get("connect"));
                 if (listen != null && connect != null) {
-                    published.add(new InstanceStatus.PublishedPort(connect.port(), listen.protocol(), listen.port(),
-                        listen.host()));
+                    for (int offset = 0; offset <= connect.last() - connect.port(); offset++) {
+                        published.add(new InstanceStatus.PublishedPort(connect.port() + offset, listen.protocol(),
+                            listen.port() + offset, listen.host()));
+                    }
                 }
             }
         });
@@ -168,21 +179,25 @@ final class IncusPublishedPorts {
         return listen == null ? null : listen.port();
     }
 
-    /** A proxy address, {@code <protocol>:<host>:<port>}. */
-    private record Address(@NonNull String protocol, @NonNull String host, int port) {
+    /** A proxy address, {@code <protocol>:<host>:<port>} or {@code <protocol>:<host>:<first>-<last>}. */
+    private record Address(@NonNull String protocol, @NonNull String host, int port, int last) {
 
         static @Nullable Address parse(@Nullable Object value) {
             if (!(value instanceof String text)) {
                 return null;
             }
             int first = text.indexOf(':');
-            int last = text.lastIndexOf(':');
-            if (first <= 0 || last <= first) {
+            int lastColon = text.lastIndexOf(':');
+            if (first <= 0 || lastColon <= first) {
                 return null;
             }
+            String ports = text.substring(lastColon + 1);
+            int dash = ports.indexOf('-');
             try {
-                return new Address(text.substring(0, first), text.substring(first + 1, last),
-                    Integer.parseInt(text.substring(last + 1)));
+                int port = Integer.parseInt(dash < 0 ? ports : ports.substring(0, dash));
+                int last = dash < 0 ? port : Integer.parseInt(ports.substring(dash + 1));
+                return last < port ? null : new Address(text.substring(0, first), text.substring(first + 1, lastColon),
+                    port, last);
             } catch (NumberFormatException malformed) {
                 return null;
             }

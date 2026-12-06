@@ -221,12 +221,15 @@ public final class PortPublications {
      *
      * @return the refusal naming the port (and its holder to a reader who may know it), or null when it is free
      */
-    public static @Nullable Violations takenRefusal(int serverId, int port, @NonNull String protocol) {
-        Row rival = PortLedger.rivalHolder(serverId, "", port, protocol, null, null);
-        return rival == null ? null : conflictRefusal(port, rival, PortLedger.describeHolder(rival));
+    public static @Nullable Violations takenRefusal(int serverId, @NonNull PublishedPort port) {
+        int first = Objects.requireNonNull(port.hostPort(), "a chosen host port");
+        int last = port.lastPort() == null ? first : port.lastPort();
+        Row rival = PortLedger.rivalHolder(serverId, "", first, last, port.protocol(), null, null);
+        return rival == null ? null : conflictRefusal(last == first ? first : first + "-" + last, rival,
+            PortLedger.describeHolder(rival));
     }
 
-    /** Resolve ONE pre-allocation-shaped publication to a held claim. */
+    /** Resolve ONE pre-allocation-shaped publication to a held claim; a run of ports is one claim of the whole run. */
     private static @NonNull PortPublication claimOne(int serverId,
                                                      int instanceId,
                                                      @NonNull PortPublication publication,
@@ -245,6 +248,7 @@ public final class PortPublications {
                 && Objects.equals(claim.get(PortAllocationModel.HOST_ID), serverId)
                 && protocol.equals(claim.get(PortAllocationModel.PROTOCOL))
                 && bind.equals(claim.get(PortAllocationModel.HOST_IP))
+                && Objects.equals(claim.get(PortAllocationModel.LAST_PORT), publication.lastPort())
                 && (publication.declaredHostPort() == null
                     || publication.declaredHostPort().equals(port));
             if (matches) {
@@ -255,15 +259,14 @@ public final class PortPublications {
         if (reusable != null) {
             int port = reusable.get(PortAllocationModel.PORT);
             // Re-claim (replaces the own row, flipping a releasing park back to held).
-            PortLedger.claimPreallocated(serverId, bind, port, protocol,
-                InstanceModel.MODEL_ID, instanceId, null);
+            claimPreallocated(serverId, bind, port, publication, protocol, instanceId);
             return publication.withPreallocatedPort(port);
         }
 
         boolean localHost = isLocalHost(serverId);
         if (publication.declaredHostPort() != null) {
             int port = publication.declaredHostPort();
-            claimOrRefuse(serverId, bind, port, protocol, instanceId, localHost);
+            claimOrRefuse(serverId, bind, port, publication, protocol, instanceId, localHost);
             return publication.withPreallocatedPort(port);
         }
 
@@ -363,16 +366,19 @@ public final class PortPublications {
             if (publication.preallocatedPort() == null) {
                 continue;
             }
-            InstanceStatus.PublishedPort binding = null;
-            for (InstanceStatus.PublishedPort candidate : created) {
-                if (candidate.containerPort() == publication.containerPort()
-                        && candidate.protocol().equals(publication.protocol())) {
-                    binding = candidate;
+            // Every port of a run is its own binding to the daemon, at the same offset outside and inside.
+            for (int offset = 0; offset < publication.portCount(); offset++) {
+                InstanceStatus.PublishedPort binding = null;
+                for (InstanceStatus.PublishedPort candidate : created) {
+                    if (candidate.containerPort() == publication.containerPort() + offset
+                            && candidate.protocol().equals(publication.protocol())) {
+                        binding = candidate;
+                    }
                 }
-            }
-            if (binding == null || binding.hostPort() != publication.preallocatedPort()
-                    || !bindMatches(publication, binding.bind())) {
-                return false;
+                if (binding == null || binding.hostPort() != publication.preallocatedPort() + offset
+                        || !bindMatches(publication, binding.bind())) {
+                    return false;
+                }
             }
         }
         return true;
@@ -399,25 +405,18 @@ public final class PortPublications {
     private static void verifyOne(InstanceService.@NonNull Resolved resolved,
                                   @NonNull InstanceSpec spec, @NonNull InstanceStatus status,
                                   @NonNull PortPublication publication) throws IOException {
-        // A single-publication spec reads the FIRST binding, exactly as before: a status
-        // synthesized without container-port identity (fakes, reused releases) has none to
-        // match on, and demanding one would refuse deploys that used to work.
-        InstanceStatus.PublishedPort observed = spec.publications().size() == 1
-            ? (status.publishedPorts().isEmpty() ? null : status.publishedPorts().get(0))
-            : status.publishedFor(publication.containerPort(), publication.protocol());
-
         String failure = null;
-        if (observed == null) {
-            failure = "the daemon reports NO published host port";
-        } else if (publication.preallocatedPort() != null
-                && publication.preallocatedPort() != observed.hostPort()) {
-            failure = "the daemon bound host port " + observed.hostPort()
-                + " instead of the pre-allocated " + publication.preallocatedPort();
-        } else if (!bindMatches(publication, observed.bind())) {
-            failure = "the daemon bound address '" + observed.bind()
-                + "' instead of the declared "
-                + (publication.publicExposure() ? "public (0.0.0.0)" : "loopback (127.0.0.1)")
-                + " exposure";
+        if (publication.lastPort() != null) {
+            failure = runFailure(status, publication);
+        } else {
+            // A single-publication spec reads the FIRST binding, exactly as before: a status
+            // synthesized without container-port identity (fakes, reused releases) has none to
+            // match on, and demanding one would refuse deploys that used to work.
+            InstanceStatus.PublishedPort observed = spec.publications().size() == 1
+                ? (status.publishedPorts().isEmpty() ? null : status.publishedPorts().get(0))
+                : status.publishedFor(publication.containerPort(), publication.protocol());
+            failure = observed == null ? "the daemon reports NO published host port"
+                : bindingFailure(publication, observed, publication.preallocatedPort());
         }
         if (failure == null) {
             return;
@@ -441,6 +440,35 @@ public final class PortPublications {
         }
     }
 
+    /** @return what is wrong with one observed binding, null when it is the declared one */
+    private static @Nullable String bindingFailure(@NonNull PortPublication publication,
+                                                   InstanceStatus.@NonNull PublishedPort observed,
+                                                   @Nullable Integer claimed) {
+        if (claimed != null && claimed != observed.hostPort()) {
+            return "the daemon bound host port " + observed.hostPort() + " instead of the pre-allocated " + claimed;
+        }
+        if (!bindMatches(publication, observed.bind())) {
+            return "the daemon bound address '" + observed.bind() + "' instead of the declared "
+                + (publication.publicExposure() ? "public (0.0.0.0)" : "loopback (127.0.0.1)") + " exposure";
+        }
+        return null;
+    }
+
+    /** @return what is wrong with a run's bindings, the first port found wrong, null when every port is bound */
+    private static @Nullable String runFailure(@NonNull InstanceStatus status, @NonNull PortPublication run) {
+        int first = run.preallocatedPort() == null ? run.containerPort() : run.preallocatedPort();
+        for (int offset = 0; offset < run.portCount(); offset++) {
+            InstanceStatus.PublishedPort observed = status.publishedFor(run.containerPort() + offset, run.protocol());
+            String failure = observed == null
+                ? "the daemon reports NO published host port for " + (run.containerPort() + offset)
+                : bindingFailure(run, observed, first + offset);
+            if (failure != null) {
+                return failure;
+            }
+        }
+        return null;
+    }
+
     private static boolean bindMatches(@NonNull PortPublication publication,
                                        @Nullable String reported) {
         if (reported == null) {
@@ -456,54 +484,74 @@ public final class PortPublications {
     // refusal), OS probe second (sees consumers no ledger contains), claim last (the
     // unique key backstops the read-claim race with the same named refusal).
     private static void claimOrRefuse(int serverId, @NonNull String bind, int port,
-                                      @NonNull String protocol, int instanceId,
-                                      boolean localHost) {
+                                      @NonNull PortPublication publication, @NonNull String protocol,
+                                      int instanceId, boolean localHost) {
+        int last = port + publication.portCount() - 1;
+        Object named = last == port ? port : port + "-" + last;
         // The RIVAL is asked for by owner, never read off the first overlapping row: the
         // instance's own row can come back first while a rival's overlapping row survives.
-        Row rival = PortLedger.rivalHolder(serverId, bind, port, protocol,
+        Row rival = PortLedger.rivalHolder(serverId, bind, port, last, protocol,
             InstanceModel.MODEL_ID, instanceId);
         if (rival != null) {
-            throw conflictRefusal(port, rival, PortLedger.describeHolder(rival));
+            throw conflictRefusal(named, rival, PortLedger.describeHolder(rival));
         }
-        boolean reclaimingOwnRow =
-            PortLedger.conflictingHolder(serverId, bind, port, protocol) != null;
-        if (localHost && !reclaimingOwnRow && !PortProbe.isFree(bind, port, protocol)) {
-            throw Violations.ofField("settings.host_port", port,
-                HohenheimMicrocopy.VIOLATIONS.of("port_bound_on_host").withArg("port", port));
+        if (localHost) {
+            for (int each = port; each <= last; each++) {
+                boolean reclaimingOwnRow = PortLedger.conflictingHolder(serverId, bind, each, protocol) != null;
+                if (!reclaimingOwnRow && !PortProbe.isFree(bind, each, protocol)) {
+                    throw Violations.ofField("settings.host_port", each,
+                        HohenheimMicrocopy.VIOLATIONS.of("port_bound_on_host").withArg("port", each));
+                }
+            }
         }
         try {
-            PortLedger.claimPreallocated(serverId, bind, port, protocol,
-                InstanceModel.MODEL_ID, instanceId, null);
+            claimPreallocated(serverId, bind, port, publication, protocol, instanceId);
         } catch (PortLedger.PortConflict conflict) {
-            throw conflictRefusal(port, conflict.getHolderClaim(), conflict.getHolder());
+            throw conflictRefusal(named, conflict.getHolderClaim(), conflict.getHolder());
+        }
+    }
+
+    /** The pre-allocated claim of a publication starting at {@code port}: one row for one port or a whole run. */
+    private static void claimPreallocated(int serverId, @NonNull String bind, int port,
+                                          @NonNull PortPublication publication, @NonNull String protocol,
+                                          int instanceId) {
+        if (publication.lastPort() != null) {
+            PortLedger.claimPreallocatedRun(serverId, bind, port, port + publication.portCount() - 1, protocol,
+                InstanceModel.MODEL_ID, instanceId, null);
+        } else {
+            PortLedger.claimPreallocated(serverId, bind, port, protocol, InstanceModel.MODEL_ID, instanceId, null);
         }
     }
 
     /**
      * The refusal of a port another owner holds, naming that owner only to a caller who may read it
      * ({@link PortHolders#describedTo}); the full diagnostic goes to the log otherwise.
+     *
+     * @param port the port, or a run's {@code first-last}
      */
-    private static Violations conflictRefusal(int port, @Nullable Row holderClaim, @NonNull String diagnostic) {
+    private static Violations conflictRefusal(@NonNull Object port, @Nullable Row holderClaim,
+                                              @NonNull String diagnostic) {
         return conflictRefusal("settings.host_port", port, holderClaim, diagnostic);
     }
 
     /**
-     * {@link #conflictRefusal(int, Row, String)} on the field that names the port.
+     * {@link #conflictRefusal(Object, Row, String)} on the field that names the port.
      *
      * @param field the field the port was given in ({@code settings.listen_port} for a stream)
+     * @param port  the port, or a run's {@code first-last}
      */
-    public static @NonNull Violations conflictRefusal(@NonNull String field, int port, @Nullable Row holderClaim,
-                                                      @NonNull String diagnostic) {
+    public static @NonNull Violations conflictRefusal(@NonNull String field, @NonNull Object port,
+                                                      @Nullable Row holderClaim, @NonNull String diagnostic) {
         String holder = holderClaim == null ? null : PortHolders.describedTo(holderClaim);
         if (holder == null) {
             Blast.log("PORTS: host port", port, "is held by", diagnostic,
                 "- refused without naming it to a caller who may not read that owner");
             return Violations.ofField(field, port,
-                HohenheimMicrocopy.VIOLATIONS.of("port_conflict_unnamed").withArg("port", port));
+                HohenheimMicrocopy.VIOLATIONS.of("port_conflict_unnamed").withArg("port", String.valueOf(port)));
         }
         return Violations.ofField(field, port,
             HohenheimMicrocopy.VIOLATIONS.of("port_conflict")
-                .withArg("port", port)
+                .withArg("port", String.valueOf(port))
                 .withArg("holder", holder));
     }
 

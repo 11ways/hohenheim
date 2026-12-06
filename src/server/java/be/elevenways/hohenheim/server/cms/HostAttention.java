@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.model.HostMode;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.PortAllocationModel;
+import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.server.DataDirectory;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.docker.DockerHealth;
@@ -524,7 +525,7 @@ public final class HostAttention {
             })
             .toList();
         byHost(stuck, claim -> hostNameOf(claim.get(PortAllocationModel.HOST_ID)),
-            claim -> claim.get(PortAllocationModel.PORT) + "/" + claim.get(PortAllocationModel.PROTOCOL))
+            claim -> PortLedger.portsText(claim) + "/" + claim.get(PortAllocationModel.PROTOCOL))
             .forEach((server, ports) -> items.add(item(AttentionSeverity.WARNING, "ethernet",
             HohenheimMicrocopy.ATTENTION_TITLE.of("ports_releasing").withArg("server", server),
             HohenheimMicrocopy.ATTENTION_DETAIL.of("ports_releasing").withArg("count", ports.size())
