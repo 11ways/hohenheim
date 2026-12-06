@@ -5,12 +5,14 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.hohenheim.activity.OperationSentences;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.host.HostReadings;
+import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
 import be.elevenways.hohenheim.server.traffic.UsageLevel;
 import be.elevenways.protoblast.common.time.Now;
@@ -31,6 +33,7 @@ import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.server.operation.OperationHandlers;
 import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.traffic.common.TrafficGranularity;
+import be.elevenways.zenit.traffic.common.TrafficMeasure;
 import be.elevenways.zenit.traffic.server.LevelTotals;
 import be.elevenways.zenit.traffic.server.TrafficQuery;
 import be.elevenways.zenit.traffic.server.TrafficReader;
@@ -118,8 +121,13 @@ public final class UsageReads {
                          @Nullable LevelTotals memory) {
     }
 
-    /** One filesystem over the span: its use, and its size. */
-    public record Disk(@NonNull String mount, @NonNull LevelTotals used, @Nullable LevelTotals size) {
+    /**
+     * One filesystem over the span.
+     *
+     * @param added what its use grew by from the span's first kept step to its last, null with fewer than two
+     */
+    public record Disk(@NonNull String mount, @NonNull LevelTotals used, @Nullable LevelTotals size,
+                       @Nullable Long added) {
     }
 
     /**
@@ -132,10 +140,16 @@ public final class UsageReads {
      * @param disks      a server's filesystems, none for an app
      * @param apps       a server's apps by processor, the most first, when asked; null when not
      * @param appsMemory the same apps by memory, the most first; null when not asked
+     * @param bounds     the start of each step, then the end of the last: one more than the buckets of every series
+     * @param moved      the bytes received and sent per step (TrafficReader.Collected.series of BYTES)
+     * @param appSteps   each stepped level's average per step for each of a server's apps (series keyed by the app's
+     *                   source, named by the app), when its apps were asked; empty when not
      */
     public record Read(@NonNull TrafficQuery query, int cores, @NonNull Map<UsageLevel, LevelTotals> levels,
                        @NonNull Map<UsageLevel, DataBuckets> steps, @NonNull TrafficTotals network,
-                       @NonNull List<Disk> disks, @Nullable List<AppUse> apps, @Nullable List<AppUse> appsMemory) {
+                       @NonNull List<Disk> disks, @Nullable List<AppUse> apps, @Nullable List<AppUse> appsMemory,
+                       @NonNull List<Instant> bounds, @NonNull DataBuckets moved,
+                       @NonNull Map<UsageLevel, DataBuckets> appSteps) {
 
         /** @return whether anything was kept in the span */
         public boolean counted() {
@@ -168,7 +182,8 @@ public final class UsageReads {
             .description(HohenheimMicrocopy.HOHENHEIM.of("read_app_usage_description"))
             .icon(Icon.of("gauge"))
             .one(InstanceOperations.INSTANCE)
-            .gate(InstanceOperations.gate(HohenheimCapabilities.MANAGE))
+            // Who sees an app's figures live on its Stats tab sees them kept too: the tab's own permission.
+            .gate(InstanceOperations.gate(HohenheimCapabilities.VIEW))
             .input(OperationInput.of(FormSpec.builder().add(TrafficReads.PERIOD).add(TrafficReads.UNTIL).build(),
                 AppReadInput.class, values -> new AppReadInput(values.get(TrafficReads.PERIOD),
                     values.get(TrafficReads.UNTIL))))
@@ -211,12 +226,14 @@ public final class UsageReads {
         TrafficReader.Collected span = TrafficReads.opened(HohenheimTraffic.Counted.SERVERS).reader()
             .collected(query, false);
         Map<String, TrafficTotals> bySource = span.totalsBySource();
+        Map<String, NavigableMap<Instant, TrafficTotals>> periods = span.periodsBySource();
         List<Disk> disks = new ArrayList<>();
         for (Map.Entry<String, String> disk : mounts.entrySet()) {
             TrafficTotals kept = bySource.get(disk.getKey());
             LevelTotals used = kept == null ? null : kept.level(UsageLevel.DISK_USED.storageKey());
             if (used != null) {
-                disks.add(new Disk(disk.getValue(), used, kept.level(UsageLevel.DISK_SIZE.storageKey())));
+                disks.add(new Disk(disk.getValue(), used, kept.level(UsageLevel.DISK_SIZE.storageKey()),
+                    added(periods.get(disk.getKey()))));
             }
         }
         disks.sort(Comparator.comparing(Disk::mount));
@@ -225,41 +242,80 @@ public final class UsageReads {
         TrafficTotals own = span.totals();
         List<AppUse> apps = null;
         List<AppUse> appsMemory = null;
+        Map<UsageLevel, DataBuckets> appSteps = new EnumMap<>(UsageLevel.class);
         if (TOP_APPS.equals(input.top())) {
-            apps = apps(serverId, query);
+            apps = apps(serverId, query, caller, appSteps);
             appsMemory = new ArrayList<>(apps);
             appsMemory.sort(Comparator.comparing((AppUse app) -> average(app.memory())).reversed()
                 .thenComparing(AppUse::name));
         }
         return new Read(query, now == null ? 0 : now.cores(), levels(own, SERVER_LEVELS), steps(span, caller), own,
-            disks, apps, appsMemory);
+            disks, apps, appsMemory, span.stepBounds(), moved(span, caller), appSteps);
     }
 
     /**
      * Reads an app's levels and bytes over the span.
      *
-     * @throws DomainRefusal SERVICE_UNAVAILABLE while counting is stopped (the process is ending)
+     * @throws DomainRefusal SERVICE_UNAVAILABLE while counting is stopped (the process is ending); INSTANCE_NOT_PERMITTED
+     *                       when the figures are another row's (a release's are its app's) the caller may not view
      */
     static @NonNull Read app(@NonNull Row app, @NonNull AppReadInput input, @Nullable AccessContext caller) {
-        // A generated workload's levels are its owner app's, as the minute sampler keeps them.
-        String source = HohenheimTraffic.appSource(ApplicationReleases.linkOwnerOf(app));
+        // A generated workload's levels are its owner app's, as the minute sampler keeps them: the gate judged the
+        // row asked for, so the row whose figures these are is judged too.
+        int ownerId = ApplicationReleases.linkOwnerOf(app);
+        if (caller != null && ownerId != (int) app.get(InstanceModel.ID)
+                && !HohenheimAccess.hasInstanceCapability(caller, ownerId, HohenheimCapabilities.VIEW)) {
+            throw new DomainRefusal(HohenheimRefusalReason.INSTANCE_NOT_PERMITTED,
+                "the figures of app " + ownerId + " without view on it");
+        }
+        String source = HohenheimTraffic.appSource(ownerId);
         TrafficQuery query = TrafficReads.query(Set.of(source), input.period(), input.until());
         TrafficReader.Collected span = TrafficReads.opened(HohenheimTraffic.Counted.APPS).reader()
             .collected(query, false);
         TrafficTotals totals = span.totals();
-        return new Read(query, 0, levels(totals, APP_LEVELS), steps(span, caller), totals, List.of(), null, null);
+        return new Read(query, 0, levels(totals, APP_LEVELS), steps(span, caller), totals, List.of(), null, null,
+            span.stepBounds(), moved(span, caller), Map.of());
     }
 
-    /** @return the apps on the server, each its levels over the span, the most processor first; one read for all */
-    private static @NonNull List<AppUse> apps(int serverId, @NonNull TrafficQuery span) {
+    /** @return what a filesystem's use grew by from its first kept step of the span to its last, null for one step */
+    private static @Nullable Long added(@Nullable NavigableMap<Instant, TrafficTotals> steps) {
+        if (steps == null || steps.size() < 2) {
+            return null;
+        }
+        LevelTotals first = steps.firstEntry().getValue().level(UsageLevel.DISK_USED.storageKey());
+        LevelTotals last = steps.lastEntry().getValue().level(UsageLevel.DISK_USED.storageKey());
+        return first == null || last == null ? null : Math.round(last.average() - first.average());
+    }
+
+    /** @return the bytes received and sent per step, its labels in the caller's words */
+    private static @NonNull DataBuckets moved(TrafficReader.@NonNull Collected span, @Nullable AccessContext caller) {
+        return span.series(TrafficMeasure.BYTES, caller != null ? caller.locales() : null,
+            caller != null ? caller.messageResolver() : null);
+    }
+
+    /**
+     * @param steps receives each stepped level's average per step for each app, the app's name its series' label
+     * @return the apps on the server, each its levels over the span, the most processor first; one read for all
+     */
+    private static @NonNull List<AppUse> apps(int serverId, @NonNull TrafficQuery span, @Nullable AccessContext caller,
+                                              @NonNull Map<UsageLevel, DataBuckets> steps) {
         Set<Integer> appIds = appsOn(List.of(serverId)).getOrDefault(serverId, Set.of());
         if (appIds.isEmpty()) {
             return new ArrayList<>();
         }
-        Map<String, TrafficTotals> bySource = TrafficReads.opened(HohenheimTraffic.Counted.APPS).reader()
-            .collected(new TrafficQuery(sourcesOf(appIds), span.from(), span.to(), span.granularity()), false)
-            .totalsBySource();
         Map<Integer, String> names = namesOf(appIds);
+        Map<String, String> bySourceName = new HashMap<>();
+        for (Integer appId : appIds) {
+            bySourceName.put(HohenheimTraffic.appSource(appId), names.getOrDefault(appId, ""));
+        }
+        TrafficReader.Collected read = TrafficReads.opened(HohenheimTraffic.Counted.APPS).reader()
+            .collected(new TrafficQuery(sourcesOf(appIds), span.from(), span.to(), span.granularity()), false)
+            .naming(bySourceName::get);
+        Map<String, TrafficTotals> bySource = read.totalsBySource();
+        for (UsageLevel level : STEPPED) {
+            steps.put(level, read.levelSeriesBySource(level.storageKey(), caller != null ? caller.locales() : null,
+                caller != null ? caller.messageResolver() : null));
+        }
         List<AppUse> apps = new ArrayList<>();
         for (Integer appId : appIds) {
             TrafficTotals kept = bySource.get(HohenheimTraffic.appSource(appId));
@@ -331,8 +387,49 @@ public final class UsageReads {
         return steps;
     }
 
-    /** The span the read lines take the apps' last readings from: the sweep's minute and the one before. */
-    private static final Duration LAST_READ = Duration.ofMinutes(3);
+    /**
+     * The span the read lines take the apps' last readings from: the sweep's minute and the one before. A server's
+     * stored reading older than this is no reading now: its page shows none rather than an old figure as now.
+     */
+    static final Duration LAST_READ = Duration.ofMinutes(3);
+
+    /**
+     * What an app used in its last kept minute.
+     *
+     * @param cores       its cores busy, null when its driver reads it no processor
+     * @param memoryBytes its memory in use, null when it was not read
+     */
+    public record AppNow(@Nullable Double cores, @Nullable Long memoryBytes) {
+    }
+
+    /**
+     * What each app used in its last kept minute (the sweep's minute or the one before), one store read for all of
+     * them, never a read of a server or a runtime: a list's figures now per row.
+     *
+     * @return by app id; an app not read in those minutes is absent
+     */
+    public static @NonNull Map<Integer, AppNow> lastMinute(@NonNull Collection<Integer> appIds) {
+        if (appIds.isEmpty()) {
+            return Map.of();
+        }
+        Instant now = Now.instant();
+        Map<String, NavigableMap<Instant, TrafficTotals>> minutes = TrafficReads.opened(HohenheimTraffic.Counted.APPS)
+            .reader().collected(new TrafficQuery(sourcesOf(appIds), now.minus(LAST_READ), now,
+                TrafficGranularity.MINUTE), false).periodsBySource();
+        Map<Integer, AppNow> found = new HashMap<>();
+        for (Integer appId : appIds) {
+            NavigableMap<Instant, TrafficTotals> kept = minutes.get(HohenheimTraffic.appSource(appId));
+            TrafficTotals last = kept == null || kept.isEmpty() ? null : kept.lastEntry().getValue();
+            if (last == null) {
+                continue;
+            }
+            LevelTotals cores = last.level(UsageLevel.PROCESSOR.storageKey());
+            LevelTotals memory = last.level(UsageLevel.MEMORY_USED.storageKey());
+            found.put(appId, new AppNow(cores == null ? null : cores.average(),
+                memory == null ? null : Math.round(memory.average())));
+        }
+        return found;
+    }
 
     /**
      * The read lines of servers: what each is doing as last read (its stored usage, never a read now), one line per
@@ -364,10 +461,7 @@ public final class UsageReads {
         Map<Integer, Set<Integer>> appsByServer = appsOn(usages.keySet());
         Set<Integer> appIds = new LinkedHashSet<>();
         appsByServer.values().forEach(appIds::addAll);
-        Instant now = Now.instant();
-        Map<String, NavigableMap<Instant, TrafficTotals>> lastMinutes = appIds.isEmpty() ? Map.of()
-            : TrafficReads.opened(HohenheimTraffic.Counted.APPS).reader().collected(new TrafficQuery(
-                sourcesOf(appIds), now.minus(LAST_READ), now, TrafficGranularity.MINUTE), false).periodsBySource();
+        Map<Integer, AppNow> lastMinutes = lastMinute(appIds);
         Map<Integer, String> names = appIds.isEmpty() ? Map.of() : namesOf(appIds);
         for (Map.Entry<Integer, HostReadings.Usage> entry : usages.entrySet()) {
             HostReadings.Usage usage = entry.getValue();
@@ -375,20 +469,17 @@ public final class UsageReads {
             long appsMemory = 0;
             List<RecordReadLines.Line> appLines = new ArrayList<>();
             for (Integer appId : appsByServer.getOrDefault(entry.getKey(), Set.of())) {
-                NavigableMap<Instant, TrafficTotals> minutes = lastMinutes.get(HohenheimTraffic.appSource(appId));
-                TrafficTotals last = minutes == null || minutes.isEmpty() ? null : minutes.lastEntry().getValue();
-                LevelTotals cores = last == null ? null : last.level(UsageLevel.PROCESSOR.storageKey());
-                LevelTotals memory = last == null ? null : last.level(UsageLevel.MEMORY_USED.storageKey());
-                if (memory == null) {
+                AppNow last = lastMinutes.get(appId);
+                if (last == null || last.memoryBytes() == null) {
                     continue;
                 }
-                appsMemory += Math.round(memory.average());
+                appsMemory += last.memoryBytes();
                 appLines.add(new RecordReadLines.Line(APP_LINE + names.getOrDefault(appId, ""), access.text(
-                    cores == null ? HohenheimMicrocopy.HOHENHEIM.of("usage_read_app_memory")
-                        .withArg("memory", Math.round(memory.average()))
+                    last.cores() == null ? HohenheimMicrocopy.HOHENHEIM.of("usage_read_app_memory")
+                        .withArg("memory", last.memoryBytes())
                         : HohenheimMicrocopy.HOHENHEIM.of("usage_read_app")
-                        .withArg("cores", UsageLevel.Unit.CORES.shown(cores.average()))
-                        .withArg("memory", Math.round(memory.average())))));
+                        .withArg("cores", UsageLevel.Unit.CORES.shown(last.cores()))
+                        .withArg("memory", last.memoryBytes()))));
             }
             if (usage.processorCores() != null) {
                 said.add(new RecordReadLines.Line("processor", access.text(HohenheimMicrocopy.HOHENHEIM

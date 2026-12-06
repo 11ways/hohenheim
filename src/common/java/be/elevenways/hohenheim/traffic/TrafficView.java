@@ -4,7 +4,6 @@ import be.elevenways.hawkeye.common.annotation.HawkeyeClass;
 import be.elevenways.plumage.chart.ChartSeries;
 import be.elevenways.plumage.chart.ChartType;
 import be.elevenways.plumage.chart.ChartValueKind;
-import be.elevenways.plumage.component.NavTab;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -19,10 +18,7 @@ import java.util.List;
  * AIDEV-NOTE: built server-side from the read its tool makes too (TrafficReads), by TrafficScreens; the three screens
  * share this shape and one partial (cms/traffic-body), so they differ only by what their read lists.
  *
- * @param periods     the spans the switch offers, the shown one active, each a link
- * @param span        the span shown, from its first moment to its end
- * @param previousUrl the span just before, as long
- * @param nextUrl     the span just after, null while the shown one ends now
+ * @param choice      the span shown and the spans it steps to
  * @param figures     the headline figures
  * @param charts      the charts each across the screen
  * @param paired      the charts under them, two across
@@ -34,8 +30,7 @@ import java.util.List;
  * @since  0.1.0
  */
 @HawkeyeClass
-public record TrafficView(@NonNull List<NavTab> periods, @NonNull Microcopy span, @NonNull String previousUrl,
-                          @Nullable String nextUrl, @NonNull List<Figure> figures, @NonNull List<Chart> charts,
+public record TrafficView(@NonNull SpanChoice choice, @NonNull List<Figure> figures, @NonNull List<Chart> charts,
                           @NonNull List<Chart> paired, @NonNull List<Table> wide, @NonNull List<Table> tables,
                           @Nullable Microcopy empty,
                           @Nullable Microcopy note) {

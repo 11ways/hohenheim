@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimParams;
 import be.elevenways.hohenheim.server.dns.DnsTraffic;
+import be.elevenways.hohenheim.traffic.SpanChoice;
 import be.elevenways.hohenheim.traffic.TrafficView;
 import be.elevenways.plumage.chart.ChartPoint;
 import be.elevenways.plumage.chart.ChartSeries;
@@ -200,8 +201,7 @@ final class TrafficScreens {
                                      TrafficReads.@NonNull Reach reach, @NonNull BoundEndpoint<?> base,
                                      @NonNull Links links, @NonNull AccessContext viewer, @Nullable Microcopy note) {
         TrafficQuery query = read.query();
-        List<NavTab> periods = periods(base, asked);
-        String next = next(base, asked, query);
+        SpanChoice choice = choice(base, asked, query);
         boolean zone = reach == TrafficReads.Reach.ZONE;
         List<TrafficView.Chart> charts = new ArrayList<>();
         List<TrafficView.Chart> paired = new ArrayList<>();
@@ -243,8 +243,7 @@ final class TrafficScreens {
                 }
             }
         }
-        return new TrafficView(periods, HohenheimMicrocopy.TRAFFIC_SCREEN.of("span").withArg("from", query.from())
-            .withArg("to", query.to()), at(base, asked.window(), query.from()), next,
+        return new TrafficView(choice,
             zone ? zoneFigures(read) : figures(read, reach), charts, paired, wide, tables, empty, note);
     }
 
@@ -270,9 +269,19 @@ final class TrafficScreens {
             lead.apply(query.granularity().storageKey()), ChartType.LINE, false, false, true, ChartValueKind.TIMING,
             series(read.series(TrafficMeasure.RESPONSE_TIME, viewer.locales(), viewer.messageResolver()),
                 key -> null, words));
-        return new TrafficView(periods(base, asked), HohenheimMicrocopy.TRAFFIC_SCREEN.of("span")
+        return new TrafficView(choice(base, asked, query), List.of(), List.of(times), List.of(), List.of(), List.of(),
+            null, null);
+    }
+
+    /**
+     * @param base the screen without a period, which the switch, Previous and Next extend
+     * @return the span the read covers and the spans it steps to, as every screen of kept figures draws them
+     */
+    static @NonNull SpanChoice choice(@NonNull BoundEndpoint<?> base, @NonNull Asked asked,
+                                      @NonNull TrafficQuery query) {
+        return new SpanChoice(periods(base, asked), HohenheimMicrocopy.TRAFFIC_SCREEN.of("span")
             .withArg("from", query.from()).withArg("to", query.to()), at(base, asked.window(), query.from()),
-            next(base, asked, query), List.of(), List.of(times), List.of(), List.of(), List.of(), null, null);
+            next(base, asked, query));
     }
 
     /** @return the period switch: a link per window, the asked one active */

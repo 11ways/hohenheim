@@ -17,21 +17,8 @@
             gap: var(--pl-space-lg);
         }
 
-        .hh-traffic-bar {
-            display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            gap: var(--pl-space-sm) var(--pl-space-md);
-        }
-
         .hh-traffic-span {
             color: var(--pl-color-text-muted);
-        }
-
-        .hh-traffic-steps {
-            display: flex;
-            gap: var(--pl-space-sm);
-            margin-inline-start: auto;
         }
 
         /* A share's bar fits its narrow column beside the figures (the gauge's own track knob). */
@@ -121,22 +108,7 @@
 
     template {
         <div class="hh-traffic-stack">
-            <div class="hh-traffic-bar">
-                <pl-nav orientation="horizontal" variant="segmented" label={% t("period_label", scope: "traffic_screen") %} data-hh-traffic-periods>
-                    {% each view.periods as period key period.url %}
-                    <pl-nav-item href={% period.url %} active={% period.active %}>{{ period.label }}</pl-nav-item>
-                    {% /each %}
-                </pl-nav>
-                <span class="hh-traffic-span" data-hh-traffic-span>{{ view.span }}</span>
-                <span class="hh-traffic-steps">
-                    <pl-button href={% view.previousUrl %} variant="outline" size="sm" data-hh-traffic-previous>{{ t("previous", scope: "traffic_screen") }}</pl-button>
-                    {% if view.nextUrl != null %}
-                    <pl-button href={% view.nextUrl %} variant="outline" size="sm" data-hh-traffic-next>{{ t("next", scope: "traffic_screen") }}</pl-button>
-                    {% else %}
-                    <pl-button variant="outline" size="sm" disabled data-hh-traffic-next>{{ t("next", scope: "traffic_screen") }}</pl-button>
-                    {% /if %}
-                </span>
-            </div>
+            <hh-span-choice choice={% view.choice %}></hh-span-choice>
 
             <pl-grid size="sm" balanced data-hh-traffic-figures>
                 {% each view.figures as figure key figure.key %}

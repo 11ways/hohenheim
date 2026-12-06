@@ -1,7 +1,7 @@
 {% tag HhInstanceGauges {
     /* The overview's live memory and CPU gauges for one running instance. Viewing them is a viewer of the live stats
        hub: the element opens the instance-stats channel in @mount and its link closes with the element (the
-       hh-instance-stats shape), so the overview reads on its own and holds no feed once it is left. The hub replays
+       hh-usage shape), so the overview reads on its own and holds no feed once it is left. The hub replays
        its held readings on connect, the seed among them, so only a sample newer than the newest held one moves the
        gauges. Each gauge is the framework's usage bar; its data comes from the one derivation the server seed uses
        (InstanceStats.memoryUsage/cpuUsage). The subject is the instance's key: its id here, a linked server's app's

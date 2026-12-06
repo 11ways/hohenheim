@@ -1,0 +1,276 @@
+{% tag HhUsage {
+    /* What a server or an app is doing (UsageView, board FO158): one span choice for the whole part, then Processor,
+       Memory and Network, each naming what it is NOW in its heading over its graph of the span, then a server's
+       Disks. The figures now move by themselves while the page is open: the element opens its live link (a server's
+       or an app's stats channel) on mount and folds each newer sample into them (InstanceStats.now); the graphs are
+       the kept steps and stay as rendered. A bar opens its step one finer. The link is the element's own, released
+       when it leaves the page (ChannelLinks). */
+    public required view: UsageView
+
+    private transient latest: Map = null
+    private transient current: UsageView.Now = null
+
+    private computed now: UsageView.Now = current{:} ?? view.now
+    private computed free = InstanceStats.free(now{:})
+
+    style {
+        display: flex;
+        flex-direction: column;
+        gap: var(--pl-space-lg);
+
+        .hh-usage-cards {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+            gap: var(--pl-space-lg);
+        }
+
+        .hh-usage-now {
+            display: flex;
+            align-items: baseline;
+            flex-wrap: wrap;
+            justify-content: flex-end;
+            gap: var(--pl-space-xs);
+        }
+
+        .hh-usage-muted {
+            color: var(--pl-color-text-muted);
+            font-size: var(--pl-font-size-sm);
+        }
+
+        .hh-usage-figure {
+            font-size: var(--pl-font-size-lg);
+            font-weight: 700;
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+        }
+
+        .hh-usage-body {
+            display: flex;
+            flex-direction: column;
+            gap: var(--pl-space-md);
+        }
+
+        .hh-usage-facts {
+            display: flex;
+            flex-wrap: wrap;
+            gap: var(--pl-space-md) var(--pl-space-lg);
+        }
+
+        .hh-usage-fact {
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+            min-width: 0;
+        }
+
+        .hh-usage-watch {
+            color: var(--pl-color-warning-strong);
+            font-weight: 600;
+        }
+
+        .hh-usage-trouble {
+            color: var(--pl-color-destructive-strong);
+            font-weight: 600;
+        }
+
+        .hh-usage-disks {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+            gap: var(--pl-space-md) var(--pl-space-xl);
+        }
+
+        .hh-usage-disk {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            min-width: 0;
+        }
+
+        .hh-usage-disk-line {
+            display: flex;
+            gap: var(--pl-space-md);
+            justify-content: space-between;
+        }
+    }
+
+    @mount
+    function connect() {
+        if view.live {
+            InstanceStats.connect(this, view.subject, (sample) => { apply(sample) }, view.server)
+        }
+    }
+
+    function apply(sample: Map) {
+        if InstanceStats.newer(sample, latest) {
+            current = InstanceStats.now(latest, sample, current ?? view.now, view.cores, view.server)
+            latest = sample
+        }
+    }
+
+    /* One fact under a graph: its label over its value, a link where it leads somewhere. */
+    snippet fact(shown: UsageView.Fact) {
+        <span class="hh-usage-fact" attr:data-hh-usage-fact={% shown.key %}>
+            <span class="hh-usage-muted">{{ shown.label }}</span>
+            {% if shown.href != null %}
+            <a href={% shown.href %}>{{ shown.value }}</a>
+            {% else %}
+            <span class:hh-usage-watch={% shown.watch %}>{{ shown.value }}</span>
+            {% /if %}
+        </span>
+    }
+
+    /* A card's graph of the span, or the words in its place while the span kept none of it. */
+    snippet graph(drawn: UsageView.Graph) {
+        {% if drawn.empty != null %}
+        <p class="hh-usage-muted" attr:data-hh-usage-empty={% drawn.key %}>{{ drawn.empty }}</p>
+        {% else %}
+        <pl-chart attr:data-hh-usage-graph={% drawn.key %} type={% drawn.type %} stacked={% drawn.stacked %}
+                  valueKind={% drawn.valueKind %} yMin={% 0.0 %} yMax={% drawn.yMax %} height={% 170.0 %}
+                  series={% drawn.series %} ariaLabel={% drawn.label %}
+                  event:pointselect={% (s: ChartSelection) => { InstanceStats.open(drawn.opens, s.x) } %}></pl-chart>
+        {% /if %}
+    }
+
+    template {
+        <hh-span-choice choice={% view.choice %}></hh-span-choice>
+        <div class="hh-usage-cards">
+            <pl-card data-hh-usage-card="processor">
+                <pl-card-header>
+                    <pl-card-title>{{ t("processor_title", scope: "usage") }}</pl-card-title>
+                    <pl-card-header-actions>
+                        <span class="hh-usage-now">
+                            <span class="hh-usage-muted">{{ t("now_label", scope: "usage") }}</span>
+                            {% if now{:}.processorUnreported %}
+                            <span class="hh-usage-muted" data-hh-usage-now="processor">{{ t("not_read", scope: "usage") }}</span>
+                            {% elseif now{:}.processor == null %}
+                            <span class="hh-usage-muted" data-hh-usage-now="processor">{{ t("no_reading", scope: "usage") }}</span>
+                            {% else %}
+                            <span class="hh-usage-figure" data-hh-usage-now="processor">{{ t("percent", scope: "usage", share: InstanceStats.percent(now{:}.processor)) }}</span>
+                            {% if view.cores != null %}
+                            <span class="hh-usage-muted">{{ t("of_cores", scope: "usage", cores: view.cores) }}</span>
+                            {% elseif view.server and latest{:} != null %}
+                            <span class="hh-usage-muted">{{ t("of_cores", scope: "usage", cores: InstanceStats.cores(latest{:})) }}</span>
+                            {% /if %}
+                            {% /if %}
+                        </span>
+                    </pl-card-header-actions>
+                </pl-card-header>
+                <pl-card-content>
+                    <div class="hh-usage-body">
+                        {% if view.processorAbsent != null %}
+                        <p data-hh-usage-unreported>{{ view.processorAbsent }}</p>
+                        {% elseif now{:}.processorUnreported %}
+                        <p data-hh-usage-unreported>{{ t("cpu_unreported", scope: "instance_stats") }}</p>
+                        {% else %}
+                        {% render graph(view.processor) %}
+                        {% /if %}
+                        {% if view.processorFacts %}
+                        <div class="hh-usage-facts">
+                            {% each view.processorFacts as shown key shown.key %}
+                            {% render fact(shown) %}
+                            {% /each %}
+                        </div>
+                        {% /if %}
+                    </div>
+                </pl-card-content>
+            </pl-card>
+
+            <pl-card data-hh-usage-card="memory">
+                <pl-card-header>
+                    <pl-card-title>{{ t("memory_title", scope: "usage") }}</pl-card-title>
+                    <pl-card-header-actions>
+                        <span class="hh-usage-now">
+                            <span class="hh-usage-muted">{{ t("now_label", scope: "usage") }}</span>
+                            {% if now{:}.memoryUsed == null %}
+                            <span class="hh-usage-muted" data-hh-usage-now="memory">{{ t("no_reading", scope: "usage") }}</span>
+                            {% else %}
+                            <span class="hh-usage-figure" data-hh-usage-now="memory">{{ t("amount", scope: "usage", bytes: now{:}.memoryUsed) }}</span>
+                            {% if now{:}.memoryTotal != null %}
+                            <span class="hh-usage-muted">{{ t("in_use_of", scope: "usage", total: now{:}.memoryTotal) }}</span>
+                            {% else %}
+                            <span class="hh-usage-muted">{{ t("in_use_alone", scope: "usage") }}</span>
+                            {% /if %}
+                            {% /if %}
+                        </span>
+                    </pl-card-header-actions>
+                </pl-card-header>
+                <pl-card-content>
+                    <div class="hh-usage-body">
+                        {% render graph(view.memory) %}
+                        {% if free{:} != null or view.memoryFacts %}
+                        <div class="hh-usage-facts">
+                            {% if free{:} != null %}
+                            <span class="hh-usage-fact" data-hh-usage-fact="free">
+                                <span class="hh-usage-muted">{{ t("free", scope: "usage") }}</span>
+                                <span data-hh-usage-now="free">{{ t("amount", scope: "usage", bytes: free{:}) }}</span>
+                            </span>
+                            {% /if %}
+                            {% each view.memoryFacts as shown key shown.key %}
+                            {% render fact(shown) %}
+                            {% /each %}
+                        </div>
+                        {% /if %}
+                        {% if view.memoryNote != null %}
+                        <span class="hh-usage-muted" data-hh-usage-memory-note>{{ view.memoryNote }}</span>
+                        {% /if %}
+                    </div>
+                </pl-card-content>
+            </pl-card>
+
+            <pl-card data-hh-usage-card="network">
+                <pl-card-header>
+                    <pl-card-title>{{ t("network_title", scope: "usage") }}</pl-card-title>
+                    <pl-card-header-actions>
+                        <span class="hh-usage-now">
+                            <span class="hh-usage-muted">{{ t("now_label", scope: "usage") }}</span>
+                            {% if now{:}.received == null or now{:}.sent == null %}
+                            <span class="hh-usage-muted" data-hh-usage-now="network">{{ t("no_reading", scope: "usage") }}</span>
+                            {% else %}
+                            <span class="hh-usage-figure" data-hh-usage-now="received">{{ t("bytes_per_second", scope: "plumage", value: now{:}.received) }}</span>
+                            <span class="hh-usage-muted">{{ t("in_now", scope: "usage") }}</span>
+                            <span class="hh-usage-figure" data-hh-usage-now="sent">{{ t("bytes_per_second", scope: "plumage", value: now{:}.sent) }}</span>
+                            <span class="hh-usage-muted">{{ t("out_now", scope: "usage") }}</span>
+                            {% /if %}
+                        </span>
+                    </pl-card-header-actions>
+                </pl-card-header>
+                <pl-card-content>
+                    <div class="hh-usage-body">
+                        {% render graph(view.network) %}
+                    </div>
+                </pl-card-content>
+            </pl-card>
+        </div>
+
+        {% if view.disksLead != null %}
+        <pl-card data-hh-usage-card="disks">
+            <pl-card-header>
+                <pl-card-title>{{ t("disks", scope: "usage") }}</pl-card-title>
+                <pl-card-header-actions>
+                    <span class="hh-usage-muted">{{ view.disksLead }}</span>
+                </pl-card-header-actions>
+            </pl-card-header>
+            <pl-card-content>
+                {% if view.disks %}
+                <div class="hh-usage-disks">
+                    {% each view.disks as disk key disk.key %}
+                    <div class="hh-usage-disk" attr:data-hh-usage-disk={% disk.key %}>
+                        <span class="hh-usage-disk-line">
+                            <span>{{ disk.name }}</span>
+                            <span class:hh-usage-watch={% disk.tone == "warning" %} class:hh-usage-trouble={% disk.tone == "destructive" %}>{{ disk.shown }}</span>
+                        </span>
+                        <pl-usage-bar value={% disk.percent %} max={% 100 %} warningAt={% view.diskWarningAt %} dangerAt={% view.diskDangerAt %} size="sm" label={% disk.name %}></pl-usage-bar>
+                        {% if disk.added != null %}
+                        <span class="hh-usage-muted">{{ disk.added }}</span>
+                        {% /if %}
+                    </div>
+                    {% /each %}
+                </div>
+                {% else %}
+                <p class="hh-usage-muted" data-hh-usage-empty="disks">{{ t("no_reading", scope: "usage") }}</p>
+                {% /if %}
+            </pl-card-content>
+        </pl-card>
+        {% /if %}
+    }
+} %}

@@ -26,6 +26,7 @@ import be.elevenways.hohenheim.server.instance.InstanceOperationHandlers;
 import be.elevenways.hohenheim.server.instance.InstanceFigureHandler;
 import be.elevenways.hohenheim.server.instance.InstancePurges;
 import be.elevenways.hohenheim.server.instance.InstanceStatsHandler;
+import be.elevenways.hohenheim.server.instance.ServerStatsHandler;
 import be.elevenways.hohenheim.server.instance.InstanceTemplateHandlers;
 import be.elevenways.hohenheim.server.instance.TemplateVariables;
 import be.elevenways.hohenheim.server.preview.PreviewOperationHandlers;
@@ -111,6 +112,7 @@ public final class HohenheimHandlers {
         DnsZoneApi.init();
         InstanceFileEndpoints.init();
         InstanceStatsHandler.init();
+        ServerStatsHandler.init();
         InstanceConsoleHandler.init();
         ConsoleEpisodes.init();
         InstanceFigureHandler.init();

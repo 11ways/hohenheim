@@ -254,7 +254,13 @@ public final class HostReadings {
         return List.copyOf(paths);
     }
 
-    /** @return the one script of a minute's reading, the filesystems of {@code paths} included */
+    /**
+     * The one script of a minute's reading, the filesystems of {@code paths} included.
+     *
+     * AIDEV-NOTE: a server's real cards are its interfaces backed by a device; a machine that has none (a container
+     * such as archdev, whose eth0 is a veth) counts the interfaces its default route leaves by instead, or it read
+     * 0 B/s for ever.
+     */
     public static @NonNull String script(@NonNull List<String> paths) {
         String quoted = HostShell.quoteEach(paths);
         return "echo '" + MARK + "stat'; grep -E '^cpu' /proc/stat; "
@@ -263,8 +269,11 @@ public final class HostReadings {
             + "echo '" + MARK + "pressure_memory'; cat /proc/pressure/memory 2>/dev/null; "
             + "echo '" + MARK + "meminfo'; grep -E '^(MemTotal|MemAvailable|MemFree|SwapTotal|SwapFree):' /proc/meminfo; "
             + "echo '" + MARK + "arc'; grep -E '^(size|c_min) ' /proc/spl/kstat/zfs/arcstats 2>/dev/null; "
-            + "echo '" + MARK + "net'; for d in /sys/class/net/*; do [ -e \"$d/device\" ] && echo \"${d##*/} "
-            + "$(cat \"$d/statistics/rx_bytes\" 2>/dev/null) $(cat \"$d/statistics/tx_bytes\" 2>/dev/null)\"; done; "
+            + "echo '" + MARK + "net'; card() { echo \"${1##*/} $(cat \"$1/statistics/rx_bytes\" 2>/dev/null) "
+            + "$(cat \"$1/statistics/tx_bytes\" 2>/dev/null)\"; }; real=; for d in /sys/class/net/*; do "
+            + "[ -e \"$d/device\" ] && real=1 && card \"$d\"; done; [ -n \"$real\" ] || for i in $(awk "
+            + "'$2 == \"00000000\" { print $1 }' /proc/net/route 2>/dev/null | sort -u); do "
+            + "[ -d \"/sys/class/net/$i\" ] && card \"/sys/class/net/$i\"; done; "
             + "echo '" + MARK + "uptime'; cat /proc/uptime; "
             + "echo '" + MARK + "temp'; for f in /sys/class/hwmon/hwmon*/temp*_input; do [ -e \"$f\" ] || continue; "
             + "b=${f%_input}; echo \"$(cat \"${f%/*}/name\" 2>/dev/null || echo -) $(cat \"$f\") "

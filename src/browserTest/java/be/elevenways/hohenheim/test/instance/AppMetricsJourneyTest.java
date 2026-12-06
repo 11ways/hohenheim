@@ -1,12 +1,12 @@
 package be.elevenways.hohenheim.test.instance;
 
-import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimStatsFunctions;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceStats;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
+import be.elevenways.plumage.PlumageMicrocopy;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.protoblast.common.time.Now;
@@ -22,7 +22,6 @@ import be.elevenways.zenit.microcopy.server.TranslationModel;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Route;
 import com.microsoft.playwright.Request;
-import com.microsoft.playwright.options.BoundingBox;
 import com.microsoft.playwright.options.Cookie;
 import com.microsoft.playwright.options.WaitUntilState;
 import org.junit.jupiter.api.AfterAll;
@@ -42,9 +41,9 @@ import java.util.function.Predicate;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The Metrics tab of a running app: chart-sized live series, and every
- * reading in words -- CPU against the app's CPU limit, memory against its cap, received and
- * sent as a rate per second -- kept current by the live channel.
+ * The Stats tab of a running app (hh-usage, the part a server's page draws): every figure now in words -- processor
+ * against the app's processor limit, memory against its cap, received and sent as a rate per second -- kept current by
+ * the live channel, over graphs of what was kept.
  */
 class AppMetricsJourneyTest extends HohenheimTestBase {
 
@@ -77,7 +76,7 @@ class AppMetricsJourneyTest extends HohenheimTestBase {
     }
 
     @Test
-    void theMetricsTabPlotsChartSizedSeriesAndReadsEveryFigureInWords(TestReporter reporter) throws Exception {
+    void theStatsTabReadsEveryFigureNowInWordsAndKeepsThemLive(TestReporter reporter) throws Exception {
         List<InstanceStats.Sample> seen = new CopyOnWriteArrayList<>();
         InstanceStats.Subscription viewer = InstanceStats.subscribe(instanceId, seen::add);
         Duration offset = Now.offset();
@@ -91,35 +90,29 @@ class AppMetricsJourneyTest extends HohenheimTestBase {
             pushSpaced(stream, seen, 2, sample(1_100_000_000L, 10_400_000_000L, 500, 600));
             pushSpaced(stream, seen, 3, sample(1_200_000_000L, 10_800_000_000L, 700, 800));
 
-            // 2. The tab draws its four series as charts: each takes its card's width at a
-            //    chart's height, not the inline sparkline's 7.5rem by 2rem.
+            // 2. The tab draws the part: Processor, Memory and Network, each over its graph of the span. Nothing was
+            //    kept of this app yet, so each graph says so in words; the line that said the figures are live only
+            //    is gone, and so are the sparklines of before.
             navigateToApp("/admin/instances/" + instanceId + "/page/stats");
             waitForHydration();
-            assertThat(page.locator("pl-sparkline[size='block']").count())
-                .as("step 2: cpu, memory, received and sent are chart-sized").isEqualTo(4);
-            BoundingBox cpuChart = page.locator("[data-stats-metric='cpu'] pl-sparkline").boundingBox();
-            assertThat(cpuChart.width).as("step 2: the cpu chart spans its card").isGreaterThan(300);
-            assertThat(cpuChart.height).as("step 2: and is chart-tall").isGreaterThanOrEqualTo(100);
-            assertThat(page.locator("pl-sparkline path.series-line").nth(2).getAttribute("d"))
-                .as("step 2: received plots as a rate from the ring's consecutive samples")
-                .isNotEmpty();
+            assertThat(page.locator("[data-hh-usage-card]").count())
+                .as("step 2: processor, memory and network; an app has no Disks card of the part").isEqualTo(3);
+            assertThat(page.locator("[data-hh-usage-empty]").count())
+                .as("step 2: each graph says nothing was kept in this span").isEqualTo(3);
+            assertThat(page.locator("pl-sparkline, [data-stats-contract]").count())
+                .as("step 2: no sparkline and no live-only line").isZero();
 
-            // 2b. Memory plots against its cap from zero: a steady 512 MiB of a 1 GiB cap is a level line at half
-            //     the drawing's height (y 16 of the 1..31 band), never on the floor where it reads as nothing.
-            String memoryLine = page.locator("[data-stats-metric='memory'] path.series-line").getAttribute("d");
-            assertThat(memoryLine)
-                .as("step 2b: the memory line sits at half height, against its cap")
-                .matches("M0,16(L[0-9.]+,16)+");
-
-            // 3. Every reading is in words: a full core is half of the 2-core limit, memory
-            //    reads against its cap, and the counters read as a rate.
-            assertThat(nowText("cpu")).as("step 3: cpu against the CPU limit").isEqualTo("50% of 2 cores");
-            assertThat(nowText("memory")).as("step 3: memory against its cap").isEqualTo("512 MB of 1 GB");
-            assertThat(nowText("rx")).as("step 3: received per second").matches("\\d+ B/s");
-            assertThat(nowText("tx")).as("step 3: sent per second").matches("\\d+ B/s");
-            assertThat(page.locator("[data-stats-contract]").textContent())
-                .as("step 3: the page says the readings are live only")
-                .contains("Nothing is kept");
+            // 3. Every figure now is in words: a full core is half of the 2-core limit, memory reads against its cap,
+            //    and the counters read as a rate.
+            assertThat(nowText("processor")).as("step 3: processor against the limit").isEqualTo("50%");
+            assertThat(page.locator("[data-hh-usage-card='processor'] .hh-usage-now").textContent())
+                .as("step 3: of the app's two cores").contains("of 2 cores");
+            assertThat(nowText("memory")).as("step 3: memory in use").isEqualTo("512 MB");
+            assertThat(page.locator("[data-hh-usage-card='memory'] .hh-usage-now").textContent())
+                .as("step 3: of its cap").contains("in use of 1 GB");
+            assertThat(nowText("received")).as("step 3: received per second").matches("\\d+ B/s");
+            assertThat(nowText("sent")).as("step 3: sent per second").matches("\\d+ B/s");
+            assertThat(nowText("free")).as("step 3: what is free of its cap").isEqualTo("512 MB");
 
             // 4. A sample arriving after the render updates the words through the live link: 200 KB more received
             //    reads as the rate between the two samples' own moments (the seconds between them include the page
@@ -142,17 +135,17 @@ class AppMetricsJourneyTest extends HohenheimTestBase {
             };
             page.onRequest(countFetches);
             page.route(keyFetch, heldFetches::add);
-            String shown = nowText("rx");
+            String shown = nowText("received");
             probe.reset();
             stream.push(sample(1_300_000_000L, 11_200_000_000L, 200_700, 1_000) + "\n");
             Poll.until("sample 4 reached the ring", WAIT, () -> seen.size() >= 4);
-            page.waitForCondition(() -> !heldFetches.isEmpty() || !nowText("rx").equals(shown),
+            page.waitForCondition(() -> !heldFetches.isEmpty() || !nowText("received").equals(shown),
                 new Page.WaitForConditionOptions().setTimeout(WAIT.toMillis()));
             List<Integer> pushReads = List.of(probe.queriesAgainst(TranslationModel.MODEL_ID),
                 probe.queriesAgainst(ModelGenerationModel.MODEL_ID));
             page.unroute(keyFetch);
             heldFetches.forEach(Route::resume);
-            page.waitForCondition(() -> !nowText("rx").isEmpty() && !nowText("rx").equals(shown),
+            page.waitForCondition(() -> !nowText("received").isEmpty() && !nowText("received").equals(shown),
                 new Page.WaitForConditionOptions().setTimeout(WAIT.toMillis()));
             List<Integer> fetchReads = List.of(probe.queriesAgainst(TranslationModel.MODEL_ID),
                 probe.queriesAgainst(ModelGenerationModel.MODEL_ID));
@@ -160,9 +153,10 @@ class AppMetricsJourneyTest extends HohenheimTestBase {
             String expected = rateWords(seen.get(2), seen.get(3));
             List<Integer> expectationReads = List.of(probe.queriesAgainst(TranslationModel.MODEL_ID),
                 probe.queriesAgainst(ModelGenerationModel.MODEL_ID));
-            page.waitForFunction("w => document.querySelector(\"[data-stats-now='rx']\").textContent.trim() === w",
+            page.waitForFunction(
+                "w => document.querySelector(\"[data-hh-usage-now='received']\").textContent.trim() === w",
                 expected, new Page.WaitForFunctionOptions().setTimeout(WAIT.toMillis()));
-            assertThat(nowText("rx")).as("step 4: the received rate updated live").isEqualTo(expected)
+            assertThat(nowText("received")).as("step 4: the received rate updated live").isEqualTo(expected)
                 .endsWith(" KB/s");
             reporter.publishEntry(Map.of("push_reads", pushReads.toString(),
                 "push_and_key_fetch_reads", fetchReads.toString(),
@@ -179,13 +173,13 @@ class AppMetricsJourneyTest extends HohenheimTestBase {
             probe.reset();
             stream.push(sample(1_400_000_000L, 11_600_000_000L, 500_700, 1_200) + "\n");
             Poll.until("sample 5 reached the ring", WAIT, () -> seen.size() >= 5);
-            page.waitForCondition(() -> !nowText("rx").isEmpty() && !nowText("rx").equals(expected),
+            page.waitForCondition(() -> !nowText("received").isEmpty() && !nowText("received").equals(expected),
                 new Page.WaitForConditionOptions().setTimeout(WAIT.toMillis()));
             List<Integer> warmReads = List.of(probe.queriesAgainst(TranslationModel.MODEL_ID),
                 probe.queriesAgainst(ModelGenerationModel.MODEL_ID), keyFetches.size());
             page.offRequest(countFetches);
             String again = rateWords(seen.get(3), seen.get(4));
-            assertThat(nowText("rx")).as("step 4b: the rate updated again").isEqualTo(again);
+            assertThat(nowText("received")).as("step 4b: the rate updated again").isEqualTo(again);
             assertThat(warmReads).as("step 4b: a push in words the page holds reads no translation, validates none "
                 + "and fetches no key").containsExactly(0, 0, 0);
         } finally {
@@ -237,11 +231,11 @@ class AppMetricsJourneyTest extends HohenheimTestBase {
     }
 
     /**
-     * A Metrics tab whose live link opens only after a sample arrived still reads that sample, and plots each reading
-     * once: the hub hands a new link the readings it holds, and the page folds only those newer than its seed.
+     * A Stats tab whose live link opens only after a sample arrived still reads that sample: the hub hands a new link
+     * the readings it holds, and the page folds only those newer than its seed.
      */
     @Test
-    void aTabWhoseLinkOpensAfterASampleReadsItAndPlotsEachReadingOnce() throws Exception {
+    void aTabWhoseLinkOpensAfterASampleReadsIt() throws Exception {
         InstanceStats.shutdown();
         FakeNativeDaemons.resetStreams();
         List<InstanceStats.Sample> seen = new CopyOnWriteArrayList<>();
@@ -275,10 +269,7 @@ class AppMetricsJourneyTest extends HohenheimTestBase {
             waitForHydration();
             String expected = rateWords(seen.get(2), seen.get(3));
             Poll.until("step 4: the late link read the sample it missed (" + expected + ")", WAIT,
-                () -> nowText("rx").equals(expected));
-
-            // 5. Each reading is plotted once: the readings the page was seeded with are not drawn a second time.
-            assertThat(pointsOf("memory")).as("step 5: four readings, four points").isEqualTo(4);
+                () -> nowText("received").equals(expected));
         } finally {
             viewer.close();
             Now.setOffset(offset);
@@ -337,14 +328,8 @@ class AppMetricsJourneyTest extends HohenheimTestBase {
     private static String rateWords(InstanceStats.Sample before, InstanceStats.Sample after) {
         Long rate = HohenheimStatsFunctions.rate(before.toMap(), after.toMap(), "rx");
         assertThat(rate).as("two samples a moment apart have a rate").isNotNull();
-        return HohenheimMicrocopy.INSTANCE_STATS.of("per_second").withArg("amount", rate)
+        return PlumageMicrocopy.mc("bytes_per_second").withArg("value", rate)
             .resolve(LocaleChain.ofTags("en"), Zenit.getMessageResolver());
-    }
-
-    /** @return the points the metric's chart draws */
-    private int pointsOf(String metric) {
-        String line = page.locator("[data-stats-metric='" + metric + "'] path.series-line").getAttribute("d");
-        return line == null || line.isEmpty() ? 0 : line.split("L").length;
     }
 
     /** @return whether the hub's stream pump is blocked on its session, waiting to record what it read */
@@ -389,7 +374,7 @@ class AppMetricsJourneyTest extends HohenheimTestBase {
     }
 
     private String nowText(String metric) {
-        return page.locator("[data-stats-now='" + metric + "']").textContent().trim();
+        return page.locator("[data-hh-usage-now='" + metric + "']").textContent().trim();
     }
 
     /** One docker-shaped stats object; every number the decode reads is declared here. */

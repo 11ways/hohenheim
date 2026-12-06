@@ -39,6 +39,7 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Stream;
 
@@ -66,6 +67,8 @@ class ServerUsageJourneyTest extends HohenheimHttpTestBase {
             TrafficFixtures.countUnder(cleanUp, "usage-" + tag);
             int server = HostFixtures.admittedDockerHost("usage-" + tag, 16_384);
             cleanUp.push(() -> HostFixtures.remove(server));
+            // The sweep forgets a server it no longer reads; a removed fixture's id may be the next class's server.
+            cleanUp.push(() -> UsageCounting.retain(Set.of(), Set.of()));
             // An ssh server without its target: the minute sampler of this test server never reads it itself.
             Row row = Models.get(HostModel.class).findById(server);
             row.set(HostModel.MODE, HostModel.MODE_SSH);
@@ -79,8 +82,8 @@ class ServerUsageJourneyTest extends HohenheimHttpTestBase {
             //    the waiting shares, memory with the ZFS cache above its least counted as cache, the real cards, the
             //    sensors and each filesystem once, a mount holding a space whole, the df header and a repeated
             //    mount left out.
-            HostReadings.Reading before = Objects.requireNonNull(HostReadings.parse(output(1_000, 500, 8_000, 200,
-                8_192_000, 1_000_000, 500_000, "86400.55")));
+            HostReadings.Reading before = Objects.requireNonNull(HostReadings.parse(HostFixtures.minuteOutput(1_000,
+                500, 8_000, 200, 8_192_000, 1_000_000, 500_000, "86400.55")));
             assertThat(before).as("step 1: every part").isEqualTo(new HostReadings.Reading(
                 new HostReadings.Memory(16_384_000 * 1024L, 8_192_000 * 1024L, 1_024_000 * 1024L, 512_000 * 1024L,
                     null),
@@ -102,8 +105,8 @@ class ServerUsageJourneyTest extends HohenheimHttpTestBase {
             HostReadings.Usage baseline = UsageCounting.observe(server, before, first);
             assertThat(baseline.processorCores()).as("step 2: no processor after a first reading").isNull();
             assertThat(baseline.receivedPerSecond()).as("step 2: nor bytes a second").isNull();
-            HostReadings.Reading after = Objects.requireNonNull(HostReadings.parse(output(1_200, 600, 8_840, 260,
-                7_168_000, 7_000_000, 1_100_000, "86460.55")));
+            HostReadings.Reading after = Objects.requireNonNull(HostReadings.parse(HostFixtures.minuteOutput(1_200,
+                600, 8_840, 260, 7_168_000, 7_000_000, 1_100_000, "86460.55")));
             HostReadings.Usage usage = UsageCounting.observe(server, after, second);
             assertThat(List.of(usage.processorCores(), usage.waitingDisk(), usage.temperature()))
                 .as("step 2: cores busy, waiting for a disk, temperature").containsExactly(1.0, 0.07, 45.25);
@@ -259,28 +262,5 @@ class ServerUsageJourneyTest extends HohenheimHttpTestBase {
         return Objects.requireNonNull(HohenheimTraffic.store(store)).reader()
             .totals(TrafficQuery.of(source, now.minus(Duration.ofDays(1)).truncatedTo(ChronoUnit.DAYS),
                 now.plus(Duration.ofDays(1)), TrafficGranularity.DAY));
-    }
-
-    /** @return a minute's output as the reading's script prints it on a 4-core machine with ZFS */
-    private static String output(long user, long system, long idle, long iowait, long availableKb, long received,
-                                 long sent, String uptime) {
-        String cpu = "cpu  " + user + " 0 " + system + " " + idle + " " + iowait + " 0 0 0 0 0\n";
-        return "@@hh stat\n" + cpu + "cpu0 1 0 1 1 0 0 0 0 0 0\ncpu1 1 0 1 1 0 0 0 0 0 0\n"
-            + "cpu2 1 0 1 1 0 0 0 0 0 0\ncpu3 1 0 1 1 0 0 0 0 0 0\n"
-            + "@@hh loadavg\n0.50 1.25 0.75 1/300 12345\n"
-            + "@@hh pressure_io\nsome avg10=0.00 avg60=7.00 avg300=1.00 total=123\n"
-            + "full avg10=0.00 avg60=1.00 avg300=0.50 total=100\n"
-            + "@@hh pressure_memory\nsome avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
-            + "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
-            + "@@hh meminfo\nMemTotal:       16384000 kB\nMemFree:         2048000 kB\n"
-            + "MemAvailable:    " + availableKb + " kB\nSwapTotal:       1024000 kB\nSwapFree:         512000 kB\n"
-            + "@@hh arc\nsize                            4    3000000000\n"
-            + "c_min                           4    1000000000\n"
-            + "@@hh net\nenp1s0 " + received + " " + sent + "\n"
-            + "@@hh uptime\n" + uptime + " 300000.00\n"
-            + "@@hh temp\nk10temp 45250 - -\nnvme 38850 84850 89850\n"
-            + "@@hh disk\n   1B-blocks        Used Mounted on\n100000000000 40000000000 /\n"
-            + "200000000000 50000000000 /srv/my data\n200000000000 50000000000 /srv/my data\n"
-            + "@@hh end\n";
     }
 }

@@ -17,13 +17,13 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The Stats tab renders for a RUNNING instance on every runtime.
+ * The Stats tab renders for an instance on every runtime, running or not: the part a server's page draws (hh-usage),
+ * read from the apps' kept figures.
  *
- * Pinned defect (QA 2026-08-29, F2): the tab was a 500 for every running instance --
- * the template handed the ref {@code InstanceStats.series} returns straight to the
- * sparkline's List property, and the only render test ever written asked a STOPPED
- * instance, whose branch never touches the charts. The Incus host below is the case the
- * finding named; the Docker one proves the fix is not per runtime.
+ * Pinned defect (QA 2026-08-29, F2): the tab was a 500 for every running instance -- the
+ * template handed a ref straight to a chart's List property, and the only render test ever
+ * written asked a STOPPED instance. The Incus host below is the case the finding named; the
+ * Docker one proves nothing is per runtime.
  */
 class InstanceStatsPageTest extends HohenheimHttpTestBase {
 
@@ -84,44 +84,35 @@ class InstanceStatsPageTest extends HohenheimHttpTestBase {
     }
 
     @Test
-    void statsTabRendersItsChartsForARunningInstanceOnEveryRuntime() throws Exception {
-        // 1. The Incus-hosted instance: the tab renders (nobody is watching it, so the
-        //    seeds are empty series) with every chart present.
+    void statsTabRendersThePartForAnInstanceOnEveryRuntime() throws Exception {
+        // 1. The Incus-hosted instance: the tab renders its three cards; nothing was kept for it, so each graph says so
+        //    in words, and the live-only line of before is gone.
         HttpResponse<String> incus = adminGet("/admin/instances/" + incusInstanceId + "/page/stats");
         assertThat(incus.statusCode())
             .as("step 1: the Stats tab of a running Incus-hosted instance renders")
             .isEqualTo(200);
         assertThat(incus.body())
-            .as("step 1: the charts are on the page, seeded from an empty ring")
-            .contains("data-stats-contract")
-            .contains("<pl-sparkline");
-        assertThat(countOf(incus.body(), "<pl-sparkline"))
-            .as("step 1: cpu, memory, received and transmitted -- four series")
-            .isEqualTo(4);
+            .as("step 1: the part with its three cards, each graph empty in words")
+            .contains("data-hh-app-usage")
+            .contains("data-hh-usage-card=\"processor\"").contains("data-hh-usage-card=\"memory\"")
+            .contains("data-hh-usage-card=\"network\"")
+            .contains("data-hh-usage-empty=\"processor\"").contains("Nothing was kept in this span.")
+            .doesNotContain("data-stats-contract").doesNotContain("<pl-sparkline");
+        assertThat(incus.body()).as("step 1: an app has no Disks card of the part; its disk card stays")
+            .doesNotContain("data-hh-usage-card=\"disks\"");
 
         // 2. The same page on a Docker-hosted running instance: nothing is per runtime.
         HttpResponse<String> docker = adminGet("/admin/instances/" + dockerInstanceId + "/page/stats");
         assertThat(docker.statusCode())
-            .as("step 2: the Docker-hosted instance renders the same charts")
+            .as("step 2: the Docker-hosted instance renders the same part")
             .isEqualTo(200);
-        assertThat(countOf(docker.body(), "<pl-sparkline")).isEqualTo(4);
+        assertThat(docker.body()).contains("data-hh-usage-card=\"processor\"");
 
-        // 3. A stopped instance keeps its honest empty state instead of empty charts.
+        // 3. A stopped instance still shows what was kept of it, and no figure now.
         HttpResponse<String> stopped = adminGet("/admin/instances/" + stoppedInstanceId + "/page/stats");
         assertThat(stopped.statusCode()).isEqualTo(200);
         assertThat(stopped.body())
-            .as("step 3: a stopped instance says so rather than drawing nothing")
-            .contains("This app is not running")
-            .doesNotContain("<pl-sparkline");
-    }
-
-    private static int countOf(String haystack, String needle) {
-        int count = 0;
-        int at = haystack.indexOf(needle);
-        while (at >= 0) {
-            count++;
-            at = haystack.indexOf(needle, at + needle.length());
-        }
-        return count;
+            .as("step 3: a stopped instance draws its span and says it has no reading now")
+            .contains("data-hh-usage-card=\"memory\"").contains("No reading");
     }
 }

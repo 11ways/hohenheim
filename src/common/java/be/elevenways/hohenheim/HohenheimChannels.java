@@ -94,6 +94,17 @@ public final class HohenheimChannels {
     public static final KeyedChannel<Integer> INSTANCE_FIGURE_LISTS_KEYS =
         KeyedChannel.integers(INSTANCE_FIGURE_LISTS, "instance", 200);
 
+    /**
+     * Live readings of one server's own kernel while its page shows them: {@link #INSTANCE_STATS}'s sample maps, its
+     * processor of every core, its memory in use of all of it and the bytes its real cards moved. openData is the
+     * server's id; an administrator's alone, as the server's kept figures are, admitted at open and at every
+     * revalidation.
+     */
+    public static final Channel<Object, Object> SERVER_STATS = Channel.builder()
+        .identifier(HohenheimIds.id("server_stats"))
+        .requiresLogin()
+        .build();
+
     private HohenheimChannels() {
     }
 

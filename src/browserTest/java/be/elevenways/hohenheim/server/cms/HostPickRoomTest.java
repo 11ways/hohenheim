@@ -1,7 +1,6 @@
 package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
-import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.host.HostCapacityView;
 import be.elevenways.hohenheim.host.HostStanding;
 import be.elevenways.hohenheim.model.HostModel;
@@ -15,7 +14,6 @@ import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
-import be.elevenways.protoblast.common.i18n.MessageResolver;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.Reader;
 import be.elevenways.protoblast.common.i18n.wording.Wording;
@@ -98,23 +96,19 @@ class HostPickRoomTest extends HohenheimHttpTestBase {
         assertThat(((Microcopy) meters.get(1).text().args().get("disk")).key()).as("step 1b: the list's own reading")
             .isEqualTo("disk_used");
 
-        // 1c. The host page's Bookable fact reads what is still free to book from the same ledger the meter reads:
-        //     3 MB free of the budget, never the whole budget beside a "3 MB free" warning.
+        // 1c. The server page's line beside its Apps heading reads the same ledger the meter reads: what the apps
+        //     reserved of the ceiling bookings are judged against, never the whole budget, and what they may grow to.
         HostCapacityView ledger = InstanceCapacity.viewOf(server(full), full);
         assertThat(ledger.freeMb()).as("step 1c: the ledger leaves 3 MB free").isEqualTo(3);
-        long budget = ByteUnit.MEGABYTE.bytes(ledger.bookableMb());
-        assertThat(bookableFact(ledger, "en")).as("step 1c: free of the budget")
-            .isEqualTo(size(ByteUnit.MEGABYTE.bytes(3), "en") + " free of " + size(budget, "en"));
-        assertThat(bookableFact(ledger, "nl")).as("step 1c: in Dutch too, in its own symbols")
-            .isEqualTo(size(ByteUnit.MEGABYTE.bytes(3), "nl") + " vrij van " + size(budget, "nl"));
-        LocaleChain english = LocaleChain.ofTags("en");
-        MessageResolver resolver = Zenit.getMessageResolver();
-        assertThat(HostOverviewState.capacityFacts(ledger, english, resolver).stream().map(fact -> fact.label())
-            .toList()).as("step 1c: Booked, Bookable and the maximums beside them, no Budget fact repeating its figure")
-            .containsExactly(
-                HohenheimMicrocopy.SERVER_OVERVIEW.of("booked").resolve(english, resolver),
-                HohenheimMicrocopy.SERVER_OVERVIEW.of("bookable").resolve(english, resolver),
-                HohenheimMicrocopy.SERVER_OVERVIEW.of("maximums").resolve(english, resolver));
+        long booked = ByteUnit.MEGABYTE.bytes(ledger.bookedMb());
+        long bookable = ByteUnit.MEGABYTE.bytes(ledger.bookableMb());
+        long maximums = ByteUnit.MEGABYTE.bytes(ledger.maximumsMb());
+        assertThat(reservedLine(ledger, "en")).as("step 1c: reserved of the bookable ceiling")
+            .isEqualTo("0 apps reserved " + size(booked, "en") + " of " + size(bookable, "en")
+                + ", and may grow to " + size(maximums, "en") + " together");
+        assertThat(reservedLine(ledger, "nl")).as("step 1c: in Dutch too, in its own symbols")
+            .isEqualTo("0 apps reserveerden " + size(booked, "nl") + " van " + size(bookable, "nl")
+                + ", en mogen samen groeien tot " + size(maximums, "nl"));
 
         // 2. The kind-led Where step judges the full host by the run's own booking rule at the kind's default memory:
         //    refused, naming the host, what is needed and what is free.
@@ -159,12 +153,10 @@ class HostPickRoomTest extends HohenheimHttpTestBase {
             .isEqualTo(HostStanding.TAKING);
     }
 
-    /** @return the value of the host page's Bookable fact, in the given language */
-    private static String bookableFact(HostCapacityView ledger, String tag) {
-        LocaleChain locales = LocaleChain.ofTags(tag);
-        String label = HohenheimMicrocopy.SERVER_OVERVIEW.of("bookable").resolve(locales, Zenit.getMessageResolver());
-        return HostOverviewState.capacityFacts(ledger, locales, Zenit.getMessageResolver()).stream()
-            .filter(fact -> fact.label().equals(label)).findFirst().orElseThrow().value();
+    /** @return the line beside the server page's Apps heading for a server running nothing, in the given language */
+    private static String reservedLine(HostCapacityView ledger, String tag) {
+        return HostOverviewState.reservedLine(ledger, List.of(), LocaleChain.ofTags(tag), Zenit.getMessageResolver())
+            .resolve(LocaleChain.ofTags(tag), Zenit.getMessageResolver());
     }
 
     private static Row server(int id) {

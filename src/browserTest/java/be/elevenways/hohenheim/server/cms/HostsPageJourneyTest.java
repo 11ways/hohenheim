@@ -6,7 +6,6 @@ import be.elevenways.hohenheim.StateLineCell;
 import be.elevenways.hohenheim.UsageCell;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
-import be.elevenways.hohenheim.host.HostFactView;
 import be.elevenways.hohenheim.host.HostPreflightReportView;
 import be.elevenways.hohenheim.host.PreflightCheckView;
 import be.elevenways.hohenheim.server.host.DiskSpace;
@@ -131,17 +130,15 @@ class HostsPageJourneyTest extends HohenheimHttpTestBase {
             assertThat(noDisk.measured()).as("step 4b: never measured, no bar").isFalse();
             assertThat(say(noDisk.text())).as("step 4b: and says so").isEqualTo("Not measured yet");
             String hostPage = adminGet("/admin/" + HohenheimSlugs.HOSTS + "/" + admitted + "/page/overview").body();
-            assertThat(hostPage.split("<pl-usage-bar", -1).length - 1)
-                .as("step 4b: the host page draws the disk bar beside the memory bar").isEqualTo(2);
-            assertThat(texts(hostPage, "widget-heading[^>]*>(.*?)</h3>"))
-                .as("step 4b: the memory bar is headed Memory, beside Disk").contains("Memory", "Disk")
-                .doesNotContain("Capacity");
-            assertThat(texts(hostPage, "widget-usage-percent[^>]*>(.*?)</span>"))
-                .as("step 4b: the host page's memory and disk read the list's own percentages")
-                .containsExactly(HostParts.memoryCellOf(server(admitted)).percent() + "%", disk.percent() + "%");
+            assertThat(texts(hostPage, "<pl-usage-bar[^>]*value=\"([0-9]+)\""))
+                .as("step 4b: the host page's Disks card reads the list's own percentage, its one bar")
+                .containsExactly(String.valueOf(disk.percent()));
+            assertThat(texts(hostPage, "data-hh-usage-disk=\"disk\"[^>]*>(.*?)</pl-usage-bar>"))
+                .as("step 4b: named and in the list's words").singleElement()
+                .satisfies(row -> assertThat(row).contains("Disk").contains(size(used) + " of " + size(100 * gib)));
             assertThat(adminGet("/admin/" + HohenheimSlugs.HOSTS + "/" + waiting + "/page/overview").body())
-                .as("step 4b: a never-measured host's page names its disk, and says it has no reading instead of"
-                    + " drawing an empty bar").contains("No disk reading yet.");
+                .as("step 4b: a never-measured host's page has its Disks card say it has no reading instead of"
+                    + " drawing an empty bar").contains("data-hh-usage-empty=\"disks\"");
 
             // 5. The rendered list: words, not tokens, and the band above it.
             Row app = Models.get(InstanceModel.class).createEmptyRow();
@@ -202,12 +199,10 @@ class HostsPageJourneyTest extends HohenheimHttpTestBase {
                 .isEqualTo("Failed");
             assertThat(report.summaryVariant()).isEqualTo(BadgeVariant.DESTRUCTIVE);
 
-            // 8. A measured fact reads by its name in words and its value with its unit, through the byte formatter
-            //    the memory bars use; the rendered page says the same.
-            HostFactView memory = HostOverviewState.preflightReport(server(admitted)).facts().stream()
-                .filter(fact -> fact.name().equals(HostPreflight.MEM_TOTAL_FACT)).findFirst().orElseThrow();
-            assertThat(say(memory.label())).as("step 8: the memory fact is named in words").isEqualTo("Memory");
-            assertThat(say(memory.value())).as("step 8: as a size, never a byte count").isEqualTo("16 GB");
+            // 8. The memory the part at the top of the page says now leaves the folded facts table: said once.
+            assertThat(HostOverviewState.preflightReport(server(admitted)).facts())
+                .as("step 8: the measured memory is no fact row of the report")
+                .noneMatch(fact -> fact.name().equals(HostPreflight.MEM_TOTAL_FACT));
             String waitingPage = adminGet("/admin/" + HohenheimSlugs.HOSTS + "/" + waiting + "/page/overview").body();
             assertThat(waitingPage).as("step 8: the host page draws the finding")
                 .contains("nftables refused a firewall change")
@@ -215,12 +210,9 @@ class HostsPageJourneyTest extends HohenheimHttpTestBase {
                 .as("step 8: and the report's verdict apart from its time").contains("data-preflight-verdict");
             String admittedPage = adminGet("/admin/" + HohenheimSlugs.HOSTS + "/" + admitted + "/page/overview")
                 .body();
-            // The value travels typed (the page words it for its reader), so the raw count may sit in the widget's
-            // data; what the facts table SHOWS is the size.
-            assertThat(texts(admittedPage, "<pl-table-row[^>]*data-fact=\"" + HostPreflight.MEM_TOTAL_FACT
-                + "\"[^>]*>(.*?)</pl-table-row>")).as("step 8: the measured memory row").singleElement()
-                .satisfies(row -> assertThat(row).as("step 8: as a size").contains("16 GB")
-                    .as("step 8: never its raw bytes").doesNotContain(String.valueOf(16L * 1024 * 1024 * 1024)));
+            assertThat(admittedPage).as("step 8: nor of the page's facts table")
+                .doesNotContain("data-fact=\"" + HostPreflight.MEM_TOTAL_FACT + "\"")
+                .as("step 8: which draws the part instead").contains("data-hh-server-usage");
         } finally {
             for (Runnable step : cleanup) {
                 step.run();

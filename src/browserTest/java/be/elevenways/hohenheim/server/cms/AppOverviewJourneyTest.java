@@ -884,7 +884,7 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
                 .as("step 2b: Status 'Not started yet' leaves it out").doesNotContain("app-journey-released");
             // 2c. Its Metrics and Console tabs are the release's: live, never "not running".
             assertThat(adminGet("/admin/instances/" + id + "/page/stats").body())
-                .as("step 2c: the Metrics tab follows the running release").contains("<hh-instance-stats");
+                .as("step 2c: the Metrics tab follows the running release").contains("data-hh-app-usage");
             assertThat(adminGet("/admin/instances/" + id + "/page/console").body())
                 .as("step 2c: the Console tab attaches to the running release").contains("<pl-terminal");
 

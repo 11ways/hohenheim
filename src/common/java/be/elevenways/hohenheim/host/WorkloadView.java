@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.host;
 
 import be.elevenways.hohenheim.WorkloadTier;
 import be.elevenways.hawkeye.common.annotation.HawkeyeClass;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.cms.common.render.table.EnumBadgeState;
 import be.elevenways.zenit.common.routing.RouteTarget;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -14,6 +15,8 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * @param tier        which population the workload belongs to
  * @param bookedBytes the memory this workload books on the host, in bytes; null when it books nothing
  * @param target      the workload's record page, as a typed route (never a built URL)
+ * @param processor   its processor in its last kept minute as a share of the host's cores, null when not read
+ * @param memoryBytes its memory in use in its last kept minute, null when not read
  */
 @HawkeyeClass
 public record WorkloadView(
@@ -21,6 +24,8 @@ public record WorkloadView(
     WorkloadTier tier,
     @Nullable EnumBadgeState status,
     @Nullable Long bookedBytes,
-    RouteTarget target
+    RouteTarget target,
+    @Nullable Microcopy processor,
+    @Nullable Long memoryBytes
 ) {
 }

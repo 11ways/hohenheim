@@ -237,29 +237,22 @@ class InstanceFilesTabGateTest extends HohenheimTestBase {
     }
 
     /**
-     * Stats states its contract: live-only rings, plus the ONE persisted observation and
-     * why a Docker workload has none.
+     * Stats shows the ONE persisted observation of the app itself, its disk, under the part, and why a Docker workload
+     * has none.
      */
     @Test
-    void statsStatesItsLiveOnlyContractAndThePersistedDiskObservation() throws Exception {
+    void statsShowsThePersistedDiskObservation() throws Exception {
         String statsUrl = "/admin/instances/" + dockerInstanceId + "/page/stats";
         HttpResponse<String> page = httpGet(statsUrl, sessionToken);
         assertThat(page.statusCode()).isEqualTo(200);
 
-        // 1. The live-only contract is stated on the page, not left implied by an empty
-        //    chart.
+        // 1. THE DEFECT: the stored disk observation appeared on no stats page at all.
         assertThat(page.body())
-            .withFailMessage("step 1: the stats page does not state that its readings are"
-                + " live only and stored nowhere")
-            .contains("data-stats-contract");
-
-        // 2. THE DEFECT: the stored disk observation appeared on no stats page at all.
-        assertThat(page.body())
-            .withFailMessage("step 2: the persisted disk observation renders nowhere on"
+            .withFailMessage("step 1: the persisted disk observation renders nowhere on"
                 + " the stats page")
             .contains("data-disk-state=\"not-measured\"");
 
-        // 3. Once observed it is a real bar, on the same page as the live rings.
+        // 2. Once observed it is a real bar, on the same page as the part.
         var instances = Models.get(InstanceModel.class);
         Row row = instances.findById(dockerInstanceId);
         row.set(InstanceModel.DISK_USED_BYTES, 1_000L);
@@ -268,7 +261,7 @@ class InstanceFilesTabGateTest extends HohenheimTestBase {
         instances.save(row);
         try {
             assertThat(httpGet(statsUrl, sessionToken).body())
-                .as("step 3: a stored observation renders beside the live rings")
+                .as("step 2: a stored observation renders beside the part")
                 .contains("data-disk-state=\"measured\"");
         } finally {
             Row cleared = instances.findById(dockerInstanceId);

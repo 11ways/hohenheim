@@ -247,7 +247,7 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
             //    Stats opens Kuifje's live readings by the app's key among every server's (relayed from Kuifje).
             navigateToApp(heldWorkloadPage + "/page/" + HohenheimSlugs.Tab.STATS);
             waitForHydration();
-            assertThat(page.locator("hh-instance-stats").count()).as("step 6: Kuifje's running app's live charts")
+            assertThat(page.locator("hh-usage[data-hh-app-usage]").count()).as("step 6: Kuifje's running app's part")
                 .isEqualTo(1);
             assertThat(page.content()).as("step 6: they follow Kuifje's app by its key")
                 .contains(peerOf(kuifje) + "-103");

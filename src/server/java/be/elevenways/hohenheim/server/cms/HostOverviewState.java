@@ -17,13 +17,14 @@ import be.elevenways.hohenheim.host.PostureAcknowledgementView;
 import be.elevenways.hohenheim.host.PreflightCheckView;
 import be.elevenways.hohenheim.host.TrustLaneView;
 import be.elevenways.hohenheim.host.VolumeBackend;
+import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.host.HostAppsView;
 import be.elevenways.hohenheim.host.WorkloadView;
 import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
-import be.elevenways.hohenheim.server.host.DiskSpace;
 import be.elevenways.hohenheim.server.host.HostDevices;
-import be.elevenways.hohenheim.server.host.HostDisk;
+import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.HostDrives;
 import be.elevenways.hohenheim.server.host.StorageHealth;
 import be.elevenways.hohenheim.server.host.StorageHealthSources;
@@ -46,8 +47,10 @@ import be.elevenways.protoblast.common.i18n.MessageResolver;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.Reader;
 import be.elevenways.protoblast.common.i18n.wording.Wording;
+import be.elevenways.protoblast.common.value.Percent;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.render.table.EnumBadgeState;
+import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.EnumField;
@@ -58,14 +61,11 @@ import be.elevenways.zenit.widget.common.WidgetInstance;
 import be.elevenways.zenit.widget.common.WidgetTree;
 import be.elevenways.zenit.widget.common.builtin.AlertVariant;
 import be.elevenways.zenit.widget.common.builtin.AlertWidget;
-import be.elevenways.zenit.widget.common.builtin.ColumnSplit;
 import be.elevenways.zenit.widget.common.builtin.FactListWidget;
 import be.elevenways.zenit.widget.common.builtin.ItemListWidget;
 import be.elevenways.zenit.widget.common.builtin.SectionWidget;
 import be.elevenways.zenit.widget.common.builtin.StatusWidget;
-import be.elevenways.zenit.widget.common.builtin.UsageBarWidget;
 import be.elevenways.zenit.widget.common.data.NoticeData;
-import be.elevenways.zenit.widget.common.data.UsageData;
 import be.elevenways.zenit.widget.common.data.WidgetBadge;
 import be.elevenways.zenit.widget.common.data.WidgetFact;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -76,6 +76,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -127,6 +128,8 @@ public final class HostOverviewState {
         }
 
         HostVerdict verdict = HostVerdict.of(server);
+        // What is wrong leads, above the part (board FO158 screen 4); the quiet facts follow the apps.
+        List<WidgetInstance> trouble = new ArrayList<>();
         List<WidgetInstance> state = new ArrayList<>();
         state.add(new WidgetInstance(StatusWidget.ID,
             Map.of("label", HohenheimWidgetCopy.localized(HohenheimMicrocopy.SERVER_OVERVIEW.of("state"))))
@@ -136,7 +139,7 @@ public final class HostOverviewState {
         // Why a host takes no new apps, in the words the Hosts list and the attention band use (one verdict).
         boolean verdictSaid = verdict.standing().severity() != null && verdict.reason() != null;
         if (verdictSaid) {
-            state.add(alert(AlertVariant.WARNING, NoticeData.of(verdict.standing().label().resolve(locales, resolver),
+            trouble.add(alert(AlertVariant.WARNING, NoticeData.of(verdict.standing().label().resolve(locales, resolver),
                 verdict.reason().resolve(locales, resolver))));
         }
 
@@ -148,7 +151,7 @@ public final class HostOverviewState {
             String title = kind.isBlank() ? HohenheimMicrocopy.SERVER_OVERVIEW.of("last_error")
                 .resolve(locales, resolver)
                 : HostProbe.FailureKind.labelOf(kind).resolve(locales, resolver);
-            state.add(alert(AlertVariant.DESTRUCTIVE,
+            trouble.add(alert(AlertVariant.DESTRUCTIVE,
                 NoticeData.of(title, WorkloadErrors.technically(lastError).resolve(locales, resolver))));
         }
 
@@ -164,7 +167,7 @@ public final class HostOverviewState {
             // Never checked at all (a new host's stored default): there is no finding and no reason yet. A host whose
             // verdict already reads "Never checked yet" gets the badge alone: one problem said once.
             if (!verdictSaid || server.get(HostModel.PROBED_AT) != null) {
-                state.add(alert(AlertVariant.WARNING, NoticeData.of(
+                trouble.add(alert(AlertVariant.WARNING, NoticeData.of(
                     HohenheimMicrocopy.SERVER_OVERVIEW.of("volume_backend_never_checked_title")
                         .resolve(locales, resolver),
                     HohenheimMicrocopy.SERVER_OVERVIEW.of("volume_backend_never_checked_body")
@@ -172,7 +175,7 @@ public final class HostOverviewState {
             }
         } else if (volumeBackend == VolumeBackend.UNCHECKED) {
             // The probe could not read the host: say so and why, never advise a filesystem it may already have.
-            state.add(alert(AlertVariant.WARNING, NoticeData.of(
+            trouble.add(alert(AlertVariant.WARNING, NoticeData.of(
                 HohenheimMicrocopy.SERVER_OVERVIEW.of("volume_backend_unchecked_title").resolve(locales, resolver),
                 HohenheimMicrocopy.SERVER_OVERVIEW.of("volume_backend_unchecked_body")
                     .withArg("reason", StorageAreas.first(server).detail())
@@ -181,17 +184,17 @@ public final class HostOverviewState {
             // The filesystem COULD enforce a quota; this build has no operations for it.
             // Telling the operator to mount something else here would be a lie in the
             // other direction -- they already mounted a quota-capable filesystem.
-            state.add(alert(AlertVariant.WARNING, NoticeData.of(
+            trouble.add(alert(AlertVariant.WARNING, NoticeData.of(
                 HohenheimMicrocopy.SERVER_OVERVIEW.of("volume_backend_unsupported_title").resolve(locales, resolver),
                 HohenheimMicrocopy.SERVER_OVERVIEW.of("volume_backend_unsupported_body")
                     .withArg("backend", volumeBackend.label())
                     .resolve(locales, resolver))));
         } else if (!volumeBackend.supportsQuota()) {
-            state.add(alert(AlertVariant.WARNING, NoticeData.of(
+            trouble.add(alert(AlertVariant.WARNING, NoticeData.of(
                 HohenheimMicrocopy.SERVER_OVERVIEW.of("volume_backend_none_title").resolve(locales, resolver),
                 HohenheimMicrocopy.SERVER_OVERVIEW.of("volume_backend_none_body").resolve(locales, resolver))));
         } else if (!volumeBackend.supportsSnapshot()) {
-            state.add(alert(AlertVariant.WARNING, NoticeData.of(
+            trouble.add(alert(AlertVariant.WARNING, NoticeData.of(
                 HohenheimMicrocopy.SERVER_OVERVIEW.of("volume_backend_no_snapshot_title").resolve(locales, resolver),
                 HohenheimMicrocopy.SERVER_OVERVIEW.of("volume_backend_no_snapshot_body").resolve(locales, resolver))));
         }
@@ -210,38 +213,36 @@ public final class HostOverviewState {
             state.add(FactListWidget.of(programs));
         }
 
-        // The host's actions are its record heading's (zenitcms:record-head), never a second row here.
-        bands.add(band(new WidgetTree(state)));
-
-        // How full it is and what runs on it come first, side by side (board FO91, Host-Overview): the two questions
-        // an operator opens a host with. Trust and the stored checks follow.
-        HostCapacityView capacity = capacityOf(server, serverId);
-        List<WidgetInstance> capacityBand = new ArrayList<>();
-        capacityBand.add(new WidgetInstance(UsageBarWidget.ID, Map.of("label",
-                HohenheimWidgetCopy.localized(HohenheimMicrocopy.SERVER_OVERVIEW.of("memory_capacity"))))
-            .withData(capacityUsage(capacity, locales, resolver)));
-        // Without a usable reading there is nothing booked against a budget to list: no empty "Nothing to show".
-        if (capacity.measured()) {
-            capacityBand.add(FactListWidget.of(capacityFacts(capacity, locales, resolver)));
+        if (!trouble.isEmpty()) {
+            bands.add(band(new WidgetTree(trouble)));
         }
-        // The disk reads beside the memory: a host never measured says so in the Hosts list's words, never an empty
-        // bar, and a reading too old says how old instead of drawing one.
-        HostDisk.Reading disk = HostDisk.storedOf(server);
-        capacityBand.add(new WidgetInstance(UsageBarWidget.ID,
-                Map.of("label", HohenheimWidgetCopy.localized(HohenheimMicrocopy.SERVER_OVERVIEW.of("disk_capacity"))))
-            .withData(diskUsage(disk, locales, resolver)));
-        // The health of its pools, arrays and drives reads under the disk, one row each; a tool the host lacks says so
-        // on its row, never a silent "healthy". A reading too old to trust draws nothing, as the attention list does.
-        // A server whose drives the sweep listed says a drive's health once, on its line in the drives band below.
+
+        // What it is doing now and over the chosen span leads the page (board FO158 screen 1): one period for the whole
+        // part, held by the address as the Traffic screens hold theirs.
+        TrafficScreens.declareOn(conduit);
+        bands.add(band(new WidgetTree(List.of(new WidgetInstance(HohenheimWidgets.SERVER_USAGE.id(), Map.of())
+            .withData(UsageScreens.server(server, accessContext,
+                CmsRoutes.subpage(panelSlug, HohenheimSlugs.HOSTS, serverId, RecordOverview.SLUG),
+                TrafficScreens.Asked.of(conduit)))))));
+
+        // What runs on it, what each uses now beside what it reserved, and what they reserved together beside the
+        // heading: the reserved bar of before, said once (board FO158 screen 1).
+        HostCapacityView capacity = capacityOf(server, serverId);
+        HostReadings.Usage usage = UsageScreens.freshUsageOf(server);
+        List<WorkloadView> workloads = workloadsOf(panelSlug, serverId, usage != null ? usage.cores() : 0);
+        bands.add(band(new WidgetTree(List.of(new WidgetInstance(HohenheimWidgets.HOST_WORKLOADS.id(), Map.of())
+            .withData(new HostAppsView(reservedLine(capacity, workloads, locales, resolver), workloads))))));
+
+        // The host's actions are its record heading's (zenitcms:record-head), never a second row here. The health of
+        // its pools, arrays and drives reads with its quiet facts, one row each; a tool the host lacks says so on its
+        // row, never a silent "healthy". A server whose drives the sweep listed says a drive's health once, on its line
+        // in the drives band below.
         List<Row> drives = Models.get(HostDriveModel.class).findByServerId(serverId);
         List<WidgetFact> storage = storageFacts(HostStorage.storedOf(server), drives.isEmpty(), locales, resolver);
         if (!storage.isEmpty()) {
-            capacityBand.add(FactListWidget.of(storage));
+            state.add(FactListWidget.of(storage));
         }
-        bands.add(band(new WidgetTree(List.of(AdminDashboard.columns(List.of(
-            new WidgetInstance(SectionWidget.ID, Map.of(), new WidgetTree(capacityBand)),
-            new WidgetInstance(HohenheimWidgets.HOST_WORKLOADS.id(), Map.of())
-                .withData(workloadsOf(panelSlug, serverId))), ColumnSplit.EVEN)))));
+        bands.add(band(new WidgetTree(state)));
 
         // Its drives, each known by what it is: health said once beside the heading, a mark only where one is not fine
         // (board FO146 screen 1).
@@ -477,11 +478,15 @@ public final class HostOverviewState {
         for (Map.Entry<?, ?> entry : capabilities.entrySet()) {
             String key = String.valueOf(entry.getKey());
             if (HostPreflight.CHECKS_KEY.equals(key) || HostPreflight.FACTS_AT_KEY.equals(key)
-                    || HostStorage.KEY.equals(key)) {
+                    || HostStorage.KEY.equals(key) || HostReadings.USAGE_KEY.equals(key)) {
+                continue;
+            }
+            HostFact fact = HostFact.ofToken(key);
+            // What the part above says now (cores, memory, swap, a disk) leaves the folded table: said once.
+            if (fact != null && saidByUsage(fact)) {
                 continue;
             }
             Instant measuredAt = HostPreflight.factMeasuredAt(server, key);
-            HostFact fact = HostFact.ofToken(key);
             facts.add(new HostFactView(key,
                 fact != null ? fact.label() : Microcopy.literal(key),
                 fact != null ? fact.valueWords(entry.getValue())
@@ -491,76 +496,21 @@ public final class HostOverviewState {
         return facts;
     }
 
+    /** @return whether a measured fact is one the part at the top of the page says now, so the table leaves it out */
+    private static boolean saidByUsage(@NonNull HostFact fact) {
+        return switch (fact) {
+            case NCPU, MEM_TOTAL, MEM_AVAILABLE, SWAP_TOTAL, SWAP_FREE, DISK_TOTAL, DISK_FREE -> true;
+            case DOCKER_VERSION, INCUS_VERSION, API_VERSION, KERNEL_VERSION, OS, OS_TYPE, ARCHITECTURE, CGROUP_VERSION,
+                 CGROUP_DRIVER, CONTAINERS, CONTAINERS_RUNNING, IMAGES, NETWORKS, NETWORKS_FREE, SERVER_NAME, PROJECT,
+                 DRIVER, AUTH, STORAGE_POOLS, MANAGED_BRIDGE, PROBE_IMAGE_FINGERPRINT -> false;
+        };
+    }
+
     // -- capacity ------------------------------------------------------------------
 
     /** The ledger itself lives with the booking; this page and the hosts API read the same one. */
     private static @NonNull HostCapacityView capacityOf(@NonNull Row server, int serverId) {
         return InstanceCapacity.viewOf(server, serverId);
-    }
-
-    /**
-     * The booking bar, with UNMEASURED as a first-class answer: no usable memory reading
-     * means this host has no placement budget at all, and a zero bar there would read as
-     * an empty host.
-     */
-    private static @NonNull UsageData capacityUsage(@NonNull HostCapacityView capacity,
-                                                    @NonNull LocaleChain locales,
-                                                    @Nullable MessageResolver resolver) {
-        if (!capacity.measured()) {
-            // The reason carries when it was last measured: the unmeasured bar has no time slot of its own.
-            String reason = capacity.stale() && capacity.measuredAtIso() != null
-                ? HohenheimMicrocopy.SERVER_OVERVIEW.of("evidence_stale")
-                    .withArg("ago", Wording.relative(Reader.of(locales, resolver),
-                        Instant.parse(capacity.measuredAtIso()), resolver))
-                    .resolve(locales, resolver)
-                : HohenheimMicrocopy.SERVER_OVERVIEW.of("unmeasured_body").resolve(locales, resolver);
-            return UsageData.unmeasured(reason);
-        }
-        return UsageData.measured(capacity.bookedMb(), capacity.budgetMb(),
-            UsageData.sizeOf(ByteUnit.MEGABYTE.bytes(capacity.bookedMb())),
-            UsageData.sizeOf(ByteUnit.MEGABYTE.bytes(capacity.budgetMb())), capacity.measuredAtIso());
-    }
-
-    /** The disk bar: used bytes against the instance-data filesystem's size, or why there is no trusted reading. */
-    private static @NonNull UsageData diskUsage(HostDisk.@Nullable Reading disk, @NonNull LocaleChain locales,
-                                                @Nullable MessageResolver resolver) {
-        if (disk == null) {
-            return UsageData.unmeasured(
-                HohenheimMicrocopy.SERVER_OVERVIEW.of("disk_unmeasured").resolve(locales, resolver));
-        }
-        if (!disk.fresh()) {
-            return UsageData.unmeasured(disk.measuredAt() == null
-                ? HohenheimMicrocopy.SERVER_OVERVIEW.of("unmeasured_body").resolve(locales, resolver)
-                : HohenheimMicrocopy.SERVER_OVERVIEW.of("evidence_stale")
-                    .withArg("ago", Wording.relative(Reader.of(locales, resolver), disk.measuredAt(), resolver))
-                    .resolve(locales, resolver));
-        }
-        DiskSpace space = disk.space();
-        return UsageData.bytes(space.usedBytes(), space.totalBytes(),
-            disk.measuredAt() != null ? disk.measuredAt().toString() : null);
-    }
-
-    /**
-     * The numbers the bar itself cannot show: what is booked (the apps' reservations), what is still free to book of
-     * the budget, and beside them what the apps may grow to together.
-     */
-    static @NonNull List<WidgetFact> capacityFacts(@NonNull HostCapacityView capacity, @NonNull LocaleChain locales,
-                                                   @Nullable MessageResolver resolver) {
-        List<WidgetFact> facts = new ArrayList<>();
-        if (!capacity.measured()) {
-            return facts;
-        }
-        facts.add(WidgetFact.of(HohenheimMicrocopy.SERVER_OVERVIEW.of("booked").resolve(locales, resolver),
-            Wording.bytes(Reader.of(locales, resolver), ByteUnit.MEGABYTE.bytes(capacity.bookedMb()),
-                resolver)));
-        facts.add(WidgetFact.of(HohenheimMicrocopy.SERVER_OVERVIEW.of("bookable").resolve(locales, resolver),
-            HohenheimMicrocopy.SERVER_OVERVIEW.of("bookable_free")
-                .withArg("free", ByteUnit.MEGABYTE.bytes(capacity.freeMb()))
-                .withArg("budget", ByteUnit.MEGABYTE.bytes(capacity.bookableMb()))
-                .resolve(locales, resolver)));
-        facts.add(WidgetFact.of(HohenheimMicrocopy.SERVER_OVERVIEW.of("maximums").resolve(locales, resolver),
-            Wording.bytes(Reader.of(locales, resolver), ByteUnit.MEGABYTE.bytes(capacity.maximumsMb()), resolver)));
-        return facts;
     }
 
     /** @return the one quiet row naming the programs the server's last check did not find; none when none is */
@@ -647,15 +597,19 @@ public final class HostOverviewState {
 
     /**
      * What runs on this host, once each: its instances, stacks, managed databases and database engines, the records
-     * {@link HostModel#refuseRemovalWhileOwned} counts, with the memory each books in the capacity ledger.
+     * {@link HostModel#refuseRemovalWhileOwned} counts, with what each uses now (its app's last kept minute) beside the
+     * memory it books in the capacity ledger.
      *
      * AIDEV-NOTE: a database engine, and a dedicated database, runs as an instance it owns (generated_for); the ledger
      * books that instance once. The owner row is the one an operator recognises and the one that blocks removal, so it
      * stands for the booking and its owned instance is not listed again (once: dbengine-mongo-local and mongo-local,
      * 512 MB each, one engine). An owned instance whose owner is not on this host (a move in flight) stays listed, so
-     * nothing booked here goes missing.
+     * nothing booked here goes missing. What each uses now is one read of the apps' kept minutes for every row
+     * (UsageReads.lastMinute), never a read of a runtime: the list asks no server anything while it draws.
+     *
+     * @param cores the server's cores as last read, what a processor share is of; 0 when not read
      */
-    static @NonNull List<WorkloadView> workloadsOf(@NonNull String panel, int serverId) {
+    static @NonNull List<WorkloadView> workloadsOf(@NonNull String panel, int serverId, int cores) {
         List<Row> databases = Models.get(DatabaseModel.class).find()
             .where(DatabaseModel.HOST_ID.eq(serverId)).all();
         List<Row> engines = Models.get(DatabaseEngineModel.class).find()
@@ -667,17 +621,24 @@ public final class HostOverviewState {
         for (Row engine : engines) {
             owners.add(ownerKey(DatabaseEngineModel.MODEL_ID, engine.get(DatabaseEngineModel.ID)));
         }
+        List<Row> instances = Models.get(InstanceModel.class).find()
+            .where(InstanceModel.HOST_ID.eq(serverId))
+            .all();
+        Set<Integer> appIds = new LinkedHashSet<>();
+        for (Row instance : instances) {
+            appIds.add(ApplicationReleases.linkOwnerOf(instance));
+        }
+        Map<Integer, UsageReads.AppNow> used = UsageReads.lastMinute(appIds);
         Map<String, Row> owned = new HashMap<>();
         List<WorkloadView> workloads = new ArrayList<>();
-        for (Row instance : Models.get(InstanceModel.class).find()
-                .where(InstanceModel.HOST_ID.eq(serverId))
-                .all()) {
+        for (Row instance : instances) {
             String owner = ownerKey(instance.get(InstanceModel.GENERATED_FOR_MODEL),
                 instance.get(InstanceModel.GENERATED_FOR_ID));
             if (owners.contains(owner)) {
                 owned.put(owner, instance);
                 continue;
             }
+            UsageReads.AppNow last = used.get(ApplicationReleases.linkOwnerOf(instance));
             workloads.add(new WorkloadView(
                 String.valueOf((Object) instance.get(InstanceModel.NAME)),
                 WorkloadTier.INSTANCE,
@@ -685,7 +646,7 @@ public final class HostOverviewState {
                 bookedBytes(instance.get(InstanceModel.CAPACITY_MB)),
                 // A release row is not served by the instance list; the route sends it to
                 // its application's Deploys tab instead of a 404.
-                InstanceParts.recordRoute(panel, instance, null)));
+                InstanceParts.recordRoute(panel, instance, null), processorOf(last, cores), memoryOf(last)));
         }
         for (Row stack : Models.get(StackModel.class).find()
                 .where(StackModel.HOST_ID.eq(serverId)).all()) {
@@ -694,12 +655,13 @@ public final class HostOverviewState {
                 WorkloadTier.STACK,
                 EnumBadgeState.ofNullable(StackModel.STATUS, stack.get(StackModel.STATUS)),
                 null,
-                CmsRoutes.detail(panel, HohenheimSlugs.STACKS, stack.get(StackModel.ID))));
+                CmsRoutes.detail(panel, HohenheimSlugs.STACKS, stack.get(StackModel.ID)), null, null));
         }
         Function<Row, DatabaseVerdict> verdicts = DatabaseVerdict.ofDatabases(databases);
         Function<Row, @Nullable String> names = TenantDatabases.shownNamesOf(databases);
         for (Row database : databases) {
             Row instance = owned.get(ownerKey(DatabaseModel.MODEL_ID, database.get(DatabaseModel.ID)));
+            UsageReads.AppNow last = instance == null ? null : used.get(ApplicationReleases.linkOwnerOf(instance));
             workloads.add(new WorkloadView(
                 String.valueOf(names.apply(database)),
                 WorkloadTier.DATABASE,
@@ -708,20 +670,65 @@ public final class HostOverviewState {
                 verdicts.apply(database).badge(),
                 // A shared database books nothing of its own: its engine does.
                 instance == null ? null : bookedBytes(instance.get(InstanceModel.CAPACITY_MB)),
-                CmsRoutes.detail(panel, HohenheimSlugs.DATABASES, database.get(DatabaseModel.ID))));
+                CmsRoutes.detail(panel, HohenheimSlugs.DATABASES, database.get(DatabaseModel.ID)),
+                processorOf(last, cores), memoryOf(last)));
         }
         Function<Row, DatabaseVerdict> engineVerdicts = DatabaseVerdict.ofEngines(engines);
         for (Row engine : engines) {
             Row instance = owned.get(ownerKey(DatabaseEngineModel.MODEL_ID, engine.get(DatabaseEngineModel.ID)));
+            UsageReads.AppNow last = instance == null ? null : used.get(ApplicationReleases.linkOwnerOf(instance));
             workloads.add(new WorkloadView(
                 String.valueOf((Object) engine.get(DatabaseEngineModel.NAME)),
                 WorkloadTier.DATABASE_ENGINE,
                 engineVerdicts.apply(engine).badge(),
                 instance == null ? null : bookedBytes(instance.get(InstanceModel.CAPACITY_MB)),
                 CmsRoutes.detail(panel, HohenheimSlugs.DATABASE_ENGINES,
-                    engine.get(DatabaseEngineModel.ID))));
+                    engine.get(DatabaseEngineModel.ID)), processorOf(last, cores), memoryOf(last)));
         }
         return workloads;
+    }
+
+    /** @return an app's processor in its last kept minute as a share of the server's cores, null without one */
+    private static @Nullable Microcopy processorOf(UsageReads.@Nullable AppNow last, int cores) {
+        Long share = cores > 0 && last != null ? UsageScreens.shareOf(last.cores(), cores) : null;
+        return share == null ? null : HohenheimMicrocopy.USAGE.of("percent").withArg("share", Percent.of(share));
+    }
+
+    /** @return an app's memory in use in its last kept minute, null without one */
+    private static @Nullable Long memoryOf(UsageReads.@Nullable AppNow last) {
+        return last == null ? null : last.memoryBytes();
+    }
+
+    /**
+     * AIDEV-NOTE: the stale reason carries its age as words resolved here, as the memory bar it replaced did; a
+     * relative-time placeholder in the catalog would let the reader's locale word it instead.
+     *
+     * @return what the apps reserved together of the ceiling bookings are judged against, and may grow to, beside the
+     *     Apps heading; why not while the server's memory is not measured, with when it last was; that it runs no
+     *     apps yet while it runs and books none, which is then the card's one sentence
+     */
+    static @NonNull Microcopy reservedLine(@NonNull HostCapacityView capacity, @NonNull List<WorkloadView> workloads,
+                                           @NonNull LocaleChain locales, @Nullable MessageResolver resolver) {
+        if (!capacity.measured()) {
+            return capacity.stale() && capacity.measuredAtIso() != null
+                ? HohenheimMicrocopy.SERVER_OVERVIEW.of("evidence_stale")
+                    .withArg("ago", Wording.relative(Reader.of(locales, resolver),
+                        Instant.parse(capacity.measuredAtIso()), resolver))
+                : HohenheimMicrocopy.SERVER_OVERVIEW.of("unmeasured_body");
+        }
+        if (workloads.isEmpty() && capacity.bookedMb() == 0) {
+            return HohenheimMicrocopy.USAGE.of("no_apps_yet");
+        }
+        int booking = 0;
+        for (WorkloadView workload : workloads) {
+            if (workload.bookedBytes() != null) {
+                booking++;
+            }
+        }
+        return HohenheimMicrocopy.USAGE.of("apps_reserved").withArg("count", booking)
+            .withArg("booked", ByteUnit.MEGABYTE.bytes(capacity.bookedMb()))
+            .withArg("bookable", ByteUnit.MEGABYTE.bytes(capacity.bookableMb()))
+            .withArg("maximums", ByteUnit.MEGABYTE.bytes(capacity.maximumsMb()));
     }
 
     /** @return a ledger's booked megabytes in bytes, the unit a size is worded from; null books nothing */

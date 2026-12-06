@@ -390,4 +390,27 @@ public final class HostFixtures {
             }
         };
     }
+
+    /** @return a minute's output as the reading's script prints it on a 4-core machine with ZFS (HostReadings.parse) */
+    public static String minuteOutput(long user, long system, long idle, long iowait, long availableKb, long received,
+                                      long sent, String uptime) {
+        String cpu = "cpu  " + user + " 0 " + system + " " + idle + " " + iowait + " 0 0 0 0 0\n";
+        return "@@hh stat\n" + cpu + "cpu0 1 0 1 1 0 0 0 0 0 0\ncpu1 1 0 1 1 0 0 0 0 0 0\n"
+            + "cpu2 1 0 1 1 0 0 0 0 0 0\ncpu3 1 0 1 1 0 0 0 0 0 0\n"
+            + "@@hh loadavg\n0.50 1.25 0.75 1/300 12345\n"
+            + "@@hh pressure_io\nsome avg10=0.00 avg60=7.00 avg300=1.00 total=123\n"
+            + "full avg10=0.00 avg60=1.00 avg300=0.50 total=100\n"
+            + "@@hh pressure_memory\nsome avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
+            + "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
+            + "@@hh meminfo\nMemTotal:       16384000 kB\nMemFree:         2048000 kB\n"
+            + "MemAvailable:    " + availableKb + " kB\nSwapTotal:       1024000 kB\nSwapFree:         512000 kB\n"
+            + "@@hh arc\nsize                            4    3000000000\n"
+            + "c_min                           4    1000000000\n"
+            + "@@hh net\nenp1s0 " + received + " " + sent + "\n"
+            + "@@hh uptime\n" + uptime + " 300000.00\n"
+            + "@@hh temp\nk10temp 45250 - -\nnvme 38850 84850 89850\n"
+            + "@@hh disk\n   1B-blocks        Used Mounted on\n100000000000 40000000000 /\n"
+            + "200000000000 50000000000 /srv/my data\n200000000000 50000000000 /srv/my data\n"
+            + "@@hh end\n";
+    }
 }

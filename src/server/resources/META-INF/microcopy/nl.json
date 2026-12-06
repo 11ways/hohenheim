@@ -1149,10 +1149,6 @@
   "cpu": [
     {
       "text": "CPU",
-      "scope": "instance_stats"
-    },
-    {
-      "text": "CPU",
       "scope": "instance_overview"
     }
   ],
@@ -1888,10 +1884,6 @@
     }
   ],
   "memory": [
-    {
-      "text": "Geheugen",
-      "scope": "instance_stats"
-    },
     {
       "text": "Geboekt geheugen",
       "scope": "instance_migrate"
@@ -8092,10 +8084,6 @@
       "scope": "instance_console"
     },
     {
-      "text": "Deze app draait niet",
-      "scope": "instance_stats"
-    },
-    {
       "text": "VM draait niet",
       "scope": "instance_framebuffer"
     },
@@ -8133,10 +8121,6 @@
     {
       "text": "De console verschijnt hier zolang de app draait.",
       "scope": "instance_console"
-    },
-    {
-      "text": "Live cijfers verschijnen zodra de app draait.",
-      "scope": "instance_stats"
     },
     {
       "text": "Start de VM om de framebufferconsole te openen.",
@@ -8640,19 +8624,7 @@
     "text": "Bestanden tot {$size}",
     "scope": "instance_files"
   },
-  "cpu_description": {
-    "text": "Aandeel van de cores die deze app mag gebruiken.",
-    "scope": "instance_stats"
-  },
-  "memory_description": {
-    "text": "Wat de app in het geheugen houdt, tegenover zijn limiet.",
-    "scope": "instance_stats"
-  },
   "network": [
-    {
-      "text": "Netwerk",
-      "scope": "instance_stats"
-    },
     {
       "text": "Netwerk",
       "scope": "reconcile_kind"
@@ -8666,24 +8638,12 @@
       "text": "Netwerk"
     }
   ],
-  "network_description": {
-    "text": "Verkeer per seconde, in en uit.",
-    "scope": "instance_stats"
-  },
   "received": [
-    {
-      "text": "Ontvangen",
-      "scope": "instance_stats"
-    },
     {
       "text": "Ontvangen, wordt nog verwerkt",
       "scope": "webhook_outcome"
     }
   ],
-  "transmitted": {
-    "text": "Verzonden",
-    "scope": "instance_stats"
-  },
   "files_upload_missing": {
     "text": "Kies een bestand om te uploaden",
     "scope": "violations"
@@ -11510,19 +11470,7 @@
     "text": "Gemeten",
     "scope": "server_overview"
   },
-  "memory_capacity": {"text": "Geheugen", "scope": "server_overview"},
   "disk_capacity": {"text": "Schijf", "scope": "server_overview"},
-  "disk_unmeasured": {"text": "Nog geen schijfmeting.", "scope": "server_overview"},
-  "booked": {
-    "text": "Geboekt",
-    "scope": "server_overview"
-  },
-  "bookable": {
-    "text": "Boekbaar",
-    "scope": "server_overview"
-  },
-  "bookable_free": {"text": "{$free :bytes} vrij van {$budget :bytes}", "scope": "server_overview"},
-  "maximums": {"text": "Maxima samen", "scope": "server_overview"},
   "unmeasured": [
     {
       "text": "Ongemeten",
@@ -11545,10 +11493,6 @@
     "text": "Apps",
     "scope": "server_overview"
   },
-  "workloads_hint": {
-    "text": "Alles op deze host: dezelfde records die cordon, drain en verwijderen blokkeren.",
-    "scope": "server_overview"
-  },
   "machines_and_services": [
     {
       "text": "Machines en diensten",
@@ -11568,20 +11512,12 @@
     "text": "Je websites: hun adressen, beschermde paden en instellingen.",
     "scope": "manage_app"
   },
-  "workloads_empty": {
-    "text": "Er draait niets op deze host",
-    "scope": "server_overview"
-  },
   "workload_name": {
     "text": "Naam",
     "scope": "server_overview"
   },
   "tier": {
     "text": "Laag",
-    "scope": "server_overview"
-  },
-  "booked_memory": {
-    "text": "Geboekt geheugen",
     "scope": "server_overview"
   },
   "tier_instance": {
@@ -11826,10 +11762,6 @@
   "no_volumes_hint": {
     "text": "Alleen een volume bewaart bestanden over herstarts en deploys heen, en deze app heeft er geen. Voeg een volume toe om bestanden te bewaren en blader ze dan hier of via SFTP door.",
     "scope": "instance_files"
-  },
-  "live_only": {
-    "text": "Elke paar seconden gemeten zolang deze pagina open staat. Er wordt niets bewaard, dus een gesloten pagina heeft geen geschiedenis.",
-    "scope": "instance_stats"
   },
   "disk_description": {
     "text": "De laatste meting, geen live cijfer.",
@@ -17688,36 +17620,8 @@
     "text": "Wijzigingen gelden vanaf de volgende uitrol.",
     "scope": "form_section"
   },
-  "live": {
-    "text": "Live",
-    "scope": "instance_stats"
-  },
-  "now": {
-    "text": "Nu",
-    "scope": "instance_stats"
-  },
-  "cpu_now_cores": {
-    "text": ".match {$cores :number}\n1 {{{$percent :percent} van 1 core}}\n* {{{$percent :percent} van {$cores :number maxFraction=1} cores}}",
-    "scope": "instance_stats"
-  },
-  "cpu_now_unlimited": {
-    "text": "{$percent :percent} van één core, geen limiet",
-    "scope": "instance_stats"
-  },
   "used_of_limit": {
     "text": "{$used :bytes} van {$limit :bytes}",
-    "scope": "instance_stats"
-  },
-  "used_no_limit": {
-    "text": "{$used :bytes}, geen limiet",
-    "scope": "instance_stats"
-  },
-  "per_second": {
-    "text": "{$amount :bytes}/s",
-    "scope": "instance_stats"
-  },
-  "waiting": {
-    "text": "Wacht op de eerste meting",
     "scope": "instance_stats"
   },
   "listing": {
@@ -24290,5 +24194,49 @@
   "usage_read_filesystem": {"text": "{$used :bytes} van {$size :bytes} in gebruik", "scope": "hohenheim"},
   "usage_read_app": {"text": "{$cores :number} cores bezet en {$memory :bytes} geheugen in zijn laatste minuut", "scope": "hohenheim"},
   "usage_read_app_memory": {"text": "{$memory :bytes} geheugen in zijn laatste minuut; zijn processor werd daarin niet gelezen", "scope": "hohenheim"},
-  "usage_read_measured": {"text": "{$at :datetime}", "scope": "hohenheim"}
+  "usage_read_measured": {"text": "{$at :datetime}", "scope": "hohenheim"},
+  "heading": {"text": "Nu en door de tijd", "scope": "usage"},
+  "processor_title": {"text": "Processor", "scope": "usage"},
+  "memory_title": {"text": "Geheugen", "scope": "usage"},
+  "network_title": {"text": "Netwerk", "scope": "usage"},
+  "now_label": {"text": "Nu", "scope": "usage"},
+  "not_read": {"text": "niet gemeten", "scope": "usage"},
+  "no_reading": {"text": "Geen meting", "scope": "usage"},
+  "percent": {"text": "{$share :percent}", "scope": "usage"},
+  "of_cores": {"text": ".match {$cores :number}\n1 {{van 1 core}}\n* {{van {$cores :number maxFraction=1} cores}}", "scope": "usage"},
+  "amount": {"text": "{$bytes :bytes}", "scope": "usage"},
+  "in_use_of": {"text": "in gebruik van {$total :bytes}", "scope": "usage"},
+  "in_use_alone": {"text": "in gebruik", "scope": "usage"},
+  "free": {"text": "Vrij", "scope": "usage"},
+  "in_now": {"text": "in", "scope": "usage"},
+  "out_now": {"text": "uit", "scope": "usage"},
+  "in": {"text": "In", "scope": "usage"},
+  "out": {"text": "Uit", "scope": "usage"},
+  "disks": {"text": "Schijven", "scope": "usage"},
+  "disks_lead": {"text": ".match {$span :string}\nhour {{Hoe vol elke schijf nu is, en wat dit uur erbij kwam.}}\nday {{Hoe vol elke schijf nu is, en wat deze dag erbij kwam.}}\nweek {{Hoe vol elke schijf nu is, en wat deze week erbij kwam.}}\n* {{Hoe vol elke schijf nu is, en wat deze maand erbij kwam.}}", "scope": "usage"},
+  "temperature": {"text": "Temperatuur", "scope": "usage"},
+  "degrees": {"text": "{$celsius :number} graden", "scope": "usage"},
+  "highest": {"text": "Hoogste", "scope": "usage"},
+  "highest_at": {"text": "{$share :percent} om {$step}", "scope": "usage"},
+  "highest_in": {"text": "{$share :percent} op {$step}", "scope": "usage"},
+  "waiting_disk": {"text": "Wachten op een schijf", "scope": "usage"},
+  "waiting_memory": {"text": "Wachten op geheugen", "scope": "usage"},
+  "waiting_share": {"text": "{$share :percent} van de laatste minuut", "scope": "usage"},
+  "swap": {"text": "Swap in gebruik", "scope": "usage"},
+  "swap_used": {"text": "{$used :bytes} van {$total :bytes}", "scope": "usage"},
+  "cache_in_free": {"text": "Vrij omvat {$cache :bytes} schijfcache.", "scope": "usage"},
+  "itself": {"text": "{$name} zelf", "scope": "usage"},
+  "nothing_kept": {"text": "In deze periode werd niets bijgehouden.", "scope": "usage"},
+  "vm_cache_counted": {"text": "Incus telt de schijfcache in een virtuele machine als geheugen in gebruik, dus een virtuele machine lijkt voller dan ze is.", "scope": "usage"},
+  "kept_there": {"text": "Haar cijfers door de tijd worden bijgehouden op de server waarop ze draait.", "scope": "usage"},
+  "running_since": {"text": ".match {$days :integer}\none {{draait sinds {$since :date}, 1 dag}}\n* {{draait sinds {$since :date}, {$days :integer} dagen}}", "scope": "usage"},
+  "disk_system": {"text": "Systeem", "scope": "usage"},
+  "disk_shown": {"text": "{$used :bytes} van {$size :bytes}", "scope": "usage"},
+  "disk_no_change": {"text": "geen verandering", "scope": "usage"},
+  "disk_grew": {"text": "+{$bytes :bytes}", "scope": "usage"},
+  "disk_shrank": {"text": "-{$bytes :bytes}", "scope": "usage"},
+  "apps_title": {"text": "Apps", "scope": "usage"},
+  "apps_reserved": {"text": ".match {$count :integer}\none {{1 app reserveerde {$booked :bytes} van {$bookable :bytes}, en mag groeien tot {$maximums :bytes}}}\n* {{{$count :integer} apps reserveerden {$booked :bytes} van {$bookable :bytes}, en mogen samen groeien tot {$maximums :bytes}}}", "scope": "usage"},
+  "reserved_column": {"text": "Gereserveerd", "scope": "usage"},
+  "no_apps_yet": {"text": "Op deze server draaien nog geen apps.", "scope": "usage"}
 }

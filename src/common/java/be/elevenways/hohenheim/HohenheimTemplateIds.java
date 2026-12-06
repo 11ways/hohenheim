@@ -103,6 +103,8 @@ public final class HohenheimTemplateIds {
     /** A linked server's page of the names its master remembers of one kind. */
     public static final Identifier LINKED_SERVER_REMEMBERED =
         Identifier.of("hohenheim", "cms/linked-server-remembered");
+    /** What a server is doing now and over a span, the part at the top of its Overview (UsageView). */
+    public static final Identifier WIDGET_SERVER_USAGE = Identifier.of("hohenheim", "cms/widget-server-usage");
 
     // List-cell partials; a column names one through its renderer.
     public static final Identifier CELL_STATE_LINE = Identifier.of("hohenheim", "cms/cell/state-line");

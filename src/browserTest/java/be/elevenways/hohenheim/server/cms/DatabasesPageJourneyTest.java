@@ -482,7 +482,7 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
             // The host's Workloads card names the engine once, booked at the memory its owned instance holds in the
             // ledger; the instance it runs as is not listed beside it (once: dbengine-mongo-local and mongo-local).
             List<WorkloadView> workloads = HostOverviewState.workloadsOf(HohenheimSlugs.ADMIN,
-                HostModel.localHostId());
+                HostModel.localHostId(), 0);
             assertThat(workloads).as("step 1: the engine is listed once, as the engine")
                 .filteredOn(view -> view.name().equals(PREFIX + "shared-engine")).singleElement()
                 .satisfies(view -> {

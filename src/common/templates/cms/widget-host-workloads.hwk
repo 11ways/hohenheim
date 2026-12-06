@@ -1,24 +1,28 @@
 {# Everything this host carries -- the same three populations that block cordon, drain
-   and delete. Moved verbatim from the old bespoke overview template. #}
+   and delete -- with what each uses now beside what it reserved, and what they reserved
+   together beside the heading (board FO158 screen 1); a host running nothing says so there, once. #}
 {% declare widget: WidgetInstance %}
-{% declare data: List<WorkloadView> = null %}
+{% declare data: HostAppsView = null %}
 
-<pl-card class="widget hh-overview-card">
+{% if data %}
+<pl-card class="widget hh-overview-card" data-hh-host-apps>
     <pl-card-header>
-        <pl-card-title>{{ t("workloads", scope: "server_overview") }}</pl-card-title>
-        <pl-card-description>{{ t("workloads_hint", scope: "server_overview") }}</pl-card-description>
+        <pl-card-title>{{ t("apps_title", scope: "usage") }}</pl-card-title>
+        <pl-card-description data-hh-apps-reserved>{{ data.reserved }}</pl-card-description>
     </pl-card-header>
+    {% if data.rows %}
     <pl-card-content>
-        {% if data %}
         <pl-table>
             <pl-table-header><pl-table-row>
                 <pl-table-head>{{ t("workload_name", scope: "server_overview") }}</pl-table-head>
                 <pl-table-head>{{ t("tier", scope: "server_overview") }}</pl-table-head>
                 <pl-table-head>{{ t("status", scope: "server_overview") }}</pl-table-head>
-                <pl-table-head>{{ t("booked_memory", scope: "server_overview") }}</pl-table-head>
+                <pl-table-head columnWidth="fit">{{ t("processor_title", scope: "usage") }}</pl-table-head>
+                <pl-table-head columnWidth="fit">{{ t("memory_title", scope: "usage") }}</pl-table-head>
+                <pl-table-head columnWidth="fit">{{ t("reserved_column", scope: "usage") }}</pl-table-head>
             </pl-table-row></pl-table-header>
             <pl-table-body>
-                {% each data as workload %}
+                {% each data.rows as workload %}
                 <pl-table-row>
                     <pl-table-cell><a use:Zenit.route={% workload.target %}>{{ workload.name }}</a></pl-table-cell>
                     <pl-table-cell>
@@ -29,17 +33,20 @@
                         {% render "zenitcms:cell/enum-badge" var:value=workload.status %}
                         {% /if %}
                     </pl-table-cell>
-                    <pl-table-cell>
+                    <pl-table-cell nowrap data-hh-app-processor>
+                        {% if workload.processor != null %}{{ workload.processor }}{% /if %}
+                    </pl-table-cell>
+                    <pl-table-cell nowrap data-hh-app-memory>
+                        {% if workload.memoryBytes != null %}{{ ByteText.human(workload.memoryBytes) }}{% /if %}
+                    </pl-table-cell>
+                    <pl-table-cell nowrap>
                         {% if workload.bookedBytes != null %}{{ ByteText.human(workload.bookedBytes) }}{% /if %}
                     </pl-table-cell>
                 </pl-table-row>
                 {% /each %}
             </pl-table-body>
         </pl-table>
-        {% else %}
-        <pl-empty-state icon="cubes">
-            <pl-empty-state-title>{{ t("workloads_empty", scope: "server_overview") }}</pl-empty-state-title>
-        </pl-empty-state>
-        {% /if %}
     </pl-card-content>
+    {% /if %}
 </pl-card>
+{% /if %}

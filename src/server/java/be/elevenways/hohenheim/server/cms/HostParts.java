@@ -47,6 +47,7 @@ import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
 import be.elevenways.zenit.cms.common.resource.DeleteConfirmation;
 import be.elevenways.zenit.cms.common.resource.ListChrome;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
+import be.elevenways.zenit.cms.common.resource.RecordLead;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.cms.common.resource.RelatedPage;
 import be.elevenways.zenit.cms.common.resource.ResourceFieldBinding;
@@ -267,7 +268,12 @@ public final class HostParts {
             .description(HohenheimMicrocopy.SERVER.of("nav_hint"))
             .navGroup(NavGroup.DEFAULT).navOrder(40).icon(HOST_ICON)
             .form(ResourceForm.<Row>of(formSpec()).bindings(bindings).landingTab(RecordOverview.SLUG)
-                .tabLabel(HohenheimMicrocopy.APP_OVERVIEW.of("configuration")).build())
+                .tabLabel(HohenheimMicrocopy.APP_OVERVIEW.of("configuration"))
+                // Running since, beside the name (board FO158 screen 1): of a server read lately, never an old reading.
+                .lead((server, access) -> {
+                    Microcopy since = server.get(HostModel.ID) == null ? null : UsageScreens.runningSince(server);
+                    return since == null ? null : new RecordLead(since, null);
+                }).build())
             .list(hostList(tableSpec()))
             .reads(ResourceReads.rows().mapCells((row, column) -> "host_status".equals(column.name())
                     ? statusCellOf(row) : null))

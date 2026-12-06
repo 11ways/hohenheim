@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim;
 
+import be.elevenways.hawkeye.common.BrowserFunctions;
 import be.elevenways.hawkeye.common.annotation.Arg;
 import be.elevenways.hawkeye.common.annotation.ClientCopy;
 import be.elevenways.hawkeye.common.annotation.HawkeyeFunction;
@@ -8,11 +9,11 @@ import be.elevenways.hawkeye.common.copy.CopySet;
 import be.elevenways.hawkeye.common.customelement.CustomElement;
 import be.elevenways.hawkeye.common.lambda.LambdaReference1;
 import be.elevenways.hawkeye.common.render.RenderContext;
+import be.elevenways.hohenheim.traffic.UsageView;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.CounterRate;
 import be.elevenways.protoblast.common.util.BlastCollection;
-import be.elevenways.protoblast.common.util.RecentSamples;
 import be.elevenways.protoblast.common.value.Percent;
 import be.elevenways.zenit.common.channel.ChannelLinks;
 import be.elevenways.zenit.widget.common.data.UsageData;
@@ -24,8 +25,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Template bridge to the instance-stats channel (namespace {@code InstanceStats}): open a
- * live link for one instance, and fold arriving samples into a plottable series.
+ * Template bridge to the live stats channels (namespace {@code InstanceStats}): open a live link for one app or one
+ * server, and fold arriving samples into the figures a page says now.
  *
  * AIDEV-NOTE: every method is a no-op on the server -- the link belongs to the MOUNTED
  * element, never to a render expression: zenit's {@link ChannelLinks} link, released by the
@@ -35,7 +36,7 @@ import java.util.Map;
  */
 public final class HohenheimStatsFunctions {
 
-    /** Points plotted per series, and the samples the hub keeps per app ({@code InstanceStats.HISTORY}). */
+    /** The samples the hub keeps per app or server ({@code InstanceStats.HISTORY}): a new link's replay. */
     public static final int WINDOW = 60;
 
     /** Wire key of a sample's timestamp (epoch millis). */
@@ -49,6 +50,9 @@ public final class HohenheimStatsFunctions {
 
     /** Wire key of the CPUs the daemon reports online for the workload, what a CPU figure is a share of (100 each). */
     public static final String CORES_KEY = "cores";
+
+    /** Wire key a frame carries, true, when the figures stopped being read: what was sent before is no longer now. */
+    public static final String UNREAD_KEY = "unread";
 
     private HohenheimStatsFunctions() {
     }
@@ -96,38 +100,41 @@ public final class HohenheimStatsFunctions {
     }
 
     /**
-     * Opens the live stats link for an instance and routes every arriving sample to
-     * {@code onSample}, for as long as {@code owner} is connected; opening again replaces the
-     * link, never stacks one.
+     * Opens the live stats link for an app or a server and routes every arriving sample to {@code onSample}, for as
+     * long as {@code owner} is connected; opening again replaces the link, never stacks one.
      *
-     * AIDEV-NOTE: the subject is the instance's id (a number or its text) for this server's own, and a linked server's
-     * app's key among every server's, which the channel serves relayed from that server (RelayedChannels).
+     * AIDEV-NOTE: an app's subject is its id (a number or its text) for this server's own, and a linked server's
+     * app's key among every server's, which the channel serves relayed from that server (RelayedChannels); a server's
+     * is its id on the server's own channel.
      */
     @HawkeyeFunction(
         name = "connect",
         namespace = "InstanceStats",
-        description = "Open the live stats channel for an instance",
+        description = "Open the live stats channel for an app or a server",
         returnType = Void.class,
         returnsReference = false,
         arguments = {
             @Arg(name = "owner", required = true, type = CustomElement.class, expectsReference = false,
                  description = "The element that owns the link"),
             @Arg(name = "subject", required = true, type = Object.class, expectsReference = false,
-                 description = "The instance to watch: its id, or a linked server's app's key"),
+                 description = "What to watch: an app's id or a linked server's app's key, or a server's id"),
             @Arg(name = "onSample", required = true, type = LambdaReference1.class, expectsReference = false,
-                 description = "Called with every sample map that arrives")
+                 description = "Called with every sample map that arrives"),
+            @Arg(name = "server", required = false, type = Boolean.class, expectsReference = false,
+                 description = "Whether the subject is a server")
         }
     )
     public static void connect(RenderContext context,
                                @Nullable CustomElement owner,
                                @Nullable Object subject,
-                               @Nullable LambdaReference1<Object, ?> onSample) {
+                               @Nullable LambdaReference1<Object, ?> onSample,
+                               @Nullable Boolean server) {
 
         if (!Blast.IS_TEAVM || owner == null || subject == null || onSample == null) {
             return;
         }
-        ChannelLinks.openWhileConnected(owner, HohenheimChannels.INSTANCE_STATS, subject,
-                sample -> onSample.invoke(context, sample));
+        ChannelLinks.openWhileConnected(owner, Boolean.TRUE.equals(server) ? HohenheimChannels.SERVER_STATS
+                : HohenheimChannels.INSTANCE_STATS, subject, sample -> onSample.invoke(context, sample));
     }
 
     /**
@@ -158,89 +165,110 @@ public final class HohenheimStatsFunctions {
     }
 
     /**
-     * Folds one sample into a series: the current points (or the seed on the first
-     * sample), plus this sample's value for {@code metric}, trimmed to the window.
+     * The figures now after a sample: its processor share of the window since the one before, its memory and its
+     * cards' bytes a second, each part the sample cannot say kept from {@code held}. The page's seed and every live
+     * sample are said through it, so the two halves cannot disagree.
      *
-     * @return the new list, or null when the sample carries no such metric
+     * @param cores what a share is of: a server's cores, an app's limit; null for one core
+     * @param whole whether a share without {@code cores} is of every core the sample reads (a server not read yet)
+     * @return {@code held} while no sample arrived; nothing known after a frame saying the figures stopped being read
      */
     @HawkeyeFunction(
-        name = "appended",
+        name = "now",
         namespace = "InstanceStats",
-        description = "A series with one sample's metric appended, trimmed to the window",
-        returnType = List.class,
+        description = "The figures now after a sample, what it cannot say kept from the held ones",
+        returnType = UsageView.Now.class,
         returnsReference = false,
         arguments = {
-            @Arg(name = "current", required = false, type = List.class, expectsReference = false,
-                 description = "The series so far, or null before the first sample"),
-            @Arg(name = "seed", required = false, type = List.class, expectsReference = false,
-                 description = "The server-rendered history the series starts from"),
-            @Arg(name = "sample", required = true, type = Map.class, expectsReference = false,
-                 description = "The arrived sample map"),
-            @Arg(name = "metric", required = true, type = String.class, expectsReference = false,
-                 description = "Which metric key to read")
-        }
-    )
-    public static @Nullable List<Double> appended(@Nullable List<Object> current,
-                                                  @Nullable List<Object> seed,
-                                                  @Nullable Object sample,
-                                                  @Nullable String metric) {
-
-        Metric resolved = Metric.byKey(metric);
-        if (resolved == null || !(sample instanceof Map<?, ?> map)) {
-            return null;
-        }
-        Object raw = map.get(resolved.key());
-        if (!(raw instanceof Number number)) {
-            return null;
-        }
-        return appendTrimmed(current != null ? current : seed, resolved.scaled(number.doubleValue()));
-    }
-
-    /**
-     * Folds one sample of a cumulative counter (received, sent) into its per-second series:
-     * the rate since {@code previous}, scaled to plot units.
-     *
-     * @return the new list, or null when there is no previous sample or no honest rate
-     */
-    @HawkeyeFunction(
-        name = "appendedRate",
-        namespace = "InstanceStats",
-        description = "A series with the per-second rate since the previous sample appended",
-        returnType = List.class,
-        returnsReference = false,
-        arguments = {
-            @Arg(name = "current", required = false, type = List.class, expectsReference = false,
-                 description = "The series so far, or null before the first sample"),
-            @Arg(name = "seed", required = false, type = List.class, expectsReference = false,
-                 description = "The server-rendered rates the series starts from"),
-            @Arg(name = "sample", required = true, type = Map.class, expectsReference = false,
-                 description = "The arrived sample map"),
             @Arg(name = "previous", required = false, type = Map.class, expectsReference = false,
-                 description = "The sample before it"),
-            @Arg(name = "metric", required = true, type = String.class, expectsReference = false,
-                 description = "Which cumulative metric key to read")
+                 description = "The sample before the latest, or null"),
+            @Arg(name = "sample", required = false, type = Map.class, expectsReference = false,
+                 description = "The latest sample map, or null before the first"),
+            @Arg(name = "held", required = true, type = UsageView.Now.class, expectsReference = false,
+                 description = "The figures held so far: the page's seed"),
+            @Arg(name = "cores", required = false, type = Double.class, expectsReference = false,
+                 description = "What a share is of in cores, null for one core"),
+            @Arg(name = "whole", required = false, type = Boolean.class, expectsReference = false,
+                 description = "Whether a share without cores is of every core the sample reads")
         }
     )
-    public static @Nullable List<Double> appendedRate(@Nullable List<Object> current,
-                                                      @Nullable List<Object> seed,
-                                                      @Nullable Object sample,
-                                                      @Nullable Object previous,
-                                                      @Nullable String metric) {
+    public static UsageView.@NonNull Now now(@Nullable Object previous, @Nullable Object sample,
+                                             UsageView.@NonNull Now held, @Nullable Double cores,
+                                             @Nullable Boolean whole) {
+        if (!(sample instanceof Map<?, ?> arrived)) {
+            return held;
+        }
+        if (Boolean.TRUE.equals(arrived.get(UNREAD_KEY))) {
+            return UsageView.Now.NONE;
+        }
+        boolean unreported = cpuUnreported(sample);
+        // One reading is no window yet: its processor is no figure, the held one stands.
+        Double of = cores == null && Boolean.TRUE.equals(whole) && cores(sample) > 0 ? (double) cores(sample) : cores;
+        Long share = unreported || !(previous instanceof Map<?, ?>) ? null : shareOf(sample, of);
+        Long memoryTotal = memoryLimit(sample);
+        Long received = rate(previous, sample, Metric.RX.key());
+        Long sent = rate(previous, sample, Metric.TX.key());
+        return new UsageView.Now(unreported ? null : share != null ? share : held.processor(),
+            unreported, memoryUsed(sample) != null ? memoryUsed(sample) : held.memoryUsed(),
+            memoryTotal != null ? memoryTotal : held.memoryTotal(), received != null ? received : held.received(),
+            sent != null ? sent : held.sent());
+    }
 
-        Metric resolved = Metric.byKey(metric);
-        if (resolved == null || !resolved.cumulative()) {
-            return null;
-        }
-        Double rate = rateBetween(previous, sample, resolved);
-        if (rate == null) {
-            return null;
-        }
-        return appendTrimmed(current != null ? current : seed, resolved.scaled(rate));
+    /** @return what is free of the memory now: its total less what is in use, null while either is unknown */
+    @HawkeyeFunction(
+        name = "free",
+        namespace = "InstanceStats",
+        description = "What is free of the memory now, or null while it is not known",
+        returnType = Long.class,
+        returnsReference = false,
+        arguments = @Arg(name = "now", required = false, type = UsageView.Now.class, expectsReference = false,
+                         description = "The figures now")
+    )
+    public static @Nullable Long free(UsageView.@Nullable Now now) {
+        return now == null || now.memoryTotal() == null || now.memoryUsed() == null ? null
+            : Math.max(0, now.memoryTotal() - now.memoryUsed());
+    }
+
+    /** @return a whole percentage as the catalogs word one, null for none */
+    @HawkeyeFunction(
+        name = "percent",
+        namespace = "InstanceStats",
+        description = "A whole percentage as the catalogs word one",
+        returnType = Percent.class,
+        returnsReference = false,
+        arguments = @Arg(name = "percents", required = false, type = Long.class, expectsReference = false,
+                         description = "The whole percentage, or null")
+    )
+    public static @Nullable Percent percent(@Nullable Long percents) {
+        return percents == null ? null : Percent.of(percents);
     }
 
     /**
-     * The raw per-second rate of a cumulative metric between two sample maps; the server
-     * seeds its rate series through this same method.
+     * Opens the step a graph's bar stands for one step finer (a day of a month as its hours), the address the page
+     * handed for that step's label; a step it handed none for stays where it is.
+     */
+    @HawkeyeFunction(
+        name = "open",
+        namespace = "InstanceStats",
+        description = "Open the step a graph's bar stands for, one step finer",
+        returnType = Void.class,
+        returnsReference = false,
+        arguments = {
+            @Arg(name = "opens", required = false, type = Map.class, expectsReference = false,
+                 description = "Each step's label to the address that opens it"),
+            @Arg(name = "step", required = false, type = String.class, expectsReference = false,
+                 description = "The label of the step chosen")
+        }
+    )
+    public static void open(@Nullable Map<String, String> opens, @Nullable String step) {
+        String url = opens == null || step == null ? null : opens.get(step);
+        if (Blast.IS_TEAVM && url != null) {
+            BrowserFunctions.navigateTo(url, false);
+        }
+    }
+
+    /**
+     * The raw per-second rate of a cumulative metric between two sample maps.
      *
      * @return the rate, or null when either sample lacks the metric or no honest rate exists
      */
@@ -260,30 +288,16 @@ public final class HohenheimStatsFunctions {
     }
 
     /**
-     * CPU use as a whole percentage of what the app may use: of its CPU limit when it has
-     * one, else of one core (a sample reads 0..100 per core).
+     * CPU use as a whole percentage of what it may use: of its cores (an app's limit, a server's all) when known, else
+     * of one core (a sample reads 0..100 per core).
      *
      * @return the percentage, or null when the sample carries no CPU figure
      */
-    @HawkeyeFunction(
-        name = "cpuShare",
-        namespace = "InstanceStats",
-        description = "CPU use as a percentage of the app's CPU limit, or of one core",
-        returnType = Percent.class,
-        returnsReference = false,
-        arguments = {
-            @Arg(name = "sample", required = false, type = Map.class, expectsReference = false,
-                 description = "The latest sample map"),
-            @Arg(name = "cpuLimit", required = false, type = Double.class, expectsReference = false,
-                 description = "The configured CPU limit in cores, or null for none")
-        }
-    )
-    public static @Nullable Percent cpuShare(@Nullable Object sample, @Nullable Double cpuLimit) {
+    private static @Nullable Long shareOf(@Nullable Object sample, @Nullable Double cores) {
         if (!(sample instanceof Map<?, ?> map) || !(map.get(Metric.CPU.key()) instanceof Number cpu)) {
             return null;
         }
-        double cores = cpuLimit != null && cpuLimit > 0 ? cpuLimit : 1d;
-        return Percent.of(Math.round(cpu.doubleValue() / cores));
+        return Math.round(cpu.doubleValue() / (cores != null && cores > 0 ? cores : 1d));
     }
 
     /** @return true when the sample says the runtime gives no CPU reading (said in words, never a chart) */
@@ -298,38 +312,6 @@ public final class HohenheimStatsFunctions {
     )
     public static boolean cpuUnreported(@Nullable Object sample) {
         return sample instanceof Map<?, ?> map && Boolean.TRUE.equals(map.get(CPU_UNREPORTED_KEY));
-    }
-
-    /** @return the CPU chart's top edge in plot units (100 per core of the limit), or null with no limit */
-    @HawkeyeFunction(
-        name = "cpuCeiling",
-        namespace = "InstanceStats",
-        description = "The CPU chart's top edge: the app's CPU limit in plot units",
-        returnType = Double.class,
-        returnsReference = false,
-        arguments = @Arg(name = "cpuLimit", required = false, type = Double.class, expectsReference = false,
-                         description = "The configured CPU limit in cores, or null for none")
-    )
-    public static @Nullable Double cpuCeiling(@Nullable Double cpuLimit) {
-        return cpuLimit != null && cpuLimit > 0 ? Metric.CPU.scaled(cpuLimit * 100d) : null;
-    }
-
-    /** @return the memory chart's top edge in plot units (the cap the runtime reports), or null without one */
-    @HawkeyeFunction(
-        name = "memoryCeiling",
-        namespace = "InstanceStats",
-        description = "The memory chart's top edge: the memory cap in plot units",
-        returnType = Double.class,
-        returnsReference = false,
-        arguments = @Arg(name = "sample", required = false, type = Map.class, expectsReference = false,
-                         description = "The latest sample map")
-    )
-    public static @Nullable Double memoryCeiling(@Nullable Object sample) {
-        if (!(sample instanceof Map<?, ?> map) || !(map.get(MEMORY_LIMIT_KEY) instanceof Number bytes)
-                || bytes.longValue() <= 0) {
-            return null;
-        }
-        return Metric.MEMORY.scaled(bytes.doubleValue());
     }
 
     /** @return the memory in use in bytes, null when the sample has none; the catalog words it as a size */
@@ -485,7 +467,7 @@ public final class HohenheimStatsFunctions {
     public static @NonNull UsageData cpuGauge(@Nullable Object previous, @Nullable Object sample,
                                               @Nullable String waiting, @Nullable String unreported,
                                               @Nullable String firstReading, @Nullable Microcopy coresLabel) {
-        if (!(sample instanceof Map<?, ?> latest)) {
+        if (!(sample instanceof Map<?, ?> latest) || Boolean.TRUE.equals(latest.get(UNREAD_KEY))) {
             return UsageData.unmeasured(waiting);
         }
         if (cpuUnreported(sample)) {
@@ -529,18 +511,5 @@ public final class HohenheimStatsFunctions {
             return null;
         }
         return bytes.longValue();
-    }
-
-    private static @NonNull List<Double> appendTrimmed(@Nullable List<Object> base, double value) {
-        RecentSamples<Double> series = new RecentSamples<>(WINDOW);
-        if (base != null) {
-            for (Object point : base) {
-                series.add(point instanceof Number n ? n.doubleValue() : 0d);
-            }
-        }
-        series.add(value);
-        // A new list per fold, never a mutation in place: the tag assigns the RESULT to its property, which is what
-        // makes the chart repaint.
-        return series.list();
     }
 }

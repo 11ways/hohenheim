@@ -1149,10 +1149,6 @@
   "cpu": [
     {
       "text": "CPU",
-      "scope": "instance_stats"
-    },
-    {
-      "text": "CPU",
       "scope": "instance_overview"
     }
   ],
@@ -1888,10 +1884,6 @@
     }
   ],
   "memory": [
-    {
-      "text": "Memory",
-      "scope": "instance_stats"
-    },
     {
       "text": "Booked memory",
       "scope": "instance_migrate"
@@ -8092,10 +8084,6 @@
       "scope": "instance_console"
     },
     {
-      "text": "This app is not running",
-      "scope": "instance_stats"
-    },
-    {
       "text": "VM is not running",
       "scope": "instance_framebuffer"
     },
@@ -8133,10 +8121,6 @@
     {
       "text": "Its console shows here while it runs.",
       "scope": "instance_console"
-    },
-    {
-      "text": "Live figures appear once it runs.",
-      "scope": "instance_stats"
     },
     {
       "text": "Start the VM to open its framebuffer console.",
@@ -8640,19 +8624,7 @@
     "text": "Files up to {$size}",
     "scope": "instance_files"
   },
-  "cpu_description": {
-    "text": "Share of the cores this app may use.",
-    "scope": "instance_stats"
-  },
-  "memory_description": {
-    "text": "What the app holds in memory, against its limit.",
-    "scope": "instance_stats"
-  },
   "network": [
-    {
-      "text": "Network",
-      "scope": "instance_stats"
-    },
     {
       "text": "Network",
       "scope": "reconcile_kind"
@@ -8666,24 +8638,12 @@
       "text": "Network"
     }
   ],
-  "network_description": {
-    "text": "Traffic per second, in and out.",
-    "scope": "instance_stats"
-  },
   "received": [
-    {
-      "text": "Received",
-      "scope": "instance_stats"
-    },
     {
       "text": "Received, still being handled",
       "scope": "webhook_outcome"
     }
   ],
-  "transmitted": {
-    "text": "Sent",
-    "scope": "instance_stats"
-  },
   "files_upload_missing": {
     "text": "Choose a file to upload",
     "scope": "violations"
@@ -11510,19 +11470,7 @@
     "text": "Measured",
     "scope": "server_overview"
   },
-  "memory_capacity": {"text": "Memory", "scope": "server_overview"},
   "disk_capacity": {"text": "Disk", "scope": "server_overview"},
-  "disk_unmeasured": {"text": "No disk reading yet.", "scope": "server_overview"},
-  "booked": {
-    "text": "Booked",
-    "scope": "server_overview"
-  },
-  "bookable": {
-    "text": "Bookable",
-    "scope": "server_overview"
-  },
-  "bookable_free": {"text": "{$free :bytes} free of {$budget :bytes}", "scope": "server_overview"},
-  "maximums": {"text": "Maximums together", "scope": "server_overview"},
   "unmeasured": [
     {
       "text": "Unmeasured",
@@ -11545,10 +11493,6 @@
     "text": "Apps",
     "scope": "server_overview"
   },
-  "workloads_hint": {
-    "text": "Everything on this host: the same records that block cordon, drain and delete.",
-    "scope": "server_overview"
-  },
   "machines_and_services": [
     {
       "text": "Machines and services",
@@ -11568,20 +11512,12 @@
     "text": "Your websites: their addresses, protected paths and settings.",
     "scope": "manage_app"
   },
-  "workloads_empty": {
-    "text": "Nothing runs on this host",
-    "scope": "server_overview"
-  },
   "workload_name": {
     "text": "Name",
     "scope": "server_overview"
   },
   "tier": {
     "text": "Tier",
-    "scope": "server_overview"
-  },
-  "booked_memory": {
-    "text": "Booked memory",
     "scope": "server_overview"
   },
   "tier_instance": {
@@ -11826,10 +11762,6 @@
   "no_volumes_hint": {
     "text": "Only a volume keeps files across restarts and deploys, and this app has none. Add a volume to keep files, then browse them here or over SFTP.",
     "scope": "instance_files"
-  },
-  "live_only": {
-    "text": "Measured every few seconds while this page is open. Nothing is kept, so a closed page has no history.",
-    "scope": "instance_stats"
   },
   "disk_description": {
     "text": "The last measurement, not a live figure.",
@@ -17688,36 +17620,8 @@
     "text": "Changes apply at the next deploy.",
     "scope": "form_section"
   },
-  "live": {
-    "text": "Live",
-    "scope": "instance_stats"
-  },
-  "now": {
-    "text": "Now",
-    "scope": "instance_stats"
-  },
-  "cpu_now_cores": {
-    "text": ".match {$cores :number}\n1 {{{$percent :percent} of 1 core}}\n* {{{$percent :percent} of {$cores :number maxFraction=1} cores}}",
-    "scope": "instance_stats"
-  },
-  "cpu_now_unlimited": {
-    "text": "{$percent :percent} of one core, no limit",
-    "scope": "instance_stats"
-  },
   "used_of_limit": {
     "text": "{$used :bytes} of {$limit :bytes}",
-    "scope": "instance_stats"
-  },
-  "used_no_limit": {
-    "text": "{$used :bytes}, no limit",
-    "scope": "instance_stats"
-  },
-  "per_second": {
-    "text": "{$amount :bytes}/s",
-    "scope": "instance_stats"
-  },
-  "waiting": {
-    "text": "Waiting for the first reading",
     "scope": "instance_stats"
   },
   "listing": {
@@ -24290,5 +24194,49 @@
   "usage_read_filesystem": {"text": "{$used :bytes} of {$size :bytes} in use", "scope": "hohenheim"},
   "usage_read_app": {"text": "{$cores :number} cores busy and {$memory :bytes} of memory in its last minute", "scope": "hohenheim"},
   "usage_read_app_memory": {"text": "{$memory :bytes} of memory in its last minute; its processor was not read in it", "scope": "hohenheim"},
-  "usage_read_measured": {"text": "{$at :datetime}", "scope": "hohenheim"}
+  "usage_read_measured": {"text": "{$at :datetime}", "scope": "hohenheim"},
+  "heading": {"text": "Now and over time", "scope": "usage"},
+  "processor_title": {"text": "Processor", "scope": "usage"},
+  "memory_title": {"text": "Memory", "scope": "usage"},
+  "network_title": {"text": "Network", "scope": "usage"},
+  "now_label": {"text": "Now", "scope": "usage"},
+  "not_read": {"text": "not read", "scope": "usage"},
+  "no_reading": {"text": "No reading", "scope": "usage"},
+  "percent": {"text": "{$share :percent}", "scope": "usage"},
+  "of_cores": {"text": ".match {$cores :number}\n1 {{of 1 core}}\n* {{of {$cores :number maxFraction=1} cores}}", "scope": "usage"},
+  "amount": {"text": "{$bytes :bytes}", "scope": "usage"},
+  "in_use_of": {"text": "in use of {$total :bytes}", "scope": "usage"},
+  "in_use_alone": {"text": "in use", "scope": "usage"},
+  "free": {"text": "Free", "scope": "usage"},
+  "in_now": {"text": "in", "scope": "usage"},
+  "out_now": {"text": "out", "scope": "usage"},
+  "in": {"text": "In", "scope": "usage"},
+  "out": {"text": "Out", "scope": "usage"},
+  "disks": {"text": "Disks", "scope": "usage"},
+  "disks_lead": {"text": ".match {$span :string}\nhour {{How full each is now, and what this hour added.}}\nday {{How full each is now, and what this day added.}}\nweek {{How full each is now, and what this week added.}}\n* {{How full each is now, and what this month added.}}", "scope": "usage"},
+  "temperature": {"text": "Temperature", "scope": "usage"},
+  "degrees": {"text": "{$celsius :number} degrees", "scope": "usage"},
+  "highest": {"text": "Highest", "scope": "usage"},
+  "highest_at": {"text": "{$share :percent} at {$step}", "scope": "usage"},
+  "highest_in": {"text": "{$share :percent} on {$step}", "scope": "usage"},
+  "waiting_disk": {"text": "Waiting for a disk", "scope": "usage"},
+  "waiting_memory": {"text": "Waiting for memory", "scope": "usage"},
+  "waiting_share": {"text": "{$share :percent} of the last minute", "scope": "usage"},
+  "swap": {"text": "Swap in use", "scope": "usage"},
+  "swap_used": {"text": "{$used :bytes} of {$total :bytes}", "scope": "usage"},
+  "cache_in_free": {"text": "Free includes {$cache :bytes} of disk cache.", "scope": "usage"},
+  "itself": {"text": "{$name} itself", "scope": "usage"},
+  "nothing_kept": {"text": "Nothing was kept in this span.", "scope": "usage"},
+  "vm_cache_counted": {"text": "Incus counts the disk cache inside a virtual machine as memory in use, so a virtual machine reads fuller than it is.", "scope": "usage"},
+  "kept_there": {"text": "Its figures over time are kept on the server it runs on.", "scope": "usage"},
+  "running_since": {"text": ".match {$days :integer}\none {{running since {$since :date}, 1 day}}\n* {{running since {$since :date}, {$days :integer} days}}", "scope": "usage"},
+  "disk_system": {"text": "System", "scope": "usage"},
+  "disk_shown": {"text": "{$used :bytes} of {$size :bytes}", "scope": "usage"},
+  "disk_no_change": {"text": "no change", "scope": "usage"},
+  "disk_grew": {"text": "+{$bytes :bytes}", "scope": "usage"},
+  "disk_shrank": {"text": "-{$bytes :bytes}", "scope": "usage"},
+  "apps_title": {"text": "Apps", "scope": "usage"},
+  "apps_reserved": {"text": ".match {$count :integer}\none {{1 app reserved {$booked :bytes} of {$bookable :bytes}, and may grow to {$maximums :bytes}}}\n* {{{$count :integer} apps reserved {$booked :bytes} of {$bookable :bytes}, and may grow to {$maximums :bytes} together}}", "scope": "usage"},
+  "reserved_column": {"text": "Reserved", "scope": "usage"},
+  "no_apps_yet": {"text": "This server runs no apps yet.", "scope": "usage"}
 }

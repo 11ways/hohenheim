@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.host;
 
 import be.elevenways.hohenheim.AttentionSeverity;
 import be.elevenways.protoblast.common.value.Percent;
+import be.elevenways.zenit.widget.common.data.UsageData;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -32,16 +33,26 @@ public enum DiskFill implements HostAlerts.Judged {
 
     /** @return the fill of {@code usedBytes} out of {@code totalBytes}; a disk of no known size is roomy */
     public static @NonNull DiskFill of(long usedBytes, long totalBytes) {
-        if (totalBytes <= 0) {
+        if (!sized(totalBytes)) {
             return ROOMY;
         }
         double fraction = (double) usedBytes / totalBytes;
         return fraction >= CRITICAL_FRACTION ? CRITICAL : fraction >= HIGH_FRACTION ? HIGH : ROOMY;
     }
 
+    /** @return the whole percentage a disk's meter draws (UsageData's one share); a disk of no known size draws empty */
+    public static int meterPercent(long usedBytes, long totalBytes) {
+        return sized(totalBytes) ? UsageData.percentOf(usedBytes, totalBytes) : 0;
+    }
+
+    /** @return whether a size is one a fill is judged against; a stored 0 is no known size */
+    private static boolean sized(long totalBytes) {
+        return totalBytes > 0;
+    }
+
     /** @return the share in use, rounded to a whole percent */
     public static @NonNull Percent percentUsed(long usedBytes, long totalBytes) {
-        return Percent.of(totalBytes <= 0 ? 0 : Math.round(100.0 * usedBytes / totalBytes));
+        return Percent.of(sized(totalBytes) ? Math.round(100.0 * usedBytes / totalBytes) : 0);
     }
 
     /** @return the stored token */
@@ -67,6 +78,15 @@ public enum DiskFill implements HostAlerts.Judged {
             case ROOMY -> null;
             case HIGH -> AttentionSeverity.WARNING;
             case CRITICAL -> AttentionSeverity.ERROR;
+        };
+    }
+
+    /** @return the whole percentage in use this fill starts at, the meter's tone change: 0, 85 or 95 */
+    public int fromPercent() {
+        return switch (this) {
+            case ROOMY -> 0;
+            case HIGH -> (int) Math.round(HIGH_FRACTION * 100);
+            case CRITICAL -> (int) Math.round(CRITICAL_FRACTION * 100);
         };
     }
 }

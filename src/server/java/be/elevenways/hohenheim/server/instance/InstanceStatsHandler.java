@@ -13,7 +13,6 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
-import java.util.function.Consumer;
 
 /**
  * Streams one instance's live resource samples to a subscribed viewer over the channel
@@ -58,11 +57,11 @@ public final class InstanceStatsHandler implements ChannelHandler<Object, Object
         // AIDEV-NOTE: inside onOpen the link is OPENING, neither open nor closed, and what it submits is queued until
         // the client hears the open: that is where the hub replays the readings it holds, so a tab whose link opens
         // after a sample still reads it. An isOpen() guard here dropped the whole replay.
-        Consumer<InstanceStats.Sample> viewer = sample -> {
+        InstanceStats.Viewer viewer = InstanceStats.Viewer.ofFrames(frame -> {
             if (!this.link.isClosed()) {
-                this.link.submit(sample.toMap());
+                this.link.submit(frame);
             }
-        };
+        });
         try {
             this.subscription = InstanceStats.subscribe(instanceId, viewer);
         } catch (IOException noStream) {

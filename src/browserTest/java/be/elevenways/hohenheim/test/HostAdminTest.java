@@ -71,8 +71,8 @@ class HostAdminTest extends HohenheimTestBase {
             .as("step 4: the overview page renders").isEqualTo(1);
         assertThat(page.locator(".hh-host-state[data-host-state]").count())
             .as("step 4: with the structured state cell in its header").isEqualTo(1);
-        assertThat(page.locator(".widget-usage").count())
-            .as("step 4: and an explicit state for its memory and for its disk").isEqualTo(2);
+        assertThat(page.locator("[data-hh-server-usage] [data-hh-usage-card]").count())
+            .as("step 4: and the part saying its processor, memory, network and disks").isEqualTo(4);
     }
 
     /**

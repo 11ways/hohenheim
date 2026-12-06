@@ -1610,7 +1610,7 @@ class LinkedServersJourneyTest {
                 + "/page/" + HohenheimSlugs.Tab.STATS);
             assertThat(stats.statusCode()).as("step 11r: the master serves Kuifje's app's Stats tab").isEqualTo(200);
             assertThat(stats.body()).as("step 11r: its charts follow Kuifje's app by its key")
-                .contains("hh-instance-stats").contains(gaugedList);
+                .contains("data-hh-app-usage").contains(gaugedList);
             int beforeGauges = relay.accepted();
             FakeChannelLink<Object, Object> gauges = new FakeChannelLink<>(HohenheimChannels.INSTANCE_STATS,
                 "held-gauges").principal(TenantConduits.operator().principal());

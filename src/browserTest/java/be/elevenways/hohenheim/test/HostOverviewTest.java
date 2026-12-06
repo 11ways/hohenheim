@@ -38,6 +38,8 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -285,11 +287,11 @@ class HostOverviewTest extends HohenheimTestBase {
     }
 
     /**
-     * Capacity is explicit about UNMEASUREMENT: a host whose memory reading is missing or
-     * stale shows a named "unmeasured" state, never a zero bar that reads as "empty host".
+     * What the apps reserved is explicit about UNMEASUREMENT: beside the Apps heading, a host whose memory reading is
+     * stale says when it was last measured, never a zero that reads as "empty host".
      */
     @Test
-    void capacityShowsAnExplicitUnmeasuredStateNeverAZeroBar() throws Exception {
+    void reservedMemoryShowsAnExplicitUnmeasuredStateNeverAZero() throws Exception {
         int hostId = enrollHost("overview-capacity");
         // 1. Make the stored reading STALE by re-storing it with an old measurement
         //    stamp (the merge keeps per-fact provenance).
@@ -298,34 +300,28 @@ class HostOverviewTest extends HohenheimTestBase {
             true, Now.instant().minus(Duration.ofDays(365)), null));
         HttpResponse<String> stale = adminGet("/admin/hosts/" + hostId + "/page/overview");
         assertThat(stale.statusCode()).isEqualTo(200);
-        // The unmeasured posture is the usage widget's own built-in state now (the page
-        // used to spell it in a bespoke template branch); the SEMANTIC assertion is
-        // unchanged -- a named state plus its reason, never a bar.
+        assertThat(reservedLineOf(stale.body()))
+            .as("step 1: the line says when the memory was last measured, never a dangling \"Last measured\"")
+            .contains("Memory last measured ").contains(" ago, too long ago to place new apps here.");
         assertThat(stale.body())
-            .as("step 1: a stale reading is an explicit unmeasured state")
-            .contains("widget-usage-unmeasured");
-        assertThat(stale.body())
-            .as("step 1: and no usage bar renders over a number nobody re-read")
-            .doesNotContain("<pl-usage-bar");
-        assertThat(stale.body())
-            .as("step 1: the reason says when the memory was last measured, never a dangling \"Last measured\"")
-            .contains("Memory last measured ").contains(" ago, too long ago to place new apps here.")
-            .as("step 1: and no empty fact list follows it").doesNotContain("Nothing to show");
+            .as("step 1: and no bar renders over a number nobody re-read").doesNotContain("<pl-usage-bar");
 
-        // 2. A fresh measurement turns into a real usage bar with the booked numbers. The memory widget comes first;
-        //    the disk beside it has no reading on this host and keeps saying so.
+        // 2. A fresh measurement of a host that runs and books nothing says so, once, and nothing reserved.
         HostPreflight.store("overview-capacity", new HostPreflight.Report(List.of(),
             Map.of(HostPreflight.MEM_TOTAL_FACT, 16L * 1024 * 1024 * 1024),
             true, Now.instant(), null));
         HttpResponse<String> fresh = adminGet("/admin/hosts/" + hostId + "/page/overview");
-        String[] widgets = fresh.body().split("class=\"widget widget-usage\"", -1);
-        assertThat(widgets.length - 1).as("step 2: a memory and a disk widget").isEqualTo(2);
-        assertThat(widgets[1])
-            .as("step 2: a fresh measurement renders a real usage bar")
-            .doesNotContain("widget-usage-unmeasured")
-            .contains("<pl-usage-bar");
-        assertThat(widgets[2]).as("step 2: the disk without a reading still says so")
-            .contains("widget-usage-unmeasured");
+        assertThat(reservedLineOf(fresh.body())).as("step 2: a fresh measurement of an empty host says it runs none")
+            .isEqualTo("This server runs no apps yet.");
+        assertThat(fresh.body()).as("step 2: no empty table under it").doesNotContain("data-hh-app-processor");
+    }
+
+    /** @return the words beside a server page's Apps heading */
+    private static String reservedLineOf(String page) {
+        Matcher line = Pattern.compile("data-hh-apps-reserved[^>]*>(.*?)</pl-card-description>", Pattern.DOTALL)
+            .matcher(page);
+        assertThat(line.find()).as("the page draws the line beside its Apps heading").isTrue();
+        return line.group(1).replaceAll("<[^>]*>", "").trim();
     }
 
     /**
