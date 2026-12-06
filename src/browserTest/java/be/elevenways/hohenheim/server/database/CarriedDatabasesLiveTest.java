@@ -69,6 +69,17 @@ class CarriedDatabasesLiveTest {
     static final ServedApp APP = HohenheimServedApp.app();
 
     private static final String MONGO_IMAGE = "mongo:7";
+    /** The office's source engine is 8.0: its dumps restore only into 8. */
+    private static final String MONGO_8_IMAGE = "mongo:8.0";
+    private static final String MONGO_MEASURE = "db.measures.insertMany([{n: 1, f: 0.1, d: 1 / 3,"
+        + " c: NumberDecimal('0.3333333333')}, {n: 2, f: 1e-7, d: 1e-7, c: NumberDecimal('0.0000001')},"
+        + " {n: 3, f: 0.123456789, d: 1.7976931348623157e308, c: NumberDecimal('12345678901234567890.1234567890')},"
+        + " {n: 4, f: 16777217, d: 9007199254740993, c: NumberDecimal('-0.5')}]); print('ok')";
+    private static final String MONGO_MEASURED =
+        "print(EJSON.stringify(db.measures.find({}, {_id: 0}).sort({n: 1}).toArray(), {relaxed: false}))";
+    private static final String MONGO_CHANGE = "db.measures.updateOne({n: 1}, {$set: {d: 2}}); print('ok')";
+    private static final String MONGO_NUMBERS =
+        "print(db.things.find({}, {_id: 0}).sort({n: 1}).toArray().map(d => d.n).join(','))";
     private static final String MYSQL_IMAGE = "mysql:8.0";
     private static final String POSTGRES_IMAGE = "postgres:17-alpine";
     private static final String REDIS_IMAGE = "redis:7-alpine";
@@ -88,7 +99,8 @@ class CarriedDatabasesLiveTest {
         LiveLane.require(LiveLane.Need.DOCKER_SOCKET, Files.exists(Path.of(DockerClient.DEFAULT_SOCKET)),
             "Docker socket not present");
         docker = new DockerClient();
-        for (String image : List.of(MONGO_IMAGE, MYSQL_IMAGE, POSTGRES_IMAGE, REDIS_IMAGE, TestImages.ALPINE)) {
+        for (String image : List.of(MONGO_IMAGE, MONGO_8_IMAGE, MYSQL_IMAGE, POSTGRES_IMAGE, REDIS_IMAGE,
+                TestImages.ALPINE)) {
             LiveLane.requireImage(docker, image);
         }
         netns = PrivateNetns.installEnforcing();
@@ -122,6 +134,7 @@ class CarriedDatabasesLiveTest {
         POSTGRES(ManagedDatabase.Engine.POSTGRES, POSTGRES_IMAGE),
         MYSQL(ManagedDatabase.Engine.MYSQL, MYSQL_IMAGE),
         MONGO(ManagedDatabase.Engine.MONGO, MONGO_IMAGE),
+        MONGO_8(ManagedDatabase.Engine.MONGO, MONGO_8_IMAGE),
         REDIS(ManagedDatabase.Engine.REDIS, REDIS_IMAGE),
         UNANSWERED(ManagedDatabase.Engine.MONGO, MONGO_IMAGE);
 
@@ -212,15 +225,10 @@ class CarriedDatabasesLiveTest {
      * FLOAT cannot hold), one of them changed, and the numbers of its rows. MongoDB walks the move back too.
      */
     enum Carried {
-        MONGO(ManagedDatabase.Engine.MONGO, MONGO_IMAGE, "admin",
-            "db.measures.insertMany([{n: 1, f: 0.1, d: 1 / 3, c: NumberDecimal('0.3333333333')},"
-                + " {n: 2, f: 1e-7, d: 1e-7, c: NumberDecimal('0.0000001')},"
-                + " {n: 3, f: 0.123456789, d: 1.7976931348623157e308,"
-                + " c: NumberDecimal('12345678901234567890.1234567890')},"
-                + " {n: 4, f: 16777217, d: 9007199254740993, c: NumberDecimal('-0.5')}]); print('ok')",
-            "print(EJSON.stringify(db.measures.find({}, {_id: 0}).sort({n: 1}).toArray(), {relaxed: false}))",
-            "db.measures.updateOne({n: 1}, {$set: {d: 2}}); print('ok')",
-            "print(db.things.find({}, {_id: 0}).sort({n: 1}).toArray().map(d => d.n).join(','))"),
+        MONGO(ManagedDatabase.Engine.MONGO, MONGO_IMAGE, "admin", MONGO_MEASURE, MONGO_MEASURED, MONGO_CHANGE,
+            MONGO_NUMBERS),
+        MONGO_8(ManagedDatabase.Engine.MONGO, MONGO_8_IMAGE, "admin", MONGO_MEASURE, MONGO_MEASURED, MONGO_CHANGE,
+            MONGO_NUMBERS),
         MYSQL(ManagedDatabase.Engine.MYSQL, MYSQL_IMAGE, null,
             "CREATE TABLE measures (n INT PRIMARY KEY, f FLOAT, d DOUBLE, c DECIMAL(30,10)); INSERT INTO measures"
                 + " VALUES (1, 0.1, 1e0 / 3, 1 / 3), (2, 1e-7, 1e-7, 0.0000001), (3, 0.123456789,"

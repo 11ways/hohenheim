@@ -23,8 +23,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * The Mongo readiness probe against REAL engines: a managed database on {@code mongo:4.4}
- * (legacy {@code mongo} shell, the last engine without AVX) and on {@code mongo:7}
- * ({@code mongosh}) both reach ready through the one probe, and the ready engine really
+ * (legacy {@code mongo} shell, the last engine without AVX), on {@code mongo:7} and on {@code mongo:8.0}
+ * (both {@code mongosh}) all reach ready through the one probe, and the ready engine really
  * authenticates the provisioned user. The 4.4 half is what starfleet's QEMU CPU needs, and
  * what timed out before the probe learned the legacy shell.
  */
@@ -51,7 +51,7 @@ class MongoShellProbeLiveTest {
     }
 
     @ParameterizedTest(name = "{0} reaches ready through the shell it ships")
-    @ValueSource(strings = { "mongo:4.4", "mongo:7" })
+    @ValueSource(strings = { "mongo:4.4", "mongo:7", "mongo:8.0" })
     void aManagedMongoReachesReadyWhicheverShellTheImageShips(String image) throws Exception {
         LiveLane.require(LiveLane.Need.DOCKER_SOCKET, Files.exists(SOCKET),
             "Docker socket not present");
