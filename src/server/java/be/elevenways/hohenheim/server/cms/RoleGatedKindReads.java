@@ -13,6 +13,8 @@ import be.elevenways.hohenheim.model.ReconcileFindingModel;
 import be.elevenways.hohenheim.model.ReleasedRouteClaimModel;
 import be.elevenways.hohenheim.model.SiteAuthProviderModel;
 import be.elevenways.hohenheim.model.NetworkMemberModel;
+import be.elevenways.hohenheim.model.SharedFolderModel;
+import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.model.NetworkModel;
 import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.model.StackServiceModel;
@@ -64,6 +66,8 @@ public final class RoleGatedKindReads {
         operatorsRead(GameProxyBackendModel.REF);
         operatorsRead(NetworkModel.REF);
         operatorsRead(NetworkMemberModel.REF);
+        operatorsRead(SharedFolderModel.REF);
+        operatorsRead(SharedFolderUseModel.REF);
         operatorsRead(ReconcileFindingModel.REF);
         operatorsRead(ReleasedRouteClaimModel.REF);
         operatorsRead(SiteAuthProviderModel.REF);

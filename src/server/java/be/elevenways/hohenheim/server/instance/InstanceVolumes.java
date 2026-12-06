@@ -216,17 +216,28 @@ public final class InstanceVolumes {
      * one driver ends up permitting what the other refuses, and the Incus lane had NO
      * containment check at all until 2026-08-23 -- not even the volume-root bound.
      *
+     * AIDEV-NOTE: the one permit beside an app's own folders is a shared folder the app holds a use of
+     * ({@link SharedFolders#readOnlyFor}), asked of the use rows and never of the spec, and its answer says how the
+     * driver must mount it: a use that only reads is a read-only MOUNT, so the kernel refuses its writes whoever the
+     * workload runs as.
+     *
+     * @return whether the driver must mount it read only
      * @throws IllegalArgumentException naming the path, the mounting instance and the
      *         instance the directory actually belongs to
      */
-    public static void requireMountableBy(@NonNull String hostPath, int instanceId) {
+    public static boolean requireMountableBy(@NonNull String hostPath, int instanceId) {
 
         Integer volumeOwner = instanceOfHostPath(hostPath);
 
         if (volumeOwner == null) {
+            Boolean readOnly = SharedFolders.readOnlyFor(hostPath, instanceId);
+            if (readOnly != null) {
+                return readOnly;
+            }
             throw new ContainerHardening.Refused("REFUSED to create container: host path '"
                 + hostPath + "' is not a volume directory InstanceVolumes could have minted"
-                + " (<volume root>/<instance id>/<volume name>). The derivation IS the"
+                + " (<volume root>/<instance id>/<volume name>) nor a shared folder instance #" + instanceId
+                + " holds a use of. The derivation IS the"
                 + " containment guarantee, so a path this policy cannot attribute to an"
                 + " instance is refused rather than trusted.");
         }
@@ -239,6 +250,16 @@ public final class InstanceVolumes {
                 + " generated it; nothing else. Being under the volume root is the outer"
                 + " bound, never permission to reach another tenant's data.");
         }
+        return false;
+    }
+
+    /**
+     * @return whether the driver mounts that path read only for that instance: a shared folder its use only reads;
+     *         an own folder, or a path the containment rule refuses anyway, never
+     */
+    public static boolean readOnlyMount(@NonNull String hostPath, int instanceId) {
+        return instanceOfHostPath(hostPath) == null && Boolean.TRUE.equals(SharedFolders.readOnlyFor(hostPath,
+            instanceId));
     }
 
     /**
@@ -630,6 +651,24 @@ public final class InstanceVolumes {
         Row server = serverOfOwner(ownerInstanceId);
         for (Row volume : declaredFor(ownerInstanceId)) {
             mountOf(mounts, volume, server);
+        }
+        return mounts;
+    }
+
+    /**
+     * The bind mounts a workload of an app carries: its own declared folders ({@link #declaredMounts}), then the
+     * shared folders it holds a use of, refusing a container path two of them claim.
+     *
+     * AIDEV-NOTE: the shared folders are no declared volume of the app: their folder is made when the shared folder
+     * is (SharedFolders), never by an app's materialise, so a move, backup or delete of the app never touches them;
+     * this is the one place they join an app's mount map.
+     *
+     * @return host path -> container path, own folders first
+     */
+    public static @NonNull Map<String, String> workloadMounts(int ownerInstanceId) {
+        Map<String, String> mounts = declaredMounts(ownerInstanceId);
+        for (SharedFolders.Mount shared : SharedFolders.mountsOf(ownerInstanceId)) {
+            addMount(mounts, shared.hostPath(), shared.containerPath());
         }
         return mounts;
     }

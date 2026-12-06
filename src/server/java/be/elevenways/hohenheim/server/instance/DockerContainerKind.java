@@ -284,7 +284,7 @@ public final class DockerContainerKind implements InstanceKindHandler {
     public @NonNull InstanceSpec specFor(int instanceId, @NonNull Map<String, Object> settings) {
         return ContainerSettings.spec(instanceId, settings, defaultFootprintMb(settings),
                 CapabilitiesField.resolved(HARDENING, "app " + instanceId, settings))
-            .binds(InstanceVolumes.declaredMounts(instanceId))
+            .binds(InstanceVolumes.workloadMounts(instanceId))
             .deviceFiles(InstanceDevices.deviceFilesOf(instanceId))
             .publications(publicationsOf(settings))
             .build();

@@ -155,6 +155,11 @@ public final class HohenheimWidgets {
     public static final DisplayWidget SERVER_USAGE = register("server_usage",
         HohenheimTemplateIds.WIDGET_SERVER_USAGE, HohenheimMicrocopy.USAGE.of("heading"), "gauge");
 
+    /** A server's shared folders (board FO153 screen 1): where each lives and how many apps use it. */
+    public static final DisplayWidget HOST_SHARED_FOLDERS = register("host_shared_folders",
+        HohenheimTemplateIds.WIDGET_HOST_SHARED_FOLDERS, HohenheimMicrocopy.SHARED_FOLDER.of("sf_plural"),
+        "folder-tree");
+
     private HohenheimWidgets() {
     }
 

@@ -1,0 +1,39 @@
+{# A server's shared folders on its overview (board FO153 screen 1): each with where it lives and how many apps use
+   it, Make a shared folder beside the heading. #}
+{% declare widget: WidgetInstance %}
+{% declare data: ServerSharedFoldersView = null %}
+
+{% if data %}
+<pl-card class="widget hh-overview-card" data-hh-server-shared-folders>
+    <pl-card-header toolbar={% data.make != "" %}>
+        <pl-card-title>{{ t("sf_plural", scope: "shared_folder") }}</pl-card-title>
+        {% if data.make != "" %}
+        <pl-card-header-actions>
+            <pl-button variant="secondary" size="sm" href={% data.make %} data-hh-shared-folder-make>{{ t("sf_make", scope: "shared_folder") }}</pl-button>
+        </pl-card-header-actions>
+        {% /if %}
+    </pl-card-header>
+    <pl-card-content>
+        {% if data.folders %}
+        <pl-table>
+            <pl-table-header><pl-table-row>
+                <pl-table-head columnWidth="fill" nowrap={% true %}>{{ t("sf_folder", scope: "shared_folder") }}</pl-table-head>
+                <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("sf_lives_on", scope: "shared_folder") }}</pl-table-head>
+                <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("sf_used_by", scope: "shared_folder") }}</pl-table-head>
+            </pl-table-row></pl-table-header>
+            <pl-table-body>
+                {% each data.folders as folder key folder.key %}
+                <pl-table-row attr:data-hh-server-shared-folder={% folder.key %}>
+                    <pl-table-cell nowrap={% true %}><a href={% folder.href %}>{{ folder.name }}</a></pl-table-cell>
+                    <pl-table-cell nowrap={% true %}>{{ folder.livesOn }}</pl-table-cell>
+                    <pl-table-cell nowrap={% true %} data-hh-server-shared-folder-apps>{{ t("sf_apps_count", scope: "shared_folder", count: folder.apps) }}</pl-table-cell>
+                </pl-table-row>
+                {% /each %}
+            </pl-table-body>
+        </pl-table>
+        {% else %}
+        <p class="text-muted" data-hh-server-shared-folders-empty>{{ t("sf_empty", scope: "shared_folder") }}</p>
+        {% /if %}
+    </pl-card-content>
+</pl-card>
+{% /if %}

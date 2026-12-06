@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.model.ProtectedPathModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.SiteRedirectModel;
 import be.elevenways.hohenheim.server.instance.InstanceDevices;
+import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -93,6 +94,12 @@ final class MoveLosses {
         Microcopy devices = InstanceDevices.heldDevicesLoss(app);
         if (devices != null) {
             return devices;
+        }
+        // A shared folder lives on this server: the app's use of it is taken away first, a folder there given after.
+        List<String> shared = SharedFolders.usedBy(appId);
+        if (!shared.isEmpty()) {
+            return words("move_server_keeps_shared_folders", name).withArg("count", shared.size())
+                .withArg("folders", String.join(", ", shared));
         }
         List<Integer> sites = new ArrayList<>();
         for (Row site : Models.get(SiteModel.class).find().noCache().where(SiteModel.INSTANCE_ID.eq(appId)).all()) {

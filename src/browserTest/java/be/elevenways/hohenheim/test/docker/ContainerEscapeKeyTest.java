@@ -14,6 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -32,7 +33,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * it asserted the deny-list entry by entry, which by construction could never notice the
  * keys the deny-list had never heard of. It now drives off {@link #REFUSED_PROBES}, which
  * deliberately includes keys that USED TO PASS ({@code VolumesFrom}, {@code Runtime},
- * {@code GroupAdd}, {@code Ulimits}, ...) and a made-up key standing in for whatever the
+ * {@code Ulimits}, ...) and a made-up key standing in for whatever the
  * next Docker API version adds. Step 3 is the other half: every PERMITTED key must still
  * get through, so the inversion cannot be "tightened" into breaking a real caller.
  */
@@ -50,6 +51,9 @@ class ContainerEscapeKeyTest {
      * a key nobody has ever heard of.
      */
     private static final Map<String, Object> REFUSED_PROBES = refusedProbes();
+
+    /** The permitted keys that pass only with records behind them: a network member's Dns, a writer's GroupAdd. */
+    private static final Set<String> ROW_BOUND = Set.of("Dns", "GroupAdd");
 
     @Test
     void onlyPermittedHostConfigKeysReachTheDaemon() throws Exception {
@@ -116,11 +120,21 @@ class ContainerEscapeKeyTest {
             .isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining("HostConfig.Dns");
         assertThat(transport.lastCreateBody).as("step 3: STATE -- it never reached the daemon").isNull();
+        //    GroupAdd is the other: the groups of the shared folders the app writes in, read from its use rows. Without
+        //    one, any group is refused (the docker group is root); its passing is SharedFoldersJourneyTest's step 5.
+        Map<String, Object> withGroups = spec();
+        withGroups.put("HostConfig", new LinkedHashMap<>(Map.of("NetworkMode", "hohenheim-wl-1",
+            "GroupAdd", List.of("8001"))));
+        assertThatThrownBy(() -> docker.createContainer("groups-no-use", withGroups, DockerContainerKind.HARDENING))
+            .as("step 3: a group of no shared folder the app writes in is refused")
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("HostConfig.GroupAdd");
+        assertThat(transport.lastCreateBody).as("step 3: STATE -- it never reached the daemon").isNull();
         legitimate.put("HostConfig", hostConfig);
         assertThat(hostConfig.keySet())
-            .as("step 3: and this spec really does exercise EVERY permitted key but Dns")
+            .as("step 3: and this spec really does exercise EVERY permitted key but Dns and GroupAdd")
             .containsExactlyInAnyOrderElementsOf(ContainerHardening.PERMITTED_KEYS.keySet().stream()
-                .filter(key -> !"Dns".equals(key)).toList());
+                .filter(key -> !ROW_BOUND.contains(key)).toList());
         transport.lastCreateBody = null;
         docker.createContainer("permitted-all", legitimate, DockerContainerKind.HARDENING);
         assertThat(transport.lastCreateBody)
@@ -191,8 +205,9 @@ class ContainerEscapeKeyTest {
                     .isNull();
             }
         }
-        // Dns alone is no fold case here: without a member row behind it, it is refused whatever its spelling (step 3).
-        for (String key : ContainerHardening.PERMITTED_KEYS.keySet().stream().filter(key -> !"Dns".equals(key))
+        // Dns and GroupAdd are no fold case here: without rows behind them, they are refused whatever their spelling
+        // (step 3).
+        for (String key : ContainerHardening.PERMITTED_KEYS.keySet().stream().filter(key -> !ROW_BOUND.contains(key))
                 .toList()) {
             Map<String, Object> folded = spec();
             folded.put("HostConfig", new LinkedHashMap<>(
@@ -480,7 +495,8 @@ class ContainerEscapeKeyTest {
         // The escape-capable keys the deny-list never named, which is why it was inverted.
         values.put("VolumesFrom", List.of("other-container"));
         values.put("Runtime", "runc-unconfined");
-        values.put("GroupAdd", List.of("docker"));
+        // GroupAdd left this list when shared folders came (2026-12-06): it is permitted for exactly the groups of
+        // the folders an app writes in, and refused otherwise (step 3), "docker" included.
         values.put("Tmpfs", Map.of("/scratch", "size=64g"));
         values.put("Ulimits", List.of(Map.of("Name", "nproc", "Soft", 1 << 20, "Hard", 1 << 20)));
         values.put("OomScoreAdj", -1000);

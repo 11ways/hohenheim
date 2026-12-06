@@ -326,6 +326,11 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         }
 
         @Override
+        public void share(@NonNull String hostPath, int group) {
+            SEEN.add("share " + hostPath + " " + group);
+        }
+
+        @Override
         public long archive(@NonNull String snapshotPath, @NonNull Path target, long maxBytes) {
             SEEN.add("archive " + snapshotPath);
             Path directory = dir(snapshotPath);

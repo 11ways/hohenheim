@@ -339,11 +339,15 @@ public final class IncusDefinitions {
                     + " declaring no instance owner. A bind is permitted per INSTANCE, so a"
                     + " workload with no instance identity may bind nothing.");
             }
-            InstanceVolumes.requireMountableBy(bind.getKey(), instanceId);
+            boolean readOnly = InstanceVolumes.requireMountableBy(bind.getKey(), instanceId);
             Map<String, Object> device = new LinkedHashMap<>();
             device.put("type", "disk");
             device.put("source", bind.getKey());
             device.put("path", bind.getValue());
+            if (readOnly) {
+                // A shared folder the app's use only reads: the mount refuses its writes (Daystrom 2026-12-06).
+                device.put("readonly", "true");
+            }
             devices.put(BIND_DEVICE_PREFIX + (++index), device);
         }
 

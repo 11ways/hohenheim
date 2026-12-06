@@ -125,6 +125,11 @@ public final class HohenheimTemplateIds {
     public static final Identifier NETWORK_PAGE = Identifier.of("hohenheim", "cms/network-page");
     /** Settings, VPN: the one VPN connection (board FO154 frame 6). */
     public static final Identifier VPN_CONNECTION = Identifier.of("hohenheim", "cms/vpn-connection");
+    /** A shared folder's one page (SharedFolderPage, board FO153 screen 3). */
+    public static final Identifier SHARED_FOLDER_PAGE = Identifier.of("hohenheim", "cms/shared-folder-page");
+    /** A server's shared folders on its overview (board FO153 screen 1). */
+    public static final Identifier WIDGET_HOST_SHARED_FOLDERS = Identifier.of("hohenheim",
+        "cms/widget-host-shared-folders");
 
     private HohenheimTemplateIds() {
     }

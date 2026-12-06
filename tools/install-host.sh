@@ -99,7 +99,7 @@ base:curl:curl base:gnupg:gpg base:sqlite3:sqlite3 base:unzip:unzip base:nftable
 base:dnsutils:dig base:zstd:zstd base:smartmontools:smartctl base:git:git base:openssh-client:ssh
 base:openssh-client:ssh-keygen base:openssh-client:ssh-keyscan base:iputils-ping:ping base:openssl:openssl
 base:systemd:journalctl base:systemd:systemctl base:e2fsprogs:chattr base:e2fsprogs:lsattr base:systemd:systemd-run
-base:kmod:modprobe base:pciutils:lspci
+base:kmod:modprobe base:pciutils:lspci base:acl:setfacl
 docker:docker-ce:dockerd docker:docker-ce-cli:docker
 btrfs:btrfs-progs:btrfs
 xfs:xfsprogs:xfs_quota xfs:xfsprogs:xfs_io
@@ -1144,7 +1144,11 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=20
+HELPER_VERSION=21
+# The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
+# numbers an unprivileged guest's root maps to.
+SHARED_GROUP_FIRST=8001
+SHARED_GROUP_LAST=8999
 
 refuse() {
     printf 'hohenheim-helper: refused: %s\n' "$*" >&2
@@ -1209,6 +1213,7 @@ usage() {
     printf '       hohenheim-helper screen-show console|page|nothing < page address\n' >&2
     printf '       hohenheim-helper staging-own <area root>\n' >&2
     printf '       hohenheim-helper network-route <bridge> <table> <gateway>|none\n' >&2
+    printf '       hohenheim-helper volume-share <path> <group>\n' >&2
     exit 64
 }
 
@@ -3342,6 +3347,35 @@ case "$verb" in
             while ip rule del iif "$bridge" lookup "$table" 2>/dev/null; do :; done
             ip route flush table "$table" 2>/dev/null || true
         fi
+        ;;
+    volume-share)
+        # A shared folder's group: the folder itself gets the group, the setgid bit and a default ACL giving the group
+        # read and write and everyone else read, so what one writer makes inside it the next can rename and delete
+        # whatever umask either has. Only a folder of <area>/shared/<name>, only a group of the shared window that the
+        # host's own group database does not name. Entered with the per-component checks, then changed as "." alone.
+        [ $# -eq 2 ] || usage
+        volume "$1"
+        rel="$BELOW"
+        case "$rel" in
+            shared/*) ;;
+            *) refuse "'$1' is not a shared folder" ;;
+        esac
+        case "$2" in
+            ''|*[!0-9]*) refuse "'$2' is not a numeric group" ;;
+        esac
+        if [ "${#2}" -gt 5 ] || [ "$2" -lt "$SHARED_GROUP_FIRST" ] || [ "$2" -gt "$SHARED_GROUP_LAST" ]; then
+            refuse "group $2 is outside $SHARED_GROUP_FIRST..$SHARED_GROUP_LAST"
+        fi
+        ! getent group "$2" >/dev/null 2>&1 || refuse "group $2 is one of this machine's own groups"
+        command -v setfacl >/dev/null 2>&1 || refuse "setfacl is missing (package acl); nothing was changed"
+        if on_zfs; then
+            zfs_dataset "$rel"
+            zfs set acltype=posixacl xattr=sa "$DS"
+        fi
+        enter "$VOLUME_ROOT" "$rel"
+        chgrp -h "$2" .
+        chmod 2775 .
+        setfacl -m "g:$2:rwx,d:g:$2:rwx,d:o::rx" .
         ;;
     *)
         usage

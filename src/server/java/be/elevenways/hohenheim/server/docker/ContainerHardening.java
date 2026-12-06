@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.runtime.NetworkCard;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.protoblast.common.util.BlastCollection;
@@ -14,6 +15,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -345,7 +347,9 @@ public final class ContainerHardening {
             + " can only bound what the workload may page out, never raise its memory.",
         "Dns", "the name server of a network of one's own: only its own address, and only for a member whose"
             + " connection that network is (checked against the member rows below); every packet it sends there still"
-            + " passes the network's own rules."));
+            + " passes the network's own rules.",
+        "GroupAdd", "the groups of the shared folders the app may write in, exactly those, read from its use rows"
+            + " below: a group of the shared window, never the docker group or any other group of the host."));
 
     /** {@link #PERMITTED_KEYS} folded once, because Go matches HostConfig fields case-insensitively. */
     private static final Set<String> PERMITTED_FOLDED = PERMITTED_KEYS.keySet().stream()
@@ -599,8 +603,42 @@ public final class ContainerHardening {
                 if (type instanceof String text && text.equalsIgnoreCase("bind")) {
                     Object source = foldedMount.get(fold("Source"));
                     requireVolumeRootSource(source);
-                    requireOwnVolumeSource(source, owner);
+                    if (requireOwnVolumeSource(source, owner)
+                            && !Boolean.TRUE.equals(foldedMount.get(fold("ReadOnly")))) {
+                        throw new Refused("REFUSED to create container: it binds the shared folder '"
+                            + trimmed(source) + "' writable while its app's use of it only reads; a use that reads"
+                            + " is a read-only mount.");
+                    }
                 }
+            }
+        }
+        requireOwnGroups(folded.get(fold("GroupAdd")), owner);
+    }
+
+    /**
+     * Extra groups are exactly the groups of the shared folders the owner's use rows say it writes in: never the
+     * docker group, the disk group or any group the caller names.
+     */
+    private static void requireOwnGroups(@Nullable Object groupAdd, OwnerLabels.@Nullable Owner owner) {
+        if (groupAdd == null) {
+            return;
+        }
+        Integer instanceId = OwnerLabels.instanceIdOf(owner);
+        Set<String> allowed = new HashSet<>();
+        if (instanceId != null) {
+            for (Integer group : SharedFolders.writerGroupsOf(instanceId)) {
+                allowed.add(String.valueOf(group));
+            }
+        }
+        if (!(groupAdd instanceof List<?> groups) || groups.isEmpty()) {
+            throw new Refused("REFUSED to create container: HostConfig.GroupAdd " + groupAdd + " is permitted only"
+                + " as a list of the groups of the shared folders its app writes in.");
+        }
+        for (Object group : groups) {
+            if (!allowed.contains(String.valueOf(group).trim())) {
+                throw new Refused("REFUSED to create container: HostConfig.GroupAdd names group '" + group
+                    + "', which is no group of a shared folder its app (" + instanceId + ") writes in " + allowed
+                    + ". An extra group is how a workload reaches what the group may; the docker group is root.");
             }
         }
     }
@@ -837,11 +875,12 @@ public final class ContainerHardening {
      * derivation asked from two sides, not a second rule: the release lane cannot widen
      * here without widening there.
      *
+     * @return whether the source must be mounted read only ({@link InstanceVolumes#requireMountableBy})
      * @throws IllegalArgumentException naming the source, this container's owner and the
      *                                  instance the directory actually belongs to
      */
-    static void requireOwnVolumeSource(@Nullable Object rawSource,
-                                       OwnerLabels.@Nullable Owner owner) {
+    static boolean requireOwnVolumeSource(@Nullable Object rawSource,
+                                          OwnerLabels.@Nullable Owner owner) {
 
         String source = trimmed(rawSource);
         Integer instanceId = OwnerLabels.instanceIdOf(owner);
@@ -855,7 +894,7 @@ public final class ContainerHardening {
                 + " the directory against.");
         }
 
-        InstanceVolumes.requireMountableBy(source, instanceId);
+        return InstanceVolumes.requireMountableBy(source, instanceId);
     }
 
     /**

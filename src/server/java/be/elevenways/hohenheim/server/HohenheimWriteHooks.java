@@ -27,6 +27,7 @@ import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
 import be.elevenways.hohenheim.server.files.SiteStorageGuards;
 import be.elevenways.hohenheim.server.game.GameDomains;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
+import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.network.PrivateNames;
 import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.instance.InstanceFigures;
@@ -119,6 +120,8 @@ public final class HohenheimWriteHooks implements ZenitModule {
         GameDomains.install();
         // A network of one's own and the apps on it answer to one set of rules, and its names follow its apps.
         OwnNetworks.install();
+        // A shared folder and the apps using it answer to one set of rules; its folder is made and deleted with it.
+        SharedFolders.install();
         // The one label under a real zone where the private names live; a changed one renames them all.
         PrivateNames.install();
         // A site's upstream kind and its instance link agree, and a TLS passthrough site

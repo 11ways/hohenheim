@@ -6,6 +6,8 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
@@ -196,6 +198,11 @@ public final class ReleaseKind implements InstanceKindHandler {
                     binds.put(hostPath, path);
                 }
             });
+        // The application's shared folders as its use rows say now, never as a release stored them: a folder taken
+        // away is not mounted again by a rollback (SharedFolders.mountsOf reads the application's uses).
+        for (SharedFolders.Mount shared : SharedFolders.mountsOf(instanceId)) {
+            InstanceVolumes.addMount(binds, shared.hostPath(), shared.containerPath());
+        }
 
         Object port = settings.get("container_port");
         PortPublication publication = port instanceof Number number && number.intValue() > 0

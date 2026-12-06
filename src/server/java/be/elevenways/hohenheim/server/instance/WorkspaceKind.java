@@ -290,7 +290,7 @@ public final class WorkspaceKind implements InstanceKindHandler {
         // what makes the home mount unconditional. It is added last on purpose: the kind
         // decides where home lives (HOHENHEIM_WORKDIR, the checkout path and the shell all
         // spell HOME_PATH), so an edited container_path on that row never moves it.
-        Map<String, String> binds = InstanceVolumes.declaredMounts(instanceId);
+        Map<String, String> binds = InstanceVolumes.workloadMounts(instanceId);
         InstanceVolumes.addMount(binds,
             InstanceVolumes.hostPathOrPlacement(instanceId, HOME_VOLUME), HOME_PATH);
 

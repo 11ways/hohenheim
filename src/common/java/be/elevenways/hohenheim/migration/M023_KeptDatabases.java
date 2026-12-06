@@ -100,6 +100,10 @@ import java.util.List;
  * opened to the VPN, false on every stored connection; networks.vpn_group, vpn_setup_key, vpn_network, vpn_resource,
  * vpn_router and vpn_nameserver_group, the ids NetBird gave what Hohenheim made for a network, null on every stored
  * row; down() drops all seven before every other block.
+ * Shared folders (lane hh-sf1, wave SF1, 2026-12-06): shared_folders (one server's folder on one of its storage areas,
+ * unique per server and name and per group number, gone with its server) and shared_folder_uses (an app's use of one,
+ * where inside the app and whether it writes, unique per folder and app, gone with its folder or its app), two new
+ * tables, so nothing stored changes; down() drops both before every other block.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -378,10 +382,37 @@ public final class M023_KeptDatabases extends HohenheimMigration {
                 table.addColumn(made, ColumnType.STRING, column -> column.nullable(true).maxLength(100));
             }
         });
+        // Shared folders (lane hh-sf1, wave SF1, 2026-12-06).
+        builder.createTable("shared_folders", table -> {
+            table.id();
+            table.addColumn("server_id", ColumnType.INTEGER,
+                column -> column.nullable(false).references("servers", "id").onDelete(ForeignKeyAction.CASCADE));
+            table.addColumn("name", ColumnType.STRING, column -> column.nullable(false).maxLength(64));
+            table.addColumn("area_id", ColumnType.INTEGER, column -> column.nullable(true));
+            table.addColumn("quota_bytes", ColumnType.LONG, column -> column.nullable(true));
+            table.addColumn("group_id", ColumnType.INTEGER, column -> column.nullable(false));
+            table.timestamps();
+            table.unique("shared_folders_name", List.of("server_id", "name"));
+            table.unique("shared_folders_group", List.of("group_id"));
+        });
+        builder.createTable("shared_folder_uses", table -> {
+            table.id();
+            table.addColumn("folder_id", ColumnType.INTEGER, column -> column.nullable(false)
+                .references("shared_folders", "id").onDelete(ForeignKeyAction.CASCADE));
+            table.addColumn("instance_id", ColumnType.INTEGER,
+                column -> column.nullable(false).references("instances", "id").onDelete(ForeignKeyAction.CASCADE));
+            table.addColumn("container_path", ColumnType.STRING, column -> column.nullable(false).maxLength(255));
+            table.addColumn("writes", ColumnType.BOOLEAN, column -> column.nullable(false).defaultValue(false));
+            table.timestamps();
+            table.unique("shared_folder_uses_app", List.of("folder_id", "instance_id"));
+        });
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // Shared folders (lane hh-sf1, wave SF1, 2026-12-06).
+        builder.dropTable("shared_folder_uses");
+        builder.dropTable("shared_folders");
         // The VPN's way in (lane hh-b1b, wave B1b, 2026-12-06).
         builder.alterTable("networks", table -> {
             for (String made : List.of("vpn_group", "vpn_setup_key", "vpn_network", "vpn_resource", "vpn_router",

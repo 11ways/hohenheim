@@ -57,7 +57,13 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 20;
+    public static final int VERSION = 21;
+
+    /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
+    public static final int SHARED_GROUP_FIRST = 8001;
+
+    /** The highest group number a shared folder is given: the helper's {@code SHARED_GROUP_LAST}. */
+    public static final int SHARED_GROUP_LAST = 8999;
 
     /**
      * The helper version whose nft verbs take Hohenheim's own bridge-family tables (who may reach a card on the local
@@ -339,7 +345,14 @@ public final class PrivilegedHelper {
          * {@code <bridge> <table> <gateway>|none}: the route table and rule a network of one's own leaves through one
          * of its apps by, written again from nothing, or taken away; only a network's bridge (since 19).
          */
-        NETWORK_ROUTE("network-route", 19, false, true);
+        NETWORK_ROUTE("network-route", 19, false, true),
+
+        /**
+         * {@code <path> <group>}: a shared folder's group, setgid bit and default ACL on the folder itself; only
+         * {@code <area>/shared/<name>} and a group of the shared window the host does not name. Asked only when a
+         * shared folder is made, so an older helper refuses that in words (since 21).
+         */
+        VOLUME_SHARE("volume-share", 21, false, true);
 
         private final String token;
         private final int since;

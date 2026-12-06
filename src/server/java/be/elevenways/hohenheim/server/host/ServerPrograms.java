@@ -181,6 +181,9 @@ public final class ServerPrograms {
     /** Switching every output of a server's screen off when it shows nothing. */
     public static final ServerProgram WLR_RANDR = server("wlr-randr", "wlr-randr", InstallerStep.SCREEN);
 
+    /** A shared folder's group and default ACL, given by the privileged helper's volume-share arm. */
+    public static final ServerProgram SETFACL = server("setfacl", "acl", InstallerStep.BASE);
+
     static {
         // Debian's required packages: every Debian install has them, so no server is asked for them; declared for the
         // audit of what the helper and the heartbeat run (ServerProgramsDriftTest).
@@ -209,6 +212,9 @@ public final class ServerPrograms {
         // The privileged helper's programs-install arm runs the package manager of the one distribution the installer
         // supports.
         server("apt-get", "apt", InstallerStep.DEBIAN);
+        // A shared folder's group, given by the helper's volume-share arm.
+        server("chgrp", "coreutils", InstallerStep.DEBIAN);
+        server("find", "findutils", InstallerStep.DEBIAN);
     }
 
     private ServerPrograms() {

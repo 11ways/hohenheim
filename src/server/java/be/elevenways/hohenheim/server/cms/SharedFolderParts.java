@@ -1,0 +1,210 @@
+package be.elevenways.hohenheim.server.cms;
+
+import be.elevenways.hohenheim.HohenheimIds;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.SharedFolderModel;
+import be.elevenways.hohenheim.model.SharedFolderUseModel;
+import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.server.HohenheimRoles;
+import be.elevenways.hohenheim.server.HohenheimRoles.Role;
+import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.instance.SharedFolders;
+import be.elevenways.hohenheim.shared.ServerSharedFoldersView;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.cms.common.page.CmsRoutes;
+import be.elevenways.zenit.cms.common.resource.CellMapper;
+import be.elevenways.zenit.cms.common.resource.ListChrome;
+import be.elevenways.zenit.cms.common.resource.PanelResource;
+import be.elevenways.zenit.cms.common.resource.RecordLead;
+import be.elevenways.zenit.cms.common.resource.RecordOverview;
+import be.elevenways.zenit.cms.common.resource.RecordTab;
+import be.elevenways.zenit.cms.common.resource.ResourceForm;
+import be.elevenways.zenit.cms.common.resource.ResourceList;
+import be.elevenways.zenit.cms.common.resource.ResourceMutations;
+import be.elevenways.zenit.cms.common.resource.ResourceParent;
+import be.elevenways.zenit.cms.common.resource.ResourceReads;
+import be.elevenways.zenit.cms.common.resource.ResourceTabs;
+import be.elevenways.zenit.cms.common.schema.ColumnSpec;
+import be.elevenways.zenit.cms.common.schema.TableSpec;
+import be.elevenways.zenit.common.edit.FieldOption;
+import be.elevenways.zenit.common.edit.FormSpec;
+import be.elevenways.zenit.common.edit.OptionSource;
+import be.elevenways.zenit.common.edit.Plain;
+import be.elevenways.zenit.common.edit.RelationPick;
+import be.elevenways.zenit.common.edit.Select;
+import be.elevenways.zenit.common.operation.Operation;
+import be.elevenways.zenit.common.operation.SubjectType;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.ui.Icon;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+/**
+ * A server's shared folders (board FO153): the list on its server's overview, a folder's one page with the apps using
+ * it, the make and change form, and the writes the {@code shared_folder_set} and {@code delete} tools run.
+ *
+ * AIDEV-NOTE: an operator surface, as networks are (NetworkParts): a shared folder reaches several apps' data, so only
+ * operators make one or give it to an app. Every rule is the model's write hooks (SharedFolders), so the form, the
+ * tool and an app's use answer to one set.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+public final class SharedFolderParts {
+
+    /** The subject of a shared folder's own operations: one folder. */
+    public static final SubjectType<Row> FOLDER = SubjectType.record(SharedFolderModel.REF);
+
+    /** A shared folder's make and change, through the form made under its server. */
+    public static final PanelRecordWrites WRITES = PanelRecordWrites.of("shared_folder", SharedFolderModel.MODEL_ID,
+            FOLDER, SharedFolderModel.ID, HohenheimSlugs.SHARED_FOLDERS)
+        .parent("server", HohenheimMicrocopy.HELP.of("shared_folder_server"), SharedFolderModel.SERVER_ID,
+            HostModel.MODEL_ID)
+        .createOnly(List.of(SharedFolderModel.NAME, SharedFolderModel.AREA_ID))
+        .settings(List.of(SharedFolderModel.QUOTA_BYTES))
+        .build();
+
+    /** A shared folder's removal, refused while an app uses it (SharedFolders). */
+    public static final Operation<Row, Void, Integer> DELETE = PanelRecordWrites.deletion("shared_folder", FOLDER,
+        HohenheimSlugs.SHARED_FOLDERS);
+
+    private static final String LIVES_ON_COLUMN = "lives_on";
+    private static final String APPS_COLUMN = "apps";
+
+    /** The role whose panel holds the shared folders and the apps using them. */
+    static final Role ROLE = Role.INSTANCES;
+
+    private SharedFolderParts() {
+    }
+
+    /** @return the name of the server a folder lives on, "" for one that went */
+    static @NonNull String serverNameOf(@NonNull Row folder) {
+        Row server = SharedFolders.serverOf(folder);
+        return server == null ? "" : String.valueOf((Object) server.get(HostModel.NAME));
+    }
+
+    /** @return the storage area a folder lives on, in words */
+    static @NonNull Microcopy livesOn(@NonNull Row folder) {
+        Row server = SharedFolders.serverOf(folder);
+        return server == null ? Microcopy.literal("") : SharedFolders.areaOf(folder, server).words();
+    }
+
+    /** @return how many apps use each folder of a page, read in one query */
+    private static @NonNull Map<Integer, Long> appCounts(@NonNull List<Row> folders) {
+        return Models.get(SharedFolderUseModel.class).find().countBy(SharedFolderUseModel.FOLDER_ID,
+            folders.stream().map(folder -> (Integer) folder.get(SharedFolderModel.ID)).toList());
+    }
+
+    /** The list's computed cells of a page of folders: where each lives and how many apps use it. */
+    static @NonNull CellMapper<Row> cells(@NonNull List<Row> folders) {
+        Map<Integer, Long> counts = appCounts(folders);
+        return (folder, column) -> switch (column.name()) {
+            case LIVES_ON_COLUMN -> livesOn(folder);
+            case APPS_COLUMN -> counts.getOrDefault((Integer) folder.get(SharedFolderModel.ID), 0L);
+            default -> null;
+        };
+    }
+
+    /**
+     * A server's shared folders on its overview (board FO153 screen 1), each linked to its page; the Make a shared
+     * folder link for an administrator.
+     *
+     * @return null on a server without the role
+     */
+    static @Nullable ServerSharedFoldersView serverView(@NonNull Row server, @NonNull String panelSlug,
+                                                        @NonNull AccessContext access) {
+        if (!HohenheimRoles.anyEnabled(ROLE)) {
+            return null;
+        }
+        Integer serverId = server.get(HostModel.ID);
+        List<Row> folders = Models.get(SharedFolderModel.class).findOnServer(serverId);
+        Map<Integer, Long> counts = appCounts(folders);
+        List<ServerSharedFoldersView.Folder> rows = new ArrayList<>();
+        for (Row folder : folders) {
+            Integer folderId = folder.get(SharedFolderModel.ID);
+            rows.add(new ServerSharedFoldersView.Folder(String.valueOf(folderId),
+                String.valueOf((Object) folder.get(SharedFolderModel.NAME)),
+                CmsRoutes.subpage(panelSlug, HohenheimSlugs.SHARED_FOLDERS, folderId, HohenheimSlugs.Tab.SUMMARY)
+                    .toUrl(),
+                SharedFolders.areaOf(folder, server).words(), counts.getOrDefault(folderId, 0L)));
+        }
+        String make = HohenheimAccess.isAdmin(access)
+            ? CmsRoutes.createUnder(panelSlug, HohenheimSlugs.SHARED_FOLDERS, serverId).toUrl() : "";
+        return new ServerSharedFoldersView(rows, make);
+    }
+
+    /** @return the operator's shared folders, each page the folder's one page (SharedFolderPage) and its history */
+    public static @NonNull PanelResource<Row> admin() {
+        RelationPick server = RelationPick.of(SharedFolderModel.SERVER_ID, HostModel.MODEL_ID).build();
+        // AIDEV-NOTE: no record source serves storage areas (they are a server's facts, StorageAreas), so where it
+        // lives is a pick of every server's areas, each offered while its own server is the one chosen beside it.
+        Select<Integer> area = Select.of(SharedFolderModel.AREA_ID).options(OptionSource.dynamic(context -> areas()))
+            .presentation(Select.Presentation.CARDS).clearable(true).build();
+        FormSpec form = FormSpec.builder()
+            .createTitle(HohenheimMicrocopy.SHARED_FOLDER.of("sf_make"))
+            .add(server)
+            .add(Plain.of(SharedFolderModel.NAME))
+            .add(area)
+            .add(SharedFolderModel.QUOTA_BYTES)
+            .build();
+        TableSpec<Row> table = TableSpec.<Row>builder()
+            .column(ColumnSpec.fromField(SharedFolderModel.NAME).build())
+            .column(ColumnSpec.virtual(LIVES_ON_COLUMN, HohenheimMicrocopy.SHARED_FOLDER.of("sf_lives_on")).build())
+            .column(ColumnSpec.virtual(APPS_COLUMN, HohenheimMicrocopy.SHARED_FOLDER.of("sf_used_by")).build())
+            .column(ColumnSpec.fromField(SharedFolderModel.SERVER_ID).relation(server).hidden().build())
+            .build();
+        ResourceList.Builder<Row> list = ResourceList.rows(table).chrome(ListChrome.MINIMAL)
+            .search(SharedFolderModel.NAME).emptyDescription(HohenheimMicrocopy.SHARED_FOLDER.of("sf_empty"));
+        for (String column : List.of(LIVES_ON_COLUMN, APPS_COLUMN)) {
+            list.computed(Objects.requireNonNull(table.column(column)),
+                (folder, request) -> cells(List.of(folder)).cell(folder, Objects.requireNonNull(
+                    table.column(column))));
+        }
+        return PanelResource.builder(HohenheimIds.id("shared_folder"), HohenheimSlugs.SHARED_FOLDERS, FOLDER)
+            .label(HohenheimMicrocopy.SHARED_FOLDER.of("sf_plural"))
+            .recordLabel(HohenheimMicrocopy.SHARED_FOLDER.of("sf_singular"))
+            .description(HohenheimMicrocopy.SHARED_FOLDER.of("sf_nav_hint"))
+            .icon(Icon.of("folder-tree"))
+            .navGroup(HohenheimPanel.DEPLOY_GROUP)
+            .navOrder(47)
+            .showInNav(false)
+            // A shared folder is made from its server's overview, where its folders are listed (FO153 screen 1).
+            .parent(ResourceParent.of(HohenheimSlugs.HOSTS, SharedFolderModel.SERVER_ID).tab(RecordOverview.SLUG)
+                .fixed())
+            .reads(ResourceReads.rows().pageBatch((folders, access) -> cells(folders)))
+            .form(ResourceForm.<Row>of(form).withoutQuickCreate()
+                .createLead(request -> HohenheimMicrocopy.SHARED_FOLDER.of("sf_make_lead"))
+                .lead((folder, access) -> folder.get(SharedFolderModel.ID) == null ? null
+                    : new RecordLead(HohenheimMicrocopy.SHARED_FOLDER.of("sf_on_server")
+                        .withArg("server", serverNameOf(folder)), null))
+                .createLabel(HohenheimMicrocopy.SHARED_FOLDER.of("sf_make_submit"))
+                .landingTab(HohenheimSlugs.Tab.SUMMARY)
+                .build())
+            .list(list.build())
+            .writes(ResourceMutations.rows().create().update().delete().build())
+            .tabs(ResourceTabs.<Row>of(List.<RecordTab<Row>>of(new SharedFolderPage())).withHistory()
+                .withContributions())
+            .build();
+    }
+
+    /** @return every storage area as a card, offered under its own server; none holds the first area's place */
+    private static @NonNull List<FieldOption<Integer>> areas() {
+        List<FieldOption<Integer>> options = new ArrayList<>();
+        StorageAreas.ofAll().forEach((serverId, areas) -> {
+            for (StorageAreas.Area each : areas) {
+                options.add(FieldOption.of(each.id(), each.name()).withDescription(Microcopy.literal(each.root()))
+                    .offeredWhen(SharedFolderModel.SERVER_ID.getName(), String.valueOf(serverId)));
+            }
+        });
+        return options;
+    }
+}

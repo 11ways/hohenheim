@@ -109,6 +109,10 @@ public final class HohenheimSlugs {
     public static final String NETWORKS = "networks";
     /** The apps on a network of one's own: under its network's Apps tab (NetworkMemberModel). */
     public static final String NETWORK_MEMBERS = "network-members";
+    /** The shared folders: each under its server's overview (SharedFolderModel). */
+    public static final String SHARED_FOLDERS = "shared-folders";
+    /** The apps using a shared folder: on each app's Folders tab (SharedFolderUseModel). */
+    public static final String SHARED_FOLDER_USES = "shared-folder-uses";
     /** The one VPN connection, a tab under Settings beside Git connections (board FO154 frame 6). */
     public static final String VPN = "vpn";
 

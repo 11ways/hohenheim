@@ -59,6 +59,20 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
     }
 
     @Override
+    public void share(@NonNull String hostPath, int group) {
+        String quoted = HostShell.quote(hostPath);
+        // The legacy commands for a root shell: the helper's arm runs the same ones (install-host.sh volume-share), a
+        // ZFS dataset first told to keep POSIX ACLs.
+        String legacy = "if [ \"$(stat -f -c %T " + quoted + ")\" = zfs ]; then " + this.sudo
+            + "zfs set acltype=posixacl xattr=sa \"$(zfs list -H -o name " + quoted + ")\" || exit 1; fi; "
+            + this.sudo + "chgrp -h " + group + " " + quoted + " && " + this.sudo + "chmod 2775 " + quoted + " && "
+            + this.sudo + "setfacl -m " + HostShell.quote("g:" + group + ":rwx,d:g:" + group + ":rwx,d:o::rx") + " "
+            + quoted;
+        run(privileged(PrivilegedHelper.Verb.VOLUME_SHARE, legacy, hostPath, String.valueOf(group)),
+            "shared_folder_share_failed", hostPath);
+    }
+
+    @Override
     public long archive(@NonNull String snapshotPath, @NonNull Path target, long maxBytes) {
         try {
             HostShell.Result result = this.shell.runReading(privileged(PrivilegedHelper.Verb.VOLUME_READ,

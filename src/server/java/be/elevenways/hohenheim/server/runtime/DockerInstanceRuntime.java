@@ -5,6 +5,8 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.docker.*;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.hohenheim.server.util.ArchiveTree;
@@ -1853,19 +1855,7 @@ public final class DockerInstanceRuntime
                 "Target", containerPath,
                 "VolumeOptions", Map.of("Labels", spec.ownerLabels())));
         });
-        // Hohenheim-OWNED host directories (InstanceVolumes): a bind of a path under the
-        // volume root, which ContainerHardening.requireVolumeRootSource is what confines.
-        // No VolumeOptions -- there is no daemon-side object to label, the directory is
-        // the controller's and outlives every container that mounts it.
-        spec.binds().forEach((hostPath, containerPath) -> {
-            if (containerPath == null || containerPath.isBlank()) {
-                return;
-            }
-            mounts.add(Map.of(
-                "Type", "bind",
-                "Source", hostPath,
-                "Target", containerPath));
-        });
+        addOwnedBinds(spec, mounts, hostConfig);
         if (!mounts.isEmpty()) {
             hostConfig.put("Mounts", mounts);
         }
@@ -2172,19 +2162,7 @@ public final class DockerInstanceRuntime
                 "Target", containerPath,
                 "VolumeOptions", Map.of("Labels", spec.ownerLabels())));
         });
-        // Hohenheim-OWNED host directories (InstanceVolumes): a bind of a path under the
-        // volume root, which ContainerHardening.requireVolumeRootSource is what confines.
-        // No VolumeOptions -- there is no daemon-side object to label, the directory is
-        // the controller's and outlives every container that mounts it.
-        spec.binds().forEach((hostPath, containerPath) -> {
-            if (containerPath == null || containerPath.isBlank()) {
-                return;
-            }
-            mounts.add(Map.of(
-                "Type", "bind",
-                "Source", hostPath,
-                "Target", containerPath));
-        });
+        addOwnedBinds(spec, mounts, hostConfig);
         // DECLARED discardable storage: RAM-backed, size-capped, gone with the container.
         // There is no daemon-side object to attribute and none is needed, which is
         // exactly why a tmpfs mount can never be orphaned the way a named volume can.
@@ -2212,6 +2190,42 @@ public final class DockerInstanceRuntime
         spec.limits().applyTo(hostConfig);
         containerSpec.put("HostConfig", hostConfig);
         return containerSpec;
+    }
+
+    /**
+     * Adds the spec's Hohenheim-owned host directories as bind mounts and the groups of the shared folders its app
+     * writes in as extra groups.
+     *
+     * AIDEV-NOTE: a bind of a path under a storage area, which ContainerHardening confines; no VolumeOptions, since
+     * the directory is the controller's and outlives every container that mounts it. Whether a mount is read only
+     * and which groups the workload runs in are read off the app's shared-folder use rows (never the spec), and
+     * the funnel checks both against the same rows.
+     */
+    private static void addOwnedBinds(@NonNull InstanceSpec spec, @NonNull List<Map<String, Object>> mounts,
+                                      @NonNull Map<String, Object> hostConfig) {
+        Integer instanceId = OwnerLabels.instanceIdOf(OwnerLabels.parse(spec.ownerLabels()));
+        spec.binds().forEach((hostPath, containerPath) -> {
+            if (containerPath == null || containerPath.isBlank()) {
+                return;
+            }
+            Map<String, Object> mount = new LinkedHashMap<>();
+            mount.put("Type", "bind");
+            mount.put("Source", hostPath);
+            mount.put("Target", containerPath);
+            if (instanceId != null && InstanceVolumes.readOnlyMount(hostPath, instanceId)) {
+                mount.put("ReadOnly", true);
+            }
+            mounts.add(mount);
+        });
+        if (instanceId != null && !spec.binds().isEmpty()) {
+            List<String> groups = new ArrayList<>();
+            for (Integer group : SharedFolders.writerGroupsOf(instanceId)) {
+                groups.add(String.valueOf(group));
+            }
+            if (!groups.isEmpty()) {
+                hostConfig.put("GroupAdd", groups);
+            }
+        }
     }
 
     /**

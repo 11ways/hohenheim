@@ -104,7 +104,7 @@ public final class HohenheimMcpModule implements ZenitModule {
         RecordScheduleModel.MODEL_ID, RecordScheduleRunModel.MODEL_ID, SiteAuthProviderModel.MODEL_ID,
         SystemTaskHistoryModel.MODEL_ID, DeliveryModel.MODEL_ID, NotificationInboxModel.MODEL_ID,
         ShareLinkModel.MODEL_ID, WatchedThingModel.MODEL_ID, SiteOutageModel.MODEL_ID, NetworkModel.MODEL_ID,
-        NetworkMemberModel.MODEL_ID);
+        NetworkMemberModel.MODEL_ID, SharedFolderModel.MODEL_ID, SharedFolderUseModel.MODEL_ID);
 
     @Override
     public @NonNull Set<String> initializesAfter() {
@@ -287,6 +287,13 @@ public final class HohenheimMcpModule implements ZenitModule {
         made.put(NetworkMemberModel.MODEL_ID, RecordSource.of(NetworkMemberModel.REF).project(
             NetworkMemberModel.LABEL, NetworkMemberModel.INSTANCE_ID, NetworkMemberModel.ADDRESS,
             NetworkMemberModel.TAKES_WAY_OUT, NetworkMemberModel.NETWORK_ID).search(NetworkMemberModel.LABEL));
+        // The shared folders, and the apps using each (list kind=shared_folder_app).
+        made.put(SharedFolderModel.MODEL_ID, RecordSource.of(SharedFolderModel.REF).project(SharedFolderModel.NAME,
+            SharedFolderModel.SERVER_ID, SharedFolderModel.AREA_ID, SharedFolderModel.QUOTA_BYTES,
+            SharedFolderModel.GROUP_ID).search(SharedFolderModel.NAME));
+        made.put(SharedFolderUseModel.MODEL_ID, RecordSource.of(SharedFolderUseModel.REF).project(
+            SharedFolderUseModel.FOLDER_ID, SharedFolderUseModel.INSTANCE_ID, SharedFolderUseModel.CONTAINER_PATH,
+            SharedFolderUseModel.WRITES).search(SharedFolderUseModel.CONTAINER_PATH));
         // A config file's content is encrypted and never projected: a list shows its path and mode, by its owner.
         made.put(InstanceFileModel.MODEL_ID, RecordSource.of(InstanceFileModel.REF).project(
             InstanceFileModel.CONTAINER_PATH, InstanceFileModel.MODE, InstanceFileModel.INSTANCE_ID)

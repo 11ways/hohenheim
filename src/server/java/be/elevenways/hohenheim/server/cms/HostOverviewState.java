@@ -25,6 +25,7 @@ import be.elevenways.hohenheim.host.HostAppsView;
 import be.elevenways.hohenheim.host.WorkloadView;
 import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.network.ServerNetworksView;
+import be.elevenways.hohenheim.shared.ServerSharedFoldersView;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.host.HostDevices;
 import be.elevenways.hohenheim.server.host.HostReadings;
@@ -284,6 +285,12 @@ public final class HostOverviewState {
         if (networks != null) {
             bands.add(band(new WidgetTree(List.of(new WidgetInstance(HohenheimWidgets.HOST_NETWORKS.id(), Map.of())
                 .withData(networks)))));
+        }
+        // Its shared folders under its networks (board FO153 screen 1).
+        ServerSharedFoldersView shared = SharedFolderParts.serverView(server, panelSlug, accessContext);
+        if (shared != null) {
+            bands.add(band(new WidgetTree(List.of(new WidgetInstance(HohenheimWidgets.HOST_SHARED_FOLDERS.id(),
+                Map.of()).withData(shared)))));
         }
         // Its quiet facts after its drives, devices and networks: the board (FO158 screen 1) has the Drives follow the
         // Apps.

@@ -304,7 +304,7 @@ public final class SystemContainerKind implements InstanceKindHandler {
         return IncusSpecs.spec(instanceId, settings, defaultFootprintMb(settings),
                 privileged ? PRIVILEGED : UNPRIVILEGED)
             .env(EnvVars.toMap(settings.get(InstanceKindFields.ENVIRONMENT_VARIABLES)))
-            .binds(InstanceVolumes.declaredMounts(instanceId))
+            .binds(InstanceVolumes.workloadMounts(instanceId))
             .nesting(RawValues.isOn(settings, NESTING))
             .publications(VmKind.publicationsOf(settings, ISOLATION))
             .build();

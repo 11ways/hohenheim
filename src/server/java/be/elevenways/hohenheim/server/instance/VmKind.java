@@ -355,7 +355,7 @@ public final class VmKind implements InstanceKindHandler {
             .tpm(RawValues.isOn(settings, TPM))
             .guestDrivers(GuestDrivers.of(settings))
             .publications(publicationsOf(settings, ISOLATION))
-            .binds(InstanceVolumes.declaredMounts(instanceId))
+            .binds(InstanceVolumes.workloadMounts(instanceId))
             .build();
     }
 

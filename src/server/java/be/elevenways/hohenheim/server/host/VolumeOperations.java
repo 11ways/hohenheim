@@ -130,6 +130,12 @@ public interface VolumeOperations {
     void own(@NonNull String hostPath, int uid);
 
     /**
+     * Give a shared folder its group: the group and the setgid bit on the folder itself, and a default ACL giving the
+     * group read and write, so what one writer makes inside it the next may change.
+     */
+    void share(@NonNull String hostPath, int group);
+
+    /**
      * Capture a snapshot's contents ({@link #snapshot}) as a tar at {@code target}, numeric owners kept.
      *
      * AIDEV-NOTE: never the live volume: a snapshot is the one point in time the whole volume is read at, so the
@@ -297,6 +303,7 @@ public interface VolumeOperations {
         @Override public void pruneOwner(@NonNull String ownerPath) { throw refuse(); }
 
         @Override public void own(@NonNull String hostPath, int uid) { throw refuse(); }
+        @Override public void share(@NonNull String hostPath, int group) { throw refuse(); }
 
         @Override public long archive(@NonNull String snapshotPath, @NonNull Path target, long maxBytes) {
             throw refuse();

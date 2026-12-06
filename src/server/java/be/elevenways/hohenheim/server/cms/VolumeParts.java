@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.instance.VolumeOperations;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
+import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.model.StorageAreaModel;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
@@ -114,14 +115,19 @@ public final class VolumeParts {
 
     /**
      * The Volumes tab of an instance whose kind mounts declared volumes: the volume list of the hosting panel narrowed
-     * to it; for any other kind a declared row would ride no deploy, so the tab is absent. A linked server's workload
-     * opens it too: it lists the volumes that server keeps of it ({@link #HELD}), as that server measured them, and
-     * offers no declare, change or delete.
+     * to it, then (for the operator) the shared folders it uses (board FO153); for any other kind a declared row would
+     * ride no deploy, so the tab is absent. A linked server's workload opens it too: it lists the volumes that server
+     * keeps of it ({@link #HELD}), as that server measured them, and offers no declare, change or delete.
      *
      * @param operator whether the tab is the operator's, over {@link #admin}, or a delegate's
      */
     public static @NonNull ChildList<Row> tab(boolean operator) {
-        return ChildList.<Row>of(operator ? admin() : manage())
+        ChildList<Row> tab = operator
+            ? ChildList.<Row>sections(HohenheimSlugs.Tab.VOLUMES, HohenheimMicrocopy.INSTANCE_VOLUME.of("plural"),
+                    HohenheimSlugs.INSTANCE_VOLUMES, HohenheimSlugs.SHARED_FOLDER_USES)
+                .hide(HohenheimSlugs.SHARED_FOLDER_USES, SharedFolderUseModel.INSTANCE_ID.getName())
+            : ChildList.<Row>of(manage());
+        return tab
             .icon(Icon.of("folder-open"))
             .secondary()
             .lead(HohenheimMicrocopy.INSTANCE_VOLUME.of("lead"))

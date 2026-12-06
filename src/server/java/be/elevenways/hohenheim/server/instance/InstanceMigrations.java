@@ -243,8 +243,14 @@ public final class InstanceMigrations {
             return HohenheimViolations.instanceRefusalText("migrate_app_linked", app, null);
         }
         String network = OwnNetworks.networkOf(appId);
-        return network == null ? null
-            : HohenheimViolations.instanceRefusalText("migrate_network_member", app, null).withArg("network", network);
+        if (network != null) {
+            return HohenheimViolations.instanceRefusalText("migrate_network_member", app, null)
+                .withArg("network", network);
+        }
+        // A shared folder lives on its machine alone, as a network of one's own does.
+        List<String> shared = SharedFolders.usedBy(appId);
+        return shared.isEmpty() ? null : HohenheimViolations.instanceRefusalText("migrate_shared_folder_use", app,
+            null).withArg("count", shared.size()).withArg("folders", String.join(", ", shared));
     }
 
     /**
