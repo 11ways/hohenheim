@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.model.StackServiceModel;
 import be.elevenways.hohenheim.server.host.HostPostureAcknowledgement;
+import be.elevenways.hohenheim.server.host.IncusStores;
 import be.elevenways.hohenheim.server.mcp.ToolArgumentWord;
 import be.elevenways.zenit.common.edit.Plain;
 import be.elevenways.zenit.common.operation.OperationInput;
@@ -19,7 +20,9 @@ import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -55,7 +58,8 @@ public final class HostingRecordWrites {
         .settings(List.of(HostModel.NAME, HostModel.RUNTIME, HostModel.SSH_TARGET, HostModel.INCUS_URL,
             HostParts.INCUS_TRUST_TOKEN, HostModel.POSTURE, HostModel.PUBLIC_IPV4, HostModel.PUBLIC_IPV6,
             HostModel.LAN_PARENT))
-        .also(List.of(Plain.of(ACCEPT), ServerScreenActions.SCREEN_ENTRY), HostingRecordWrites::alsoWritten)
+        .also(List.of(Plain.of(ACCEPT), ServerScreenActions.SCREEN_ENTRY, IncusStores.Kind.IMAGES.entry(),
+            IncusStores.Kind.BACKUPS.entry()), HostingRecordWrites::alsoWritten)
         // Enrolling spends a trust token on the daemon, outside the receipt's transaction, as the panel's save does.
         .createsOutsideTransaction().changesAs(CmsCommands.EXTERNAL)
         .build();
@@ -104,16 +108,24 @@ public final class HostingRecordWrites {
     }
 
     /**
-     * A server change's own steps, after its settings were written: a risk accepted, then what its own screen shows
-     * ({@link ServerScreenActions#fromTool}); each judged before either runs.
+     * A server change's own steps, after its settings were written: a risk accepted, what its own screen shows
+     * ({@link ServerScreenActions#fromTool}), then its daemon's images and backups volumes ({@link IncusStores}, an
+     * empty value giving a store back); each judged before the record's settings are written, so a refused store
+     * leaves the whole call unwritten.
      */
     private static @NonNull Runnable alsoWritten(@NonNull Row host, OperationInput.@NonNull Values input,
                                                  @NonNull Set<String> sent, @NonNull AccessContext caller) {
         Runnable accepted = acceptance(host, input, sent, caller);
         Runnable screen = ServerScreenActions.fromTool(host, input.get(ServerScreenActions.SCREEN), caller);
+        List<Runnable> stores = new ArrayList<>();
+        for (IncusStores.Kind kind : IncusStores.Kind.values()) {
+            stores.add(IncusStores.fromTool(host, kind, sent.contains(kind.argument())
+                ? Objects.toString(input.get(kind.argument()), "") : null));
+        }
         return () -> {
             accepted.run();
             screen.run();
+            stores.forEach(Runnable::run);
         };
     }
 

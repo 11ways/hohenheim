@@ -82,4 +82,16 @@ public record IncusEndpoint(boolean https, @NonNull String host, int port,
         return this.https ? "https://" + this.host + ":" + this.port
             : "unix://" + this.socketPath;
     }
+
+    /**
+     * The daemon's own directory on its machine, where it keeps the images and backups no volume holds.
+     *
+     * AIDEV-NOTE: the daemon keeps its socket in that directory (INCUS_DIR), so a socket's folder is it; a daemon
+     * reached over https says no path, and the default socket's folder is the one every package of Incus uses.
+     */
+    public @NonNull String daemonDirectory() {
+        String socket = this.https ? UnixIncusTransport.DEFAULT_SOCKET : this.socketPath;
+        int slash = socket.lastIndexOf('/');
+        return slash > 0 ? socket.substring(0, slash) : "/";
+    }
 }

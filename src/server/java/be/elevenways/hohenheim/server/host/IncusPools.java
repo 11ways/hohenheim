@@ -238,6 +238,8 @@ public final class IncusPools {
                     said.add(new RecordReadLines.Line(READ_LINE + pool.name(), access.text(words(pool,
                         pool.name().equals(first)))));
                 }
+                // Where its daemon keeps the images and backups it takes in (IncusStores).
+                said.addAll(IncusStores.readLines(incus, access));
             } catch (IOException | RuntimeException unanswered) {
                 said.add(new RecordReadLines.Line(READ_LINE.trim(), access.text(HohenheimMicrocopy.STORAGE_AREA
                     .of("incus_pools_unread").withArg("error", String.valueOf(unanswered.getMessage())))));

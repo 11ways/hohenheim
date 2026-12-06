@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.IncusPools;
+import be.elevenways.hohenheim.server.host.IncusStores;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.incus.IncusClient;
@@ -87,9 +88,10 @@ public final class IncusMachineImport {
      * @param format what it is
      * @param size   its size in bytes
      * @param config the configuration a container archive carries first, null for a disk image
+     * @param store  the images store it stages in, in words
      */
     public record Source(@NonNull String path, @NonNull Format format, long size,
-                         @Nullable ProxmoxContainerConfig config) {
+                         @Nullable ProxmoxContainerConfig config, @NonNull Microcopy store) {
     }
 
     /** The files Hohenheim imports, each the facts of how its kind reads it. */
@@ -150,6 +152,31 @@ public final class IncusMachineImport {
     }
 
     /**
+     * Thrown when the daemon's images store filled up while it took the file in, before any pool was touched.
+     */
+    public static final class StoreFull extends IOException {
+
+        private final @NonNull Microcopy store;
+        private final boolean noneLeft;
+
+        StoreFull(@NonNull Microcopy store, @NonNull IOException cause, boolean noneLeft) {
+            super("the daemon's image store filled up taking in the imported file: " + cause.getMessage(), cause);
+            this.store = store;
+            this.noneLeft = noneLeft;
+        }
+
+        /** @return the store that filled up, in words */
+        public @NonNull Microcopy store() {
+            return this.store;
+        }
+
+        /** @return whether the daemon was read afterwards and holds no image made for the workload */
+        public boolean noneLeft() {
+            return this.noneLeft;
+        }
+    }
+
+    /**
      * The failure a create the daemon answered as failed is said as.
      *
      * AIDEV-NOTE: Incus 7.3 answers a create whose unpack filled its pool with "Unable to unpack image, run out of
@@ -184,11 +211,15 @@ public final class IncusMachineImport {
 
     /**
      * Judges the file an imported machine names, reading nothing but its head: where it lies, what it is, and
-     * whether the daemon's pool has room for it.
+     * whether the daemon's images store has room to stage it and its pool room for what it becomes.
      *
-     * AIDEV-NOTE: the room a container needs is what its vzdump configuration states (the root filesystem's and every
-     * backed-up mount point's {@code size=}) beside the archive's own copy in the image store; a configuration that
-     * states no size leaves the unpacked size unknown, and the archive's own size is then the only bound judged.
+     * AIDEV-NOTE: the room a container needs in its pool is what its vzdump configuration states (the root
+     * filesystem's and every backed-up mount point's {@code size=}); a configuration that states no size leaves the
+     * unpacked size unknown, and the archive's own size is then the only bound judged. The file itself stages in the
+     * images store first (IncusStores, measured), which counts against the pool only where the store lies on the
+     * pool's own filesystem (a volume of that pool, or a folder on the filesystem a dir pool shares); until 2026-12-06
+     * its copy was judged against the pool alone, and a store on the root filesystem filled it. The caller holds the
+     * server's stores ({@link IncusStores#sharing}) from this judge to the create, so no store moves in between.
      *
      * @param rootDiskGb the root disk the workload declares, null for the image's own size
      * @param pool       the storage pool the workload declares, null for the server's default pool
@@ -236,9 +267,13 @@ public final class IncusMachineImport {
         // is refused naming the ones it does.
         IncusPools.Placed placed = IncusPools.placeOn(serverName, this.incus, pool);
         long total = placed.space().totalBytes();
+        // The images store the upload stages in, through the one gate of its room.
+        IncusStores.Store store = IncusStores.of(this.server, this.incus, IncusStores.Kind.IMAGES, placed.name());
+        IncusStores.requireRoom(serverName, store, size, real);
         ProxmoxContainerConfig config = format.makes() == IncusWorkloadType.CONTAINER
             ? requireVzdump(format, real, serverName) : null;
-        long need = size + switch (format.makes()) {
+        // A store on the pool's own filesystem holds the file there beside what it becomes, and keeps its reserve.
+        long need = (store.withPool() ? Math.addExact(size, store.reserve()) : 0) + switch (format.makes()) {
             case CONTAINER -> {
                 Long stated = Objects.requireNonNull(config).statedRoom();
                 if (stated == null) {
@@ -263,7 +298,7 @@ public final class IncusMachineImport {
         };
         IncusPools.requireRoom(placed, need, HohenheimMicrocopy.VIOLATIONS.of("import_no_room")
             .withArg("pool", placed.name()).withArg("server", serverName).withArg("path", real));
-        return new Source(real, format, size, config);
+        return new Source(real, format, size, config, store.words());
     }
 
     /** @return the refusal of a probe answer in a shape the probe never gives */
@@ -311,7 +346,31 @@ public final class IncusMachineImport {
                 out.write(closing);
             }
         };
-        return this.incus.importImage(body, "multipart/form-data; boundary=" + boundary, DEADLINE_MS);
+        try {
+            return this.incus.importImage(body, "multipart/form-data; boundary=" + boundary, DEADLINE_MS);
+        } catch (IOException refused) {
+            if (!IncusStores.filledUp(refused)) {
+                throw refused;
+            }
+            throw new StoreFull(source.store(), refused, noneLeft(handle));
+        }
+    }
+
+    /** @return whether the daemon holds no image made for the workload, once any it does is deleted */
+    private boolean noneLeft(@NonNull String handle) {
+        try {
+            forgetLeftovers(this.incus, handle);
+            for (Map<String, Object> image : this.incus.images()) {
+                if (handle.equals(RawValues.map(image.get("properties")).get(OwnerLabels.MADE_FOR))) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (IOException unread) {
+            Blast.log("INCUS IMPORT: could not read the images left after a full store for", handle, "-",
+                unread.getMessage());
+            return false;
+        }
     }
 
     /** Deletes the transient image; one already gone is no failure, any other is logged, never thrown over a create. */

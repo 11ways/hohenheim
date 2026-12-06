@@ -478,7 +478,7 @@ public final class IncusDefinitions {
     }
 
     /** @return the bytes a daemon size spells, null when it spells none */
-    private static @Nullable Long parseSizeBytes(@NonNull String text) {
+    public static @Nullable Long parseSizeBytes(@NonNull String text) {
         int digits = 0;
         while (digits < text.length() && Character.isDigit(text.charAt(digits))) {
             digits++;

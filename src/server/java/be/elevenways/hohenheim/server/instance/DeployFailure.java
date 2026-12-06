@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
+import be.elevenways.hohenheim.server.host.IncusStores;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.IncusMachineImport;
@@ -101,6 +102,9 @@ public enum DeployFailure {
     /** The daemon took an imported machine's file and could not make the machine from it; nothing of it stayed. */
     IMPORT_UNPACK_FAILED("deploy_failed_import", failure -> failure instanceof IncusMachineImport.UnpackFailed),
 
+    /** The daemon's images store filled up while it took an imported machine's file in; nothing of it stayed. */
+    IMPORT_STORE_FULL("deploy_failed_import_store", failure -> failure instanceof IncusMachineImport.StoreFull),
+
     /** Something Hohenheim did not make holds the container name the workload needs; it was left as it is. */
     NAME_HELD("deploy_failed_name_held", failure -> failure instanceof OwnerLabels.NotOurs),
 
@@ -167,6 +171,11 @@ public enum DeployFailure {
             if (link instanceof DockerInstanceRuntime.CarryFailed carry) {
                 return carry.room() ? words.withArg("path", carry.path()).withArg("needed", carry.needed())
                     .withArg("available", carry.available()) : words.withArg("path", carry.path());
+            }
+            if (link instanceof IncusMachineImport.StoreFull full) {
+                return words.withArg("store", full.store()).withArg("argument",
+                    IncusStores.Kind.IMAGES.argument()).withArg("left", HohenheimMicrocopy.VIOLATIONS.of(
+                    full.noneLeft() ? "import_store_left_none" : "import_store_left_unchecked"));
             }
         }
         return words;

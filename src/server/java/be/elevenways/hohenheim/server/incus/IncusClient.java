@@ -269,6 +269,17 @@ public class IncusClient {
         return new ResourceTotals(cpus, memory);
     }
 
+    /**
+     * Writes keys of the daemon's own configuration ({@code PATCH /1.0}); an empty value unsets its key.
+     *
+     * AIDEV-NOTE: a change of {@code storage.images_volume} or {@code storage.backups_volume} moves the store's files
+     * inside this one synchronous call (measured on Incus 7.3, daystrom 2026-12-06: 4.9 GB in 20 s), hence the
+     * caller's deadline.
+     */
+    public void updateServerConfig(@NonNull Map<String, Object> config, long timeoutMs) throws IOException {
+        syncPayload("PATCH", "/1.0", Json.stringify(Map.of("config", config)), timeoutMs);
+    }
+
     /** All instances of the default project, recursed to full objects. */
     public @NonNull List<Map<String, Object>> instances() throws IOException {
         return recursed("/1.0/instances");
@@ -1334,6 +1345,22 @@ public class IncusClient {
     }
 
     /**
+     * What one custom volume holds now ({@code GET .../state}): its {@code usage.used} in bytes.
+     *
+     * AIDEV-NOTE: measured on Incus 7.3 over btrfs (daystrom 2026-12-06): {@code usage.total} is 0 for a volume with
+     * a size, and {@code used} is the quota group's count, which lagged the files by 2 GB until the next quota write;
+     * its size is the volume's {@code config.size}.
+     *
+     * @return null when the daemon reports no usage
+     */
+    public @Nullable Long customVolumeUsedBytes(@NonNull String pool, @NonNull String volume) throws IOException {
+        Map<String, Object> state = syncMetadata("GET", "/1.0/storage-pools/" + pool + "/volumes/custom/" + volume
+            + "/state", null, DEFAULT_TIMEOUT_MS);
+        return state.get("usage") instanceof Map<?, ?> usage && usage.get("used") instanceof Number used
+            ? used.longValue() : null;
+    }
+
+    /**
      * One call whose envelope may be sync (settled) or async (an operation to wait on)
      * -- pool drivers differ on volume operations, so both shapes are legal.
      */
@@ -1440,6 +1467,54 @@ public class IncusClient {
             }
             return new OperationSocket("/1.0/operations/" + id, secret);
         }
+    }
+
+    /**
+     * The descriptions of the daemon's running background tasks: every running operation but an interactive stream
+     * ({@code class} websocket: a console, an exec); one that names no class counts as a task.
+     */
+    public @NonNull List<String> runningTasks() throws IOException {
+        Map<String, Object> byStatus = syncMetadata("GET", "/1.0/operations?recursion=1", null, DEFAULT_TIMEOUT_MS);
+        List<String> running = new ArrayList<>();
+        for (Object group : byStatus.values()) {
+            if (!(group instanceof List<?> operations)) {
+                continue;
+            }
+            for (Object entry : operations) {
+                if (entry instanceof Map<?, ?> operation && "Running".equals(operation.get("status"))
+                        && !"websocket".equals(operation.get("class"))) {
+                    running.add(String.valueOf(operation.get("description")));
+                }
+            }
+        }
+        return running;
+    }
+
+    /**
+     * The backups the daemon keeps in its backups store now, each as {@code instance/backup} or
+     * {@code pool/volume/backup}: every instance's, then every custom volume's.
+     */
+    public @NonNull List<String> storedBackups() throws IOException {
+        List<String> named = new ArrayList<>();
+        for (Object entry : listOf(syncPayload("GET", "/1.0/instances?recursion=2", null, DEFAULT_TIMEOUT_MS))) {
+            if (entry instanceof Map<?, ?> instance) {
+                for (Object backup : RawValues.list(instance.get("backups"))) {
+                    if (backup instanceof Map<?, ?> kept) {
+                        named.add(instance.get("name") + "/" + kept.get("name"));
+                    }
+                }
+            }
+        }
+        for (Map<String, Object> pool : storagePools()) {
+            String poolName = String.valueOf(pool.get("name"));
+            for (Map<String, Object> volume : customVolumes(poolName)) {
+                String volumeName = String.valueOf(volume.get("name"));
+                for (Map<String, Object> backup : recursed(volumeBackupsPath(poolName, volumeName))) {
+                    named.add(poolName + "/" + volumeName + "/" + backup.get("name"));
+                }
+            }
+        }
+        return named;
     }
 
     // -- envelope plumbing ----------------------------------------------------

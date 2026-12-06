@@ -42,6 +42,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -49,7 +51,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * A machine brought in from a file on a live Incus host by an assistant's tools: a Proxmox-shaped container backup
  * and a qcow2 disk become guests that boot with their files, owners and hostname file and take an address; foreign
  * files are refused in words and a damaged one leaves no image, volume or instance; the imported container is then
- * stopped, backed up and deleted as any app.
+ * stopped, backed up and deleted as any app; and the images store the files stage in is given a volume of its own.
  *
  * AIDEV-NOTE: the inputs are made on the host by its own tools from the catalog's Alpine images (a container's
  * rootfs packed in the vzdump shape, about 4 MB; the cloud VM image's qcow2 disk, about 90 MB) in a folder of this
@@ -327,6 +329,120 @@ class IncusImportLiveTest extends HohenheimHttpTestBase {
                 "Taken over from the backup: MAC address " + mac + ".");
         new InstanceService().destroy(appId);
         HardDeletes.byId(Models.get(StorageAreaModel.class), areaId);
+    }
+
+    /**
+     * The images store an import stages in, on a real daemon: given a volume through server_set (refused smaller than
+     * what it must take in), the stage lands there and both a Proxmox backup and a qcow2 disk import; resized, it is
+     * refused under what it holds and its reserve, and at that least size refuses the next import in words naming it;
+     * given back, the images are on the server's own disk and the volume is gone once it reads empty.
+     */
+    @Test
+    void anImagesVolumeTakesTheStageAndRefusesWhatItHasNoRoomFor() throws Exception {
+        Row host = Models.get(HostModel.class).findByName(HOST);
+        int hostId = host.get(HostModel.ID);
+        AccessContext operator = TenantConduits.operator();
+        McpHttpSession admin = McpCalls.presetSession(
+            Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME)),
+            URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME),
+            TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+        String hostCode = McpCalls.code(HostModel.MODEL_ID, hostId, operator);
+        String tag = McpCalls.letters();
+        String input = folder + "/imp1b";
+        String source = "imp1b-src-" + tag;
+        String images = "incus_images_volume";
+
+        // 1. The inputs, made on the host: a backup of a container holding 600 MB that does not compress, and the
+        //    catalog's cloud disk as qcow2 grown by 300 MB of data (each a few hundred MB).
+        String script = "set -e\n"
+            + "mkdir -p " + input + "\n"
+            + "incus launch images:alpine/3.22 " + source + " >/dev/null\n"
+            + "for i in $(seq 60); do incus exec " + source + " -- true 2>/dev/null && break; sleep 1; done\n"
+            + "incus exec " + source + " -- sh -c 'mkdir -p /etc/vzdump && printf \"%s\\n\" \"arch: amd64\""
+            + " \"hostname: imp1b-guest\" \"memory: 256\" > /etc/vzdump/pct.conf"
+            + " && head -c 600000000 /dev/urandom > /root/blob'\n"
+            + "incus stop " + source + "\n"
+            + "root=$(ls -d /var/lib/incus/storage-pools/*/containers/" + source + "/rootfs)\n"
+            + "tar -C \"$root\" --numeric-owner -cf - ./etc/vzdump/pct.conf ./ | zstd -q -o " + input
+            + "/guest.tar.zst\n"
+            + "incus delete -f " + source + "\n"
+            + "cp " + folder + "/guest.qcow2 " + input + "/disk.qcow2\n"
+            + "qemu-io -c 'write -P 0x5a 1G 300M' " + input + "/disk.qcow2 >/dev/null\n"
+            + "ls -l " + input + "\n";
+        System.out.println("=== inputs:\n" + remote.hostCommand(600, "bash", "-c", quoted(script)));
+        int areaId = HostFixtures.plantArea(hostId, "imports-imp1b", input, HostFixtures.btrfs());
+        try {
+            // 2. A volume smaller than the images the daemon holds now and a reserve is refused, saying how big.
+            McpHttpSession.Answer small = admin.call("server_set", Map.of("code", hostCode, images, "default:1"));
+            System.out.println("=== default:1 -> " + small.text());
+            Matcher least = Pattern.compile("ask at least (\\d+) GB").matcher(small.text());
+            assertThat(least.find()).as("step 2: too small, saying how big: " + small.text()).isTrue();
+            int gigabytes = Integer.parseInt(least.group(1));
+            assertThat(remote.hostCommand("incus", "config", "get", "storage.images_volume"))
+                .as("step 2: nothing named").isEmpty();
+
+            // 3. Given that size and 3 GB more, the daemon names the volume and its images live there.
+            McpHttpSession.Answer given = admin.call("server_set", Map.of("code", hostCode, images,
+                "default:" + (gigabytes + 3)));
+            assertThat(given.error()).as("step 3: " + given.text()).isFalse();
+            assertThat(remote.hostCommand("incus", "config", "get", "storage.images_volume"))
+                .as("step 3: named").isEqualTo("default/hohenheim-images");
+            assertThat(remote.hostCommand("readlink", "/var/lib/incus/images"))
+                .as("step 3: the store is in the volume").endsWith("/custom/default_hohenheim-images");
+            System.out.println("=== read: " + McpCalls.readLines(HostModel.MODEL_ID, hostId, operator).get(images));
+
+            // 4. A backup and a disk import through it: each deploy ends well, its transient image gone.
+            String ct = created(admin, "app_system_container_set", Map.of("name", "imp1b-ct-" + tag, "host",
+                hostCode, "image", input + "/guest.tar.zst", "image_origin", "imported", "memory_limit_mb", 256),
+                "step 4");
+            deployed(admin, ct, "step 4");
+            String vm = created(admin, "app_vm_set", Map.of("name", "imp1b-vm-" + tag, "host", hostCode, "image",
+                input + "/disk.qcow2", "image_origin", "imported", "memory_limit_mb", 512, "cpu_limit", 1,
+                "root_disk_gb", 4, "secure_boot", false), "step 4");
+            deployed(admin, vm, "step 4");
+            assertThat(remote.hostCommand("incus", "image", "list", "-c", "d", "--format", "csv"))
+                .as("step 4: no transient image left").doesNotContain("Imported by Hohenheim");
+            InstanceService service = new InstanceService();
+            service.destroy(McpCalls.keyOf(InstanceModel.MODEL_ID, ct));
+            service.destroy(McpCalls.keyOf(InstanceModel.MODEL_ID, vm));
+
+            // 5. Resized under what it holds now and its reserve it is refused, as a move is, saying the least; at
+            //    that size (its content, then at least 2 GB and under 3 GB of room) the next import of the 600 MB
+            //    backup, which needs twice the file and a 2 GB reserve, is refused in words naming the store.
+            McpHttpSession.Answer under = admin.call("server_set", Map.of("code", hostCode, images, "default:1"));
+            System.out.println("=== resized to default:1 -> " + under.text());
+            Matcher leastNow = Pattern.compile("ask at least (\\d+) GB").matcher(under.text());
+            assertThat(leastNow.find()).as("step 5: resized under its content: " + under.text()).isTrue();
+            McpHttpSession.Answer shrunk = admin.call("server_set", Map.of("code", hostCode, images,
+                "default:" + leastNow.group(1)));
+            assertThat(shrunk.error()).as("step 5: " + shrunk.text()).isFalse();
+            McpHttpSession.Answer refused = admin.call("app_system_container_set", Map.of("name",
+                "imp1b-refused-" + tag, "host", hostCode, "image", input + "/guest.tar.zst", "image_origin",
+                "imported"));
+            System.out.println("=== refused: " + refused.text());
+            assertThat(refused.text()).as("step 5: refused naming the store").contains(
+                "The image store of server '" + HOST + "' is volume hohenheim-images on storage pool default, with",
+                "Give the server an images volume on a pool with room (incus_images_volume=<pool>:<GB>");
+
+            // 6. Given back: the images are on the server's own disk again and the volume is gone.
+            McpHttpSession.Answer back = admin.call("server_set", Map.of("code", hostCode, images, ""));
+            assertThat(back.error()).as("step 6: " + back.text()).isFalse();
+            assertThat(remote.hostCommand("incus", "config", "get", "storage.images_volume"))
+                .as("step 6: nothing named").isEmpty();
+            assertThat(remote.hostCommand("bash", "-c", quoted("test -d /var/lib/incus/images"
+                + " && ! test -L /var/lib/incus/images && echo folder"))).as("step 6: its own folder")
+                .isEqualTo("folder");
+            assertThat(remote.hostCommand("incus", "storage", "volume", "list", "default", "-c", "n", "--format",
+                "csv")).as("step 6: the volume is gone").doesNotContain("hohenheim-images");
+        } finally {
+            // A failed step leaves the daemon as it found it: the key unset (asked twice, see IncusStores) and the
+            // volume removed.
+            System.out.println("=== store cleanup: " + remote.hostCommand(300, "bash", "-c", quoted(
+                "incus config get storage.images_volume | grep -q . && { incus config unset storage.images_volume"
+                    + " || incus config unset storage.images_volume; }; incus storage volume delete default"
+                    + " hohenheim-images 2>&1; incus config get storage.images_volume; true")));
+            HardDeletes.byId(Models.get(StorageAreaModel.class), areaId);
+        }
     }
 
     /** @return the code of the app an assistant's create answered with; the app is removed at the end */

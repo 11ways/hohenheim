@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.host.IncusPools;
+import be.elevenways.hohenheim.server.host.IncusStores;
 import be.elevenways.hohenheim.server.incus.ControllerPresence;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusKernelIsolation;
@@ -201,8 +202,20 @@ public final class IncusInstanceRuntime
         return create(spec, ProgressSink.SILENT);
     }
 
+    /**
+     * Creates or converges a workload holding its server's stores ({@link IncusStores#sharing}): a create from an
+     * image or an imported file writes into the images store, which no move may start under.
+     *
+     * AIDEV-NOTE: a converge of a made workload holds the share too; it writes no store, and only waits behind a
+     * store move that already runs.
+     */
     @Override
     public @NonNull String create(@NonNull InstanceSpec spec, @NonNull ProgressSink progress) throws IOException {
+        return IncusStores.sharing(this.serverName, () -> made(spec, progress));
+    }
+
+    /** {@link #create}, its server's stores held. */
+    private @NonNull String made(@NonNull InstanceSpec spec, @NonNull ProgressSink progress) throws IOException {
         OwnerLabels.Owner owner = OwnerLabels.parse(spec.ownerLabels());
         if (owner == null) {
             throw new IOException("InstanceSpec '" + spec.handle() + "' carries no valid owner"
@@ -1446,6 +1459,11 @@ public final class IncusInstanceRuntime
     /** The server's name as a refusal says it; a runtime made without one is this machine's own daemon. */
     @NonNull String serverLabel() {
         return this.serverName == null ? "local" : this.serverName;
+    }
+
+    /** @return the server record's name this runtime drives, null for a daemon no record names */
+    @Nullable String serverName() {
+        return this.serverName;
     }
 
     /**

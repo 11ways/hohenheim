@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.runtime;
 
 import be.elevenways.hohenheim.instance.DeviceType;
 import be.elevenways.hohenheim.server.host.IncusPools;
+import be.elevenways.hohenheim.server.host.IncusStores;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusNetworkPolicy;
 import be.elevenways.protoblast.common.Blast;
@@ -70,10 +71,23 @@ final class IncusArchiveLane {
 
     long exportBackup(@NonNull InstanceSpec spec, @NonNull Path destination, long maxBytes,
                       boolean withSnapshots) throws IOException {
-        return exportThroughTemporary(spec.handle(),
+        return exportThroughTemporary(spec.handle(), rootUsage(spec.handle()),
             backupName -> this.incus.createBackup(spec.handle(), backupName, !withSnapshots),
             backupName -> this.incus.exportBackup(spec.handle(), backupName, destination, maxBytes),
             backupName -> this.incus.deleteBackup(spec.handle(), backupName));
+    }
+
+    /**
+     * @return what the daemon reads the instance's root disk to hold, the most its export writes into the backups
+     *         store; 0 when it reads none, judged then against the store's reserve alone
+     */
+    private long rootUsage(@NonNull String handle) throws IOException {
+        if (this.incus.instanceState(handle).get("disk") instanceof Map<?, ?> disks
+                && disks.get("root") instanceof Map<?, ?> root && root.get("usage") instanceof Number used) {
+            return used.longValue();
+        }
+        Blast.log("INCUS: no root disk usage read for", handle, "- its export is judged against the reserve alone");
+        return 0;
     }
 
     /**
@@ -99,7 +113,9 @@ final class IncusArchiveLane {
                     + " so a restore could not claim it on its host; give the volume a size");
             }
             Path file = directory.resolve("disk-" + (exported.size() + 1) + ".tar");
-            long size = exportThroughTemporary(volume,
+            Long used = this.incus.customVolumeUsedBytes(pool, volume);
+            long size = exportThroughTemporary(volume, used != null ? used
+                    : NativeSnapshotSupport.ExportedDisk.claimedBytes(sizeGb),
                 backupName -> this.incus.createVolumeBackup(pool, volume, backupName),
                 backupName -> this.incus.exportVolumeBackup(pool, volume, backupName, file, maxBytes),
                 backupName -> this.incus.deleteVolumeBackup(pool, volume, backupName));
@@ -152,25 +168,31 @@ final class IncusArchiveLane {
 
     /**
      * Create a daemon-side backup object, stream its export, and remove it whatever happened: the object is a
-     * TEMPORARY (the export tarball is the artifact), and leaving it behind would silently fill the pool.
+     * TEMPORARY (the export tarball is the artifact), and leaving it behind would silently fill the pool. The object
+     * is written into the backups store first, judged for room and held there ({@link IncusStores}).
      *
+     * @param bytes what the object holds at most, as the daemon measures its subject
      * @return the exported size in bytes
      */
-    private long exportThroughTemporary(@NonNull String subject, @NonNull BackupAction create,
+    private long exportThroughTemporary(@NonNull String subject, long bytes, @NonNull BackupAction create,
                                         @NonNull BackupStep<Long> export, @NonNull BackupAction delete)
             throws IOException {
-        String backupName = "hib-" + Now.millis();
-        create.run(backupName);
-        try {
-            return export.apply(backupName);
-        } finally {
+        String server = this.runtime.serverName();
+        return IncusStores.sharing(server, () -> {
+            IncusStores.requireExportRoom(server, this.incus, bytes, subject);
+            String backupName = "hib-" + Now.millis();
+            create.run(backupName);
             try {
-                delete.run(backupName);
-            } catch (IOException cleanupFailed) {
-                Blast.log("INCUS: could not remove temporary backup object", backupName,
-                    "of", subject, ":", cleanupFailed.getMessage());
+                return export.apply(backupName);
+            } finally {
+                try {
+                    delete.run(backupName);
+                } catch (IOException cleanupFailed) {
+                    Blast.log("INCUS: could not remove temporary backup object", backupName,
+                        "of", subject, ":", cleanupFailed.getMessage());
+                }
             }
-        }
+        });
     }
 
     @NonNull List<NativeSnapshotSupport.ImportedDevice> importBackup(@NonNull InstanceSpec spec,
@@ -253,6 +275,16 @@ final class IncusArchiveLane {
      */
     private void importWithDisks(@NonNull InstanceSpec spec, @NonNull Path archive, @NonNull Map<String, Path> disks,
                                  LandingSupport.@NonNull Made made) throws IOException {
+        // The archive is taken into the backups store first, which no move may start under.
+        IncusStores.sharing(this.runtime.serverName(), () -> {
+            importHeld(spec, archive, disks, made);
+            return null;
+        });
+    }
+
+    /** {@link #importWithDisks}, its server's stores held. */
+    private void importHeld(@NonNull InstanceSpec spec, @NonNull Path archive, @NonNull Map<String, Path> disks,
+                            LandingSupport.@NonNull Made made) throws IOException {
         // The pool and its room for the root disk and every data disk landing are judged before anything lands, as a
         // create's are.
         this.runtime.requirePlaceable(spec, disks.keySet());
@@ -577,6 +609,7 @@ final class IncusArchiveLane {
                 + " the workload is " + state + " and only a STOPPED workload captures a"
                 + " consistent filesystem. Stop it first.");
         }
-        return this.incus.publishImage(spec.handle(), alias, description);
+        return IncusStores.sharing(this.runtime.serverName(),
+            () -> this.incus.publishImage(spec.handle(), alias, description));
     }
 }

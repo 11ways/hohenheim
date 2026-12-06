@@ -9,7 +9,9 @@ import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
+import be.elevenways.hohenheim.server.host.IncusStores;
 import be.elevenways.hohenheim.server.incus.IncusClient;
+import be.elevenways.hohenheim.server.incus.IncusEndpoint;
 import be.elevenways.hohenheim.server.incus.IncusNetworkPolicy;
 import be.elevenways.hohenheim.server.instance.DeployFailure;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
@@ -66,8 +68,9 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * A machine imported from a file on its server, through the create's host verdict and the Incus driver over a fake
  * daemon: every broken or foreign file refused in words before the daemon hears of it, a Proxmox container backup
  * and a qcow2 disk uploaded as they are with their progress told, the transient image deleted after the create, a
- * made machine never read from its file again nor ever deleted by a deploy, and an import that fails or loses its
- * answer leaving no image, volume or instance the daemon did not finish.
+ * made machine never read from its file again nor ever deleted by a deploy, an import that fails or loses its
+ * answer leaving no image, volume or instance the daemon did not finish, and the images store it stages in judged
+ * for room and given a volume of its own through server_set.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -136,8 +139,10 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
             }
             assertThat(createRefusal(hostId, VmKind.ID.toString(), disk.toString(), 4))
                 .as("step 1: a disk bigger than the declared root disk").isEqualTo("import_disk_larger_than_root");
+            daemon.poolUsedBytes = GIB;
             assertThat(createRefusal(hostId, VmKind.ID.toString(), poolSized.toString(), null))
                 .as("step 1: a disk the server's pool has no room for").isEqualTo("import_no_room");
+            daemon.poolUsedBytes = 0;
             assertThat(createRefusal(hostId, SystemContainerKind.ID.toString(), bigBackup.toString(), null))
                 .as("step 1: a backup whose stated root and backed-up mount point outgrow the pool")
                 .isEqualTo("import_no_room");
@@ -195,13 +200,16 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
                 .containsEntry("security.csm", "true").containsEntry("security.secureboot", "false");
             assertThat(daemon.importedImages).as("step 4: its image deleted too").isEmpty();
 
-            // 5. A disk the pool has no room for is refused by the driver too, before anything is uploaded.
+            // 5. A disk the pool has no room for is refused by the driver too, before anything is uploaded: the 8 GB
+            //    disk on a pool of 8 GB with 1 GB used.
             daemon.poolTotalBytes = 8 * GIB;
+            daemon.poolUsedBytes = GIB;
             Throwable full = catchThrowable(() -> vms.create(spec("imp-huge", disk, 9003).build()));
             assertThat(keyOf(full)).as("step 5: no room in the pool").isEqualTo("import_no_room");
             assertThat(daemon.imageUploads).as("step 5: nothing uploaded").isEqualTo(2);
             assertThat(daemon.instances).as("step 5: nothing made").doesNotContainKey("imp-huge");
             daemon.poolTotalBytes = 100 * GIB;
+            daemon.poolUsedBytes = 0;
 
             // 6. A create that cannot unpack the file, or runs out of room in the pool unpacking it (the daemon's
             //    words recorded on Incus 7.3), leaves no image, volume or instance, and says which in words.
@@ -447,6 +455,167 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
                         + " setting.");
             assertThat(daemon.imageUploads).as("step 12: nothing uploaded").isEqualTo(uploadsBefore);
             assertThat(daemon.instances).as("step 12: nothing made").hasSize(instancesBefore);
+
+            // 13. The images store the file stages in has room for twice the file and a reserve, else the import is
+            //     refused naming the store; an operator gives it a volume through server_set, which is refused in
+            //     words while it cannot be made safely, judged again when it is resized, said with its repair when
+            //     the daemon stops half-way, and given back only where the images fit; an upload that still fills
+            //     the store is said as such. The installer spells the same volume names and size rule.
+            Map<String, String> read = McpCalls.readLines(HostModel.MODEL_ID, hostId, operator);
+            assertThat(read.get(IncusStores.Kind.IMAGES.argument())).as("step 13: no volume yet, said in the read")
+                .startsWith("Incus keeps its images and imported machines on the server's own filesystem");
+            String images = IncusStores.Kind.IMAGES.argument();
+            assertThat(admin.call("server_set", Map.of("code", hostCode, images, "default-pool")).text())
+                .as("step 13: no size").contains(images + " takes a pool of server '" + host + "'")
+                .doesNotContain("default:");
+            assertThat(admin.call("server_set", Map.of("code", hostCode, images, "default-pool:1")).text())
+                .as("step 13: smaller than what the store holds and its reserve").contains("ask at least 2 GB");
+            daemon.runningTasks.add("Downloading image");
+            assertThat(admin.call("server_set", Map.of("code", hostCode, images, "default-pool:20")).text())
+                .as("step 13: refused while the daemon runs a task")
+                .contains("is running Downloading image now");
+            daemon.runningTasks.clear();
+            String busy = IncusStores.sharing(host, () -> admin.call("server_set", Map.of("code", hostCode,
+                images, "default-pool:20")).text());
+            assertThat(busy).as("step 13: refused while an import, a create from an image or a backup holds them")
+                .contains("An import, a create from an image or a backup runs on server '" + host + "' now");
+            McpHttpSession.Answer withName = admin.call("server_set", Map.of("code", hostCode, "name", host + "-x",
+                images, "default-pool:1"));
+            assertThat(withName.text()).as("step 13: a refused store refuses the whole call")
+                .contains("ask at least");
+            assertThat(String.valueOf((Object) Models.get(HostModel.class).findById(hostId).get(HostModel.NAME)))
+                .as("step 13: the call's other settings were not written").isEqualTo(host);
+            assertThat(daemon.customVolumes).as("step 13: nothing made while refused")
+                .doesNotContainKey(IncusStores.Kind.IMAGES.volume());
+            //     A move the daemon stops half-way (its store a link into the volume, its files in images.temp) is
+            //     said with its repair, and refused again unchanged until root repaired it.
+            Path daemonFolder = Path.of(IncusEndpoint.of(Models.get(HostModel.class).findById(hostId))
+                .daemonDirectory());
+            Path store = daemonFolder.resolve("images");
+            Path temp = daemonFolder.resolve("images.temp");
+            Files.createDirectories(store);
+            daemon.failNextStoreMove = () -> {
+                try {
+                    Files.move(store, temp);
+                    Files.createSymbolicLink(store, daemonFolder.resolve("storage-pools"));
+                } catch (IOException unmade) {
+                    throw new IllegalStateException(unmade);
+                }
+            };
+            String half = admin.call("server_set", Map.of("code", hostCode, images, "default-pool:20")).text();
+            assertThat(half).as("step 13: the half-way move said with its repair, the daemon's words left out")
+                .contains("Server '" + host + "' stopped half-way moving its images and imported machines: " + store
+                    + " is a link into " + daemonFolder.resolve("storage-pools") + " and the files are in " + temp)
+                .contains("As root on the server: remove the link " + store + ", rename " + temp + " to " + store)
+                .doesNotContain("rsync");
+            assertThat(admin.call("server_set", Map.of("code", hostCode, images, "default-pool:20")).text())
+                .as("step 13: asked again unrepaired, refused the same way").contains("stopped half-way");
+            assertThat(daemon.serverConfig).as("step 13: nothing named").doesNotContainKey("storage.images_volume");
+            Files.delete(store);
+            Files.move(temp, store);
+            McpHttpSession.Answer given = admin.call("server_set", Map.of("code", hostCode, images,
+                "default-pool:20"));
+            assertThat(given.error()).as("step 13: repaired, given the volume the failed move made: " + given.text())
+                .isFalse();
+            assertThat(daemon.customVolumes.get("hohenheim-images")).as("step 13: the volume, sized")
+                .containsEntry("config", Map.of("size", "20GiB"));
+            assertThat(daemon.serverConfig).as("step 13: the daemon names it")
+                .containsEntry("storage.images_volume", "default-pool/hohenheim-images");
+            Files.delete(store);
+            Files.createSymbolicLink(store, daemonFolder.resolve("storage-pools"));
+            assertThat(McpCalls.readLines(HostModel.MODEL_ID, hostId, operator).get(images))
+                .as("step 13: the read says the volume and its room")
+                .isEqualTo("Incus keeps its images and imported machines on volume default-pool/hohenheim-images;"
+                    + " 20 GB free of 20 GB");
+            //     A resize is judged as a move is: never under what it holds and its reserve, never past its pool.
+            daemon.volumeUsedBytes.put("default-pool/hohenheim-images", 5 * GIB);
+            assertThat(admin.call("server_set", Map.of("code", hostCode, images, "default-pool:6")).text())
+                .as("step 13: resized under its content and reserve").contains("ask at least 7 GB");
+            assertThat(admin.call("server_set", Map.of("code", hostCode, images, "default-pool:200")).text())
+                .as("step 13: resized past its pool").contains("Storage pool default-pool on server '" + host
+                    + "' has 100 GB free, less than the 195 GB the volume asked may grow by there");
+            assertThat(daemon.customVolumes.get("hohenheim-images")).as("step 13: still its size")
+                .containsEntry("config", Map.of("size", "20GiB"));
+            Path third = vzdump(area.resolve("third.tar.gz"), "./etc/vzdump/pct.conf", "arch: amd64\n");
+            daemon.volumeUsedBytes.put("default-pool/hohenheim-images", 19 * GIB);
+            Microcopy noStore = InstancePlacement.createRefusalOn(hostId, InstanceKinds.getHandler(
+                SystemContainerKind.ID.toString()), null, Map.<String, Object>of("image", third.toString(),
+                ImageOrigin.SETTING, ImageOrigin.IMPORTED.key()), false);
+            assertThat(noStore == null ? null : operator.text(noStore))
+                .as("step 13: the store's room refuses the import, naming the store and the way out")
+                .startsWith("The image store of server '" + host + "' is volume hohenheim-images on storage pool"
+                    + " default-pool")
+                .contains(", with 1 GB free;")
+                .contains("Give the server an images volume on a pool with room (incus_images_volume=<pool>:<GB>");
+            daemon.volumeUsedBytes.put("default-pool/hohenheim-images", 0L);
+            daemon.fillStoreOnNextUpload = true;
+            Throwable filledStore = catchThrowable(() -> containers.create(spec("imp-store", third, 9010).build()));
+            assertThat(DeployFailure.of(filledStore)).as("step 13: a store that fills up is said as such")
+                .isEqualTo(DeployFailure.IMPORT_STORE_FULL);
+            assertThat(operator.text(DeployFailure.reasonOf(filledStore))).as("step 13: naming the store")
+                .startsWith("the image store of the server (volume hohenheim-images on storage pool default-pool")
+                .contains("filled up while it took in the imported file, before any pool was touched. No image of"
+                    + " it was left on the server, which Hohenheim checked.");
+            assertThat(daemon.instances).as("step 13: no instance left").doesNotContainKey("imp-store");
+            assertThat(daemon.importedImages).as("step 13: no image left").isEmpty();
+            //     Given back only where the images and the reserve fit; the volume goes once it reads empty.
+            daemon.volumeUsedBytes.put("default-pool/hohenheim-images", 1L << 50);
+            assertThat(admin.call("server_set", Map.of("code", hostCode, images, "")).text())
+                .as("step 13: no room where the images go back").contains("where its images and imported machines"
+                    + " would go back")
+                .contains("so they stay on volume default-pool/hohenheim-images");
+            assertThat(daemon.serverConfig).as("step 13: still named")
+                .containsEntry("storage.images_volume", "default-pool/hohenheim-images");
+            daemon.volumeUsedBytes.put("default-pool/hohenheim-images", 0L);
+            daemon.busyStoreUnsets = 1;
+            daemon.staleUsedReads = 3;
+            daemon.staleUsedBytes = 64L << 20;
+            McpHttpSession.Answer back = admin.call("server_set", Map.of("code", hostCode, images, ""));
+            assertThat(back.error()).as("step 13: given back: " + back.text()).isFalse();
+            assertThat(daemon.serverConfig).as("step 13: the second unset ended what the first could not")
+                .doesNotContainKey("storage.images_volume");
+            assertThat(daemon.customVolumes).as("step 13: its volume removed once it read empty").isEmpty();
+            Files.delete(store);
+            Files.createDirectories(store);
+            //     The backups store moves only while the daemon keeps no backup, which Hohenheim cannot measure.
+            String backups = IncusStores.Kind.BACKUPS.argument();
+            daemon.instances.put("imp-kept", new LinkedHashMap<>(Map.of("name", "imp-kept", "type", "container",
+                "backups", List.of(Map.of("name", "hib-1")))));
+            assertThat(admin.call("server_set", Map.of("code", hostCode, backups, "default-pool:5")).text())
+                .as("step 13: a kept backup refuses the backups store's move")
+                .contains("keeps 1 backups in its backups store now (imp-kept/hib-1)");
+            daemon.instances.remove("imp-kept");
+            assertThat(daemon.customVolumes).as("step 13: no backups volume made").isEmpty();
+
+            // 14. Room is judged per filesystem: a store folder on the filesystem of the import's pool counts the
+            //     file and its reserve against that pool once more; one on another filesystem does not. The pool's
+            //     folder is made a link to another filesystem to show the second.
+            daemon.poolTotalBytes = 100 * GIB;
+            daemon.poolUsedBytes = 91 * GIB;
+            assertThat(createRefusal(hostId, VmKind.ID.toString(), disk.toString(), null))
+                .as("step 14: a store on the pool's filesystem, 9 GB free for an 8 GB disk, the file and a reserve")
+                .isEqualTo("import_no_room");
+            Path elsewhere = Files.createTempDirectory(Path.of("/dev/shm"), "imp-pool");
+            Files.createDirectories(daemonFolder.resolve("storage-pools"));
+            Path poolFolder = Files.createSymbolicLink(daemonFolder.resolve("storage-pools/default-pool"), elsewhere);
+            try {
+                assertThat(createRefusal(hostId, VmKind.ID.toString(), disk.toString(), null))
+                    .as("step 14: a store on another filesystem than the pool's, the same 9 GB").isNull();
+            } finally {
+                Files.delete(poolFolder);
+                Files.delete(elsewhere);
+                daemon.poolUsedBytes = 0;
+            }
+            String installer = Files.readString(HostFixtures.INSTALLER);
+            assertThat(List.of(IncusStores.Kind.IMAGES.volume(), IncusStores.Kind.BACKUPS.volume(),
+                IncusStores.Kind.IMAGES.key(), IncusStores.Kind.BACKUPS.key()))
+                .as("step 13: the installer's volume names and keys")
+                .containsExactly("hohenheim-images", "hohenheim-backups", "storage.images_volume",
+                    "storage.backups_volume");
+            assertThat(installer).as("step 13: the installer spells the same rule").contains(
+                "for images_kind in images backups", "images_key=\"storage.${images_kind}_volume\"",
+                "images_volume=\"hohenheim-$images_kind\"", "\"size=${INCUS_IMAGES_GB}GiB\"",
+                "''|0*|*[!0-9]*) fail \"--incus-images-volume takes whole gigabytes");
         } finally {
             socket.close();
             apps.forEach(app -> HardDeletes.byId(Models.get(InstanceModel.class), app));

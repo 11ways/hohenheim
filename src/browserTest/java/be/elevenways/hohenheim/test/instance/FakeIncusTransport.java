@@ -67,8 +67,42 @@ public final class FakeIncusTransport implements IncusTransport {
     /** What GET /state answers for every instance; the resize gate reads this. */
     public String instanceStatus = "Stopped";
 
-    /** The default pool's total size; a restore's capacity probe reads it (the pool reports nothing used). */
+    /** The default pool's total size; a restore's capacity probe reads it. */
     volatile long poolTotalBytes = 100L * 1024 * 1024 * 1024;
+
+    /** What is used of the default pool. */
+    public volatile long poolUsedBytes = 0L;
+
+    /** The daemon's own configuration ({@code GET /1.0}'s config), written by {@code PATCH /1.0}. */
+    public final Map<String, Object> serverConfig = new LinkedHashMap<>();
+
+    /**
+     * How many unsets of a store volume the daemon refuses as Incus 7.3 does once their files moved back ("Failed to
+     * umount storage volume ...: In use", measured on daystrom 2026-12-06), keeping the key.
+     */
+    public volatile int busyStoreUnsets;
+
+    /** What each custom volume holds, by "pool/volume", as its {@code /state} reports it. */
+    public final Map<String, Long> volumeUsedBytes = new LinkedHashMap<>();
+
+    /** The descriptions of the background tasks the daemon runs now (class task in {@code /1.0/operations}). */
+    public final List<String> runningTasks = new ArrayList<>();
+
+    /** Makes the next composed upload fail as Incus 7.3 fails one whose store filled (recorded on daystrom). */
+    public volatile boolean fillStoreOnNextUpload;
+
+    /**
+     * Runs, then fails, the next move of a store into a volume as Incus 7.3 fails one into a volume too small
+     * (rsync's "Disk quota exceeded", measured on daystrom 2026-12-07), the key left unset; the hook leaves the store
+     * as the daemon did.
+     */
+    public volatile Runnable failNextStoreMove;
+
+    /** How many reads of a volume's {@code /state} still answer {@link #staleUsedBytes}, as btrfs's late quota does. */
+    public volatile int staleUsedReads;
+
+    /** What a volume's stale {@code /state} answers. */
+    public volatile long staleUsedBytes;
 
     /** Each instance's guest interfaces by handle, the {@code network} its GET /state reports beside the status. */
     public final Map<String, Map<String, Object>> instanceNetworks = new LinkedHashMap<>();
@@ -311,10 +345,25 @@ public final class FakeIncusTransport implements IncusTransport {
                 // A roomy default pool: a restore's capacity probe reads it before anything is created.
                 return sync(SECOND_POOL.equals(pool)
                     ? Map.of("space", Map.of("total", this.secondPoolTotalBytes, "used", this.secondPoolUsedBytes))
-                    : Map.of("space", Map.of("total", this.poolTotalBytes, "used", 0L)));
+                    : Map.of("space", Map.of("total", this.poolTotalBytes, "used", this.poolUsedBytes)));
             }
             if ("GET".equals(method) && below.equals("/volumes/custom")) {
                 return sync(List.copyOf(volumes.values()));
+            }
+            if ("GET".equals(method) && below.startsWith("/volumes/custom/") && below.endsWith("/backups")) {
+                return sync(List.of());
+            }
+            if ("GET".equals(method) && below.startsWith("/volumes/custom/") && below.endsWith("/state")) {
+                String name = below.substring("/volumes/custom/".length(), below.length() - "/state".length());
+                if (!volumes.containsKey(name)) {
+                    return notFound("Storage volume not found");
+                }
+                long used = this.volumeUsedBytes.getOrDefault(pool + "/" + name, 0L);
+                if (this.staleUsedReads > 0) {
+                    this.staleUsedReads--;
+                    used = this.staleUsedBytes;
+                }
+                return sync(Map.of("usage", Map.of("used", used, "total", 0L)));
             }
             if (below.startsWith("/volumes/custom/")) {
                 String name = below.substring("/volumes/custom/".length());
@@ -378,8 +427,12 @@ public final class FakeIncusTransport implements IncusTransport {
         }
         if ("GET".equals(method) && path.equals("/1.0/operations")) {
             List<Map<String, Object>> running = new ArrayList<>();
-            this.creating.forEach(name -> running.add(Map.of("description", "Creating instance", "status", "Running",
-                "resources", Map.of("instances", List.of("/1.0/instances/" + name)))));
+            this.creating.forEach(name -> running.add(Map.of("class", "task", "description", "Creating instance",
+                "status", "Running", "resources", Map.of("instances", List.of("/1.0/instances/" + name)))));
+            this.runningTasks.forEach(task -> running.add(Map.of("class", "task", "description", task,
+                "status", "Running", "resources", Map.of())));
+            running.add(Map.of("class", "websocket", "description", "Executing command", "status", "Running",
+                "resources", Map.of()));
             return sync(Map.of("running", running));
         }
         if ("GET".equals(method) && path.equals("/1.0/instances")) {
@@ -534,7 +587,33 @@ public final class FakeIncusTransport implements IncusTransport {
             return sync(operationResult);
         }
         if ("GET".equals(method) && path.equals("/1.0")) {
-            return sync(Map.of("api_version", "1.0", "environment", Map.of("architectures", List.of("x86_64"))));
+            return sync(Map.of("api_version", "1.0", "environment", Map.of("architectures", List.of("x86_64")),
+                "config", new LinkedHashMap<>(this.serverConfig)));
+        }
+        if ("PATCH".equals(method) && path.equals("/1.0")) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> config = (Map<String, Object>) parse(jsonBody).get("config");
+            for (Map.Entry<String, Object> entry : config.entrySet()) {
+                String value = String.valueOf(entry.getValue());
+                if (value.isEmpty() && this.busyStoreUnsets > 0 && this.serverConfig.containsKey(entry.getKey())) {
+                    this.busyStoreUnsets--;
+                    return error(500, "Failed to umount storage volume \"" + this.serverConfig.get(entry.getKey())
+                        + "\": In use");
+                }
+                if (!value.isEmpty() && this.failNextStoreMove != null) {
+                    Runnable half = this.failNextStoreMove;
+                    this.failNextStoreMove = null;
+                    half.run();
+                    return error(500, "Failed to move data over to directory \"" + value + "\": Failed to run:"
+                        + " rsync: [receiver] write failed: Disk quota exceeded (122)");
+                }
+                if (value.isEmpty()) {
+                    this.serverConfig.remove(entry.getKey());
+                } else {
+                    this.serverConfig.put(entry.getKey(), value);
+                }
+            }
+            return sync(Map.of());
         }
         if ("GET".equals(method) && path.equals("/1.0/resources") && this.resources != null) {
             return sync(this.resources);
@@ -716,6 +795,12 @@ public final class FakeIncusTransport implements IncusTransport {
         if (this.dropNextUploadAnswer) {
             this.dropNextUploadAnswer = false;
             throw new IOException("the daemon's answer to the upload never came");
+        }
+        if (this.fillStoreOnNextUpload) {
+            this.fillStoreOnNextUpload = false;
+            this.importedImages.remove(fingerprint);
+            return failedAsync("write /var/lib/incus/images/incus_build_1834321963/incus_tar_986844189: disk quota"
+                + " exceeded");
         }
         Http11.Raw answer = async();
         this.operationMetadata.put("/1.0/operations/op-" + this.operationCounter, Map.of("fingerprint", fingerprint));
