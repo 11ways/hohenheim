@@ -31,6 +31,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -76,6 +77,11 @@ import java.util.concurrent.TimeoutException;
  * server. A renewal that fails while the ticket is still valid keeps it, so a KDC away takes the folder away only once
  * its ticket really ends. A number of a user who logs in on the server is refused unless the folder says
  * host_user_tickets (that user's own cache is then Hohenheim's).
+ *
+ * AIDEV-NOTE: an NFS machine by name at an address (REMOTE_IP; Kumulus's NAS, which public DNS answers with the
+ * office's outside address): the mount keeps the name, which is what nfs/<name> and rpc.gssd carry, and the server's
+ * helper names it at that address in a block of /etc/hosts of its own while the folder is mounted, because rpc.gssd's
+ * machine credential and mount.nfs look the name up whatever avoid-dns says (measured on daystrom 2026-12-06).
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -188,8 +194,9 @@ public final class RemoteFolders {
     /**
      * Checks a folder on another machine being made, before its save: a known kind, its machine and folder there, a
      * version the kind offers and, for a kind that signs in, its account and password; what it has not (an area, a size
-     * limit, a group, an account for a kind that does not sign in) is cleared. The strict shape of every value is the
-     * helper's, which the mount in the same save asks.
+     * limit, a group, an account for a kind that does not sign in, an address for a kind that takes none) is cleared.
+     * Its options are taken as an fstab line gives them (settleOptions). The strict shape of every value is the
+     * helper's, which the mount after the save asks.
      *
      * @throws Violations naming the field
      */
@@ -202,6 +209,11 @@ public final class RemoteFolders {
         Violations missing = new Violations();
         requireText(row, SharedFolderModel.REMOTE_ADDRESS, "shared_folder_remote_address_required", missing);
         requireText(row, SharedFolderModel.REMOTE_PATH, "shared_folder_remote_path_required", missing);
+        settleOptions(row, kind, missing);
+        String address = row.get(SharedFolderModel.REMOTE_IP);
+        // A kind that takes no address has none: the form and tool refuse one in words (its showWhen), as the account.
+        row.set(SharedFolderModel.REMOTE_IP, address == null || address.isBlank() || !kind.takesAddress() ? null
+            : address.trim());
         if (kind.signsIn()) {
             requireText(row, SharedFolderModel.REMOTE_ACCOUNT, "shared_folder_remote_account_required", missing);
             requireText(row, SharedFolderModel.REMOTE_PASSWORD, "shared_folder_remote_password_required", missing);
@@ -231,6 +243,58 @@ public final class RemoteFolders {
         row.set(SharedFolderModel.QUOTA_BYTES, null);
         row.set(SharedFolderModel.GROUP_ID, null);
         row.set(SharedFolderModel.AWAY_SINCE, null);
+    }
+
+    /**
+     * Takes a folder's options as an fstab line gives them (Kumulus's
+     * {@code sec=krb5p,rsize=1048576,wsize=1048576,noatime,hard,vers=4.1}): {@code vers=} becomes its version and, for
+     * a kind that takes an address, {@code addr=} its address, each refused where the folder names another beside it,
+     * and {@code hard}, which every mount is, is dropped; the rest stays for the helper to judge. A {@code sec=},
+     * {@code vers=} or {@code addr=} given twice, or naming nothing, is refused.
+     */
+    private static void settleOptions(@NonNull Row row, @NonNull RemoteFolderKind kind, @NonNull Violations missing) {
+        String options = row.get(SharedFolderModel.REMOTE_OPTIONS);
+        if (options == null || options.isBlank()) {
+            row.set(SharedFolderModel.REMOTE_OPTIONS, null);
+            return;
+        }
+        List<String> kept = new ArrayList<>();
+        Set<String> once = new HashSet<>();
+        for (String given : options.split(",")) {
+            String option = given.trim();
+            if (option.isEmpty() || option.equals("hard")) {
+                continue;
+            }
+            int equals = option.indexOf('=');
+            String key = equals < 0 ? option : option.substring(0, equals);
+            String value = equals < 0 ? "" : option.substring(equals + 1).trim();
+            if (key.equals("sec") || key.equals("vers") || key.equals("addr")) {
+                if (value.isEmpty()) {
+                    missing.addAll(Violations.ofField(SharedFolderModel.REMOTE_OPTIONS.getName(), options,
+                        HohenheimMicrocopy.VIOLATIONS.of("shared_folder_remote_option_empty").withArg("option", option)));
+                    continue;
+                }
+                if (!once.add(key)) {
+                    missing.addAll(Violations.ofField(SharedFolderModel.REMOTE_OPTIONS.getName(), options,
+                        HohenheimMicrocopy.VIOLATIONS.of("shared_folder_remote_option_again").withArg("option", key)));
+                    continue;
+                }
+            }
+            StringField moved = key.equals("vers") ? SharedFolderModel.REMOTE_VERSION
+                : key.equals("addr") && kind.takesAddress() ? SharedFolderModel.REMOTE_IP : null;
+            if (moved == null) {
+                kept.add(option);
+                continue;
+            }
+            String stated = row.get(moved);
+            if (stated != null && !stated.isBlank() && !stated.trim().equals(value)) {
+                missing.addAll(Violations.ofField(SharedFolderModel.REMOTE_OPTIONS.getName(), options,
+                    HohenheimMicrocopy.VIOLATIONS.of("shared_folder_remote_option_twice").withArg("option", option)
+                        .withArg("value", stated.trim())));
+            }
+            row.set(moved, value);
+        }
+        row.set(SharedFolderModel.REMOTE_OPTIONS, kept.isEmpty() ? null : String.join(",", kept));
     }
 
     /**
@@ -304,7 +368,7 @@ public final class RemoteFolders {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("shared_folder_remote_kind_unknown"));
         }
         return kind.mountArguments(String.valueOf((Object) folder.get(SharedFolderModel.REMOTE_ADDRESS)),
-            String.valueOf((Object) folder.get(SharedFolderModel.REMOTE_PATH)),
+            folder.get(SharedFolderModel.REMOTE_IP), String.valueOf((Object) folder.get(SharedFolderModel.REMOTE_PATH)),
             folder.get(SharedFolderModel.REMOTE_VERSION), folder.get(SharedFolderModel.REMOTE_OPTIONS),
             folder.get(SharedFolderModel.REMOTE_ACCOUNT));
     }
@@ -592,9 +656,10 @@ public final class RemoteFolders {
 
     /**
      * Looks at one folder: reads it on its server; one not known is stored so and left as it was (no mount, no
-     * judgement); one not mounted while its machine answers is mounted; a Kerberos one there has its ticket kept. It is
-     * then marked away at once, or back only once {@link #THERE_RUNS} looks in a row found it there, when the apps whose
-     * start it refused meanwhile start again.
+     * judgement); one not mounted whose last mount was refused is unmounted first, so nothing that mount left on the
+     * server (its mount point, its name's line) outlives it; one not mounted while its machine answers is mounted; a
+     * Kerberos one there has its ticket kept. It is then marked away at once, or back only once {@link #THERE_RUNS}
+     * looks in a row found it there, when the apps whose start it refused meanwhile start again.
      */
     private static void look(@NonNull Row folder, @NonNull Row server) {
         int folderId = folder.get(SharedFolderModel.ID);
@@ -603,6 +668,14 @@ public final class RemoteFolders {
         if (!facts.known()) {
             store(folderId, facts, refusal, null);
             return;
+        }
+        if (!facts.mounted() && !facts.other() && refusal != null) {
+            try {
+                RemoteMounts.forHost(server).unmount(nameOf(folder));
+            } catch (RuntimeException refused) {
+                Blast.log("SHARED FOLDER: what the refused mount of", sourceOf(folder), "left on",
+                    server.get(HostModel.NAME), "was not taken away -", HohenheimViolations.reasonOf(refused));
+            }
         }
         if (!facts.mounted() && !facts.other() && facts.answers()) {
             try {

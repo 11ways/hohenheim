@@ -445,7 +445,8 @@ public final class SharedFolders {
         if (stored != null) {
             for (Field<?, ?> fixed : List.<Field<?, ?>>of(SharedFolderModel.SERVER_ID, SharedFolderModel.NAME,
                     SharedFolderModel.AREA_ID, SharedFolderModel.GROUP_ID, SharedFolderModel.REMOTE_KIND,
-                    SharedFolderModel.REMOTE_ADDRESS, SharedFolderModel.REMOTE_PATH, SharedFolderModel.REMOTE_VERSION,
+                    SharedFolderModel.REMOTE_ADDRESS, SharedFolderModel.REMOTE_IP, SharedFolderModel.REMOTE_PATH,
+                    SharedFolderModel.REMOTE_VERSION,
                     SharedFolderModel.REMOTE_OPTIONS, SharedFolderModel.REMOTE_ACCOUNT,
                     SharedFolderModel.REMOTE_PRINCIPAL, SharedFolderModel.REMOTE_UID,
                     SharedFolderModel.HOST_USER_TICKETS)) {

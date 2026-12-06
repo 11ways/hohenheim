@@ -403,7 +403,7 @@ table migration:be.elevenways.hohenheim@2026_12_04_000003
   op add_column:instances:restore_settled|string|null=true|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null
   op add_column:instances:restore_way_back|string|null=true|uniq=false|pk=false|auto=false|def=none|len=1024|prec=null,null
 table migration:be.elevenways.hohenheim@2026_12_04_000004
-  checksum 1088e57440aa844caa52d66042bbedbcc5e4c348de21e9c9baf19b5f0c522bd6
+  checksum 8666becdc658efcf90cd88956655b77ec5d5ee2b9db075ffe904182cff21ec0f
   class be.elevenways.hohenheim.migration.M023_KeptDatabases
   name kept_databases
   op add_column:disk_pool_parts:array_uuid|string|null=true|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null
@@ -455,6 +455,7 @@ table migration:be.elevenways.hohenheim@2026_12_04_000004
   op add_column:shared_folders:ledger_refusal|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:shared_folders:remote_account|string|null=true|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null
   op add_column:shared_folders:remote_address|string|null=true|uniq=false|pk=false|auto=false|def=none|len=253|prec=null,null
+  op add_column:shared_folders:remote_ip|string|null=true|uniq=false|pk=false|auto=false|def=none|len=45|prec=null,null
   op add_column:shared_folders:remote_keytab|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:shared_folders:remote_kind|string|null=true|uniq=false|pk=false|auto=false|def=none|len=16|prec=null,null
   op add_column:shared_folders:remote_options|string|null=true|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null

@@ -1966,7 +1966,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=24
+HELPER_VERSION=25
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -2054,6 +2054,17 @@ KERBEROS_GSSD=/etc/systemd/system/rpc-gssd.service.d/hohenheim.conf
 KERBEROS_NFS_CONF=/etc/nfs.conf.d/hohenheim-gssd.conf
 # The most base64 a keytab may come as on stdin (64 KiB); a longer one is refused, never cut.
 KERBEROS_KEYTAB_MAX=65536
+# The machine's own name list, which holds a block of the helper's own (between HOSTS_BEGIN and HOSTS_END): one line
+# per folder of another machine given by name at an address (an nfs folder's addr= option), "<address> <name> # sf<n>",
+# written by its mount and taken away by its unmount, so neither DNS nor a hand-written line is ever needed for it.
+# AIDEV-NOTE: the name must resolve on this machine, an address beside it is not enough (measured on daystrom
+# 2026-12-06, Debian 13, nfs-utils 2.8.3): mount.nfs looks the source's name up and replaces any addr= with what it
+# found, and rpc.gssd's machine credential, which a krb5* mount's own lookups as root need, calls getaddrinfo on the
+# server's name whatever avoid-dns says ("getaddrinfo(nas) failed", the mount then "Couldn't follow remote path").
+# With the line, the name is what the NFS client and rpc.gssd carry, so the principal stays nfs/<name>.
+HOSTS_FILE=/etc/hosts
+HOSTS_BEGIN='# hohenheim: shared folders of other machines by name at an address (its helper writes this block)'
+HOSTS_END='# hohenheim: end of the shared folders of other machines'
 
 # Sets REMOTE_POINT to the mount point of the shared folder of another machine named $1: sf, then its record's number.
 remote_point() {
@@ -2114,22 +2125,185 @@ kerberos_keytab_in() {
         || refuse "the keytab is longer than $KERBEROS_KEYTAB_MAX characters of base64; $1"
 }
 
-# Sets REMOTE_KIND, REMOTE_SOURCE, REMOTE_HOST, REMOTE_PORT, REMOTE_TYPE, REMOTE_ACCOUNT and REMOTE_OPTIONS from a
-# folder of another machine: kind $1 (nfs or smb), the machine $2 (a host name, an IPv4 address or a bracketed IPv6
-# one), its folder $3, the version $4, the options $5 ('-' for none, else a comma list of the kind's allowed set) and,
-# for smb only, the account $6. nfs: a plain absolute path, by address (sec=sys), version 3, 4, 4.0, 4.1 or 4.2,
-# options noatime, nconnect=1..16, rsize=N and wsize=N (N 1024..1048576). smb: a share and folders in it (archive or
-# archive/films), always encrypted (seal), version 3, 3.0, 3.02 or 3.1.1, options noatime, uid=N, gid=N, file_mode=0NNN
-# and dir_mode=0NNN, which choose who owns the files as this machine shows them (the other machine stores what the
-# account writes as the account). Every mount is hard (an app's reads and writes wait while the machine is away),
-# nosuid and nodev; no other option is ever passed. The options are split with globbing off (the helper's own set -f,
-# never turned back on), so no file name of the working folder ever stands in for one.
+# Whether $1 is an address a folder's machine may be reached at: an IPv4 dotted quad, or an IPv6 address of eight
+# groups (fewer around one ::, an IPv4 tail counting two); never unspecified, "this network" (0.x), loopback (127.x,
+# ::1) or loopback mapped into IPv6 (::ffff:127.x).
+remote_address_valid() {
+    local a="$1" octet='(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])' head="" rest="" tail fill i IFS=$' \t\n'
+    local -a left=() right=() groups=() quad=()
+    if [[ "$a" =~ ^($octet\.){3}$octet$ ]]; then
+        case "$a" in 0.*|127.*) return 1 ;; esac
+        return 0
+    fi
+    [[ "$a" =~ ^[0-9A-Fa-f:.]{2,45}$ ]] && [[ "$a" == *:* ]] && [[ "$a" != *:::* ]] || return 1
+    if [[ "$a" == *.* ]]; then
+        tail="${a##*:}"
+        [[ "$tail" =~ ^($octet\.){3}$octet$ ]] || return 1
+        IFS=. read -r -a quad <<< "$tail"
+        a="${a%:*}:$(printf '%x:%x' $(( quad[0] * 256 + quad[1] )) $(( quad[2] * 256 + quad[3] )))"
+    fi
+    if [[ "$a" == *::* ]]; then
+        head="${a%%::*}"
+        rest="${a#*::}"
+        [[ "$rest" != *::* ]] && [[ "$head" != :* ]] && [[ "$rest" != *: ]] || return 1
+        [ -z "$head" ] || IFS=: read -r -a left <<< "$head"
+        [ -z "$rest" ] || IFS=: read -r -a right <<< "$rest"
+        fill=$(( 8 - ${#left[@]} - ${#right[@]} ))
+        [ "$fill" -ge 1 ] || return 1
+    else
+        [[ "$a" != :* ]] && [[ "$a" != *: ]] || return 1
+        IFS=: read -r -a left <<< "$a"
+        fill=0
+    fi
+    groups=(${left[@]+"${left[@]}"})
+    for (( i = 0; i < fill; i++ )); do groups+=(0); done
+    groups+=(${right[@]+"${right[@]}"})
+    [ "${#groups[@]}" -eq 8 ] || return 1
+    for i in "${groups[@]}"; do
+        [[ "$i" =~ ^[0-9A-Fa-f]{1,4}$ ]] || return 1
+    done
+    for i in 0 1 2 3 4; do
+        [ $(( 16#${groups[i]} )) -eq 0 ] || return 0
+    done
+    case "$(( 16#${groups[5]} )):$(( 16#${groups[6]} )):$(( 16#${groups[7]} ))" in
+        0:0:0|0:0:1) return 1 ;;
+    esac
+    [ $(( 16#${groups[5]} )) -ne 65535 ] || [ $(( 16#${groups[6]} >> 8 )) -ne 127 ] || return 1
+    return 0
+}
+
+# Checks, puts or takes away folder $2's line in the helper's block of HOSTS_FILE, under the block's own lock, the
+# check and the change in one pass ($1): check refuses as put would and writes nothing; put makes the folder's line
+# "REMOTE_ADDR REMOTE_HOST # $2"; take takes it away, and the block with its last line. Written beside (owner and mode
+# kept) and renamed into place; the file beside is removed whatever ends the helper (remote_mount_cleanup). Refused in
+# words, changing nothing: a name of this machine itself (localhost, its own short or full name, any name the file
+# gives a loopback address), a line of the machine's own or another folder's giving the name another address, and a
+# file whose block is not the helper's own as it writes it (a line like its markers that is not one, a second begin,
+# an end without a begin, a begin without an end); markers compare trimmed of spaces and carriage returns.
+remote_hosts() {
+    local mode="$1" folder="$2" said fresh="" name="" mine undone="nothing was mounted"
+    [ "$mode" != take ] || undone="its line stays"
+    if [ "$mode" != take ]; then
+        [ -n "$REMOTE_ADDR" ] || return 0
+        name="${REMOTE_HOST,,}"
+        mine="$(uname -n)"
+        mine="${mine,,}"
+        case "$name" in
+            localhost|*.localhost|"$mine"|"${mine%%.*}")
+                refuse "'$REMOTE_HOST' names this machine itself; $undone" ;;
+        esac
+    fi
+    exec 6>"$REMOTE_LOCKS/hosts.lock" || refuse "the lock of '$HOSTS_FILE' cannot be opened; $undone"
+    flock -w "$REMOTE_LOCK_WAIT" 6 || refuse "another change of '$HOSTS_FILE' works on this machine now; $undone"
+    [ ! -L "$HOSTS_FILE" ] || refuse "'$HOSTS_FILE' lies through a symlink; $undone"
+    if [ -e "$HOSTS_FILE" ] || [ "$mode" = put ]; then
+        if [ "$mode" != check ]; then
+            fresh="$(mktemp -- "$HOSTS_FILE.hohenheim.XXXXXX")" || refuse "'$HOSTS_FILE' could not be written; $undone"
+            REMOTE_HOSTS_FRESH="$fresh"
+        fi
+        said="$({ cat -- "$HOSTS_FILE" 2>/dev/null || true; } | awk -v begin="$HOSTS_BEGIN" -v end="$HOSTS_END" \
+            -v name="$name" -v addr="${REMOTE_ADDR:-}" -v folder="$folder" -v mode="$mode" -v out="$fresh" '
+            function trim(text) { gsub(/^[ \t\r]+|[ \t\r]+$/, "", text); return text }
+            {
+                text = trim($0)
+                if (text == begin) {
+                    if (inside || began) {
+                        said = "it holds a second begin of the helper'"'"'s block at line " NR; exit
+                    }
+                    inside = 1; began = 1; next
+                }
+                if (text == end) {
+                    if (!inside) {
+                        said = "it holds an end of the helper'"'"'s block without its begin at line " NR; exit
+                    }
+                    inside = 0; next
+                }
+                if (index(text, "# hohenheim:") == 1) {
+                    said = "line " NR " looks like a line of the helper'"'"'s block but is not one"; exit
+                }
+                count = split(text, word, /[ \t]+/)
+                owner = word[count]
+                line = text
+                sub(/#.*/, "", line)
+                fields = split(trim(line), field, /[ \t]+/)
+                for (i = 2; name != "" && i <= fields; i++) {
+                    if (tolower(field[i]) != name) continue
+                    if (field[1] ~ /^127\./ || field[1] == "::1") {
+                        said = "it gives " name " the loopback address " field[1] ", so it names this machine itself"
+                        exit
+                    }
+                    if (field[1] == addr) continue
+                    if (!inside) { said = "this machine names " name " " field[1] " already, not " addr; exit }
+                    if (owner != folder) {
+                        said = "shared folder " owner " gives " name " address " field[1] ", not " addr; exit
+                    }
+                }
+                if (inside) { if (owner != folder) kept[++held] = text }
+                else outside[++lines] = $0
+            }
+            END {
+                if (said == "" && inside) said = "the helper'"'"'s block in it has no end"
+                if (said != "") { print said; exit }
+                if (out == "") exit
+                for (i = 1; i <= lines; i++) print outside[i] > out
+                if (mode == "put") kept[++held] = addr " " name " # " folder
+                if (held) { print begin > out; for (i = 1; i <= held; i++) print kept[i] > out; print end > out }
+                close(out)
+            }')" || refuse "'$HOSTS_FILE' could not be read; $undone"
+        [ -z "$said" ] || refuse "'$HOSTS_FILE': $said; $undone"
+        if [ -n "$fresh" ]; then
+            if [ -e "$HOSTS_FILE" ] && cmp -s -- "$fresh" "$HOSTS_FILE"; then
+                rm -f -- "$fresh"
+            else
+                if [ -e "$HOSTS_FILE" ]; then
+                    chown --reference="$HOSTS_FILE" -- "$fresh" && chmod --reference="$HOSTS_FILE" -- "$fresh" \
+                        || refuse "'$HOSTS_FILE' could not be written with its owner and mode; $undone"
+                else
+                    chmod 0644 -- "$fresh"
+                fi
+                mv -fT -- "$fresh" "$HOSTS_FILE" || refuse "'$HOSTS_FILE' could not be replaced; $undone"
+            fi
+            REMOTE_HOSTS_FRESH=""
+        fi
+    fi
+    exec 6>&-
+}
+
+# What the remote-mount arm leaves behind whatever ends it: the credentials file, the hosts file being written, and
+# the folder's line of HOSTS_FILE written for a mount that did not come about (REMOTE_HOSTS_LINE names its folder).
+remote_mount_cleanup() {
+    [ -z "${credentials:-}" ] || rm -f -- "$credentials"
+    [ -z "${REMOTE_HOSTS_FRESH:-}" ] || rm -f -- "$REMOTE_HOSTS_FRESH"
+    if [ -n "${REMOTE_HOSTS_LINE:-}" ]; then
+        local folder="$REMOTE_HOSTS_LINE"
+        REMOTE_HOSTS_LINE=""
+        REMOTE_HOSTS_FRESH=""
+        remote_hosts take "$folder"
+        [ -z "${REMOTE_HOSTS_FRESH:-}" ] || rm -f -- "$REMOTE_HOSTS_FRESH"
+    fi
+}
+
+# Sets REMOTE_KIND, REMOTE_SOURCE, REMOTE_HOST, REMOTE_ADDR, REMOTE_PORT, REMOTE_TYPE, REMOTE_ACCOUNT and
+# REMOTE_OPTIONS from a folder of another machine: kind $1 (nfs or smb), the machine $2 (a host name, an IPv4 address
+# or a bracketed IPv6 one), its folder $3, the version $4, the options $5 ('-' for none, else a comma list of the
+# kind's allowed set) and, for smb only, the account $6. nfs: a plain absolute path, by address (sec=sys), version 3,
+# 4, 4.0, 4.1 or 4.2, options noatime, nconnect=1..16, rsize=N and wsize=N (N 1024..1048576), and addr=<IPv4 or IPv6>
+# for a machine given by name, which is then reached at that address and named so in HOSTS_FILE (REMOTE_ADDR), never
+# looked up. smb: a share and folders in it (archive or archive/films), always encrypted (seal), version 3, 3.0, 3.02 or
+# 3.1.1, options noatime, uid=N, gid=N, file_mode=0NNN and dir_mode=0NNN, which choose who owns the files as this
+# machine shows them (the other machine stores what the account writes as the account). Every mount is hard (an app's
+# reads and writes wait while the machine is away), nosuid and nodev; no other option is ever passed. The options are
+# split with globbing off (the helper's own set -f, never turned back on), so no file name of the working folder ever
+# stands in for one.
 remote_spec() {
     local kind="$1" host="$2" folder="$3" version="$4" options="$5" account="${6:-}" option value extra=""
     local name='^[A-Za-z0-9]([A-Za-z0-9-]{0,62})(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}))*$' v6='^\[[0-9A-Fa-f:.]{2,45}\]$'
     local path='^/[A-Za-z0-9._@+/-]{1,1023}$' share='^[A-Za-z0-9._@+$-]{1,80}(/[A-Za-z0-9._@+$-]{1,255}){0,16}$'
     local user='^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$' streams='^([1-9]|1[0-6])$' block='^[1-9][0-9]{3,6}$'
     local number='^(0|[1-9][0-9]{0,9})$' mode='^0[0-7]{3}$'
+    local octet='(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])' secured=""
+    local v4="^($octet\\.){3}$octet\$"
+    REMOTE_ADDR=""
     if [[ "$host" =~ $v6 ]]; then
         REMOTE_HOST="${host:1:${#host}-2}"
     elif [[ "$host" =~ $name ]] && [ "${#host}" -le 253 ]; then
@@ -2182,6 +2356,8 @@ remote_spec() {
             case "$kind:$option" in
                 nfs:noatime|smb:noatime) ;;
                 nfs:sec=*)
+                    [ -z "$secured" ] || refuse "'$option' is a second security beside '$secured'"
+                    secured="$option"
                     case " $REMOTE_NFS_SECURITIES " in
                         *" $value "*) security="$value" ;;
                         *) refuse "'$option' is not a security this helper mounts NFS with ($REMOTE_NFS_SECURITIES)" ;;
@@ -2191,6 +2367,14 @@ remote_spec() {
                     continue
                     ;;
                 nfs:nconnect=*) [[ "$value" =~ $streams ]] || refuse "'$option' is not nconnect=1..16" ;;
+                nfs:addr=*)
+                    remote_address_valid "$value" \
+                        || refuse "'$option' is not addr=<another machine's IPv4 or IPv6 address>"
+                    [ -z "$REMOTE_ADDR" ] || refuse "'$option' is a second address"
+                    [[ ! "$host" =~ $v4 ]] && [[ ! "$host" =~ $v6 ]] \
+                        || refuse "'$host' is an address already; addr= is for a machine given by its name"
+                    REMOTE_ADDR="$value"
+                    ;;
                 nfs:rsize=*|nfs:wsize=*)
                     [[ "$value" =~ $block ]] && [ "$value" -ge 1024 ] && [ "$value" -le 1048576 ] \
                         || refuse "'$option' is not ${option%%=*}=1024..1048576"
@@ -2289,7 +2473,7 @@ kerberos_set() {
         >> "$KERBEROS_DIR/krb5.conf"
     printf '[domain_realm]\n    .%s = %s\n    %s = %s\n' "$2" "$1" "$2" "$1" >> "$KERBEROS_DIR/krb5.conf"
     mkdir -p -- "${KERBEROS_NFS_CONF%/*}" "${KERBEROS_GSSD%/*}"
-    printf '[gssd]\nkeytab-file=%s\n' "$KERBEROS_DIR/krb5.keytab" > "$KERBEROS_NFS_CONF"
+    printf '[gssd]\nkeytab-file=%s\navoid-dns=1\n' "$KERBEROS_DIR/krb5.keytab" > "$KERBEROS_NFS_CONF"
     printf '[Unit]\nConditionPathExists=\nConditionPathExists=%s\n\n[Service]\nEnvironment=KRB5_CONFIG=%s\n' \
         "$KERBEROS_DIR/krb5.keytab" "$KERBEROS_DIR/krb5.conf" > "$KERBEROS_GSSD"
     if grep -qE '^[#; ]*Domain[ ]*=' /etc/idmapd.conf 2>/dev/null; then
@@ -2368,9 +2552,11 @@ ticket_fresh() {
     [ "$(date +%s)" -lt $(( TICKET_START + (TICKET_END - TICKET_START) / 2 )) ]
 }
 
-# Whether the machine of REMOTE_HOST answers on its kind's port within $1 seconds; a mount never waits past it.
+# Whether the machine of REMOTE_HOST (at REMOTE_ADDR where it has one) answers on its kind's port within $1 seconds;
+# a mount never waits past it.
 remote_answers() {
-    timeout -k 1 "$1" bash -c 'exec 3<>"/dev/tcp/$1/$2"' remote "$REMOTE_HOST" "$REMOTE_PORT" >/dev/null 2>&1
+    timeout -k 1 "$1" bash -c 'exec 3<>"/dev/tcp/$1/$2"' remote "${REMOTE_ADDR:-$REMOTE_HOST}" "$REMOTE_PORT" \
+        >/dev/null 2>&1
 }
 
 # Prints what is at REMOTE_POINT: whether REMOTE_SOURCE is mounted there (other: something else is), whether its
@@ -5016,7 +5202,9 @@ case "$verb" in
         # immutable before anything is mounted on it and kept so, so while the other machine's folder is not mounted there
         # nothing writes beside it on this machine's disk, root in a privileged container neither (measured on daystrom
         # 2026-12-06). A mount point holding another source, or holding anything while nothing is mounted, is refused;
-        # so is a machine that does not answer on its kind's port, before the mount would wait for it.
+        # so is a machine that does not answer on its kind's port, before the mount would wait for it. An NFS machine
+        # given by name with addr= is named at that address in the helper's block of HOSTS_FILE (remote_hosts_put) from
+        # its mount until its unmount; a line there that gives the name another address is refused first.
         # AIDEV-NOTE: one machine that hangs never holds another's folder or this helper: mount and unmount take the
         # folder's own lock, read takes none, whether something is mounted is read from the mount table, and every step
         # that touches a mount runs under timeout -k (remote_step); an unmount that does not end falls back to a lazy one.
@@ -5048,6 +5236,12 @@ case "$verb" in
                 *$'\n'*|*$'\r'*) refuse "the password of $REMOTE_ACCOUNT holds a line break; nothing was mounted" ;;
             esac
         fi
+        # Whatever ends this arm from here removes what it leaves behind (remote_mount_cleanup): the credentials, a
+        # name list being written, and the folder's name line written for a mount that did not come about.
+        credentials=""
+        REMOTE_HOSTS_FRESH=""
+        REMOTE_HOSTS_LINE=""
+        trap remote_mount_cleanup EXIT
         remote_lock "$1" "$REMOTE_LOCK_WAIT" "$1"
         remote_held
         if [ -z "$REMOTE_HELD" ]; then
@@ -5064,20 +5258,25 @@ case "$verb" in
                     || refuse "'$REMOTE_POINT' could not be made writable to be removed"
                 remote_step rmdir -- "$REMOTE_POINT" || refuse "'$REMOTE_POINT' is not empty, so it stays"
             fi
+            # Its name's line goes with it, and the helper's block of HOSTS_FILE with its last line.
+            remote_hosts take "$1"
             exit 0
         fi
+        # Refused before anything is made when the name list would refuse the folder's line; checked again, and
+        # written, in one pass under its lock once the machine answers.
+        remote_hosts check "$1"
         if [ -n "$REMOTE_HELD" ]; then
             [ "$REMOTE_HELD" = "$REMOTE_SOURCE" ] || refuse "'$REMOTE_POINT' holds $REMOTE_HELD, not $REMOTE_SOURCE"
+            # Mounted already: its name's line is kept, as rpc.gssd looks the name up again for each new context.
+            remote_hosts put "$1"
         else
             command -v "mount.$REMOTE_TYPE" >/dev/null 2>&1 \
                 || refuse "mount.$REMOTE_TYPE is missing (package $( [ "$REMOTE_TYPE" = nfs ] && echo nfs-common || echo cifs-utils)); nothing was mounted"
             # The password goes into a credentials file only root reads, removed when this helper ends, whatever ends
-            # it.
-            credentials=""
+            # it (remote_mount_cleanup).
             if [ -n "$REMOTE_ACCOUNT" ]; then
                 credentials="$(mktemp -- "$REMOTE_LOCKS/credentials.XXXXXX")" \
                     || refuse "the account's credentials could not be written; nothing was mounted"
-                trap 'rm -f -- "$credentials"' EXIT
                 chmod 0600 -- "$credentials"
                 printf 'username=%s\npassword=%s\n' "$REMOTE_ACCOUNT" "$password" > "$credentials"
                 unset password
@@ -5091,7 +5290,12 @@ case "$verb" in
             remote_step chattr +i -- "$REMOTE_POINT" \
                 || refuse "'$REMOTE_POINT' could not be made unwritable; nothing was mounted"
             remote_answers 5 \
-                || refuse "$REMOTE_HOST does not answer on port $REMOTE_PORT ($REMOTE_KIND); nothing was mounted"
+                || refuse "$REMOTE_HOST${REMOTE_ADDR:+ at $REMOTE_ADDR} does not answer on port $REMOTE_PORT ($REMOTE_KIND); nothing was mounted"
+            if [ -n "$REMOTE_ADDR" ]; then
+                # From here a refusal takes the line away again (remote_mount_cleanup): no mount, no line.
+                REMOTE_HOSTS_LINE="$1"
+                remote_hosts put "$1"
+            fi
             if [ -n "$REMOTE_SECURITY" ] && [ "$REMOTE_SECURITY" != sys ]; then
                 # This machine's Kerberos stays as it is while a Kerberos folder is mounted (clear checks after it).
                 exec 7>"$REMOTE_LOCKS/kerberos.lock" || refuse "the lock of this machine's Kerberos cannot be opened"
@@ -5102,6 +5306,7 @@ case "$verb" in
             timeout -k "$REMOTE_KILL" 30 mount -t "$REMOTE_TYPE" \
                 -o "$REMOTE_OPTIONS${credentials:+,credentials=$credentials}" -- "$REMOTE_SOURCE" "$REMOTE_POINT" \
                 || refuse "$REMOTE_SOURCE could not be mounted within 30 seconds"
+            REMOTE_HOSTS_LINE=""
             if [ -n "$credentials" ]; then
                 rm -f -- "$credentials"
             fi

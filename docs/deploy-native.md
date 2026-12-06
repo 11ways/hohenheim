@@ -392,6 +392,20 @@ While the other machine (or its KDC, once the ticket really ended) is away, a ru
 folder are held by the hard mount until it is back, and no app that uses it is started; an app refused meanwhile is
 started again once two looks of the minute's watch in a row found the folder back.
 
+A NAS that the server must reach by a name DNS does not give (Kumulus: `paljas.kumulus.11ways.be`, which public DNS
+answers with the office's outside address) is made with its name as `remote_address` and the address it is reached at
+as `remote_ip`. The mount and its Kerberos keep the name (the NAS's principal is `nfs/<name>`), and while the folder is
+mounted the server's helper names it at that address in a block of its own at the end of `/etc/hosts`, between two
+`# hohenheim:` lines, one line per folder, taken away with the folder's unmount; a line of the server's own giving
+that name another address is refused in words. That line is needed: `mount.nfs` looks the name up and replaces any
+`addr=` with what it found, and `rpc.gssd`'s machine credential, which a `krb5*` mount's own lookups as root need,
+calls `getaddrinfo` on the NAS's name whatever `avoid-dns` says (measured on Debian 13, nfs-utils 2.8.3). The
+server's KDCs may be given as addresses; Hohenheim's `krb5.conf` looks nothing up in DNS (`dns_lookup_kdc`,
+`dns_lookup_realm`, `rdns` and `dns_canonicalize_hostname` all false) and `rpc.gssd` runs with `avoid-dns=1`. The
+server's own host name does not matter: `rpc.gssd` takes any `nfs/` entry of the keytab when none names it.
+Kumulus's fstab options can be pasted as they are: `vers=4.1` becomes the folder's version, `hard` (every mount is)
+is left out.
+
 ### The first administrator
 
 Through the product, once: `http://127.0.0.1:<panel port>/` redirects to

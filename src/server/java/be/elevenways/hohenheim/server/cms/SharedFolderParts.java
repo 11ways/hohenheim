@@ -74,9 +74,9 @@ public final class SharedFolderParts {
         .parent("server", HohenheimMicrocopy.HELP.of("shared_folder_server"), SharedFolderModel.SERVER_ID,
             HostModel.MODEL_ID)
         .createOnly(List.of(SharedFolderModel.NAME, SharedFolderModel.AREA_ID, SharedFolderModel.REMOTE_KIND,
-            SharedFolderModel.REMOTE_ADDRESS, SharedFolderModel.REMOTE_PATH, SharedFolderModel.REMOTE_VERSION,
-            SharedFolderModel.REMOTE_OPTIONS, SharedFolderModel.REMOTE_ACCOUNT, SharedFolderModel.REMOTE_PRINCIPAL,
-            SharedFolderModel.REMOTE_UID, SharedFolderModel.HOST_USER_TICKETS))
+            SharedFolderModel.REMOTE_ADDRESS, SharedFolderModel.REMOTE_IP, SharedFolderModel.REMOTE_PATH,
+            SharedFolderModel.REMOTE_VERSION, SharedFolderModel.REMOTE_OPTIONS, SharedFolderModel.REMOTE_ACCOUNT,
+            SharedFolderModel.REMOTE_PRINCIPAL, SharedFolderModel.REMOTE_UID, SharedFolderModel.HOST_USER_TICKETS))
         .settings(List.of(SharedFolderModel.QUOTA_BYTES, SharedFolderModel.REMOTE_PASSWORD,
             SharedFolderModel.REMOTE_KEYTAB))
         .build();
@@ -177,6 +177,7 @@ public final class SharedFolderParts {
             .add(area)
             .add(remoteKind)
             .add(SharedFolderModel.REMOTE_ADDRESS)
+            .add(SharedFolderModel.REMOTE_IP)
             .add(SharedFolderModel.REMOTE_PATH)
             .add(SharedFolderModel.REMOTE_ACCOUNT)
             .add(SharedFolderModel.REMOTE_PASSWORD)
@@ -195,6 +196,7 @@ public final class SharedFolderParts {
         List<String> kinds = new ArrayList<>();
         List<String> signing = new ArrayList<>();
         List<String> kerberos = new ArrayList<>();
+        List<String> addressed = new ArrayList<>();
         for (RemoteFolderKind kind : RemoteFolderKinds.all()) {
             kinds.add(kind.token());
             if (kind.signsIn()) {
@@ -203,7 +205,11 @@ public final class SharedFolderParts {
             if (kind.offersKerberos()) {
                 kerberos.add(kind.token());
             }
+            if (kind.takesAddress()) {
+                addressed.add(kind.token());
+            }
         }
+        fields.showWhen(SharedFolderModel.REMOTE_IP.getName(), kindEntry, addressed.toArray(String[]::new));
         for (Field<?, ?> remote : List.<Field<?, ?>>of(SharedFolderModel.REMOTE_ADDRESS, SharedFolderModel.REMOTE_PATH,
                 SharedFolderModel.REMOTE_VERSION, SharedFolderModel.REMOTE_OPTIONS, SharedFolderModel.AWAY_SINCE,
                 SharedFolderModel.REMOTE_SEEN_AT, SharedFolderModel.REMOTE_REFUSAL)) {

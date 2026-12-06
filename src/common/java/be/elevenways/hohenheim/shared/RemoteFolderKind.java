@@ -52,9 +52,17 @@ public interface RemoteFolderKind {
     boolean offersKerberos();
 
     /**
-     * @return the helper's arguments after {@code mount|read}: kind, machine, folder there, version, options ("-" for
-     *         none) and, for a kind that signs in, the account; a blank version is the first of {@link #versions}
+     * @return whether its machine may be given by name with the address it is reached at beside it, so the name is never
+     *         looked up (NFS's {@code addr=}: the name stays what its Kerberos principal and the mount carry)
      */
-    @NonNull List<String> mountArguments(@NonNull String address, @NonNull String path, @Nullable String version,
-                                         @Nullable String options, @Nullable String account);
+    boolean takesAddress();
+
+    /**
+     * @return the helper's arguments after {@code mount|read}: kind, machine, folder there, version, options ("-" for
+     *         none, an address as its {@code addr=} option) and, for a kind that signs in, the account; a blank version
+     *         is the first of {@link #versions}
+     */
+    @NonNull List<String> mountArguments(@NonNull String machine, @Nullable String address, @NonNull String path,
+                                         @Nullable String version, @Nullable String options,
+                                         @Nullable String account);
 }

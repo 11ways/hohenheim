@@ -16,6 +16,7 @@ import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
@@ -98,7 +99,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("24 3c5a1c064dcac8eccf6aa2696a953288f03338c374cea725340e102c014d76f0");
+            .isEqualTo("25 4bd251ca418a165f69439db3148330a23e69f63768d39f6c541e5223828e7561");
 
         // 7. The SMART read is one text: the helper's smart-health arm runs exactly the lines a root controller runs
         //    itself, so the two cannot drift apart (one waking sleeping drives, one dropping smartctl's status).
@@ -290,21 +291,22 @@ class PrivilegedHelperDriftTest {
             .contains("--add-subgids \"$1-$1\" root").contains("--del-subgids \"$1-$1\" root")
             .doesNotContain("> \"$SUBGID\"").doesNotContain(">> \"$SUBGID\"");
 
-        // 18. (SFC) A shared folder on another machine: helper 24's remote-mount, remote-kerberos and remote-ticket
-        //     arms work under the one root the controller names, asked only for such a folder, so no server is told
-        //     to bring its helper level for them; an account's password and a keytab reach the helper on stdin.
-        for (PrivilegedHelper.Verb remote : List.of(PrivilegedHelper.Verb.REMOTE_MOUNT,
-                PrivilegedHelper.Verb.REMOTE_KERBEROS, PrivilegedHelper.Verb.REMOTE_TICKET)) {
-            assertThat(List.of(remote.since(), remote.optional())).as("step 18: %s is since 24 and optional",
-                remote.token()).containsExactly(24, true);
-        }
+        // 18. (SFC, SFCc) A shared folder on another machine: the remote-mount and remote-kerberos arms of helper 25
+        //     (a machine by name at an address) and the remote-ticket arm of helper 24 work under the one root the
+        //     controller names, asked only for such a folder, so no server is told to bring its helper level for them;
+        //     an account's password and a keytab reach the helper on stdin.
+        Map<PrivilegedHelper.Verb, Integer> remoteSince = Map.of(PrivilegedHelper.Verb.REMOTE_MOUNT, 25,
+            PrivilegedHelper.Verb.REMOTE_KERBEROS, 25, PrivilegedHelper.Verb.REMOTE_TICKET, 24);
+        remoteSince.forEach((remote, since) -> assertThat(List.of(remote.since(), remote.optional()))
+            .as("step 18: %s is since %s and optional", remote.token(), since).containsExactly(since, true));
         assertThat(PrivilegedHelper.needed()).as("step 18: no server is asked for helper 24").isLessThan(24);
         assertThat(body).as("step 18: the root the controller mounts under")
             .contains("\nREMOTE_ROOT=" + PrivilegedHelper.REMOTE_ROOT + "\n")
             .as("step 18: the password read from stdin, refused past the controller's bound, never cut, into a"
                 + " credentials file removed on every exit")
             .contains("IFS= read -r -d '' -n 514 password").contains("[ \"${#password}\" -le "
-                + RemoteFolders.PASSWORD_MAX + " ]").contains("trap 'rm -f -- \"$credentials\"' EXIT")
+                + RemoteFolders.PASSWORD_MAX + " ]").contains("        trap remote_mount_cleanup EXIT\n")
+            .contains("    [ -z \"${credentials:-}\" ] || rm -f -- \"$credentials\"\n")
             .as("step 18: a keytab refused past the controller's bound, never cut")
             .contains("\nKERBEROS_KEYTAB_MAX=" + RemoteFolders.KEYTAB_MAX + "\n")
             .as("step 18: the mount point immutable before anything is mounted on it")

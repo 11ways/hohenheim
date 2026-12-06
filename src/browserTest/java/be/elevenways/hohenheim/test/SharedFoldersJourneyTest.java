@@ -646,8 +646,10 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             // 5b. NFS with Kerberos (archdev's /mnt/alia, sec=krb5p): refused while the server has no Kerberos; the
             //     server's Kerberos is never taken over silently: settings Hohenheim did not write there are refused
             //     in the helper's words, and taken over only with take_over, which is recorded on the server and
-            //     shown on none of its views; then the folder is made with its principal, number and keytab, whose
-            //     ticket is fetched before the mount and never answered; a second principal for that number is
+            //     shown on none of its views; then the folder is made as Kumulus's fstab line gives it (its NAS by name
+            //     at an address, vers=4.1 and hard among its options; SFCc), with its principal, number and keytab,
+            //     whose ticket is fetched before the mount and never answered; an address beside an SMB machine and an
+            //     option saying another version than the one given are refused; a second principal for that number is
             //     refused.
             String incusCode = McpCalls.code(HostModel.MODEL_ID, incusId, operator);
             String incusName = PREFIX + "nas-incus-" + tag;
@@ -655,6 +657,8 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 "remote_kind", "nfs", "remote_address", nas, "remote_path", "/volume1/alia", "remote_options",
                 "sec=krb5p", "remote_principal", "archive@KUMULUS.TEST", "remote_uid", 1000));
             krb.put("remote_keytab", "a2V5dGFiLW9mLWFyY2hpdmU=");
+            krb.put("remote_ip", "10.47.0.3");
+            krb.put("remote_options", "sec=krb5p,rsize=1048576,wsize=1048576,noatime,hard,vers=4.1");
             assertRefused(admin.call("shared_folder_set", krb), "step 5b: no Kerberos on the server",
                 "has no Kerberos settings yet");
             FakeRemoteMounts.FOREIGN_KERBEROS.add(incusName);
@@ -678,6 +682,21 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             assertThat(admin.call("read", Map.of("codes", List.of(incusCode))).text())
                 .as("step 5b: on none of its views")
                 .doesNotContain("aG9zdC1rZXl0YWI=").doesNotContain("kdc1.kumulus.test").doesNotContain("KUMULUS.TEST");
+            Map<String, Object> twice = new LinkedHashMap<>(krb);
+            twice.put("remote_version", "4.2");
+            assertRefused(admin.call("shared_folder_set", twice), "step 5b: vers=4.1 beside version 4.2",
+                "says otherwise than 4.2");
+            for (List<String> refusedOptions : List.of(List.of("sec=krb5p,noatime,sec=krb5", "sec= is given twice"),
+                    List.of("sec=krb5p,vers=", "vers= names nothing"), List.of("sec=krb5p,addr=", "addr= names nothing"))) {
+                Map<String, Object> shaped = new LinkedHashMap<>(krb);
+                shaped.put("remote_options", refusedOptions.get(0));
+                assertRefused(admin.call("shared_folder_set", shaped), "step 5b: " + refusedOptions.get(0),
+                    refusedOptions.get(1));
+            }
+            assertRefused(admin.call("shared_folder_set", Map.of("server", incusCode, "name", "smb-at-" + tag,
+                "remote_kind", "smb", "remote_address", nas, "remote_ip", "10.47.0.3", "remote_path", "alia",
+                "remote_account", "skerit", "remote_password", "secret-1")),
+                "step 5b: an address beside an SMB machine", "applies only when remote_kind is nfs");
             McpHttpSession.Answer madeKrb = admin.call("shared_folder_set", krb);
             assertThat(madeKrb.error()).as("step 5b: " + madeKrb.text()).isFalse();
             assertThat(madeKrb.text()).as("step 5b: no keytab in the answer").doesNotContain("a2V5dGFi");
@@ -685,10 +704,17 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             Row krbFolder = Objects.requireNonNull(Models.get(SharedFolderModel.class).findNamed(incusId, "krb-" + tag));
             int krbId = krbFolder.get(SharedFolderModel.ID);
             cleanUp.push(() -> forgetRow(krbId));
+            assertThat(List.of(String.valueOf((Object) krbFolder.get(SharedFolderModel.REMOTE_VERSION)),
+                String.valueOf((Object) krbFolder.get(SharedFolderModel.REMOTE_OPTIONS)),
+                String.valueOf((Object) krbFolder.get(SharedFolderModel.REMOTE_IP))))
+                .as("step 5b: THE ASSERTION, the fstab line settled: its version, its options without hard, its address")
+                .containsExactly("4.1", "sec=krb5p,rsize=1048576,wsize=1048576,noatime", "10.47.0.3");
             List<String> seen = List.copyOf(FakeRemoteMounts.SEEN);
             String ticketLine = "ticket " + incusName + " sf" + krbId + " 1000 archive@KUMULUS.TEST";
-            String mountLine = "mount " + incusName + " sf" + krbId + " nfs " + nas + " /volume1/alia 4 sec=krb5p";
-            assertThat(seen).as("step 5b: its ticket fetched, then mounted").contains(ticketLine, mountLine);
+            String mountLine = "mount " + incusName + " sf" + krbId + " nfs " + nas
+                + " /volume1/alia 4.1 sec=krb5p,rsize=1048576,wsize=1048576,noatime,addr=10.47.0.3";
+            assertThat(seen).as("step 5b: its ticket fetched, then mounted by name at its address")
+                .contains(ticketLine, mountLine);
             assertThat(seen.indexOf(ticketLine)).as("step 5b: the ticket first").isLessThan(seen.indexOf(mountLine));
             assertThat(FakeRemoteMounts.KEYTABS).as("step 5b: its keytab on stdin alone")
                 .containsEntry(incusName + " 1000 archive@KUMULUS.TEST", "a2V5dGFiLW9mLWFyY2hpdmU=");
@@ -724,17 +750,25 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             assertThat(FakeRemoteMounts.SEEN).as("step 5c: its ticket fetched for that user, owned")
                 .contains("ticket " + incusName + " sf" + ownedId + " 1001 login@KUMULUS.TEST host-user");
             assertThat(FakeRemoteMounts.mounted(incusName, "sf" + ownedId)).as("step 5c: mounted").isTrue();
-            for (int forgotten : List.of(loginId, ownedId)) {
-                assertThat(admin.call("delete", Map.of("code", McpCalls.code(SharedFolderModel.MODEL_ID, forgotten,
-                    operator))).error()).as("step 5c: forgotten").isFalse();
-            }
+            assertThat(admin.call("delete", Map.of("code", McpCalls.code(SharedFolderModel.MODEL_ID, ownedId,
+                operator))).error()).as("step 5c: forgotten").isFalse();
             settle("step 5c");
 
             // 5d. A KDC away while the mount is up and its ticket still valid keeps the folder there; once that ticket
             //     really ended it is away; with a ticket to be had again it counts as back only at the second look.
+            //     The watch first unmounts a folder whose last mount was refused, so nothing it left (its mount point,
+            //     its name's line in the server's /etc/hosts) outlives that refusal (SFCc review 1).
             FakeRemoteMounts.NO_TICKET.add("archive@KUMULUS.TEST");
+            int beforeWatch = FakeRemoteMounts.SEEN.size();
             RemoteFolders.watch();
             assertThat(awaySince(krbId)).as("step 5d: THE ASSERTION, its ticket still valid, it is there").isNull();
+            assertThat(List.copyOf(FakeRemoteMounts.SEEN.subList(beforeWatch, FakeRemoteMounts.SEEN.size())))
+                .as("step 5d: the refused login folder unmounted before its next mount")
+                .contains("unmount " + incusName + " sf" + loginId)
+                .doesNotContain("unmount " + incusName + " sf" + krbId);
+            assertThat(admin.call("delete", Map.of("code", McpCalls.code(SharedFolderModel.MODEL_ID, loginId,
+                operator))).error()).as("step 5d: the login folder forgotten").isFalse();
+            settle("step 5d");
             FakeRemoteMounts.VALID_TICKET.remove("archive@KUMULUS.TEST");
             RemoteFolders.watch();
             assertThat(awaySince(krbId)).as("step 5d: its ticket ended with the KDC away: away").isNotNull();

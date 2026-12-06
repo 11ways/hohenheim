@@ -103,10 +103,20 @@ public class SharedFolderModel extends Model {
         .help(HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_kind_help")).visibleIn(EditView.CREATE, EditView.DETAIL)
         .build());
 
-    /** The other machine's name or address, never translated. */
+    /** The other machine's name or address, never translated: what its NFS Kerberos principal and the mount carry. */
     public static final StringField REMOTE_ADDRESS = SCHEMA.addField(StringField.builder().name("remote_address")
         .nullable(true).label(HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_address")).placeholder("nas.example")
         .monospace().visibleIn(EditView.CREATE, EditView.DETAIL).build());
+
+    /**
+     * The address the machine named by {@link #REMOTE_ADDRESS} is reached at, for a kind that takes one
+     * (RemoteFolderKind.takesAddress); null to look the name up. Its server's helper names it so in its own block of
+     * the server's /etc/hosts while the folder is mounted, as rpc.gssd needs the name to resolve.
+     */
+    public static final StringField REMOTE_IP = SCHEMA.addField(StringField.builder().name("remote_ip")
+        .nullable(true).label(HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_ip"))
+        .help(HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_ip_help")).placeholder("192.0.2.10").monospace()
+        .visibleIn(EditView.CREATE, EditView.DETAIL).build());
 
     /** The folder there, as the other machine gives it out: an absolute path, never translated. */
     public static final StringField REMOTE_PATH = SCHEMA.addField(StringField.builder().name("remote_path")

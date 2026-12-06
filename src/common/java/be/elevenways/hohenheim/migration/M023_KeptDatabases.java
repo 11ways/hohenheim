@@ -128,6 +128,9 @@ import java.util.List;
  * operator confirmed a database server joins with every database on it, both false on every stored row; and
  * managed_databases.left_networks, the networks its engine left when it went to the trash, null on every stored row;
  * down() drops all three before every other block.
+ * A shared folder's machine by name at an address (lane hh-sfcc, wave SFCc, 2026-12-06): shared_folders.remote_ip,
+ * the address an NFS machine given by name is reached at, null on every stored row; down() drops it before every other
+ * block.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -509,10 +512,15 @@ public final class M023_KeptDatabases extends HohenheimMigration {
         });
         builder.alterTable("managed_databases", table -> table.addColumn("left_networks", ColumnType.TEXT,
             column -> column.nullable(true)));
+        // A shared folder's machine by name at an address (lane hh-sfcc, wave SFCc, 2026-12-06).
+        builder.alterTable("shared_folders", table -> table.addColumn("remote_ip", ColumnType.STRING,
+            column -> column.nullable(true).maxLength(45)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // A shared folder's machine by name at an address (lane hh-sfcc, wave SFCc, 2026-12-06).
+        builder.alterTable("shared_folders", table -> table.dropColumn("remote_ip"));
         // A database on a network of its own (lane hh-dbn1, wave DBN1b, 2026-12-06).
         builder.alterTable("managed_databases", table -> table.dropColumn("left_networks"));
         builder.alterTable("network_members", table -> {

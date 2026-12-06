@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 24;
+    public static final int VERSION = 25;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -381,16 +381,18 @@ public final class PrivilegedHelper {
          * {@code <name> mount|read nfs|smb <machine> <folder> <version> <options|-> [<account>] | unmount}: a shared
          * folder of another machine at {@link #REMOTE_ROOT}{@code /<name>}, mounted over an empty immutable directory
          * (NFS by address, or SMB 3 encrypted with an account whose password comes on stdin; hard, nosuid, nodev),
-         * read (whether it is mounted and answers, its room, owner and whether root may write) or unmounted (since
-         * 24). Asked only for such a folder, so an older helper refuses that in words.
+         * read (whether it is mounted and answers, its room, owner and whether root may write) or unmounted; an NFS
+         * machine given by name with {@code addr=} in its options is reached there and named so in the helper's own
+         * block of the server's /etc/hosts while it is mounted (since 25). Asked only for such a folder, so an older
+         * helper refuses that in words.
          */
-        REMOTE_MOUNT("remote-mount", 24, false, true),
+        REMOTE_MOUNT("remote-mount", 25, false, true),
 
         /**
          * {@code set <realm> <domain> <kdc>[,<kdc>...] | read | clear}: the server's Kerberos for NFS, its host keytab
-         * base64 on stdin; rpc.gssd pointed at a krb5.conf and keytab of Hohenheim's own (since 24).
+         * base64 on stdin; rpc.gssd pointed at a krb5.conf and keytab of Hohenheim's own, avoiding DNS (since 25).
          */
-        REMOTE_KERBEROS("remote-kerberos", 24, false, true),
+        REMOTE_KERBEROS("remote-kerberos", 25, false, true),
 
         /**
          * {@code <name> <uid> <principal>}: the ticket of a Kerberos folder's principal in the server's ticket cache of

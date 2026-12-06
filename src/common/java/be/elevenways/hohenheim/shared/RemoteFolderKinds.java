@@ -21,11 +21,14 @@ public final class RemoteFolderKinds {
 
     /** SMB 3, always encrypted, signed in with an account of the other machine (Jelle 2026-12-06, paljas). */
     public static final RemoteFolderKind SMB = register(new Kind("smb", List.of("3", "3.1.1", "3.02", "3.0"),
-        "mount.cifs", true, false, false));
+        "mount.cifs", true, false, false, false));
 
-    /** NFS by address ({@code sec=sys}, FO153), or with Kerberos (sec=krb5, krb5i, krb5p; Kumulus's NAS, krb5p). */
+    /**
+     * NFS by address ({@code sec=sys}, FO153), or with Kerberos (sec=krb5, krb5i, krb5p; Kumulus's NAS, krb5p); its
+     * machine by name at an address where the name is not to be looked up (Kumulus's /etc/hosts, 2026-12-06).
+     */
     public static final RemoteFolderKind NFS = register(new Kind("nfs", List.of("4", "4.2", "4.1", "4.0", "3"),
-        "mount.nfs", false, true, true));
+        "mount.nfs", false, true, true, true));
 
     private RemoteFolderKinds() {
     }
@@ -57,7 +60,7 @@ public final class RemoteFolderKinds {
      * SMB 3.1.1 against Samba 4.22, NFS 4.2 against a Debian 13 server).
      */
     private record Kind(@NonNull String token, @NonNull List<String> versions, @NonNull String mountProgram,
-                        boolean signsIn, boolean storesWritersNumbers, boolean offersKerberos)
+                        boolean signsIn, boolean storesWritersNumbers, boolean offersKerberos, boolean takesAddress)
         implements RemoteFolderKind {
 
         @Override
@@ -71,17 +74,24 @@ public final class RemoteFolderKinds {
         }
 
         @Override
-        public @NonNull List<String> mountArguments(@NonNull String address, @NonNull String path,
-                                                    @Nullable String version, @Nullable String options,
-                                                    @Nullable String account) {
-            String machine = address.trim();
+        public @NonNull List<String> mountArguments(@NonNull String machine, @Nullable String address,
+                                                    @NonNull String path, @Nullable String version,
+                                                    @Nullable String options, @Nullable String account) {
+            String named = machine.trim();
             // An IPv6 address is written bracketed, as a mount reads a source.
-            if (machine.indexOf(':') >= 0 && !machine.startsWith("[")) {
-                machine = "[" + machine + "]";
+            if (named.indexOf(':') >= 0 && !named.startsWith("[")) {
+                named = "[" + named + "]";
             }
             String chosen = version == null || version.isBlank() ? this.versions.get(0) : version.trim();
-            String extra = options == null || options.isBlank() ? "-" : options.replace(" ", "");
-            List<String> arguments = new ArrayList<>(List.of(this.token, machine, path.trim(), chosen, extra));
+            List<String> given = new ArrayList<>();
+            if (options != null && !options.isBlank()) {
+                given.add(options.replace(" ", ""));
+            }
+            if (this.takesAddress && address != null && !address.isBlank()) {
+                given.add("addr=" + address.trim());
+            }
+            List<String> arguments = new ArrayList<>(List.of(this.token, named, path.trim(), chosen,
+                given.isEmpty() ? "-" : String.join(",", given)));
             if (this.signsIn) {
                 arguments.add(account == null ? "" : account.trim());
             }
