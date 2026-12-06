@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.server.cms.ScreenShowsKinds;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.ScreenShows;
 import be.elevenways.hohenheim.server.host.pool.DiskPools;
+import be.elevenways.hohenheim.server.vpn.VpnLanRoute;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 
 import org.junit.jupiter.api.Test;
@@ -97,7 +98,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("21 9ed4470ffc8f36a5664c4747589d7599ea4b6821a9de046af419ccd6930d594e");
+            .isEqualTo("22 3a90c1efd39b86d1cf7467125d0b8f9ea80dbf7bbe7ecabd900ea4a18f20d94c");
 
         // 7. The SMART read is one text: the helper's smart-health arm runs exactly the lines a root controller runs
         //    itself, so the two cannot drift apart (one waking sleeping drives, one dropping smartctl's status).
@@ -222,5 +223,34 @@ class PrivilegedHelperDriftTest {
             .contains("        enter \"$staging_root\" \"$STAGING_FOLDER\"\n"
                 + "        chown -h \"$SUDO_UID:$SUDO_GID\" .\n"
                 + "        chmod 0700 .\n");
+
+        // 15. (VR1) A server routing its local network into the VPN: the vpn-route arm of helper 22, asked only while
+        //     an operator chose that server, so no server is told to bring its helper level for it. The client comes
+        //     from NetBird's own repository at the version, address and key fingerprint the controller declares, by
+        //     the programs-install arm, which marks the client its own; vpn-route enrolls, stops and removes no other,
+        //     and reads the setup key from stdin before it takes its lock.
+        PrivilegedHelper.Verb route = PrivilegedHelper.Verb.VPN_ROUTE;
+        assertThat(route.since()).as("step 15: vpn-route is since 22").isEqualTo(22);
+        assertThat(route.optional()).as("step 15: and optional").isTrue();
+        assertThat(route.heartbeat()).as("step 15: and calls no helper older").isFalse();
+        assertThat(PrivilegedHelper.needed()).as("step 15: no server is asked for helper 22").isLessThan(22);
+        assertThat(body).as("step 15: the client's version is the controller's")
+            .contains("\nNETBIRD_VERSION=" + VpnLanRoute.CLIENT_VERSION + "\n")
+            .as("step 15: from NetBird's own repository")
+            .contains("\nNETBIRD_REPOSITORY=" + VpnLanRoute.REPOSITORY + "\n")
+            .as("step 15: whose key is trusted by the controller's fingerprint alone")
+            .contains("\nNETBIRD_FINGERPRINT=" + VpnLanRoute.FINGERPRINT + "\n")
+            .contains("    if [ \"$found\" != \"$NETBIRD_FINGERPRINT\" ]; then\n")
+            .as("step 15: installed pinned, and marked as the helper's own")
+            .contains("                pin=\"=$NETBIRD_VERSION\"\n")
+            .contains("                    : > \"$VPN_ROUTE_DIR/installed\"\n")
+            .as("step 15: a client the helper did not install is never enrolled")
+            .contains("                [ -f \"$VPN_ROUTE_DIR/installed\" ] \\\n"
+                + "                    || refuse \"the NetBird client on this machine was not installed by Hohenheim;"
+                + " nothing was changed\"\n");
+        int key = body.indexOf("                IFS= read -r -n 128 setup_key || true\n");
+        assertThat(key).as("step 15: the setup key is read from stdin").isPositive();
+        assertThat(key).as("step 15: before the arm's lock")
+            .isLessThan(body.indexOf("                exec 6>/run/hohenheim-vpn-route.lock"));
     }
 }

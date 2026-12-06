@@ -104,6 +104,11 @@ import java.util.List;
  * unique per server and name and per group number, gone with its server) and shared_folder_uses (an app's use of one,
  * where inside the app and whether it writes, unique per folder and app, gone with its folder or its app), two new
  * tables, so nothing stored changes; down() drops both before every other block.
+ * A server routing its local network into the VPN (lane hh-vr1, wave VR1, 2026-12-06): vpn_connections.lan_server_id,
+ * lan_ranges and lan_groups (the operator's choice, null on every stored connection: no server routes), and
+ * lan_enrolled_on, lan_peer, lan_group, lan_setup_key, lan_network, lan_router, lan_resources, lan_policies,
+ * lan_trouble, lan_trouble_detail and lan_trouble_at (what Hohenheim made for it and what it met, all null); down()
+ * drops all fourteen before every other block.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -409,10 +414,35 @@ public final class M023_KeptDatabases extends HohenheimMigration {
         // MongoDB's default became 8.0 (lane hh-m8d, 2026-12-06): what ran the old default keeps it.
         builder.resumableData("pin the MongoDB databases and engines that ran the default to mongo:7", "1",
             M023_KeptDatabases::pinMongoSeven);
+        // A server routing its local network into the VPN (lane hh-vr1, wave VR1, 2026-12-06).
+        builder.alterTable("vpn_connections", table -> {
+            table.addColumn("lan_server_id", ColumnType.INTEGER, column -> column.nullable(true));
+            table.addColumn("lan_ranges", ColumnType.STRING, column -> column.nullable(true).maxLength(500));
+            table.addColumn("lan_groups", ColumnType.STRING, column -> column.nullable(true).maxLength(500));
+            table.addColumn("lan_enrolled_on", ColumnType.INTEGER, column -> column.nullable(true));
+            table.addColumn("lan_peer", ColumnType.STRING, column -> column.nullable(true).maxLength(100));
+            for (String made : List.of("lan_group", "lan_setup_key", "lan_network", "lan_router")) {
+                table.addColumn(made, ColumnType.STRING, column -> column.nullable(true).maxLength(100));
+            }
+            for (String made : List.of("lan_resources", "lan_policies")) {
+                table.addColumn(made, ColumnType.STRING, column -> column.nullable(true).maxLength(1000));
+            }
+            table.addColumn("lan_trouble", ColumnType.STRING, column -> column.nullable(true).maxLength(32));
+            table.addColumn("lan_trouble_detail", ColumnType.TEXT, column -> column.nullable(true));
+            table.addColumn("lan_trouble_at", ColumnType.DATETIME, column -> column.nullable(true));
+        });
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // A server routing its local network into the VPN (lane hh-vr1, wave VR1, 2026-12-06).
+        builder.alterTable("vpn_connections", table -> {
+            for (String column : List.of("lan_server_id", "lan_ranges", "lan_groups", "lan_enrolled_on", "lan_peer",
+                    "lan_group", "lan_setup_key", "lan_network", "lan_router", "lan_resources", "lan_policies",
+                    "lan_trouble", "lan_trouble_detail", "lan_trouble_at")) {
+                table.dropColumn(column);
+            }
+        });
         // MongoDB's default became 8.0 (lane hh-m8d): the pin stays, as mongo:7 named is what those rows ran.
         // Shared folders (lane hh-sf1, wave SF1, 2026-12-06).
         builder.dropTable("shared_folder_uses");

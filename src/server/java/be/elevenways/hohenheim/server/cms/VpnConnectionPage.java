@@ -5,8 +5,10 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.HohenheimTemplateIds;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.VpnConnectionModel;
 import be.elevenways.hohenheim.server.vpn.VpnConnections;
+import be.elevenways.hohenheim.server.vpn.VpnLanRoute;
 import be.elevenways.hohenheim.server.vpn.VpnWayIns;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -19,6 +21,7 @@ import be.elevenways.zenit.cms.common.panel.PanelRequest;
 import be.elevenways.zenit.cms.common.resource.PanelPage;
 import be.elevenways.zenit.cms.server.page.PageActions;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.result.ActionResult;
 import be.elevenways.zenit.common.result.RenderTemplateResult;
 import be.elevenways.zenit.common.security.Permission;
@@ -87,6 +90,16 @@ public final class VpnConnectionPage extends PanelPage {
         if (address != null) presets.put(VpnOperations.ADDRESS.getName(), address);
         presets.put(VpnOperations.SEND_PRIVATE_NAMES.getName(), VpnConnections.sendsPrivateNames());
         presets.put(VpnOperations.OPEN_NETWORKS.getName(), VpnWayIns.opensNetworks());
+        presets.put(VpnOperations.LAN_SERVER.getName(), VpnLanRoute.NONE);
+        if (row != null) {
+            Integer routing = row.get(VpnConnectionModel.LAN_SERVER);
+            Row server = routing == null ? null : Models.get(HostModel.class).findById(routing);
+            if (server != null) presets.put(VpnOperations.LAN_SERVER.getName(), server.get(HostModel.NAME));
+            String ranges = row.get(VpnConnectionModel.LAN_RANGES);
+            if (ranges != null) presets.put(VpnOperations.LAN_RANGES.getName(), ranges);
+            String groups = row.get(VpnConnectionModel.LAN_GROUPS);
+            if (groups != null) presets.put(VpnOperations.LAN_GROUPS.getName(), groups);
+        }
         if (PageActions.open(request, this, SAVE.id(), presets) instanceof PageActions.Form save) {
             vars.put("save", save.state());
         }

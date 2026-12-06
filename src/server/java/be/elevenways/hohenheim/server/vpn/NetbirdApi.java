@@ -193,6 +193,53 @@ public final class NetbirdApi {
         throw new Refused(Failure.NOT_NETBIRD, "GET /groups: no group All");
     }
 
+    /** @return a request body of these name and value pairs, in their order */
+    public static @NonNull Map<String, Object> body(@NonNull Object... pairs) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        for (int at = 0; at + 1 < pairs.length; at += 2) {
+            body.put((String) pairs[at], pairs[at + 1]);
+        }
+        return body;
+    }
+
+    /**
+     * @return the id NetBird gave what it made
+     * @throws Refused when the answer holds no id of NetBird's shape
+     */
+    public static @NonNull String madeId(@NonNull Map<?, ?> made) {
+        if (made.get("id") instanceof String id && isId(id)) {
+            return id;
+        }
+        throw new Refused(Failure.NOT_NETBIRD, "an answer without an id");
+    }
+
+    /**
+     * Deletes what {@code path} names; one already gone is gone.
+     *
+     * @throws Refused for any refusal but the object being gone
+     */
+    public void deleteGone(@NonNull String path) {
+        try {
+            this.delete(path);
+        } catch (Refused refused) {
+            if (refused.failure() != Failure.NOT_FOUND) {
+                throw refused;
+            }
+        }
+    }
+
+    /** @return the answer of a GET of {@code path}, null when nothing is there */
+    public @Nullable Object getGone(@NonNull String path) {
+        try {
+            return this.get(path);
+        } catch (Refused refused) {
+            if (refused.failure() != Failure.NOT_FOUND) {
+                throw refused;
+            }
+            return null;
+        }
+    }
+
     /** @return the parsed answer of a GET of {@code path} (under {@code /api}) */
     public @Nullable Object get(@NonNull String path) {
         return this.exchange(HttpMethod.GET, path, null);

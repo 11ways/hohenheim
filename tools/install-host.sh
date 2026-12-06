@@ -99,7 +99,7 @@ base:curl:curl base:gnupg:gpg base:sqlite3:sqlite3 base:unzip:unzip base:nftable
 base:dnsutils:dig base:zstd:zstd base:smartmontools:smartctl base:git:git base:openssh-client:ssh
 base:openssh-client:ssh-keygen base:openssh-client:ssh-keyscan base:iputils-ping:ping base:openssl:openssl
 base:systemd:journalctl base:systemd:systemctl base:e2fsprogs:chattr base:e2fsprogs:lsattr base:systemd:systemd-run
-base:kmod:modprobe base:pciutils:lspci base:acl:setfacl
+base:kmod:modprobe base:pciutils:lspci base:acl:setfacl base:iproute2:ip
 docker:docker-ce:dockerd docker:docker-ce-cli:docker
 btrfs:btrfs-progs:btrfs
 xfs:xfsprogs:xfs_quota xfs:xfsprogs:xfs_io
@@ -110,6 +110,7 @@ pool:lvm2:vgextend pool:lvm2:vgremove pool:lvm2:vgs pool:lvm2:lvcreate pool:lvm2
 pool:lvm2:lvs pool:lvm2:pvmove pool:lvm2:vgreduce pool:lvm2:lvreduce pool:btrfs-progs:mkfs.btrfs pool:udev:udevadm
 pool:e2fsprogs:filefrag
 screen:cage:cage screen:firefox-esr:firefox-esr screen:kbd:chvt screen:wlr-randr:wlr-randr
+vpn:netbird:netbird
 "
 
 # The packages of step $1 of PROGRAM_PACKAGES, each once, in the table's order, separated by spaces.
@@ -1115,6 +1116,8 @@ POOL_FAST='@POOL_FAST@'
 PROGRAM_PACKAGES='@PROGRAM_PACKAGES@'
 # The package program_package found.
 PACKAGE=""
+# The step of PROGRAM_PACKAGES program_package found PACKAGE in.
+PACKAGE_STEP=""
 # Where a pool's filesystem is mounted: /srv/pool/<name>, which the volume verbs take as an area root while it is.
 POOL_MOUNTS=/srv/pool
 # Project ids this helper hands an XFS folder lie above this one, clear of /etc/projid's.
@@ -1144,11 +1147,25 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=21
+HELPER_VERSION=22
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
 SHARED_GROUP_LAST=8999
+# The NetBird client of a server routing its local network into the VPN (the vpn step of PROGRAM_PACKAGES): pinned to
+# VpnLanRoute.CLIENT_VERSION, from NetBird's own repository, whose key is trusted only with this fingerprint (the key
+# served at $NETBIRD_REPOSITORY/public.key on 2026-12-06; PrivilegedHelperDriftTest binds all three to the Java side).
+NETBIRD_VERSION=0.84.1
+NETBIRD_REPOSITORY=https://pkgs.netbird.io/debian
+NETBIRD_FINGERPRINT=EFE37DF047DF7CCDF1FC54FA83F79AD029778355
+NETBIRD_KEYRING=/etc/apt/keyrings/hohenheim-netbird.asc
+NETBIRD_SOURCES=/etc/apt/sources.list.d/hohenheim-netbird.sources
+# Why netbird_source could not add that repository.
+NETBIRD_SAID=""
+# What vpn-route keeps: that this helper installed the client (installed), the IPv4 forwarding it found before it
+# turned it on (forwarding), and the drop-in that keeps forwarding on across a restart.
+VPN_ROUTE_DIR=/etc/hohenheim/vpn-route
+VPN_ROUTE_SYSCTL=/etc/sysctl.d/90-hohenheim-vpn-route.conf
 
 refuse() {
     printf 'hohenheim-helper: refused: %s\n' "$*" >&2
@@ -1214,6 +1231,7 @@ usage() {
     printf '       hohenheim-helper staging-own <area root>\n' >&2
     printf '       hohenheim-helper network-route <bridge> <table> <gateway>|none\n' >&2
     printf '       hohenheim-helper volume-share <path> <group>\n' >&2
+    printf '       hohenheim-helper vpn-route up <management address> <peer name> < setup key | down\n' >&2
     exit 64
 }
 
@@ -1604,10 +1622,41 @@ program_package() {
         if [ "${entry##*:}" = "$1" ]; then
             PACKAGE="${entry#*:}"
             PACKAGE="${PACKAGE%:*}"
+            PACKAGE_STEP="${entry%%:*}"
             return 0
         fi
     done
     refuse "'$1' is no program Hohenheim installs"
+}
+
+# Adds NetBird's own repository, which the vpn step's client comes from: its key only when its fingerprint is
+# NETBIRD_FINGERPRINT, read in a keyring of its own that is thrown away. Returns 1 with NETBIRD_SAID set when it cannot,
+# having added nothing. A global, never a command substitution (BELOW's note says why).
+netbird_source() {
+    local key home found=""
+    NETBIRD_SAID=""
+    key="$(mktemp)"
+    home="$(mktemp -d)"
+    if ! timeout 60 curl -fsSL "$NETBIRD_REPOSITORY/public.key" -o "$key" </dev/null >/dev/null 2>&1; then
+        rm -f "$key"
+        rm -rf "$home"
+        NETBIRD_SAID="NetBird's key could not be fetched from $NETBIRD_REPOSITORY/public.key"
+        return 1
+    fi
+    found="$(gpg --homedir "$home" --batch --show-keys --with-colons "$key" 2>/dev/null \
+        | awk -F: '$1 == "fpr" {print $10; exit}')" || found=""
+    rm -rf "$home"
+    if [ "$found" != "$NETBIRD_FINGERPRINT" ]; then
+        rm -f "$key"
+        NETBIRD_SAID="the key served as NetBird's has fingerprint ${found:-unreadable}, not $NETBIRD_FINGERPRINT"
+        return 1
+    fi
+    install -d -m 0755 /etc/apt/keyrings
+    install -m 0644 -o root -g root "$key" "$NETBIRD_KEYRING"
+    rm -f "$key"
+    printf '%s\n' 'Types: deb' "URIs: $NETBIRD_REPOSITORY" 'Suites: stable' 'Components: main' \
+        "Signed-By: $NETBIRD_KEYRING" > "$NETBIRD_SOURCES"
+    chmod 0644 "$NETBIRD_SOURCES"
 }
 
 # Refuses $1 unless it is a PCI address, domain:bus:slot.function as the kernel writes it.
@@ -3069,15 +3118,30 @@ case "$verb" in
                 esac
                 continue
             fi
+            # The vpn step's client comes from NetBird's own repository at its pinned version, and this helper notes
+            # that it installed it: vpn-route enrolls, stops and removes no client it did not install.
+            pin=""
+            if [ "$PACKAGE_STEP" = vpn ]; then
+                if ! netbird_source; then
+                    echo "failed $program $NETBIRD_SAID"
+                    continue
+                fi
+                pin="=$NETBIRD_VERSION"
+                updated="no"
+            fi
             if [ "$updated" = "no" ]; then
                 timeout 300 apt-get update -q </dev/null >/dev/null 2>&1 || true
                 updated="yes"
             fi
             said=""
             if said="$(DEBIAN_FRONTEND=noninteractive timeout 600 apt-get install -y -q -o DPkg::Lock::Timeout=120 \
-                    -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$PACKAGE" </dev/null 2>&1)" \
+                    -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$PACKAGE$pin" </dev/null 2>&1)" \
                     && command -v "$program" >/dev/null 2>&1; then
                 brought="$brought$PACKAGE "
+                if [ "$PACKAGE_STEP" = vpn ]; then
+                    mkdir -p "$VPN_ROUTE_DIR"
+                    : > "$VPN_ROUTE_DIR/installed"
+                fi
                 echo "installed $program"
             else
                 echo "failed $program $(printf '%s\n' "$said" | awk 'NF { last = $0 } END { print last }')"
@@ -3336,7 +3400,8 @@ case "$verb" in
             || refuse "'$table' is not a network's route table"
         [ -d "/sys/class/net/$bridge" ] || refuse "there is no bridge '$bridge' on this machine"
         if [ "$gateway" != none ]; then
-            [[ "$gateway" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || refuse "'$gateway' is not an IPv4 address"
+            address_shape='^[0-9]{1,3}(\.[0-9]{1,3}){3}$'
+            [[ "$gateway" =~ $address_shape ]] || refuse "'$gateway' is not an IPv4 address"
             ip route replace default via "$gateway" dev "$bridge" table "$table" \
                 && ip route replace unreachable default metric 4000 table "$table" \
                 || refuse "the route through $gateway could not be written"
@@ -3376,6 +3441,77 @@ case "$verb" in
         chgrp -h "$2" .
         chmod 2775 .
         setfacl -m "g:$2:rwx,d:g:$2:rwx,d:o::rx" .
+        ;;
+    vpn-route)
+        # A server routing its local network into the VPN. up: the NetBird client programs-install brought (and this
+        # helper alone) is enrolled at the management address under the peer name, with the setup key read from stdin
+        # into a file only root reads and gone once the client answered; IPv4 forwarding is turned on through a drop-in
+        # of its own, the value it found kept first. down: the client leaves the VPN and is removed with its state and
+        # its repository, the drop-in goes and forwarding is put back as it was found. A client this helper did not
+        # install is never enrolled, stopped or removed.
+        [ $# -ge 1 ] || usage
+        case "$1" in
+            up)
+                [ $# -eq 3 ] || usage
+                management="$2"
+                peer_name="$3"
+                management_shape='^https?://[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(:[0-9]{1,5})?$'
+                [[ "$management" =~ $management_shape ]] \
+                    || refuse "'$management' is not a management address"
+                [[ "$peer_name" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || refuse "'$peer_name' is not a plain peer name"
+                setup_key=""
+                IFS= read -r -n 128 setup_key || true
+                [[ "$setup_key" =~ ^[A-Za-z0-9-]{8,128}$ ]] || refuse "no setup key on stdin"
+                command -v netbird >/dev/null 2>&1 \
+                    || refuse "the NetBird client is not installed; install it first (programs-install netbird)"
+                [ -f "$VPN_ROUTE_DIR/installed" ] \
+                    || refuse "the NetBird client on this machine was not installed by Hohenheim; nothing was changed"
+                exec 6>/run/hohenheim-vpn-route.lock || refuse "the lock of vpn-route cannot be opened"
+                flock -n 6 || refuse "another vpn-route works on this machine now"
+                [ -f "$VPN_ROUTE_DIR/forwarding" ] || cat /proc/sys/net/ipv4/ip_forward > "$VPN_ROUTE_DIR/forwarding"
+                printf '%s\n' '# Written by hohenheim-helper vpn-route; removed by vpn-route down.' \
+                    'net.ipv4.ip_forward = 1' > "$VPN_ROUTE_SYSCTL"
+                printf '1\n' > /proc/sys/net/ipv4/ip_forward
+                key_file="$VPN_ROUTE_DIR/setup-key"
+                rm -f "$key_file"
+                (umask 077 && printf '%s\n' "$setup_key" > "$key_file")
+                said=""
+                if said="$(timeout 120 netbird up --management-url "$management" --setup-key-file "$key_file" \
+                        --hostname "$peer_name" </dev/null 2>&1)"; then
+                    rm -f "$key_file"
+                    echo "up $peer_name"
+                else
+                    rm -f "$key_file"
+                    refuse "the NetBird client did not come up: $(printf '%s\n' "$said" | awk 'NF { last = $0 } END { print last }')"
+                fi
+                ;;
+            down)
+                [ $# -eq 1 ] || usage
+                exec 6>/run/hohenheim-vpn-route.lock || refuse "the lock of vpn-route cannot be opened"
+                flock -n 6 || refuse "another vpn-route works on this machine now"
+                if [ -f "$VPN_ROUTE_DIR/installed" ]; then
+                    if command -v netbird >/dev/null 2>&1; then
+                        timeout 60 netbird down </dev/null >/dev/null 2>&1 || true
+                        said=""
+                        said="$(DEBIAN_FRONTEND=noninteractive timeout 600 apt-get purge -y -q \
+                            -o DPkg::Lock::Timeout=120 netbird </dev/null 2>&1)" \
+                            || refuse "the NetBird client could not be removed: $(printf '%s\n' "$said" | awk 'NF { last = $0 } END { print last }')"
+                    fi
+                    rm -rf /var/lib/netbird
+                    rm -f "$NETBIRD_SOURCES" "$NETBIRD_KEYRING" "$VPN_ROUTE_DIR/installed"
+                fi
+                rm -f "$VPN_ROUTE_SYSCTL"
+                if [ -f "$VPN_ROUTE_DIR/forwarding" ]; then
+                    found="$(cat "$VPN_ROUTE_DIR/forwarding")"
+                    case "$found" in
+                        0|1) printf '%s\n' "$found" > /proc/sys/net/ipv4/ip_forward ;;
+                    esac
+                    rm -f "$VPN_ROUTE_DIR/forwarding"
+                fi
+                echo down
+                ;;
+            *) usage ;;
+        esac
         ;;
     *)
         usage

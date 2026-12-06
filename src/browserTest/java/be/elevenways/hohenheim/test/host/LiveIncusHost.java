@@ -946,6 +946,27 @@ public final class LiveIncusHost {
         return outcome.stdout().text();
     }
 
+    /**
+     * Runs one command on the host with {@code input} as its whole stdin, bounded as {@link #hostCommand} is; a failing
+     * command is answered, never thrown, so a caller can judge the words it ended in.
+     *
+     * @return the exit status and stdout with stderr merged in
+     * @throws IOException when ssh itself could not run or the budget ran out
+     */
+    public HostShell.Result hostCommandGiving(String input, long timeoutSeconds, String... command)
+            throws IOException {
+        ArrayList<String> argv = new ArrayList<>(List.of("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+            "--", this.trustTarget));
+        argv.addAll(List.of(command));
+        ProcessOutcome outcome = Subprocess.of(argv).stdin(input.getBytes(StandardCharsets.UTF_8)).mergeStderr()
+            .timeout(Duration.ofSeconds(timeoutSeconds)).runChecked();
+        if (outcome.termination() == Termination.TIMED_OUT) {
+            throw new IOException("ssh " + List.of(command) + " to " + this.trustTarget + " outlived its "
+                + timeoutSeconds + "s budget and was killed");
+        }
+        return new HostShell.Result(outcome.exitCode(), outcome.stdout().text());
+    }
+
     private static String require(Properties properties, String key) throws IOException {
         String value = properties.getProperty(key);
         if (value == null || value.isBlank()) {

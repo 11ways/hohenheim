@@ -63,8 +63,8 @@ public final class ServerPrograms {
     /** An operator's look into the control database. */
     public static final ServerProgram SQLITE3 = controller("sqlite3", "sqlite3", InstallerStep.BASE);
 
-    /** The installer's check of a repository key. */
-    public static final ServerProgram GPG = controller("gpg", "gnupg", InstallerStep.BASE);
+    /** The installer's check of a repository key, and the helper's check of NetBird's before its repository is added. */
+    public static final ServerProgram GPG = server("gpg", "gnupg", InstallerStep.BASE);
 
     /** Taking the installer out of the jar on a machine without Java yet. */
     public static final ServerProgram UNZIP = controller("unzip", "unzip", InstallerStep.BASE);
@@ -183,6 +183,12 @@ public final class ServerPrograms {
 
     /** A shared folder's group and default ACL, given by the privileged helper's volume-share arm. */
     public static final ServerProgram SETFACL = server("setfacl", "acl", InstallerStep.BASE);
+
+    /** The route table of a network's way out through one of its apps (the helper's network-route arm). */
+    public static final ServerProgram IP = server("ip", "iproute2", InstallerStep.BASE);
+
+    /** The NetBird client of a server routing its local network into the VPN. */
+    public static final ServerProgram NETBIRD = server("netbird", "netbird", InstallerStep.VPN);
 
     static {
         // Debian's required packages: every Debian install has them, so no server is asked for them; declared for the

@@ -41,8 +41,8 @@ public final class VpnWayInKind implements InstanceKindHandler {
 
     public static final Identifier ID = HohenheimIds.id("vpn_way_in");
 
-    /** The client's image, pinned to the version the measurement ran. */
-    public static final String IMAGE = "netbirdio/netbird:0.84.1";
+    /** The client's image, pinned to the version the measurement ran, the one NetBird client version of Hohenheim's. */
+    public static final String IMAGE = "netbirdio/netbird:" + VpnLanRoute.CLIENT_VERSION;
 
     /** The secret variable the setup key is kept in. */
     public static final String SETUP_KEY_VARIABLE = "NB_SETUP_KEY";

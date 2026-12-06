@@ -41,6 +41,9 @@ import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static be.elevenways.hohenheim.server.vpn.NetbirdApi.body;
+import static be.elevenways.hohenheim.server.vpn.NetbirdApi.madeId;
+
 /**
  * THE one home of a network's way in to the VPN (design section 3, board FO154 screens 2, 3 and 6): for a network
  * ticked "Reachable over the VPN" while the VPN connection opens networks, a group, a setup key putting the way in
@@ -140,6 +143,12 @@ public final class VpnWayIns {
         workloadsForTest = workloads;
     }
 
+    /** @return the address a NetBird client of Hohenheim's signs in at: the connection's, unless a test's stands in */
+    static @NonNull String management(@NonNull Row connection) {
+        return Objects.requireNonNullElse(managementForTest,
+            String.valueOf((Object) connection.get(VpnConnectionModel.ADDRESS)));
+    }
+
     private static @NonNull Workloads workloads() {
         Workloads standIn = workloadsForTest;
         return standIn != null ? standIn : INSTANCES;
@@ -215,7 +224,10 @@ public final class VpnWayIns {
         return ROUNDS.awaitIdle(timeout);
     }
 
-    /** Keeps every network's way in as its tick and the connection say; a network that fails is logged and left. */
+    /**
+     * Keeps every network's way in as its tick and the connection say, then the routing server's
+     * ({@link VpnLanRoute#keep}); a network that fails is logged and left.
+     */
     public static void keepAll() {
         synchronized (VpnNameserverGroup.WRITES) {
             Row connection = VpnConnections.stored();
@@ -236,36 +248,41 @@ public final class VpnWayIns {
                     }
                 }
             }
-            if (asked.isEmpty()) {
-                return;
+            if (!asked.isEmpty()) {
+                keepNetworks(open, asked);
             }
-            try {
-                VpnConnections.call(api -> {
-                    Lists lists = Lists.read(api);
-                    for (Row network : asked) {
-                        try {
-                            if (open && Boolean.TRUE.equals(network.get(NetworkModel.VPN))) {
-                                keepOpen(api, lists, network);
-                            } else {
-                                close(api, network);
-                            }
-                        } catch (NetbirdApi.Refused refused) {
-                            if (refused.failure() == NetbirdApi.Failure.TOKEN_REFUSED
-                                    || refused.failure() == NetbirdApi.Failure.NO_ANSWER) {
-                                throw refused;
-                            }
-                            Blast.log("VPN: the way in of network", network.get(NetworkModel.NAME), "was not kept -",
-                                refused.detail());
-                        } catch (RuntimeException failed) {
-                            Blast.log("VPN: the way in of network", network.get(NetworkModel.NAME), "was not kept -",
-                                failed.getMessage());
+            VpnLanRoute.keep();
+        }
+    }
+
+    /** Keeps the networks asked, in one exchange with the VPN. */
+    private static void keepNetworks(boolean open, @NonNull List<Row> asked) {
+        try {
+            VpnConnections.call(api -> {
+                Lists lists = Lists.read(api);
+                for (Row network : asked) {
+                    try {
+                        if (open && Boolean.TRUE.equals(network.get(NetworkModel.VPN))) {
+                            keepOpen(api, lists, network);
+                        } else {
+                            close(api, network);
                         }
+                    } catch (NetbirdApi.Refused refused) {
+                        if (refused.failure() == NetbirdApi.Failure.TOKEN_REFUSED
+                                || refused.failure() == NetbirdApi.Failure.NO_ANSWER) {
+                            throw refused;
+                        }
+                        Blast.log("VPN: the way in of network", network.get(NetworkModel.NAME), "was not kept -",
+                            refused.detail());
+                    } catch (RuntimeException failed) {
+                        Blast.log("VPN: the way in of network", network.get(NetworkModel.NAME), "was not kept -",
+                            failed.getMessage());
                     }
-                    return null;
-                });
-            } catch (Violations unanswered) {
-                Blast.log("VPN: the way ins were not kept -", unanswered.getMessage());
-            }
+                }
+                return null;
+            });
+        } catch (Violations unanswered) {
+            Blast.log("VPN: the way ins were not kept -", unanswered.getMessage());
         }
     }
 
@@ -301,8 +318,8 @@ public final class VpnWayIns {
 
     // -- one network ---------------------------------------------------------------------------------------------------
 
-    /** What one round read of the VPN, once for all networks. */
-    private record Lists(@NonNull Map<String, Map<?, ?>> groups, @NonNull Set<String> keys,
+    /** What one round read of the VPN, once for all networks and the routing server (VpnLanRoute). */
+    record Lists(@NonNull Map<String, Map<?, ?>> groups, @NonNull Set<String> keys,
                          @NonNull Map<String, Map<?, ?>> networks, @NonNull Map<String, Map<?, ?>> nameservers,
                          @NonNull List<?> policies, @NonNull Map<String, Map<?, ?>> peers) {
 
@@ -338,7 +355,7 @@ public final class VpnWayIns {
         String secret = null;
         if (newGroup || wayIn == null || !lists.keys().contains(key)) {
             if (key != null && lists.keys().contains(key)) {
-                deleteGone(api, "/setup-keys/" + key);
+                api.deleteGone("/setup-keys/" + key);
             }
             Map<?, ?> made = api.post("/setup-keys", body("name", named + " way in", "type", "reusable",
                 "expires_in", 0, "auto_groups", List.of(group), "usage_limit", 0, "ephemeral", true));
@@ -363,7 +380,7 @@ public final class VpnWayIns {
         String router = network.get(NetworkModel.VPN_ROUTER);
         if (newGroup || !NetbirdApi.ids(standing.get("routers")).contains(router)) {
             if (router != null && NetbirdApi.ids(standing.get("routers")).contains(router)) {
-                deleteGone(api, "/networks/" + vpnNetwork + "/routers/" + router);
+                api.deleteGone("/networks/" + vpnNetwork + "/routers/" + router);
             }
             router = madeId(api.post("/networks/" + vpnNetwork + "/routers", body("peer_groups", List.of(group),
                 "metric", 9999, "masquerade", true, "enabled", true)));
@@ -403,25 +420,25 @@ public final class VpnWayIns {
     private static void close(@NonNull NetbirdApi api, @NonNull Row network) {
         String nameservers = network.get(NetworkModel.VPN_NAMESERVER_GROUP);
         if (NetbirdApi.isId(nameservers)) {
-            deleteGone(api, "/dns/nameservers/" + nameservers);
+            api.deleteGone("/dns/nameservers/" + nameservers);
         }
         keep(network, NetworkModel.VPN_NAMESERVER_GROUP, null);
         String vpnNetwork = network.get(NetworkModel.VPN_NETWORK);
         if (NetbirdApi.isId(vpnNetwork)) {
             // NetBird deletes a network's resources and routers with it (measured on 0.84.1).
-            deleteGone(api, "/networks/" + vpnNetwork);
+            api.deleteGone("/networks/" + vpnNetwork);
         }
         keep(network, NetworkModel.VPN_NETWORK, null);
         keep(network, NetworkModel.VPN_RESOURCE, null);
         keep(network, NetworkModel.VPN_ROUTER, null);
         String key = network.get(NetworkModel.VPN_SETUP_KEY);
         if (NetbirdApi.isId(key)) {
-            deleteGone(api, "/setup-keys/" + key);
+            api.deleteGone("/setup-keys/" + key);
         }
         keep(network, NetworkModel.VPN_SETUP_KEY, null);
         String group = network.get(NetworkModel.VPN_GROUP);
         if (NetbirdApi.isId(group)) {
-            Object standing = getGone(api, "/groups/" + group);
+            Object standing = api.getGone("/groups/" + group);
             if (standing instanceof Map<?, ?> object) {
                 // Only the way in's own device goes: the peer of that group carrying the name Hohenheim gave it
                 // (NB_HOSTNAME names the peer; its hostname field is the container's own).
@@ -430,11 +447,11 @@ public final class VpnWayIns {
                     for (Object each : peers) {
                         if (each instanceof Map<?, ?> peer && named.equals(peer.get("name"))
                                 && peer.get("id") instanceof String id && NetbirdApi.isId(id)) {
-                            deleteGone(api, "/peers/" + id);
+                            api.deleteGone("/peers/" + id);
                         }
                     }
                 }
-                deleteGone(api, "/groups/" + group);
+                api.deleteGone("/groups/" + group);
             }
         }
         keep(network, NetworkModel.VPN_GROUP, null);
@@ -534,8 +551,7 @@ public final class VpnWayIns {
                                     @Nullable String secret) {
         int networkId = state.networkId();
         Row connection = Objects.requireNonNull(VpnConnections.stored());
-        String management = Objects.requireNonNullElse(managementForTest,
-            String.valueOf((Object) connection.get(VpnConnectionModel.ADDRESS)));
+        String management = management(connection);
         try {
             OwnedInstances.inScope(SOURCE, NetworkModel.MODEL_ID, networkId, () -> {
                 Row instance = wayInRow(networkId);
@@ -654,45 +670,6 @@ public final class VpnWayIns {
         Models.get(NetworkModel.class).find().where(NetworkModel.ID.eq(network.get(NetworkModel.ID)))
             .assign(field, id).updateAll();
         network.set(field, id);
-    }
-
-    private static @NonNull Map<String, Object> body(@NonNull Object... pairs) {
-        Map<String, Object> body = new LinkedHashMap<>();
-        for (int at = 0; at + 1 < pairs.length; at += 2) {
-            body.put((String) pairs[at], pairs[at + 1]);
-        }
-        return body;
-    }
-
-    /** @return the id the VPN gave what it made */
-    private static @NonNull String madeId(@NonNull Map<?, ?> made) {
-        if (made.get("id") instanceof String id && NetbirdApi.isId(id)) {
-            return id;
-        }
-        throw new NetbirdApi.Refused(NetbirdApi.Failure.NOT_NETBIRD, "an answer without an id");
-    }
-
-    /** Deletes one object; one already gone is gone. */
-    private static void deleteGone(@NonNull NetbirdApi api, @NonNull String path) {
-        try {
-            api.delete(path);
-        } catch (NetbirdApi.Refused refused) {
-            if (refused.failure() != NetbirdApi.Failure.NOT_FOUND) {
-                throw refused;
-            }
-        }
-    }
-
-    /** @return the object at the path, null when it is gone */
-    private static @Nullable Object getGone(@NonNull NetbirdApi api, @NonNull String path) {
-        try {
-            return api.get(path);
-        } catch (NetbirdApi.Refused refused) {
-            if (refused.failure() != NetbirdApi.Failure.NOT_FOUND) {
-                throw refused;
-            }
-            return null;
-        }
     }
 
     /** @return the VPN page's lines on networks: which are reachable over it, or that none are opened */

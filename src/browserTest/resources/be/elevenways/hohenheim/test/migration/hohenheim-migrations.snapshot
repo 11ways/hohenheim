@@ -403,7 +403,7 @@ table migration:be.elevenways.hohenheim@2026_12_04_000003
   op add_column:instances:restore_settled|string|null=true|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null
   op add_column:instances:restore_way_back|string|null=true|uniq=false|pk=false|auto=false|def=none|len=1024|prec=null,null
 table migration:be.elevenways.hohenheim@2026_12_04_000004
-  checksum 86e80466b12e233900fabe355b400842e921cd8901d0230e413ac16ca130210b
+  checksum dea7fa58c8d205e16cff4e5ee99fe994b654e97ba853e3bd87ee492c81918fed
   class be.elevenways.hohenheim.migration.M023_KeptDatabases
   name kept_databases
   op add_column:disk_pool_parts:array_uuid|string|null=true|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null
@@ -453,6 +453,20 @@ table migration:be.elevenways.hohenheim@2026_12_04_000004
   op add_column:site_outages:watched_thing_id|uuid|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:stacks:start_order|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:stacks:start_wait_seconds|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:vpn_connections:lan_enrolled_on|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:vpn_connections:lan_groups|string|null=true|uniq=false|pk=false|auto=false|def=none|len=500|prec=null,null
+  op add_column:vpn_connections:lan_group|string|null=true|uniq=false|pk=false|auto=false|def=none|len=100|prec=null,null
+  op add_column:vpn_connections:lan_network|string|null=true|uniq=false|pk=false|auto=false|def=none|len=100|prec=null,null
+  op add_column:vpn_connections:lan_peer|string|null=true|uniq=false|pk=false|auto=false|def=none|len=100|prec=null,null
+  op add_column:vpn_connections:lan_policies|string|null=true|uniq=false|pk=false|auto=false|def=none|len=1000|prec=null,null
+  op add_column:vpn_connections:lan_ranges|string|null=true|uniq=false|pk=false|auto=false|def=none|len=500|prec=null,null
+  op add_column:vpn_connections:lan_resources|string|null=true|uniq=false|pk=false|auto=false|def=none|len=1000|prec=null,null
+  op add_column:vpn_connections:lan_router|string|null=true|uniq=false|pk=false|auto=false|def=none|len=100|prec=null,null
+  op add_column:vpn_connections:lan_server_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:vpn_connections:lan_setup_key|string|null=true|uniq=false|pk=false|auto=false|def=none|len=100|prec=null,null
+  op add_column:vpn_connections:lan_trouble_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:vpn_connections:lan_trouble_detail|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:vpn_connections:lan_trouble|string|null=true|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null
   op add_column:vpn_connections:nameserver_group|string|null=true|uniq=false|pk=false|auto=false|def=none|len=100|prec=null,null
   op add_column:vpn_connections:open_networks|boolean|null=false|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null
   op add_column:vpn_connections:send_private_names|boolean|null=false|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null

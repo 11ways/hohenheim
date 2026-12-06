@@ -10,6 +10,8 @@ import be.elevenways.hohenheim.model.DiskPoolModel;
 import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.NetworkModel;
+import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.WatchedThingModel;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.HohenheimRoles.Role;
@@ -20,6 +22,7 @@ import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
+import be.elevenways.hohenheim.server.vpn.VpnLanRoute;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.registry.Registry;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -166,6 +169,15 @@ public final class ProgramUses {
     public static final ProgramUse DEVICE_NAMES = everywhere("device_names", List.of(ServerPrograms.LSPCI),
         server -> !HostModel.isIncus(server));
 
+    /** The group and default ACL of a server's shared folders (the helper's volume-share), where it holds one. */
+    public static final ProgramUse SHARED_FOLDERS = everywhere("shared_folders", List.of(ServerPrograms.SETFACL),
+        server -> !Models.get(SharedFolderModel.class).findOnServer(server.get(HostModel.ID)).isEmpty());
+
+    /** The route table of a network's way out through one of its apps (OwnNetworks), where a network leaves so. */
+    public static final ProgramUse NETWORK_WAY_OUT = everywhere("network_way_out", List.of(ServerPrograms.IP),
+        server -> Models.get(NetworkModel.class).findOnServers(List.of(server.get(HostModel.ID))).stream()
+            .anyMatch(network -> network.get(NetworkModel.GATEWAY_INSTANCE_ID) != null));
+
     /**
      * A server's own screen showing a page or nothing (ServerScreens): the compositor and the terminal switch, the
      * browser for a page, the output switch for nothing; asked only where an operator chose it, never of every server
@@ -183,6 +195,13 @@ public final class ProgramUses {
             case NOTHING -> List.of(ServerPrograms.CAGE, ServerPrograms.CHVT, ServerPrograms.WLR_RANDR);
         };
     }
+
+    /**
+     * The server an operator chose to route its local network into the VPN (VpnLanRoute): the NetBird client, and the
+     * fetch and check of its repository's key the helper runs before installing it.
+     */
+    public static final ProgramUse VPN_LAN_ROUTE = everywhere("vpn_lan_route", List.of(ServerPrograms.NETBIRD,
+        ServerPrograms.GPG, ServerPrograms.CURL), VpnLanRoute::routes);
 
     /** @return whether an app on the server declares settings that make it run {@code program} */
     private static boolean anAppNeeds(@NonNull Row server, @NonNull ServerProgram program) {

@@ -392,7 +392,7 @@ public final class ServerScreens {
         HostShell shell = HostShell.forHost(server);
         HostShell.Result result = shell.runGiving(PrivilegedHelper.throughHelper(shell,
             PrivilegedHelper.Verb.SCREEN_SHOW, helper.word()), address == null ? "" : address + "\n", SHOW_SECONDS);
-        String refused = result.ok() ? null : lastWords(result.text());
+        String refused = result.ok() ? null : PrivilegedHelper.saidBy(result.text());
         if (refused != null && made != null) {
             // The helper did not take the fresh address: its link ends, so the next apply makes and gives another.
             ServerScreenLinks.end(server, Objects.requireNonNull(made.maker()));
@@ -420,17 +420,6 @@ public final class ServerScreens {
         return new Applied(HostPreflight.factMeasuredAt(server, APPLY_KEY),
             kept == null || !(kept.get("refused") instanceof String refused) ? null : refused,
             kept == null ? null : Unmade.ofToken(kept.get("unmade")));
-    }
-
-    /** @return a helper's answer as an operator reads it: its last line, without the helper's own prefix */
-    private static @NonNull String lastWords(@NonNull String said) {
-        String last = "";
-        for (String line : said.split("\n")) {
-            if (!line.isBlank()) {
-                last = line.trim();
-            }
-        }
-        return last.replaceFirst("^hohenheim-helper: refused: ", "");
     }
 
     /**

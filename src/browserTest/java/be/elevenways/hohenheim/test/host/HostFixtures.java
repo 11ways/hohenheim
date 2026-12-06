@@ -364,10 +364,23 @@ public final class HostFixtures {
         return script.substring(start, script.indexOf("\nHELPER\n)\"", start));
     }
 
-    /** @return the helper as the installer writes it for a server whose only storage area is that root, and no pool */
+    /**
+     * @return the helper as the installer writes it for a server whose only storage area is that root, and no pool,
+     *         with the installer's table of programs
+     */
     public static @NonNull String helperFor(@NonNull String volumeRoot) {
+        String script;
+        try {
+            script = Files.readString(INSTALLER);
+        } catch (IOException unreadable) {
+            throw new UncheckedIOException(unreadable);
+        }
+        String opening = "\nPROGRAM_PACKAGES=\"";
+        int start = script.indexOf(opening) + opening.length();
+        String programs = script.substring(start, script.indexOf("\"\n", start));
         return helperText().replace("@VOLUME_ROOT@", volumeRoot).replace("@AREA_ROOTS@", "")
-            .replace("@POOL_DRIVES@", "").replace("@POOL_CONTROLLERS@", "").replace("@POOL_FAST@", "") + "\n";
+            .replace("@POOL_DRIVES@", "").replace("@POOL_CONTROLLERS@", "").replace("@POOL_FAST@", "")
+            .replace("@PROGRAM_PACKAGES@", programs) + "\n";
     }
 
     /**

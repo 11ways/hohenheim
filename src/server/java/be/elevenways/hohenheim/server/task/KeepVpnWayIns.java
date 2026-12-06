@@ -14,8 +14,8 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import java.util.List;
 
 /**
- * Keeps every network's way in to the VPN every minute: what an operator deleted in the VPN made again, and who
- * reaches each open network read anew ({@link VpnWayIns#keepAll}).
+ * Keeps every network's way in to the VPN every minute, and the server routing its local network into it: what an
+ * operator deleted in the VPN made again, and who reaches each open network read anew ({@link VpnWayIns#keepAll}).
  *
  * @author Jelle De Loecker
  * @since  0.10.0

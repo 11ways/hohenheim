@@ -86,8 +86,9 @@ What each step does, in order:
    package, naming them; a host that already has every package runs on with a
    warning. It never repoints apt at archive.debian.org for you.
 2. **Base packages** -- `curl gnupg sqlite3 unzip nftables sudo dnsutils zstd smartmontools git openssh-client
-   iputils-ping openssl systemd e2fsprogs kmod pciutils` plus `ca-certificates`, decided per COMMAND (`dig`, not the
-   transitional `dnsutils` package name, which would reinstall on every run). An XFS `--area` without `xfs_quota` gets
+   iputils-ping openssl systemd e2fsprogs kmod pciutils acl iproute2` plus `ca-certificates`, decided per COMMAND
+   (`dig`, not the transitional `dnsutils` package name, which would reinstall on every run). An XFS `--area` without
+   `xfs_quota` gets
    `xfsprogs` in the same step, and a server given `--pool-drive` or `--pool-controller` gets a disk pool's tools
    (`mdadm gdisk lvm2 btrfs-progs udev`) while one of them is missing.
 3. **Java 25** -- the build targets Java 25. An existing java >= 25 is used as
@@ -237,7 +238,7 @@ guest (a database dump, a workspace's own git) are no server's programs.
 | `ping` | `iputils-ping` | base | controller | checks of a machine that answers only a ping |
 | `journalctl` | `systemd` | base | controller | blocking SSH brute force |
 | `sqlite3` | `sqlite3` | base | controller | the installer and your own look at the server |
-| `gpg` | `gnupg` | base | controller | the installer and your own look at the server |
+| `gpg` | `gnupg` | base | every server | the installer and your own look at the server; a server routing its local network into the VPN |
 | `unzip` | `unzip` | base | controller | the installer and your own look at the server |
 | `dig` | `dnsutils` | base | controller | the installer and your own look at the server |
 | `curl` | `curl` | base | every server | checking an app's published ports |
@@ -282,17 +283,21 @@ guest (a database dump, a workspace's own git) are no server's programs.
 | `lsinitramfs` | `initramfs-tools-core` | incus | every server | a card given whole, left alone by the server |
 | `update-grub` | `grub2-common` | incus | every server | the kernel setting that keeps a card apart |
 | `lspci` | `pciutils` | base | every server | the names of its cards, on a server without Incus |
+| `setfacl` | `acl` | base | every server | a shared folder's group and default ACL |
+| `ip` | `iproute2` | base | every server | the route table of a network's way out through one of its apps |
 | `cage` | `cage` | screen | every server | its own screen showing a page or nothing |
 | `firefox-esr` | `firefox-esr` | screen | every server | its own screen showing a page or nothing |
 | `chvt` | `kbd` | screen | every server | its own screen showing a page or nothing |
 | `wlr-randr` | `wlr-randr` | screen | every server | its own screen showing a page or nothing |
+| `netbird` | `netbird` | vpn | every server | a server routing its local network into the VPN |
 
 "Installed" names the installer step: base on every run; docker with the instances, databases or stacks role;
 btrfs with a btrfs volume root, loop file or Incus pool; xfs with an XFS `--area`; incus with `--incus-pool`; pool
 with `--pool-drive` or `--pool-controller`, while one of the pool's tools is missing; screen never by the installer's
-run, only by Install what is missing once a server's own screen was chosen to show a page or nothing; with its
-storage never, as it comes with the ZFS pool made before the installer runs (a ZFS place without its tools is
-refused).
+run, only by Install what is missing once a server's own screen was chosen to show a page or nothing; vpn never by
+the installer's run, only by the helper once a server was chosen to route its local network into the VPN (NetBird's
+own repository, its key trusted by fingerprint, the client at the version the helper pins); with its storage never,
+as it comes with the ZFS pool made before the installer runs (a ZFS place without its tools is refused).
 
 ### The first administrator
 

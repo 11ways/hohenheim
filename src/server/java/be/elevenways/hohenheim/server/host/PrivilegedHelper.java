@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 21;
+    public static final int VERSION = 22;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -352,7 +352,15 @@ public final class PrivilegedHelper {
          * {@code <area>/shared/<name>} and a group of the shared window the host does not name. Asked only when a
          * shared folder is made, so an older helper refuses that in words (since 21).
          */
-        VOLUME_SHARE("volume-share", 21, false, true);
+        VOLUME_SHARE("volume-share", 21, false, true),
+
+        /**
+         * {@code up <management address> <peer name>}, a setup key on stdin, {@code | down}: the NetBird client the
+         * programs-install arm brought enrolled as the server's own routing peer with forwarding on, or taken off the
+         * VPN and removed with forwarding put back as it was found. Asked only while an operator has a server route its
+         * local network into the VPN, so an older helper refuses that in words (since 22).
+         */
+        VPN_ROUTE("vpn-route", 22, false, true);
 
         private final String token;
         private final int since;
@@ -769,13 +777,63 @@ public final class PrivilegedHelper {
             call.append(' ').append(HostShell.quote(arg));
         }
         String helper = HostShell.quote(PATH);
+        String answers = answersTest(since, verb);
+        return "if [ -x " + helper + " ]; then if " + answers + "; then " + call + "; else { printf '%s\\n' "
+            + HostShell.quote(TOO_OLD) + " >&2; false; }; fi; else " + legacy + "; fi";
+    }
+
+    /** @return the test that the helper's text answers {@code verb} at helper version {@code since} or later */
+    private static @NonNull String answersTest(int since, @NonNull Verb verb) {
+        String helper = HostShell.quote(PATH);
         String answers = "grep -qxF " + HostShell.quote(dispatchArm(verb)) + ' ' + helper;
         if (since > 1) {
             answers += " && [ \"$(sed -n 's/^HELPER_VERSION=\\([0-9]*\\)$/\\1/p' " + helper + ")\" -ge "
                 + since + " ] 2>/dev/null";
         }
-        return "if [ -x " + helper + " ]; then if " + answers + "; then " + call + "; else { printf '%s\\n' "
-            + HostShell.quote(TOO_OLD) + " >&2; false; }; fi; else " + legacy + "; fi";
+        return answers;
+    }
+
+    /** What {@link #probe} prints of the helper of the machine it runs on. */
+    public enum Probed {
+
+        /** It does what the verb asks now. */
+        ANSWERS,
+        /** It is installed and older than the verb. */
+        OLDER,
+        /** None is installed. */
+        MISSING;
+
+        /** @return the member a probe printed, null for anything else (the machine did not answer) */
+        public static @Nullable Probed of(@NonNull String printed) {
+            for (Probed probed : values()) {
+                if (probed.name().equalsIgnoreCase(printed.trim())) {
+                    return probed;
+                }
+            }
+            return null;
+        }
+    }
+
+    /**
+     * The script that says, without running it, whether the helper of the machine it runs on does what {@code verb}
+     * asks now: what work through one verb asks before it writes anything elsewhere (VpnLanRoute).
+     *
+     * @return a script printing one {@link Probed} name, lowercased
+     */
+    public static @NonNull String probe(@NonNull Verb verb) {
+        return "if [ -x " + HostShell.quote(PATH) + " ]; then if " + answersTest(verb.since(), verb)
+            + "; then echo answers; else echo older; fi; else echo missing; fi";
+    }
+
+    /** @return what a helper's run said, as an operator reads it: its last line, without the helper's own prefix */
+    public static @NonNull String saidBy(@NonNull String text) {
+        String last = "";
+        for (String line : text.split("\n")) {
+            if (!line.isBlank()) {
+                last = line.trim();
+            }
+        }
+        return last.replaceFirst("^hohenheim-helper: refused: ", "");
     }
 
     /** The argv of one verb through {@code sudo -n}, for a caller that spawns no shell. */

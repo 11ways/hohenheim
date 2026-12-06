@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.server.vpn.NetbirdShape;
 import be.elevenways.hohenheim.server.vpn.NetbirdSubject;
 import be.elevenways.hohenheim.server.vpn.VpnConnections;
 import be.elevenways.hohenheim.server.vpn.VpnDeviceNames;
+import be.elevenways.hohenheim.server.vpn.VpnLanRoute;
 import be.elevenways.hohenheim.server.vpn.VpnWayIns;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.ListStyle;
@@ -20,7 +21,9 @@ import be.elevenways.zenit.common.edit.Array;
 import be.elevenways.zenit.common.edit.FormEntry;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.edit.JsonValue;
+import be.elevenways.zenit.common.edit.OptionSource;
 import be.elevenways.zenit.common.edit.Plain;
+import be.elevenways.zenit.common.edit.Select;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationFact;
 import be.elevenways.zenit.common.operation.OperationInput;
@@ -84,6 +87,21 @@ public final class VpnOperations {
         .label(HohenheimMicrocopy.VPN.of("vpn_open_networks"))
         .help(HohenheimMicrocopy.VPN.of("vpn_open_networks_help")).build();
 
+    /** The server routing its local network into the VPN, by name, or "none"; left out, it stays as it is. */
+    public static final StringField LAN_SERVER = StringField.builder("lan_server")
+        .label(HohenheimMicrocopy.VPN.of("vpn_lan_server"))
+        .help(HohenheimMicrocopy.VPN.of("vpn_lan_server_help")).build();
+
+    /** The ranges it routes; empty with a server given, its own local network. */
+    public static final StringField LAN_RANGES = StringField.builder("lan_ranges")
+        .label(HohenheimMicrocopy.VPN.of("vpn_lan_ranges"))
+        .help(HohenheimMicrocopy.VPN.of("vpn_lan_ranges_help")).build();
+
+    /** The VPN's groups that may reach them, by name; empty with a server given, none yet. */
+    public static final StringField LAN_GROUPS = StringField.builder("lan_groups")
+        .label(HohenheimMicrocopy.VPN.of("vpn_lan_groups"))
+        .help(HohenheimMicrocopy.VPN.of("vpn_lan_groups_help")).build();
+
     /**
      * The connection as the pipeline coerced it.
      *
@@ -91,9 +109,20 @@ public final class VpnOperations {
      * @param token            the token given, null to keep the stored one
      * @param sendPrivateNames the switch given, null to keep it
      * @param openNetworks     the switch opening networks given, null to keep it
+     * @param lanServer        the server routing its local network into the VPN by name, "none", or null to keep it
+     * @param lanRanges        the ranges it routes, null to keep them (or, with a server given, its own network)
+     * @param lanGroups        the VPN's groups that may reach them, null to keep them (or, with a server given, none)
      */
     public record ConnectionInput(@Nullable String address, @Nullable Secret token,
-                                  @Nullable Boolean sendPrivateNames, @Nullable Boolean openNetworks) {
+                                  @Nullable Boolean sendPrivateNames, @Nullable Boolean openNetworks,
+                                  @Nullable String lanServer, @Nullable String lanRanges,
+                                  @Nullable String lanGroups) {
+
+        /** @return the routing server's choice, null when none of its three was given */
+        public VpnLanRoute.@Nullable Choice lan() {
+            return this.lanServer == null && this.lanRanges == null && this.lanGroups == null ? null
+                : new VpnLanRoute.Choice(this.lanServer, this.lanRanges, this.lanGroups);
+        }
     }
 
     /**
@@ -121,18 +150,27 @@ public final class VpnOperations {
             .noun(VpnConnectionModel.REF)
             .gate(HohenheimSources.OPERATOR)
             .input(OperationInput.of(FormSpec.builder().add(Plain.of(ADDRESS)).add(Plain.of(TOKEN))
-                    .add(Plain.of(SEND_PRIVATE_NAMES)).add(Plain.of(OPEN_NETWORKS)).build(),
+                    .add(Plain.of(SEND_PRIVATE_NAMES)).add(Plain.of(OPEN_NETWORKS))
+                    .add(Select.of(LAN_SERVER).options(OptionSource.supplied(VpnLanRoute::serverOptions))
+                        .clearable(false).build())
+                    .add(Plain.of(LAN_RANGES)).add(Plain.of(LAN_GROUPS)).build(),
                     ConnectionInput.class,
                     values -> new ConnectionInput(
                         values.get(ADDRESS.getName()) instanceof String text && !text.isBlank() ? text.strip() : null,
                         values.get(TOKEN.getName()) instanceof Secret given && !given.reveal().isBlank() ? given
                             : null,
                         values.get(SEND_PRIVATE_NAMES.getName()) instanceof Boolean sends ? sends : null,
-                        values.get(OPEN_NETWORKS.getName()) instanceof Boolean opens ? opens : null))
+                        values.get(OPEN_NETWORKS.getName()) instanceof Boolean opens ? opens : null,
+                        values.get(LAN_SERVER.getName()) instanceof String server ? server : null,
+                        values.get(LAN_RANGES.getName()) instanceof String ranges ? ranges : null,
+                        values.get(LAN_GROUPS.getName()) instanceof String groups ? groups : null))
                 .component(ADDRESS.getName(), "address")
                 .component(TOKEN.getName(), "token")
                 .component(SEND_PRIVATE_NAMES.getName(), "sendPrivateNames")
-                .component(OPEN_NETWORKS.getName(), "openNetworks"))
+                .component(OPEN_NETWORKS.getName(), "openNetworks")
+                .component(LAN_SERVER.getName(), "lanServer")
+                .component(LAN_RANGES.getName(), "lanRanges")
+                .component(LAN_GROUPS.getName(), "lanGroups"))
             .result(Microcopy.class)
             .facts(OperationFact.REACHES_OUTSIDE)
             .command(CmsCommands.EXTERNAL)
@@ -186,7 +224,7 @@ public final class VpnOperations {
                 ConnectionInput input = call.input();
                 return input == null ? VpnConnections.save(null, null, null, null)
                     : VpnConnections.save(input.address(), input.token(), input.sendPrivateNames(),
-                        input.openNetworks());
+                        input.openNetworks(), input.lan());
             });
         OperationHandlers.attach(CONNECTION_TEST).handle(call -> VpnConnections.test());
         OperationHandlers.attach(CONNECTION_READ).handle(call -> connection());
@@ -240,6 +278,7 @@ public final class VpnOperations {
         if (silent != null) lines.add(HohenheimMicrocopy.VPN.of("vpn_unanswered_line").withArg("since", silent));
         lines.addAll(VpnDeviceNames.lines());
         lines.addAll(VpnWayIns.pageLines());
+        lines.addAll(VpnLanRoute.pageLines());
         return lines;
     }
 

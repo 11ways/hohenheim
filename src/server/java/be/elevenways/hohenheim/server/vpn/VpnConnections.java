@@ -5,6 +5,8 @@ import be.elevenways.hohenheim.model.VpnConnectionModel;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.Field;
+import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.QueryBuilder;
 import be.elevenways.zenit.common.security.Secret;
@@ -74,6 +76,17 @@ public final class VpnConnections {
      */
     public static @NonNull Microcopy save(@Nullable String address, @Nullable Secret token,
                                           @Nullable Boolean sendPrivateNames, @Nullable Boolean openNetworks) {
+        return save(address, token, sendPrivateNames, openNetworks, null);
+    }
+
+    /**
+     * Saves the connection as {@link #save(String, Secret, Boolean, Boolean)} does, with the routing server's choice.
+     *
+     * @param lan the routing server's choice as given ({@link VpnLanRoute.Choice}), null to keep it whole
+     */
+    public static @NonNull Microcopy save(@Nullable String address, @Nullable Secret token,
+                                          @Nullable Boolean sendPrivateNames, @Nullable Boolean openNetworks,
+                                          VpnLanRoute.@Nullable Choice lan) {
         if (address == null || address.isBlank()) {
             throw Violations.ofField("address", address, HohenheimMicrocopy.VPN.of("vpn_address_required"));
         }
@@ -100,6 +113,12 @@ public final class VpnConnections {
             throw Violations.ofForm(refused.words());
         }
         boolean newToken = token != null || stored == null;
+        VpnLanRoute.@Nullable Chosen chosen;
+        try {
+            chosen = lan == null ? null : VpnLanRoute.judge(lan, api);
+        } catch (NetbirdApi.Refused refused) {
+            throw Violations.ofForm(refused.words());
+        }
         synchronized (VpnNameserverGroup.WRITES) {
             row = stored();
             if (row == null) {
@@ -108,9 +127,13 @@ public final class VpnConnections {
             }
             Instant now = Now.instant();
             if (!normalized.equals(row.get(VpnConnectionModel.ADDRESS))) {
-                // Another VPN: the nameserver group and the networks' objects Hohenheim made live in the one it leaves.
+                // Another VPN: the nameserver group and the networks' and the routing server's objects Hohenheim made
+                // live in the one it leaves; the routing server's client is enrolled in the new one at the next round.
                 row.set(VpnConnectionModel.NAMESERVER_GROUP, null);
                 VpnWayIns.forgetAll();
+                for (StringField made : VpnConnectionModel.lanMade()) {
+                    row.set(made, null);
+                }
             }
             String made = row.get(VpnConnectionModel.NAMESERVER_GROUP);
             boolean removed = false;
@@ -137,6 +160,7 @@ public final class VpnConnections {
                 row.set(VpnConnectionModel.SEND_PRIVATE_NAMES, sendPrivateNames);
             }
             row.set(VpnConnectionModel.ADDRESS, normalized);
+            boolean routeChanged = chosen != null && chosen.applyTo(row);
             if (newToken) {
                 row.set(VpnConnectionModel.ACCESS_TOKEN, key);
                 row.set(VpnConnectionModel.TOKEN_SET_AT, now);
@@ -146,7 +170,7 @@ public final class VpnConnections {
             row.set(VpnConnectionModel.REFUSED_SINCE, null);
             row.set(VpnConnectionModel.UNANSWERED_SINCE, null);
             model().save(row);
-            if (Boolean.TRUE.equals(row.get(VpnConnectionModel.OPEN_NETWORKS))) {
+            if (Boolean.TRUE.equals(row.get(VpnConnectionModel.OPEN_NETWORKS)) || routeChanged) {
                 VpnWayIns.requestAfterCommit();
             }
             String said = closed > 0 ? "vpn_saved_networks_closed" : removed ? "vpn_saved_rule_removed" : "vpn_saved";
@@ -192,6 +216,15 @@ public final class VpnConnections {
         if (asked != null && !Objects.equals(asked.get(VpnConnectionModel.NAMESERVER_GROUP), id)) {
             observed(asked, columns -> columns.assign(VpnConnectionModel.NAMESERVER_GROUP, id));
         }
+    }
+
+    /** Writes one column of what the routing server's round made or met, while the connection asked is still stored. */
+    static <T> void keepColumn(@NonNull Row asked, @NonNull Field<T, ?> field, @Nullable T value) {
+        if (Objects.equals(asked.get(field), value)) {
+            return;
+        }
+        observed(asked, columns -> columns.assign(field, value));
+        asked.set(field, value);
     }
 
     /**

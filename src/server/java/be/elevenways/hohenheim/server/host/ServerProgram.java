@@ -75,6 +75,12 @@ public interface ServerProgram {
         SCREEN(null, true),
 
         /**
+         * The NetBird client of a server that routes its local network into the VPN (VpnLanRoute): never installed by
+         * the installer's run, only by the helper, from NetBird's own repository at the version the helper pins.
+         */
+        VPN(null, true),
+
+        /**
          * Never installed: it comes with the storage it serves (a ZFS pool), which exists before the
          * installer runs; a ZFS place without its tools is refused.
          */
