@@ -1160,12 +1160,19 @@ NETBIRD_REPOSITORY=https://pkgs.netbird.io/debian
 NETBIRD_FINGERPRINT=EFE37DF047DF7CCDF1FC54FA83F79AD029778355
 NETBIRD_KEYRING=/etc/apt/keyrings/hohenheim-netbird.asc
 NETBIRD_SOURCES=/etc/apt/sources.list.d/hohenheim-netbird.sources
+# NetBird's own address range, the VPN addresses of its devices (VpnLanRoute.NETBIRD_RANGE).
+NETBIRD_RANGE=100.64.0.0/10
 # Why netbird_source could not add that repository.
 NETBIRD_SAID=""
 # What vpn-route keeps: that this helper installed the client (installed), the IPv4 forwarding it found before it
-# turned it on (forwarding), and the drop-in that keeps forwarding on across a restart.
+# turned it on (forwarding), and the ruleset scoping that forwarding (forward.nft), which the boot unit loads before
+# the client starts, turning forwarding on only once it is loaded. The client's interface is named at enrollment.
 VPN_ROUTE_DIR=/etc/hohenheim/vpn-route
-VPN_ROUTE_SYSCTL=/etc/sysctl.d/90-hohenheim-vpn-route.conf
+VPN_ROUTE_TABLE=hohenheim_vpn_route
+VPN_ROUTE_UNIT=/etc/systemd/system/hohenheim-vpn-route.service
+VPN_ROUTE_INTERFACE=wt0
+# The ranges vpn_route_ranges accepted, as an nft set's elements.
+VPN_ROUTE_SET=""
 
 refuse() {
     printf 'hohenheim-helper: refused: %s\n' "$*" >&2
@@ -1231,7 +1238,8 @@ usage() {
     printf '       hohenheim-helper staging-own <area root>\n' >&2
     printf '       hohenheim-helper network-route <bridge> <table> <gateway>|none\n' >&2
     printf '       hohenheim-helper volume-share <path> <group>\n' >&2
-    printf '       hohenheim-helper vpn-route up <management address> <peer name> < setup key | down\n' >&2
+    printf '       hohenheim-helper vpn-route up <https management address> <peer name> <ranges> < setup key\n' >&2
+    printf '       hohenheim-helper vpn-route ranges <ranges> | down\n' >&2
     exit 64
 }
 
@@ -1629,34 +1637,135 @@ program_package() {
     refuse "'$1' is no program Hohenheim installs"
 }
 
-# Adds NetBird's own repository, which the vpn step's client comes from: its key only when its fingerprint is
-# NETBIRD_FINGERPRINT, read in a keyring of its own that is thrown away. Returns 1 with NETBIRD_SAID set when it cannot,
-# having added nothing. A global, never a command substitution (BELOW's note says why).
+# Adds NetBird's own repository, which the vpn step's client comes from, trusting only the pinned key (netbird_key).
+# Returns 1 with NETBIRD_SAID set when it cannot, having added nothing. A global, never a command substitution (BELOW's
+# note says why).
 netbird_source() {
-    local key home found=""
+    local key
     NETBIRD_SAID=""
     key="$(mktemp)"
-    home="$(mktemp -d)"
     if ! timeout 60 curl -fsSL "$NETBIRD_REPOSITORY/public.key" -o "$key" </dev/null >/dev/null 2>&1; then
         rm -f "$key"
-        rm -rf "$home"
         NETBIRD_SAID="NetBird's key could not be fetched from $NETBIRD_REPOSITORY/public.key"
         return 1
     fi
-    found="$(gpg --homedir "$home" --batch --show-keys --with-colons "$key" 2>/dev/null \
-        | awk -F: '$1 == "fpr" {print $10; exit}')" || found=""
-    rm -rf "$home"
-    if [ "$found" != "$NETBIRD_FINGERPRINT" ]; then
+    if ! netbird_key "$key" "$NETBIRD_KEYRING"; then
         rm -f "$key"
-        NETBIRD_SAID="the key served as NetBird's has fingerprint ${found:-unreadable}, not $NETBIRD_FINGERPRINT"
         return 1
     fi
-    install -d -m 0755 /etc/apt/keyrings
-    install -m 0644 -o root -g root "$key" "$NETBIRD_KEYRING"
     rm -f "$key"
     printf '%s\n' 'Types: deb' "URIs: $NETBIRD_REPOSITORY" 'Suites: stable' 'Components: main' \
         "Signed-By: $NETBIRD_KEYRING" > "$NETBIRD_SOURCES"
     chmod 0644 "$NETBIRD_SOURCES"
+}
+
+# Writes to the keyring $2 the key of the file $1 only when the file holds exactly one primary key and its fingerprint
+# is NETBIRD_FINGERPRINT, exported alone from a keyring of its own that is thrown away; a file with a second key, or
+# another, is refused with NETBIRD_SAID set and nothing written (VpnRouteConfinementTest runs it).
+netbird_key() {
+    local home listed primaries found
+    home="$(mktemp -d)"
+    if ! gpg --homedir "$home" --batch --quiet --import "$1" </dev/null >/dev/null 2>&1; then
+        rm -rf "$home"
+        NETBIRD_SAID="the key served as NetBird's could not be read"
+        return 1
+    fi
+    listed="$(gpg --homedir "$home" --batch --with-colons --list-keys 2>/dev/null)" || listed=""
+    primaries="$(printf '%s\n' "$listed" | awk -F: '$1 == "pub" { n++ } END { print n + 0 }')"
+    found="$(printf '%s\n' "$listed" | awk -F: '$1 == "pub" { primary = 1; next } primary && $1 == "fpr" { print $10; exit }')"
+    if [ "$primaries" != 1 ] || [ "$found" != "$NETBIRD_FINGERPRINT" ]; then
+        rm -rf "$home"
+        NETBIRD_SAID="the key served as NetBird's is not NetBird's pinned key alone ($primaries primary keys, the first ${found:-unreadable}, pinned $NETBIRD_FINGERPRINT)"
+        return 1
+    fi
+    install -d -m 0755 "$(dirname "$2")"
+    if ! gpg --homedir "$home" --batch --armor --export "$NETBIRD_FINGERPRINT" > "$2.new" 2>/dev/null \
+            || [ ! -s "$2.new" ]; then
+        rm -f "$2.new"
+        rm -rf "$home"
+        NETBIRD_SAID="NetBird's key could not be exported"
+        return 1
+    fi
+    rm -rf "$home"
+    chmod 0644 "$2.new"
+    mv -f "$2.new" "$2"
+}
+
+# Refuses $1 unless it is a comma-separated list of IPv4 blocks of /8 to /32, and sets VPN_ROUTE_SET to them. A global,
+# never a command substitution (BELOW's note says why).
+vpn_route_ranges() {
+    local block part blocks
+    local block_shape='^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})/([0-9]{1,2})$'
+    VPN_ROUTE_SET=""
+    [ -n "$1" ] && [ "${#1}" -le 1000 ] || refuse "'$1' is not a list of IPv4 blocks"
+    IFS=, read -r -a blocks <<< "$1"
+    for block in "${blocks[@]}"; do
+        [[ "$block" =~ $block_shape ]] || refuse "'$block' is not an IPv4 block"
+        for part in 1 2 3 4; do
+            (( 10#${BASH_REMATCH[part]} <= 255 )) || refuse "'$block' is not an IPv4 block"
+        done
+        (( 10#${BASH_REMATCH[5]} >= 8 && 10#${BASH_REMATCH[5]} <= 32 )) || refuse "'$block' is not an IPv4 block of /8 to /32"
+        VPN_ROUTE_SET="${VPN_ROUTE_SET:+$VPN_ROUTE_SET, }$block"
+    done
+}
+
+# Scopes the forwarding vpn-route turns on, and keeps it so across a restart: an ip table of Hohenheim's own whose
+# prerouting chain (after conntrack, before routing) passes what arrives on VPN_ROUTE_INTERFACE only for NetBird's own
+# range (this machine's VPN address) and VPN_ROUTE_SET, and, where forwarding was off before vpn-route turned it on, a
+# forward chain that forwards nothing else but replies. Then the boot unit, which loads it before the client starts
+# and turns forwarding on only once it is loaded. Returns 1 having changed nothing loaded when nft refuses it.
+# AIDEV-NOTE: the scope lives at prerouting, never on the forward hook alone: the NetBird client inserts "iifname wt0
+# accept" at the top of every other table's filter chain on the forward and input hooks (acceptExternalChainsRules,
+# client 0.84.1, seen in this very table on Daystrom 2026-12-06), which would undo it there; it leaves prerouting
+# alone, and the accepts it adds to the strict forward chain pass only what prerouting let through.
+vpn_route_scope() {
+    local lines
+    lines=("table ip $VPN_ROUTE_TABLE" "delete table ip $VPN_ROUTE_TABLE" "table ip $VPN_ROUTE_TABLE {"
+        "    chain prerouting {" "        type filter hook prerouting priority -150; policy accept;"
+        "        iifname \"$VPN_ROUTE_INTERFACE\" ip daddr { $NETBIRD_RANGE, $VPN_ROUTE_SET } accept"
+        "        iifname \"$VPN_ROUTE_INTERFACE\" drop" "    }")
+    if [ "$(cat "$VPN_ROUTE_DIR/forwarding" 2>/dev/null)" != 1 ]; then
+        lines+=("    chain forward {" "        type filter hook forward priority -5; policy drop;"
+            "        ct state established,related accept" "        iifname \"$VPN_ROUTE_INTERFACE\" accept" "    }")
+    fi
+    lines+=("}")
+    printf '%s\n' '# Written by hohenheim-helper vpn-route; removed by vpn-route down.' "${lines[@]}" \
+        > "$VPN_ROUTE_DIR/forward.nft.new"
+    if ! nft -f "$VPN_ROUTE_DIR/forward.nft.new" </dev/null >/dev/null 2>&1; then
+        rm -f "$VPN_ROUTE_DIR/forward.nft.new"
+        return 1
+    fi
+    mv -f "$VPN_ROUTE_DIR/forward.nft.new" "$VPN_ROUTE_DIR/forward.nft"
+    printf '%s\n' '# Written by hohenheim-helper vpn-route; removed by vpn-route down.' '[Unit]' \
+        'Description=Hohenheim VPN route: forwarding scoped to its ranges' 'DefaultDependencies=no' \
+        'After=local-fs.target nftables.service' 'Before=network-pre.target netbird.service' \
+        'Wants=network-pre.target' '' '[Service]' 'Type=oneshot' 'RemainAfterExit=yes' \
+        "ExecStart=$(command -v nft) -f $VPN_ROUTE_DIR/forward.nft" \
+        "ExecStart=/bin/sh -c 'echo 1 > /proc/sys/net/ipv4/ip_forward'" '' '[Install]' \
+        'WantedBy=multi-user.target' > "$VPN_ROUTE_UNIT"
+    chmod 0644 "$VPN_ROUTE_UNIT"
+    systemctl daemon-reload </dev/null >/dev/null 2>&1 || true
+    systemctl enable --quiet "$(basename "$VPN_ROUTE_UNIT")" </dev/null >/dev/null 2>&1 || return 1
+}
+
+# Puts forwarding back as vpn-route found it, then takes the scoping table and the boot unit away; first the
+# forwarding, so no moment forwards unscoped. Leaves nothing of vpn_route_scope, whatever is left of the client.
+vpn_route_unscope() {
+    local found
+    if [ -f "$VPN_ROUTE_DIR/forwarding" ]; then
+        found="$(cat "$VPN_ROUTE_DIR/forwarding")"
+        case "$found" in
+            0|1) printf '%s\n' "$found" > /proc/sys/net/ipv4/ip_forward ;;
+        esac
+        rm -f "$VPN_ROUTE_DIR/forwarding"
+    fi
+    nft delete table ip "$VPN_ROUTE_TABLE" </dev/null >/dev/null 2>&1 || true
+    if [ -f "$VPN_ROUTE_UNIT" ]; then
+        systemctl disable --quiet "$(basename "$VPN_ROUTE_UNIT")" </dev/null >/dev/null 2>&1 || true
+        rm -f "$VPN_ROUTE_UNIT"
+        systemctl daemon-reload </dev/null >/dev/null 2>&1 || true
+    fi
+    rm -f "$VPN_ROUTE_DIR/forward.nft" "$VPN_ROUTE_DIR/forward.nft.new"
 }
 
 # Refuses $1 unless it is a PCI address, domain:bus:slot.function as the kernel writes it.
@@ -3144,6 +3253,10 @@ case "$verb" in
                 fi
                 echo "installed $program"
             else
+                # A client that did not install leaves no repository behind it either.
+                if [ "$PACKAGE_STEP" = vpn ]; then
+                    rm -f "$NETBIRD_SOURCES" "$NETBIRD_KEYRING"
+                fi
                 echo "failed $program $(printf '%s\n' "$said" | awk 'NF { last = $0 } END { print last }')"
             fi
         done
@@ -3444,21 +3557,24 @@ case "$verb" in
         ;;
     vpn-route)
         # A server routing its local network into the VPN. up: the NetBird client programs-install brought (and this
-        # helper alone) is enrolled at the management address under the peer name, with the setup key read from stdin
-        # into a file only root reads and gone once the client answered; IPv4 forwarding is turned on through a drop-in
-        # of its own, the value it found kept first. down: the client leaves the VPN and is removed with its state and
-        # its repository, the drop-in goes and forwarding is put back as it was found. A client this helper did not
-        # install is never enrolled, stopped or removed.
+        # helper alone) is enrolled at the https management address under the peer name, with the setup key read from
+        # stdin into a file only root reads and gone once the client answered; only once it came up is forwarding
+        # scoped to the ranges (vpn_route_scope) and turned on, the value found kept first. A client that did not come
+        # up is taken down again and nothing else is left. ranges: the scope of a route that is up, changed. down: the
+        # forwarding is put back and its scope taken away first, then the client leaves the VPN and is removed with
+        # its state and its repository; a removal that fails still leaves forwarding as it was found. A client this
+        # helper did not install is never enrolled, stopped or removed.
         [ $# -ge 1 ] || usage
         case "$1" in
             up)
-                [ $# -eq 3 ] || usage
+                [ $# -eq 4 ] || usage
                 management="$2"
                 peer_name="$3"
-                management_shape='^https?://[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(:[0-9]{1,5})?$'
+                management_shape='^https://[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(:[0-9]{1,5})?$'
                 [[ "$management" =~ $management_shape ]] \
-                    || refuse "'$management' is not a management address"
+                    || refuse "'$management' is not an https management address"
                 [[ "$peer_name" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || refuse "'$peer_name' is not a plain peer name"
+                vpn_route_ranges "$4"
                 setup_key=""
                 IFS= read -r -n 128 setup_key || true
                 [[ "$setup_key" =~ ^[A-Za-z0-9-]{8,128}$ ]] || refuse "no setup key on stdin"
@@ -3468,27 +3584,41 @@ case "$verb" in
                     || refuse "the NetBird client on this machine was not installed by Hohenheim; nothing was changed"
                 exec 6>/run/hohenheim-vpn-route.lock || refuse "the lock of vpn-route cannot be opened"
                 flock -n 6 || refuse "another vpn-route works on this machine now"
-                [ -f "$VPN_ROUTE_DIR/forwarding" ] || cat /proc/sys/net/ipv4/ip_forward > "$VPN_ROUTE_DIR/forwarding"
-                printf '%s\n' '# Written by hohenheim-helper vpn-route; removed by vpn-route down.' \
-                    'net.ipv4.ip_forward = 1' > "$VPN_ROUTE_SYSCTL"
-                printf '1\n' > /proc/sys/net/ipv4/ip_forward
                 key_file="$VPN_ROUTE_DIR/setup-key"
                 rm -f "$key_file"
                 (umask 077 && printf '%s\n' "$setup_key" > "$key_file")
+                timeout 60 netbird down </dev/null >/dev/null 2>&1 || true
                 said=""
-                if said="$(timeout 120 netbird up --management-url "$management" --setup-key-file "$key_file" \
-                        --hostname "$peer_name" </dev/null 2>&1)"; then
+                if ! said="$(timeout 120 netbird up --management-url "$management" --setup-key-file "$key_file" \
+                        --hostname "$peer_name" --interface-name "$VPN_ROUTE_INTERFACE" </dev/null 2>&1)"; then
                     rm -f "$key_file"
-                    echo "up $peer_name"
-                else
-                    rm -f "$key_file"
+                    timeout 60 netbird down </dev/null >/dev/null 2>&1 || true
                     refuse "the NetBird client did not come up: $(printf '%s\n' "$said" | awk 'NF { last = $0 } END { print last }')"
                 fi
+                rm -f "$key_file"
+                [ -f "$VPN_ROUTE_DIR/forwarding" ] || cat /proc/sys/net/ipv4/ip_forward > "$VPN_ROUTE_DIR/forwarding"
+                if ! vpn_route_scope; then
+                    vpn_route_unscope
+                    timeout 60 netbird down </dev/null >/dev/null 2>&1 || true
+                    refuse "the forwarding of the VPN route could not be scoped; the client was taken down again"
+                fi
+                printf '1\n' > /proc/sys/net/ipv4/ip_forward
+                echo "up $peer_name"
+                ;;
+            ranges)
+                [ $# -eq 2 ] || usage
+                vpn_route_ranges "$2"
+                exec 6>/run/hohenheim-vpn-route.lock || refuse "the lock of vpn-route cannot be opened"
+                flock -n 6 || refuse "another vpn-route works on this machine now"
+                [ -f "$VPN_ROUTE_DIR/forward.nft" ] || refuse "this machine routes no local network into the VPN; nothing was changed"
+                vpn_route_scope || refuse "the forwarding of the VPN route could not be scoped; it is as it was"
+                echo "ranges $2"
                 ;;
             down)
                 [ $# -eq 1 ] || usage
                 exec 6>/run/hohenheim-vpn-route.lock || refuse "the lock of vpn-route cannot be opened"
                 flock -n 6 || refuse "another vpn-route works on this machine now"
+                vpn_route_unscope
                 if [ -f "$VPN_ROUTE_DIR/installed" ]; then
                     if command -v netbird >/dev/null 2>&1; then
                         timeout 60 netbird down </dev/null >/dev/null 2>&1 || true
@@ -3499,14 +3629,6 @@ case "$verb" in
                     fi
                     rm -rf /var/lib/netbird
                     rm -f "$NETBIRD_SOURCES" "$NETBIRD_KEYRING" "$VPN_ROUTE_DIR/installed"
-                fi
-                rm -f "$VPN_ROUTE_SYSCTL"
-                if [ -f "$VPN_ROUTE_DIR/forwarding" ]; then
-                    found="$(cat "$VPN_ROUTE_DIR/forwarding")"
-                    case "$found" in
-                        0|1) printf '%s\n' "$found" > /proc/sys/net/ipv4/ip_forward ;;
-                    esac
-                    rm -f "$VPN_ROUTE_DIR/forwarding"
                 fi
                 echo down
                 ;;

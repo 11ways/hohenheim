@@ -14,6 +14,7 @@ import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.wording.ListStyle;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.text.SlugText;
+import be.elevenways.protoblast.common.time.Backoff;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.zenit.common.net.IpRanges;
@@ -25,15 +26,19 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 import static be.elevenways.hohenheim.server.vpn.NetbirdApi.body;
 import static be.elevenways.hohenheim.server.vpn.NetbirdApi.madeId;
@@ -41,20 +46,23 @@ import static be.elevenways.hohenheim.server.vpn.NetbirdApi.madeId;
 /**
  * THE one home of a server that routes its local network into the VPN as a NetBird device of its own: the client
  * installed on it through its helper (the {@code netbird} program of {@link ServerPrograms}, then the helper's
- * {@code vpn-route} arm), and in the VPN a group for it, a one-off setup key enrolling it, a network with a resource per
- * range and the group as its masquerading router, and an access policy per resource from the groups named; switched
- * off or moved to another server, exactly those are deleted by the ids NetBird gave them and the client is removed.
+ * {@code vpn-route} arm, which scopes the forwarding it turns on to the ranges), and in the VPN a group for it, a
+ * one-off setup key enrolling it, a network with a resource per range and the group as its masquerading router, and an
+ * access policy per resource from the groups named; switched off or moved to another server, exactly those are deleted
+ * by the ids NetBird gave them and the client is taken off every server an enrollment was tried on.
  *
- * AIDEV-NOTE: nothing is installed on a server or asked of the VPN while no server is chosen and nothing is held: the
- * choice ships off. Before anything is written for a server that must enroll, its helper is asked whether it does the
- * vpn-route verb, so a server without it is refused in words with nothing made. Rounds run on the way ins' runner and
- * under the VPN's one write lock (VpnWayIns.keepAll), after a save and every minute; a round while the VPN refuses the
- * token changes nothing. The design of 2026-12-05 kept the server's own client out of Hohenheim; the cutover brief
- * VR1 (2026-12-06) brought it in, for the server replacing kumulus, whose client routed the whole office network.
+ * AIDEV-NOTE: it runs on the office gateway, so every step fails safe. Nothing is installed or asked of the VPN while
+ * the route is off and nothing is held. A server is recorded as touched (lan_host_id) before its client is installed,
+ * so a server an enrollment was ever tried on is taken down when it is no longer chosen, and one that cannot be reached
+ * then never blocks: its down is owed (lan_left), retried every round and said in words until it succeeds. The VPN's
+ * write lock is held only around exchanges with the VPN, never across the server's apt or ssh, which run under a lock
+ * of that server's own. A round that met trouble is not tried again before Backoff's wait for the failures in a row;
+ * a new setup key is made only after the last one is deleted. The design of 2026-12-05 kept the server's own client
+ * out of Hohenheim; the cutover brief VR1 (2026-12-06) brought it in, for the server replacing kumulus.
  *
- * AIDEV-NOTE: a server is enrolled only when its device is not in Hohenheim's group in the VPN (or the client is
- * enrolled on another server): the minute's round otherwise touches no server. The setup key is one-off, never
- * ephemeral: a routing peer that is off for a restart must not be deleted by the VPN.
+ * AIDEV-NOTE: an enrolled device is known by the id NetBird gave it (lan_peer), found as the device in Hohenheim's own
+ * group once the client came up; a round enrolls again only when that device is gone from the VPN, never because of a
+ * name. The setup key is one-off, never ephemeral: a routing peer that is off for a restart must not be deleted.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -73,28 +81,51 @@ public final class VpnLanRoute {
     /** The fingerprint of NetBird's repository key, the helper's {@code NETBIRD_FINGERPRINT}. */
     public static final String FINGERPRINT = "EFE37DF047DF7CCDF1FC54FA83F79AD029778355";
 
-    /** The server choice that switches the route off. */
-    public static final String NONE = "none";
+    /** NetBird's own address range, its devices' VPN addresses: the helper's {@code NETBIRD_RANGE}. */
+    public static final String NETBIRD_RANGE = "100.64.0.0/10";
 
-    /** How long the helper may take to enroll the client, and to remove it. */
+    /**
+     * Blocks a route may not lead to: this network, loopback, link-local, NetBird's own range and everything from
+     * multicast up.
+     */
+    public static final List<String> REFUSED_BLOCKS = List.of("0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16",
+        NETBIRD_RANGE, "224.0.0.0/3");
+
+    /** NetBird's group of every device, which may never be given a route: choosing it gives the route to all. */
+    public static final String ALL_GROUP = "All";
+
+    /** How long the helper may take to enroll the client, to rescope it, and to remove it. */
     private static final long UP_SECONDS = 180;
+    private static final long RANGES_SECONDS = 60;
     private static final long DOWN_SECONDS = 720;
 
     /** How long a setup key Hohenheim makes stays usable: one enrollment, within a day. */
     private static final int KEY_SECONDS = 86_400;
 
+    /** The wait after a round that met trouble, by the failures in a row. */
+    static final Backoff RETRY = Backoff.exponential(Duration.ofMinutes(1), 2, Duration.ofHours(1));
+
+    /** One lock per server for the work done on it; the helper's own flock guards the machine itself too. */
+    private static final Map<Integer, Object> SERVER_LOCKS = new ConcurrentHashMap<>();
+
     private VpnLanRoute() {
     }
 
     /**
-     * The routing server's choice as given to a save.
+     * The routing server's choice as given to a save; every part null keeps what is stored.
      *
-     * @param server the server's name, {@link #NONE} (or blank) for none, null to keep it
-     * @param ranges the ranges, comma or space separated, null to keep them (or, with a server given, its own network)
-     * @param groups the VPN's groups that may reach them, by name, comma separated, null to keep them (or, with a server
-     *               given, none)
+     * @param route  whether a server routes at all; false switches the route off and forgets the server
+     * @param server the server's name; with the route on, the one that routes (a name given alone switches it on)
+     * @param ranges the ranges, comma or space separated (or, empty, its own network)
+     * @param groups the VPN's groups that may reach them, by name, comma separated (or, empty, none)
      */
-    public record Choice(@Nullable String server, @Nullable String ranges, @Nullable String groups) {
+    public record Choice(@Nullable Boolean route, @Nullable String server, @Nullable String ranges,
+                         @Nullable String groups) {
+
+        /** @return whether this choice switches the route off */
+        public boolean off() {
+            return Boolean.FALSE.equals(this.route);
+        }
     }
 
     /** A choice judged: the values to store, each column given only when the choice set it. */
@@ -117,35 +148,73 @@ public final class VpnLanRoute {
                     changed = true;
                 }
             }
+            if (changed) {
+                // A changed choice is tried at once, and an old trouble is no longer this choice's.
+                row.set(VpnConnectionModel.LAN_TROUBLE, null);
+                row.set(VpnConnectionModel.LAN_TROUBLE_DETAIL, null);
+                row.set(VpnConnectionModel.LAN_TROUBLE_AT, null);
+                row.set(VpnConnectionModel.LAN_FAILURES, null);
+            }
             return changed;
         }
     }
 
-    /** Why a round of the routing server did not finish, each with the words its line says it in. */
+    /**
+     * Why a round of the routing server, or a down of a server left, did not finish, each with the words its line says
+     * it in, and for a refusal of the server's helper the phrase of the helper that says it (PrivilegedHelperDriftTest
+     * binds every phrase to the helper's text). What the server or the VPN said is logged, never shown.
+     */
     public enum Trouble {
 
         /** The server chosen is gone from Hohenheim. */
-        SERVER_GONE,
+        SERVER_GONE(null),
         /** Its helper does not do the vpn-route verb yet. */
-        HELPER_OLDER,
+        HELPER_OLDER(null),
         /** It has no helper. */
-        HELPER_MISSING,
-        /** Its shell did not answer the helper's probe. */
-        SERVER_SILENT,
+        HELPER_MISSING(null),
+        /** It could not be reached, or its shell did not answer. */
+        SERVER_SILENT(null),
+        /** NetBird's repository key could not be fetched. */
+        KEY_UNFETCHED("NetBird's key could not be fetched"),
+        /** The key NetBird's repository served is not the pinned key alone. */
+        KEY_NOT_PINNED("is not NetBird's pinned key alone"),
         /** The client could not be installed. */
-        INSTALL_FAILED,
-        /** The helper refused or failed vpn-route. */
-        HOST_REFUSED,
+        INSTALL_FAILED(null),
+        /** A NetBird client is on the server that Hohenheim did not install. */
+        CLIENT_NOT_OURS("was not installed by Hohenheim"),
+        /** Another vpn-route was at work on the server. */
+        HOST_BUSY("another vpn-route works on this machine now"),
+        /** The client did not come up with the setup key. */
+        NOT_UP("the NetBird client did not come up"),
+        /** The forwarding could not be scoped to the ranges. */
+        NOT_SCOPED("the forwarding of the VPN route could not be scoped"),
+        /** The client could not be removed. */
+        NOT_REMOVED("the NetBird client could not be removed"),
+        /** The helper refused in other words. */
+        HOST_REFUSED(null),
         /** Its local network could not be read. */
-        LOCAL_NETWORK_UNREAD,
+        LOCAL_NETWORK_UNREAD(null),
+        /** The client came up but its device is not in Hohenheim's group in the VPN. */
+        NOT_JOINED(null),
         /** The VPN refused or did not answer. */
-        VPN_REFUSED,
+        VPN_REFUSED(null),
         /** A group named is not in the VPN. */
-        GROUP_UNKNOWN;
+        GROUP_UNKNOWN(null);
+
+        private final @Nullable String said;
+
+        Trouble(@Nullable String said) {
+            this.said = said;
+        }
 
         /** @return the token stored for it */
         public @NonNull String token() {
             return this.name().toLowerCase(Locale.ROOT);
+        }
+
+        /** @return the phrase of the helper that says it, null when no helper phrase does */
+        public @Nullable String said() {
+            return this.said;
         }
 
         /** @return the member stored as {@code token}, null for none or one no longer declared */
@@ -158,21 +227,32 @@ public final class VpnLanRoute {
             return null;
         }
 
-        /** @return its words, for the server named and with the detail it was met with */
+        /** @return the trouble a failed call through the helper says, {@code otherwise} when no phrase matches */
+        static @NonNull Trouble of(HostShell.@NonNull Result result, @NonNull Trouble otherwise) {
+            for (Trouble trouble : values()) {
+                if (trouble.said != null && result.text().contains(trouble.said)) {
+                    return trouble;
+                }
+            }
+            // ssh answers 255 when it reached nothing; a helper refusal is 77 and a usage 64.
+            return result.exitCode() == 255 || result.text().isBlank() ? SERVER_SILENT : otherwise;
+        }
+
+        /** @return its words, for the server named and the detail it was met with (a group's name) */
         @NonNull Microcopy words(@NonNull String server, @NonNull String detail) {
             return HohenheimMicrocopy.VPN.of("vpn_lan_trouble_" + this.token()).withArg("server", server)
                 .withArg("detail", detail).withArg("needed", PrivilegedHelper.Verb.VPN_ROUTE.since());
         }
     }
 
-    /** A round that met trouble. */
+    /** A round that met trouble; its detail names what the words need, its cause what to log. */
     private static final class Met extends RuntimeException {
 
         private final Trouble trouble;
         private final String detail;
 
-        Met(@NonNull Trouble trouble, @NonNull String detail) {
-            super(trouble + ": " + detail, null, false, false);
+        Met(@NonNull Trouble trouble, @NonNull String detail, @NonNull String logged) {
+            super(trouble + ": " + logged, null, false, false);
             this.trouble = trouble;
             this.detail = detail;
         }
@@ -180,10 +260,9 @@ public final class VpnLanRoute {
 
     // -- the choice --------------------------------------------------------------------------------------------------
 
-    /** @return the servers a choice offers, by name, after the choice of none */
+    /** @return the servers a choice offers, by name */
     public static @NonNull List<FieldOption<String>> serverOptions() {
         List<FieldOption<String>> options = new ArrayList<>();
-        options.add(FieldOption.of(NONE, HohenheimMicrocopy.VPN.of("vpn_lan_server_none")));
         for (Row server : Models.get(HostModel.class).find().all()) {
             String name = server.get(HostModel.NAME);
             options.add(FieldOption.of(name, Microcopy.literal(ServerPrograms.nameOf(server))));
@@ -192,38 +271,60 @@ public final class VpnLanRoute {
     }
 
     /**
-     * Judges a choice before anything is stored: the server known, each range an IPv4 block, each group one the VPN
-     * holds.
+     * Judges a choice before anything is stored: the server known, each range an IPv4 block no route may refuse, each
+     * group one the VPN holds and never its group of every device.
      *
+     * @param stored the server stored now, null for none
+     * @param api    the VPN, asked for its groups when groups are named; null while it refuses (only off is judged)
      * @throws Violations naming the field and what is wrong with it
      * @throws NetbirdApi.Refused when the VPN did not answer the groups asked of it
      */
-    static @NonNull Chosen judge(@NonNull Choice choice, @NonNull NetbirdApi api) {
+    static @NonNull Chosen judge(@NonNull Choice choice, @Nullable Integer stored, @Nullable NetbirdApi api) {
         Chosen chosen = new Chosen();
-        boolean given = choice.server() != null;
-        if (given) {
+        if (choice.off()) {
             chosen.serverGiven = true;
-            String name = Objects.requireNonNull(choice.server()).strip();
-            if (!name.isEmpty() && !NONE.equals(name)) {
+            chosen.server = null;
+            return chosen;
+        }
+        String name = choice.server() == null ? null : choice.server().strip();
+        boolean on = Boolean.TRUE.equals(choice.route()) || (name != null && !name.isEmpty());
+        if (on) {
+            if (name == null || name.isEmpty()) {
+                if (stored == null) {
+                    throw Violations.ofField("lan_server", null, HohenheimMicrocopy.VPN.of("vpn_lan_server_required"));
+                }
+            } else {
                 Row server = Models.get(HostModel.class).findByName(name);
                 if (server == null) {
                     throw Violations.ofField("lan_server", name,
                         HohenheimMicrocopy.VPN.of("vpn_lan_server_unknown").withArg("server", name));
                 }
+                chosen.serverGiven = true;
                 chosen.server = server.get(HostModel.ID);
             }
         }
-        if (given || choice.ranges() != null) {
+        if (choice.ranges() != null || chosen.serverGiven) {
             chosen.texts.put(VpnConnectionModel.LAN_RANGES, joined(rangesGiven(choice.ranges())));
         }
-        if (given || choice.groups() != null) {
+        if (choice.groups() != null || chosen.serverGiven) {
             List<String> groups = words(choice.groups(), ",");
+            for (String group : groups) {
+                if (ALL_GROUP.equals(group)) {
+                    throw Violations.ofField("lan_groups", choice.groups(),
+                        HohenheimMicrocopy.VPN.of("vpn_lan_group_all"));
+                }
+            }
             if (!groups.isEmpty()) {
-                Map<String, Map<?, ?>> known = NetbirdApi.byId(api.getList("/groups"));
+                Map<String, Map<?, ?>> known = NetbirdApi.byId(Objects.requireNonNull(api).getList("/groups"));
                 for (String group : groups) {
-                    if (groupId(known, group) == null) {
+                    String id = groupId(known, group);
+                    if (id == null) {
                         throw Violations.ofField("lan_groups", choice.groups(),
                             HohenheimMicrocopy.VPN.of("vpn_lan_group_unknown").withArg("group", group));
+                    }
+                    if (ALL_GROUP.equals(known.get(id).get("name"))) {
+                        throw Violations.ofField("lan_groups", choice.groups(),
+                            HohenheimMicrocopy.VPN.of("vpn_lan_group_all"));
                     }
                 }
             }
@@ -242,11 +343,37 @@ public final class VpnLanRoute {
                     HohenheimMicrocopy.VPN.of("vpn_lan_range_invalid").withArg("range", word));
             }
             String block = IpLiterals.cidr(range);
+            for (String refused : REFUSED_BLOCKS) {
+                if (overlaps(block, refused)) {
+                    throw Violations.ofField("lan_ranges", text,
+                        HohenheimMicrocopy.VPN.of("vpn_lan_range_refused").withArg("range", word)
+                            .withArg("block", refused));
+                }
+            }
             if (!ranges.contains(block)) {
                 ranges.add(block);
             }
         }
         return ranges;
+    }
+
+    /** @return whether two IPv4 blocks share an address */
+    static boolean overlaps(@NonNull String one, @NonNull String other) {
+        long[] a = block(one);
+        long[] b = block(other);
+        long prefix = Math.min(a[1], b[1]);
+        long mask = prefix == 0 ? 0 : (0xFFFFFFFFL << (32 - prefix)) & 0xFFFFFFFFL;
+        return (a[0] & mask) == (b[0] & mask);
+    }
+
+    /** @return an IPv4 block as its address and prefix */
+    private static long[] block(@NonNull String cidr) {
+        IpRanges.Range range = Objects.requireNonNull(AccessRuleModel.parseNetwork(cidr), cidr);
+        long address = 0;
+        for (byte part : range.network()) {
+            address = (address << 8) | (part & 0xFF);
+        }
+        return new long[] {address, range.prefixLength()};
     }
 
     // -- what the rest of Hohenheim reads -----------------------------------------------------------------------------
@@ -269,7 +396,10 @@ public final class VpnLanRoute {
         return name;
     }
 
-    /** @return the VPN page's lines on the routing server: off, on with its device, who may reach it, its trouble */
+    /**
+     * @return the VPN page's lines on the route: off, on with its device or still joining, who may reach it, waiting
+     *     for a token, the last trouble with when it is tried again, and every server left still owing its down
+     */
     public static @NonNull List<Microcopy> pageLines() {
         List<Microcopy> lines = new ArrayList<>();
         Row connection = VpnConnections.stored();
@@ -277,21 +407,24 @@ public final class VpnLanRoute {
             return lines;
         }
         Integer chosen = connection.get(VpnConnectionModel.LAN_SERVER);
-        Integer enrolled = connection.get(VpnConnectionModel.LAN_ENROLLED_ON);
+        Integer host = connection.get(VpnConnectionModel.LAN_HOST);
+        List<Integer> left = serverIds(connection.get(VpnConnectionModel.LAN_LEFT));
+        boolean refused = connection.get(VpnConnectionModel.REFUSED_SINCE) != null;
         if (chosen == null) {
-            if (enrolled == null && !holdsAny(connection)) {
+            if (holdsAny(connection)) {
+                lines.add(HohenheimMicrocopy.VPN.of(refused ? "vpn_lan_objects_waiting_line" : "vpn_lan_leaving_line"));
+            } else if (host == null && left.isEmpty()) {
                 lines.add(HohenheimMicrocopy.VPN.of("vpn_lan_off"));
-            } else {
-                lines.add(HohenheimMicrocopy.VPN.of("vpn_lan_leaving_line").withArg("server", serverName(enrolled)));
             }
         } else {
             List<String> ranges = words(connection.get(VpnConnectionModel.LAN_RANGES), ",");
             Microcopy routed = ranges.isEmpty() ? HohenheimMicrocopy.VPN.of("vpn_lan_own_network")
                 : Microcopy.list(ranges.stream().map(Microcopy::literal).toList(), ListStyle.CONJUNCTION);
-            String peer = connection.get(VpnConnectionModel.LAN_PEER);
-            lines.add(Objects.equals(enrolled, chosen) && peer != null
+            Row server = Models.get(HostModel.class).findById(chosen);
+            boolean on = Objects.equals(host, chosen) && connection.get(VpnConnectionModel.LAN_PEER) != null;
+            lines.add(on && server != null
                 ? HohenheimMicrocopy.VPN.of("vpn_lan_on_line").withArg("server", serverName(chosen))
-                    .withArg("ranges", routed).withArg("peer", peer)
+                    .withArg("ranges", routed).withArg("peer", peerNameOf(server))
                 : HohenheimMicrocopy.VPN.of("vpn_lan_pending_line").withArg("server", serverName(chosen))
                     .withArg("ranges", routed));
             List<String> groups = words(connection.get(VpnConnectionModel.LAN_GROUPS), ",");
@@ -299,14 +432,23 @@ public final class VpnLanRoute {
                 : HohenheimMicrocopy.VPN.of("vpn_lan_groups_line").withArg("count", groups.size())
                     .withArg("groups", Microcopy.list(groups.stream().map(Microcopy::literal).toList(),
                         ListStyle.CONJUNCTION)));
+            if (refused) {
+                lines.add(HohenheimMicrocopy.VPN.of("vpn_lan_token_refused_line"));
+            }
+            Trouble trouble = Trouble.ofToken(connection.get(VpnConnectionModel.LAN_TROUBLE));
+            Instant at = connection.get(VpnConnectionModel.LAN_TROUBLE_AT);
+            if (trouble != null && at != null) {
+                lines.add(HohenheimMicrocopy.VPN.of("vpn_lan_trouble_line").withArg("at", at)
+                    .withArg("next", retryAt(connection))
+                    .withArg("words", trouble.words(serverName(chosen),
+                        Objects.requireNonNullElse(connection.get(VpnConnectionModel.LAN_TROUBLE_DETAIL), ""))));
+            }
         }
-        Trouble trouble = Trouble.ofToken(connection.get(VpnConnectionModel.LAN_TROUBLE));
-        Instant at = connection.get(VpnConnectionModel.LAN_TROUBLE_AT);
-        if (trouble != null && at != null) {
-            Integer about = chosen != null ? chosen : enrolled;
-            lines.add(HohenheimMicrocopy.VPN.of("vpn_lan_trouble_line").withArg("at", at)
-                .withArg("words", trouble.words(serverName(about),
-                    Objects.requireNonNullElse(connection.get(VpnConnectionModel.LAN_TROUBLE_DETAIL), ""))));
+        Trouble leftTrouble = Trouble.ofToken(connection.get(VpnConnectionModel.LAN_LEFT_TROUBLE));
+        for (Integer server : left) {
+            lines.add(HohenheimMicrocopy.VPN.of("vpn_lan_left_line").withArg("server", serverName(server))
+                .withArg("words", leftTrouble == null ? HohenheimMicrocopy.VPN.of("vpn_lan_left_untried")
+                    : leftTrouble.words(serverName(server), "")));
         }
         return lines;
     }
@@ -314,62 +456,110 @@ public final class VpnLanRoute {
     // -- rounds ---------------------------------------------------------------------------------------------------------
 
     /**
-     * Keeps the routing server as the connection says: enrolled with its objects in the VPN while one is chosen, taken
-     * down and its objects deleted while none is (or another is). Held by the caller under VpnNameserverGroup.WRITES.
+     * Keeps the route as the connection says: a server no longer chosen owes its down, what was made in the VPN for
+     * another (or for none) is deleted while the VPN accepts the token, every down owed is tried, and the chosen server
+     * is enrolled with its objects in the VPN unless its last trouble's wait is not over. Called by the round outside
+     * the VPN's write lock, which it takes around each exchange with the VPN alone.
      */
     static void keep() {
         Row connection = VpnConnections.stored();
-        if (connection == null || connection.get(VpnConnectionModel.REFUSED_SINCE) != null) {
+        if (connection == null) {
             return;
         }
         Integer chosen = connection.get(VpnConnectionModel.LAN_SERVER);
-        Integer enrolled = connection.get(VpnConnectionModel.LAN_ENROLLED_ON);
-        if (chosen == null && enrolled == null && !holdsAny(connection)) {
+        Integer host = connection.get(VpnConnectionModel.LAN_HOST);
+        if (host != null && !host.equals(chosen)) {
+            leave(connection, host);
+        }
+        boolean answers = connection.get(VpnConnectionModel.REFUSED_SINCE) == null;
+        if (answers && holdsAny(connection) && (chosen == null || !chosen.equals(connection.get(
+                VpnConnectionModel.LAN_HOST)))) {
+            try {
+                vpn(api -> {
+                    closeObjects(api, connection);
+                    return null;
+                });
+            } catch (Violations unanswered) {
+                Blast.log("VPN: the route's objects were not deleted -", unanswered.getMessage());
+            }
+        }
+        keepLeft(connection);
+        if (chosen == null || !answers || waiting(connection)) {
             return;
         }
         try {
-            if (chosen == null || (enrolled != null && !enrolled.equals(chosen))) {
-                takeDown(connection);
-            }
-            if (chosen != null) {
-                keepUp(connection, chosen);
-            }
+            keepUp(connection, chosen);
             met(connection, null, "");
         } catch (Met met) {
             Blast.log("VPN: the routing server was not kept -", met.getMessage());
             met(connection, met.trouble, met.detail);
         } catch (Violations unanswered) {
             Blast.log("VPN: the routing server was not kept -", unanswered.getMessage());
-            met(connection, Trouble.VPN_REFUSED, unanswered.getMessage());
+            met(connection, Trouble.VPN_REFUSED, "");
         }
     }
 
-    /** Deletes what was made in the VPN, the policies first and the group last, then takes the client off its server. */
-    private static void takeDown(@NonNull Row connection) {
-        if (holdsAny(connection)) {
-            VpnConnections.call(api -> {
-                closeObjects(api, connection);
-                return null;
-            });
+    /** Moves a server no longer chosen to those owing their down; its device's id goes with it. */
+    private static void leave(@NonNull Row connection, int host) {
+        List<Integer> left = serverIds(connection.get(VpnConnectionModel.LAN_LEFT));
+        if (!left.contains(host)) {
+            left.add(host);
         }
-        Integer enrolled = connection.get(VpnConnectionModel.LAN_ENROLLED_ON);
-        if (enrolled == null) {
+        VpnConnections.keepAlways(connection, VpnConnectionModel.LAN_LEFT, joinedIds(left));
+        VpnConnections.keepAlways(connection, VpnConnectionModel.LAN_HOST, null);
+        VpnConnections.keepAlways(connection, VpnConnectionModel.LAN_PEER, null);
+        VpnConnections.keepAlways(connection, VpnConnectionModel.LAN_SCOPED, null);
+    }
+
+    /** Tries the down of every server left; one that succeeds is forgotten, one gone from Hohenheim is let go. */
+    private static void keepLeft(@NonNull Row connection) {
+        List<Integer> left = serverIds(connection.get(VpnConnectionModel.LAN_LEFT));
+        if (left.isEmpty()) {
             return;
         }
-        Row server = Models.get(HostModel.class).findById(enrolled);
-        if (server != null) {
-            HostShell shell = HostShell.forHost(server);
-            HostShell.Result result = shell.run(PrivilegedHelper.throughHelper(shell, PrivilegedHelper.Verb.VPN_ROUTE,
-                "down"), DOWN_SECONDS);
-            if (!result.ok()) {
-                throw new Met(Trouble.HOST_REFUSED, PrivilegedHelper.saidBy(result.text()));
+        List<Integer> owing = new ArrayList<>();
+        Trouble last = null;
+        for (Integer id : left) {
+            Row server = Models.get(HostModel.class).findById(id);
+            if (server == null) {
+                Blast.log("VPN: server", id, "left the route and is gone from Hohenheim; its down is let go");
+                continue;
+            }
+            try {
+                down(server);
+            } catch (Met met) {
+                Blast.log("VPN: the route's down on", ServerPrograms.nameOf(server), "did not finish -",
+                    met.getMessage());
+                owing.add(id);
+                last = met.trouble;
             }
         }
-        VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_ENROLLED_ON, null);
-        VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_PEER, null);
+        VpnConnections.keepAlways(connection, VpnConnectionModel.LAN_LEFT, joinedIds(owing));
+        String token = last == null ? null : last.token();
+        if (!Objects.equals(connection.get(VpnConnectionModel.LAN_LEFT_TROUBLE), token)) {
+            VpnConnections.keepAlways(connection, VpnConnectionModel.LAN_LEFT_TROUBLE, token);
+            VpnConnections.keepAlways(connection, VpnConnectionModel.LAN_LEFT_TROUBLE_AT,
+                last == null ? null : Now.instant());
+        }
     }
 
-    /** Deletes every object Hohenheim made for the routing server, by its id, each id forgotten once it is gone. */
+    /** Takes the client and its forwarding off a server; a helper without the verb holds nothing of it. */
+    private static void down(@NonNull Row server) {
+        HostShell shell = HostShell.forHost(server);
+        HostShell.Result result = onServer(server, () -> shell.run(PrivilegedHelper.throughHelper(shell,
+            PrivilegedHelper.Verb.VPN_ROUTE, "down"), DOWN_SECONDS));
+        if (result.ok() || result.text().contains(PrivilegedHelper.TOO_OLD)
+                || result.text().contains(PrivilegedHelper.MISSING)) {
+            return;
+        }
+        throw new Met(Trouble.of(result, Trouble.HOST_REFUSED), "", result.text().trim());
+    }
+
+    /**
+     * Deletes every object Hohenheim made for the routing server, by its id, each id forgotten once it is gone: the
+     * policies, the network (its resources and router with it), the setup key, every device in Hohenheim's own group,
+     * then the group.
+     */
     private static void closeObjects(@NonNull NetbirdApi api, @NonNull Row connection) {
         for (String policy : words(connection.get(VpnConnectionModel.LAN_POLICIES), ",")) {
             if (NetbirdApi.isId(policy)) {
@@ -393,12 +583,10 @@ public final class VpnLanRoute {
         VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_SETUP_KEY, null);
         String group = connection.get(VpnConnectionModel.LAN_GROUP);
         if (NetbirdApi.isId(group)) {
-            String peer = connection.get(VpnConnectionModel.LAN_PEER);
-            if (api.getGone("/groups/" + group) instanceof Map<?, ?> standing && peer != null) {
-                // Only the routing server's own device goes: the peer of that group carrying the name Hohenheim gave.
-                String id = peerIn(standing, peer);
-                if (id != null) {
-                    api.deleteGone("/peers/" + id);
+            if (api.getGone("/groups/" + group) instanceof Map<?, ?> standing) {
+                // Every device in Hohenheim's own group is a routing server's: only its key put devices there.
+                for (String peer : peersIn(standing)) {
+                    api.deleteGone("/peers/" + peer);
                 }
             }
             api.deleteGone("/groups/" + group);
@@ -406,79 +594,156 @@ public final class VpnLanRoute {
         VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_GROUP, null);
     }
 
-    /** Makes what is missing of the chosen server's objects in the VPN, and enrolls it where its device is not there. */
+    /**
+     * Keeps the chosen server routing: when its device is not in the VPN, its helper is asked, the server recorded as
+     * touched, the client installed, the objects kept, the last key deleted and a new one made, and the client
+     * enrolled; when it is, the objects are kept and the forwarding rescoped where the ranges changed.
+     */
     private static void keepUp(@NonNull Row connection, int chosen) {
         Row server = Models.get(HostModel.class).findById(chosen);
         if (server == null) {
-            throw new Met(Trouble.SERVER_GONE, String.valueOf(chosen));
+            throw new Met(Trouble.SERVER_GONE, "", String.valueOf(chosen));
         }
-        String named = "Hohenheim " + ServerPrograms.nameOf(server) + " local network";
-        String peerName = peerNameOf(server);
         HostShell shell = HostShell.forHost(server);
-        VpnConnections.call(api -> {
-            VpnWayIns.Lists lists = VpnWayIns.Lists.read(api);
-            List<String> sources = new ArrayList<>();
-            for (String name : words(connection.get(VpnConnectionModel.LAN_GROUPS), ",")) {
-                String id = groupId(lists.groups(), name);
-                if (id == null) {
-                    throw new Met(Trouble.GROUP_UNKNOWN, name);
-                }
-                sources.add(id);
+        boolean enrolled = vpn(api -> enrolled(api, connection, chosen));
+        List<String> ranges;
+        if (enrolled) {
+            ranges = words(connection.get(VpnConnectionModel.LAN_RANGES), ",");
+            if (ranges.isEmpty()) {
+                ranges = words(connection.get(VpnConnectionModel.LAN_SCOPED), ",");
             }
-            String group = connection.get(VpnConnectionModel.LAN_GROUP);
-            Map<?, ?> standingGroup = group == null ? null : lists.groups().get(group);
-            boolean enroll = !Objects.equals(connection.get(VpnConnectionModel.LAN_ENROLLED_ON), chosen)
-                || standingGroup == null || peerIn(standingGroup, peerName) == null;
-            if (enroll) {
-                // Asked before anything is written: a server whose helper cannot enroll it gets nothing in the VPN.
+            if (ranges.isEmpty()) {
+                ranges = onServer(server, () -> ownNetwork(shell));
+            }
+        } else {
+            List<String> asked = onServer(server, () -> {
+                // Asked before anything is written: a server whose helper cannot enroll it gets nothing at all.
                 requireHelper(shell);
+                VpnConnections.keepAlways(connection, VpnConnectionModel.LAN_HOST, chosen);
                 install(shell);
-            }
-            List<String> ranges = rangesOf(connection, shell);
-            boolean newGroup = false;
-            if (standingGroup == null) {
-                group = madeId(api.post("/groups", body("name", named + " router")));
-                VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_GROUP, group);
-                newGroup = true;
-            }
-            String network = connection.get(VpnConnectionModel.LAN_NETWORK);
-            Map<?, ?> standing = network == null ? null : lists.networks().get(network);
-            if (standing == null) {
-                network = madeId(api.post("/networks", body("name", named, "description",
-                    "Kept by Hohenheim: the local network of " + ServerPrograms.nameOf(server)
-                        + " through its own NetBird client")));
-                VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_NETWORK, network);
-                standing = Map.of();
-            }
-            List<String> resources = keepResources(api, connection, network, standing, ranges);
-            String router = connection.get(VpnConnectionModel.LAN_ROUTER);
-            List<String> routers = NetbirdApi.ids(standing.get("routers"));
-            if (newGroup || !routers.contains(router)) {
-                if (router != null && routers.contains(router)) {
-                    api.deleteGone("/networks/" + network + "/routers/" + router);
-                }
-                router = madeId(api.post("/networks/" + network + "/routers", body("peer_groups", List.of(group),
-                    "metric", 9999, "masquerade", true, "enabled", true)));
-                VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_ROUTER, router);
-            }
-            keepPolicies(api, lists, connection, named, resources, sources);
-            if (enroll) {
-                String key = connection.get(VpnConnectionModel.LAN_SETUP_KEY);
-                if (key != null && lists.keys().contains(key)) {
-                    api.deleteGone("/setup-keys/" + key);
-                }
-                Map<?, ?> made = api.post("/setup-keys", body("name", named + " router", "type", "one-off",
-                    "expires_in", KEY_SECONDS, "auto_groups", List.of(group), "usage_limit", 1, "ephemeral", false));
-                VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_SETUP_KEY, madeId(made));
-                if (!(made.get("key") instanceof String secret) || secret.isBlank()) {
-                    throw new NetbirdApi.Refused(NetbirdApi.Failure.NOT_NETBIRD, "a setup key without its key");
-                }
-                up(shell, VpnWayIns.management(connection), peerName, secret);
-                VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_ENROLLED_ON, chosen);
-                VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_PEER, peerName);
-            }
-            return null;
+                List<String> given = words(connection.get(VpnConnectionModel.LAN_RANGES), ",");
+                return given.isEmpty() ? ownNetwork(shell) : given;
+            });
+            ranges = asked;
+        }
+        List<String> kept = ranges;
+        String secret = vpn(api -> {
+            keepObjects(api, connection, server, kept);
+            return enrolled ? null : newKey(api, connection, server);
         });
+        if (secret != null) {
+            onServer(server, () -> {
+                up(shell, VpnWayIns.management(connection), peerNameOf(server), kept, secret);
+                return null;
+            });
+            VpnConnections.keepAlways(connection, VpnConnectionModel.LAN_SCOPED, joined(kept));
+            if (!vpn(api -> enrolled(api, connection, chosen))) {
+                throw new Met(Trouble.NOT_JOINED, "", "no device came into Hohenheim's group");
+            }
+        } else if (!joined(kept).equals(connection.get(VpnConnectionModel.LAN_SCOPED))) {
+            onServer(server, () -> {
+                rescope(shell, kept);
+                return null;
+            });
+            VpnConnections.keepAlways(connection, VpnConnectionModel.LAN_SCOPED, joined(kept));
+        }
+    }
+
+    /**
+     * @return whether the chosen server's device is in the VPN: by the id kept, or, while an enrollment's key is out,
+     *     as the device its key put in Hohenheim's group (then kept by its id, and the key deleted)
+     */
+    private static boolean enrolled(@NonNull NetbirdApi api, @NonNull Row connection, int chosen) {
+        if (!Objects.equals(connection.get(VpnConnectionModel.LAN_HOST), chosen)) {
+            return false;
+        }
+        String peer = connection.get(VpnConnectionModel.LAN_PEER);
+        if (NetbirdApi.isId(peer)) {
+            if (api.getGone("/peers/" + peer) != null) {
+                return true;
+            }
+            VpnConnections.keepAlways(connection, VpnConnectionModel.LAN_PEER, null);
+        }
+        String group = connection.get(VpnConnectionModel.LAN_GROUP);
+        if (!NetbirdApi.isId(group) || !(api.getGone("/groups/" + group) instanceof Map<?, ?> standing)) {
+            return false;
+        }
+        List<String> peers = peersIn(standing);
+        if (peers.isEmpty()) {
+            return false;
+        }
+        VpnConnections.keepAlways(connection, VpnConnectionModel.LAN_PEER, peers.getFirst());
+        String key = connection.get(VpnConnectionModel.LAN_SETUP_KEY);
+        if (NetbirdApi.isId(key)) {
+            api.deleteGone("/setup-keys/" + key);
+            VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_SETUP_KEY, null);
+        }
+        return true;
+    }
+
+    /** Makes what is missing of the chosen server's objects in the VPN, and deletes what no longer reads so. */
+    private static void keepObjects(@NonNull NetbirdApi api, @NonNull Row connection, @NonNull Row server,
+                                    @NonNull List<String> ranges) {
+        String named = "Hohenheim " + ServerPrograms.nameOf(server) + " local network";
+        VpnWayIns.Lists lists = VpnWayIns.Lists.read(api);
+        List<String> sources = new ArrayList<>();
+        for (String name : words(connection.get(VpnConnectionModel.LAN_GROUPS), ",")) {
+            String id = groupId(lists.groups(), name);
+            if (id == null) {
+                throw new Met(Trouble.GROUP_UNKNOWN, name, name);
+            }
+            sources.add(id);
+        }
+        String group = connection.get(VpnConnectionModel.LAN_GROUP);
+        boolean newGroup = false;
+        if (group == null || !lists.groups().containsKey(group)) {
+            group = madeId(api.post("/groups", body("name", named + " router")));
+            VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_GROUP, group);
+            newGroup = true;
+        }
+        String network = connection.get(VpnConnectionModel.LAN_NETWORK);
+        Map<?, ?> standing = network == null ? null : lists.networks().get(network);
+        if (standing == null) {
+            network = madeId(api.post("/networks", body("name", named, "description",
+                "Kept by Hohenheim: the local network of " + ServerPrograms.nameOf(server)
+                    + " through its own NetBird client")));
+            VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_NETWORK, network);
+            standing = Map.of();
+        }
+        List<String> resources = keepResources(api, connection, network, standing, ranges);
+        String router = connection.get(VpnConnectionModel.LAN_ROUTER);
+        List<String> routers = NetbirdApi.ids(standing.get("routers"));
+        if (newGroup || !routers.contains(router)) {
+            if (router != null && routers.contains(router)) {
+                api.deleteGone("/networks/" + network + "/routers/" + router);
+            }
+            router = madeId(api.post("/networks/" + network + "/routers", body("peer_groups", List.of(group),
+                "metric", 9999, "masquerade", true, "enabled", true)));
+            VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_ROUTER, router);
+        }
+        keepPolicies(api, lists, connection, named, resources, sources);
+    }
+
+    /**
+     * Makes the one-off setup key of an enrollment, once the last one Hohenheim made is deleted.
+     *
+     * @return the key itself, which travels to the helper's stdin alone
+     */
+    private static @NonNull String newKey(@NonNull NetbirdApi api, @NonNull Row connection, @NonNull Row server) {
+        String last = connection.get(VpnConnectionModel.LAN_SETUP_KEY);
+        if (NetbirdApi.isId(last)) {
+            api.deleteGone("/setup-keys/" + last);
+            VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_SETUP_KEY, null);
+        }
+        Map<?, ?> made = api.post("/setup-keys", body("name", "Hohenheim " + ServerPrograms.nameOf(server)
+                + " local network router", "type", "one-off", "expires_in", KEY_SECONDS,
+            "auto_groups", List.of(connection.get(VpnConnectionModel.LAN_GROUP)), "usage_limit", 1,
+            "ephemeral", false));
+        VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_SETUP_KEY, madeId(made));
+        if (!(made.get("key") instanceof String secret) || secret.isBlank()) {
+            throw new NetbirdApi.Refused(NetbirdApi.Failure.NOT_NETBIRD, "a setup key without its key");
+        }
+        return secret;
     }
 
     /**
@@ -568,20 +833,16 @@ public final class VpnLanRoute {
 
     // -- the server -----------------------------------------------------------------------------------------------------
 
-    /** @return the ranges stored, or the server's own local network as its routes say */
-    private static @NonNull List<String> rangesOf(@NonNull Row connection, @NonNull HostShell shell) {
-        List<String> stored = words(connection.get(VpnConnectionModel.LAN_RANGES), ",");
-        if (!stored.isEmpty()) {
-            return stored;
-        }
+    /** @return the server's own local network as its routes say */
+    private static @NonNull List<String> ownNetwork(@NonNull HostShell shell) {
         try {
             List<String> own = NetworkSubnets.localNetworks(shell, null);
             if (own.isEmpty()) {
-                throw new Met(Trouble.LOCAL_NETWORK_UNREAD, "no block is reached directly by its default route");
+                throw new Met(Trouble.LOCAL_NETWORK_UNREAD, "", "no block is reached directly by its default route");
             }
             return own;
         } catch (IOException unread) {
-            throw new Met(Trouble.LOCAL_NETWORK_UNREAD, String.valueOf(unread.getMessage()));
+            throw new Met(Trouble.LOCAL_NETWORK_UNREAD, "", String.valueOf(unread.getMessage()));
         }
     }
 
@@ -590,13 +851,13 @@ public final class VpnLanRoute {
         HostShell.Result asked = shell.run(PrivilegedHelper.probe(PrivilegedHelper.Verb.VPN_ROUTE));
         PrivilegedHelper.Probed probed = PrivilegedHelper.Probed.of(asked.text());
         if (probed == null) {
-            throw new Met(Trouble.SERVER_SILENT, asked.text().trim());
+            throw new Met(Trouble.SERVER_SILENT, "", asked.text().trim());
         }
         switch (probed) {
             case ANSWERS -> {
             }
-            case OLDER -> throw new Met(Trouble.HELPER_OLDER, "");
-            case MISSING -> throw new Met(Trouble.HELPER_MISSING, "");
+            case OLDER -> throw new Met(Trouble.HELPER_OLDER, "", "helper older than the verb");
+            case MISSING -> throw new Met(Trouble.HELPER_MISSING, "", "no helper");
         }
     }
 
@@ -604,40 +865,85 @@ public final class VpnLanRoute {
     private static void install(@NonNull HostShell shell) {
         ServerProgramInstall.Done done = ServerProgramInstall.run(shell, List.of(ServerPrograms.NETBIRD.command()));
         if (done.refused() != null) {
-            throw new Met(Trouble.INSTALL_FAILED, done.refused());
+            throw new Met(Trouble.SERVER_SILENT, "", done.refused());
         }
         for (ServerProgramInstall.Outcome outcome : done.outcomes()) {
             if (outcome.said() == ServerProgramInstall.Said.FAILED) {
-                throw new Met(Trouble.INSTALL_FAILED, outcome.line());
+                HostShell.Result said = new HostShell.Result(1, outcome.line());
+                throw new Met(Trouble.of(said, Trouble.INSTALL_FAILED), "", outcome.line());
             }
         }
     }
 
-    /** Enrolls the client with the setup key, which travels on the helper's stdin alone. */
+    /** Enrolls the client with the setup key, which travels on the helper's stdin alone, scoped to the ranges. */
     private static void up(@NonNull HostShell shell, @NonNull String management, @NonNull String peerName,
-                           @NonNull String secret) {
+                           @NonNull List<String> ranges, @NonNull String secret) {
         HostShell.Result result = shell.runGiving(PrivilegedHelper.throughHelper(shell, PrivilegedHelper.Verb.VPN_ROUTE,
-            "up", management, peerName), secret + "\n", UP_SECONDS);
+            "up", management, peerName, String.join(",", ranges)), secret + "\n", UP_SECONDS);
         if (!result.ok()) {
-            throw new Met(Trouble.HOST_REFUSED, PrivilegedHelper.saidBy(result.text()));
+            throw new Met(Trouble.of(result, Trouble.HOST_REFUSED), "", result.text().trim());
+        }
+    }
+
+    /** Scopes the forwarding of a route that is up to ranges that changed. */
+    private static void rescope(@NonNull HostShell shell, @NonNull List<String> ranges) {
+        HostShell.Result result = shell.run(PrivilegedHelper.throughHelper(shell, PrivilegedHelper.Verb.VPN_ROUTE,
+            "ranges", String.join(",", ranges)), RANGES_SECONDS);
+        if (!result.ok()) {
+            throw new Met(Trouble.of(result, Trouble.HOST_REFUSED), "", result.text().trim());
         }
     }
 
     // -- helpers --------------------------------------------------------------------------------------------------------
 
-    /** Writes the trouble a round met, or that it met none, with its time; unchanged trouble keeps its first time. */
+    /** @return what one exchange with the VPN answered, under the VPN's write lock */
+    private static <R> R vpn(@NonNull Function<NetbirdApi, R> exchange) {
+        synchronized (VpnNameserverGroup.WRITES) {
+            return VpnConnections.call(exchange);
+        }
+    }
+
+    /** @return what work on one server answered, under that server's lock */
+    private static <R> R onServer(@NonNull Row server, @NonNull Supplier<R> work) {
+        synchronized (SERVER_LOCKS.computeIfAbsent(server.get(HostModel.ID), id -> new Object())) {
+            return work.get();
+        }
+    }
+
+    /** @return whether the last trouble's wait is not over yet */
+    private static boolean waiting(@NonNull Row connection) {
+        Instant next = retryAt(connection);
+        return next != null && Now.instant().isBefore(next);
+    }
+
+    /** @return when the route is tried again after its last trouble, null while it met none */
+    private static @Nullable Instant retryAt(@NonNull Row connection) {
+        Integer failures = connection.get(VpnConnectionModel.LAN_FAILURES);
+        Instant at = connection.get(VpnConnectionModel.LAN_TROUBLE_AT);
+        if (failures == null || failures < 1 || at == null) {
+            return null;
+        }
+        return at.plus(RETRY.delayAfter(failures));
+    }
+
+    /** Writes the trouble a round met, counting it, or that it met none. */
     private static void met(@NonNull Row asked, @Nullable Trouble trouble, @NonNull String detail) {
         Row connection = Objects.requireNonNullElse(VpnConnections.stored(), asked);
-        String token = trouble == null ? null : trouble.token();
-        String words = trouble == null ? null : detail;
-        if (Objects.equals(connection.get(VpnConnectionModel.LAN_TROUBLE), token)
-                && Objects.equals(connection.get(VpnConnectionModel.LAN_TROUBLE_DETAIL), words)) {
+        if (trouble == null) {
+            if (connection.get(VpnConnectionModel.LAN_TROUBLE) != null
+                    || connection.get(VpnConnectionModel.LAN_FAILURES) != null) {
+                VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_TROUBLE, null);
+                VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_TROUBLE_DETAIL, null);
+                VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_TROUBLE_AT, null);
+                VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_FAILURES, null);
+            }
             return;
         }
-        VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_TROUBLE, token);
-        VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_TROUBLE_DETAIL, words);
-        VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_TROUBLE_AT, trouble == null ? null
-            : Now.instant());
+        Integer failures = connection.get(VpnConnectionModel.LAN_FAILURES);
+        VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_TROUBLE, trouble.token());
+        VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_TROUBLE_DETAIL, detail.isEmpty() ? null : detail);
+        VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_TROUBLE_AT, Now.instant());
+        VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_FAILURES, failures == null ? 1 : failures + 1);
     }
 
     private static boolean holdsAny(@NonNull Row connection) {
@@ -649,17 +955,17 @@ public final class VpnLanRoute {
         return false;
     }
 
-    /** @return the id of the peer of a group, as NetBird lists its peers, carrying this name; null for none */
-    private static @Nullable String peerIn(@NonNull Map<?, ?> group, @NonNull String name) {
+    /** @return the ids of the devices of a group, as NetBird lists its peers */
+    private static @NonNull List<String> peersIn(@NonNull Map<?, ?> group) {
+        List<String> ids = new ArrayList<>();
         if (group.get("peers") instanceof List<?> peers) {
             for (Object each : peers) {
-                if (each instanceof Map<?, ?> peer && name.equals(peer.get("name"))
-                        && peer.get("id") instanceof String id && NetbirdApi.isId(id)) {
-                    return id;
+                if (each instanceof Map<?, ?> peer && peer.get("id") instanceof String id && NetbirdApi.isId(id)) {
+                    ids.add(id);
                 }
             }
         }
-        return null;
+        return ids;
     }
 
     /** @return the id of the group named so (or of that id), null for none */
@@ -679,6 +985,22 @@ public final class VpnLanRoute {
     private static @NonNull String serverName(@Nullable Integer serverId) {
         Row server = serverId == null ? null : Models.get(HostModel.class).findById(serverId);
         return server != null ? ServerPrograms.nameOf(server) : String.valueOf(serverId);
+    }
+
+    private static @NonNull List<Integer> serverIds(@Nullable String text) {
+        List<Integer> ids = new ArrayList<>();
+        for (String word : words(text, ",")) {
+            try {
+                ids.add(Integer.parseInt(word));
+            } catch (NumberFormatException unreadable) {
+                Blast.log("VPN: an unreadable server id among those left -", word);
+            }
+        }
+        return ids;
+    }
+
+    private static @Nullable String joinedIds(@NonNull List<Integer> ids) {
+        return ids.isEmpty() ? null : String.join(",", ids.stream().map(String::valueOf).toList());
     }
 
     private static @NonNull List<String> words(@Nullable String text, @NonNull String separator) {

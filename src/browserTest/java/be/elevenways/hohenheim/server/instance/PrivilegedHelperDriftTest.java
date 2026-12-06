@@ -98,7 +98,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("22 3a90c1efd39b86d1cf7467125d0b8f9ea80dbf7bbe7ecabd900ea4a18f20d94c");
+            .isEqualTo("22 3b37ca361128863acb29cc1085909e4b6a69753923abc4b589a0b5881a309505");
 
         // 7. The SMART read is one text: the helper's smart-health arm runs exactly the lines a root controller runs
         //    itself, so the two cannot drift apart (one waking sleeping drives, one dropping smartctl's status).
@@ -226,9 +226,10 @@ class PrivilegedHelperDriftTest {
 
         // 15. (VR1) A server routing its local network into the VPN: the vpn-route arm of helper 22, asked only while
         //     an operator chose that server, so no server is told to bring its helper level for it. The client comes
-        //     from NetBird's own repository at the version, address and key fingerprint the controller declares, by
-        //     the programs-install arm, which marks the client its own; vpn-route enrolls, stops and removes no other,
-        //     and reads the setup key from stdin before it takes its lock.
+        //     from NetBird's own repository at the version, address and key fingerprint the controller declares, the
+        //     pinned key alone, by the programs-install arm, which marks the client its own; vpn-route enrolls, stops
+        //     and removes no other, reads the setup key from stdin before it takes its lock, and turns forwarding on
+        //     only after the client came up. Every refusal the controller words is a phrase the helper says.
         PrivilegedHelper.Verb route = PrivilegedHelper.Verb.VPN_ROUTE;
         assertThat(route.since()).as("step 15: vpn-route is since 22").isEqualTo(22);
         assertThat(route.optional()).as("step 15: and optional").isTrue();
@@ -240,7 +241,9 @@ class PrivilegedHelperDriftTest {
             .contains("\nNETBIRD_REPOSITORY=" + VpnLanRoute.REPOSITORY + "\n")
             .as("step 15: whose key is trusted by the controller's fingerprint alone")
             .contains("\nNETBIRD_FINGERPRINT=" + VpnLanRoute.FINGERPRINT + "\n")
-            .contains("    if [ \"$found\" != \"$NETBIRD_FINGERPRINT\" ]; then\n")
+            .contains("    if [ \"$primaries\" != 1 ] || [ \"$found\" != \"$NETBIRD_FINGERPRINT\" ]; then\n")
+            .as("step 15: forwarding from the VPN passes for NetBird's own range as the controller declares it")
+            .contains("\nNETBIRD_RANGE=" + VpnLanRoute.NETBIRD_RANGE + "\n")
             .as("step 15: installed pinned, and marked as the helper's own")
             .contains("                pin=\"=$NETBIRD_VERSION\"\n")
             .contains("                    : > \"$VPN_ROUTE_DIR/installed\"\n")
@@ -252,5 +255,15 @@ class PrivilegedHelperDriftTest {
         assertThat(key).as("step 15: the setup key is read from stdin").isPositive();
         assertThat(key).as("step 15: before the arm's lock")
             .isLessThan(body.indexOf("                exec 6>/run/hohenheim-vpn-route.lock"));
+        int arm = body.indexOf("\n    vpn-route)\n");
+        assertThat(body.indexOf("if ! said=\"$(timeout 120 netbird up ", arm)).as("step 15: the client comes up")
+            .isPositive()
+            .isLessThan(body.indexOf("if ! vpn_route_scope; then", arm))
+            .isLessThan(body.indexOf("                printf '1\\n' > /proc/sys/net/ipv4/ip_forward\n", arm));
+        for (VpnLanRoute.Trouble trouble : VpnLanRoute.Trouble.values()) {
+            if (trouble.said() != null) {
+                assertThat(body).as("step 15: the helper says what %s reads", trouble).contains(trouble.said());
+            }
+        }
     }
 }

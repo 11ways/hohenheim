@@ -137,17 +137,25 @@ public class VpnConnectionModel extends Model {
         .help(HohenheimMicrocopy.VPN.of("vpn_lan_groups_help"))
         .build());
 
-    /** The server the NetBird client was installed and enrolled on by Hohenheim; null while none holds it. */
-    public static final IntegerField LAN_ENROLLED_ON = SCHEMA.addField(IntegerField.builder()
-        .name("lan_enrolled_on").build());
+    /**
+     * The server whose own side Hohenheim worked on for the route (the client installed or an enrollment tried there),
+     * set before that work begins; null once its down succeeded, or while none was touched.
+     */
+    public static final IntegerField LAN_HOST = SCHEMA.addField(IntegerField.builder().name("lan_host_id").build());
 
-    /** The name that server's client has in the VPN, set once it enrolled. */
+    /** The servers left that still owe their down (the client and forwarding taken off), by id, comma-separated. */
+    public static final StringField LAN_LEFT = SCHEMA.addField(StringField.builder().name("lan_left").build());
+
+    /** The id NetBird gave the routing server's device, once it was seen in Hohenheim's group. */
     public static final StringField LAN_PEER = SCHEMA.addField(StringField.builder().name("lan_peer").build());
+
+    /** The ranges the routing server's forwarding is scoped to, comma-separated, as its helper last took them. */
+    public static final StringField LAN_SCOPED = SCHEMA.addField(StringField.builder().name("lan_scoped").build());
 
     /** The id of the group Hohenheim made for the routing server's device. */
     public static final StringField LAN_GROUP = SCHEMA.addField(StringField.builder().name("lan_group").build());
 
-    /** The id of the setup key Hohenheim made to enroll it. */
+    /** The id of the setup key Hohenheim made for the enrollment under way; null once that enrollment is done. */
     public static final StringField LAN_SETUP_KEY = SCHEMA.addField(StringField.builder().name("lan_setup_key")
         .build());
 
@@ -165,16 +173,28 @@ public class VpnConnectionModel extends Model {
     public static final StringField LAN_POLICIES = SCHEMA.addField(StringField.builder().name("lan_policies")
         .build());
 
-    /** Why the last round of the routing server did not finish, as a VpnLanRoute.Trouble token; null when it did. */
+    /** Why the routing server's last round did not finish, as a VpnLanRoute.Trouble token; null when it did. */
     public static final StringField LAN_TROUBLE = SCHEMA.addField(StringField.builder().name("lan_trouble").build());
 
-    /** The words of that trouble as NetBird or the server's helper said them. */
+    /** What that trouble's words name (a group, a server); never text a server or the VPN said, which is logged. */
     public static final StringField LAN_TROUBLE_DETAIL = SCHEMA.addField(StringField.builder()
         .name("lan_trouble_detail").build());
 
-    /** When that trouble was met. */
+    /** When that trouble was last met. */
     public static final DateTimeField LAN_TROUBLE_AT = SCHEMA.addField(DateTimeField.builder().name("lan_trouble_at")
         .build());
+
+    /** How many rounds in a row met trouble; the next tries after Backoff's wait for that many. */
+    public static final IntegerField LAN_FAILURES = SCHEMA.addField(IntegerField.builder().name("lan_failures")
+        .build());
+
+    /** Why the last down of a server left did not finish, as a VpnLanRoute.Trouble token; null when it did. */
+    public static final StringField LAN_LEFT_TROUBLE = SCHEMA.addField(StringField.builder().name("lan_left_trouble")
+        .build());
+
+    /** When that was last met. */
+    public static final DateTimeField LAN_LEFT_TROUBLE_AT = SCHEMA.addField(DateTimeField.builder()
+        .name("lan_left_trouble_at").build());
 
     /** @return the columns holding an id of what Hohenheim made in the VPN for the routing server */
     public static @NonNull List<StringField> lanMade() {
@@ -202,7 +222,7 @@ public class VpnConnectionModel extends Model {
 
     /** What an exchange observed is no one's change: VpnConnections writes those columns, unrecorded. */
     public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.optional().changes()
-        .except(ANSWERED_AT, DEVICES, REFUSED_SINCE, UNANSWERED_SINCE, NAMESERVER_GROUP, LAN_ENROLLED_ON, LAN_PEER,
-            LAN_GROUP, LAN_SETUP_KEY, LAN_NETWORK, LAN_ROUTER, LAN_RESOURCES, LAN_POLICIES, LAN_TROUBLE,
-            LAN_TROUBLE_DETAIL, LAN_TROUBLE_AT));
+        .except(ANSWERED_AT, DEVICES, REFUSED_SINCE, UNANSWERED_SINCE, NAMESERVER_GROUP, LAN_HOST, LAN_LEFT, LAN_PEER,
+            LAN_SCOPED, LAN_GROUP, LAN_SETUP_KEY, LAN_NETWORK, LAN_ROUTER, LAN_RESOURCES, LAN_POLICIES, LAN_TROUBLE,
+            LAN_TROUBLE_DETAIL, LAN_TROUBLE_AT, LAN_FAILURES, LAN_LEFT_TROUBLE, LAN_LEFT_TROUBLE_AT));
 }

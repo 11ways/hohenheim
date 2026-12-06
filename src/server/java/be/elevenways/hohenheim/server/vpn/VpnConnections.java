@@ -99,8 +99,13 @@ public final class VpnConnections {
             throw Violations.ofField("address", address, HohenheimMicrocopy.VPN.of("vpn_address_invalid"));
         }
         Row row = stored();
-        String stored = row != null && normalized.equals(row.get(VpnConnectionModel.ADDRESS))
-            ? row.get(VpnConnectionModel.ACCESS_TOKEN) : null;
+        boolean sameAddress = row != null && normalized.equals(row.get(VpnConnectionModel.ADDRESS));
+        if (row != null && !sameAddress && routes(row)) {
+            // Another VPN while the route stands, or its objects or a server's down are still owed: refused, so no
+            // object or enrolled client is ever left behind in the VPN it leaves.
+            throw Violations.ofField("address", address, HohenheimMicrocopy.VPN.of("vpn_lan_address_locked"));
+        }
+        String stored = sameAddress ? row.get(VpnConnectionModel.ACCESS_TOKEN) : null;
         String key = token != null ? token.reveal().strip() : stored;
         if (key == null || key.isBlank()) {
             throw Violations.ofField("token", null, HohenheimMicrocopy.VPN.of("vpn_token_required"));
@@ -110,12 +115,17 @@ public final class VpnConnections {
         try {
             devices = api.devices();
         } catch (NetbirdApi.Refused refused) {
+            if (lan != null && lan.off() && sameAddress && token == null && sendPrivateNames == null
+                    && openNetworks == null) {
+                return saveOffUnanswered(lan);
+            }
             throw Violations.ofForm(refused.words());
         }
         boolean newToken = token != null || stored == null;
         VpnLanRoute.@Nullable Chosen chosen;
         try {
-            chosen = lan == null ? null : VpnLanRoute.judge(lan, api);
+            chosen = lan == null ? null : VpnLanRoute.judge(lan, row == null ? null
+                : row.get(VpnConnectionModel.LAN_SERVER), api);
         } catch (NetbirdApi.Refused refused) {
             throw Violations.ofForm(refused.words());
         }
@@ -127,13 +137,10 @@ public final class VpnConnections {
             }
             Instant now = Now.instant();
             if (!normalized.equals(row.get(VpnConnectionModel.ADDRESS))) {
-                // Another VPN: the nameserver group and the networks' and the routing server's objects Hohenheim made
-                // live in the one it leaves; the routing server's client is enrolled in the new one at the next round.
+                // Another VPN: the nameserver group and the networks' objects Hohenheim made live in the one it leaves
+                // (the route's cannot: such a change is refused while it holds any).
                 row.set(VpnConnectionModel.NAMESERVER_GROUP, null);
                 VpnWayIns.forgetAll();
-                for (StringField made : VpnConnectionModel.lanMade()) {
-                    row.set(made, null);
-                }
             }
             String made = row.get(VpnConnectionModel.NAMESERVER_GROUP);
             boolean removed = false;
@@ -177,6 +184,36 @@ public final class VpnConnections {
             return HohenheimMicrocopy.VPN.of(said).withArg("host", hostOf(normalized)).withArg("devices", devices)
                 .withArg("closed", closed);
         }
+    }
+
+    /**
+     * Switches the route off while the VPN does not accept the token: the choice alone is stored, the server's own
+     * side is taken down at the next round (it needs no token), and what was made in the VPN is deleted once a token
+     * is accepted again; the page says so.
+     */
+    private static @NonNull Microcopy saveOffUnanswered(VpnLanRoute.@NonNull Choice lan) {
+        synchronized (VpnNameserverGroup.WRITES) {
+            Row row = Objects.requireNonNull(stored());
+            if (VpnLanRoute.judge(lan, row.get(VpnConnectionModel.LAN_SERVER), null).applyTo(row)) {
+                model().save(row);
+                VpnWayIns.requestAfterCommit();
+            }
+            return HohenheimMicrocopy.VPN.of("vpn_lan_off_saved_unanswered");
+        }
+    }
+
+    /** @return whether the route stands on a connection row, or anything of it is still made or owed */
+    private static boolean routes(@NonNull Row row) {
+        if (row.get(VpnConnectionModel.LAN_SERVER) != null || row.get(VpnConnectionModel.LAN_HOST) != null
+                || row.get(VpnConnectionModel.LAN_LEFT) != null) {
+            return true;
+        }
+        for (StringField made : VpnConnectionModel.lanMade()) {
+            if (row.get(made) != null) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -224,6 +261,19 @@ public final class VpnConnections {
             return;
         }
         observed(asked, columns -> columns.assign(field, value));
+        asked.set(field, value);
+    }
+
+    /**
+     * Writes one column of what was done on a server for the route, whatever token or address is stored meanwhile:
+     * a server touched or left must never be forgotten.
+     */
+    static <T> void keepAlways(@NonNull Row asked, @NonNull Field<T, ?> field, @Nullable T value) {
+        if (Objects.equals(asked.get(field), value)) {
+            return;
+        }
+        model().find().where(VpnConnectionModel.ID.eq(VpnConnectionModel.SINGLETON_ID)).assign(field, value)
+            .updateAll();
         asked.set(field, value);
     }
 

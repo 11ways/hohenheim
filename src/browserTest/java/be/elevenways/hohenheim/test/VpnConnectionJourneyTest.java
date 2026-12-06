@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.util.Json;
 import be.elevenways.hohenheim.server.vpn.VpnWayIns;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
@@ -26,6 +27,7 @@ import org.junit.jupiter.api.Test;
 
 import java.net.URI;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -41,7 +43,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * the given values alone over the object as it stands, and deleted through the VPN's own API, each change an
  * operator's activity, a setup key never made and its key never shown, a refusal said in the VPN's words, and a token
  * the VPN stops accepting said on the connection from then on. A second journey has a server route its local network
- * into the VPN through its helper and takes it back, writing nothing while it is off or refused.
+ * into the VPN through its helper, fail and retry only after its wait, move to another server while the first cannot
+ * be reached, and be taken back, also while the VPN refuses the token, writing nothing while it is off.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -248,128 +251,106 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
     }
 
     @Test
-    void aServerRoutesItsLocalNetworkIntoTheVpnUntilItIsTakenBack() throws Exception {
+    void aServerRoutesItsLocalNetworkIntoTheVpnFailingSafeUntilItIsTakenBack() throws Exception {
         URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
         McpHttpSession admin = McpCalls.presetSession(server, endpoint, TenantConduits.operatorUser().get(UserModel.ID),
             "Test Admin");
         String vpnPage = CmsRoutes.list(HohenheimSlugs.ADMIN, HohenheimSlugs.VPN).toUrl();
-        int kumulus = HostFixtures.admittedDockerHost("vr1-kumulus", 4096);
-        int older = HostFixtures.admittedDockerHost("vr1-older", 4096);
-        String peerName = "hohenheim-vr1-kumulus";
+        int kumulusId = HostFixtures.admittedDockerHost("vr1-kumulus", 4096);
+        int merlinId = HostFixtures.admittedDockerHost("vr1-merlin", 4096);
+        int olderId = HostFixtures.admittedDockerHost("vr1-older", 4096);
         HostShell.Shells shellsBefore = HostShell.SHELLS.installed();
         HostShell.Shells real = HostShell.SHELLS.require();
         List<String> asked = new CopyOnWriteArrayList<>();
-        List<String> keysGiven = new CopyOnWriteArrayList<>();
         try (FakeNetbird vpn = FakeNetbird.start()) {
             vpn.hold("/groups", object("id", "cs1grpoffice00000001", "name", "Office", "peers", List.of(),
                 "resources", List.of()));
-            // Kumulus's helper does vpn-route; its routes read 10.47.0.0/16 on eth0, the way its default leaves.
-            // Enrolling puts its device in the group its key names, as NetBird does; the older server's helper
-            // predates the verb.
-            HostShell kumulusShell = new HostShell() {
-                @Override
-                public @NonNull Result run(@NonNull String script, long timeoutSeconds) {
-                    asked.add(script);
-                    if (script.contains("echo answers")) return new Result(0, "answers\n");
-                    if (script.contains("programs-install 'netbird'")) return new Result(0, "installed netbird\n");
-                    if (script.contains("cat /proc/net/route")) {
-                        return new Result(0, "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n"
-                            + "eth0\t00000000\t01002F0A\t0003\t0\t0\t0\t00000000\n"
-                            + "eth0\t00002F0A\t00000000\t0001\t0\t0\t0\t0000FFFF\n");
-                    }
-                    if (script.contains("vpn-route 'down'")) return new Result(0, "down\n");
-                    return new Result(1, "not answered here: " + script);
-                }
-
-                @Override
-                public @NonNull Result runGiving(@NonNull String script, @NonNull String input, long timeoutSeconds) {
-                    asked.add(script);
-                    if (!script.contains("vpn-route 'up' '" + FakeNetbird.ADDRESS + "' '" + peerName + "'")) {
-                        return new Result(1, "not answered here: " + script);
-                    }
-                    keysGiven.add(input);
-                    Map<String, Object> group = vpn.heldIn("/groups").stream()
-                        .filter(one -> "Hohenheim vr1-kumulus local network router".equals(one.get("name")))
-                        .findFirst().orElseThrow();
-                    vpn.hold("/peers", object("id", "cs1peerkumulus000001", "name", peerName, "ip", "100.92.0.9",
-                        "connected", true, "groups", List.of(object("id", group.get("id"), "name", group.get("name")))));
-                    group.put("peers", List.of(object("id", "cs1peerkumulus000001", "name", peerName)));
-                    return new Result(0, "up " + peerName + "\n");
-                }
-            };
+            FakeRouter kumulus = new FakeRouter(vpn, "vr1-kumulus", "cs1peerkumulus000001", asked);
+            FakeRouter merlin = new FakeRouter(vpn, "vr1-merlin", "cs1peermerlin0000001", asked);
             HostShell olderShell = (script, timeoutSeconds) -> {
-                asked.add(script);
+                asked.add("vr1-older: " + script);
                 return script.contains("echo answers") ? new HostShell.Result(0, "older\n")
                     : new HostShell.Result(1, "not answered here: " + script);
             };
-            HostShell.SHELLS.install(row -> row != null && Objects.equals(row.get(HostModel.ID), kumulus) ? kumulusShell
-                : row != null && Objects.equals(row.get(HostModel.ID), older) ? olderShell : real.of(row));
+            HostShell.SHELLS.install(row -> {
+                Object id = row == null ? null : row.get(HostModel.ID);
+                return Objects.equals(id, kumulusId) ? kumulus : Objects.equals(id, merlinId) ? merlin
+                    : Objects.equals(id, olderId) ? olderShell : real.of(row);
+            });
 
             // 1. A stored connection routes no server: the page and the read say nothing is installed or written for
             //    it, a round asks no server and sends the VPN nothing but reads.
             McpHttpSession.Answer saved = admin.call("vpn_connection_set", Map.of("address", FakeNetbird.ADDRESS,
                 "token", FakeNetbird.TOKEN));
             assertThat(saved.error()).as("step 1: " + saved.text()).isFalse();
+            settle();
             VpnWayIns.keepAll();
             String off = "No server routes its local network into the VPN: nothing is installed or written for it.";
             assertThat(adminGet(vpnPage).body()).as("step 1: the page").contains(off)
-                .contains("Server that routes its local network into the VPN").contains("Groups that may reach it");
+                .contains("A server routes its local network into the VPN").contains("Groups that may reach it");
             assertThat(admin.call("vpn_read", Map.of("about", "connection")).text()).as("step 1: the read")
                 .contains(off);
             assertThat(asked).as("step 1: no server asked").isEmpty();
             assertThat(vpn.requests()).as("step 1: only reads").allMatch(request -> request.method().equals("GET"));
 
-            // 2. A group the VPN does not hold is refused in words, and a server that is none; nothing is stored.
-            McpHttpSession.Answer unknown = admin.call("vpn_connection_set", Map.of("address", FakeNetbird.ADDRESS,
-                "lan_server", "vr1-kumulus", "lan_groups", "Nobody"));
-            assertThat(unknown.error()).as("step 2: " + unknown.text()).isTrue();
-            assertThat(unknown.text()).as("step 2: why").contains("The VPN has no group named Nobody.");
-            McpHttpSession.Answer nowhere = admin.call("vpn_connection_set", Map.of("address", FakeNetbird.ADDRESS,
-                "lan_server", "vr1-elsewhere"));
-            assertThat(nowhere.error()).as("step 2: " + nowhere.text()).isTrue();
+            // 2. Each refused choice is said in words and stores nothing: a group the VPN lacks, its group of every
+            //    device, ranges into loopback or NetBird's own range, a server that is none, the route without one.
+            for (Map<String, Object> refusedChoice : List.<Map<String, Object>>of(
+                    Map.of("lan_server", "vr1-kumulus", "lan_groups", "Nobody"),
+                    Map.of("lan_server", "vr1-kumulus", "lan_groups", "All"),
+                    Map.of("lan_server", "vr1-kumulus", "lan_ranges", "127.0.0.0/8"),
+                    Map.of("lan_server", "vr1-kumulus", "lan_ranges", "100.64.1.0/24"),
+                    Map.of("lan_server", "vr1-elsewhere"),
+                    Map.of("lan_route", true))) {
+                Map<String, Object> call = new LinkedHashMap<>(refusedChoice);
+                call.put("address", FakeNetbird.ADDRESS);
+                McpHttpSession.Answer refusal = admin.call("vpn_connection_set", call);
+                assertThat(refusal.error()).as("step 2: " + refusedChoice + " refused: " + refusal.text()).isTrue();
+            }
+            assertThat(admin.call("vpn_connection_set", Map.of("address", FakeNetbird.ADDRESS, "lan_server",
+                "vr1-kumulus", "lan_groups", "All")).text()).as("step 2: All in words")
+                .contains("The group All holds every device of the VPN; choose a group.");
+            assertThat(admin.call("vpn_connection_set", Map.of("address", FakeNetbird.ADDRESS, "lan_server",
+                "vr1-kumulus", "lan_ranges", "100.64.1.0/24")).text()).as("step 2: NetBird's range in words")
+                .contains("100.64.1.0/24 reaches into 100.64.0.0/10, which no route may lead to.");
             assertThat(stored().get(VpnConnectionModel.LAN_SERVER)).as("step 2: nothing stored").isNull();
 
-            // 3. The server whose helper predates vpn-route: its round asks the helper, then makes nothing in the VPN
-            //    and installs nothing, and the page says why.
+            // 3. A server whose helper predates vpn-route: the round asks its helper, then makes nothing in the VPN,
+            //    installs nothing and does not count the server as touched; the page says why.
             assertThat(admin.call("vpn_connection_set", Map.of("address", FakeNetbird.ADDRESS, "lan_server",
                 "vr1-older")).error()).as("step 3: chosen").isFalse();
-            assertThat(VpnWayIns.awaitIdle(Duration.ofSeconds(30))).as("step 3: the round settled").isTrue();
-            assertThat(asked).as("step 3: only the helper was asked").isNotEmpty()
-                .allMatch(script -> script.contains("echo answers"));
+            settle();
+            assertThat(asked).as("step 3: only its helper was asked").isNotEmpty()
+                .allMatch(script -> script.startsWith("vr1-older: ") && script.contains("echo answers"));
             assertThat(vpn.requests()).as("step 3: nothing written").allMatch(request -> request.method().equals("GET"));
-            assertThat(VpnConnectionModel.lanMade().stream().map(field -> (Object) stored().get(field)).toList())
-                .as("step 3: nothing kept").containsOnlyNulls();
+            assertThat(stored().get(VpnConnectionModel.LAN_HOST)).as("step 3: not touched").isNull();
             assertThat(adminGet(vpnPage).body()).as("step 3: the page says why")
                 .contains("the privileged helper of vr1-older does not do this yet (version 22 is needed)")
                 .contains("vr1-older is to route its own local network into the VPN");
 
-            // 4. Kumulus, its own local network, reachable by the group Office: its client is installed through the
-            //    helper and enrolled with a one-off key of its own group, and the VPN holds a network leading to
-            //    10.47.0.0/16 with that group as its masquerading router and Office's rule to it.
+            // 4. Kumulus, reachable by Office, whose client does not come up: it is recorded as touched before its
+            //    client is installed, the objects and one key are made, the key goes on stdin alone, and the page says
+            //    the client did not join, in words, with when it is tried again; no raw text of the helper is shown.
+            kumulus.upFails = true;
             asked.clear();
             int before = vpn.requests().size();
-            McpHttpSession.Answer on = admin.call("vpn_connection_set", Map.of("address", FakeNetbird.ADDRESS,
-                "lan_server", "vr1-kumulus", "lan_groups", "Office"));
-            assertThat(on.error()).as("step 4: " + on.text()).isFalse();
-            assertThat(VpnWayIns.awaitIdle(Duration.ofSeconds(30))).as("step 4: the round settled").isTrue();
-            Row routing = stored();
-            assertThat((Integer) routing.get(VpnConnectionModel.LAN_ENROLLED_ON)).as("step 4: enrolled on kumulus")
-                .isEqualTo(kumulus);
-            assertThat((String) routing.get(VpnConnectionModel.LAN_PEER)).as("step 4: its device").isEqualTo(peerName);
-            assertThat(routing.get(VpnConnectionModel.LAN_TROUBLE)).as("step 4: no trouble left").isNull();
-            String group = routing.get(VpnConnectionModel.LAN_GROUP);
-            String network = routing.get(VpnConnectionModel.LAN_NETWORK);
-            String resource = routing.get(VpnConnectionModel.LAN_RESOURCES);
-            String key = routing.get(VpnConnectionModel.LAN_SETUP_KEY);
-            String policy = routing.get(VpnConnectionModel.LAN_POLICIES);
-            List<String> writes = vpn.requests().subList(before, vpn.requests().size()).stream()
-                .filter(request -> !request.method().equals("GET")).map(request -> request.method() + " "
-                    + request.path()).toList();
-            assertThat(writes).as("step 4: exactly these made").containsExactly("POST /groups", "POST /networks",
-                "POST /networks/" + network + "/resources", "POST /networks/" + network + "/routers", "POST /policies",
-                "POST /setup-keys");
-            assertThat(vpn.held("/networks/" + network + "/resources", resource)).as("step 4: the range")
+            assertThat(admin.call("vpn_connection_set", Map.of("address", FakeNetbird.ADDRESS, "lan_server",
+                "vr1-kumulus", "lan_groups", "Office")).error()).as("step 4: chosen").isFalse();
+            settle();
+            Row failed = stored();
+            assertThat((Integer) failed.get(VpnConnectionModel.LAN_HOST)).as("step 4: kumulus touched")
+                .isEqualTo(kumulusId);
+            assertThat((String) failed.get(VpnConnectionModel.LAN_TROUBLE)).as("step 4: the trouble").isEqualTo("not_up");
+            assertThat((Integer) failed.get(VpnConnectionModel.LAN_FAILURES)).as("step 4: one failure").isEqualTo(1);
+            String group = failed.get(VpnConnectionModel.LAN_GROUP);
+            String network = failed.get(VpnConnectionModel.LAN_NETWORK);
+            String resource = failed.get(VpnConnectionModel.LAN_RESOURCES);
+            String firstKey = failed.get(VpnConnectionModel.LAN_SETUP_KEY);
+            assertThat(writes(vpn, before)).as("step 4: exactly these made").containsExactly("POST /groups",
+                "POST /networks", "POST /networks/" + network + "/resources",
+                "POST /networks/" + network + "/routers", "POST /policies", "POST /setup-keys");
+            assertThat(vpn.held("/networks/" + network + "/resources", resource)).as("step 4: its own network")
                 .containsEntry("address", "10.47.0.0/16");
             assertThat(Json.stringify(vpn.last("POST", "/networks/" + network + "/routers").body()))
                 .as("step 4: the router").isEqualTo(Json.stringify(object("peer_groups", List.of(group),
@@ -384,76 +365,252 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
                 .as("step 4: a one-off key of its group, never ephemeral").isEqualTo(Json.stringify(object(
                     "name", "Hohenheim vr1-kumulus local network router", "type", "one-off", "expires_in", 86400,
                     "auto_groups", List.of(group), "usage_limit", 1, "ephemeral", false)));
-            assertThat(asked).as("step 4: the helper asked, the client installed through it, the routes read")
+            String secret = String.valueOf(vpn.held("/setup-keys", firstKey).get("key"));
+            assertThat(kumulus.keys).as("step 4: the key on stdin alone").containsExactly(secret + "\n");
+            assertThat(asked).as("step 4: and in no argument").noneMatch(script -> script.contains(secret));
+            assertThat(asked).as("step 4: probe, install, routes, then the enrollment")
                 .anyMatch(script -> script.contains("echo answers"))
                 .anyMatch(script -> script.contains("programs-install 'netbird'"))
                 .anyMatch(script -> script.contains("cat /proc/net/route"))
-                .as("step 4: and enrolled once").filteredOn(script -> script.contains("vpn-route 'up'")).hasSize(1);
-            assertThat(keysGiven).as("step 4: the key on stdin alone")
-                .containsExactly(vpn.held("/setup-keys", key).get("key") + "\n");
-            assertThat(asked).as("step 4: and in no argument").noneMatch(script -> script.contains(
-                String.valueOf(vpn.held("/setup-keys", key).get("key"))));
-            assertThat(ProgramUses.VPN_LAN_ROUTE.neededOn(Models.get(HostModel.class).findById(kumulus)))
+                .filteredOn(script -> script.contains("vpn-route 'up'")).hasSize(1);
+            assertThat(ProgramUses.VPN_LAN_ROUTE.neededOn(Models.get(HostModel.class).findById(kumulusId)))
                 .as("step 4: kumulus's page lists the client among what it needs").contains(ServerPrograms.NETBIRD);
-            String page = adminGet(vpnPage).body();
-            assertThat(page).as("step 4: the page")
-                .contains("vr1-kumulus routes its own local network into the VPN as the device " + peerName + ".")
-                .contains("Devices of the group Office may reach it.").doesNotContain("Last trouble");
-            assertThat(admin.call("vpn_read", Map.of("about", "connection")).text()).as("step 4: the read")
-                .contains("as the device " + peerName);
+            String failedPage = adminGet(vpnPage).body();
+            assertThat(failedPage).as("step 4: the page")
+                .contains("vr1-kumulus is to route its own local network into the VPN; it has not joined the VPN yet.")
+                .contains("the NetBird client on vr1-kumulus did not join the VPN; nothing else was changed there.")
+                .contains("It is tried again from").doesNotContain("login failed");
 
-            // 5. The next round finds everything standing: it writes nothing and asks no server.
+            // 5. No key is made round after round: before its wait is over a round asks nothing and writes nothing;
+            //    after it, the last key is deleted before the one new key is made.
             asked.clear();
             before = vpn.requests().size();
             VpnWayIns.keepAll();
-            assertThat(vpn.requests().subList(before, vpn.requests().size())).as("step 5: only reads")
-                .allMatch(request -> request.method().equals("GET"));
-            assertThat(asked).as("step 5: no install, no enrollment").noneMatch(script -> script.contains("helper"));
+            assertThat(writes(vpn, before)).as("step 5: nothing written within the wait").isEmpty();
+            assertThat(asked).as("step 5: no server asked within the wait").isEmpty();
+            Now.setOffset(Duration.ofMinutes(2));
+            VpnWayIns.keepAll();
+            assertThat(writes(vpn, before)).as("step 5: the last key deleted, then one made")
+                .containsExactly("DELETE /setup-keys/" + firstKey, "POST /setup-keys");
+            assertThat((Integer) stored().get(VpnConnectionModel.LAN_FAILURES)).as("step 5: two failures")
+                .isEqualTo(2);
+            assertThat(vpn.heldIn("/setup-keys")).as("step 5: one key of Hohenheim's out at a time")
+                .filteredOn(key -> String.valueOf(key.get("name")).startsWith("Hohenheim")).hasSize(1);
 
-            // 6. Taken back: exactly what was made is deleted, the rule first and the group last with the device in
-            //    it, the client taken off kumulus; Office and everything else of the VPN stays.
+            // 6. Switched off after the failed enrollment: the objects and the key are deleted, the trouble line goes,
+            //    and kumulus, touched, is taken down; a down whose removal fails is owed and said, its forwarding
+            //    already put back, and the next round finishes it.
+            kumulus.downFails = true;
+            String secondKey = stored().get(VpnConnectionModel.LAN_SETUP_KEY);
             asked.clear();
             before = vpn.requests().size();
-            assertThat(admin.call("vpn_connection_set", Map.of("address", FakeNetbird.ADDRESS, "lan_server", "none"))
-                .error()).as("step 6: taken back").isFalse();
-            assertThat(VpnWayIns.awaitIdle(Duration.ofSeconds(30))).as("step 6: the round settled").isTrue();
-            assertThat(vpn.requests().subList(before, vpn.requests().size()).stream()
-                    .filter(request -> request.method().equals("DELETE")).map(FakeNetbird.Request::path).toList())
-                .as("step 6: exactly these deleted").containsExactly("/policies/" + policy, "/networks/" + network,
-                    "/setup-keys/" + key, "/peers/cs1peerkumulus000001", "/groups/" + group);
-            assertThat(vpn.requests().subList(before, vpn.requests().size())).as("step 6: nothing made")
-                .noneMatch(request -> request.method().equals("POST") || request.method().equals("PUT"));
-            assertThat(asked).as("step 6: the client taken off kumulus").anyMatch(script ->
-                script.contains("vpn-route 'down'"));
-            Row back = stored();
-            assertThat(VpnConnectionModel.lanMade().stream().map(field -> (Object) back.get(field)).toList())
-                .as("step 6: no id kept").containsOnlyNulls();
-            assertThat(back.get(VpnConnectionModel.LAN_ENROLLED_ON)).as("step 6: enrolled nowhere").isNull();
-            assertThat(vpn.held("/groups", "cs1grpoffice00000001")).as("step 6: Office stays").isNotNull();
-            assertThat(vpn.held("/policies", FakeNetbird.POLICY)).as("step 6: the default rule stays").isNotNull();
-            assertThat(adminGet(vpnPage).body()).as("step 6: the page").contains(off);
+            assertThat(admin.call("vpn_connection_set", Map.of("address", FakeNetbird.ADDRESS, "lan_route", false))
+                .error()).as("step 6: switched off").isFalse();
+            settle();
+            assertThat(deletes(vpn, before)).as("step 6: exactly what was made deleted")
+                .containsExactly("/policies/" + failed.get(VpnConnectionModel.LAN_POLICIES), "/networks/" + network,
+                    "/setup-keys/" + secondKey, "/groups/" + group);
+            assertThat(asked).as("step 6: kumulus taken down").anyMatch(script -> script.contains("vpn-route 'down'"));
+            assertThat(stored().get(VpnConnectionModel.LAN_LEFT)).as("step 6: its down owed")
+                .isEqualTo(String.valueOf(kumulusId));
+            assertThat(adminGet(vpnPage).body()).as("step 6: the page")
+                .contains("vr1-kumulus still has to be taken down (the client and its forwarding off): the NetBird "
+                    + "client could not be removed from vr1-kumulus; its forwarding is already as it was found.")
+                .doesNotContain("Last trouble");
+            kumulus.downFails = false;
+            VpnWayIns.keepAll();
+            Row offRow = stored();
+            assertThat(offRow.get(VpnConnectionModel.LAN_LEFT)).as("step 6: nothing owed").isNull();
+            assertThat(offRow.get(VpnConnectionModel.LAN_HOST)).as("step 6: nothing touched").isNull();
+            assertThat(offRow.get(VpnConnectionModel.LAN_TROUBLE)).as("step 6: the trouble cleared").isNull();
+            assertThat(adminGet(vpnPage).body()).as("step 6: off").contains(off);
 
-            // 7. A VPN that refuses the token: choosing kumulus again is refused in its words, nothing is stored and
-            //    nothing is written or installed.
+            // 7. On again, its client coming up: the device seen in Hohenheim's group is kept by its id and the used
+            //    key deleted; the page names the device; the up carried the range its forwarding is scoped to.
+            kumulus.upFails = false;
+            Now.setOffset(Duration.ZERO);
             asked.clear();
             before = vpn.requests().size();
+            assertThat(admin.call("vpn_connection_set", Map.of("address", FakeNetbird.ADDRESS, "lan_route", true,
+                "lan_server", "vr1-kumulus", "lan_groups", "Office")).error()).as("step 7: on").isFalse();
+            settle();
+            Row on = stored();
+            assertThat((String) on.get(VpnConnectionModel.LAN_PEER)).as("step 7: the device by its id")
+                .isEqualTo(kumulus.peerId);
+            assertThat(on.get(VpnConnectionModel.LAN_SETUP_KEY)).as("step 7: the used key gone").isNull();
+            assertThat((String) on.get(VpnConnectionModel.LAN_SCOPED)).as("step 7: scoped").isEqualTo("10.47.0.0/16");
+            List<String> made = writes(vpn, before);
+            assertThat(made).as("step 7: made, enrolled, then its used key deleted").hasSizeGreaterThan(2);
+            assertThat(made.get(made.size() - 2)).as("step 7: the key made").isEqualTo("POST /setup-keys");
+            assertThat(made.getLast()).as("step 7: then deleted").startsWith("DELETE /setup-keys/");
+            assertThat(adminGet(vpnPage).body()).as("step 7: the page")
+                .contains("vr1-kumulus routes its own local network into the VPN as the device hohenheim-vr1-kumulus.")
+                .contains("Devices of the group Office may reach it.").doesNotContain("Last trouble");
+
+            // 8. A steady round reads only and asks no server; another VPN address is refused while the route stands.
+            asked.clear();
+            before = vpn.requests().size();
+            VpnWayIns.keepAll();
+            assertThat(writes(vpn, before)).as("step 8: only reads").isEmpty();
+            assertThat(asked).as("step 8: no server asked").isEmpty();
+            McpHttpSession.Answer moved = admin.call("vpn_connection_set", Map.of("address",
+                "https://other.example.test", "token", FakeNetbird.TOKEN));
+            assertThat(moved.error()).as("step 8: another VPN refused").isTrue();
+            assertThat(moved.text()).as("step 8: why").contains("Switch the route of the local network off first");
+
+            // 9. Moved to merlin while kumulus cannot be reached: kumulus's objects and device are deleted, merlin is
+            //    enrolled with its own, and kumulus's down is owed and said, never blocking the move.
+            kumulus.reachable = false;
+            String kumulusNetwork = stored().get(VpnConnectionModel.LAN_NETWORK);
+            before = vpn.requests().size();
+            assertThat(admin.call("vpn_connection_set", Map.of("address", FakeNetbird.ADDRESS, "lan_server",
+                "vr1-merlin", "lan_groups", "Office")).error()).as("step 9: moved").isFalse();
+            settle();
+            Row moving = stored();
+            assertThat(deletes(vpn, before)).as("step 9: kumulus's network and device deleted")
+                .contains("/networks/" + kumulusNetwork, "/peers/" + kumulus.peerId);
+            assertThat((String) moving.get(VpnConnectionModel.LAN_PEER)).as("step 9: merlin enrolled")
+                .isEqualTo(merlin.peerId);
+            assertThat(moving.get(VpnConnectionModel.LAN_LEFT)).as("step 9: kumulus owes its down")
+                .isEqualTo(String.valueOf(kumulusId));
+            assertThat(adminGet(vpnPage).body()).as("step 9: the page")
+                .contains("vr1-merlin routes its own local network into the VPN as the device hohenheim-vr1-merlin.")
+                .contains("vr1-kumulus still has to be taken down (the client and its forwarding off): vr1-kumulus "
+                    + "could not be reached or did not answer. It is tried again every round.");
+
+            // 10. Reachable again, kumulus is taken down at the next round and the line goes.
+            kumulus.reachable = true;
+            asked.clear();
+            VpnWayIns.keepAll();
+            assertThat(asked).as("step 10: kumulus taken down").anyMatch(script ->
+                script.startsWith("vr1-kumulus: ") && script.contains("vpn-route 'down'"));
+            assertThat(stored().get(VpnConnectionModel.LAN_LEFT)).as("step 10: nothing owed").isNull();
+            assertThat(adminGet(vpnPage).body()).as("step 10: the page").doesNotContain("still has to be taken down");
+
+            // 11. The VPN stops accepting the token: switching off is still saved, merlin is taken down at once, and
+            //     what was made in the VPN stays, said so, until a token is accepted again; then it is deleted.
             vpn.accept("nbp_rotated");
-            McpHttpSession.Answer refused = admin.call("vpn_connection_set", Map.of("address", FakeNetbird.ADDRESS,
-                "lan_server", "vr1-kumulus"));
-            assertThat(refused.error()).as("step 7: " + refused.text()).isTrue();
-            assertThat(refused.text()).as("step 7: why").contains("The VPN refused the token");
-            assertThat(stored().get(VpnConnectionModel.LAN_SERVER)).as("step 7: nothing stored").isNull();
-            assertThat(vpn.requests().subList(before, vpn.requests().size())).as("step 7: nothing written")
-                .allMatch(request -> request.method().equals("GET"));
-            assertThat(asked).as("step 7: no server asked").isEmpty();
+            VpnWayIns.keepAll();
+            assertThat(stored().get(VpnConnectionModel.REFUSED_SINCE)).as("step 11: the refusal learned").isNotNull();
+            asked.clear();
+            before = vpn.requests().size();
+            McpHttpSession.Answer offRefused = admin.call("vpn_connection_set", Map.of("address",
+                FakeNetbird.ADDRESS, "lan_route", false));
+            assertThat(offRefused.error()).as("step 11: off saved: " + offRefused.text()).isFalse();
+            assertThat(offRefused.text()).as("step 11: said").contains("the server is taken down at once");
+            settle();
+            assertThat(asked).as("step 11: merlin taken down without a token").anyMatch(script ->
+                script.startsWith("vr1-merlin: ") && script.contains("vpn-route 'down'"));
+            assertThat(writes(vpn, before)).as("step 11: nothing written while refused").isEmpty();
+            assertThat(adminGet(vpnPage).body()).as("step 11: the page").contains("What Hohenheim made in the VPN to "
+                + "route a local network stays until the VPN accepts a token again; then it is deleted.");
+            vpn.accept(FakeNetbird.TOKEN);
+            assertThat(admin.call("vpn_connection_set", Map.of("address", FakeNetbird.ADDRESS, "token",
+                FakeNetbird.TOKEN)).error()).as("step 11: the token accepted again").isFalse();
+            settle();
+            VpnWayIns.keepAll();
+            Row done = stored();
+            assertThat(VpnConnectionModel.lanMade().stream().map(field -> (Object) done.get(field)).toList())
+                .as("step 11: no id kept").containsOnlyNulls();
+            assertThat(deletes(vpn, before)).as("step 11: merlin's device deleted").contains("/peers/" + merlin.peerId);
+            assertThat(vpn.held("/groups", "cs1grpoffice00000001")).as("step 11: Office stays").isNotNull();
+            assertThat(vpn.held("/policies", FakeNetbird.POLICY)).as("step 11: the default rule stays").isNotNull();
+            assertThat(adminGet(vpnPage).body()).as("step 11: off").contains(off);
         } finally {
+            Now.setOffset(Duration.ZERO);
             HostShell.SHELLS.restoreInstalled(shellsBefore);
-            HostFixtures.remove(kumulus);
-            HostFixtures.remove(older);
+            HostFixtures.remove(kumulusId);
+            HostFixtures.remove(merlinId);
+            HostFixtures.remove(olderId);
         }
+    }
+
+    /** Waits for the round a save asked. */
+    private static void settle() {
+        assertThat(VpnWayIns.awaitIdle(Duration.ofSeconds(30))).as("the round settled").isTrue();
+    }
+
+    /** @return the writes sent to the VPN since request {@code from}, as "METHOD path" */
+    private static List<String> writes(FakeNetbird vpn, int from) {
+        return vpn.requests().subList(from, vpn.requests().size()).stream()
+            .filter(request -> !request.method().equals("GET")).map(request -> request.method() + " "
+                + request.path()).toList();
+    }
+
+    /** @return the paths deleted in the VPN since request {@code from} */
+    private static List<String> deletes(FakeNetbird vpn, int from) {
+        return vpn.requests().subList(from, vpn.requests().size()).stream()
+            .filter(request -> request.method().equals("DELETE")).map(FakeNetbird.Request::path).toList();
     }
 
     private static Row stored() {
         return Objects.requireNonNull(Models.get(VpnConnectionModel.class).findById(VpnConnectionModel.SINGLETON_ID));
+    }
+
+    /**
+     * A server's shell answering as its helper would: the probe, the client's install, its routes (10.47.0.0/16 on
+     * eth0, the way its default leaves) and vpn-route; an up that succeeds puts its device in the group its key names,
+     * as NetBird does. It can be made unreachable, or its up or down refused as the helper refuses them.
+     */
+    private static final class FakeRouter implements HostShell {
+
+        private final FakeNetbird vpn;
+        private final String name;
+        private final String peerId;
+        private final List<String> asked;
+        private final List<String> keys = new CopyOnWriteArrayList<>();
+        private volatile boolean reachable = true;
+        private volatile boolean upFails;
+        private volatile boolean downFails;
+
+        FakeRouter(FakeNetbird vpn, String name, String peerId, List<String> asked) {
+            this.vpn = vpn;
+            this.name = name;
+            this.peerId = peerId;
+            this.asked = asked;
+        }
+
+        @Override
+        public @NonNull Result run(@NonNull String script, long timeoutSeconds) {
+            this.asked.add(this.name + ": " + script);
+            if (!this.reachable) {
+                return new Result(255, "ssh: connect to host " + this.name + " port 22: No route to host\n");
+            }
+            if (script.contains("echo answers")) return new Result(0, "answers\n");
+            if (script.contains("programs-install 'netbird'")) return new Result(0, "installed netbird\n");
+            if (script.contains("cat /proc/net/route")) {
+                return new Result(0, "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n"
+                    + "eth0\t00000000\t01002F0A\t0003\t0\t0\t0\t00000000\n"
+                    + "eth0\t00002F0A\t00000000\t0001\t0\t0\t0\t0000FFFF\n");
+            }
+            if (script.contains("vpn-route 'down'")) {
+                return this.downFails ? new Result(77, "hohenheim-helper: refused: the NetBird client could not be "
+                    + "removed: E: dpkg was interrupted\n") : new Result(0, "down\n");
+            }
+            return new Result(1, "not answered here: " + script);
+        }
+
+        @Override
+        public @NonNull Result runGiving(@NonNull String script, @NonNull String input, long timeoutSeconds) {
+            this.asked.add(this.name + ": " + script);
+            if (!this.reachable) {
+                return new Result(255, "ssh: connect to host " + this.name + " port 22: No route to host\n");
+            }
+            String peerName = "hohenheim-" + this.name;
+            if (!script.contains("vpn-route 'up' '" + FakeNetbird.ADDRESS + "' '" + peerName + "' '10.47.0.0/16'")) {
+                return new Result(1, "not answered here: " + script);
+            }
+            this.keys.add(input);
+            if (this.upFails) {
+                return new Result(77, "hohenheim-helper: refused: the NetBird client did not come up: login failed\n");
+            }
+            Map<String, Object> group = this.vpn.heldIn("/groups").stream()
+                .filter(one -> ("Hohenheim " + this.name + " local network router").equals(one.get("name")))
+                .findFirst().orElseThrow();
+            this.vpn.hold("/peers", object("id", this.peerId, "name", peerName, "ip", "100.92.0.9",
+                "connected", true, "groups", List.of(object("id", group.get("id"), "name", group.get("name")))));
+            group.put("peers", List.of(object("id", this.peerId, "name", peerName)));
+            return new Result(0, "up " + peerName + "\n");
+        }
     }
 }

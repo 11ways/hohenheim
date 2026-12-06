@@ -87,7 +87,12 @@ public final class VpnOperations {
         .label(HohenheimMicrocopy.VPN.of("vpn_open_networks"))
         .help(HohenheimMicrocopy.VPN.of("vpn_open_networks_help")).build();
 
-    /** The server routing its local network into the VPN, by name, or "none"; left out, it stays as it is. */
+    /** The switch routing a server's local network into the VPN; left out, it keeps its value. */
+    public static final BooleanField LAN_ROUTE = BooleanField.builder("lan_route")
+        .label(HohenheimMicrocopy.VPN.of("vpn_lan_route"))
+        .help(HohenheimMicrocopy.VPN.of("vpn_lan_route_help")).build();
+
+    /** The server routing its local network into the VPN, by name; left out, it stays as it is. */
     public static final StringField LAN_SERVER = StringField.builder("lan_server")
         .label(HohenheimMicrocopy.VPN.of("vpn_lan_server"))
         .help(HohenheimMicrocopy.VPN.of("vpn_lan_server_help")).build();
@@ -109,19 +114,20 @@ public final class VpnOperations {
      * @param token            the token given, null to keep the stored one
      * @param sendPrivateNames the switch given, null to keep it
      * @param openNetworks     the switch opening networks given, null to keep it
-     * @param lanServer        the server routing its local network into the VPN by name, "none", or null to keep it
+     * @param lanRoute         whether a server routes its local network into the VPN, null to keep it
+     * @param lanServer        the server routing its local network into the VPN by name, or null to keep it
      * @param lanRanges        the ranges it routes, null to keep them (or, with a server given, its own network)
      * @param lanGroups        the VPN's groups that may reach them, null to keep them (or, with a server given, none)
      */
     public record ConnectionInput(@Nullable String address, @Nullable Secret token,
                                   @Nullable Boolean sendPrivateNames, @Nullable Boolean openNetworks,
-                                  @Nullable String lanServer, @Nullable String lanRanges,
+                                  @Nullable Boolean lanRoute, @Nullable String lanServer, @Nullable String lanRanges,
                                   @Nullable String lanGroups) {
 
-        /** @return the routing server's choice, null when none of its three was given */
+        /** @return the routing server's choice, null when none of its four was given */
         public VpnLanRoute.@Nullable Choice lan() {
-            return this.lanServer == null && this.lanRanges == null && this.lanGroups == null ? null
-                : new VpnLanRoute.Choice(this.lanServer, this.lanRanges, this.lanGroups);
+            return this.lanRoute == null && this.lanServer == null && this.lanRanges == null && this.lanGroups == null
+                ? null : new VpnLanRoute.Choice(this.lanRoute, this.lanServer, this.lanRanges, this.lanGroups);
         }
     }
 
@@ -150,7 +156,7 @@ public final class VpnOperations {
             .noun(VpnConnectionModel.REF)
             .gate(HohenheimSources.OPERATOR)
             .input(OperationInput.of(FormSpec.builder().add(Plain.of(ADDRESS)).add(Plain.of(TOKEN))
-                    .add(Plain.of(SEND_PRIVATE_NAMES)).add(Plain.of(OPEN_NETWORKS))
+                    .add(Plain.of(SEND_PRIVATE_NAMES)).add(Plain.of(OPEN_NETWORKS)).add(Plain.of(LAN_ROUTE))
                     .add(Select.of(LAN_SERVER).options(OptionSource.supplied(VpnLanRoute::serverOptions))
                         .clearable(false).build())
                     .add(Plain.of(LAN_RANGES)).add(Plain.of(LAN_GROUPS)).build(),
@@ -161,13 +167,16 @@ public final class VpnOperations {
                             : null,
                         values.get(SEND_PRIVATE_NAMES.getName()) instanceof Boolean sends ? sends : null,
                         values.get(OPEN_NETWORKS.getName()) instanceof Boolean opens ? opens : null,
-                        values.get(LAN_SERVER.getName()) instanceof String server ? server : null,
+                        values.get(LAN_ROUTE.getName()) instanceof Boolean routes ? routes : null,
+                        values.get(LAN_SERVER.getName()) instanceof String server && !server.isBlank() ? server
+                            : null,
                         values.get(LAN_RANGES.getName()) instanceof String ranges ? ranges : null,
                         values.get(LAN_GROUPS.getName()) instanceof String groups ? groups : null))
                 .component(ADDRESS.getName(), "address")
                 .component(TOKEN.getName(), "token")
                 .component(SEND_PRIVATE_NAMES.getName(), "sendPrivateNames")
                 .component(OPEN_NETWORKS.getName(), "openNetworks")
+                .component(LAN_ROUTE.getName(), "lanRoute")
                 .component(LAN_SERVER.getName(), "lanServer")
                 .component(LAN_RANGES.getName(), "lanRanges")
                 .component(LAN_GROUPS.getName(), "lanGroups"))

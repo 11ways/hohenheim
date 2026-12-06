@@ -29,6 +29,7 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
@@ -36,27 +37,35 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
+import java.security.cert.CertificateFactory;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManagerFactory;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * A server routing its local network into a REAL NetBird: chosen on the connection, its client is installed through
- * the helper from NetBird's own repository and enrolled, the VPN holds a network leading to its range with it as the
- * router and a rule from a device group, and a device of that group reaches an address on the server's local network
- * through it; taken back, the device reaches nothing there, the VPN holds nothing of it and the server no client.
+ * the helper from NetBird's own repository and enrolled, only then is forwarding turned on, scoped to the range; the
+ * VPN holds a network leading to that range with it as the router and a rule from a device group, and a device of that
+ * group reaches an address on the server's local network through it; taken back, the device reaches nothing there,
+ * the VPN holds nothing of it, and the server no client and forwarding off as it was found.
  *
  * AIDEV-NOTE: the fixtures are this wave's on Daystrom (vr1- prefix), made beside the test and removed after it: a
- * combined netbird-server 0.84.1 in the Docker container vr1-nbsrv, its API at 10.47.1.99:18181 relayed here over TLS
- * under {@link #API_HOST}, a personal access token in /root/vr1-nb/pat.txt; the Debian 13 Incus container vr1-router
- * as the server (its eth1 on the address-less bridge vr1lan at 192.168.77.1/24), reached by this test's shell through
- * incus exec as root, its helper written from the installer each run; vr1-lan at 192.168.77.10 answering
- * "vr1-reached" on port 8080, which Daystrom itself has no route to; and the device, a NetBird client container.
+ * combined netbird-server 0.84.1 in the Docker container vr1-nbsrv serving TLS at 10.47.1.99:18443 with a certificate
+ * of a test CA (/root/vr1-nb/ca.pem, trusted by the router's system store and the device's SSL_CERT_FILE, and by this
+ * test's relay, which brings its API here under {@link #API_HOST}), a personal access token in /root/vr1-nb/pat.txt;
+ * the Debian 13 Incus container vr1-router as the server (its eth1 on the address-less bridge vr1lan at
+ * 192.168.77.1/24, forwarding off), reached by this test's shell through incus exec as root, its helper written from
+ * the installer each run; vr1-lan at 192.168.77.10 answering "vr1-reached" on port 8080, which Daystrom itself has no
+ * route to; and the device, a NetBird client container.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -70,12 +79,13 @@ class VpnLanRouteLiveTest {
     private static final String SERVER = "live-vr1-router";
     private static final String CONTAINER = "vr1-router";
     private static final String API_HOST = "vpn.vr1.test";
-    private static final String API = "http://10.47.1.99:18181";
+    private static final String API = "https://10.47.1.99:18443";
     private static final String DEVICE = "vr1-device";
     private static final String DEVICE_GROUP = "vr1 devices";
     private static final String TARGET = "192.168.77.10";
+    private static final String CA = "/root/vr1-nb/ca.pem";
     private static final Duration STEP = Duration.ofSeconds(3);
-    private static final HttpClient CLIENT = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+    private static HttpClient client;
 
     private static SqlDatasource datasource;
     private static LiveIncusHost remote;
@@ -89,6 +99,16 @@ class VpnLanRouteLiveTest {
     static void setUp() throws Exception {
         remote = LiveIncusHost.requirePrimary();
         datasource = APP.database();
+        // The relay speaks to the test NetBird over its TLS, trusting the test CA alone.
+        KeyStore trusted = KeyStore.getInstance(KeyStore.getDefaultType());
+        trusted.load(null, null);
+        trusted.setCertificateEntry("vr1-ca", CertificateFactory.getInstance("X.509").generateCertificate(
+            new ByteArrayInputStream(remote.hostCommand("cat " + CA).getBytes(StandardCharsets.US_ASCII))));
+        TrustManagerFactory trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        trust.init(trusted);
+        SSLContext tls = SSLContext.getInstance("TLS");
+        tls.init(null, trust.getTrustManagers(), null);
+        client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).sslContext(tls).build();
         // The router's helper is the installer's text of this tree, written as the installer writes it.
         HostShell.Result written = remote.hostCommandGiving(HostFixtures.helperFor("/srv/vr1"), 60, "incus", "exec",
             CONTAINER, "--", "sh", "-c", HostShell.quote("install -d -m 0755 /usr/local/libexec/hohenheim && cat > "
@@ -131,7 +151,7 @@ class VpnLanRouteLiveTest {
                 if (VpnConnections.stored() != null) {
                     quietly("the route", () -> {
                         VpnConnections.save("https://" + API_HOST, null, null, null,
-                            new VpnLanRoute.Choice(VpnLanRoute.NONE, null, null));
+                            new VpnLanRoute.Choice(false, null, null, null));
                         VpnWayIns.awaitIdle(Duration.ofMinutes(3));
                     });
                     quietly("the VPN's objects", () -> VpnConnections.call(api -> {
@@ -168,23 +188,35 @@ class VpnLanRouteLiveTest {
             // 1. Chosen with its range and a device group, the server gets the client from NetBird's repository and
             //    joins the VPN as the router of a network leading to 192.168.77.0/24, the group's rule beside it.
             String pat = host("cat /root/vr1-nb/pat.txt");
+            host("incus exec " + CONTAINER + " -- sh -c 'echo 0 > /proc/sys/net/ipv4/ip_forward'");
             VpnConnections.save("https://" + API_HOST, Secret.of(pat), null, null, null);
             String devices = String.valueOf(VpnConnections.call(api -> api.post("/groups",
                 body("name", DEVICE_GROUP))).get("id"));
             vpnMade.add("/groups/" + devices);
             VpnConnections.save("https://" + API_HOST, null, null, null,
-                new VpnLanRoute.Choice(SERVER, "192.168.77.0/24", DEVICE_GROUP));
+                new VpnLanRoute.Choice(true, SERVER, "192.168.77.0/24", DEVICE_GROUP));
             assertThat(VpnWayIns.awaitIdle(Duration.ofMinutes(5))).as("step 1: the round settled").isTrue();
             Row on = stored();
             Map<String, Object> ids = new LinkedHashMap<>();
             VpnConnectionModel.lanMade().forEach(field -> ids.put(field.getName(), on.get(field)));
-            System.out.println("=== step 1: made in the VPN -> " + ids + "; trouble -> "
-                + on.get(VpnConnectionModel.LAN_TROUBLE) + " " + on.get(VpnConnectionModel.LAN_TROUBLE_DETAIL));
+            System.out.println("=== step 1: made in the VPN -> " + ids + "; device " + on.get(VpnConnectionModel.LAN_PEER)
+                + "; trouble -> " + on.get(VpnConnectionModel.LAN_TROUBLE));
+            assertThat(on.get(VpnConnectionModel.LAN_TROUBLE)).as("step 1: no trouble").isNull();
+            ids.remove(VpnConnectionModel.LAN_SETUP_KEY.getName());
             assertThat(ids.values()).as("step 1: every object made and kept").doesNotContainNull();
-            assertThat((Integer) on.get(VpnConnectionModel.LAN_ENROLLED_ON)).as("step 1: enrolled").isEqualTo(serverId);
-            System.out.println("=== step 1: on the router -> " + host("incus exec " + CONTAINER + " -- sh -c "
-                + HostShell.quote("netbird version; netbird status | grep -E '^(Management|NetBird IP)';"
-                + " cat /proc/sys/net/ipv4/ip_forward /etc/sysctl.d/90-hohenheim-vpn-route.conf")));
+            assertThat(on.get(VpnConnectionModel.LAN_SETUP_KEY)).as("step 1: the used key deleted").isNull();
+            assertThat((Integer) on.get(VpnConnectionModel.LAN_HOST)).as("step 1: on the router").isEqualTo(serverId);
+            String scoped = host("incus exec " + CONTAINER + " -- sh -c " + HostShell.quote("netbird version;"
+                + " netbird status | grep -E '^(Management|NetBird IP)'; cat /proc/sys/net/ipv4/ip_forward;"
+                + " nft list table ip hohenheim_vpn_route; systemctl is-enabled hohenheim-vpn-route.service"));
+            System.out.println("=== step 1: on the router -> " + scoped);
+            assertThat(scoped).as("step 1: forwarding on, scoped to the range, kept across a restart")
+                .contains("Management: Connected", "\n1\n", "chain forward", "policy drop;",
+                    "iifname \"wt0\" ip daddr { 100.64.0.0/10, 192.168.77.0/24 } accept", "enabled");
+            String prerouting = scoped.substring(scoped.indexOf("chain prerouting"));
+            prerouting = prerouting.substring(0, prerouting.indexOf('}', prerouting.indexOf('}') + 1));
+            assertThat(prerouting).as("step 1: the client's own accepts never reach the scope at prerouting")
+                .doesNotContain("counter").contains("iifname \"wt0\" drop");
             Poll.until("the router is connected", Duration.ofMinutes(2), STEP, () -> peerConnected(
                 String.valueOf((Object) on.get(VpnConnectionModel.LAN_PEER))));
 
@@ -195,6 +227,7 @@ class VpnLanRouteLiveTest {
                 "ephemeral", false))).get("key"));
             remoteGiving(key, "sh", "-c", HostShell.quote("read -r K && docker run -d --name " + DEVICE
                 + " --cap-add NET_ADMIN --cap-add SYS_RESOURCE --device /dev/net/tun -e NB_SETUP_KEY=\"$K\""
+                + " -v " + CA + ":/vr1-ca.pem:ro -e SSL_CERT_FILE=/vr1-ca.pem"
                 + " -e NB_MANAGEMENT_URL=" + API + " -e NB_HOSTNAME=" + DEVICE + " netbirdio/netbird:"
                 + VpnLanRoute.CLIENT_VERSION + " >/dev/null"));
             Poll.until("the device reaches " + TARGET, Duration.ofMinutes(3), STEP,
@@ -204,14 +237,15 @@ class VpnLanRouteLiveTest {
                 .as("step 2: Daystrom itself does not reach it").isEqualTo("unreached");
 
             // 3. Taken back: the device reaches nothing there, the VPN holds nothing of it, and the router no client,
-            //    no repository and forwarding as it was found.
+            //    no repository, no scope and forwarding off as it was found.
             VpnConnections.save("https://" + API_HOST, null, null, null,
-                new VpnLanRoute.Choice(VpnLanRoute.NONE, null, null));
+                new VpnLanRoute.Choice(false, null, null, null));
             assertThat(VpnWayIns.awaitIdle(Duration.ofMinutes(3))).as("step 3: the round settled").isTrue();
             Row off = stored();
             assertThat(VpnConnectionModel.lanMade().stream().map(field -> (Object) off.get(field)).toList())
-                .as("step 3: no id kept (" + off.get(VpnConnectionModel.LAN_TROUBLE_DETAIL) + ")").containsOnlyNulls();
-            assertThat(off.get(VpnConnectionModel.LAN_ENROLLED_ON)).as("step 3: enrolled nowhere").isNull();
+                .as("step 3: no id kept (" + off.get(VpnConnectionModel.LAN_LEFT_TROUBLE) + ")").containsOnlyNulls();
+            assertThat(off.get(VpnConnectionModel.LAN_HOST)).as("step 3: touched nowhere").isNull();
+            assertThat(off.get(VpnConnectionModel.LAN_LEFT)).as("step 3: no down owed").isNull();
             Poll.until("the device no longer reaches " + TARGET, Duration.ofMinutes(2), STEP,
                 () -> !deviceAsks().contains("vr1-reached"));
             List<String> left = VpnConnections.call(api -> {
@@ -237,11 +271,12 @@ class VpnLanRouteLiveTest {
             assertThat(left).as("step 3: every object gone from the VPN").isEmpty();
             String router = host("incus exec " + CONTAINER + " -- sh -c " + HostShell.quote("command -v netbird"
                 + " || echo no-client; ls /var/lib/netbird /etc/apt/sources.list.d/hohenheim-netbird.sources"
-                + " /etc/sysctl.d/90-hohenheim-vpn-route.conf 2>&1 | grep -c 'No such file'; ls /etc/hohenheim/vpn-route;"
-                + " cat /proc/sys/net/ipv4/ip_forward"));
+                + " /etc/systemd/system/hohenheim-vpn-route.service /etc/apt/keyrings/hohenheim-netbird.asc 2>&1"
+                + " | grep -c 'No such file'; nft list table ip hohenheim_vpn_route >/dev/null 2>&1 && echo table"
+                + " || echo no-table; cat /proc/sys/net/ipv4/ip_forward"));
             System.out.println("=== step 3: on the router -> " + router.replace('\n', ' '));
-            assertThat(router).as("step 3: no client, its state, repository and drop-in gone, forwarding as found")
-                .isEqualTo("no-client\n3\n1");
+            assertThat(router).as("step 3: no client, its state, repository, key, unit and table gone, forwarding off")
+                .isEqualTo("no-client\n4\nno-table\n0");
         });
     }
 
@@ -249,9 +284,9 @@ class VpnLanRouteLiveTest {
         return Objects.requireNonNull(Models.get(VpnConnectionModel.class).findById(VpnConnectionModel.SINGLETON_ID));
     }
 
-    private static boolean peerConnected(String name) {
+    private static boolean peerConnected(String id) {
         return VpnConnections.call(api -> api.getList("/peers").stream().anyMatch(peer -> peer instanceof Map<?, ?> one
-            && name.equals(one.get("name")) && Boolean.TRUE.equals(one.get("connected"))));
+            && id.equals(one.get("id")) && Boolean.TRUE.equals(one.get("connected"))));
     }
 
     /** @return what the target's port answers the device, empty when nothing answers */
@@ -290,7 +325,7 @@ class VpnLanRouteLiveTest {
             if (value != null) request.header(header, value);
         }
         try {
-            HttpResponse<byte[]> answer = CLIENT.send(request.build(), HttpResponse.BodyHandlers.ofByteArray());
+            HttpResponse<byte[]> answer = client.send(request.build(), HttpResponse.BodyHandlers.ofByteArray());
             answer.headers().firstValue("Content-Type").ifPresent(type -> exchange.getResponseHeaders()
                 .set("Content-Type", type));
             byte[] body = answer.body();

@@ -225,10 +225,16 @@ public final class VpnWayIns {
     }
 
     /**
-     * Keeps every network's way in as its tick and the connection say, then the routing server's
-     * ({@link VpnLanRoute#keep}); a network that fails is logged and left.
+     * Keeps every network's way in as its tick and the connection say, under the VPN's write lock, then the routing
+     * server ({@link VpnLanRoute#keep}) outside it: that round takes the lock around its exchanges with the VPN alone,
+     * never across a server's apt or ssh. A network that fails is logged and left.
      */
     public static void keepAll() {
+        keepWayIns();
+        VpnLanRoute.keep();
+    }
+
+    private static void keepWayIns() {
         synchronized (VpnNameserverGroup.WRITES) {
             Row connection = VpnConnections.stored();
             if (connection != null && connection.get(VpnConnectionModel.REFUSED_SINCE) != null) {
@@ -251,7 +257,6 @@ public final class VpnWayIns {
             if (!asked.isEmpty()) {
                 keepNetworks(open, asked);
             }
-            VpnLanRoute.keep();
         }
     }
 

@@ -8,7 +8,6 @@ import be.elevenways.hohenheim.HohenheimTemplateIds;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.VpnConnectionModel;
 import be.elevenways.hohenheim.server.vpn.VpnConnections;
-import be.elevenways.hohenheim.server.vpn.VpnLanRoute;
 import be.elevenways.hohenheim.server.vpn.VpnWayIns;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -90,7 +89,7 @@ public final class VpnConnectionPage extends PanelPage {
         if (address != null) presets.put(VpnOperations.ADDRESS.getName(), address);
         presets.put(VpnOperations.SEND_PRIVATE_NAMES.getName(), VpnConnections.sendsPrivateNames());
         presets.put(VpnOperations.OPEN_NETWORKS.getName(), VpnWayIns.opensNetworks());
-        presets.put(VpnOperations.LAN_SERVER.getName(), VpnLanRoute.NONE);
+        presets.put(VpnOperations.LAN_ROUTE.getName(), row != null && row.get(VpnConnectionModel.LAN_SERVER) != null);
         if (row != null) {
             Integer routing = row.get(VpnConnectionModel.LAN_SERVER);
             Row server = routing == null ? null : Models.get(HostModel.class).findById(routing);
