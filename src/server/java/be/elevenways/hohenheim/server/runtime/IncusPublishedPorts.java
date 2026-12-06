@@ -9,7 +9,6 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -100,18 +99,51 @@ final class IncusPublishedPorts {
     }
 
     /**
-     * @return the names of the managed proxies the {@code held} devices declare that the {@code written} ones drop or
-     *         change
+     * @return the managed proxies the {@code held} devices declare that the {@code written} ones drop or change, each
+     *         name with its device as held, in device order
      */
-    static @NonNull Set<String> droppedBy(@NonNull Map<String, Object> held, @NonNull Map<String, Object> written) {
-        Set<String> dropped = new LinkedHashSet<>();
+    static @NonNull Map<String, Object> droppedBy(@NonNull Map<String, Object> held,
+                                                  @NonNull Map<String, Object> written) {
+        Map<String, Object> dropped = new LinkedHashMap<>();
         held.forEach((name, device) -> {
             if (name.startsWith(DEVICE_PREFIX) && !Objects.equals(device, written.get(name))) {
-                dropped.add(name);
+                dropped.put(name, device);
             }
         });
         return dropped;
     }
+
+    /** @return the bindings the instance's definition declares, null when its definition could not be read */
+    static @Nullable List<InstanceStatus.PublishedPort> readPublished(@NonNull IncusClient incus,
+                                                                      @NonNull String handle) {
+        try {
+            return publishedOf(incus.instance(handle));
+        } catch (IOException unreadable) {
+            return null;
+        }
+    }
+
+    /**
+     * What an instance forwards now: a NAT proxy forwards only while its instance runs.
+     *
+     * @return the bindings of a running instance, none for one stopped or absent, null when the daemon could not say
+     */
+    static @Nullable List<InstanceStatus.PublishedPort> forwarding(@NonNull IncusClient incus,
+                                                                   @NonNull String handle) {
+        try {
+            return runs(incus.instanceState(handle)) ? readPublished(incus, handle) : List.of();
+        } catch (IncusClient.ApiException refused) {
+            return refused.isNotFound() ? List.of() : null;
+        } catch (IOException unreachable) {
+            return null;
+        }
+    }
+
+    /** @return whether an instance's state, as the daemon answers it, says it runs */
+    static boolean runs(@NonNull Map<String, Object> state) {
+        return "Running".equalsIgnoreCase(String.valueOf(state.get("status")));
+    }
+
 
     /**
      * @return the bindings the managed proxy devices of one instance definition declare, in device order, a run's

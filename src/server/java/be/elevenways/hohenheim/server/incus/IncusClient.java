@@ -97,6 +97,21 @@ public class IncusClient {
             return this.status == 500 && !(this instanceof StillRunning)
                 && (said.contains("Instance is busy running") || said.endsWith(": In use"));
         }
+
+        /**
+         * The daemon took a definition write up and failed starting one of the devices it writes, after it had
+         * stopped the devices the write drops or changes: those stay down, though the definition is kept.
+         *
+         * AIDEV-NOTE: only the words tell it, measured on Incus 7.3 (daystrom 2026-12-06): a PUT dropping one NAT
+         * proxy and adding one whose connect address is not the instance's fails its operation (400, read here as
+         * 500) with "Failed to start device ...", and the dropped proxy's dnat rules are gone; a PUT whose new device
+         * does not validate fails its operation the same way with "Invalid devices: ...", and every proxy still
+         * forwards. Any failure this does not name leaves nothing known down.
+         */
+        public boolean isDeviceStartFailure() {
+            return this.status == 500 && !(this instanceof StillRunning)
+                && String.valueOf(getMessage()).contains("Failed to start device");
+        }
     }
 
     /**
@@ -955,6 +970,12 @@ public class IncusClient {
      */
     public void updateInstance(@NonNull String name, @NonNull Map<String, Object> definition,
                                @Nullable String etag) throws IOException {
+        waitOperation(putInstance(name, definition, etag), LONG_OP_TIMEOUT_MS);
+    }
+
+    /** @return the operation the daemon took the conditional PUT of the definition up as, not waited on */
+    private @NonNull String putInstance(@NonNull String name, @NonNull Map<String, Object> definition,
+                                        @Nullable String etag) throws IOException {
         Map<String, String> headers = etag == null || etag.isBlank()
             ? Map.of() : Map.of("If-Match", etag);
         Map<String, Object> envelope = envelopeOf(this.transport.exchange("PUT",
@@ -964,13 +985,22 @@ public class IncusClient {
             throw new IOException("Incus PUT /1.0/instances/" + name
                 + " answered no operation to wait on");
         }
-        waitOperation(operationPath, LONG_OP_TIMEOUT_MS);
+        return operationPath;
     }
 
     /** Edits copies of an instance's config and devices; the ONE mutation shape of a definition write. */
     public interface DefinitionEdit {
         void apply(@NonNull Map<String, Object> config, @NonNull Map<String, Object> devices)
             throws IOException;
+    }
+
+    /** Told of a definition write the daemon took up and then failed, which may have left devices down. */
+    public interface FailedWrite {
+        /**
+         * @param held    the devices as read before the edit
+         * @param written the devices the failed write carried
+         */
+        void failed(@NonNull Map<String, Object> held, @NonNull Map<String, Object> written);
     }
 
     /** How many times a definition write is re-read and re-applied after losing a race. */
@@ -992,21 +1022,42 @@ public class IncusClient {
      */
     public void editInstance(@NonNull String name, @NonNull DefinitionEdit edit)
             throws IOException {
+        editInstance(name, edit, null);
+    }
+
+    /**
+     * {@link #editInstance(String, DefinitionEdit)}, telling {@code failedWrite} of a write the daemon took up and
+     * failed: never of one refused before it was taken up (412, a malformed body), one whose wait ran out
+     * ({@link StillRunning}), or one that never reached the daemon or lost its answer.
+     */
+    public void editInstance(@NonNull String name, @NonNull DefinitionEdit edit, @Nullable FailedWrite failedWrite)
+            throws IOException {
         for (int attempt = 1; ; attempt++) {
             Versioned current = instanceVersioned(name);
             Map<String, Object> instance = current.body();
             Map<String, Object> config = copyOf(instance.get("config"));
             Map<String, Object> devices = copyOf(instance.get("devices"));
+            Map<String, Object> held = copyOf(instance.get("devices"));
             edit.apply(config, devices);
             Map<String, Object> definition = mutableDefinition(instance, config, devices);
+            String operation;
             try {
-                updateInstance(name, definition, current.etag());
-                return;
+                operation = putInstance(name, definition, current.etag());
             } catch (ApiException refused) {
                 if (!refused.isPreconditionFailed() || attempt >= DEFINITION_WRITE_ATTEMPTS) {
                     throw refused;
                 }
+                continue;
             }
+            try {
+                waitOperation(operation, LONG_OP_TIMEOUT_MS);
+            } catch (ApiException failed) {
+                if (failedWrite != null && !(failed instanceof StillRunning)) {
+                    failedWrite.failed(held, devices);
+                }
+                throw failed;
+            }
+            return;
         }
     }
 

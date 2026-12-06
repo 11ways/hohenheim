@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.server.incus.ControllerPresence;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusClients;
 import be.elevenways.hohenheim.server.incus.IncusReaper;
+import be.elevenways.hohenheim.server.runtime.IncusReleasingClaims;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
@@ -185,6 +186,12 @@ public class ReapIncusControllers extends ScheduledTask {
         HostDevices.observe(server, incus);
         // And what its own screen shows, through its helper (ServerScreens).
         ServerScreens.observe(server);
+        // The releasing port claims of its apps, observed as the Docker reconcile observes a Docker server's; a host
+        // row not stored yet holds no claim.
+        Integer serverId = server.get(HostModel.ID);
+        if (serverId != null) {
+            IncusReleasingClaims.sweep(serverId, incus);
+        }
 
         if (!reapingEnabled()) {
             return new HostOutcome(name, true, plan, List.of(), List.of(), List.of());

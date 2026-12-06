@@ -14,11 +14,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -113,10 +115,20 @@ public final class FakeIncusTransport implements IncusTransport {
     public volatile boolean loseNextInstanceEdit;
 
     /**
-     * Makes the next definition write of an instance fail its operation with this err and keep the definition, as
-     * Incus 7.3 refuses a write whose new proxy fails to start ("Failed to start device", measured on daystrom).
+     * Refusals the next definition writes of an instance fail their operation with, one per write, each keeping the
+     * definition, as Incus 7.3 refuses a write whose new proxy fails to start ("Failed to start device", measured on
+     * daystrom).
      */
-    public volatile String refuseNextInstanceEdit;
+    public final Deque<String> refusedInstanceEdits = new ConcurrentLinkedDeque<>();
+
+    /** Run as a definition write takes one of {@link #refusedInstanceEdits}, after the refusal is answered. */
+    public volatile @Nullable Runnable onRefusedEdit;
+
+    /** Makes every read of an instance's definition (never of its state) fail, as a daemon failing mid-call does. */
+    public volatile boolean definitionsUnreadable;
+
+    /** Makes every read of the bridge fail, as a daemon failing mid-call does. */
+    public volatile boolean bridgeUnreadable;
 
     /** Makes the next instance create fail as Incus 7.3 fails an unpack that filled its pool (recorded on daystrom). */
     public volatile boolean fillPoolOnNextCreate;
@@ -235,6 +247,9 @@ public final class FakeIncusTransport implements IncusTransport {
             return sync(leases());
         }
         if ("GET".equals(method) && path.equals("/1.0/networks/" + BRIDGE)) {
+            if (this.bridgeUnreadable) {
+                return error(500, "the bridge could not be read");
+            }
             return sync(Map.of("name", BRIDGE, "managed", true, "type", "bridge",
                 "config", Map.of("ipv4.address", this.bridgeAddress, "ipv4.nat", "true")));
         }
@@ -463,10 +478,12 @@ public final class FakeIncusTransport implements IncusTransport {
                 this.restoresTaken.add(name + "@" + body.get("restore"));
                 return async();
             }
-            if (this.refuseNextInstanceEdit != null) {
-                String refused = this.refuseNextInstanceEdit;
-                this.refuseNextInstanceEdit = null;
-                return failedAsync(refused);
+            String refused = this.refusedInstanceEdits.poll();
+            if (refused != null) {
+                Http11.Raw failed = failedAsync(refused);
+                Runnable then = this.onRefusedEdit;
+                if (then != null) then.run();
+                return failed;
             }
             Map<String, Object> before = this.instances.getOrDefault(name, Map.of());
             Map<String, Object> stored = new LinkedHashMap<>(before);
@@ -493,6 +510,9 @@ public final class FakeIncusTransport implements IncusTransport {
                 && !path.contains("/state") && !path.contains("/exec")) {
             String name = path.substring("/1.0/instances/".length());
             Map<String, Object> instance = this.instances.get(name);
+            if (instance != null && this.definitionsUnreadable) {
+                return error(500, "the definition of " + name + " could not be read");
+            }
             return instance == null ? notFound("Instance not found") : sync(instance);
         }
         if ("GET".equals(method) && path.matches("/1\\.0/operations/.+/wait")) {

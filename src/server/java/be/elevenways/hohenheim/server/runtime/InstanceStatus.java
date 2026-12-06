@@ -11,17 +11,26 @@ import java.util.List;
  * @param state          the four-state daemon answer (absent != unreachable, always)
  * @param publishedPorts every host binding the daemon reports for this workload, in the
  *                       daemon's own order; empty whenever nothing is published or there
- *                       is no workload to publish
+ *                       is no workload to publish, and when {@code publishedKnown} is false
  * @param liveness       whether the workload inside a RUNNING container is still alive;
  *                       {@link WorkloadLiveness#UNKNOWN} whenever the driver cannot say
  * @param health         the verdict of the spec's DECLARED health check as the runtime
  *                       evaluates it; {@link HealthState#NONE} when none was declared,
  *                       which is NOT the same answer as healthy
+ * @param publishedKnown false when the workload runs but what it publishes could not be read: its empty
+ *                       {@code publishedPorts} then says nothing, never "nothing published"
  */
 public record InstanceStatus(@NonNull ContainerState state,
                              @NonNull List<PublishedPort> publishedPorts,
                              @NonNull WorkloadLiveness liveness,
-                             @NonNull HealthState health) {
+                             @NonNull HealthState health,
+                             boolean publishedKnown) {
+
+    /** A status whose published ports were read. */
+    public InstanceStatus(@NonNull ContainerState state, @NonNull List<PublishedPort> publishedPorts,
+                          @NonNull WorkloadLiveness liveness, @NonNull HealthState health) {
+        this(state, publishedPorts, liveness, health, true);
+    }
 
     /**
      * The four honest answers to "did the declared health check pass": no check exists,

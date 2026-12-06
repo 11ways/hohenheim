@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
+import be.elevenways.hohenheim.server.runtime.IncusReleasingClaims;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.IncusWorkloadType;
 import be.elevenways.hohenheim.server.runtime.PortPublication;
@@ -38,7 +39,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * A workload's published ports get their own host numbers back at every deploy: each claim is taken back by the port it
  * was made for, and a claim made before claims recorded their port goes to a port whose settings name its number
  * before an open port is matched. A running workload whose ports change in place holds claims for exactly what its
- * daemon publishes afterwards, whether the daemon took the change or refused it.
+ * daemon publishes afterwards, whether the daemon took the change or refused it; what the daemon could not say, or a
+ * workload that does not run, leaves the claims as they are, and the releasing ones are settled by the Incus server's
+ * own observer.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -124,6 +127,7 @@ class PortClaimsAcrossDeploysTest {
         IncusInstanceRuntime incus = new IncusInstanceRuntime(new IncusClient(daemon), Egress.OPEN,
             IncusWorkloadType.CONTAINER);
         List<String> saved = List.of("game", "25565/tcp", "extra", "7777/tcp");
+        List<String> gameOnly = List.of("game", "25565/tcp");
 
         // 1. A running system container publishes two ports, each on the claim made for it.
         InstanceSpec deployed = PortPublications.ensureClaimed(resolvedFor(instance, incus,
@@ -139,8 +143,8 @@ class PortClaimsAcrossDeploysTest {
         //    measured on daystrom): voice's proxy, which the refusal left down, leaves the definition, game's stays,
         //    and the claims are exactly what it publishes: game held, voice and the refused port released, none left
         //    releasing.
-        daemon.refuseNextInstanceEdit = "Failed to start device \"hohport-tcp-7777\": Connect IP must be one of the"
-            + " instance's static IPv4 addresses";
+        daemon.refusedInstanceEdits.add("Failed to start device \"hohport-tcp-7777\": Connect IP must be one of the"
+            + " instance's static IPv4 addresses");
         IOException refused = assertThrows(IOException.class,
             () -> PortPublications.updateInPlace(resolvedFor(instance, incus, saved), id));
         assertThat(refused.getMessage()).as("step 2: the daemon's refusal").contains("Failed to start device");
@@ -157,6 +161,71 @@ class PortClaimsAcrossDeploysTest {
         int extra = incus.status(deployed.handle()).publishedFor(7777, "tcp").hostPort();
         assertThat(claims(id)).as("step 3: game kept, the added port held")
             .containsExactlyInAnyOrder("game " + first.get("game") + " held", "extra " + extra + " held");
+
+        // 4. Saved without the extra port, the edit fails inside, before anything was written (the bridge cannot be
+        //    read): no proxy is taken out of a definition the daemon never saw, and both claims are held again, as
+        //    both ports still forward.
+        daemon.bridgeUnreadable = true;
+        IOException inside = assertThrows(IOException.class,
+            () -> PortPublications.updateInPlace(resolvedFor(instance, incus, gameOnly), id));
+        daemon.bridgeUnreadable = false;
+        assertThat(inside.getMessage()).as("step 4: the edit's own failure").contains("the bridge could not be read");
+        assertThat(proxiesOf(daemon, deployed.handle())).as("step 4: nothing taken out")
+            .containsExactly("hohport-tcp-25565", "hohport-tcp-7777");
+        assertThat(states(id)).as("step 4: both still forward, both held").containsExactly("extra held", "game held");
+        //    Saved so again, the daemon refuses the write as invalid, which stops no device (measured on daystrom):
+        //    nothing is taken out, both still held.
+        daemon.refusedInstanceEdits.add("Invalid devices: Device validation failed for \"hohport-tcp-25565\"");
+        assertThrows(IOException.class, () -> PortPublications.updateInPlace(resolvedFor(instance, incus, gameOnly),
+            id));
+        assertThat(proxiesOf(daemon, deployed.handle())).as("step 4: an invalid write takes nothing out")
+            .containsExactly("hohport-tcp-25565", "hohport-tcp-7777");
+        assertThat(states(id)).as("step 4: both still held").containsExactly("extra held", "game held");
+
+        // 5. Saved so again, the daemon refuses the write and its definition can no longer be read: what it publishes
+        //    is unknown, never "nothing", so the claims stay as the save left them, the dropped port's parked.
+        daemon.refusedInstanceEdits.add("Failed to start device \"hohport-tcp-7777\"");
+        daemon.onRefusedEdit = () -> daemon.definitionsUnreadable = true;
+        IOException unread = assertThrows(IOException.class,
+            () -> PortPublications.updateInPlace(resolvedFor(instance, incus, gameOnly), id));
+        assertThat(incus.status(deployed.handle()).publishedKnown()).as("step 5: what it publishes is unknown")
+            .isFalse();
+        daemon.onRefusedEdit = null;
+        daemon.definitionsUnreadable = false;
+        assertThat(unread.getMessage()).as("step 5: the daemon's refusal").contains("Failed to start device");
+        assertThat(states(id)).as("step 5: the claims as the save left them")
+            .containsExactly("extra releasing", "game held");
+
+        // 6. Saved so once more, the daemon refuses the write and then the removal of the proxy it left down: the
+        //    definition still names that proxy, yet its claim is settled as not forwarding, game's held.
+        daemon.refusedInstanceEdits.add("Failed to start device \"hohport-tcp-7777\"");
+        daemon.refusedInstanceEdits.add("Failed to remove device \"hohport-tcp-7777\"");
+        IOException unremoved = assertThrows(IOException.class,
+            () -> PortPublications.updateInPlace(resolvedFor(instance, incus, gameOnly), id));
+        assertThat(unremoved.getMessage()).as("step 6: the write's refusal").contains("Failed to start device");
+        assertThat(proxiesOf(daemon, deployed.handle())).as("step 6: the proxy left down is still defined")
+            .containsExactly("hohport-tcp-25565", "hohport-tcp-7777");
+        assertThat(states(id)).as("step 6: settled as not forwarding").containsExactly("game held");
+
+        // 7. The app stopped; saved with voice added, the daemon refuses the write: the proxy left down leaves the
+        //    definition, and the claims are not settled from a workload that publishes nothing while it is down:
+        //    voice's claim, which nothing publishes, stays held for the next start.
+        daemon.instanceStatus = "Stopped";
+        daemon.refusedInstanceEdits.add("Failed to start device \"hohport-tcp-9987\"");
+        assertThrows(IOException.class, () -> PortPublications.updateInPlace(resolvedFor(instance, incus,
+            List.of("game", "25565/tcp", "voice", "9987/tcp")), id));
+        assertThat(proxiesOf(daemon, deployed.handle())).as("step 7: the proxy left down is gone")
+            .containsExactly("hohport-tcp-25565");
+        assertThat(states(id)).as("step 7: not settled").containsExactly("game held", "voice held");
+
+        // 8. Parked outside an in-place update (a teardown that failed, a record deleted), the app's claims are
+        //    observed by the Incus server's releasing observer (its heartbeat, ReapIncusControllers): it sees the
+        //    app stopped, forwarding nothing, and releases both.
+        PortLedger.claimsOf(InstanceModel.MODEL_ID, id).forEach(PortLedger::parkClaim);
+        assertThat(states(id)).as("step 8: parked").containsExactly("game releasing", "voice releasing");
+        assertThat(IncusReleasingClaims.sweep(HostModel.localHostId(), new IncusClient(daemon)))
+            .as("step 8: both settled").isEqualTo(2);
+        assertThat(states(id)).as("step 8: both released").isEmpty();
     }
 
     /** @return each port's host number as a deploy of these ports, {@code name, spec} pairs in order, claims it */
@@ -193,6 +262,13 @@ class PortClaimsAcrossDeploysTest {
         return PortLedger.claimsOf(InstanceModel.MODEL_ID, id).stream()
             .map(claim -> claim.get(PortAllocationModel.PORT_NAME) + " " + claim.get(PortAllocationModel.PORT) + " "
                 + claim.get(PortAllocationModel.STATUS)).toList();
+    }
+
+    /** @return the workload's claims, each as its port's name and its state, sorted */
+    private static List<String> states(int id) {
+        return PortLedger.claimsOf(InstanceModel.MODEL_ID, id).stream()
+            .map(claim -> claim.get(PortAllocationModel.PORT_NAME) + " " + claim.get(PortAllocationModel.STATUS))
+            .sorted().toList();
     }
 
     /** @return the names of the managed proxies the workload's definition holds */

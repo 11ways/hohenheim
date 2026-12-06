@@ -547,44 +547,59 @@ public final class PortLedger {
 
     /**
      * Settles one owner's claims on one host to the host ports its running workload publishes there, as its daemon
-     * just reported them: a claim with a port published is held (a park its owner's declaration made is undone), and
-     * one with no port published is released as observed, the daemon's report being the observation.
+     * just reported them, each by {@link #settleObserved}.
      *
      * AIDEV-NOTE: what an in-place port update leaves, refused or not: the declaration's new ports were claimed and
-     * its dropped ones parked before the daemon was asked. On an Incus host no sweep observes a parked claim (the
-     * releasing sweep reads Docker listings), so a parked claim stayed releasing for good, and a claim of a port the
-     * daemon refused stayed held. Only a caller that read the workload RUNNING may call this: a stopped one publishes
-     * nothing, and settling from that would drop the claims a start needs.
+     * its dropped ones parked before the daemon was asked, so a parked claim stayed releasing for good and a claim of
+     * a port the daemon refused stayed held. Only a caller that read the workload RUNNING, and read what it publishes,
+     * may call this: a stopped one publishes nothing, and settling from that would drop the claims a start needs; an
+     * unread publication is no observation at all.
      *
      * @param published each published host port as {@link #publishedPort} spells it
      * @return how many claims changed
      */
     public static int settleToPublished(@NonNull Identifier ownerModel, int ownerId, int serverId,
                                         @NonNull Set<String> published) {
-        Model ledger = Models.get(PortAllocationModel.class);
         int settled = 0;
         for (Row claim : claimsOf(ownerModel, ownerId)) {
-            Integer first = claim.get(PortAllocationModel.PORT);
-            if (first == null || !Integer.valueOf(serverId).equals(claim.get(PortAllocationModel.HOST_ID))) {
-                continue;
-            }
-            boolean any = false;
-            for (int port = first; port <= lastPortOf(claim) && !any; port++) {
-                any = published.contains(publishedPort(port, claim.get(PortAllocationModel.PROTOCOL)));
-            }
-            if (!any) {
-                releaseObserved(claim);
-                settled++;
-            } else if (isReleasing(claim)) {
-                claim.set(PortAllocationModel.STATUS, PortAllocationModel.STATUS_HELD);
-                ledger.save(claim);
+            if (Integer.valueOf(serverId).equals(claim.get(PortAllocationModel.HOST_ID))
+                    && settleObserved(claim, published)) {
                 settled++;
             }
         }
         return settled;
     }
 
-    /** @return one published host port as {@link #settleToPublished} matches it: its number and protocol */
+    /**
+     * THE settle rule of one claim against the host ports its owner's workload was observed publishing: a claim with
+     * a port published is held (a park is undone), one with none is released as observed.
+     *
+     * @param published each published host port as {@link #publishedPort} spells it; none for a workload observed
+     *                  stopped or gone
+     * @return whether the claim changed
+     */
+    public static boolean settleObserved(@NonNull Row claim, @NonNull Set<String> published) {
+        Integer first = claim.get(PortAllocationModel.PORT);
+        if (first == null) {
+            return false;
+        }
+        boolean any = false;
+        for (int port = first; port <= lastPortOf(claim) && !any; port++) {
+            any = published.contains(publishedPort(port, claim.get(PortAllocationModel.PROTOCOL)));
+        }
+        if (!any) {
+            releaseObserved(claim);
+            return true;
+        }
+        if (isReleasing(claim)) {
+            claim.set(PortAllocationModel.STATUS, PortAllocationModel.STATUS_HELD);
+            Models.get(PortAllocationModel.class).save(claim);
+            return true;
+        }
+        return false;
+    }
+
+    /** @return one published host port as {@link #settleObserved} matches it: its number and protocol */
     public static @NonNull String publishedPort(int port, @Nullable Object protocol) {
         return portClaim(null, port, port, protocol);
     }

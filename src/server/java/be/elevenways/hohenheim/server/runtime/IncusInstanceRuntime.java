@@ -514,35 +514,34 @@ public final class IncusInstanceRuntime
      * down: measured on daystrom 2026-12-06 (Incus 7.3), a write removing one NAT proxy and adding one whose start
      * failed answered "Failed to start device", the definition still held the removed proxy and its dnat rules were
      * gone, while a proxy the write kept as it was still forwarded. Those proxies leave the definition too, so it says
-     * what forwards (the status, and the claims settled from it); a port the save dropped stays dropped, one it moved
-     * waits for the next deploy.
+     * what forwards; a port the save dropped stays dropped, one it moved waits for the next deploy. Only a write the
+     * daemon took up and failed starting a device counts ({@link IncusClient.ApiException#isDeviceStartFailure}; a
+     * write refused as invalid stops no device, measured the same day): one refused otherwise, never taken up, or
+     * whose answer is unknown, removes nothing.
      *
-     * @throws IOException the daemon's refusal, after the proxies it left down left the definition
+     * @throws PublicationsLeftDown the daemon's refusal, naming the proxies it left down, whether or not their removal
+     *                              from the definition was written
+     * @throws IOException          any other failure, nothing removed
      */
     @Override
     public void updatePublications(@NonNull InstanceSpec spec) throws IOException {
-        Map<String, Object> held = new LinkedHashMap<>();
-        Map<String, Object> written = new LinkedHashMap<>();
+        Map<String, Object> down = new LinkedHashMap<>();
         try {
-            this.incus.editInstance(spec.handle(), (config, devices) -> {
-                held.clear();
-                held.putAll(devices);
-                this.publish(spec, config, devices);
-                written.clear();
-                written.putAll(devices);
-            });
+            this.incus.editInstance(spec.handle(), (config, devices) -> this.publish(spec, config, devices),
+                (held, written) -> down.putAll(IncusPublishedPorts.droppedBy(held, written)));
         } catch (IncusClient.ApiException refused) {
-            Set<String> down = IncusPublishedPorts.droppedBy(held, written);
-            if (refused instanceof IncusClient.StillRunning || down.isEmpty()) {
+            if (down.isEmpty() || !refused.isDeviceStartFailure()) {
                 throw refused;
             }
             try {
-                this.incus.editInstance(spec.handle(), (config, devices) -> devices.keySet().removeAll(down));
+                this.incus.editInstance(spec.handle(), (config, devices) -> devices.keySet().removeAll(down.keySet()));
             } catch (IOException unwritten) {
-                Blast.log("INCUS: the proxies", down, "of", spec.handle(), "a refused port update left down are still"
-                    + " in its definition -", unwritten.getMessage());
+                Blast.log("INCUS: the proxies", down.keySet(), "of", spec.handle(), "a refused port update left down"
+                    + " are still in its definition; their claims are settled as not forwarding -",
+                    unwritten.getMessage());
             }
-            throw refused;
+            throw new PublicationsLeftDown(refused,
+                IncusPublishedPorts.publishedOf(Map.of("devices", down)));
         }
     }
 
@@ -993,20 +992,13 @@ public final class IncusInstanceRuntime
         } catch (IOException e) {
             return new InstanceStatus(ContainerState.UNREACHABLE, null);
         }
-        boolean running = "Running".equalsIgnoreCase(String.valueOf(state.get("status")));
+        boolean running = IncusPublishedPorts.runs(state);
         // A published port is a NAT proxy device, which forwards only while the workload runs.
+        List<InstanceStatus.PublishedPort> published = running
+            ? IncusPublishedPorts.readPublished(this.incus, handle) : List.of();
         return new InstanceStatus(running ? ContainerState.RUNNING : ContainerState.STOPPED,
-            running ? publishedPorts(handle) : List.of(), running ? liveness(handle) : WorkloadLiveness.UNKNOWN);
-    }
-
-    /** The ports the instance's proxy devices publish, or none when its definition cannot be read. */
-    private @NonNull List<InstanceStatus.PublishedPort> publishedPorts(@NonNull String handle) {
-        try {
-            return IncusPublishedPorts.publishedOf(this.incus.instance(handle));
-        } catch (IOException unreadable) {
-            // Reported as nothing published: the deploy's verification then refuses by name.
-            return List.of();
-        }
+            published == null ? List.of() : published,
+            running ? liveness(handle) : WorkloadLiveness.UNKNOWN, InstanceStatus.HealthState.NONE, published != null);
     }
 
     /** The cgroup-v2 file that carries the kill counter, as the instance itself sees it. */

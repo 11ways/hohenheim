@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.server.runtime.CreatedBindingSupport;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.server.runtime.PortPublication;
+import be.elevenways.hohenheim.server.runtime.PublicationsLeftDown;
 import be.elevenways.hohenheim.server.util.PortProbe;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.time.Backoff;
@@ -488,7 +489,8 @@ public final class PortPublications {
             InstanceStatus.PublishedPort observed = spec.publications().size() == 1
                 ? (status.publishedPorts().isEmpty() ? null : status.publishedPorts().get(0))
                 : status.publishedFor(publication.containerPort(), publication.protocol());
-            failure = observed == null ? "the daemon reports NO published host port"
+            failure = !status.publishedKnown() ? "the daemon's published ports could not be read"
+                : observed == null ? "the daemon reports NO published host port"
                 : bindingFailure(publication, observed, publication.preallocatedPort());
         }
         if (failure == null) {
@@ -518,38 +520,52 @@ public final class PortPublications {
      * claimed and who may reach them written first, its daemon's publication verified after; then, refused or not, its
      * claims on its host are settled to what the daemon publishes ({@link PortLedger#settleToPublished}).
      *
+     * AIDEV-NOTE: the one rule for proxies a refused write left down (PublicationsLeftDown): they count as not
+     * forwarding in this settle, whether or not the driver's removal of them from the definition was written, so
+     * their claims are released here. Nothing re-holds them later: the releasing sweep judges only releasing claims,
+     * and the next write of the definition replaces every managed proxy.
+     *
      * @throws PublicationMismatch when the verification stopped the workload (its claims are its failed deploy's)
      * @throws IOException         the daemon's refusal, the workload running on with what it still publishes
      */
     static void updateInPlace(InstanceService.@NonNull Resolved resolved, int instanceId) throws IOException {
         InstanceSpec spec = ensureClaimed(resolved, instanceId);
+        InstanceStatus after;
         try {
             PortReach.apply(resolved, instanceId, spec);
             resolved.runtime().updatePublications(spec);
             resolved.runtime().updateCeilings(spec);
-            verifyPublished(resolved, spec, resolved.runtime().status(spec.handle()));
+            after = resolved.runtime().status(spec.handle());
+            verifyPublished(resolved, spec, after);
         } catch (PublicationMismatch stopped) {
             throw stopped;
+        } catch (PublicationsLeftDown leftDown) {
+            settleToPublished(resolved, instanceId, resolved.runtime().status(spec.handle()), leftDown.down());
+            throw leftDown;
         } catch (IOException refused) {
-            settleToPublished(resolved, instanceId, spec.handle());
+            settleToPublished(resolved, instanceId, resolved.runtime().status(spec.handle()), List.of());
             throw refused;
         }
-        settleToPublished(resolved, instanceId, spec.handle());
+        settleToPublished(resolved, instanceId, after, List.of());
     }
 
     /**
-     * Settles the workload's claims on its host to the ports its daemon reports while it runs; a daemon that does not
-     * answer it running (stopped, unreachable) leaves them as they are.
+     * Settles the workload's claims on its host to the ports its daemon reports while it runs, less those it left
+     * down; a status that is not running, or whose published ports could not be read, leaves them as they are and the
+     * next observation settles them.
      */
     private static void settleToPublished(InstanceService.@NonNull Resolved resolved, int instanceId,
-                                          @NonNull String handle) {
-        InstanceStatus status = resolved.runtime().status(handle);
-        if (!status.running()) {
+                                          @NonNull InstanceStatus status,
+                                          @NonNull List<InstanceStatus.PublishedPort> leftDown) {
+        if (!status.running() || !status.publishedKnown()) {
             return;
         }
         Set<String> published = new HashSet<>();
         for (InstanceStatus.PublishedPort port : status.publishedPorts()) {
             published.add(PortLedger.publishedPort(port.hostPort(), port.protocol()));
+        }
+        for (InstanceStatus.PublishedPort port : leftDown) {
+            published.remove(PortLedger.publishedPort(port.hostPort(), port.protocol()));
         }
         PortLedger.settleToPublished(InstanceModel.MODEL_ID, instanceId, resolved.serverId(), published);
     }
