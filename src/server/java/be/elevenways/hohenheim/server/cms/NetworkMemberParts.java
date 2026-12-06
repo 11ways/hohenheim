@@ -3,11 +3,16 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.activity.OperationSentences;
+import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.NetworkMemberModel;
 import be.elevenways.hohenheim.model.NetworkModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.database.DatabaseInstances;
+import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.zenit.cms.common.resource.ListChrome;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.cms.common.resource.ResourceForm;
@@ -18,6 +23,8 @@ import be.elevenways.zenit.cms.common.resource.ResourceReads;
 import be.elevenways.zenit.cms.common.resource.ResourceTabs;
 import be.elevenways.zenit.cms.common.schema.ColumnSpec;
 import be.elevenways.zenit.cms.common.schema.TableSpec;
+import be.elevenways.zenit.common.data.RecordSource;
+import be.elevenways.zenit.common.data.RowScope;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.edit.RelationPick;
 import be.elevenways.zenit.common.operation.Operation;
@@ -32,8 +39,10 @@ import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.server.operation.OperationHandlers;
+import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -54,7 +63,8 @@ public final class NetworkMemberParts {
 
     /**
      * An app on a network, named by its network and its name there: one call adds it (with its app, its address and
-     * whether it takes the network's way out), changes its way out, renames it, or takes it off.
+     * whether it takes the network's way out), changes its way out, renames it, or takes it off. A managed database is
+     * added by its own code instead of an app's: the engine serving it joins.
      */
     public static final PanelRecordWrites WRITES = PanelRecordWrites.of("network_app", NetworkMemberModel.MODEL_ID,
             MEMBER, NetworkMemberModel.ID, HohenheimSlugs.NETWORK_MEMBERS)
@@ -62,8 +72,11 @@ public final class NetworkMemberParts {
         .renamedBy("new_name", NetworkMemberModel.LABEL, HohenheimMicrocopy.HELP.of("network_app_new_name"))
         .link("app", HohenheimMicrocopy.HELP.of("network_app_app"), NetworkMemberModel.INSTANCE_ID,
             InstanceModel.MODEL_ID, true)
+        .link("database", HohenheimMicrocopy.HELP.of("network_app_database"), NetworkMemberModel.INSTANCE_ID,
+            DatabaseModel.MODEL_ID, true, NetworkMemberParts::engineOf)
         .createOnly(List.of(NetworkMemberModel.ADDRESS))
-        .settings(List.of(NetworkMemberModel.TAKES_WAY_OUT))
+        .settings(List.of(NetworkMemberModel.TAKES_WAY_OUT, NetworkMemberModel.REACHED_OVER_VPN))
+        .setting("confirm_shared", NetworkMemberModel.CONFIRMED_SHARED, null)
         .removable(HohenheimMicrocopy.HELP.of("network_app_remove"))
         .build();
 
@@ -98,17 +111,49 @@ public final class NetworkMemberParts {
     private NetworkMemberParts() {
     }
 
+    /**
+     * @return the id of the engine instance serving the database of that id: its own, or its shared server's
+     * @throws Violations {@code network_database_no_engine} while nothing serves it
+     */
+    private static @NonNull Object engineOf(@NonNull String databaseId) {
+        Integer id = RawValues.parsedInt(databaseId);
+        Row engine = id == null ? null : DatabaseInstances.owned(id);
+        if (engine == null) {
+            throw Violations.ofField("database", databaseId,
+                HohenheimMicrocopy.VIOLATIONS.of("network_database_no_engine"));
+        }
+        return engine.get(InstanceModel.ID);
+    }
+
+    /**
+     * The apps a member's form picks from: every app a network may take (OwnNetworks.candidates), a database's engine
+     * named by its database or database server, read once a page; an operator's, as networks are.
+     */
+    public static final RecordSource<InstanceModel> CANDIDATES = RecordSource.of(InstanceModel.REF)
+        .id(HohenheimIds.id("network_member_candidate"))
+        .project(InstanceModel.NAME, InstanceModel.KIND)
+        .search(InstanceModel.NAME)
+        .scopedBy(RowScope.within(OwnNetworks::candidates))
+        .titles((rows, chain, reader) -> new ArrayList<>(OwnNetworks.shownNamesOf(rows)))
+        .permission(HohenheimSources.ADMIN_ACCESS)
+        .notForAssistants("network_app_set names an app by its own code and a database by its own (database)")
+        .build();
+
     /** @return the operator's apps on networks, with the history tab */
     public static @NonNull PanelResource<Row> admin() {
         RelationPick network = RelationPick.of(NetworkMemberModel.NETWORK_ID, NetworkModel.MODEL_ID).build();
-        RelationPick app = RelationPick.of(NetworkMemberModel.INSTANCE_ID, InstanceModel.MODEL_ID).build();
+        RelationPick app = RelationPick.of(NetworkMemberModel.INSTANCE_ID, CANDIDATES.id()).build();
         // Its name and address there are fixed when it joins; left empty, they are derived. The tools take this form
-        // with both; the network's page adds through its own dialog, which names neither (board FO154 screen 3).
+        // with both; the network's page adds through its own dialog, which names neither (board FO154 screen 3). Who
+        // may be a member beyond what the picker offers (a database server's confirmation, a database in a move) is
+        // the member write's to judge (OwnNetworks), as for the dialog and the tool.
         FormSpec form = FormSpec.builder()
             .createTitle(HohenheimMicrocopy.OWN_NETWORK.of("net_add_app"))
             .add(network)
             .add(app)
             .add(NetworkMemberModel.TAKES_WAY_OUT)
+            .add(NetworkMemberModel.REACHED_OVER_VPN)
+            .add(NetworkMemberModel.CONFIRMED_SHARED)
             .add(NetworkMemberModel.LABEL)
             .add(NetworkMemberModel.ADDRESS)
             .build();

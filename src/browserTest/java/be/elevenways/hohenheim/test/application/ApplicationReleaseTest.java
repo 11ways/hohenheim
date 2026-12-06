@@ -31,6 +31,8 @@ import be.elevenways.hohenheim.server.instance.InstanceCapacity;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.instance.KeptOldVolumes;
+import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -53,6 +55,7 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 
@@ -442,7 +445,8 @@ class ApplicationReleaseTest {
 
     /**
      * Volume IDENTITY across a flip: every release of an application mounts the SAME host
-     * directory, derived from the APPLICATION. A path nobody declared is mounted by none.
+     * directory, derived from the APPLICATION. A path nobody declared is mounted by none, and a
+     * delete with its data takes what its releases kept on the daemon.
      */
     @Test
     void everyReleaseMountsTheApplicationsOwnVolumeDirectory() {
@@ -495,6 +499,28 @@ class ApplicationReleaseTest {
                     .hasSize(1);
                 assertThat(InstanceVolumes.declaredFor(999))
                     .as("step 4: and on no release").isEmpty();
+
+                // 5. Deleted with its data, the application takes its releases' data with it: the volume its
+                //    image declares, which its release kept under its own name, and the old volume a remake of that
+                //    release kept rather than remove unread; nothing of it stays on the daemon.
+                Models.get(InstanceVolumeModel.class).find()
+                    .where(InstanceVolumeModel.INSTANCE_ID.eq(applicationId)).delete();
+                daemon.declaresVolumes("fake/app:v1", "/cache");
+                daemon.declaresVolumes(FakeDockerDaemon.digestOf("fake/app:v1"), "/cache");
+                ApplicationReleases.converge(applicationId, Map.of());
+                int releaseId = Objects.requireNonNull(ApplicationReleases.ownedServing(applicationId),
+                    "step 5: its release").get(InstanceModel.ID);
+                String handle = FakeDockerDaemon.handleOf(releaseId);
+                String kept = DockerInstanceRuntime.keptImageVolumeName(handle, "/cache");
+                String old = String.format("%064x", 990_001);
+                daemon.seedVolume(old, Map.of("com.docker.volume.anonymous", ""));
+                KeptOldVolumes.keep(releaseId, null, Map.of(old, "/cache"));
+                assertThat(List.of(daemon.hasVolume(kept), daemon.hasVolume(old)))
+                    .as("step 5 anchor: its release's kept volume and old volume").containsExactly(true, true);
+                new InstanceService().destroyWithData(applicationId);
+                assertThat(List.of(daemon.exists(handle), daemon.hasVolume(kept), daemon.hasVolume(old)))
+                    .as("step 5: THE ASSERTION, deleted with its data, nothing of its release stays on the daemon")
+                    .containsExactly(false, false, false);
             } finally {
                 Models.get(InstanceVolumeModel.class).find()
                     .where(InstanceVolumeModel.INSTANCE_ID.eq(applicationId)).delete();

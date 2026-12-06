@@ -98,6 +98,9 @@ public final class AdminSources {
                 return description != null ? String.valueOf(description) : "";
             }), RuntimeImageModel.class, panel, panel.entryBySlug(HohenheimSlugs.RUNTIME_IMAGES)));
 
+        // The apps a network's member form picks from (NetworkMemberParts.CANDIDATES): its own id, beside the model's.
+        RecordSourceRegistry.INSTANCE.register(NetworkMemberParts.CANDIDATES);
+
     }
 
     /**

@@ -18,6 +18,7 @@ import be.elevenways.hohenheim.server.instance.InstancePlacement;
 import be.elevenways.hohenheim.server.instance.InstanceQuota;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
+import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.diagnostic.FileTrees;
@@ -287,7 +288,7 @@ public final class DatabaseServerMoves {
     /**
      * The refusals of a database that cannot leave its server with its app, asked where it lives: a move of it
      * unsettled, another live app using it, a status other than active, an ephemeral engine whose restore needs a
-     * restart it does not survive.
+     * restart it does not survive, an engine on a network of one's own, which lives on that server alone.
      *
      * @param owner the app that owns its links ({@link ApplicationReleases#linkOwnerOf})
      */
@@ -317,6 +318,12 @@ public final class DatabaseServerMoves {
         if (engine.restoresByRestart() && Boolean.TRUE.equals(database.get(DatabaseModel.EPHEMERAL))) {
             throw new Refused(HohenheimMicrocopy.VIOLATIONS.of("migrate_database_ephemeral")
                 .withArg("database", shown).withArg("engine", engine.token()));
+        }
+        Row serving = DatabaseInstances.owned(database.get(DatabaseModel.ID));
+        String network = serving == null ? null : OwnNetworks.networkOf(serving.get(InstanceModel.ID));
+        if (network != null) {
+            throw new Refused(HohenheimMicrocopy.VIOLATIONS.of("database_on_network")
+                .withArg("database", shown).withArg("network", network));
         }
     }
 

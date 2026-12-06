@@ -403,7 +403,7 @@ table migration:be.elevenways.hohenheim@2026_12_04_000003
   op add_column:instances:restore_settled|string|null=true|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null
   op add_column:instances:restore_way_back|string|null=true|uniq=false|pk=false|auto=false|def=none|len=1024|prec=null,null
 table migration:be.elevenways.hohenheim@2026_12_04_000004
-  checksum 05ca16f58c0db78ef82dc68f3d0b85bd3399a602915293cab05cba2bc52f1493
+  checksum 1088e57440aa844caa52d66042bbedbcc5e4c348de21e9c9baf19b5f0c522bd6
   class be.elevenways.hohenheim.migration.M023_KeptDatabases
   name kept_databases
   op add_column:disk_pool_parts:array_uuid|string|null=true|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null
@@ -429,6 +429,9 @@ table migration:be.elevenways.hohenheim@2026_12_04_000004
   op add_column:instances:old_volumes|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:linked_servers:vpn_dns|string|null=true|uniq=false|pk=false|auto=false|def=none|len=100|prec=null,null
   op add_column:managed_databases:deleted_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:managed_databases:left_networks|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:network_members:confirmed_shared|boolean|null=false|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null
+  op add_column:network_members:reached_over_vpn|boolean|null=false|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null
   op add_column:networks:vpn_group|string|null=true|uniq=false|pk=false|auto=false|def=none|len=100|prec=null,null
   op add_column:networks:vpn_nameserver_group|string|null=true|uniq=false|pk=false|auto=false|def=none|len=100|prec=null,null
   op add_column:networks:vpn_network|string|null=true|uniq=false|pk=false|auto=false|def=none|len=100|prec=null,null

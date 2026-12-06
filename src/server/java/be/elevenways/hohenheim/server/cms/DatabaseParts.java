@@ -41,6 +41,7 @@ import be.elevenways.hohenheim.server.database.DatabaseWrites;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
+import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.instance.ContainerVolumeMoves;
 import be.elevenways.hohenheim.server.instance.InstanceCapacity;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
@@ -615,6 +616,11 @@ public final class DatabaseParts {
         // Each dedicated database's own engine as its server resolves it, read once for the page (a database in a move
         // with its app owns one engine on each server).
         Map<Integer, Row> serving = DatabaseInstances.ownedAmong(databases);
+        // Where each one is reached on networks of one's own (the engine serving it is the member), to an operator,
+        // whose surfaces networks are: read once for them all.
+        Map<Integer, List<OwnNetworks.Place>> places = !HohenheimAccess.isAdmin(access) ? Map.of()
+            : OwnNetworks.placesOf(serving.values().stream().map(engine -> (Integer) engine.get(InstanceModel.ID))
+                .toList());
         for (Row database : databases) {
             int id = database.get(DatabaseModel.ID);
             List<RecordReadLines.Line> said = new ArrayList<>();
@@ -623,7 +629,21 @@ public final class DatabaseParts {
             Microcopy move = movable ? ContainerVolumeMoves.toMove(DatabaseModel.MODEL_ID, id) : null;
             if (move != null) said.add(new RecordReadLines.Line(InstanceOperationHandlers.MUST_MOVE,
                 access.text(move)));
-            Row engine = DatabaseModel.isShared(database) ? null : serving.get(id);
+            Row servingEngine = serving.get(id);
+            if (servingEngine != null) {
+                for (OwnNetworks.Place place : places.getOrDefault((Integer) servingEngine.get(InstanceModel.ID),
+                        List.of())) {
+                    said.add(new RecordReadLines.Line(access.text(HohenheimMicrocopy.OWN_NETWORK
+                        .of("net_read_network").withArg("network", place.network())),
+                        access.text(DatabaseOverview.reachedOn(database, place))));
+                }
+            }
+            Microcopy left = HohenheimAccess.isAdmin(access) ? DatabaseOverview.leftWords(database) : null;
+            if (left != null) {
+                said.add(new RecordReadLines.Line(access.text(HohenheimMicrocopy.OWN_NETWORK.of("net_read_left")),
+                    access.text(left)));
+            }
+            Row engine = DatabaseModel.isShared(database) ? null : servingEngine;
             if (engine != null) said.addAll(engineLines(engine, access));
             lines.put(String.valueOf(id), said);
         }

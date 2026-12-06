@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
+import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
@@ -112,12 +113,15 @@ public final class DatabaseInstances {
     /**
      * Takes a dedicated database's engine instance into the trash with the database and back out of it with it, in the
      * database's own write: the framework's trash releases the engine's instance slot and booked memory, its restore
-     * claims them again or refuses in words.
+     * claims them again or refuses in words. Trashed, it leaves every network of one's own it was on, and the database
+     * keeps their names (DatabaseModel.LEFT_NETWORKS), so its page says it must be added again after a restore.
      *
      * AIDEV-NOTE: only the ROW goes to the trash. Its stopped container and its data folder stay on the host (a kept
      * engine, {@link #keptBy}): the reconciler counts its container no orphan ({@link #isKept}), nothing starts it
      * ({@link #poweredInstance} refuses in words), and a delete for good removes it ({@link #destroyFor}). This writes
-     * rows only, never the daemon, because it runs inside the database's (and its app's) transaction.
+     * rows only, never the daemon, because it runs inside the database's (and its app's) transaction: its places on
+     * networks go with it (OwnNetworks.leaveForTrash), the card of its stopped container taken off once that commits,
+     * and a restore brings it back on none.
      */
     private static void engineFollowsItsDatabase(@NonNull SaveToDatasource context) {
         Row row = context.getRow();
@@ -135,15 +139,20 @@ public final class DatabaseInstances {
         if (engine == null) {
             return;
         }
+        List<String> left = new ArrayList<>();
         OwnedInstances.inScopeUnchecked(SOURCE, host.ownerModel(), host.ownerId(), () -> {
             Row current = Objects.requireNonNull(StoredRows.byId(Models.get(InstanceModel.class),
                 (Integer) engine.get(InstanceModel.ID)), "the engine instance row");
             if (trashing) {
                 InstanceModel.SOFT_DELETE.trash(current);
+                left.addAll(OwnNetworks.leaveForTrash(current.get(InstanceModel.ID)));
             } else {
                 InstanceModel.SOFT_DELETE.restore(current);
             }
         });
+        if (!left.isEmpty()) {
+            row.set(DatabaseModel.LEFT_NETWORKS, String.join("\n", left));
+        }
     }
 
     /**

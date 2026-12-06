@@ -154,7 +154,13 @@ public final class DatabaseContainerKind implements InstanceKindHandler {
 
     @Override
     public @NonNull InstanceRuntime runtimeFor(@NonNull String serverName) {
-        return DockerInstanceRuntime.onHost(serverName, Egress.NONE);
+        return DockerInstanceRuntime.onHost(serverName, this.egress());
+    }
+
+    /** An engine opens no connection of its own: an exfiltrating one finds the door closed. */
+    @Override
+    public @NonNull Egress egress() {
+        return Egress.NONE;
     }
 
     /**

@@ -3,24 +3,32 @@ package be.elevenways.hohenheim.test;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.instance.GuestNetworkMode;
+import be.elevenways.hohenheim.model.DatabaseEngineModel;
+import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.DnsRecordModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.NetworkMemberModel;
 import be.elevenways.hohenheim.model.NetworkModel;
+import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.model.VpnConnectionModel;
 import be.elevenways.hohenheim.network.NetworkWayOut;
 import be.elevenways.hohenheim.ports.ListedPort;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.ports.PublishedPort;
+import be.elevenways.hohenheim.server.database.DatabaseInstances;
+import be.elevenways.hohenheim.server.database.DatabaseServerMoves;
+import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.incus.IncusNetworkPolicy;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.InstanceMigrations;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.network.OwnNetworkMachine;
 import be.elevenways.hohenheim.server.network.OwnNetworkState;
@@ -31,6 +39,7 @@ import be.elevenways.hohenheim.server.util.Json;
 import be.elevenways.hohenheim.server.vpn.VpnWayInKind;
 import be.elevenways.hohenheim.server.vpn.VpnWayIns;
 import be.elevenways.hohenheim.test.application.FakeApps;
+import be.elevenways.hohenheim.test.database.EngineHandles;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeIncusSocket;
@@ -46,6 +55,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.validation.Violations;
 import com.microsoft.playwright.Page;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -68,6 +78,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * A network of one's own through the real MCP endpoint and the panel, its machine played by a recording applier: an
@@ -75,7 +86,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * under names in the inside-only zone, gives it a way out through one of them, reads it by tool, on the server's
  * overview, on its own page and on an app's Network tab, adds an app through the page's dialog, lets sources reach a
  * hidden app's ports and a local-network guest's listed ports through the Allow dialog, reads the guest's address
- * from its server, holds the private names under a real zone, and takes it down again,
+ * from its server, holds the private names under a real zone, puts a managed database on it by its own code (its
+ * engine joins beside its own connection), and takes it down again,
  * every refusal said in words before anything changes and every removed app taken off at once. Each screen of board
  * FO154 it walks is saved under build/own-networks/ to compare with the board; that an allowed source reaches the
  * port and another is refused is IncusPublishedPortsLiveTest's and DockerPortRunLiveTest's proof on Daystrom.
@@ -737,6 +749,208 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                 "step 7l: the setting's ending again");
             assertThat(records(zone, name)).as("step 7l: the names back under it")
                 .containsEntry("web." + name, webAddress);
+
+            // 7m. A managed database joins by its own code, as the engine serving it: named after the database at the
+            //     next free address, beside its own connection, which opens nothing, so taking the network's way out
+            //     or being its way out is refused in words. Its read says its name, address and port there, the
+            //     network's read and page name it as the database, and its overview's Networks card says the same; a
+            //     move of it, with its app or onto a shared server, is refused while it is there. Deleted, it leaves.
+            String shop = PREFIX + "shop-" + tag;
+            Row shopRow = Models.get(DatabaseModel.class).createEmptyRow();
+            shopRow.set(DatabaseModel.NAME, shop);
+            shopRow.set(DatabaseModel.ENGINE, DatabaseModel.ENGINE_POSTGRES);
+            shopRow.set(DatabaseModel.DB_NAME, "shopdb");
+            shopRow.set(DatabaseModel.DB_USER, "shopuser");
+            shopRow.set(DatabaseModel.DB_PASSWORD, "fixture-password-" + tag);
+            shopRow.set(DatabaseModel.PLACEMENT, DatabaseModel.PLACEMENT_DEDICATED);
+            shopRow.set(DatabaseModel.STATUS, DatabaseModel.STATUS_ACTIVE);
+            shopRow.set(DatabaseModel.HOST_ID, HostModel.localHostId());
+            Models.get(DatabaseModel.class).save(shopRow);
+            int shopId = shopRow.get(DatabaseModel.ID);
+            EngineHandles.plant(shopId, shop, DatabaseModel.ENGINE_POSTGRES, InstanceModel.STATUS_RUNNING);
+            int shopEngine = Objects.requireNonNull(DatabaseInstances.owned(shopId), "step 7m: its engine")
+                .get(InstanceModel.ID);
+            cleanUp.push(() -> {
+                OwnNetworks.deleteForInstance(shopEngine);
+                HardDeletes.where(Models.get(InstanceDatabaseModel.class), InstanceDatabaseModel.DATABASE_ID.eq(shopId));
+                OwnedInstances.inScopeUnchecked(DatabaseInstances.SOURCE, DatabaseModel.MODEL_ID, shopId,
+                    () -> HardDeletes.byId(Models.get(InstanceModel.class), shopEngine));
+                HardDeletes.byId(Models.get(DatabaseModel.class), shopId);
+            });
+            String shopCode = McpCalls.code(DatabaseModel.MODEL_ID, shopId, operator);
+            Row networkNow = Objects.requireNonNull(Models.get(NetworkModel.class).findById(networkId));
+            String shopAddress = Objects.requireNonNull(OwnNetworks.nextAddress(networkNow), "step 7m: room");
+            assertThat(OwnNetworks.nextLabel(networkNow, Objects.requireNonNull(Models.get(InstanceModel.class)
+                .findById(shopEngine)))).as("step 7m: named after the database, never its engine")
+                .isEqualTo(OwnNetworks.labelOf(shop));
+            assertRefused(admin.call("network_app_set", Map.of("network", networkCode, "label", "shop", "database",
+                shopCode, "takes_way_out", true)), "step 7m: no way out for a database",
+                "opens no connection of its own, so it cannot take a network's way out");
+            McpHttpSession.Answer shopJoined = admin.call("network_app_set", Map.of("network", networkCode, "label",
+                "shop", "database", shopCode));
+            assertThat(shopJoined.error()).as("step 7m: " + shopJoined.text()).isFalse();
+            Row shopMember = Objects.requireNonNull(Models.get(NetworkMemberModel.class).findPair(networkId,
+                shopEngine), "step 7m: the engine is the member");
+            assertThat(List.of((Object) shopMember.get(NetworkMemberModel.ADDRESS),
+                shopMember.get(NetworkMemberModel.TAKES_WAY_OUT))).as("step 7m: the next address, its own way out")
+                .containsExactly(shopAddress, false);
+            assertThat(records(zone, name)).as("step 7m: its name").containsEntry("shop." + name, shopAddress);
+            assertThat(OwnNetworks.cardsFor(shopEngine)).as("step 7m: its engine starts with a card beside its own")
+                .singleElement().matches(card -> !card.takesWayOut() && !card.forwards())
+                .extracting(NetworkCard::address).isEqualTo(shopAddress);
+            // 7m2. Its machine's chains close the engine both ways: what it starts goes to the members alone (inside
+            //      the bridge or out of it, whatever the way out), and by default only the members start a connection
+            //      to it, never the way in the VPN's devices come through; ticked "reached over the VPN" by tool, the
+            //      bridge passes everything to it again at once, and an app is never asked.
+            OwnNetworkState closed = machine.last();
+            String bridge = "\"" + closed.bridge() + "\"";
+            String between = "iifname " + bridge + " oifname " + bridge;
+            List<String> forward = closed.forwardRules();
+            assertThat(forward).as("step 7m2: the members reach it, it reaches the members")
+                .contains(between + " ip saddr " + webAddress + " ip daddr " + shopAddress + " accept",
+                    between + " ip saddr " + shopAddress + " ip daddr " + webAddress + " accept");
+            assertThat(forward.indexOf(between + " ip daddr " + shopAddress + " drop"))
+                .as("step 7m2: THE ASSERTION, nothing else starts a connection to it, before the bridge passes it")
+                .isNotNegative().isLessThan(forward.indexOf(between + " accept"));
+            assertThat(forward).as("step 7m2: the way in is no member, so the VPN does not reach it by default")
+                .noneMatch(rule -> rule.contains("ip saddr " + closed.wayInAddress() + " ip daddr " + shopAddress));
+            assertThat(forward.indexOf("iifname " + bridge + " ip saddr " + shopAddress + " drop"))
+                .as("step 7m2: THE ASSERTION, it starts nothing toward anything but the members")
+                .isNotNegative().isLessThan(forward.indexOf(between + " accept"));
+            assertThat(closed.inputRules().indexOf("iifname " + bridge + " ip saddr " + shopAddress + " drop"))
+                .as("step 7m2: nor toward the server, its name server included")
+                .isNotNegative().isLessThan(closed.inputRules().indexOf("iifname " + bridge + " udp dport 53 accept"));
+            assertThat(admin.call("network_app_set", Map.of("network", networkCode, "label", "shop",
+                "reached_over_vpn", true)).error()).as("step 7m2: reached over the VPN by tool").isFalse();
+            assertThat(machine.last().forwardRules()).as("step 7m2: written at once, the bridge passing it everything")
+                .doesNotContain(between + " ip daddr " + shopAddress + " drop")
+                .contains("iifname " + bridge + " ip saddr " + shopAddress + " drop");
+            assertThat(admin.call("read", Map.of("codes", List.of(networkCode))).text())
+                .as("step 7m2: the network's read says so").contains("(reached over the VPN)");
+            assertThat(admin.call("network_app_set", Map.of("network", networkCode, "label", "shop",
+                "reached_over_vpn", false)).error()).as("step 7m2: and back").isFalse();
+            assertThat(machine.last().forwardRules()).as("step 7m2: closed again at once")
+                .contains(between + " ip daddr " + shopAddress + " drop");
+            assertRefused(admin.call("network_app_set", Map.of("network", networkCode, "label", "web",
+                "reached_over_vpn", true)), "step 7m2: an app is always reached",
+                "is an app: every app on a network is reached over its VPN way in");
+
+            // 7m3. A database on a database server joins only with every database on it, which the refusal names, and
+            //      once confirmed; the network's page says which databases it serves.
+            Row pool = Models.get(DatabaseEngineModel.class).createEmptyRow();
+            pool.set(DatabaseEngineModel.NAME, PREFIX + "pool-" + tag);
+            pool.set(DatabaseEngineModel.ENGINE, DatabaseModel.ENGINE_POSTGRES);
+            pool.set(DatabaseEngineModel.ROOT_USER, "root");
+            pool.set(DatabaseEngineModel.ROOT_PASSWORD, "fixture-root-" + tag);
+            pool.set(DatabaseEngineModel.HOST_ID, HostModel.localHostId());
+            pool.set(DatabaseEngineModel.STATUS, DatabaseModel.STATUS_ACTIVE);
+            Models.get(DatabaseEngineModel.class).save(pool);
+            int poolId = pool.get(DatabaseEngineModel.ID);
+            cleanUp.push(() -> HardDeletes.byId(Models.get(DatabaseEngineModel.class), poolId));
+            List<Integer> onPool = new ArrayList<>();
+            for (String each : List.of("alpha", "beta")) {
+                Row shared = Models.get(DatabaseModel.class).createEmptyRow();
+                shared.set(DatabaseModel.NAME, PREFIX + each + "-" + tag);
+                shared.set(DatabaseModel.ENGINE, DatabaseModel.ENGINE_POSTGRES);
+                shared.set(DatabaseModel.DB_NAME, each + "db");
+                shared.set(DatabaseModel.DB_USER, each + "user");
+                shared.set(DatabaseModel.DB_PASSWORD, "fixture-password-" + each + tag);
+                shared.set(DatabaseModel.PLACEMENT, DatabaseModel.PLACEMENT_SHARED);
+                shared.set(DatabaseModel.ENGINE_ID, poolId);
+                shared.set(DatabaseModel.STATUS, DatabaseModel.STATUS_ACTIVE);
+                shared.set(DatabaseModel.HOST_ID, HostModel.localHostId());
+                Models.get(DatabaseModel.class).save(shared);
+                int sharedId = shared.get(DatabaseModel.ID);
+                onPool.add(sharedId);
+                cleanUp.push(() -> HardDeletes.byId(Models.get(DatabaseModel.class), sharedId));
+            }
+            EngineHandles.plantEngine(poolId, PREFIX + "pool-" + tag, DatabaseModel.ENGINE_POSTGRES,
+                InstanceModel.STATUS_RUNNING);
+            Row poolEngine = Objects.requireNonNull(DatabaseInstances.owned(onPool.getFirst()), "step 7m3: its engine");
+            cleanUp.push(() -> {
+                OwnNetworks.deleteForInstance(poolEngine.get(InstanceModel.ID));
+                EngineHandles.unplantEngine(poolId, poolEngine);
+            });
+            String alphaCode = McpCalls.code(DatabaseModel.MODEL_ID, onPool.getFirst(), operator);
+            assertRefused(admin.call("network_app_set", Map.of("network", networkCode, "label", "pool", "database",
+                alphaCode)), "step 7m3: unconfirmed, naming every database on it",
+                PREFIX + "alpha-" + tag + " and " + PREFIX + "beta-" + tag);
+            assertThat(Models.get(NetworkMemberModel.class).findPair(networkId, poolEngine.get(InstanceModel.ID)))
+                .as("step 7m3: nothing joined").isNull();
+            McpHttpSession.Answer pooled = admin.call("network_app_set", Map.of("network", networkCode, "label",
+                "pool", "database", alphaCode, "confirm_shared", true));
+            assertThat(pooled.error()).as("step 7m3: " + pooled.text()).isFalse();
+            assertThat(httpGet(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.NETWORKS, networkId,
+                HohenheimSlugs.Tab.SUMMARY).toUrl(), sessionToken).body()).as("step 7m3: the page says what it serves")
+                .contains("Serves the databases " + PREFIX + "alpha-" + tag + " and " + PREFIX + "beta-" + tag
+                    + ". Only the apps on this network reach them, not the VPN.");
+            assertThat(admin.call("network_app_set", Map.of("network", networkCode, "label", "pool", "remove",
+                true)).error()).as("step 7m3: taken off again").isFalse();
+
+            Row asWayOut = Objects.requireNonNull(Models.get(NetworkModel.class).findById(networkId));
+            asWayOut.set(NetworkModel.GATEWAY_INSTANCE_ID, shopEngine);
+            assertThat(catchThrowable(() -> Models.get(NetworkModel.class).save(asWayOut)))
+                .as("step 7m: nor is it the network's way out")
+                .isInstanceOfSatisfying(Violations.class, violations -> assertThat(violations.all())
+                    .anySatisfy(violation -> assertThat(violation.message().key())
+                        .isEqualTo("network_gateway_opens_nothing")));
+            String shopName = "shop." + name + "." + OwnNetworks.ending();
+            String reached = shopName + " at " + shopAddress + ", port 5432";
+            assertThat(admin.call("read", Map.of("codes", List.of(shopCode))).text())
+                .as("step 7m: the database's read").contains(reached);
+            assertThat(admin.call("read", Map.of("codes", List.of(networkCode))).text())
+                .as("step 7m: the network's read names it by its code").contains(shopCode)
+                .contains(shopName + " at " + shopAddress);
+            assertThat(httpGet(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.NETWORKS, networkId,
+                HohenheimSlugs.Tab.SUMMARY).toUrl(), sessionToken).body()).as("step 7m: the network's page")
+                .contains(shop).contains(shopName);
+            assertThat(httpGet(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.DATABASES, shopId,
+                RecordOverview.SLUG).toUrl(), sessionToken).body()).as("step 7m: its overview's Networks card")
+                .contains("Apps on these networks connect to it at this name and port").contains(name)
+                .contains(reached);
+            assertThat(DatabaseService.moveRefusal(Objects.requireNonNull(Models.get(DatabaseModel.class)
+                .findById(shopId)))).as("step 7m: no move onto a shared server")
+                .extracting(Microcopy::key).isEqualTo("database_on_network");
+            Row attached = Models.get(InstanceDatabaseModel.class).createEmptyRow();
+            attached.set(InstanceDatabaseModel.INSTANCE_ID, web);
+            attached.set(InstanceDatabaseModel.DATABASE_ID, shopId);
+            attached.set(InstanceDatabaseModel.ENV_PREFIX, "SHOP");
+            Models.get(InstanceDatabaseModel.class).save(attached);
+            int away = HostFixtures.admittedDockerHost(PREFIX + "away-" + tag, 16L * 1024);
+            cleanUp.push(() -> HardDeletes.byId(Models.get(HostModel.class), away));
+            assertThat(new DatabaseServerMoves(new DatabaseService()).refusal(Objects.requireNonNull(
+                Models.get(InstanceModel.class).findById(web)), away, null, false))
+                .as("step 7m: nor with its app").extracting(Microcopy::key).isEqualTo("database_on_network");
+            HardDeletes.byId(Models.get(InstanceDatabaseModel.class), attached.get(InstanceDatabaseModel.ID));
+            // 7n. Its database to the trash: the engine leaves the network, its card taken off its stopped container
+            //     once the trash commits, so its address is free; restored, it is on none, and its page says which it
+            //     left and that it must be added again, until it joins again. Deleted, it leaves.
+            Models.get(DatabaseModel.class).delete(Objects.requireNonNull(Models.get(DatabaseModel.class)
+                .findById(shopId)));
+            assertThat(Models.get(NetworkMemberModel.class).findOfApps(List.of(shopEngine)))
+                .as("step 7n: trashed, it leaves the network").isEmpty();
+            assertThat(records(zone, name)).as("step 7n: and its name").doesNotContainKey("shop." + name);
+            assertThat(machine.changed).as("step 7n: THE ASSERTION, its card taken off its kept container")
+                .anySatisfy(change -> assertThat(change.instanceId() == shopEngine && change.now() == null
+                    && change.was().address().equals(shopAddress)).isTrue());
+            Row trashed = Objects.requireNonNull(StoredRows.byId(Models.get(DatabaseModel.class), shopId));
+            assertThat((Object) trashed.get(DatabaseModel.LEFT_NETWORKS)).as("step 7n: the networks it left")
+                .isEqualTo(name);
+            DatabaseModel.SOFT_DELETE.restore(trashed);
+            assertThat(Models.get(NetworkMemberModel.class).findOfApps(List.of(shopEngine)))
+                .as("step 7n: restored on none").isEmpty();
+            assertThat(httpGet(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.DATABASES, shopId,
+                RecordOverview.SLUG).toUrl(), sessionToken).body()).as("step 7n: THE ASSERTION, its page says so")
+                .contains("It left network " + name + " when it went to the trash. Add it to that network again"
+                    + " on its page");
+            assertThat(admin.call("network_app_set", Map.of("network", networkCode, "label", "shop", "database",
+                shopCode)).error()).as("step 7n: added again").isFalse();
+            assertThat((Object) Models.get(DatabaseModel.class).findById(shopId).get(DatabaseModel.LEFT_NETWORKS))
+                .as("step 7n: and its page says it no more").isNull();
+            Models.get(DatabaseModel.class).delete(Objects.requireNonNull(Models.get(DatabaseModel.class)
+                .findById(shopId)));
+            assertThat(Models.get(NetworkMemberModel.class).findOfApps(List.of(shopEngine)))
+                .as("step 7n: deleted, it leaves the network").isEmpty();
 
             // 8. A network holding apps is not deleted; once its way out is its own again and its apps are off, it
             //    goes, its names and its machine's parts with it.

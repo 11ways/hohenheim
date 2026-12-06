@@ -3,11 +3,13 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.activity.OperationSentences;
+import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.NetworkMemberModel;
 import be.elevenways.hohenheim.model.NetworkModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.network.OwnNetworkMachine;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -31,6 +33,7 @@ import be.elevenways.zenit.common.operation.OperationGate;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.orm.command.CommandExecution;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
@@ -78,34 +81,44 @@ public final class AddNetworkApp {
     static final StringField APP = StringField.builder("app")
         .label(HohenheimMicrocopy.OWN_NETWORK.of("net_add_app_app")).required().build();
 
+    /** Whether its operator confirms a database server joins with every database on it; asked of one alone. */
+    static final BooleanField CONFIRM_SHARED = BooleanField.builder("confirm_shared")
+        .label(HohenheimMicrocopy.OWN_NETWORK.of("net_confirmed_shared"))
+        .help(HohenheimMicrocopy.OWN_NETWORK.of("net_confirmed_shared_help")).defaultValue(false).build();
+
     /** Whether it takes the network's way out or keeps its own. */
     static final StringField WAY = StringField.builder("way")
         .label(HohenheimMicrocopy.OWN_NETWORK.of("net_add_app_way")).required().build();
 
     /**
      * The dialog's form (board FO154 screen 3): the app with what it may be under it, the two ways out as cards, and
-     * one step whose summary reads its own answers, so the sentence of what the app becomes follows the app picked.
+     * one step whose summary reads its own answers, so the sentence of what the app becomes follows the app picked,
+     * naming every database a database server picked takes along, which its confirmation is asked for.
      */
     private static final FormSpec FORM = FormSpec.builder()
         .add(Select.of(APP).options(OptionSource.dynamic(AddNetworkApp::apps))
             .help(record -> record instanceof Row network ? offered(network) : null).build())
         .add(Select.of(WAY).options(OptionSource.dynamic(AddNetworkApp::ways))
             .presentation(Select.Presentation.CARDS).clearable(false).build())
+        .add(CONFIRM_SHARED)
         .step(new FormStep("add", HohenheimMicrocopy.OWN_NETWORK.of("net_add_app"), null,
-            List.of(APP.getName(), WAY.getName())).summarizedWithItsOwn(AddNetworkApp::becomes))
+            List.of(APP.getName(), WAY.getName(), CONFIRM_SHARED.getName()))
+            .summarizedWithItsOwn(AddNetworkApp::becomes))
         .build();
 
     /**
      * What the dialog answered.
      *
-     * @param app the app's id
-     * @param way {@link #NETWORKS} or {@link #OWN}
+     * @param app           the app's id
+     * @param way           {@link #NETWORKS} or {@link #OWN}
+     * @param confirmShared whether a database server's every database joins with it
      */
-    public record NewMember(@Nullable String app, @Nullable String way) {
+    public record NewMember(@Nullable String app, @Nullable String way, @Nullable Boolean confirmShared) {
     }
 
     private static final OperationInput<NewMember> INPUT = OperationInput.of(FORM, NewMember.class,
-        values -> new NewMember(values.get(APP), values.get(WAY)));
+        values -> new NewMember(values.get(APP), values.get(WAY), values.get(CONFIRM_SHARED)))
+        .component(CONFIRM_SHARED.getName(), "confirmShared");
 
     /** Adds an app to the network it is asked on, answered with the new member row's id. */
     public static final Operation<Row, NewMember, Integer> ADD = Operation.declare(HohenheimIds.id("network_app_add"))
@@ -150,7 +163,7 @@ public final class AddNetworkApp {
             HohenheimMicrocopy.OWN_NETWORK.of("net_add_app_confirm"), body, ActionStyle.DEFAULT);
     }
 
-    /** @return the apps of the network's server not on it yet, by name */
+    /** @return the apps of the network's server a network may take and not on it yet, by the names it shows */
     static @NonNull List<FieldOption<String>> apps(@NonNull EditContext context) {
         if (!(context.record() instanceof Row network)) {
             return List.of();
@@ -168,13 +181,23 @@ public final class AddNetworkApp {
         for (Row host : Models.get(HostModel.class).find().all()) {
             sameMachine.put(host.get(HostModel.ID), OwnNetworkMachine.sameMachine(server, host));
         }
-        List<FieldOption<String>> options = new ArrayList<>();
-        for (Row app : Models.get(InstanceModel.class).find().all()) {
-            Integer appId = app.get(InstanceModel.ID);
-            if (!on.contains(appId) && Boolean.TRUE.equals(sameMachine.get(
-                    HostModel.canonicalHostId(app.get(InstanceModel.HOST_ID))))) {
-                options.add(FieldOption.of(String.valueOf(appId), Microcopy.literal(InstanceModel.nameOf(app))));
+        List<Row> candidates = Models.get(InstanceModel.class).find().where(OwnNetworks.candidates()).all();
+        List<Integer> hosts = new ArrayList<>();
+        candidates.forEach(app -> hosts.add(app.get(InstanceModel.HOST_ID)));
+        Map<Integer, Integer> canonical = HostModel.canonicalHostIds(hosts);
+        List<Row> offered = new ArrayList<>();
+        for (Row app : candidates) {
+            if (!on.contains((Integer) app.get(InstanceModel.ID)) && Boolean.TRUE.equals(sameMachine.get(
+                    canonical.get((Integer) app.get(InstanceModel.HOST_ID))))) {
+                offered.add(app);
             }
+        }
+        // Each named as the network's screens name it, the databases its engines serve read once for them all.
+        List<String> names = OwnNetworks.shownNamesOf(offered);
+        List<FieldOption<String>> options = new ArrayList<>();
+        for (int i = 0; i < offered.size(); i++) {
+            options.add(FieldOption.of(String.valueOf((Object) offered.get(i).get(InstanceModel.ID)),
+                Microcopy.literal(names.get(i))));
         }
         return options;
     }
@@ -208,8 +231,9 @@ public final class AddNetworkApp {
     }
 
     /**
-     * @return what the app picked becomes: its whole name there at the next free address, from its next restart;
-     *         nothing until an app is picked or while the network is full
+     * @return what the app picked becomes: its whole name there at the next free address, from its next restart, and
+     *         for a database server every database that joins with it; nothing until an app is picked or while the
+     *         network is full
      */
     private static @NonNull List<SummaryLine> becomes(@NonNull StepAnswers answers) {
         Row network = answers.subject(Row.class);
@@ -220,10 +244,18 @@ public final class AddNetworkApp {
         if (app == null || address == null) {
             return List.of();
         }
-        return List.of(new SummaryLine(HohenheimMicrocopy.OWN_NETWORK.of("net_add_app"),
-            HohenheimMicrocopy.OWN_NETWORK.of("net_add_app_becomes").withArg("app", InstanceModel.nameOf(app))
+        List<SummaryLine> lines = new ArrayList<>();
+        lines.add(new SummaryLine(HohenheimMicrocopy.OWN_NETWORK.of("net_add_app"),
+            HohenheimMicrocopy.OWN_NETWORK.of("net_add_app_becomes").withArg("app", OwnNetworks.shownNameOf(app))
                 .withArg("name", OwnNetworks.nextLabel(network, app) + "." + OwnNetworks.stateOf(network).domain())
                 .withArg("address", address)));
+        if (DatabaseEngineModel.MODEL_ID.equals(OwnedInstances.knownAs(app).model())) {
+            List<Row> served = OwnedInstances.databasesServedBy(List.of(app)).getOrDefault(appId, List.of());
+            lines.add(new SummaryLine(HohenheimMicrocopy.OWN_NETWORK.of("net_confirmed_shared"),
+                HohenheimMicrocopy.OWN_NETWORK.of("net_add_app_shared").withArg("count", served.size())
+                    .withArg("databases", OwnNetworks.namesOf(served))));
+        }
+        return lines;
     }
 
     /** @return the new member row's id, written through the member's own write hooks */
@@ -238,6 +270,7 @@ public final class AddNetworkApp {
         member.set(NetworkMemberModel.NETWORK_ID, network.get(NetworkModel.ID));
         member.set(NetworkMemberModel.INSTANCE_ID, appId);
         member.set(NetworkMemberModel.TAKES_WAY_OUT, NETWORKS.equals(input.way()));
+        member.set(NetworkMemberModel.CONFIRMED_SHARED, Boolean.TRUE.equals(input.confirmShared()));
         members.save(member);
         return member.get(NetworkMemberModel.ID);
     }
@@ -252,7 +285,7 @@ public final class AddNetworkApp {
         if (member == null || network == null || app == null) {
             return HohenheimMicrocopy.OWN_NETWORK.of("net_add_app");
         }
-        return HohenheimMicrocopy.OWN_NETWORK.of("net_app_added").withArg("app", InstanceModel.nameOf(app))
+        return HohenheimMicrocopy.OWN_NETWORK.of("net_app_added").withArg("app", OwnNetworks.shownNameOf(app))
             .withArg("network", String.valueOf((Object) network.get(NetworkModel.NAME)))
             .withArg("name", member.get(NetworkMemberModel.LABEL) + "." + OwnNetworks.stateOf(network).domain())
             .withArg("address", String.valueOf((Object) member.get(NetworkMemberModel.ADDRESS)));

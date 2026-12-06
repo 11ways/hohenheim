@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.NetworkModel;
 import be.elevenways.hohenheim.model.VpnConnectionModel;
 import be.elevenways.hohenheim.network.NetworkPageView;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.network.OwnNetworkState;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.vpn.VpnConnections;
@@ -84,11 +85,18 @@ public final class NetworkPage implements RecordTab.Rendered<Row> {
         List<Row> members = Models.get(NetworkMemberModel.class).findOf(networkId);
         List<Integer> appIds = new ArrayList<>();
         members.forEach(member -> appIds.add(member.get(NetworkMemberModel.INSTANCE_ID)));
+        // A database's engine is said and opened as the database or database server it serves, with the databases it
+        // serves: its apps, the records they serve and those databases read once for the page, however many there are.
+        List<Row> rows = appIds.isEmpty() ? List.of()
+            : Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(appIds)).all();
+        List<OwnedInstances.Known> knownRows = OwnedInstances.knownAsAll(rows);
+        List<String> shown = OwnNetworks.shownNamesOf(rows);
+        Map<Integer, List<Row>> served = OwnedInstances.databasesServedBy(rows);
+        Map<Integer, OwnedInstances.Known> known = new HashMap<>();
         Map<Integer, String> names = new HashMap<>();
-        if (!appIds.isEmpty()) {
-            for (Row app : Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(appIds)).all()) {
-                names.put(app.get(InstanceModel.ID), InstanceModel.nameOf(app));
-            }
+        for (int i = 0; i < rows.size(); i++) {
+            known.put(rows.get(i).get(InstanceModel.ID), knownRows.get(i));
+            names.put(rows.get(i).get(InstanceModel.ID), shown.get(i));
         }
         Function<Row, @Nullable InvokeActionState> removes = CmsSupport.deleteOffers(request,
             HohenheimSlugs.NETWORK_MEMBERS, members, pageUrl);
@@ -96,13 +104,18 @@ public final class NetworkPage implements RecordTab.Rendered<Row> {
         List<NetworkPageView.App> apps = new ArrayList<>();
         for (Row member : members) {
             int appId = member.get(NetworkMemberModel.INSTANCE_ID);
-            String href = AdminRecordLinks.detailUrl(InstanceModel.MODEL_ID, String.valueOf(appId));
+            OwnedInstances.Known record = known.get(appId);
+            String href = record == null || record.id() == null
+                ? AdminRecordLinks.detailUrl(InstanceModel.MODEL_ID, String.valueOf(appId))
+                : AdminRecordLinks.detailUrl(record.model(), String.valueOf(record.id()));
             InvokeActionState remove = removes.apply(member);
+            OwnNetworkState.Member place = state.memberOf(appId);
             apps.add(new NetworkPageView.App(String.valueOf((Object) member.get(NetworkMemberModel.ID)),
                 names.getOrDefault(appId, String.valueOf(appId)), href == null ? "" : href,
                 member.get(NetworkMemberModel.LABEL) + "." + state.domain(),
                 String.valueOf((Object) member.get(NetworkMemberModel.ADDRESS)),
-                remove == null ? null : CmsSupport.relabelled(remove, removeLabel)));
+                remove == null ? null : CmsSupport.relabelled(remove, removeLabel),
+                place == null ? null : OwnNetworks.servedWords(place, served.getOrDefault(appId, List.of()))));
         }
 
         Integer gatewayId = network.get(NetworkModel.GATEWAY_INSTANCE_ID);

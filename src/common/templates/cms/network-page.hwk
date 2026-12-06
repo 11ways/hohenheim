@@ -41,7 +41,7 @@
             <pl-table-body>
                 {% each view.apps as app key app.key %}
                 <pl-table-row attr:data-hh-network-app={% app.key %}>
-                    <pl-table-cell nowrap={% true %}>{% if app.href != "" %}<a href={% app.href %}>{{ app.app }}</a>{% else %}{{ app.app }}{% /if %}</pl-table-cell>
+                    <pl-table-cell nowrap={% true %}>{% if app.href != "" %}<a href={% app.href %}>{{ app.app }}</a>{% else %}{{ app.app }}{% /if %}{% if app.note != null %}<div class="text-muted" data-hh-network-app-note>{{ app.note }}</div>{% /if %}</pl-table-cell>
                     <pl-table-cell nowrap={% true %}><span class="font-mono" data-hh-network-app-name>{{ app.name }}</span></pl-table-cell>
                     <pl-table-cell nowrap={% true %}><span class="font-mono" data-hh-network-app-address>{{ app.address }}</span></pl-table-cell>
                     <pl-table-cell nowrap={% true %}>{% if app.remove != null %}{% render "zenitcms:action/invoke-button" var:action=app.remove var:size="sm" var:variant=ButtonVariant.GHOST var:formId="hh-network-apps-form" %}{% /if %}</pl-table-cell>

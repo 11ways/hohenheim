@@ -11,6 +11,11 @@ import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.hohenheim.server.dns.DynamicDnsService;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
+import be.elevenways.hohenheim.server.network.OwnNetworkMachine;
+import be.elevenways.hohenheim.server.network.OwnNetworkState;
+import be.elevenways.hohenheim.server.network.OwnNetworks;
+import be.elevenways.hohenheim.server.runtime.NetworkCard;
+import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.hohenheim.site.SiteOperations;
 import be.elevenways.hohenheim.test.DnsFixtures;
 import be.elevenways.hohenheim.test.HardDeletes;
@@ -29,7 +34,9 @@ import be.elevenways.zenit.cms.common.panel.Panel;
 import be.elevenways.zenit.cms.common.panel.PanelRegistry;
 import be.elevenways.zenit.cms.common.panel.PanelRequest;
 import be.elevenways.zenit.cms.common.resource.CellMapper;
+import be.elevenways.zenit.cms.common.resource.LineageScope;
 import be.elevenways.hohenheim.model.BackupTargetModel;
+import be.elevenways.hohenheim.network.NetworkPageView;
 import be.elevenways.zenit.server.storage.LocalFolderStorageKind;
 import java.nio.file.Path;
 import be.elevenways.zenit.cms.common.resource.RecordHealth;
@@ -37,8 +44,10 @@ import be.elevenways.zenit.cms.common.resource.ResourceHealth;
 import be.elevenways.zenit.cms.common.schema.ColumnSpec;
 import be.elevenways.zenit.cms.test.support.PanelResourceCalls;
 import be.elevenways.zenit.cms.server.render.action.RowOffer;
+import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.conduit.ConduitAttributes;
 import be.elevenways.zenit.common.data.RecordSource;
+import be.elevenways.zenit.common.edit.EditContext;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.orm.datasource.Datasources;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -47,6 +56,7 @@ import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.common.routing.RouteScope;
 import be.elevenways.zenit.common.routing.UrlTarget;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.server.operation.OperationPipeline.Offer;
@@ -62,6 +72,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
@@ -80,7 +91,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * ({@code SubjectReadPath.records(source).batch}, which {@code PanelActionOffers.rowsForRender} builds per lane) and
  * counts the prepared statements naming each table the rule reads. The subject read itself names the subject's own
  * table, which no measured rule reads, so the counts below are the rule's alone: exact, and the same for one row as
- * for a page.
+ * for a page. Only the measuring thread's statements count: a zone write asks the DNS mirror a round on its own
+ * thread (DnsPeerMirrors), whose read of the zones landed in the peers' measure (found 2026-12-06, red on origin).
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -825,6 +837,139 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
         }
     }
 
+    @Test
+    void theNetworkReadPageAndPickerReadOncePerPage() {
+        List<Runnable> cleanup = new ArrayList<>();
+        OwnNetworks.overrideForTest(new QuietMachine());
+        cleanup.add(() -> OwnNetworks.overrideForTest(null));
+        try {
+            AccessContext operator = TenantConduits.operator();
+            int incus = HostFixtures.admittedIncusHost(PREFIX + "net-incus");
+            cleanup.add(() -> HardDeletes.byId(Models.get(HostModel.class), incus));
+            // 1. Two networks of one's own: one with an app and a database on it, one with three apps and two
+            //    databases. Its read, its page and the Add an app picks read the apps, the records their engines serve
+            //    and those databases once: the same statements for both.
+            Row few = ownNetwork(cleanup, incus, "few", 1, 1);
+            Row many = ownNetwork(cleanup, incus, "many", 3, 2);
+            Panel admin = Objects.requireNonNull(PanelRegistry.getBySlug(HohenheimSlugs.ADMIN), "the admin panel");
+            PanelRequest request = new PanelRequest(admin,
+                new EndpointConduit().withAttribute(ConduitAttributes.PRINCIPAL, operator.principal()), operator, null);
+            DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Datasources.getDefault());
+            // Each read runs in a request of its own, as a page reads it: its access and permissions are the request's.
+            try (DatasourceProbe.Armed onlyThis = probe.measuringOnlyThisThread()) {
+                probe.requireFlat(() -> inRequest(page -> OwnNetworks.readLines(List.of(keyOf(few)), page.access())),
+                    () -> inRequest(page -> OwnNetworks.readLines(List.of(keyOf(many)), page.access())),
+                    "step 1: the network's read");
+                probe.requireFlat(() -> inRequest(page -> new NetworkPage().render(page, few)),
+                    () -> inRequest(page -> new NetworkPage().render(page, many)), "step 1: the network's page");
+                probe.requireFlat(() -> inRequest(page -> AddNetworkApp.apps(EditContext.of(page.access())
+                        .withRecord(few))),
+                    () -> inRequest(page -> AddNetworkApp.apps(EditContext.of(page.access()).withRecord(many))),
+                    "step 1: Add an app's picks");
+            }
+
+            // 2. What they say: the read names each database by its own code, not reached over the VPN; the page
+            //    names it as its database with the databases its engine serves; the picks name a database by its own
+            //    name, never its engine's, and offer no app already on the network.
+            Row database = Objects.requireNonNull(Models.get(DatabaseModel.class).find()
+                .where(DatabaseModel.NAME.eq(PREFIX + "many-db0")).first(), "step 2: the database");
+            Row engine = Objects.requireNonNull(DatabaseInstances.owned(database.get(DatabaseModel.ID)),
+                "step 2: its engine");
+            String code = Objects.requireNonNull(OwnedInstances.knownAs(engine).code());
+            assertThat(OwnNetworks.readLines(List.of(keyOf(many)), operator).get(keyOf(many)))
+                .as("step 2: the read names the database by its code, not reached over the VPN")
+                .anySatisfy(line -> assertThat(List.of(line.name(), line.value().endsWith(
+                    "(keeps its own way out) (not reached over the VPN)"))).containsExactly(code, true));
+            @SuppressWarnings("unchecked")
+            NetworkPageView view = (NetworkPageView) ((Map<String, Object>) new NetworkPage().render(request, many)
+                .get()).get("view");
+            NetworkPageView.App shown = view.apps().stream().filter(app -> app.app().equals(PREFIX + "many-db0"))
+                .findFirst().orElseThrow();
+            Microcopy note = Objects.requireNonNull(shown.note(), "step 2: its note");
+            assertThat(List.of(note.key(), argsOf(note, "count").get(0)))
+                .as("step 2: the page names the database it serves, the VPN not reaching it")
+                .containsExactly("net_engine_serves", "1");
+            Row spare = instance(cleanup, "net-spare");
+            List<String> picks = AddNetworkApp.apps(EditContext.of(operator).withRecord(many)).stream()
+                .map(option -> option.label().key()).toList();
+            assertThat(picks).as("step 2: the picks name a database by its name, offer what is not on it")
+                .contains(PREFIX + "few-db0", (String) spare.get(InstanceModel.NAME))
+                .doesNotContain(PREFIX + "many-db0", PREFIX + "many-app0", (String) engine.get(InstanceModel.NAME));
+        } finally {
+            runAll(cleanup);
+        }
+    }
+
+    /** @return a network of one's own on the server with that many apps and dedicated databases on it */
+    private static Row ownNetwork(List<Runnable> cleanup, int server, String name, int apps, int databases) {
+        Row network = Models.get(NetworkModel.class).createEmptyRow();
+        network.set(NetworkModel.SERVER_ID, server);
+        network.set(NetworkModel.NAME, PREFIX + name);
+        Models.get(NetworkModel.class).save(network);
+        // Deleted through its model, so its names leave the inside zone with it.
+        cleanup.add(() -> Models.get(NetworkModel.class).delete(Objects.requireNonNull(
+            Models.get(NetworkModel.class).findById(network.get(NetworkModel.ID)))));
+        List<Integer> members = new ArrayList<>();
+        for (int i = 0; i < apps; i++) {
+            members.add(instance(cleanup, name + "-app" + i).get(InstanceModel.ID));
+        }
+        for (int i = 0; i < databases; i++) {
+            Row database = dedicated(cleanup, name + "-db" + i);
+            members.add(Objects.requireNonNull(DatabaseInstances.owned(database.get(DatabaseModel.ID)))
+                .get(InstanceModel.ID));
+        }
+        for (int member : members) {
+            Row row = Models.get(NetworkMemberModel.class).createEmptyRow();
+            row.set(NetworkMemberModel.NETWORK_ID, network.get(NetworkModel.ID));
+            row.set(NetworkMemberModel.INSTANCE_ID, member);
+            Models.get(NetworkMemberModel.class).save(row);
+        }
+        // The members go before their apps and their network do.
+        cleanup.add(() -> HardDeletes.where(Models.get(NetworkMemberModel.class),
+            NetworkMemberModel.NETWORK_ID.eq(network.get(NetworkModel.ID))));
+        return network;
+    }
+
+    private static String keyOf(Row network) {
+        return String.valueOf((Object) network.get(NetworkModel.ID));
+    }
+
+    /**
+     * Runs a read in a request of the operator's on the admin panel, as a record tab's dispatch runs it: one conduit
+     * for its access, its route and its lineage scope.
+     */
+    private static void inRequest(Consumer<PanelRequest> read) {
+        Panel admin = Objects.requireNonNull(PanelRegistry.getBySlug(HohenheimSlugs.ADMIN), "the admin panel");
+        Conduit conduit = TenantConduits.stubIn(TenantConduits.operatorPrincipal(), HohenheimSlugs.ADMIN);
+        AccessContext access = AccessContext.of(conduit);
+        RouteScope.run(conduit, () -> {
+            try (LineageScope ignored = LineageScope.open(access)) {
+                read.accept(new PanelRequest(admin, conduit, access, null));
+            }
+        });
+    }
+
+    /** A machine that holds nothing and takes every write: the reads measured here never reach one. */
+    private static final class QuietMachine implements OwnNetworks.Applier {
+
+        @Override
+        public void apply(OwnNetworkState state, OwnNetworkMachine machine) {
+        }
+
+        @Override
+        public void remove(int networkId, OwnNetworkMachine machine) {
+        }
+
+        @Override
+        public List<NetworkSubnets.Used> used(OwnNetworkMachine machine) {
+            return List.of();
+        }
+
+        @Override
+        public void changeCard(int instanceId, NetworkCard was, NetworkCard now) {
+        }
+    }
+
     // -- measuring ----------------------------------------------------------------------------------------------------
 
     /** The offers of one operation over a page, and the statements naming each measured table. */
@@ -866,7 +1011,8 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
         List<String> keys = rows.stream().map(row -> String.valueOf((Object) row.get(id))).toList();
         DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Datasources.getDefault());
         List<Offer> offers = new ArrayList<>();
-        try (DatasourceProbe.Armed ignored = probe.recordStatements()) {
+        try (DatasourceProbe.Armed ignored = probe.recordStatements();
+             DatasourceProbe.Armed onlyThis = probe.measuringOnlyThisThread()) {
             probe.reset();
             SubjectReadPath.Batch<Row> batch = SubjectReadPath.records(source).batch(operator, keys);
             for (Row row : rows) {
@@ -1082,12 +1228,14 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
         assertThat(backUp.offers()).as(step + ": every running database can be backed up")
             .allMatch(Offer.Available.class::isInstance);
         // Its applicability (DatabaseService.moveRefusals) resolves the hosts, their shared engines and the records on
-        // those engines once for the page; the managed_databases count includes the subject read itself.
+        // those engines once for the page, and the engines the records own with their places on networks of one's own
+        // once; the managed_databases count includes the subject read itself.
         Measured move = measure(DatabaseParts.MOVE_TO_SHARED, model, DatabaseModel.ID, databases, "instances",
-            "servers", "database_engines", "managed_databases");
+            "servers", "database_engines", "managed_databases", "network_members");
         assertThat(move.statements())
-            .as(step + ": Move to shared reads the hosts, engines, their records and serving instances once")
-            .isEqualTo(Map.of("instances", 1, "servers", 2, "database_engines", 1, "managed_databases", 2));
+            .as(step + ": Move to shared reads the hosts, engines, their records, owned engines and their networks once")
+            .isEqualTo(Map.of("instances", 2, "servers", 2, "database_engines", 1, "managed_databases", 2,
+                "network_members", 1));
         assertThat(move.offers()).as(step + ": every free running database can move")
             .allMatch(Offer.Available.class::isInstance);
     }

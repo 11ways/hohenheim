@@ -1745,7 +1745,9 @@ public final class InstanceService {
 
     /**
      * Removes what an instance whose workload is verifiably gone kept on its host: every declared folder, and the named
-     * volumes no move carried yet (owner-verified by the daemon); its rows of them go too.
+     * volumes no move carried yet (owner-verified by the daemon); its rows of them go too. An application's are its
+     * releases' as well: each release its destroys took to the trash gives up its kept image volumes, the old volumes a
+     * remake of it kept and its named volumes, as a container's own delete with its data does.
      *
      * @return the folders and named volumes removed or observed absent
      * @throws Violations {@code instance_data_destroy_failed} when the daemon refused
@@ -1758,6 +1760,13 @@ public final class InstanceService {
         // The old volumes a removal of its container kept rather than remove unread are its data too: read anew, as
         // the destroy just before this may have noted more.
         KeptOldVolumes.remove(instanceId);
+        // AIDEV-NOTE: only releases in the trash, each of which its destroy verified gone
+        // (ApplicationReleases.destroyFor trashes a release after its container): a live one keeps its data.
+        if (InstanceKinds.isReleaseManaged(row.get(InstanceModel.KIND))) {
+            for (Row release : ApplicationReleases.destroyedInstances(instanceId)) {
+                removed.addAll(removeData(release));
+            }
+        }
         return removed;
     }
 
@@ -1779,7 +1788,7 @@ public final class InstanceService {
     private static @NonNull List<String> removeNamedVolumes(@NonNull Row row,
                                                             @NonNull String serverName) {
         InstanceKindHandler handler = InstanceKinds.handlerOf(row);
-        // A record whose deploys generate releases runs no container of its own: each release's delete takes its own.
+        // An application runs no container of its own: its releases' are removed by their own rows (removeData).
         if (handler == null || handler.releaseManaged()) {
             return List.of();
         }

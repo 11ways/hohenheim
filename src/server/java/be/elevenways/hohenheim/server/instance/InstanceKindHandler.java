@@ -31,6 +31,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.SpecFeature;
+import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.source.GitSourceSchema;
 
 import java.io.IOException;
@@ -753,5 +754,13 @@ public interface InstanceKindHandler extends InstanceKindInfo {
      */
     default @NonNull Microcopy restarted() {
         return RESTARTED;
+    }
+
+    /**
+     * @return the egress its workload is built with; one of {@link Egress#NONE} opens no connection of its own, so a
+     *         network of one's own takes it beside its own connection only (OwnNetworks), never as its way out
+     */
+    default @NonNull Egress egress() {
+        return Egress.OPEN;
     }
 }

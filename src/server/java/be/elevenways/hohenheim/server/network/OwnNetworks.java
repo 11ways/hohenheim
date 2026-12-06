@@ -5,6 +5,8 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.instance.GuestNetworkMode;
 import be.elevenways.hohenheim.model.AccessRuleModel;
+import be.elevenways.hohenheim.model.DatabaseEngineModel;
+import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.DnsRecordModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.HostModel;
@@ -21,8 +23,12 @@ import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusClients;
+import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
+import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.instance.WorkloadLinks;
+import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.NetworkCard;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.hohenheim.server.security.IpLiterals;
@@ -30,6 +36,7 @@ import be.elevenways.hohenheim.server.vpn.VpnDeviceNames;
 import be.elevenways.hohenheim.server.vpn.VpnWayIns;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.i18n.wording.ListStyle;
 import be.elevenways.protoblast.common.text.SlugText;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.net.IpRanges;
@@ -37,14 +44,17 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.context.RemoveFromDatasource;
 import be.elevenways.zenit.common.orm.datasource.context.SaveToDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.criteria.Criteria;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
-import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.operation.RecordReadLines;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -69,6 +79,11 @@ import java.util.regex.Pattern;
  *
  * AIDEV-NOTE: the names live in ONE inside-only zone per ending ({@code inside_only}), never answered on the public
  * listener: the inside listener (DnsServer.inside) answers it to the networks' forwarders.
+ * AIDEV-NOTE: a managed database joins through the engine instance that serves it (DatabaseInstances.owned), as any
+ * Docker app does, beside its own connection only (its kind declares Egress.NONE, {@link #opensNothing}); a shared
+ * engine joins with every database on it, and only once its operator confirmed that (CONFIRMED_SHARED), whichever
+ * surface adds it. It is named by its database or database server (OwnedInstances.knownAs), sends to the members
+ * alone and is reached over the way in only when its row says so (OwnNetworkState.forwardRules).
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -99,6 +114,7 @@ public final class OwnNetworks {
     private static final String MEMBERS_DOOMED = "hohenheim.network.members-doomed";
     private static final String RELABELLED = "hohenheim.network.relabelled";
     private static final String GATEWAY_WAS = "hohenheim.network.gateway-was";
+    private static final String VPN_REACH_CHANGED = "hohenheim.network.vpn-reach-changed";
 
     private static final Pattern LABEL = Pattern.compile("^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$");
 
@@ -142,28 +158,41 @@ public final class OwnNetworks {
         NetworkMemberModel.SCHEMA.addBeforeRemoveHook(OwnNetworks::beforeMemberRemove);
         NetworkMemberModel.SCHEMA.addAfterRemoveHook(OwnNetworks::afterMemberRemove);
         VpnWayIns.install();
-        // A read of ONE network says its apps by name and address and how it is left; a list reads no members per row.
-        RecordReadLines.register(NetworkModel.MODEL_ID, OwnNetworks.class, (keys, access) -> {
-            if (keys.size() != 1) {
-                return Map.of();
-            }
-            String key = keys.iterator().next();
-            Row network = Models.get(NetworkModel.class).findById(Integer.valueOf(key));
-            if (network == null) {
-                return Map.of();
-            }
-            OwnNetworkState state = stateOf(network);
-            List<RecordReadLines.Line> lines = new ArrayList<>();
-            lines.add(new RecordReadLines.Line("way out", access.text(state.wayOut().description())));
-            lines.add(new RecordReadLines.Line("names under", state.domain()));
-            for (OwnNetworkState.Member member : state.members()) {
-                String code = RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(member.instanceId()));
-                lines.add(new RecordReadLines.Line(code == null ? "app" : code, access.text(nameLine(state, member))
-                    + (member.takesWayOut() ? "" : " " + access.text(HohenheimMicrocopy.OWN_NETWORK.of(
-                    "net_keeps_own_way_out")))));
-            }
-            return Map.of(key, lines);
-        });
+        RecordReadLines.register(NetworkModel.MODEL_ID, OwnNetworks.class, OwnNetworks::readLines);
+    }
+
+    /**
+     * A read of ONE network: its apps by name and address, each a database's engine by its database's code and
+     * whether the VPN reaches it, and how it is left; a list reads no members per row. Its apps and the records they
+     * serve are read once, however many there are.
+     */
+    public static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
+                                                                            @NonNull AccessContext access) {
+        if (keys.size() != 1) {
+            return Map.of();
+        }
+        String key = keys.iterator().next();
+        Row network = Models.get(NetworkModel.class).findById(Integer.valueOf(key));
+        if (network == null) {
+            return Map.of();
+        }
+        OwnNetworkState state = stateOf(network);
+        Map<Integer, String> codes = codesOf(state.members());
+        List<RecordReadLines.Line> lines = new ArrayList<>();
+        lines.add(new RecordReadLines.Line(access.text(HohenheimMicrocopy.OWN_NETWORK.of("net_read_way_out")),
+            access.text(state.wayOut().description())));
+        lines.add(new RecordReadLines.Line(access.text(HohenheimMicrocopy.OWN_NETWORK.of("net_read_names_under")),
+            state.domain()));
+        for (OwnNetworkState.Member member : state.members()) {
+            String code = codes.get(member.instanceId());
+            lines.add(new RecordReadLines.Line(code == null
+                ? access.text(HohenheimMicrocopy.OWN_NETWORK.of("net_read_app")) : code,
+                access.text(nameLine(state, member)) + (member.takesWayOut() ? "" : " " + access.text(
+                    HohenheimMicrocopy.OWN_NETWORK.of("net_keeps_own_way_out")))
+                + (member.opensNothing() ? " " + access.text(HohenheimMicrocopy.OWN_NETWORK.of(
+                    member.reachedOverVpn() ? "net_read_over_vpn" : "net_read_not_over_vpn")) : "")));
+        }
+        return Map.of(key, lines);
     }
 
     // -- what a deploy reads ------------------------------------------------------
@@ -212,6 +241,47 @@ public final class OwnNetworks {
         }
     }
 
+    /**
+     * Takes an app going to the trash with its record (a database's engine kept there) off every network it is on: its
+     * rows go as a teardown's do, and once the trash commits its stopped container's card is taken off, so the address
+     * it held is free for the next member and a restore brings nothing back onto the network.
+     *
+     * AIDEV-NOTE: the card goes after the commit, never inside it, because the trash runs in its record's transaction
+     * and a daemon cannot roll back; a card that cannot be taken off is logged, as a deleted app's leftovers are.
+     *
+     * @return the networks it left, by name
+     */
+    public static @NonNull List<String> leaveForTrash(int instanceId) {
+        List<String> left = new ArrayList<>();
+        List<Map.Entry<String, NetworkCard>> cards = new ArrayList<>();
+        for (Row member : Models.get(NetworkMemberModel.class).findOfApps(List.of(instanceId))) {
+            Row network = Models.get(NetworkModel.class).findById(member.get(NetworkMemberModel.NETWORK_ID));
+            if (network == null) {
+                continue;
+            }
+            OwnNetworkState state = stateOf(network);
+            OwnNetworkState.Member own = state.memberOf(instanceId);
+            left.add(state.name());
+            if (own != null) {
+                cards.add(Map.entry(state.name(), state.cardOf(own)));
+            }
+        }
+        deleteForInstance(instanceId);
+        if (!cards.isEmpty()) {
+            Models.get(NetworkMemberModel.class).getResolvedDatasource().afterCommit(() -> {
+                for (Map.Entry<String, NetworkCard> card : cards) {
+                    try {
+                        applier().changeCard(instanceId, card.getValue(), null);
+                    } catch (IOException | RuntimeException failed) {
+                        Blast.log("OWN NETWORK: the trashed app", instanceId, "kept its card on network", card.getKey(),
+                            "-", failed.getMessage());
+                    }
+                }
+            });
+        }
+        return left;
+    }
+
     /** @return the name of a network an app is on, null when it is on none */
     public static @Nullable String networkOf(int instanceId) {
         for (Row member : Models.get(NetworkMemberModel.class).findOfApps(List.of(instanceId))) {
@@ -228,8 +298,44 @@ public final class OwnNetworks {
         Row server = Models.get(HostModel.class).findById(network.get(NetworkModel.SERVER_ID));
         String forwarder = server == null ? null : forwarderFor(OwnNetworkMachine.keyOf(server));
         int id = network.get(NetworkModel.ID);
-        return OwnNetworkState.of(network, Models.get(NetworkMemberModel.class).findOf(id), ending(), forwarder,
+        List<Row> members = Models.get(NetworkMemberModel.class).findOf(id);
+        return OwnNetworkState.of(network, members, closedAmong(members), ending(), forwarder,
             VpnWayIns.wayInOf(id));
+    }
+
+    /** @return which of these members' apps open no connection of their own, read in one statement */
+    private static @NonNull Set<Integer> closedAmong(@NonNull List<Row> members) {
+        Set<Integer> closed = new HashSet<>();
+        for (Row app : appsOf(members)) {
+            if (opensNothing(app)) {
+                closed.add(app.get(InstanceModel.ID));
+            }
+        }
+        return closed;
+    }
+
+    /** @return the live apps of these member rows, read in one statement */
+    private static @NonNull List<Row> appsOf(@NonNull List<Row> members) {
+        Set<Integer> ids = new LinkedHashSet<>();
+        members.forEach(member -> ids.add(member.get(NetworkMemberModel.INSTANCE_ID)));
+        return ids.isEmpty() ? List.of()
+            : Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(ids)).all();
+    }
+
+    /** @return each member's code as its reader knows it (an engine by its database's), its apps read once */
+    private static @NonNull Map<Integer, String> codesOf(@NonNull List<OwnNetworkState.Member> members) {
+        List<Integer> ids = members.stream().map(OwnNetworkState.Member::instanceId).toList();
+        List<Row> apps = ids.isEmpty() ? List.of()
+            : Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(ids)).all();
+        List<String> known = OwnedInstances.codesOf(OwnedInstances.knownAsAll(apps));
+        Map<Integer, String> codes = new HashMap<>();
+        for (int i = 0; i < apps.size(); i++) {
+            String code = known.get(i);
+            if (code != null) {
+                codes.put(apps.get(i).get(InstanceModel.ID), code);
+            }
+        }
+        return codes;
     }
 
     /** @return the installation's ending, {@code internal} by default; see {@link PrivateNames#ending} */
@@ -275,10 +381,95 @@ public final class OwnNetworks {
         }
     }
 
-    /** @return the name an app takes on the network when it is added without one: its own folded, numbered when taken */
+    /**
+     * @return the name an app takes on the network when it is added without one: the name it is known by (a database's
+     *         engine by its database), folded, numbered when taken
+     */
     public static @NonNull String nextLabel(@NonNull Row network, @NonNull Row app) {
-        return memberLabelFor(null, app.get(InstanceModel.NAME),
+        return memberLabelFor(null, OwnedInstances.knownAs(app).name(),
             Models.get(NetworkMemberModel.class).findOf(network.get(NetworkModel.ID)));
+    }
+
+    /** @return an app's name as a network's screens say it: a database's engine by its database or database server */
+    public static @NonNull String shownNameOf(@NonNull Row app) {
+        return shownNamesOf(List.of(app)).get(0);
+    }
+
+    /** @return {@link #shownNameOf} of many apps, in the order given, the records they serve read once for them all */
+    public static @NonNull List<String> shownNamesOf(@NonNull List<Row> apps) {
+        List<OwnedInstances.Known> known = OwnedInstances.knownAsAll(apps);
+        List<String> names = new ArrayList<>(apps.size());
+        for (int i = 0; i < apps.size(); i++) {
+            names.add(InstanceModel.MODEL_ID.equals(known.get(i).model()) ? InstanceModel.nameOf(apps.get(i))
+                : known.get(i).name());
+        }
+        return names;
+    }
+
+    /**
+     * The apps that may be offered as members of a network, wherever one is picked: the authored ones and the engines
+     * serving managed databases (a release, a way in or another generated row is its owner's, never offered).
+     */
+    public static @NonNull Criteria candidates() {
+        return Criteria.or(InstanceModel.authored(), InstanceModel.GENERATED_FOR_MODEL.in(
+            List.of(DatabaseModel.MODEL_ID.toString(), DatabaseEngineModel.MODEL_ID.toString())));
+    }
+
+    /**
+     * What a network's screens say beside an app that opens nothing (a database's engine): the databases it serves and
+     * whether the VPN reaches it; null for any other app.
+     */
+    public static @Nullable Microcopy servedWords(OwnNetworkState.@NonNull Member member, @NonNull List<Row> served) {
+        if (!member.opensNothing()) {
+            return null;
+        }
+        return HohenheimMicrocopy.OWN_NETWORK.of(member.reachedOverVpn() ? "net_engine_serves_vpn"
+                : "net_engine_serves").withArg("count", served.size())
+            .withArg("databases", namesOf(served));
+    }
+
+    /**
+     * Whether an app's kind declares that it opens no connection of its own (a managed database's engine): it joins a
+     * network beside its own connection only, so neither the network's way out nor a gateway's place widens that.
+     */
+    static boolean opensNothing(@NonNull Row app) {
+        InstanceKindHandler kind = InstanceKinds.handlerOf(app);
+        return kind != null && kind.egress() == Egress.NONE;
+    }
+
+    /**
+     * One place an app has on a network of one's own.
+     *
+     * @param name its whole name there, {@code shop.lab.internal}
+     */
+    public record Place(int networkId, @NonNull String network, @NonNull String name, @NonNull String address) {
+    }
+
+    /** @return per app, each network it is on with its name and address there, read in two statements for them all */
+    public static @NonNull Map<Integer, List<Place>> placesOf(@NonNull Collection<Integer> instanceIds) {
+        List<Row> members = Models.get(NetworkMemberModel.class).findOfApps(instanceIds);
+        if (members.isEmpty()) {
+            return Map.of();
+        }
+        Set<Integer> networkIds = new LinkedHashSet<>();
+        members.forEach(member -> networkIds.add(member.get(NetworkMemberModel.NETWORK_ID)));
+        Map<Integer, Row> networks = new LinkedHashMap<>();
+        for (Row network : Models.get(NetworkModel.class).find().where(NetworkModel.ID.in(networkIds)).all()) {
+            networks.put(network.get(NetworkModel.ID), network);
+        }
+        String ending = ending();
+        Map<Integer, List<Place>> places = new LinkedHashMap<>();
+        for (Row member : members) {
+            Row network = networks.get((Integer) member.get(NetworkMemberModel.NETWORK_ID));
+            if (network == null) {
+                continue;
+            }
+            places.computeIfAbsent(member.get(NetworkMemberModel.INSTANCE_ID), id -> new ArrayList<>())
+                .add(new Place(network.get(NetworkModel.ID), network.get(NetworkModel.NAME),
+                    member.get(NetworkMemberModel.LABEL) + "." + network.get(NetworkModel.LABEL) + "." + ending,
+                    member.get(NetworkMemberModel.ADDRESS)));
+        }
+        return places;
     }
 
     /**
@@ -359,6 +550,12 @@ public final class OwnNetworks {
             if (member == null || Boolean.TRUE.equals(member.get(NetworkMemberModel.TAKES_WAY_OUT))) {
                 throw Violations.ofField(NetworkModel.GATEWAY_INSTANCE_ID.getName(), gateway,
                     HohenheimMicrocopy.VIOLATIONS.of("network_gateway_not_member"));
+            }
+            Row gatewayApp = Models.get(InstanceModel.class).findById(gateway);
+            if (gatewayApp != null && opensNothing(gatewayApp)) {
+                throw Violations.ofField(NetworkModel.GATEWAY_INSTANCE_ID.getName(), gateway,
+                    HohenheimMicrocopy.VIOLATIONS.of("network_gateway_opens_nothing")
+                        .withArg("app", shownNameOf(gatewayApp)));
             }
         }
     }
@@ -600,6 +797,17 @@ public final class OwnNetworks {
                         .withArg("server", server == null ? "" : String.valueOf((Object) server.get(HostModel.NAME))));
             }
         }
+        boolean closed = opensNothing(app);
+        if (Boolean.TRUE.equals(row.afterWrite(NetworkMemberModel.REACHED_OVER_VPN, stored)) && !closed) {
+            throw Violations.ofField(NetworkMemberModel.REACHED_OVER_VPN.getName(), true,
+                HohenheimMicrocopy.VIOLATIONS.of("network_member_vpn_app").withArg("app", shownNameOf(app)));
+        }
+        if (stored == null && closed) {
+            requireServing(row, app, network);
+        }
+        if (stored != null && row.changes(NetworkMemberModel.REACHED_OVER_VPN, stored)) {
+            context.setAttribute(VPN_REACH_CHANGED, true);
+        }
         List<Row> others = new ArrayList<>();
         for (Row other : model.findOf(networkId)) {
             if (!Objects.equals(other.get(NetworkMemberModel.ID), id)) {
@@ -610,8 +818,13 @@ public final class OwnNetworks {
         row.set(NetworkMemberModel.ADDRESS, addressFor(block, row.afterWrite(NetworkMemberModel.ADDRESS, stored),
             others));
         row.set(NetworkMemberModel.LABEL, memberLabelFor(row.afterWrite(NetworkMemberModel.LABEL, stored),
-            app.get(InstanceModel.NAME), others));
+            OwnedInstances.knownAs(app).name(), others));
         if (Boolean.TRUE.equals(row.afterWrite(NetworkMemberModel.TAKES_WAY_OUT, stored))) {
+            if (opensNothing(app)) {
+                throw Violations.ofField(NetworkMemberModel.TAKES_WAY_OUT.getName(), true,
+                    HohenheimMicrocopy.VIOLATIONS.of("network_member_opens_nothing")
+                        .withArg("app", shownNameOf(app)));
+            }
             if (Objects.equals(network.get(NetworkModel.GATEWAY_INSTANCE_ID), instanceId)) {
                 throw Violations.ofField(NetworkMemberModel.TAKES_WAY_OUT.getName(), true,
                     HohenheimMicrocopy.VIOLATIONS.of("network_member_gateway_way_out"));
@@ -704,6 +917,43 @@ public final class OwnNetworks {
         return LABEL.matcher(label).matches() ? label : null;
     }
 
+    /**
+     * The checks a database's engine joins by, on every surface that adds one (the tool's database, the form's and the
+     * dialog's pick): it serves a database that is not being moved, and a database server joins only once its
+     * operator confirmed every database on it joins with it, each named.
+     */
+    private static void requireServing(@NonNull Row row, @NonNull Row engine, @NonNull Row network) {
+        List<Row> served = OwnedInstances.databasesServedBy(List.of(engine))
+            .getOrDefault((Integer) engine.get(InstanceModel.ID), List.of());
+        if (served.isEmpty()) {
+            throw Violations.ofField(NetworkMemberModel.INSTANCE_ID.getName(), engine.get(InstanceModel.ID),
+                HohenheimMicrocopy.VIOLATIONS.of("network_engine_serves_nothing").withArg("app", shownNameOf(engine)));
+        }
+        for (Row database : served) {
+            if (database.get(DatabaseModel.MOVE_SERVER_ID) != null) {
+                throw Violations.ofField(NetworkMemberModel.INSTANCE_ID.getName(), engine.get(InstanceModel.ID),
+                    HohenheimMicrocopy.VIOLATIONS.of("network_database_moving")
+                        .withArg("database", String.valueOf((Object) database.get(DatabaseModel.NAME))));
+            }
+        }
+        if (DatabaseEngineModel.MODEL_ID.equals(OwnedInstances.knownAs(engine).model())
+                && !Boolean.TRUE.equals(row.get(NetworkMemberModel.CONFIRMED_SHARED))) {
+            throw Violations.ofField(NetworkMemberModel.CONFIRMED_SHARED.getName(), false,
+                HohenheimMicrocopy.VIOLATIONS.of("network_shared_unconfirmed")
+                    .withArg("server", shownNameOf(engine))
+                    .withArg("network", String.valueOf((Object) network.get(NetworkModel.NAME)))
+                    .withArg("count", served.size())
+                    .withArg("databases", namesOf(served)));
+        }
+    }
+
+    /** @return databases' names as one list in words: "a, b and c" */
+    public static @NonNull Microcopy namesOf(@NonNull List<Row> databases) {
+        return Microcopy.list(databases.stream()
+            .map(database -> Microcopy.literal(String.valueOf((Object) database.get(DatabaseModel.NAME)))).toList(),
+            ListStyle.CONJUNCTION);
+    }
+
     private static void afterMemberSave(@NonNull SaveToDatasource context) {
         Row row = context.getRow();
         if (row == null) {
@@ -714,8 +964,18 @@ public final class OwnNetworks {
             return;
         }
         publishNames(network);
-        if (Objects.equals(network.get(NetworkModel.GATEWAY_INSTANCE_ID), row.get(NetworkMemberModel.INSTANCE_ID))) {
+        // Who reaches a database over the way in is the network's chains: written at once, never at a next start.
+        if (Objects.equals(network.get(NetworkModel.GATEWAY_INSTANCE_ID), row.get(NetworkMemberModel.INSTANCE_ID))
+                || Boolean.TRUE.equals(context.getAttribute(VPN_REACH_CHANGED))) {
             applyRefusing(network);
+        }
+        // A database that joins a network again is told no more that it left one when it went to the trash.
+        Row app = Models.get(InstanceModel.class).findById(row.get(NetworkMemberModel.INSTANCE_ID));
+        Integer database = app != null && DatabaseModel.MODEL_ID.toString().equals(
+            app.get(InstanceModel.GENERATED_FOR_MODEL)) ? app.get(InstanceModel.GENERATED_FOR_ID) : null;
+        if (database != null) {
+            Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.eq(database))
+                .where(DatabaseModel.LEFT_NETWORKS.isNotNull()).assign(DatabaseModel.LEFT_NETWORKS, null).updateAll();
         }
     }
 
@@ -889,11 +1149,26 @@ public final class OwnNetworks {
                 incusRow == null ? null : IncusClients.forHost(incusRow), machine.shell());
         }
 
+        /**
+         * AIDEV-NOTE: an app in the trash (a database's kept engine, {@link #leaveForTrash}) resolves through its
+         * stored row, which {@link InstanceService#resolve} refuses: its card is taken off its stopped container all
+         * the same, by its kind's runtime and its stored settings' handle.
+         */
         @Override
         public void changeCard(int instanceId, @NonNull NetworkCard was, @Nullable NetworkCard now)
                 throws IOException {
-            InstanceService.Resolved resolved = new InstanceService().resolve(instanceId);
-            resolved.runtime().changeCard(resolved.spec().handle(), was, now);
+            if (Models.get(InstanceModel.class).findById(instanceId) != null) {
+                InstanceService.Resolved resolved = new InstanceService().resolve(instanceId);
+                resolved.runtime().changeCard(resolved.spec().handle(), was, now);
+                return;
+            }
+            Row stored = StoredRows.byId(Models.get(InstanceModel.class), instanceId);
+            InstanceKindHandler kind = stored == null ? null : InstanceKinds.handlerOf(stored);
+            if (kind == null) {
+                return;
+            }
+            kind.runtimeFor(HostModel.canonicalNameOf(stored.get(InstanceModel.HOST_ID))).changeCard(
+                kind.specFor(instanceId, InstanceModel.settingsOf(stored)).handle(), was, now);
         }
     }
     // -- what an app's Network tab says -------------------------------------------

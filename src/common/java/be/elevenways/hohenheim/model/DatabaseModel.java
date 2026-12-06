@@ -341,6 +341,15 @@ public class DatabaseModel extends Model {
         .filterable(false)
         .build());
 
+    /**
+     * The networks of one's own its engine left when it went to the trash, one name per line (null: none): the
+     * database's page says them until it joins a network again, as a restore puts it back on none.
+     */
+    public static final TextField LEFT_NETWORKS = SCHEMA.addField(TextField.builder()
+        .name("left_networks")
+        .filterable(false)
+        .build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
     public static final DateTimeField DELETED_AT = SCHEMA.addField(DateTimeField.builder().name("deleted_at").build());

@@ -30,6 +30,8 @@ import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.UnfinishedDestroys;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
+import be.elevenways.hohenheim.server.instance.OwnedInstances;
+import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.WorkloadLiveness;
 import be.elevenways.hohenheim.server.util.DatasourceScoped;
@@ -2127,6 +2129,32 @@ public class DatabaseService extends DatasourceScoped {
             refusals.add(own);
             if (own == null) {
                 candidates.add(row);
+            }
+        }
+        if (candidates.isEmpty()) {
+            return refusals;
+        }
+        // A move onto the shared server ends the engine it owns, and a network of one's own lives on its server alone:
+        // a database whose engine is on one is refused, in words naming that network, until it is taken off.
+        // Every engine a candidate owns is asked (a dedicated record owns its own alone), in one read for the page.
+        List<Integer> candidateIds = new ArrayList<>();
+        candidates.forEach(row -> candidateIds.add(row.get(DatabaseModel.ID)));
+        Map<Integer, List<Row>> ownedEngines = OwnedInstances.allOwnedAmong(DatabaseModel.MODEL_ID, candidateIds);
+        List<Integer> engineIds = new ArrayList<>();
+        ownedEngines.values().forEach(owned -> owned.forEach(engine -> engineIds.add(engine.get(InstanceModel.ID))));
+        Map<Integer, List<OwnNetworks.Place>> places = OwnNetworks.placesOf(engineIds);
+        for (int i = 0; i < rows.size() && !places.isEmpty(); i++) {
+            if (refusals.get(i) != null) {
+                continue;
+            }
+            for (Row engine : ownedEngines.getOrDefault((Integer) rows.get(i).get(DatabaseModel.ID), List.of())) {
+                List<OwnNetworks.Place> on = places.getOrDefault((Integer) engine.get(InstanceModel.ID), List.of());
+                if (!on.isEmpty()) {
+                    refusals.set(i, HohenheimMicrocopy.VIOLATIONS.of("database_on_network")
+                        .withArg("database", names.apply(rows.get(i))).withArg("network", on.getFirst().network()));
+                    candidates.remove(rows.get(i));
+                    break;
+                }
             }
         }
         if (candidates.isEmpty()) {

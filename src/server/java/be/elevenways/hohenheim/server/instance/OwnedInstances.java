@@ -14,6 +14,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.KeyedRows;
 import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.peer.HeldRow;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
@@ -21,6 +22,7 @@ import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
@@ -285,20 +287,114 @@ public final class OwnedInstances {
      * neither read nor act on (R9 N4, R10 Q2); a refusal, a failure and a read name the owner by its code instead.
      */
     public static @NonNull Known knownAs(@NonNull Row instance) {
-        Identifier ownerModel = Identifier.tryParse(instance.get(InstanceModel.GENERATED_FOR_MODEL));
-        Integer ownerId = instance.get(InstanceModel.GENERATED_FOR_ID);
-        if (ownerId != null && DatabaseEngineModel.MODEL_ID.equals(ownerModel)) {
-            Row owner = Models.get(DatabaseEngineModel.class).findById(ownerId);
-            return new Known(ownerModel, ownerId, owner == null ? String.valueOf(ownerId)
-                : String.valueOf((Object) owner.get(DatabaseEngineModel.NAME)));
+        return knownAsAll(List.of(instance)).get(0);
+    }
+
+    /** @return {@link Known#code} of each record, one read of the codes per model; null where it has none */
+    public static @NonNull List<String> codesOf(@NonNull List<Known> known) {
+        Map<Identifier, Set<String>> keys = new HashMap<>();
+        for (Known each : known) {
+            if (each.id() != null) {
+                keys.computeIfAbsent(each.model(), model -> new LinkedHashSet<>()).add(String.valueOf(each.id()));
+            }
         }
-        if (ownerId != null && DatabaseModel.MODEL_ID.equals(ownerModel)) {
-            Row owner = Models.get(DatabaseModel.class).findById(ownerId);
-            return new Known(ownerModel, ownerId, owner == null ? String.valueOf(ownerId)
-                : String.valueOf((Object) owner.get(DatabaseModel.NAME)));
+        Map<Identifier, Map<String, String>> codes = new HashMap<>();
+        keys.forEach((model, ids) -> codes.put(model, RecordCodes.codesUnjudged(model, ids)));
+        List<String> said = new ArrayList<>();
+        for (Known each : known) {
+            said.add(each.id() == null ? null
+                : codes.getOrDefault(each.model(), Map.of()).get(String.valueOf(each.id())));
         }
-        return new Known(InstanceModel.MODEL_ID, instance.get(InstanceModel.ID),
-            String.valueOf((Object) instance.get(InstanceModel.NAME)));
+        return said;
+    }
+
+    /**
+     * {@link #knownAs} of many apps, the database servers and databases they serve read once for them all.
+     *
+     * @return each app's record, in the order given
+     */
+    public static @NonNull List<Known> knownAsAll(@NonNull List<Row> instances) {
+        Map<Identifier, Set<Integer>> owners = new HashMap<>();
+        for (Row instance : instances) {
+            Identifier ownerModel = Identifier.tryParse(instance.get(InstanceModel.GENERATED_FOR_MODEL));
+            Integer ownerId = instance.get(InstanceModel.GENERATED_FOR_ID);
+            if (ownerId != null && (DatabaseEngineModel.MODEL_ID.equals(ownerModel)
+                    || DatabaseModel.MODEL_ID.equals(ownerModel))) {
+                owners.computeIfAbsent(ownerModel, model -> new LinkedHashSet<>()).add(ownerId);
+            }
+        }
+        Map<Integer, String> servers = new HashMap<>();
+        if (owners.containsKey(DatabaseEngineModel.MODEL_ID)) {
+            for (Row server : Models.get(DatabaseEngineModel.class).find()
+                    .where(DatabaseEngineModel.ID.in(owners.get(DatabaseEngineModel.MODEL_ID))).all()) {
+                servers.put(server.get(DatabaseEngineModel.ID), String.valueOf((Object) server.get(
+                    DatabaseEngineModel.NAME)));
+            }
+        }
+        Map<Integer, String> databases = new HashMap<>();
+        if (owners.containsKey(DatabaseModel.MODEL_ID)) {
+            for (Row database : Models.get(DatabaseModel.class).find()
+                    .where(DatabaseModel.ID.in(owners.get(DatabaseModel.MODEL_ID))).all()) {
+                databases.put(database.get(DatabaseModel.ID),
+                    String.valueOf((Object) database.get(DatabaseModel.NAME)));
+            }
+        }
+        List<Known> known = new ArrayList<>(instances.size());
+        for (Row instance : instances) {
+            Identifier ownerModel = Identifier.tryParse(instance.get(InstanceModel.GENERATED_FOR_MODEL));
+            Integer ownerId = instance.get(InstanceModel.GENERATED_FOR_ID);
+            Map<Integer, String> names = ownerId == null ? null : DatabaseEngineModel.MODEL_ID.equals(ownerModel)
+                ? servers : DatabaseModel.MODEL_ID.equals(ownerModel) ? databases : null;
+            known.add(names == null
+                ? new Known(InstanceModel.MODEL_ID, instance.get(InstanceModel.ID),
+                    String.valueOf((Object) instance.get(InstanceModel.NAME)))
+                : new Known(Objects.requireNonNull(ownerModel), ownerId,
+                    names.getOrDefault(ownerId, String.valueOf(ownerId))));
+        }
+        return known;
+    }
+
+    /**
+     * The managed databases each database engine among these apps serves: a dedicated engine its one database, a
+     * database server's engine every database on that server; an app that is no engine is absent. Read in one
+     * statement for them all.
+     *
+     * @return per app id, its databases, by name
+     */
+    public static @NonNull Map<Integer, List<Row>> databasesServedBy(@NonNull Collection<Row> instances) {
+        Map<Integer, Integer> dedicated = new HashMap<>();
+        Map<Integer, Integer> servers = new HashMap<>();
+        for (Row instance : instances) {
+            Identifier ownerModel = Identifier.tryParse(instance.get(InstanceModel.GENERATED_FOR_MODEL));
+            Integer ownerId = instance.get(InstanceModel.GENERATED_FOR_ID);
+            if (ownerId == null) {
+                continue;
+            }
+            if (DatabaseModel.MODEL_ID.equals(ownerModel)) {
+                dedicated.put(instance.get(InstanceModel.ID), ownerId);
+            } else if (DatabaseEngineModel.MODEL_ID.equals(ownerModel)) {
+                servers.put(instance.get(InstanceModel.ID), ownerId);
+            }
+        }
+        if (dedicated.isEmpty() && servers.isEmpty()) {
+            return Map.of();
+        }
+        List<Criteria> either = new ArrayList<>();
+        if (!dedicated.isEmpty()) {
+            either.add(DatabaseModel.ID.in(dedicated.values()));
+        }
+        if (!servers.isEmpty()) {
+            either.add(Criteria.and(DatabaseModel.ENGINE_ID.in(servers.values()),
+                DatabaseModel.PLACEMENT.eq(DatabaseModel.PLACEMENT_SHARED)));
+        }
+        List<Row> databases = Models.get(DatabaseModel.class).find().where(Criteria.or(either.toArray(Criteria[]::new)))
+            .orderBy(DatabaseModel.NAME, SortOrder.ASC).all();
+        Map<Integer, List<Row>> served = new LinkedHashMap<>();
+        dedicated.forEach((app, database) -> served.put(app, databases.stream()
+            .filter(row -> database.equals(row.get(DatabaseModel.ID))).toList()));
+        servers.forEach((app, server) -> served.put(app, databases.stream()
+            .filter(row -> DatabaseModel.isShared(row) && server.equals(row.get(DatabaseModel.ENGINE_ID))).toList()));
+        return served;
     }
 
     /**

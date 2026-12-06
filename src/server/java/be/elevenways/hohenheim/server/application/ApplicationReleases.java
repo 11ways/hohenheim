@@ -613,6 +613,17 @@ public final class ApplicationReleases {
     }
 
     /**
+     * Every release of the application in the trash, newest first: what its destroys verified gone, and what a delete
+     * with its data then removes the data of (InstanceService.removeData).
+     */
+    public static @NonNull List<Row> destroyedInstances(int applicationId) {
+        return Models.get(InstanceModel.class).find().onlyTrashed().noCache()
+            .where(InstanceModel.GENERATED_FOR_MODEL.eq(InstanceModel.MODEL_ID.toString()))
+            .where(InstanceModel.GENERATED_FOR_ID.eq(applicationId))
+            .orderBy(InstanceModel.ID, SortOrder.DESC).all();
+    }
+
+    /**
      * WHICH record owns the database links and volumes of a deploying workload: a release
      * carries neither, its application carries both.
      *

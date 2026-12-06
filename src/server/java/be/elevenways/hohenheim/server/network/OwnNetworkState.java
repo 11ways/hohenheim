@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * THE one computed state of a network of one's own, which every applier writes from: the bridge's address and the
@@ -61,23 +62,34 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
     /**
      * One app on the network.
      *
-     * @param takesWayOut whether the network is its connection
+     * @param takesWayOut    whether the network is its connection
+     * @param opensNothing   whether its kind opens no connection of its own (a database's engine): it sends to the
+     *                       network's members alone
+     * @param reachedOverVpn whether the network's way in reaches it; an app's always is, a database's only when its
+     *                       member row says so
      */
-    public record Member(int instanceId, @NonNull String address, @NonNull String label, boolean takesWayOut) {
+    public record Member(int instanceId, @NonNull String address, @NonNull String label, boolean takesWayOut,
+                         boolean opensNothing, boolean reachedOverVpn) {
     }
 
-    /** @return the state a network's row, its members' rows and its way in declare */
+    /**
+     * @param closed the members' apps whose kind opens no connection of its own (OwnNetworks.opensNothing)
+     * @return the state a network's row, its members' rows and its way in declare
+     */
     public static @NonNull OwnNetworkState of(@NonNull Row network, @NonNull List<Row> memberRows,
-                                              @NonNull String ending, @Nullable String forwarder,
-                                              @Nullable Integer wayIn) {
+                                              @NonNull Set<Integer> closed, @NonNull String ending,
+                                              @Nullable String forwarder, @Nullable Integer wayIn) {
         IpRanges.Range block = AccessRuleModel.parseNetwork(network.get(NetworkModel.SUBNET));
         if (block == null) {
             throw new IllegalStateException("network " + network.get(NetworkModel.ID) + " holds no block");
         }
         List<Member> members = new ArrayList<>();
         for (Row row : memberRows) {
-            members.add(new Member(row.get(NetworkMemberModel.INSTANCE_ID), row.get(NetworkMemberModel.ADDRESS),
-                row.get(NetworkMemberModel.LABEL), Boolean.TRUE.equals(row.get(NetworkMemberModel.TAKES_WAY_OUT))));
+            int instanceId = row.get(NetworkMemberModel.INSTANCE_ID);
+            boolean opensNothing = closed.contains(instanceId);
+            members.add(new Member(instanceId, row.get(NetworkMemberModel.ADDRESS),
+                row.get(NetworkMemberModel.LABEL), Boolean.TRUE.equals(row.get(NetworkMemberModel.TAKES_WAY_OUT)),
+                opensNothing, !opensNothing || Boolean.TRUE.equals(row.get(NetworkMemberModel.REACHED_OVER_VPN))));
         }
         return new OwnNetworkState(network.get(NetworkModel.ID), network.get(NetworkModel.NAME),
             network.get(NetworkModel.LABEL), block, NetworkModel.wayOutOf(network),
@@ -254,12 +266,39 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
      * it is dropped for None, sent to the gateway app for Through an app (the route returns it into the bridge), and
      * for Through the server let out to the internet but never to a range that is not the internet (the local
      * network, tailnets and carrier NAT included) or over IPv6. The server's own addresses are its input hook's.
+     *
+     * AIDEV-NOTE: a member that opens nothing (a database's engine) is closed both ways before the bridge's own accept
+     * (DBN1b): what it starts goes to the other members alone, inside the bridge or out of it, whatever the way out;
+     * and unless its row says it is reached over the VPN, only the members start a connection to it, so the way in
+     * (the VPN's routing app, masquerading the VPN's devices) and anything else on the bridge does not. One accept per
+     * member, never an anonymous set, so the chain reads back from the kernel exactly as written.
      */
     public @NonNull List<String> forwardRules() {
         String in = "iifname \"" + this.bridge() + "\"";
+        String inside = in + " oifname \"" + this.bridge() + "\"";
         List<String> rules = new ArrayList<>();
         rules.add("ct state established,related accept");
-        rules.add(in + " oifname \"" + this.bridge() + "\" accept");
+        for (Member closed : this.members) {
+            if (!closed.opensNothing()) {
+                continue;
+            }
+            for (Member other : this.members) {
+                if (other != closed) {
+                    rules.add(inside + " ip saddr " + closed.address() + " ip daddr " + other.address() + " accept");
+                }
+            }
+            rules.add(in + " ip saddr " + closed.address() + " drop");
+            if (!closed.reachedOverVpn()) {
+                for (Member other : this.members) {
+                    if (other != closed) {
+                        rules.add(inside + " ip saddr " + other.address() + " ip daddr " + closed.address()
+                            + " accept");
+                    }
+                }
+                rules.add(inside + " ip daddr " + closed.address() + " drop");
+            }
+        }
+        rules.add(inside + " accept");
         rules.add("oifname \"" + this.bridge() + "\" drop");
         switch (this.wayOut) {
             case NONE, APP -> rules.add(in + " drop");
@@ -273,11 +312,22 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
         return List.copyOf(rules);
     }
 
-    /** The input-hook rules: from the bridge, the server answers names and addresses and nothing else. */
+    /**
+     * The input-hook rules: from the bridge, the server answers names and addresses and nothing else; to a member that
+     * opens nothing, not even that.
+     */
     public @NonNull List<String> inputRules() {
         String in = "iifname \"" + this.bridge() + "\"";
-        return List.of("ct state established,related accept", in + " udp dport 53 accept",
-            in + " tcp dport 53 accept", in + " udp dport 67 accept", in + " drop");
+        List<String> rules = new ArrayList<>();
+        rules.add("ct state established,related accept");
+        for (Member closed : this.members) {
+            if (closed.opensNothing()) {
+                rules.add(in + " ip saddr " + closed.address() + " drop");
+            }
+        }
+        rules.addAll(List.of(in + " udp dport 53 accept", in + " tcp dport 53 accept", in + " udp dport 67 accept",
+            in + " drop"));
+        return List.copyOf(rules);
     }
 
     /**

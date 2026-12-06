@@ -11,6 +11,8 @@ import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
+import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.MessageResolver;
@@ -19,6 +21,7 @@ import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.protoblast.common.i18n.wording.ListStyle;
 import be.elevenways.protoblast.common.i18n.wording.Reader;
 import be.elevenways.protoblast.common.i18n.wording.Wording;
 import be.elevenways.zenit.common.conduit.Conduit;
@@ -73,6 +76,12 @@ final class DatabaseOverview {
             connectionFacts(database, access, panelSlug, locales, resolver)));
         main.add(CardWidget.ofFacts(HohenheimMicrocopy.DATABASE_TAB.of("used_by"),
             usedByFacts(id, panelSlug, locales, resolver)));
+        // Networks are an operator's: a project's own reader is told nothing of them.
+        if (id != null && HohenheimAccess.isAdmin(access)) {
+            main.add(CardWidget.ofFacts(HohenheimMicrocopy.DATABASE_OVERVIEW.of("on_networks"),
+                HohenheimMicrocopy.DATABASE_OVERVIEW.of("on_networks_lead"),
+                networkFacts(database, panelSlug, locales, resolver)));
+        }
 
         List<WidgetInstance> side = new ArrayList<>();
         side.add(CardWidget.ofFacts(HohenheimMicrocopy.DATABASE_OVERVIEW.of("backups"),
@@ -143,6 +152,57 @@ final class DatabaseOverview {
                 text("used_by_none_detail", locales, resolver)));
         }
         return facts;
+    }
+
+    /**
+     * Each network of one's own the engine serving it is on, by name, linking to the network's page, with the name,
+     * address and port an app there connects to.
+     */
+    private static @NonNull List<WidgetFact> networkFacts(@NonNull Row database, @NonNull String panelSlug,
+                                                          @NonNull LocaleChain locales,
+                                                          @Nullable MessageResolver resolver) {
+        Row engine = DatabaseInstances.owned(database.get(DatabaseModel.ID));
+        List<OwnNetworks.Place> places = engine == null ? List.of()
+            : OwnNetworks.placesOf(List.of(engine.get(InstanceModel.ID))).getOrDefault(
+                (Integer) engine.get(InstanceModel.ID), List.of());
+        List<WidgetFact> facts = new ArrayList<>();
+        for (OwnNetworks.Place place : places) {
+            facts.add(WidgetFact.link(place.network(), reachedOn(database, place).resolve(locales, resolver),
+                CmsRoutes.subpage(panelSlug, HohenheimSlugs.NETWORKS, place.networkId(), HohenheimSlugs.Tab.SUMMARY)
+                    .toUrl()));
+        }
+        Microcopy left = leftWords(database);
+        if (facts.isEmpty() && left != null) {
+            facts.add(WidgetFact.of(text("on_networks_left", locales, resolver), left.resolve(locales, resolver)));
+        } else if (facts.isEmpty()) {
+            facts.add(WidgetFact.of(text("on_networks_none", locales, resolver),
+                text("on_networks_none_detail", locales, resolver)));
+        }
+        return facts;
+    }
+
+    /**
+     * @return that its engine left networks of one's own when it went to the trash and must be added to them again,
+     *         naming them; null when it left none, or joined one since
+     */
+    static @Nullable Microcopy leftWords(@NonNull Row database) {
+        String left = database.get(DatabaseModel.LEFT_NETWORKS);
+        if (left == null || left.isBlank()) {
+            return null;
+        }
+        List<Microcopy> names = left.lines().filter(name -> !name.isBlank()).map(Microcopy::literal).toList();
+        return HohenheimMicrocopy.DATABASE_OVERVIEW.of("on_networks_left_detail").withArg("count", names.size())
+            .withArg("networks", Microcopy.list(names, ListStyle.CONJUNCTION));
+    }
+
+    /** @return where an app on that network connects to the database: its name there, its address and its port */
+    static @NonNull Microcopy reachedOn(@NonNull Row database, OwnNetworks.@NonNull Place place) {
+        ManagedDatabase.Engine engine = ManagedDatabase.Engine.forToken(database.get(DatabaseModel.ENGINE));
+        return engine == null
+            ? HohenheimMicrocopy.OWN_NETWORK.of("net_member_name").withArg("name", place.name())
+                .withArg("address", place.address())
+            : HohenheimMicrocopy.OWN_NETWORK.of("net_database_reached").withArg("name", place.name())
+                .withArg("address", place.address()).withArg("port", String.valueOf(engine.port()));
     }
 
     /** The complete dumps on the backup target, newest first, under the retention they are kept to. */

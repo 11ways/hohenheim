@@ -81,6 +81,24 @@ public class NetworkMemberModel extends Model {
         .defaultValue(false).label(HohenheimMicrocopy.OWN_NETWORK.of("net_takes_way_out"))
         .help(HohenheimMicrocopy.OWN_NETWORK.of("net_takes_way_out_help")).build());
 
+    /**
+     * Whether a database's engine on the network is reached over the network's VPN way in too; an app always is.
+     *
+     * AIDEV-NOTE: off unless its operator says so (DBN1b): a database is reached by the apps on its network alone, so
+     * the VPN's devices reach only its apps (OwnNetworkState.forwardRules).
+     */
+    public static final BooleanField REACHED_OVER_VPN = SCHEMA.addField(BooleanField.builder("reached_over_vpn")
+        .defaultValue(false).label(HohenheimMicrocopy.OWN_NETWORK.of("net_reached_over_vpn"))
+        .help(HohenheimMicrocopy.OWN_NETWORK.of("net_reached_over_vpn_help")).build());
+
+    /**
+     * Whether its operator confirmed that a database server joins with every database on it; a shared engine joins
+     * only with it (OwnNetworks), whichever surface adds it.
+     */
+    public static final BooleanField CONFIRMED_SHARED = SCHEMA.addField(BooleanField.builder("confirmed_shared")
+        .defaultValue(false).label(HohenheimMicrocopy.OWN_NETWORK.of("net_confirmed_shared"))
+        .help(HohenheimMicrocopy.OWN_NETWORK.of("net_confirmed_shared_help")).build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 

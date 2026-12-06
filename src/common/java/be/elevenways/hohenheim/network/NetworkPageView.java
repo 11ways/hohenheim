@@ -44,10 +44,11 @@ public record NetworkPageView(@NonNull Microcopy wayOut, @NonNull Microcopy addr
      * @param href   the app's page, empty for a reader who does not open it
      * @param name   its whole name on the network
      * @param remove its Remove, null for a reader offered none
+     * @param note   under a database's engine: the databases it serves and whether the VPN reaches it; null for an app
      */
     @HawkeyeClass
     public record App(@NonNull String key, @NonNull String app, @NonNull String href, @NonNull String name,
-                      @NonNull String address, @Nullable InvokeActionState remove) {
+                      @NonNull String address, @Nullable InvokeActionState remove, @Nullable Microcopy note) {
     }
 
     /**
