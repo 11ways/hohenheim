@@ -198,8 +198,8 @@ class DatabaseDumpTargetTest {
                 long plainBytes = Files.size(bulkyPlain);
                 long compressedBytes = bulkyDump.get(DatabaseDumpModel.SIZE_BYTES);
                 Path bulkyArtifact = target.artifactOf(bulkyDump);
-                BackupCipher.encrypt(new byte[] {'H', 'D', 'B', '1'}, bulkyPlain, bulkyArtifact,
-                    FieldEncryption.requireKeyring());
+                BackupCipher.encryptWriting(new byte[] {'H', 'D', 'B', '1'}, bulkyArtifact,
+                    FieldEncryption.requireKeyring(), cipher -> Files.copy(bulkyPlain, cipher));
                 long uncompressedBytes = Files.size(bulkyArtifact);
                 System.out.println("DUMP SIZE: a " + plainBytes + "-byte test dump is stored as " + uncompressedBytes
                     + " bytes uncompressed (HDB1) and " + compressedBytes + " bytes compressed (HDB2)");
@@ -212,12 +212,12 @@ class DatabaseDumpTargetTest {
                 Row oldForm = Models.get(DatabaseDumpModel.class).findById(bulkyDump.get(DatabaseDumpModel.ID));
                 assertThat(Files.readString(DatabaseBackups.fetchVerified(oldForm, work)))
                     .as("step 3b: an uncompressed dump stays restorable").isEqualTo(bulkyText);
-                Path compressed = work.resolve("compressed-before");
-                try (InputStream deflated = new DeflaterInputStream(Files.newInputStream(bulkyPlain))) {
-                    Files.copy(deflated, compressed);
-                }
-                BackupCipher.encrypt(new byte[] {'H', 'D', 'B', '2'}, compressed, bulkyArtifact,
-                    FieldEncryption.requireKeyring());
+                BackupCipher.encryptWriting(new byte[] {'H', 'D', 'B', '2'}, bulkyArtifact,
+                    FieldEncryption.requireKeyring(), cipher -> {
+                        try (InputStream deflated = new DeflaterInputStream(Files.newInputStream(bulkyPlain))) {
+                            deflated.transferTo(cipher);
+                        }
+                    });
                 Models.get(DatabaseDumpModel.class).find()
                     .where(DatabaseDumpModel.ID.eq(bulkyDump.get(DatabaseDumpModel.ID)))
                     .assign(DatabaseDumpModel.SHA256, SecureTokens.sha256Hex(bulkyArtifact))

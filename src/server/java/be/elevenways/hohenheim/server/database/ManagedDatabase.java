@@ -493,6 +493,11 @@ public class ManagedDatabase {
          * AIDEV-NOTE: the archive streams out (backupToFile), never into the container: written under /tmp first, a
          * dump needed twice its size on the host's disk, and on Robbedoes (2026-10-30) a 5 GB one filled the disk and
          * took the shared engine down with it.
+         *
+         * AIDEV-NOTE: no {@code --gzip}: the one compression of every engine's stored dump is DumpForm's deflate on the
+         * stream (the HDB2 artifact), so a stored archive restores as every other does and a plain download stays the
+         * archive mongorestore reads without flags. Gzip here as well would compress twice; gzip here alone would make
+         * the artifact's form depend on the engine and on when it was written.
          */
         List<String> mongoDumpCommand(String directory, String user, String database) {
             return List.of("sh", "-c", "set -e; d=\"$1\"; " + MONGO_AUTH_FILE

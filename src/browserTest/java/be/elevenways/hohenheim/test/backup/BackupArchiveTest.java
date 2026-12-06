@@ -15,7 +15,6 @@ import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -37,7 +36,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * lane -- a flipped ciphertext byte (GCM), a flipped payload checksum (manifest pin),
  * and a foreign keyring. Every refusal must happen inside openVerified, which is what
  * runs BEFORE any live state changes. {@link BackupCipher}'s byte format is pinned here
- * against the JDK AES/GCM it was written with until 2026-11-23, and its size limit too.
+ * against the JDK AES/GCM it was written with until 2026-11-23.
  */
 class BackupArchiveTest {
 
@@ -400,12 +399,10 @@ class BackupArchiveTest {
         byte[] magic = BackupArchive.MAGIC;
         byte[] payload = new byte[3 * 1024 * 1024 + 123];
         new Random(20261123L).nextBytes(payload);
-        Path plain = tmp.resolve("plain.bin");
-        Files.write(plain, payload);
 
         // 1. What BackupCipher writes is the header and the JDK AES/GCM under the IV it chose, byte for byte.
         Path written = tmp.resolve("written.hib");
-        BackupCipher.encrypt(magic, plain, written, keyring);
+        BackupCipher.encryptWriting(magic, written, keyring, plain -> plain.write(payload));
         byte[] bytes = Files.readAllBytes(written);
         int ivEnd = magic.length + 2 + keyring.activeKeyId().getBytes(StandardCharsets.UTF_8).length + 12;
         assertThat(bytes)
@@ -465,34 +462,6 @@ class BackupArchiveTest {
         out.writeBytes(iv);
         out.writeBytes(cipher.doFinal(payload));
         return out.toByteArray();
-    }
-
-    /**
-     * A plaintext past what one GCM key and IV may cover is refused before a byte is read or written: the file is
-     * sparse, so the test stores nothing.
-     */
-    @Test
-    void aPlaintextPastTheGcmLimitIsRefusedNamingItsSizeAndTheLimit() throws IOException {
-        assertThat(BackupCipher.MAX_PLAINTEXT_BYTES)
-            .as("the limit is NIST SP 800-38D's 2^39 - 256 bits")
-            .isEqualTo((1L << 36) - 32);
-        EncryptionKeyring keyring = EncryptionKeyring.loadOrCreate(tmp.resolve("ring.keys"));
-        Path huge = tmp.resolve("huge.bin");
-        long size = BackupCipher.MAX_PLAINTEXT_BYTES + 1;
-        try (RandomAccessFile file = new RandomAccessFile(huge.toFile(), "rw")) {
-            file.setLength(size);
-        }
-        Path out = tmp.resolve("huge.hib");
-        try {
-            assertThat(catchThrowable(() -> BackupCipher.encrypt(BackupArchive.MAGIC, huge, out, keyring)))
-                .as("an over-limit plaintext is refused, naming its size and the limit")
-                .isInstanceOf(IOException.class)
-                .hasMessageContaining(String.valueOf(size))
-                .hasMessageContaining(String.valueOf(BackupCipher.MAX_PLAINTEXT_BYTES));
-            assertThat(out).as("no artifact is left behind").doesNotExist();
-        } finally {
-            Files.delete(huge);
-        }
     }
 
     @Test

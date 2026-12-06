@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.test.host.LiveIncusHost;
 import be.elevenways.hohenheim.test.live.LiveLane;
 import be.elevenways.hohenheim.test.network.PrivateNetns;
 import be.elevenways.protoblast.diagnostic.FileTrees;
+import be.elevenways.protoblast.common.time.Pace;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -30,11 +31,16 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Stream;
@@ -45,12 +51,13 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 /**
  * A real MongoDB on a remote Docker host whose plain dump would not fit its staging disk's room is backed up all the
  * same, compressed and encrypted as it streams into one staged file, staged on the disk with the most room, and the
- * stored dump downloads to the very archive.
+ * stored dump restores in place the very documents it was made of.
  *
- * AIDEV-NOTE: the engine runs on the live ssh lane's host (daystrom, prefix d2-), the staging disk is the
+ * AIDEV-NOTE: the engine runs on the live ssh lane's host (daystrom, prefix bk1-), the staging disk is the
  * controller's: a small real disk is the user-writable tmpfs under /run/user, its free space shaped with a ballast file
  * between the compressed and the plain size, measured first. The engine is ephemeral, so its data is bounded by the
  * 1 GiB tmpfs every ephemeral engine gets; the plain dump is under a gigabyte, the shape of the proof is the same.
+ * Each dump's staging peak is sampled while it runs ({@link PeakStaged}): the bytes the disk had to hold at once.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -62,7 +69,7 @@ class LargeDumpStagingLiveTest {
     static final ServedApp APP = HohenheimServedApp.app();
 
     /** Unique per live class: the authorized_keys sweep is keyed on this name. */
-    private static final String HOST = "d2-dumps";
+    private static final String HOST = "bk1-dumps";
 
     /** The last Mongo line without AVX, which daystrom's CPU lacks; its shell is the legacy {@code mongo}. */
     private static final String MONGO_IMAGE = "mongo:4.4";
@@ -124,16 +131,16 @@ class LargeDumpStagingLiveTest {
 
     private static void journey() throws Exception {
         long stamp = System.nanoTime();
-        String name = "d2mongo" + stamp;
-        String password = "d2-pw-" + stamp;
-        Path smallStaging = smallDisk.resolve("d2-staging-" + stamp);
-        Path smallArea = smallDisk.resolve("d2-area-" + stamp);
-        Path ballast = smallDisk.resolve("d2-ballast-" + stamp);
-        Path bigDisk = Files.createTempDirectory("d2-big");
+        String name = "bk1mongo" + stamp;
+        String password = "bk1-pw-" + stamp;
+        Path smallStaging = smallDisk.resolve("bk1-staging-" + stamp);
+        Path smallArea = smallDisk.resolve("bk1-area-" + stamp);
+        Path ballast = smallDisk.resolve("bk1-ballast-" + stamp);
+        Path bigDisk = Files.createTempDirectory("bk1-big");
         String previousBackupPath = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.BACKUP_PATH);
         String previousVolumeRoot = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Storage.VOLUME_ROOT);
         Recording databases = new Recording();
-        try (DumpTargetFixture target = DumpTargetFixture.install("d2-dump-target-" + stamp)) {
+        try (DumpTargetFixture target = DumpTargetFixture.install("bk1-dump-target-" + stamp)) {
             // 1. A real Mongo on the remote host holds 700 000 orders.
             databases.create(name, ManagedDatabase.Engine.MONGO, MONGO_IMAGE, "appuser", password, "appdb", true,
                 HOST);
@@ -145,15 +152,21 @@ class LargeDumpStagingLiveTest {
             }
             assertThat(mongo(there, databaseId, password, "print(db.getSiblingDB('appdb').orders.count())"))
                 .as("step 1: the orders are in").isEqualTo(String.valueOf(BATCHES * 1000L));
-            System.out.println("D2 MEASURE: seeded " + BATCHES * 1000L + " orders in " + seconds(seeding) + " s");
+            System.out.println("BK1 MEASURE: seeded " + BATCHES * 1000L + " orders in " + seconds(seeding) + " s");
 
-            // 2. The plain dump, as every dump was staged before, written to a big disk: its bytes and time.
+            // 2. The plain dump, as every dump was staged before, written to a big disk: its bytes, time and peak.
             long plainStart = System.nanoTime();
-            Path plain = databases.backupToFile(name, bigDisk, "plain", InstanceOperationLock.Contention.QUEUE,
-                DumpForm.PLAIN);
+            Path plain;
+            long plainPeak;
+            try (PeakStaged peak = new PeakStaged(bigDisk)) {
+                plain = databases.backupToFile(name, bigDisk, "plain", InstanceOperationLock.Contention.QUEUE,
+                    DumpForm.PLAIN);
+                plainPeak = peak.stop();
+            }
             double plainSeconds = seconds(plainStart);
             long plainBytes = Files.size(plain);
-            System.out.println("D2 MEASURE: plain dump " + plainBytes + " bytes in " + plainSeconds + " s");
+            System.out.println("BK1 MEASURE: plain dump " + plainBytes + " bytes in " + plainSeconds + " s, staging peak "
+                + plainPeak + " bytes");
 
             // 3. THE CHOICE: the configured staging root on the small disk, a storage area of this machine on a big
             //    one: the backup is staged on the area, compressed and encrypted, the only file in its directory.
@@ -161,11 +174,17 @@ class LargeDumpStagingLiveTest {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.BACKUP_PATH, smallStaging.toString());
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, bigDisk.toString());
             long sealedStart = System.nanoTime();
-            Row onArea = DatabaseBackups.backUp(databases, name);
+            Row onArea;
+            long sealedPeak;
+            try (PeakStaged peak = new PeakStaged(bigDisk)) {
+                onArea = DatabaseBackups.backUp(databases, name);
+                sealedPeak = peak.stop();
+            }
             double sealedSeconds = seconds(sealedStart);
             long sealedBytes = onArea.get(DatabaseDumpModel.SIZE_BYTES);
-            System.out.println("D2 MEASURE: streamed sealed dump " + sealedBytes + " bytes in " + sealedSeconds
-                + " s, staged in " + databases.directories.getLast());
+            System.out.println("BK1 MEASURE: streamed sealed dump " + sealedBytes + " bytes in " + sealedSeconds
+                + " s, staged in " + databases.directories.getLast() + ", staging peak " + sealedPeak
+                + " bytes; the two-file path held plain and sealed at once: " + (plainBytes + sealedBytes) + " bytes");
             assertThat((String) onArea.get(DatabaseDumpModel.STATUS)).as("step 3: complete")
                 .isEqualTo(BackupStatus.COMPLETE.key());
             assertThat(databases.directories.getLast().getParent())
@@ -175,6 +194,8 @@ class LargeDumpStagingLiveTest {
                 .singleElement().asString().endsWith(".archive.hdb");
             assertThat(sealedBytes * 2).as("step 3: the stream is compressed well under half the plain dump")
                 .isLessThan(plainBytes);
+            assertThat(sealedPeak).as("step 3: THE MEASUREMENT, the staging disk never held more than the artifact")
+                .isPositive().isLessThanOrEqualTo(sealedBytes);
 
             // 4. The small disk shaped: room past its reserve for the compressed dump, not for the plain one. The
             //    area moves onto the small disk too, so the configured root is the only staging disk.
@@ -184,13 +205,13 @@ class LargeDumpStagingLiveTest {
             long keep = DatabaseBackups.DUMP_FREE_RESERVE_BYTES + ReservedDiskOutput.CHECK_EVERY_BYTES + headroom;
             fill(ballast, Files.getFileStore(smallDisk).getUsableSpace() - keep);
             long shapedFree = Files.getFileStore(smallDisk).getUsableSpace();
-            System.out.println("D2 MEASURE: small disk " + smallDisk + " shaped to " + shapedFree + " bytes free ("
+            System.out.println("BK1 MEASURE: small disk " + smallDisk + " shaped to " + shapedFree + " bytes free ("
                 + headroom + " past its reserve and one check)");
             assertThat(shapedFree - DatabaseBackups.DUMP_FREE_RESERVE_BYTES)
                 .as("step 4: the plain dump would not fit past the reserve").isLessThan(plainBytes);
 
             // 5. A plain dump staged there is stopped while it is written, in words, and leaves nothing.
-            Path plainStaging = DatabaseBackups.stagingDirectory("d2-plain-");
+            Path plainStaging = DatabaseBackups.stagingDirectory("bk1-plain-");
             assertThat(plainStaging.getParent()).as("step 5: on the small disk")
                 .isEqualTo(smallStaging.resolve(DatabaseBackups.STAGING_SUBDIRECTORY));
             Throwable stopped = catchThrowable(() -> databases.backupToFile(name, plainStaging, "plain",
@@ -206,19 +227,56 @@ class LargeDumpStagingLiveTest {
 
             // 6. THE ASSERTION: the backup of the same database on the same shaped disk is stored, staged there.
             long shapedStart = System.nanoTime();
-            Row onSmall = DatabaseBackups.backUp(databases, name);
-            System.out.println("D2 MEASURE: streamed sealed dump on the shaped disk "
-                + onSmall.get(DatabaseDumpModel.SIZE_BYTES) + " bytes in " + seconds(shapedStart) + " s");
+            Row onSmall;
+            long shapedPeak;
+            try (PeakStaged peak = new PeakStaged(smallStaging)) {
+                onSmall = DatabaseBackups.backUp(databases, name);
+                shapedPeak = peak.stop();
+            }
+            long onSmallBytes = onSmall.get(DatabaseDumpModel.SIZE_BYTES);
+            System.out.println("BK1 MEASURE: streamed sealed dump on the shaped disk " + onSmallBytes + " bytes in "
+                + seconds(shapedStart) + " s, staging peak " + shapedPeak + " bytes");
             assertThat((String) onSmall.get(DatabaseDumpModel.STATUS)).as("step 6: complete")
                 .isEqualTo(BackupStatus.COMPLETE.key());
             assertThat(databases.directories.getLast().getParent()).as("step 6: staged on the small disk")
                 .isEqualTo(smallStaging.resolve(DatabaseBackups.STAGING_SUBDIRECTORY));
+            assertThat(shapedPeak).as("step 6: its staging peak stayed under the plain dump")
+                .isLessThanOrEqualTo(onSmallBytes).isLessThan(plainBytes);
 
             // 7. It downloads, verified and inflated, to the very archive the plain dump is.
             Path work = Files.createTempDirectory(bigDisk, "d2-fetch");
             Path fetched = DatabaseBackups.fetchVerified(onSmall, work);
             assertThat(Files.size(fetched)).as("step 7: the plain archive's size").isEqualTo(plainBytes);
             assertThat(head(fetched)).as("step 7: a mongodump archive").isEqualTo(head(plain));
+            FileTrees.delete(work);
+
+            // 8. THE RESTORE: the ballast gone and the staging back on the big disk, the orders dropped from the
+            //    database, the dump made on the shaped disk restores them in place: the very documents, hashed as
+            //    they were before the drop. (In place: a new database is a persistent engine, which this test host
+            //    has no quota-capable volume backend for.)
+            Files.delete(ballast);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.BACKUP_PATH,
+                bigDisk.resolve("restore-root").toString());
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, bigDisk.toString());
+            String count = "print(db.getSiblingDB('appdb').orders.count())";
+            String hash = "print(db.getSiblingDB('appdb').runCommand({dbHash: 1, collections: ['orders']})"
+                + ".collections.orders)";
+            String sourceHash = mongo(there, databaseId, password, hash);
+            mongo(there, databaseId, password, "db.getSiblingDB('appdb').orders.drop()");
+            assertThat(mongo(there, databaseId, password, count)).as("step 8: the orders are gone").isEqualTo("0");
+            long restoreStart = System.nanoTime();
+            long restorePeak;
+            try (PeakStaged peak = new PeakStaged(bigDisk)) {
+                DatabaseRestores.restoreInPlace(databases, onSmall.get(DatabaseDumpModel.ID));
+                restorePeak = peak.stop();
+            }
+            System.out.println("BK1 MEASURE: restored in place in " + seconds(restoreStart) + " s, staging peak "
+                + restorePeak + " bytes (the pre-restore dump, the artifact and its plain dump)");
+            assertThat(mongo(there, databaseId, password, count)).as("step 8: every order restored")
+                .isEqualTo(String.valueOf(BATCHES * 1000L));
+            assertThat(mongo(there, databaseId, password, hash))
+                .as("step 8: THE ASSERTION, the restored orders hash as they did before the drop")
+                .isNotBlank().isEqualTo(sourceHash);
         } finally {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.BACKUP_PATH, previousBackupPath);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, previousVolumeRoot);
@@ -250,6 +308,75 @@ class LargeDumpStagingLiveTest {
                 this.files.add(listed.map(file -> file.getFileName().toString()).sorted().toList());
             }
             return written;
+        }
+    }
+
+    /** The most bytes a folder's tree held at once above what it held when sampling began, sampled as a dump runs. */
+    private static final class PeakStaged implements AutoCloseable {
+
+        private static final Duration EVERY = Duration.ofMillis(20);
+
+        private final Path root;
+        private final long baseline;
+        private final Thread sampler;
+        private volatile boolean stopped;
+        private volatile long peak;
+
+        PeakStaged(Path root) {
+            this.root = root;
+            this.baseline = treeBytes(root);
+            this.peak = this.baseline;
+            this.sampler = Thread.ofPlatform().daemon().name("bk1-peak-staged").start(() -> {
+                try {
+                    while (!this.stopped) {
+                        this.sample();
+                        Pace.sleep(EVERY, () -> this.stopped);
+                    }
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+        }
+
+        private void sample() {
+            this.peak = Math.max(this.peak, treeBytes(this.root));
+        }
+
+        /** @return the peak above the baseline; stopping again answers the same */
+        long stop() throws InterruptedException {
+            if (!this.stopped) {
+                this.stopped = true;
+                this.sampler.join();
+                this.sample();
+            }
+            return this.peak - this.baseline;
+        }
+
+        @Override
+        public void close() throws InterruptedException {
+            this.stop();
+        }
+
+        /** The bytes of every regular file under {@code root}; a file deleted while it is walked counts nothing. */
+        private static long treeBytes(Path root) {
+            long[] total = {0};
+            try {
+                Files.walkFileTree(root, new SimpleFileVisitor<>() {
+                    @Override
+                    public @NonNull FileVisitResult visitFile(@NonNull Path file, @NonNull BasicFileAttributes attrs) {
+                        total[0] += attrs.isRegularFile() ? attrs.size() : 0;
+                        return FileVisitResult.CONTINUE;
+                    }
+
+                    @Override
+                    public @NonNull FileVisitResult visitFileFailed(@NonNull Path file, @NonNull IOException gone) {
+                        return FileVisitResult.CONTINUE;
+                    }
+                });
+            } catch (IOException unreadable) {
+                throw new UncheckedIOException(unreadable);
+            }
+            return total[0];
         }
     }
 

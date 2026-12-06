@@ -65,23 +65,6 @@ public final class BackupCipher {
     private BackupCipher() {
     }
 
-    /**
-     * Encrypt {@code plainFile} into {@code outFile} under the keyring's active key, stamped with {@code magic}.
-     *
-     * @throws IOException naming the size and {@link #MAX_PLAINTEXT_BYTES} when the plaintext is larger than one GCM
-     *                     key and IV may cover; {@code outFile} is removed whenever the encryption does not finish
-     */
-    public static void encrypt(byte @NonNull [] magic, @NonNull Path plainFile, @NonNull Path outFile,
-                               @NonNull EncryptionKeyring keyring) throws IOException {
-        long size = Files.size(plainFile);
-        if (size > MAX_PLAINTEXT_BYTES) {
-            throw tooLarge(plainFile.toString(), size, MAX_PLAINTEXT_BYTES);
-        }
-        try (InputStream in = Files.newInputStream(plainFile)) {
-            encryptStream(magic, plainFile.toString(), outFile, BackupKeys.of(keyring), plain -> pump(in, plain));
-        }
-    }
-
     /** What a caller writes as the plaintext of one artifact, onto a stream that encrypts it as it goes. */
     @FunctionalInterface
     public interface Plaintext {
@@ -91,7 +74,8 @@ public final class BackupCipher {
     }
 
     /**
-     * {@link #encrypt} of a plaintext written straight into the cipher, so no plaintext copy ever lands on a disk.
+     * Encrypts a plaintext written straight into the cipher under the keyring's active key, stamped with
+     * {@code magic}, so no plaintext copy ever lands on a disk.
      *
      * @throws IOException what the writing threw, or naming {@link #MAX_PLAINTEXT_BYTES} once the plaintext passes it;
      *                     {@code outFile} is removed whenever the encryption does not finish
