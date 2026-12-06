@@ -2470,11 +2470,12 @@ class LinkedServersJourneyTest {
             assertThat(voidGrantHolds(renumbered)).as("step 10: in a grant the master never put in force").isTrue();
             assertThat(kuifje.ask("probe")).as("step 10: refused inside the window, it stays joining")
                 .startsWith(joining);
-            // Kuifje's clock stays ahead from here on, as a server's clock only moves forward: set back, the task runs
-            // it recorded meanwhile would read as assigned after a later join's blocks, which a join never renumbers
-            // (TR556 lived on no server in step 11, 4 of 5 runs of 2026-12-05).
             assertThat(kuifje.ask("offset 6")).isEqualTo("ok");
             assertThat(kuifje.ask("probe")).as("step 10: past the window Kuifje undoes the join").isEqualTo("rows -");
+            // Kuifje's clock is set back now: the task runs it records meanwhile are stamped after step 11's join, and
+            // that join still renumbers each of them (core's taken-in codes, never the clock; TR556 lived on no server
+            // in step 11, 4 of 5 runs of 2026-12-05, while the join judged by time).
+            assertThat(kuifje.ask("offset 0")).isEqualTo("ok");
             assertThat(after("code ", kuifje.ask("code " + InstanceModel.MODEL_ID + " " + lostApp[0])))
                 .as("step 10: the app keeps its new code").isEqualTo(renumbered);
             assertThat(kuifje.ask("key-of " + InstanceModel.MODEL_ID + " " + lostApp[1]))
@@ -2502,9 +2503,10 @@ class LinkedServersJourneyTest {
             livesOn(heldCodes, heldId.toString(), "step 11: recorded");
             assertThat(stateOf(only())).as("step 11: the master's row is not confirmed").isEqualTo(LinkState.JOINING);
             assertThat(kuifje.ask("rows")).as("step 11: nor Kuifje's").startsWith(joining);
-            assertThat(kuifje.ask("offset 12")).isEqualTo("ok");
+            assertThat(kuifje.ask("offset 6")).isEqualTo("ok");
             assertThat(kuifje.ask("probe")).as("step 11: past the window, its master out of reach, Kuifje undoes it")
                 .isEqualTo("rows -");
+            assertThat(kuifje.ask("offset 0")).isEqualTo("ok");
             assertThat(kuifje.ask("mend")).isEqualTo("ok");
             awaitSyncs();
             LinkedServers.sweep();
@@ -2551,7 +2553,7 @@ class LinkedServersJourneyTest {
 
             // The expired code first, then Kuifje's clock stays ahead: the failure budget only ever moves forward.
             String late = codeOf(kuifje.ask("offer"));
-            assertThat(kuifje.ask("offset 23")).isEqualTo("ok");
+            assertThat(kuifje.ask("offset 11")).isEqualTo("ok");
             assertThat(refusedAdd(late)).as("step 12: an expired code")
                 .isEqualTo(english(JoinRefusal.EXPIRED.message()));
             assertThat(refusedAdd("WWWW-WWWW-WWWW")).as("step 12: a wrong code")
