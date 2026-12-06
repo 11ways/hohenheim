@@ -569,6 +569,15 @@ public final class UsageTrouble {
         };
     }
 
+    /** @return {@link #title} as the server's own page leads with it: a disk's without the server's name */
+    public static @NonNull Microcopy titleOnItsPage(@NonNull Finding finding, @NonNull Row server,
+                                                    @NonNull Map<String, Microcopy> names, @NonNull Instant now) {
+        return finding.rule() != Rule.DISK ? title(finding, server, names, now)
+            : HohenheimMicrocopy.ATTENTION_TITLE.of("server_disk_full_here")
+                .withArg("disk", diskWords(names, finding.mount()))
+                .withArg("percent", DiskFill.percentUsed(finding.whole("used"), finding.whole("size")));
+    }
+
     /** @return what a finding means, with its figures and the app that holds or uses the most where there is one */
     public static @NonNull Microcopy detail(@NonNull Finding finding, @NonNull Instant now) {
         return switch (finding.rule()) {

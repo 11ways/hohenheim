@@ -10979,7 +10979,7 @@
     "scope": "attention_detail"
   },
   "act_open_host": {
-    "text": "Open the host",
+    "text": "Open {$name}",
     "scope": "attention_action"
   },
   "networks_running_out": {
@@ -11313,7 +11313,7 @@
     "scope": "server"
   },
   "state_silent": {
-    "text": "{$daemon} silent, last seen",
+    "text": "silent, last seen",
     "scope": "server"
   },
   "state_never_probed": {
@@ -11505,11 +11505,11 @@
     "scope": "manage_app"
   },
   "workload_name": {
-    "text": "Name",
+    "text": "App",
     "scope": "server_overview"
   },
   "tier": {
-    "text": "Tier",
+    "text": "Kind",
     "scope": "server_overview"
   },
   "tier_instance": {
@@ -13171,7 +13171,7 @@
       "scope": "database"
     },
     {
-      "text": "Add host",
+      "text": "Add a server",
       "scope": "server"
     },
     {
@@ -16633,7 +16633,7 @@
       "scope": "app_list"
     },
     {
-      "text": "{$daemon}, seen",
+      "text": "seen",
       "scope": "server"
     }
   ],
@@ -19903,7 +19903,7 @@
   "cpu_unreported": [
     {
       "scope": "instance_stats",
-      "text": "Its runtime gives no CPU reading for it. A virtual machine reports CPU through its guest agent, which is not answering."
+      "text": "Its runtime gives no processor reading for it. A virtual machine reports its processor through its guest agent, which is not answering."
     },
     {
       "scope": "instance_overview",
@@ -21965,7 +21965,7 @@
   "period_month": {"text": "Month", "scope": "traffic_screen"},
   "previous": {"text": "Previous", "scope": "traffic_screen"},
   "next": {"text": "Next", "scope": "traffic_screen"},
-  "span": {"text": "{$from :datetime} to {$to :datetime}", "scope": "traffic_screen"},
+  "span": {"text": "{$from :datetime style=numeric} to {$to :datetime style=numeric}", "scope": "traffic_screen"},
   "chart_requests": {"text": "Requests", "scope": "traffic_screen"},
   "chart_requests_lead": {"text": ".match {$step :string}\nminute {{Per minute, by status.}}\nhour {{Per hour, by status.}}\n* {{Per day, by status.}}", "scope": "traffic_screen"},
   "chart_questions": {"text": "Questions", "scope": "traffic_screen"},
@@ -24221,20 +24221,20 @@
   "waiting_memory": {"text": "Waiting for memory", "scope": "usage"},
   "waiting_share": {"text": "{$share :percent} of the last minute", "scope": "usage"},
   "swap": {"text": "Swap in use", "scope": "usage"},
-  "swap_used": {"text": "{$used :bytes} of {$total :bytes}", "scope": "usage"},
+  "swap_used": {"text": "{$share :bytes}", "scope": "usage"},
   "cache_in_free": {"text": "Free includes {$cache :bytes} of disk cache.", "scope": "usage"},
   "itself": {"text": "{$name} itself", "scope": "usage"},
   "nothing_kept": {"text": "Nothing was kept in this span.", "scope": "usage"},
   "vm_cache_counted": {"text": "Incus counts the disk cache inside a virtual machine as memory in use, so a virtual machine reads fuller than it is.", "scope": "usage"},
   "kept_there": {"text": "Its figures over time are kept on the server it runs on.", "scope": "usage"},
-  "running_since": {"text": ".match {$days :integer}\none {{running since {$since :date}, 1 day}}\n* {{running since {$since :date}, {$days :integer} days}}", "scope": "usage"},
+  "running_since": {"text": ".match {$days :integer}\none {{running since {$since :date style=numeric}, 1 day}}\n* {{running since {$since :date style=numeric}, {$days :integer} days}}", "scope": "usage"},
   "disk_system": {"text": "System", "scope": "usage"},
-  "disk_shown": {"text": "{$used :bytes} of {$size :bytes}", "scope": "usage"},
+  "disk_shown": {"text": "{$share :bytes}", "scope": "usage"},
   "disk_no_change": {"text": "no change", "scope": "usage"},
   "disk_grew": {"text": "+{$bytes :bytes}", "scope": "usage"},
   "disk_shrank": {"text": "-{$bytes :bytes}", "scope": "usage"},
   "apps_title": {"text": "Apps", "scope": "usage"},
-  "apps_reserved": {"text": ".match {$count :integer}\none {{1 app reserved {$booked :bytes} of {$bookable :bytes}, and may grow to {$maximums :bytes}}}\n* {{{$count :integer} apps reserved {$booked :bytes} of {$bookable :bytes}, and may grow to {$maximums :bytes} together}}", "scope": "usage"},
+  "apps_reserved": {"text": ".match {$count :integer}\none {{1 app reserved {$booked :bytes}, and may grow to {$maximums :bytes}}}\n* {{{$count :integer} apps reserved {$booked :bytes}, and may grow to {$maximums :bytes} together}}", "scope": "usage"},
   "reserved_column": {"text": "Reserved", "scope": "usage"},
   "no_apps_yet": {"text": "This server runs no apps yet.", "scope": "usage"},
   "port_run_moved": {"text": "Port {$name} is a run whose ports on the server differ from its ports inside: {$spec}. A run keeps its numbers: give the same ports on both sides, or the inside ports alone.", "scope": "violations"},
@@ -24625,6 +24625,7 @@
   "vpn_setup_key_delete": {"text": "{$actor} deleted from the VPN: setup key", "scope": "hohenheim", "target": "happened"},
   "vpn_nameserver_group_delete": {"text": "{$actor} deleted from the VPN: nameserver group", "scope": "hohenheim", "target": "happened"},
   "server_disk_full": {"text": "{$disk} of {$name} is {$percent :percent} full", "scope": "attention_title"},
+  "server_disk_full_here": {"text": "{$disk} is {$percent :percent} full", "scope": "attention_title"},
   "server_system_disk": {"text": "The system disk", "scope": "attention_title"},
   "server_processor_busy": {"text": "The processor of {$name} has been above {$percent :percent} for {$for :duration style=hours}", "scope": "attention_title"},
   "server_too_hot": {"text": "{$name} is too hot", "scope": "attention_title"},
@@ -24648,8 +24649,8 @@
   "processor_column": {"text": "Processor", "scope": "host_list"},
   "fullest_disk_column": {"text": "Fullest disk", "scope": "host_list"},
   "processor_share": {"text": ".match {$cores :integer}\none {{{$share :percent} of 1 core}}\n* {{{$share :percent} of {$cores :integer} cores}}", "scope": "host_list"},
-  "memory_in_use": {"text": "{$used :bytes} of {$total :bytes}", "scope": "host_list"},
-  "fullest_disk": {"text": "{$disk}, {$used :bytes} of {$size :bytes}", "scope": "host_list"},
+  "memory_in_use": {"text": "{$share :bytes}", "scope": "host_list"},
+  "fullest_disk": {"text": "{$disk}, {$share :bytes}", "scope": "host_list"},
   "stat_servers_busy": {"text": ".match {$count :integer}\none {{1 busy}}\n* {{{$count :integer} busy}}", "scope": "dashboard"},
   "stat_servers_full": {"text": ".match {$count :integer}\none {{1 nearly full}}\n* {{{$count :integer} nearly full}}", "scope": "dashboard"},
   "stat_servers_silent": {"text": ".match {$count :integer}\none {{1 does not answer}}\n* {{{$count :integer} do not answer}}", "scope": "dashboard"},

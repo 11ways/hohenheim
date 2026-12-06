@@ -10979,7 +10979,7 @@
     "scope": "attention_detail"
   },
   "act_open_host": {
-    "text": "Open de host",
+    "text": "{$name} openen",
     "scope": "attention_action"
   },
   "networks_running_out": {
@@ -11313,7 +11313,7 @@
     "scope": "server"
   },
   "state_silent": {
-    "text": "{$daemon} stil, laatst gezien",
+    "text": "stil, laatst gezien",
     "scope": "server"
   },
   "state_never_probed": {
@@ -11505,11 +11505,11 @@
     "scope": "manage_app"
   },
   "workload_name": {
-    "text": "Naam",
+    "text": "App",
     "scope": "server_overview"
   },
   "tier": {
-    "text": "Laag",
+    "text": "Soort",
     "scope": "server_overview"
   },
   "tier_instance": {
@@ -13171,7 +13171,7 @@
       "scope": "database"
     },
     {
-      "text": "Host toevoegen",
+      "text": "Server toevoegen",
       "scope": "server"
     },
     {
@@ -16633,7 +16633,7 @@
       "scope": "app_list"
     },
     {
-      "text": "{$daemon}, gezien",
+      "text": "gezien",
       "scope": "server"
     }
   ],
@@ -17899,7 +17899,7 @@
   "runs_nothing": {"text": "Nog niets", "scope": "host_list"},
   "runs_count": {"text": "{$apps}, {$databases}", "scope": "host_list"},
   "apps_count": {"text": ".match {$count :integer}\none {{1 app}}\n* {{{$count :integer} apps}}", "scope": "host_list"},
-  "databases_count": {"text": ".match {$count :integer}\none {{1 database}}\n* {{{$count :integer} databases}}", "scope": "host_list"},
+  "databases_count": {"text": ".match {$count :integer}\none {{1 databank}}\n* {{{$count :integer} databanken}}", "scope": "host_list"},
   "stop_forcing_https": [
     {
       "text": "HTTPS niet meer verplichten",
@@ -19903,7 +19903,7 @@
   "cpu_unreported": [
     {
       "scope": "instance_stats",
-      "text": "De runtime levert er geen CPU-meting voor. Een virtuele machine meldt haar CPU via haar gastagent, en die antwoordt niet."
+      "text": "De runtime levert er geen processormeting voor. Een virtuele machine meldt haar processor via haar gastagent, en die antwoordt niet."
     },
     {
       "scope": "instance_overview",
@@ -21965,7 +21965,7 @@
   "period_month": {"text": "Maand", "scope": "traffic_screen"},
   "previous": {"text": "Vorige", "scope": "traffic_screen"},
   "next": {"text": "Volgende", "scope": "traffic_screen"},
-  "span": {"text": "{$from :datetime} tot {$to :datetime}", "scope": "traffic_screen"},
+  "span": {"text": "{$from :datetime style=numeric} tot {$to :datetime style=numeric}", "scope": "traffic_screen"},
   "chart_requests": {"text": "Verzoeken", "scope": "traffic_screen"},
   "chart_requests_lead": {"text": ".match {$step :string}\nminute {{Per minuut, per status.}}\nhour {{Per uur, per status.}}\n* {{Per dag, per status.}}", "scope": "traffic_screen"},
   "chart_questions": {"text": "Vragen", "scope": "traffic_screen"},
@@ -24201,7 +24201,7 @@
   "not_read": {"text": "niet gemeten", "scope": "usage"},
   "no_reading": {"text": "Geen meting", "scope": "usage"},
   "percent": {"text": "{$share :percent}", "scope": "usage"},
-  "of_cores": {"text": ".match {$cores :number}\n1 {{van 1 core}}\n* {{van {$cores :number maxFraction=1} cores}}", "scope": "usage"},
+  "of_cores": {"text": ".match {$cores :number}\n1 {{van 1 kern}}\n* {{van {$cores :number maxFraction=1} kernen}}", "scope": "usage"},
   "amount": {"text": "{$bytes :bytes}", "scope": "usage"},
   "in_use_of": {"text": "in gebruik van {$total :bytes}", "scope": "usage"},
   "in_use_alone": {"text": "in gebruik", "scope": "usage"},
@@ -24221,20 +24221,20 @@
   "waiting_memory": {"text": "Wachten op geheugen", "scope": "usage"},
   "waiting_share": {"text": "{$share :percent} van de laatste minuut", "scope": "usage"},
   "swap": {"text": "Swap in gebruik", "scope": "usage"},
-  "swap_used": {"text": "{$used :bytes} van {$total :bytes}", "scope": "usage"},
+  "swap_used": {"text": "{$share :bytes}", "scope": "usage"},
   "cache_in_free": {"text": "Vrij omvat {$cache :bytes} schijfcache.", "scope": "usage"},
   "itself": {"text": "{$name} zelf", "scope": "usage"},
   "nothing_kept": {"text": "In deze periode werd niets bijgehouden.", "scope": "usage"},
   "vm_cache_counted": {"text": "Incus telt de schijfcache in een virtuele machine als geheugen in gebruik, dus een virtuele machine lijkt voller dan ze is.", "scope": "usage"},
   "kept_there": {"text": "Haar cijfers door de tijd worden bijgehouden op de server waarop ze draait.", "scope": "usage"},
-  "running_since": {"text": ".match {$days :integer}\none {{draait sinds {$since :date}, 1 dag}}\n* {{draait sinds {$since :date}, {$days :integer} dagen}}", "scope": "usage"},
+  "running_since": {"text": ".match {$days :integer}\none {{draait sinds {$since :date style=numeric}, 1 dag}}\n* {{draait sinds {$since :date style=numeric}, {$days :integer} dagen}}", "scope": "usage"},
   "disk_system": {"text": "Systeem", "scope": "usage"},
-  "disk_shown": {"text": "{$used :bytes} van {$size :bytes}", "scope": "usage"},
+  "disk_shown": {"text": "{$share :bytes}", "scope": "usage"},
   "disk_no_change": {"text": "geen verandering", "scope": "usage"},
   "disk_grew": {"text": "+{$bytes :bytes}", "scope": "usage"},
   "disk_shrank": {"text": "-{$bytes :bytes}", "scope": "usage"},
   "apps_title": {"text": "Apps", "scope": "usage"},
-  "apps_reserved": {"text": ".match {$count :integer}\none {{1 app reserveerde {$booked :bytes} van {$bookable :bytes}, en mag groeien tot {$maximums :bytes}}}\n* {{{$count :integer} apps reserveerden {$booked :bytes} van {$bookable :bytes}, en mogen samen groeien tot {$maximums :bytes}}}", "scope": "usage"},
+  "apps_reserved": {"text": ".match {$count :integer}\none {{1 app reserveerde {$booked :bytes}, en mag groeien tot {$maximums :bytes}}}\n* {{{$count :integer} apps reserveerden {$booked :bytes}, en mogen samen groeien tot {$maximums :bytes}}}", "scope": "usage"},
   "reserved_column": {"text": "Gereserveerd", "scope": "usage"},
   "no_apps_yet": {"text": "Op deze server draaien nog geen apps.", "scope": "usage"},
   "port_run_moved": {"text": "Poort {$name} is een reeks waarvan de poorten op de server verschillen van die binnenin: {$spec}. Een reeks houdt haar nummers: geef aan beide kanten dezelfde poorten, of alleen die binnenin.", "scope": "violations"},
@@ -24625,6 +24625,7 @@
   "vpn_setup_key_delete": {"text": "{$actor} verwijderde uit het VPN: installatiesleutel", "scope": "hohenheim", "target": "happened"},
   "vpn_nameserver_group_delete": {"text": "{$actor} verwijderde uit het VPN: naamservergroep", "scope": "hohenheim", "target": "happened"},
   "server_disk_full": {"text": "{$disk} van {$name} is voor {$percent :percent} vol", "scope": "attention_title"},
+  "server_disk_full_here": {"text": "{$disk} is voor {$percent :percent} vol", "scope": "attention_title"},
   "server_system_disk": {"text": "De systeemschijf", "scope": "attention_title"},
   "server_processor_busy": {"text": "De processor van {$name} zit al {$for :duration style=hours} boven {$percent :percent}", "scope": "attention_title"},
   "server_too_hot": {"text": "{$name} is te warm", "scope": "attention_title"},
@@ -24648,8 +24649,8 @@
   "processor_column": {"text": "Processor", "scope": "host_list"},
   "fullest_disk_column": {"text": "Volste schijf", "scope": "host_list"},
   "processor_share": {"text": ".match {$cores :integer}\none {{{$share :percent} van 1 kern}}\n* {{{$share :percent} van {$cores :integer} kernen}}", "scope": "host_list"},
-  "memory_in_use": {"text": "{$used :bytes} van {$total :bytes}", "scope": "host_list"},
-  "fullest_disk": {"text": "{$disk}, {$used :bytes} van {$size :bytes}", "scope": "host_list"},
+  "memory_in_use": {"text": "{$share :bytes}", "scope": "host_list"},
+  "fullest_disk": {"text": "{$disk}, {$share :bytes}", "scope": "host_list"},
   "stat_servers_busy": {"text": ".match {$count :integer}\none {{1 druk}}\n* {{{$count :integer} druk}}", "scope": "dashboard"},
   "stat_servers_full": {"text": ".match {$count :integer}\none {{1 bijna vol}}\n* {{{$count :integer} bijna vol}}", "scope": "dashboard"},
   "stat_servers_silent": {"text": ".match {$count :integer}\none {{1 antwoordt niet}}\n* {{{$count :integer} antwoorden niet}}", "scope": "dashboard"},

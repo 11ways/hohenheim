@@ -1,5 +1,7 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.protoblast.common.i18n.wording.ByteBase;
+import be.elevenways.protoblast.common.i18n.wording.ByteShare;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.hohenheim.host.HostCapacityView;
 import be.elevenways.hohenheim.host.HostStanding;
@@ -103,11 +105,11 @@ class HostPickRoomTest extends HohenheimHttpTestBase {
         long booked = ByteUnit.MEGABYTE.bytes(ledger.bookedMb());
         long bookable = ByteUnit.MEGABYTE.bytes(ledger.bookableMb());
         long maximums = ByteUnit.MEGABYTE.bytes(ledger.maximumsMb());
-        assertThat(reservedLine(ledger, "en")).as("step 1c: reserved of the bookable ceiling")
-            .isEqualTo("0 apps reserved " + size(booked, "en") + " of " + size(bookable, "en")
+        assertThat(reservedLine(ledger, "en")).as("step 1c: reserved of the bookable ceiling, in its one unit")
+            .isEqualTo("0 apps reserved " + share(booked, bookable, "en")
                 + ", and may grow to " + size(maximums, "en") + " together");
         assertThat(reservedLine(ledger, "nl")).as("step 1c: in Dutch too, in its own symbols")
-            .isEqualTo("0 apps reserveerden " + size(booked, "nl") + " van " + size(bookable, "nl")
+            .isEqualTo("0 apps reserveerden " + share(booked, bookable, "nl")
                 + ", en mogen samen groeien tot " + size(maximums, "nl"));
 
         // 2. The kind-led Where step judges the full host by the run's own booking rule at the kind's default memory:
@@ -167,5 +169,11 @@ class HostPickRoomTest extends HohenheimHttpTestBase {
     private static String size(long bytes, String tag) {
         return Wording.bytes(Reader.of(LocaleChain.ofTags(tag), Zenit.getMessageResolver()), bytes,
             Zenit.getMessageResolver());
+    }
+
+    /** @return a part of a size beside its whole in the language's own words, in the whole's unit */
+    private static String share(long part, long whole, String tag) {
+        return Wording.bytes(Reader.of(LocaleChain.ofTags(tag), Zenit.getMessageResolver()), new ByteShare(part, whole),
+            ByteBase.BINARY, Zenit.getMessageResolver());
     }
 }

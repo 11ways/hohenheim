@@ -26,33 +26,30 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 public enum HostState {
 
     /** Security verdict, read off {@code quarantined_at} and winning over everything. */
-    QUARANTINED("quarantined", StatusDotStatus.DESTRUCTIVE, "state_quarantined", true, false),
+    QUARANTINED("quarantined", StatusDotStatus.DESTRUCTIVE, "state_quarantined", true),
 
     /** The last probe failed; the typed failure class travels beside it. */
-    ERROR("error", StatusDotStatus.DESTRUCTIVE, "state_error", false, false),
+    ERROR("error", StatusDotStatus.DESTRUCTIVE, "state_error", false),
 
     /** Reached once, but the last contact is older than the placement bound. */
-    SILENT("silent", StatusDotStatus.WARNING, "state_silent", false, true),
+    SILENT("silent", StatusDotStatus.WARNING, "state_silent", false),
 
     /** Enrolled but never reached, so nothing about it is known yet. */
-    NEVER_PROBED("never_probed", StatusDotStatus.IDLE, "state_never_probed", false, false),
+    NEVER_PROBED("never_probed", StatusDotStatus.IDLE, "state_never_probed", false),
 
     /** Reached recently with no error: the ONLY state that is allowed to look green. */
-    OK("ok", StatusDotStatus.ONLINE, "state_ok", false, true);
+    OK("ok", StatusDotStatus.ONLINE, "state_ok", false);
 
     private final String token;
     private final StatusDotStatus dot;
     private final String wordingKey;
     private final boolean loud;
-    private final boolean namesDaemon;
 
-    HostState(String token, StatusDotStatus dot, String wordingKey, boolean loud,
-              boolean namesDaemon) {
+    HostState(String token, StatusDotStatus dot, String wordingKey, boolean loud) {
         this.token = token;
         this.dot = dot;
         this.wordingKey = wordingKey;
         this.loud = loud;
-        this.namesDaemon = namesDaemon;
     }
 
     /** The stable token rendered as {@code data-host-state} and branched on in templates. */
@@ -68,14 +65,6 @@ public enum HostState {
     /** Whether the wording renders emphasized: a security verdict must not read like weather. */
     public boolean loud() {
         return this.loud;
-    }
-
-    /**
-     * Whether the wording names the daemon ({@code {$daemon}}): a host that answered says what answered and that the
-     * time after it is when it was last seen ("Docker 27.1, seen 3 minutes ago").
-     */
-    public boolean namesDaemon() {
-        return this.namesDaemon;
     }
 
     /** @return the wording shown beside the dot, before its arguments */

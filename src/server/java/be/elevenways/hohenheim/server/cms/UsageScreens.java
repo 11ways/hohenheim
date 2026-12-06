@@ -21,6 +21,7 @@ import be.elevenways.plumage.chart.ChartSeries;
 import be.elevenways.plumage.chart.ChartType;
 import be.elevenways.plumage.chart.ChartValueKind;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.i18n.wording.ByteShare;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.value.Percent;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
@@ -56,10 +57,10 @@ import java.util.Set;
  * The one builder of what a server or an app is doing ({@link UsageView}, board FO158): the span its address asks,
  * read through the operation its tool also runs (UsageReads), and the figures now as last read.
  *
- * AIDEV-NOTE: a server's processor and memory graphs are stacked per app: the server itself as what its own level
- * holds beyond the apps' sum (never below zero), then each app in the order it used most over the span, in the colour
- * its identity always paints with (ColorHue.forIdentity of its source key); pl-chart folds the apps past what it tells
- * apart into one Other. A bar is its step's
+ * AIDEV-NOTE: a server's processor and memory graphs are stacked per app: each app in the order it used most over the
+ * span, in the colour its identity always paints with (ColorHue.forIdentity of its source key), then the server itself
+ * on top as what its own level holds beyond the apps' sum (never below zero); pl-chart folds the apps past what it
+ * tells apart into one Other. A bar is its step's
  * average; the processor's highest moment is the span's highest single reading, a link to its step one finer. A
  * server's figures now are its stored reading while it is younger than UsageReads.LAST_READ: an older one is no
  * reading now, and the element then waits for its live link. A bar's step opens one finer through pl-chart's
@@ -124,8 +125,8 @@ final class UsageScreens {
         if (usage != null) {
             if (usage.swapTotalBytes() > 0) {
                 memoryFacts.add(new UsageView.Fact("swap", HohenheimMicrocopy.USAGE.of("swap"),
-                    HohenheimMicrocopy.USAGE.of("swap_used").withArg("used", usage.swapUsedBytes())
-                        .withArg("total", usage.swapTotalBytes()), null,
+                    HohenheimMicrocopy.USAGE.of("swap_used")
+                        .withArg("share", new ByteShare(usage.swapUsedBytes(), usage.swapTotalBytes())), null,
                     usage.swapUsedBytes() * 2 >= usage.swapTotalBytes()));
             }
             memoryNote = HohenheimMicrocopy.USAGE.of("cache_in_free").withArg("cache", usage.cacheBytes());
@@ -135,7 +136,8 @@ final class UsageScreens {
             processor, memory,
             network(read, opens), processorFacts, memoryFacts, memoryNote,
             HohenheimMicrocopy.USAGE.of("disks_lead").withArg("span", asked.window().storageKey()),
-            disks(server, usage, read), DiskFill.HIGH.fromPercent(), DiskFill.CRITICAL.fromPercent());
+            disks(server, usage, read), DiskFill.HIGH.fromPercent(), DiskFill.CRITICAL.fromPercent(),
+            !UsageTrouble.of(server, UsageTrouble.Rule.MEMORY).isEmpty());
     }
 
     /**
@@ -200,7 +202,7 @@ final class UsageScreens {
             // tell it apart, so a VM reads fuller than a container doing the same work.
             vm ? HohenheimMicrocopy.USAGE.of("vm_cache_counted") : held ? HohenheimMicrocopy.USAGE.of("kept_there")
                 : null,
-            null, List.of(), DiskFill.HIGH.fromPercent(), DiskFill.CRITICAL.fromPercent());
+            null, List.of(), DiskFill.HIGH.fromPercent(), DiskFill.CRITICAL.fromPercent(), false);
     }
 
     /** @return the running since words of a server read lately, null for one not read lately or never booted-read */
@@ -240,12 +242,12 @@ final class UsageScreens {
     }
 
     /**
-     * A server's level stacked per app, the server itself beyond their sum first, then every app in {@code ranked}
-     * order and the rest after them.
+     * A server's level stacked per app, every app in {@code ranked} order and the rest after them, then the server
+     * itself beyond their sum on top.
      *
-     * AIDEV-NOTE: the server itself leads so pl-chart's own fold (PlumageChart.series: the first MARKS kept, the
-     * tail as one Other) never folds it into the apps; the apps past what a chart tells apart are pl-chart's to fold,
-     * never this screen's (plumage-components: never cut or fold series in a consumer).
+     * AIDEV-NOTE: the server itself is pinned (ChartSeries.asPinned), so pl-chart's own fold never folds it into the
+     * apps however many there are; the apps past what a chart tells apart are pl-chart's to fold, never this screen's
+     * (plumage-components: never cut or fold series in a consumer).
      *
      * @param scale what one unit of the level is in the graph's values (a core as a percentage of all, a byte as one)
      */
@@ -291,9 +293,9 @@ final class UsageScreens {
                 : Math.max(0, bucket.value() * scale - apps[i])));
         }
         ChartSeries drawn = new ChartSeries(ITSELF, HohenheimMicrocopy.USAGE.of("itself").withArg("name", serverName),
-            itself);
+            itself).asPinned();
         drawn.setColorSet(BadgeVariant.OUTLINE.token());
-        series.addFirst(drawn);
+        series.add(drawn);
         return series;
     }
 
@@ -464,7 +466,7 @@ final class UsageScreens {
     private static UsageView.@NonNull Disk disk(@NonNull String key, @NonNull Microcopy name, long used, long size,
                                                 @Nullable Long grew) {
         return new UsageView.Disk(key, name, HohenheimMicrocopy.USAGE.of("disk_shown")
-            .withArg("used", used).withArg("size", size),
+            .withArg("share", new ByteShare(used, size)),
             DiskFill.meterPercent(used, size),
             grew == null ? null : grew == 0 ? HohenheimMicrocopy.USAGE.of("disk_no_change")
                 : HohenheimMicrocopy.USAGE.of(grew > 0 ? "disk_grew" : "disk_shrank").withArg("bytes", Math.abs(grew)),

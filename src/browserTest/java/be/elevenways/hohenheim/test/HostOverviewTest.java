@@ -316,11 +316,11 @@ class HostOverviewTest extends HohenheimTestBase {
         assertThat(fresh.body()).as("step 2: no empty table under it").doesNotContain("data-hh-app-processor");
     }
 
-    /** @return the words beside a server page's Apps heading */
+    /** @return the words under a server page's Apps heading */
     private static String reservedLineOf(String page) {
-        Matcher line = Pattern.compile("data-hh-apps-reserved[^>]*>(.*?)</pl-card-description>", Pattern.DOTALL)
+        Matcher line = Pattern.compile("data-hh-apps-reserved[^>]*>(.*?)</pl-section-header-lead>", Pattern.DOTALL)
             .matcher(page);
-        assertThat(line.find()).as("the page draws the line beside its Apps heading").isTrue();
+        assertThat(line.find()).as("the page draws the line under its Apps heading").isTrue();
         return line.group(1).replaceAll("<[^>]*>", "").trim();
     }
 
@@ -430,7 +430,7 @@ class HostOverviewTest extends HohenheimTestBase {
             navigateToApp("/admin/hosts/" + hostId + "/page/overview");
             Locator card = page.locator(".hh-drives");
             card.waitFor();
-            assertThat(card.locator("pl-card-description").textContent().trim()).as("step 2: health said once")
+            assertThat(card.locator("pl-section-header-lead").textContent().trim()).as("step 2: health said once")
                 .isEqualTo("All healthy but one");
             Locator lines = card.locator("pl-table-body pl-table-row:not([data-detail])");
             assertThat(lines.count()).as("step 2: one line per drive").isEqualTo(2);

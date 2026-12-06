@@ -73,11 +73,26 @@ class HostAdminTest extends HohenheimTestBase {
             .as("step 4: with the structured state cell in its header").isEqualTo(1);
         assertThat(page.locator("[data-hh-server-usage] [data-hh-usage-card]").count())
             .as("step 4: and the part saying its processor, memory, network and disks").isEqualTo(4);
+
+        // 5. On a phone the span and its Previous and Next hold one row, the span's words wrapping beside the buttons
+        //    (board FO158 screen 4), never the buttons dropping under it.
+        page.setViewportSize(390, 844);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> row = (Map<String, Object>) page.evaluate("() => {"
+            + " const usage = document.querySelector('[data-hh-server-usage]');"
+            + " const span = usage.querySelector('[data-hh-traffic-span]').getBoundingClientRect();"
+            + " const previous = usage.querySelector('[data-hh-traffic-previous]').getBoundingClientRect();"
+            + " return {overlap: previous.top < span.bottom && previous.bottom > span.top,"
+            + "   beside: previous.left >= span.right}; }");
+        assertThat(row).as("step 5: Previous shares the span's row, to its right")
+            .containsEntry("overlap", true).containsEntry("beside", true);
+        page.setViewportSize(1280, 900);
     }
 
     /**
-     * The Hosts list's status line under a host's name reads as one run: "Docker 29.7.1, seen 2 hours ago" wraps as
-     * text in its cell, the time following the words, never standing as a column of its own beside them.
+     * The Hosts list's status line under a host's name reads as one run: "seen 2 hours ago" stays text in its cell, the
+     * time following the words, never standing as a column of its own beside them; it names no runtime (board FO158
+     * screen 5), the daemon and its version being the server page's facts.
      */
     @Test
     void theHostStatusLineIsOneRunOfWordsAndTime() {
@@ -97,8 +112,8 @@ class HostAdminTest extends HohenheimTestBase {
             // 2. The time follows the words in the same run: it starts on or below the words' last line.
             @SuppressWarnings("unchecked")
             Map<String, Object> line = (Map<String, Object>) page.evaluate("() => {"
-                + " const cell = [...document.querySelectorAll('.hh-host-state')]"
-                + "   .find(c => c.textContent.includes('29.7.1'));"
+                + " const cell = [...document.querySelectorAll('pl-table-row')]"
+                + "   .find(r => r.textContent.includes('status-line-host')).querySelector('.hh-host-state');"
                 + " const time = cell.querySelector('pl-relative-time');"
                 + " const words = document.createRange();"
                 + " words.setStart(cell, 0); words.setEndBefore(time);"
@@ -106,8 +121,8 @@ class HostAdminTest extends HohenheimTestBase {
                 + " const last = rects[rects.length - 1];"
                 + " return {text: cell.textContent.replace(/\\s+/g, ' ').trim(),"
                 + "   lastWordsTop: last.top, timeTop: time.getClientRects()[0].top}; }");
-            assertThat((String) line.get("text")).as("step 2: the line names the daemon and when it was seen")
-                .contains("Docker 29.7.1").contains("ago");
+            assertThat((String) line.get("text")).as("step 2: the line says when it was seen, no runtime")
+                .contains("seen").contains("ago").doesNotContain("Docker").doesNotContain("29.7.1");
             assertThat(((Number) line.get("timeTop")).doubleValue())
                 .as("step 2: the time follows the words' last line, not a column beside them")
                 .isGreaterThanOrEqualTo(((Number) line.get("lastWordsTop")).doubleValue() - 1);

@@ -16,6 +16,8 @@ import be.elevenways.hohenheim.test.TrafficFixtures;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.traffic.UsageView;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
+import be.elevenways.protoblast.common.i18n.wording.ByteBase;
+import be.elevenways.protoblast.common.i18n.wording.ByteShare;
 import be.elevenways.protoblast.common.i18n.wording.Reader;
 import be.elevenways.protoblast.common.i18n.wording.Wording;
 import be.elevenways.protoblast.common.time.Now;
@@ -99,7 +101,7 @@ class ServerPageJourneyTest extends HohenheimHttpTestBase {
                 .as("step 1: and the Disks card has no disk").contains("data-hh-usage-empty=\"disks\"")
                 .as("step 1: no running since without a reading").doesNotContain("running since")
                 .as("step 1: the memory is no fact row").doesNotContain("data-fact=\"mem_total\"");
-            assertThat(texts(empty, "data-hh-apps-reserved[^>]*>(.*?)</pl-card-description>")).singleElement()
+            assertThat(texts(empty, "data-hh-apps-reserved[^>]*>(.*?)</pl-section-header-lead>")).singleElement()
                 .as("step 1: no apps yet, beside the Apps heading, nothing about reserved memory")
                 .isEqualTo("This server runs no apps yet.");
 
@@ -123,8 +125,11 @@ class ServerPageJourneyTest extends HohenheimHttpTestBase {
 
             // 2a. The header says since when it runs; the figures now are the last minute's: one core of four busy,
             //     memory in use of its total, and its bytes a second in and out.
-            assertThat(busyPage).as("step 2a: running since its boot, a day ago").contains("running since ")
-                .contains(", 1 day");
+            assertThat(busyPage).as("step 2a: running since its boot, a day ago, its day in digits day first (board"
+                + " FO158 screen 2)").containsPattern("running since \\d{2}/\\d{2}/\\d{4}, 1 day");
+            assertThat(texts(busyPage, "data-hh-traffic-span[^>]*>(.*?)</span>")).as("step 2a: the span in digits")
+                .singleElement().asString()
+                .matches("\\d{2}/\\d{2}/\\d{4} \\d{2}:\\d{2} to \\d{2}/\\d{2}/\\d{4} \\d{2}:\\d{2}");
             assertThat(nowText(busyPage, "processor")).as("step 2a: one core of four").isEqualTo("25%");
             assertThat(busyPage).as("step 2a: of its cores").contains("of 4 cores");
             assertThat(nowText(busyPage, "memory")).as("step 2a: memory in use").isEqualTo(size(usage.usedBytes()));
@@ -139,23 +144,32 @@ class ServerPageJourneyTest extends HohenheimHttpTestBase {
             assertThat(factText(busyPage, "waiting_disk")).as("step 2b: waiting for a disk, of the last minute")
                 .contains("Waiting for a disk").contains("7% of the last minute");
             assertThat(factText(busyPage, "swap")).as("step 2b: swap in use")
-                .contains(size(usage.swapUsedBytes()) + " of " + size(usage.swapTotalBytes()));
+                .contains(share(usage.swapUsedBytes(), usage.swapTotalBytes()));
             assertThat(busyPage).as("step 2b: free includes the disk cache")
                 .contains("Free includes " + size(usage.cacheBytes()) + " of disk cache.");
 
-            // 2c. The graphs draw the span: the processor's stacks each app by its name beside the server itself.
+            // 2c. The graphs draw the span: the processor's stacks each app by its name, the server itself last, on top
+            //     of them (board FO158 screen 2).
             String processorGraph = between(busyPage, "data-hh-usage-graph=\"processor\"", "</pl-chart>");
             assertThat(processorGraph).as("step 2c: each app by name, and the server itself")
                 .contains("page-busy-" + tag).contains("page-big-" + tag).contains("page-" + tag + " itself");
+            assertThat(processorGraph.lastIndexOf("page-" + tag + " itself"))
+                .as("step 2c: the server itself drawn after every app, so it stacks on top")
+                .isGreaterThan(processorGraph.lastIndexOf("page-busy-" + tag))
+                .isGreaterThan(processorGraph.lastIndexOf("page-big-" + tag));
             assertThat(busyPage).as("step 2c: memory and network draw too")
                 .contains("data-hh-usage-graph=\"memory\"").contains("data-hh-usage-graph=\"network\"");
 
             // 2d. Its disks, each how full now: the root named System, another by its mount.
             assertThat(texts(busyPage, "data-hh-usage-disk=\"/\"[^>]*>(.*?)</pl-usage-bar>")).singleElement()
-                .asString().contains("System").contains(size(40_000_000_000L) + " of " + size(100_000_000_000L));
+                .asString().contains("System").contains(share(40_000_000_000L, 100_000_000_000L));
             assertThat(busyPage).as("step 2d: the second filesystem").contains("data-hh-usage-disk=\"/srv/my data\"");
 
-            // 2e. The Apps list: what each uses now beside what it reserved, its last minute of the server's cores.
+            // 2e. The Apps list: each app by its kind, then what each uses now beside what it reserved, its last
+            //     minute of the server's cores.
+            assertThat(texts(busyPage, "data-hh-app-kind[^>]*>(.*?)</pl-table-cell>"))
+                .as("step 2e: each by its kind, as the board's Kind column").containsExactly("Application",
+                    "Application");
             assertThat(texts(busyPage, "data-hh-app-processor[^>]*>(.*?)</pl-table-cell>"))
                 .as("step 2e: processor of the server's four cores").containsExactlyInAnyOrder("25%", "13%");
             assertThat(texts(busyPage, "data-hh-app-memory[^>]*>(.*?)</pl-table-cell>"))
@@ -352,6 +366,12 @@ class ServerPageJourneyTest extends HohenheimHttpTestBase {
 
     private static String size(long bytes) {
         return Wording.bytes(Reader.of(EN, Zenit.getMessageResolver()), bytes, Zenit.getMessageResolver());
+    }
+
+    /** @return a part of a size beside its whole, worded in English in the whole's unit */
+    private static String share(long part, long whole) {
+        return Wording.bytes(Reader.of(EN, Zenit.getMessageResolver()), new ByteShare(part, whole), ByteBase.BINARY,
+            Zenit.getMessageResolver());
     }
 
     /** @return the text of every first group of the pattern in the markup, tags and edge whitespace dropped */

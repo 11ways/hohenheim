@@ -8,23 +8,21 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
- * Structured host-list status cell: a typed state, the daemon label and the last-contact
- * instant -- rendered by {@code hohenheim:cms/cell/host-status} as a status dot plus a
- * live relative time, never a fully-resolved sentence.
+ * Structured host-list status cell: a typed state and the last-contact instant -- rendered by
+ * {@code hohenheim:cms/cell/host-status} as a status dot plus a live relative time ("seen 3 minutes ago", board FO158
+ * screen 5), never a fully-resolved sentence; the daemon and its version are the server page's facts.
  *
  * AIDEV-NOTE: QUARANTINED wins over everything and reads its OWN column, because the
  * transient error kind is overwritten by any later probe (the M078 lesson: a security
  * state a later success hides is worse than no state).
  *
  * @param state       the typed verdict; see {@link HostState} for why it is not a String
- * @param daemon      "Docker 27.1.1" / "Incus 7.3" -- the daemon plus its stored version
  * @param error       the failure class in words when {@code state} is {@link HostState#ERROR}
  * @param lastSeenIso last daemon contact, null when never reached; its relative time is worded by the render
  */
 @HawkeyeClass
 public record HostStatusCell(
     @NonNull HostState state,
-    String daemon,
     @Nullable Microcopy error,
     @Nullable String lastSeenIso
 ) {
@@ -53,7 +51,7 @@ public record HostStatusCell(
     }
 
     /**
-     * The state's wording, with the failure class or the daemon already bound.
+     * The state's wording, with the failure class already bound.
      *
      * @return the words beside the dot, before the last-contact time
      */
@@ -65,7 +63,6 @@ public record HostStatusCell(
                 ? HohenheimMicrocopy.SERVER.of("state_error_seen") : wording;
             return failed.withArg("kind", this.error != null ? this.error : Microcopy.literal(""));
         }
-        return this.state.namesDaemon() ? wording.withArg("daemon", this.daemon != null ? this.daemon : "")
-            : wording;
+        return wording;
     }
 }

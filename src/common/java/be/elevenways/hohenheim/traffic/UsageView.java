@@ -35,6 +35,8 @@ import java.util.Map;
  * @param disks           a server's filesystems that matter, none for an app
  * @param diskWarningAt   the percentage a disk's meter warns from, the one disk judgement's (DiskFill)
  * @param diskDangerAt    the percentage it is an error from
+ * @param memoryShort     whether the memory is short now (a server's memory rule holds), its figure and Free then
+ *                        drawn in the warning tone
  * @author Jelle De Loecker
  * @since  0.1.0
  */
@@ -44,7 +46,7 @@ public record UsageView(@NonNull String subject, boolean server, boolean live, @
                         @NonNull Graph processor, @NonNull Graph memory, @NonNull Graph network,
                         @NonNull List<Fact> processorFacts, @NonNull List<Fact> memoryFacts,
                         @Nullable Microcopy memoryNote, @Nullable Microcopy disksLead, @NonNull List<Disk> disks,
-                        int diskWarningAt, int diskDangerAt) {
+                        int diskWarningAt, int diskDangerAt, boolean memoryShort) {
 
     /**
      * The figures now.

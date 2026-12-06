@@ -898,11 +898,13 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
                 .as("step 8: only an operator chooses").isTrue();
             HostPreflight.storeCheck(server(lambikId), PrivilegedHelperCheck.NAME,
                 PrivilegedHelperCheck.of(new PrivilegedHelper.Standing(16), "level-it"));
+            lambik.version = 16;
             McpHttpSession.Answer older = admin.call("server_set", Map.of("code", code, "screen", "nothing"));
             assertThat(older.text()).as("step 8: a helper 16").contains("This needs version 17 of the privileged"
                 + " helper of " + name + ".");
             HostPreflight.storeCheck(server(lambikId), PrivilegedHelperCheck.NAME,
                 PrivilegedHelperCheck.of(new PrivilegedHelper.Standing(17), "level-it"));
+            lambik.version = PrivilegedHelper.VERSION;
             lambik.display = false;
             ServerScreens.observe(server(lambikId));
             assertThat(admin.call("server_set", Map.of("code", code, "screen", "nothing")).text())
@@ -1009,6 +1011,8 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
         boolean written;
         boolean running;
         boolean helper15;
+        /** The version its helper says it is, as {@code helper-version} answers; 15 while {@link #helper15}. */
+        int version = PrivilegedHelper.VERSION;
         /** What its own screen shows, as its screen-show arm left it, and whether a display is connected. */
         String shows = "console";
         boolean display = true;
@@ -1052,6 +1056,12 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             this.aside.keySet().forEach(address -> this.drivers.put(address, "vfio-pci"));
         }
 
+        /** A machine with a privileged helper runs as no root: Hohenheim asks the helper which version it is. */
+        @Override
+        public boolean elevated() {
+            return false;
+        }
+
         @Override
         public Result runGiving(String script, String input, long timeoutSeconds) {
             this.given.add(input);
@@ -1077,6 +1087,13 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             }
             Matcher call = CALL.matcher(script);
             if (!call.find()) {
+                return new Result(0, "");
+            }
+            // The helper's questions are no arms: answered, never kept among its calls.
+            if ("helper-version".equals(call.group(1))) {
+                return new Result(0, (this.helper15 ? 15 : this.version) + " 1\n");
+            }
+            if ("helper-roots".equals(call.group(1))) {
                 return new Result(0, "");
             }
             if (this.helper15) {

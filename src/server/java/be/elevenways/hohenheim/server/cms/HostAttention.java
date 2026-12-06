@@ -171,7 +171,7 @@ public final class HostAttention {
                         .withArg("host", String.valueOf((Object) server.get(HostModel.NAME))),
                     HostPreflight.storedFinding(server, check),
                     CmsRoutes.open(ADMIN, HohenheimSlugs.HOSTS, id),
-                    HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_host"))
+                    openServer(server))
                     .about(AttentionSubject.host(id), null));
             });
         }
@@ -191,9 +191,9 @@ public final class HostAttention {
             }
             int id = server.get(HostModel.ID);
             ServerProgramCheck.neededNow(server, stored.missing()).forEach((program, uses) -> items.add(
-                programItem(program, uses, ServerPrograms.nameOf(server), CmsRoutes.open(ADMIN, HohenheimSlugs.HOSTS,
-                    id), HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_host")).about(AttentionSubject.host(id),
-                    null)));
+                programItem(program, uses, ServerPrograms.nameOf(server),
+                    CmsRoutes.open(ADMIN, HohenheimSlugs.HOSTS, id), openServer(server))
+                    .about(AttentionSubject.host(id), null)));
         }
         for (KeptRow kept : ClusterLists.rows(Models.get(HostModel.class), HostModel.MODEL_ID)) {
             ServerProgramCheck.Stored stored = kept.readable() ? ServerProgramCheck.storedOf(kept) : null;
@@ -312,7 +312,7 @@ public final class HostAttention {
                 HohenheimMicrocopy.ATTENTION_TITLE.of("host_disk").withArg("name", server.get(HostModel.NAME)),
                 reading.space().fillWords(),
                 CmsRoutes.open(ADMIN, HohenheimSlugs.HOSTS, id),
-                HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_host")));
+                openServer(server)));
         }
     }
 
@@ -352,7 +352,12 @@ public final class HostAttention {
         return item(finding.severity(), finding.rule().icon(), UsageTrouble.title(finding, server, names, now),
             UsageTrouble.detail(finding, now),
             CmsRoutes.open(ADMIN, HohenheimSlugs.HOSTS, (int) server.get(HostModel.ID)),
-            HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_host"));
+            openServer(server));
+    }
+
+    /** @return the action of a line that opens the server it is about, by its name */
+    private static @NonNull Microcopy openServer(@NonNull Row server) {
+        return HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_host").withArg("name", server.get(HostModel.NAME));
     }
 
     /** @return whether the server has a reading of now: its filesystems' judgement, kept when it missed its disks */
@@ -394,7 +399,7 @@ public final class HostAttention {
                         .withArg("name", server.get(HostModel.NAME)),
                     device.words(),
                     CmsRoutes.open(ADMIN, HohenheimSlugs.HOSTS, id),
-                    HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_host")));
+                    openServer(server)));
             }
         }
         for (DiskPools.Trouble trouble : DiskPools.troubled(servers)) {
@@ -404,7 +409,7 @@ public final class HostAttention {
                     .withArg("name", trouble.server().get(HostModel.NAME)),
                 trouble.words(),
                 CmsRoutes.open(ADMIN, HohenheimSlugs.HOSTS, (int) trouble.server().get(HostModel.ID)),
-                HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_host")));
+                openServer(trouble.server())));
         }
     }
 
@@ -454,7 +459,7 @@ public final class HostAttention {
                 HohenheimMicrocopy.ATTENTION_DETAIL.of("networks_left").withArg("free", free)
                     .withArg("setting", HohenheimSettings.Networks.ADDRESS_RANGE.getPath()),
                 CmsRoutes.open(ADMIN, HohenheimSlugs.HOSTS, id),
-                HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_host")));
+                openServer(server)));
         }
     }
 

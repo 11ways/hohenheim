@@ -23,6 +23,8 @@ import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.i18n.wording.ByteBase;
+import be.elevenways.protoblast.common.i18n.wording.ByteShare;
 import be.elevenways.protoblast.common.i18n.wording.Reader;
 import be.elevenways.protoblast.common.i18n.wording.Wording;
 import be.elevenways.protoblast.common.time.Now;
@@ -132,7 +134,7 @@ class HostsPageJourneyTest extends HohenheimHttpTestBase {
                 .as("step 4b: the heartbeat's 90.6 of 100 GiB, rounded down, retinting at 85 and 95")
                 .containsExactly(true, 90, 85, 95);
             assertThat(say(disk.text())).as("step 4b: in words")
-                .isEqualTo("Disk, " + size(used) + " of " + size(100 * gib));
+                .isEqualTo("Disk, " + share(used, 100 * gib));
             Row reading = server(cordoned);
             HostReadings.record(reading, new HostReadings.Usage(0.92, 4, null, null, null, 16 * gib, 8 * gib, 8 * gib,
                 0, 0, 0, null, null, null, null, null, null, List.of(new HostReadings.Filesystem("/", 100 * gib,
@@ -144,10 +146,10 @@ class HostsPageJourneyTest extends HohenheimHttpTestBase {
             assertThat(say(processor.text())).as("step 4b: in words").isEqualTo("23% of 4 cores");
             UsageCell memory = Objects.requireNonNull(HostParts.memoryInUseCellOf(server(cordoned)));
             assertThat(List.of(memory.percent(), say(memory.text()))).as("step 4b: memory in use of its total")
-                .containsExactly(50, size(8 * gib) + " of " + size(16 * gib));
+                .containsExactly(50, share(8 * gib, 16 * gib));
             UsageCell fullest = Objects.requireNonNull(HostParts.fullestDiskCellOf(server(cordoned), Map.of()));
             assertThat(List.of(fullest.percent(), say(fullest.text()))).as("step 4b: the fullest named by mount")
-                .containsExactly(90, "/srv/data, " + size(180 * gib) + " of " + size(200 * gib));
+                .containsExactly(90, "/srv/data, " + share(180 * gib, 200 * gib));
             Row unread = server(waiting);
             assertThat(List.of(HostParts.processorCellOf(unread), HostParts.memoryInUseCellOf(unread),
                     HostParts.fullestDiskCellOf(unread, Map.of())))
@@ -188,7 +190,7 @@ class HostsPageJourneyTest extends HohenheimHttpTestBase {
                 .containsExactly(String.valueOf(disk.percent()));
             assertThat(texts(hostPage, "data-hh-usage-disk=\"disk\"[^>]*>(.*?)</pl-usage-bar>"))
                 .as("step 4b: named and in the list's words").singleElement()
-                .satisfies(row -> assertThat(row).contains("Disk").contains(size(used) + " of " + size(100 * gib)));
+                .satisfies(row -> assertThat(row).contains("Disk").contains(share(used, 100 * gib)));
             assertThat(adminGet("/admin/" + HohenheimSlugs.HOSTS + "/" + waiting + "/page/overview").body())
                 .as("step 4b: a never-measured host's page has its Disks card say it has no reading instead of"
                     + " drawing an empty bar").contains("data-hh-usage-empty=\"disks\"");
@@ -207,14 +209,18 @@ class HostsPageJourneyTest extends HohenheimHttpTestBase {
             assertThat(list.body()).as("step 5: the admission in words")
                 .contains("Takes new apps", "Takes no new apps", "Waiting for its checks")
                 .as("step 5: why the waiting host waits").contains("1 required check failed: Firewall control")
-                .as("step 5: the verb is Add").contains("Add host").doesNotContain("New host")
+                .as("step 5: the verb is Add a server (board FO158 screen 5)").contains("Add a server")
+                .doesNotContain("New host").doesNotContain("Add host")
                 .as("step 5: the lead says what hosts are").contains("The machines your apps run on.")
                 .as("step 5: never a check's code").doesNotContain("failed: nftables")
-                .as("step 5: what each host runs").contains("1 app, 0 databases").contains("Nothing yet")
+                .as("step 5: what each host runs, in its own Runs column, a count of none unsaid")
+                .contains("data-column=\"runs\"").contains("1 app").doesNotContain("0 databases")
+                .contains("Nothing yet")
+                .as("step 5: who may run here under what it takes").contains("Shared containers")
                 .as("step 5: the attention band above the list").contains(PREFIX + "waiting cannot run apps yet")
                 .as("step 5: the figures' columns and bars").contains("Processor", "Fullest disk", "hh-usage")
                 .as("step 5: what each server is doing in words").contains("23% of 4 cores", "No reading",
-                    "/srv/data, " + size(180 * 1024L * 1024 * 1024) + " of " + size(200 * 1024L * 1024 * 1024));
+                    "/srv/data, " + share(180 * 1024L * 1024 * 1024, 200 * 1024L * 1024 * 1024));
 
             // 6. A host the last probe could not reach says why in words, and when it last answered; the host page
             //    names its checks and their verdicts in words too.
@@ -398,7 +404,8 @@ class HostsPageJourneyTest extends HohenheimHttpTestBase {
             assertThat(page).as("step 6: the accepted risk names who accepted it").contains("Accepted by ")
                 .doesNotContain("(warning v");
             assertThat(say(HostParts.statusCellOf(server(stale)).stateText()))
-                .as("step 6: the daemon line says the time after it is when it was seen").isEqualTo("Incus, seen");
+                .as("step 6: the line under its name says the time after it is when it was seen, no runtime (board"
+                    + " FO158 screen 5)").isEqualTo("seen");
         } finally {
             for (Runnable step : cleanup) {
                 step.run();
@@ -445,9 +452,10 @@ class HostsPageJourneyTest extends HohenheimHttpTestBase {
         }
     }
 
-    /** @return a byte count worded as an English size */
-    private static String size(long bytes) {
-        return Wording.bytes(Reader.of(EN, Zenit.getMessageResolver()), bytes, Zenit.getMessageResolver());
+    /** @return a part of a size beside its whole, worded in English in the whole's unit */
+    private static String share(long part, long whole) {
+        return Wording.bytes(Reader.of(EN, Zenit.getMessageResolver()), new ByteShare(part, whole), ByteBase.BINARY,
+            Zenit.getMessageResolver());
     }
 
     /** @return the text of every first group of the pattern in the markup, tags and edge whitespace dropped */

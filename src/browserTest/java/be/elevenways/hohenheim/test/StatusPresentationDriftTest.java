@@ -134,11 +134,10 @@ class StatusPresentationDriftTest {
             .filter(state -> state.dot() == StatusDotStatus.ONLINE).toList();
         assertThat(online).as("step 2: only OK looks healthy").containsExactly(HostState.OK);
 
-        // 3. Every state says something; OK's words name the daemon that answered ("Docker 27.1, seen ...").
+        // 3. Every state says something.
         for (HostState state : HostState.values()) {
             assertThat(state.wording()).as("step 3: %s carries wording", state).isNotNull();
         }
-        assertThat(HostState.OK.namesDaemon()).as("step 3: OK names the daemon that answered").isTrue();
     }
 
     @Test

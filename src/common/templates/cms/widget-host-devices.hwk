@@ -33,28 +33,26 @@
 {% /snippet %}
 
 {% if data %}
-<pl-card class="widget hh-overview-card hh-devices">
-    <pl-card-header>
-        <pl-card-title>{{ t("devices_heading", scope: "server_overview") }}</pl-card-title>
-        <pl-card-description>{{ data.lead }}</pl-card-description>
-    </pl-card-header>
-    <pl-card-content>
-        {% if data.apart %}<p id="devices-cannot-apart">{{ data.apart }}</p>{% /if %}
-        <pl-table>
-            {% render head() %}
-            {% each data.devices as device %}{% render deviceRow(device) %}{% /each %}
-        </pl-table>
-        {% if data.parts %}
-        <pl-collapsible data-device-parts="1">
-            <p class="text-muted">{{ data.partsLead }} <pl-collapsible-trigger variant="ghost">{{ data.partsShow }}</pl-collapsible-trigger></p>
-            <pl-collapsible-content>
-                <pl-table>
-                    {% render head() %}
-                    {% each data.parts as device %}{% render deviceRow(device) %}{% /each %}
-                </pl-table>
-            </pl-collapsible-content>
-        </pl-collapsible>
-        {% /if %}
-    </pl-card-content>
-</pl-card>
+<section class="widget hh-overview-card hh-devices">
+    <pl-section-header>
+        <h2>{{ t("devices_heading", scope: "server_overview") }}</h2>
+        <pl-section-header-lead>{{ data.lead }}</pl-section-header-lead>
+    </pl-section-header>
+    {% if data.apart %}<p id="devices-cannot-apart">{{ data.apart }}</p>{% /if %}
+    <pl-table variant="card">
+        {% render head() %}
+        {% each data.devices as device %}{% render deviceRow(device) %}{% /each %}
+    </pl-table>
+    {% if data.parts %}
+    <pl-collapsible data-device-parts="1">
+        <p class="text-muted">{{ data.partsLead }} <pl-collapsible-trigger variant="ghost">{{ data.partsShow }}</pl-collapsible-trigger></p>
+        <pl-collapsible-content>
+            <pl-table variant="card">
+                {% render head() %}
+                {% each data.parts as device %}{% render deviceRow(device) %}{% /each %}
+            </pl-table>
+        </pl-collapsible-content>
+    </pl-collapsible>
+    {% /if %}
+</section>
 {% /if %}

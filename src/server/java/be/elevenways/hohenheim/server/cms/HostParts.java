@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.server.host.HostDrives;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.HohenheimSources;
+import be.elevenways.protoblast.common.i18n.wording.ByteShare;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
@@ -342,11 +343,12 @@ public final class HostParts {
      */
     static TableSpec<Row> tableSpec() {
         return TableSpec.<Row>builder()
-            // The daemon and when it was last seen sit under the name, as a card line does.
+            // When it was last seen sits under the name, as a card line does.
             .column(ColumnSpec.fromField(HostModel.NAME).filterable().subtext("host_status").build())
             .column(ColumnSpec.fromField(HostModel.PUBLIC_IPV4).hidden().build())
+            // Who may run here sits under what it takes, the one verdict it bounds; the board's sixth column is Runs.
             .column(ColumnSpec.virtual(STATE_COLUMN, HohenheimMicrocopy.HOST_LIST.of("state_column"))
-                .renderer(HohenheimTemplateIds.CELL_STATE_LINE).build())
+                .renderer(HohenheimTemplateIds.CELL_STATE_LINE).subtext(HostModel.POSTURE.getName()).build())
             .column(ColumnSpec.virtual("host_status", HohenheimMicrocopy.SERVER.of("host_status"))
                 .renderer(HohenheimTemplateIds.CELL_HOST_STATUS).hidden().build())
             .column(ColumnSpec.virtual(PROCESSOR_COLUMN, HohenheimMicrocopy.HOST_LIST.of("processor_column"))
@@ -355,10 +357,8 @@ public final class HostParts {
                 .renderer(HohenheimTemplateIds.CELL_USAGE).build())
             .column(ColumnSpec.virtual(DISK_COLUMN, HohenheimMicrocopy.HOST_LIST.of("fullest_disk_column"))
                 .renderer(HohenheimTemplateIds.CELL_USAGE).build())
-            // What it runs sits under who may run here, as a card ends; a sixth column pushed the table
-            // under the pinned row actions at 1440px.
-            .column(ColumnSpec.fromField(HostModel.POSTURE).filterable().subtext(RUNS_COLUMN).build())
-            .column(ColumnSpec.virtual(RUNS_COLUMN, HohenheimMicrocopy.HOST_LIST.of("runs_column")).hidden().build())
+            .column(ColumnSpec.virtual(RUNS_COLUMN, HohenheimMicrocopy.HOST_LIST.of("runs_column")).build())
+            .column(ColumnSpec.fromField(HostModel.POSTURE).filterable().hidden().build())
             .column(ColumnSpec.fromField(HostModel.RUNTIME).filterable().hidden().build())
             .column(ColumnSpec.fromField(HostModel.SSH_TARGET).filterable().copyable().hidden().build())
             .column(ColumnSpec.fromField(HostModel.ADMISSION).filterable().hidden().build())
@@ -424,8 +424,8 @@ public final class HostParts {
             return noReading();
         }
         return metered(UsageData.percentOf(usage.usedBytes(), usage.totalBytes()),
-            HohenheimMicrocopy.HOST_LIST.of("memory_in_use").withArg("used", usage.usedBytes())
-                .withArg("total", usage.totalBytes()));
+            HohenheimMicrocopy.HOST_LIST.of("memory_in_use")
+                .withArg("share", new ByteShare(usage.usedBytes(), usage.totalBytes())));
     }
 
     /**
@@ -441,7 +441,7 @@ public final class HostParts {
                 HohenheimMicrocopy.HOST_LIST.of("fullest_disk")
                     .withArg("disk", UsageTrouble.diskName(UsageTrouble.diskNames(areas.getOrDefault(
                         (Integer) server.get(HostModel.ID), List.of())), fullest.mount()))
-                    .withArg("used", fullest.usedBytes()).withArg("size", fullest.sizeBytes()));
+                    .withArg("share", new ByteShare(fullest.usedBytes(), fullest.sizeBytes())));
         }
         HostDisk.Reading reading = HostReadings.measurable(server) ? null : HostDisk.storedOf(server);
         if (reading == null || !reading.fresh() || statusCellOf(server).state().unanswering()) {
@@ -451,7 +451,7 @@ public final class HostParts {
         return metered(DiskFill.meterPercent(space.usedBytes(), space.totalBytes()),
             HohenheimMicrocopy.HOST_LIST.of("fullest_disk")
                 .withArg("disk", HohenheimMicrocopy.SERVER_OVERVIEW.of("disk_capacity"))
-                .withArg("used", space.usedBytes()).withArg("size", space.totalBytes()));
+                .withArg("share", new ByteShare(space.usedBytes(), space.totalBytes())));
     }
 
     /** @return the cell of a figure without a reading of now: words, no meter */
@@ -527,15 +527,16 @@ public final class HostParts {
             HohenheimMicrocopy.HOST_LIST.of("host_option_disk").withArg("disk", diskUsedText(space))));
     }
 
-    /** How many apps and managed databases the host runs, counted once per rendered list. */
+    /** How many apps and managed databases the host runs, a count of none left unsaid, counted once per list. */
     private static @NonNull String runsCellOf(@NonNull Row server, @NonNull PanelRequest request) {
         Conduit conduit = request.conduit();
         Map<Integer, int[]> counts = conduit.memo(RUNS_COUNTS, HostParts::runsCounts);
         int[] runs = counts.getOrDefault(server.get(HostModel.ID), new int[2]);
+        Microcopy apps = HohenheimMicrocopy.HOST_LIST.of("apps_count").withArg("count", runs[0]);
+        Microcopy databases = HohenheimMicrocopy.HOST_LIST.of("databases_count").withArg("count", runs[1]);
         Microcopy text = runs[0] == 0 && runs[1] == 0 ? HohenheimMicrocopy.HOST_LIST.of("runs_nothing")
-            : HohenheimMicrocopy.HOST_LIST.of("runs_count")
-                .withArg("apps", HohenheimMicrocopy.HOST_LIST.of("apps_count").withArg("count", runs[0]))
-                .withArg("databases", HohenheimMicrocopy.HOST_LIST.of("databases_count").withArg("count", runs[1]));
+            : runs[1] == 0 ? apps : runs[0] == 0 ? databases
+            : HohenheimMicrocopy.HOST_LIST.of("runs_count").withArg("apps", apps).withArg("databases", databases);
         return text.asString(conduit);
     }
 
@@ -565,25 +566,17 @@ public final class HostParts {
     static @NonNull HostStatusCell statusCellOf(@NonNull Row row) {
         Instant seen = row.get(HostModel.LAST_SEEN_AT);
         String iso = seen == null ? null : seen.toString();
-        String daemon = HostModel.isIncus(row) ? "Incus" : "Docker";
-        Object capabilities = row.get(HostModel.CAPABILITIES);
-        String versionKey = HostModel.isIncus(row) ? "incus_version" : "docker_version";
-        if (capabilities instanceof Map<?, ?> values && values.get(versionKey) instanceof String version
-                && !version.isBlank()) {
-            daemon += " " + version;
-        }
-        if (row.get(HostModel.QUARANTINED_AT) != null) return new HostStatusCell(HostState.QUARANTINED, daemon, null,
-            iso);
+        if (row.get(HostModel.QUARANTINED_AT) != null) return new HostStatusCell(HostState.QUARANTINED, null, iso);
         String error = row.get(HostModel.LAST_ERROR_KIND);
         if (error != null && !error.isBlank()) {
-            return new HostStatusCell(HostState.ERROR, daemon, HostProbe.FailureKind.labelOf(error), iso);
+            return new HostStatusCell(HostState.ERROR, HostProbe.FailureKind.labelOf(error), iso);
         }
-        if (seen == null) return new HostStatusCell(HostState.NEVER_PROBED, daemon, null, null);
+        if (seen == null) return new HostStatusCell(HostState.NEVER_PROBED, null, null);
         try {
             HostAdmission.requireRecentContact(row);
-            return new HostStatusCell(HostState.OK, daemon, null, iso);
+            return new HostStatusCell(HostState.OK, null, iso);
         } catch (Violations lapsed) {
-            return new HostStatusCell(HostState.SILENT, daemon, null, iso);
+            return new HostStatusCell(HostState.SILENT, null, iso);
         }
     }
 }

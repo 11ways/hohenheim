@@ -482,7 +482,7 @@ final class AppDirectory {
     }
 
     /** @return a workload's kind in the words its record's kind field declares, its stored key when it declares none */
-    private static @NonNull Microcopy kindOf(@NonNull Row instance) {
+    static @NonNull Microcopy kindOf(@NonNull Row instance) {
         String stored = String.valueOf((Object) instance.get(InstanceModel.KIND));
         EnumField.EnumValue value = InstanceModel.KIND.getValues().get(stored);
         return value == null ? Microcopy.literal(stored) : value.getLabel();

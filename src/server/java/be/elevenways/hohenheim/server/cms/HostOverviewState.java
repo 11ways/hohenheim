@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.protoblast.common.i18n.wording.ByteShare;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.hohenheim.AttentionSeverity;
 import be.elevenways.hohenheim.HohenheimSlugs;
@@ -210,7 +211,7 @@ public final class HostOverviewState {
         for (UsageTrouble.Finding finding : findings) {
             trouble.add(alert(finding.severity() == AttentionSeverity.ERROR ? AlertVariant.DESTRUCTIVE
                 : AlertVariant.WARNING, NoticeData.of(
-                UsageTrouble.title(finding, server, diskNames, judgedAt).resolve(locales, resolver),
+                UsageTrouble.titleOnItsPage(finding, server, diskNames, judgedAt).resolve(locales, resolver),
                 UsageTrouble.detail(finding, judgedAt).resolve(locales, resolver))));
         }
 
@@ -257,7 +258,6 @@ public final class HostOverviewState {
         if (!storage.isEmpty()) {
             state.add(FactListWidget.of(storage));
         }
-        bands.add(band(new WidgetTree(state)));
 
         // Its drives, each known by what it is: health said once beside the heading, a mark only where one is not fine
         // (board FO146 screen 1).
@@ -285,6 +285,9 @@ public final class HostOverviewState {
             bands.add(band(new WidgetTree(List.of(new WidgetInstance(HohenheimWidgets.HOST_NETWORKS.id(), Map.of())
                 .withData(networks)))));
         }
+        // Its quiet facts after its drives, devices and networks: the board (FO158 screen 1) has the Drives follow the
+        // Apps.
+        bands.add(band(new WidgetTree(state)));
 
         List<TrustLaneView> lanes = trustLanes(server);
         if (!lanes.isEmpty()) {
@@ -662,7 +665,7 @@ public final class HostOverviewState {
             UsageReads.AppNow last = used.get(ApplicationReleases.linkOwnerOf(instance));
             workloads.add(new WorkloadView(
                 String.valueOf((Object) instance.get(InstanceModel.NAME)),
-                WorkloadTier.INSTANCE,
+                WorkloadTier.INSTANCE, AppDirectory.kindOf(instance),
                 EnumBadgeState.ofNullable(InstanceModel.STATUS, instance.get(InstanceModel.STATUS)),
                 bookedBytes(instance.get(InstanceModel.CAPACITY_MB)),
                 // A release row is not served by the instance list; the route sends it to
@@ -673,7 +676,7 @@ public final class HostOverviewState {
                 .where(StackModel.HOST_ID.eq(serverId)).all()) {
             workloads.add(new WorkloadView(
                 String.valueOf((Object) stack.get(StackModel.NAME)),
-                WorkloadTier.STACK,
+                WorkloadTier.STACK, WorkloadTier.STACK.label(),
                 EnumBadgeState.ofNullable(StackModel.STATUS, stack.get(StackModel.STATUS)),
                 null,
                 CmsRoutes.detail(panel, HohenheimSlugs.STACKS, stack.get(StackModel.ID)), null, null));
@@ -685,7 +688,7 @@ public final class HostOverviewState {
             UsageReads.AppNow last = instance == null ? null : used.get(ApplicationReleases.linkOwnerOf(instance));
             workloads.add(new WorkloadView(
                 String.valueOf(names.apply(database)),
-                WorkloadTier.DATABASE,
+                WorkloadTier.DATABASE, WorkloadTier.DATABASE.label(),
                 // What it does, never the stored "active" (DatabaseVerdict, the page's databases judged together):
                 // the list and the attention band agree.
                 verdicts.apply(database).badge(),
@@ -700,7 +703,7 @@ public final class HostOverviewState {
             UsageReads.AppNow last = instance == null ? null : used.get(ApplicationReleases.linkOwnerOf(instance));
             workloads.add(new WorkloadView(
                 String.valueOf((Object) engine.get(DatabaseEngineModel.NAME)),
-                WorkloadTier.DATABASE_ENGINE,
+                WorkloadTier.DATABASE_ENGINE, WorkloadTier.DATABASE_ENGINE.label(),
                 engineVerdicts.apply(engine).badge(),
                 instance == null ? null : bookedBytes(instance.get(InstanceModel.CAPACITY_MB)),
                 CmsRoutes.detail(panel, HohenheimSlugs.DATABASE_ENGINES,
@@ -747,8 +750,8 @@ public final class HostOverviewState {
             }
         }
         return HohenheimMicrocopy.USAGE.of("apps_reserved").withArg("count", booking)
-            .withArg("booked", ByteUnit.MEGABYTE.bytes(capacity.bookedMb()))
-            .withArg("bookable", ByteUnit.MEGABYTE.bytes(capacity.bookableMb()))
+            .withArg("booked", new ByteShare(ByteUnit.MEGABYTE.bytes(capacity.bookedMb()),
+                ByteUnit.MEGABYTE.bytes(capacity.bookableMb())))
             .withArg("maximums", ByteUnit.MEGABYTE.bytes(capacity.maximumsMb()));
     }
 

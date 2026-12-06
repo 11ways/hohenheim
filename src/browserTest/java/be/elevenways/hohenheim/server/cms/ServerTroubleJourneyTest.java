@@ -113,7 +113,9 @@ class ServerTroubleJourneyTest extends HohenheimHttpTestBase {
             Models.get(HostModel.class).save(row);
             int build = onServer(application(cleanUp, "trouble-build-" + tag), server);
             int photos = onServer(application(cleanUp, "trouble-photos-" + tag), server);
-            String open = " -> /admin/" + HohenheimSlugs.HOSTS + "/" + server + "/open";
+            // Every line opens the server by its name (board FO158 screens 5 and 6: "Open Lambik").
+            String open = " -> /admin/" + HohenheimSlugs.HOSTS + "/" + server + "/open (Open " + name + ")";
+            String page = "/admin/" + HohenheimSlugs.HOSTS + "/" + server + "/page/overview";
             Readings minutes = new Readings(server, build, photos,
                 Now.instant().truncatedTo(ChronoUnit.HOURS).plus(Duration.ofDays(2)));
             int[] tileBefore = tile();
@@ -149,7 +151,7 @@ class ServerTroubleJourneyTest extends HohenheimHttpTestBase {
             assertThat(tile()[0] - tileBefore[0]).as("step 2: the tile counts it busy").isEqualTo(1);
 
             // 3. Memory's window is whole at minute 31: one mail naming the app holding the most and how much more
-            //    than a day ago; the processor staying busy adds none.
+            //    than a day ago; the processor staying busy adds none. The server's page tints its memory now.
             minutes.read(31, 950, SHORT_KB, CALM_SENSOR, 40);
             assertThat(mails()).as("step 3: one mail, memory entering, none for the busy processor")
                 .containsExactly(ADDRESS + " | " + name + " is short of memory | Less than 10% has been free for"
@@ -159,6 +161,12 @@ class ServerTroubleJourneyTest extends HohenheimHttpTestBase {
                 .satisfies(line -> assertThat(line).startsWith("warning " + name + " is short of memory | Less than"
                     + " 10% has been free for ").endsWith(": 800 MB of 15.6 GB now. trouble-photos-" + tag
                     + " holds the most, 5 GB: 4 GB more than yesterday at this hour." + open));
+            String shortPage = adminGet(page).body();
+            assertThat(memoryNowTag(shortPage)).as("step 3: the page draws memory now in the warning tone")
+                .contains("hh-usage-watch");
+            assertThat(shortPage).as("step 3: a server the sampler reads, its memory measured as a real host's"
+                + " heartbeat measures it, never says its Apps line has no memory reading")
+                .doesNotContain("No memory reading yet").contains("data-hh-apps-reserved");
 
             // 4. Between a line and its leaving line both stay without a word: the processor at 85% (it leaves under
             //    80%), 12% of memory free (it leaves at 15%). Then each leaves with one mail.
@@ -206,7 +214,8 @@ class ServerTroubleJourneyTest extends HohenheimHttpTestBase {
             minutes.read(59, 100, ROOMY_KB, CALM_SENSOR, 40);
 
             // 6. The system disk at 88% from minute 60, an hour after it was kept at 40%: one mail saying what the week
-            //    added and when it is full at that pace. The big store grew 1 GB: too slow for a date.
+            //    added and when it is full at that pace; its own page says it without its name. The big store grew
+            //    1 GB: too slow for a date.
             minutes.read(60, 100, ROOMY_KB, CALM_SENSOR, 88);
             assertThat(mails()).as("step 6: one mail, entering").singleElement().asString()
                 .startsWith(ADDRESS + " | The system disk of " + name + " is 88% full | 12 GB of 100 GB is left. It"
@@ -219,9 +228,12 @@ class ServerTroubleJourneyTest extends HohenheimHttpTestBase {
                     assertThat(((Number) finding.figures().get("added")).longValue()).isEqualTo(GIB);
                     assertThat(finding.figures()).doesNotContainKey("full");
                 });
+            assertThat(adminGet(page).body()).as("step 6: its own page leads with it, without its own name")
+                .contains("The system disk is 88% full").doesNotContain("The system disk of " + name + " is 88%");
 
             // 7. A reading without its disks (df timed out) keeps every disk as it was: no mail, the line stays;
-            //    then a minute unread: still 88% after it, quiet, its start the reading after the gap.
+            //    then a minute unread: still 88% after it, quiet, its start the reading after the gap. Memory left
+            //    at step 4: its figure on the page carries no tone.
             minutes.readWithoutDisks(61);
             assertThat(mails()).as("step 7: no disks read, nothing moves").isEmpty();
             assertThat(lines(UsageTrouble.Rule.DISK, server)).as("step 7: the system disk is still said")
@@ -230,6 +242,8 @@ class ServerTroubleJourneyTest extends HohenheimHttpTestBase {
             minutes.read(64, 100, ROOMY_KB, CALM_SENSOR, 88);
             assertThat(mails()).as("step 7: staying is quiet, across the gap too").isEmpty();
             assertThat(disk(server, "/").since()).as("step 7: the gap started it again").isEqualTo(minutes.at(64));
+            assertThat(memoryNowTag(adminGet(page).body())).as("step 7: memory is no longer short: no tone")
+                .doesNotContain("hh-usage-watch");
 
             // 8. 96% is critical, one more mail; 92% and 82% stay over its leaving lines (90%, 80%) quietly; roomy
             //    again, one more.
@@ -349,7 +363,10 @@ class ServerTroubleJourneyTest extends HohenheimHttpTestBase {
         return subjects;
     }
 
-    /** @return the dashboard's attention lines of one rule about the server, as "severity title | detail -> target" */
+    /**
+     * @return the dashboard's attention lines of one rule about the server, as "severity title | detail -> target
+     *         (action)"
+     */
     private static List<String> lines(UsageTrouble.Rule rule, int server) {
         List<AttentionItem> items = new ArrayList<>();
         if (rule == UsageTrouble.Rule.DISK) {
@@ -364,10 +381,18 @@ class ServerTroubleJourneyTest extends HohenheimHttpTestBase {
             if (target.equals("/admin/" + HohenheimSlugs.HOSTS + "/" + server + "/open")) {
                 lines.add(item.severity().key() + " " + item.title().resolve(reader, Zenit.getMessageResolver())
                     + " | " + Objects.requireNonNull(item.detail()).resolve(reader, Zenit.getMessageResolver())
-                    + " -> " + target);
+                    + " -> " + target + " (" + Objects.requireNonNull(item.action())
+                        .resolve(reader, Zenit.getMessageResolver()) + ")");
             }
         }
         return lines;
+    }
+
+    /** @return the opening tag of the page's memory figure now, which carries its tone */
+    private static String memoryNowTag(String page) {
+        Matcher matcher = Pattern.compile("<span[^>]*data-hh-usage-now=\"memory\"[^>]*>").matcher(page);
+        assertThat(matcher.find()).as("the page draws memory now").isTrue();
+        return matcher.group();
     }
 
     /** @return the Servers tile's counts of busy, nearly full and not answering servers */

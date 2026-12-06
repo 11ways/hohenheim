@@ -184,7 +184,7 @@
                             {% if now{:}.memoryUsed == null %}
                             <span class="hh-usage-muted" data-hh-usage-now="memory">{{ t("no_reading", scope: "usage") }}</span>
                             {% else %}
-                            <span class="hh-usage-figure" data-hh-usage-now="memory">{{ t("amount", scope: "usage", bytes: now{:}.memoryUsed) }}</span>
+                            <span class="hh-usage-figure" class:hh-usage-watch={% view.memoryShort %} data-hh-usage-now="memory">{{ t("amount", scope: "usage", bytes: now{:}.memoryUsed) }}</span>
                             {% if now{:}.memoryTotal != null %}
                             <span class="hh-usage-muted">{{ t("in_use_of", scope: "usage", total: now{:}.memoryTotal) }}</span>
                             {% else %}
@@ -202,7 +202,7 @@
                             {% if free{:} != null %}
                             <span class="hh-usage-fact" data-hh-usage-fact="free">
                                 <span class="hh-usage-muted">{{ t("free", scope: "usage") }}</span>
-                                <span data-hh-usage-now="free">{{ t("amount", scope: "usage", bytes: free{:}) }}</span>
+                                <span class:hh-usage-watch={% view.memoryShort %} data-hh-usage-now="free">{{ t("amount", scope: "usage", bytes: free{:}) }}</span>
                             </span>
                             {% /if %}
                             {% each view.memoryFacts as shown key shown.key %}

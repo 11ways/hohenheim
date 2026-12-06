@@ -364,10 +364,9 @@ class HostEvidenceTest {
             model.save(cleared);
             HostStatusCell ordinary = hostStatusCell(model.findByName("evidence-c"));
             assertThat(ordinary.state())
-                .as("step 4: an unquarantined host reads as its daemon again")
+                .as("step 4: an unquarantined host reads as its ordinary state again")
                 .isNotEqualTo(HostState.QUARANTINED);
-            assertThat(ordinary.daemon())
-                .as("step 4: with the stored daemon label").contains("Incus");
+            assertThat(ordinary.state().loud()).as("step 4: and no longer shouts").isFalse();
         });
     }
 
