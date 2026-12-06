@@ -10,8 +10,9 @@ import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
+import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.protoblast.common.value.Percent;
-import be.elevenways.hohenheim.server.host.HostMemory;
+import be.elevenways.hohenheim.server.host.HostReadings.Memory;
 import be.elevenways.hohenheim.server.instance.InstanceCapacity;
 import be.elevenways.hohenheim.server.instance.MemoryHealth;
 import be.elevenways.hohenheim.server.instance.MemoryHistory;
@@ -39,7 +40,7 @@ import static be.elevenways.hohenheim.server.cms.AttentionItems.item;
  * app the kernel killed for memory, and a host itself short of memory.
  *
  * Every projection reads remembered or stored facts (the sampler's {@link MemoryHistory}, the status reconciler's
- * {@code workload_killed_at}, the host's stored {@link HostMemory} reading), never a daemon, by the attention
+ * {@code workload_killed_at}, the host's stored {@link HostReadings} reading), never a daemon, by the attention
  * surface's no-per-render-probe rule.
  *
  * AIDEV-NOTE: a release's memory is its application's: an item names and opens the application, where the amounts
@@ -126,7 +127,7 @@ public final class MemoryAttention {
         int swapPercent = HohenheimSettings.positiveOrDefault(HohenheimSettings.Capacity.HOST_SWAP_FULL_PERCENT);
         Instant freshAfter = Now.instant().minus(MemoryHistory.MAX_GAP);
         for (Row server : Models.get(HostModel.class).find().all()) {
-            HostMemory.Reading reading = HostMemory.storedOf(server);
+            Memory reading = HostReadings.memoryOf(server);
             if (reading == null || reading.measuredAt() == null || reading.measuredAt().isBefore(freshAfter)) {
                 continue;
             }
@@ -143,7 +144,7 @@ public final class MemoryAttention {
     }
 
     /** @return what says the host is short of memory, null when it is not */
-    private static @Nullable Microcopy shortOfMemory(HostMemory.@NonNull Reading reading, int lowPercent,
+    private static @Nullable Microcopy shortOfMemory(Memory reading, int lowPercent,
                                                      int swapPercent) {
         if (reading.availableBytes() * 100 < reading.totalBytes() * lowPercent) {
             return HohenheimMicrocopy.ATTENTION_DETAIL.of("host_memory_available_low")

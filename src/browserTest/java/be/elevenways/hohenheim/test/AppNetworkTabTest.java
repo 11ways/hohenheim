@@ -108,7 +108,7 @@ class AppNetworkTabTest extends HohenheimTestBase {
             navigateToApp(tab(HohenheimSlugs.ADMIN, quiet));
             waitForHydration();
             assertThat(page.locator("[data-hh-app-network-empty]").textContent())
-                .as("step 3: what will appear and when").contains("within 5 minutes");
+                .as("step 3: what will appear and when").contains("within a minute");
             assertThat(page.locator("[data-hh-app-network-no-sites]").count()).as("step 3: no site").isEqualTo(1);
 
             // 4. A customer who manages the app reads its tab on /manage; another app's tab is refused him.

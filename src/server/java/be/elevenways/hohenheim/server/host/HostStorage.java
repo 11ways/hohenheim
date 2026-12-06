@@ -111,12 +111,12 @@ public final class HostStorage {
     /**
      * Reads the named host's storage health and its programs now, outside any transaction.
      *
-     * @return the read, null when the host is unknown, has no shell on its own machine ({@link HostMemory#measurable})
+     * @return the read, null when the host is unknown, has no shell on its own machine ({@link HostReadings#measurable})
      *         or the read did not run to its end
      */
     public static @Nullable Read read(@NonNull String serverName) {
         Row server = Models.get(HostModel.class).findByName(serverName);
-        return server == null || !HostMemory.measurable(server) ? null
+        return server == null || !HostReadings.measurable(server) ? null
             : read(HostShell.forHost(server), ServerPrograms.checkedOn(server));
     }
 

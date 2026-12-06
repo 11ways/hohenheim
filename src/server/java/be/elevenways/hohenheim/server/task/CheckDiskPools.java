@@ -5,7 +5,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.DiskPoolModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.HohenheimRoles;
-import be.elevenways.hohenheim.server.host.HostMemory;
+import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.pool.DiskPoolMending;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -62,7 +62,7 @@ public class CheckDiskPools extends ScheduledTask {
     @Override
     public void executor(TaskContext ctx) {
         for (Row server : Models.get(HostModel.class).find().all()) {
-            if (server.get(HostModel.QUARANTINED_AT) != null || !HostMemory.measurable(server)
+            if (server.get(HostModel.QUARANTINED_AT) != null || !HostReadings.measurable(server)
                     || Models.get(DiskPoolModel.class).findByServerId(server.get(HostModel.ID)).isEmpty()) {
                 continue;
             }

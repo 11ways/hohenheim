@@ -31,7 +31,7 @@ public enum HostFact {
     NCPU(Unit.COUNT),
     /** The host's total memory in BYTES: the denominator of every placement decision on it. */
     MEM_TOTAL(Unit.BYTES),
-    /** The memory in BYTES the host's kernel still has available ({@code MemAvailable}, {@link HostMemory}). */
+    /** The memory in BYTES the host's kernel still has available ({@code MemAvailable}, {@link HostReadings}). */
     MEM_AVAILABLE(Unit.BYTES),
     /** The host's swap in BYTES, measured with {@link #MEM_AVAILABLE}; 0 on a host without swap. */
     SWAP_TOTAL(Unit.BYTES),

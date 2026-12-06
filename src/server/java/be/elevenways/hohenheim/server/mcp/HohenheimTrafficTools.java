@@ -1,7 +1,10 @@
 package be.elevenways.hohenheim.server.mcp;
 
+import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.cms.TrafficReads;
+import be.elevenways.hohenheim.server.cms.UsageReads;
 import be.elevenways.hohenheim.server.proxy.AccessLogReader;
+import be.elevenways.hohenheim.server.traffic.UsageLevel;
 import be.elevenways.hohenheim.site.SiteAccessLogOperations;
 import be.elevenways.zenit.ai.server.mcp.host.McpCodeTool;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostTool;
@@ -13,8 +16,10 @@ import be.elevenways.zenit.common.data.DataSeries;
 import be.elevenways.zenit.common.data.DataTable;
 import be.elevenways.zenit.common.data.RecordFacet;
 import be.elevenways.zenit.common.time.OfficeZone;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.traffic.common.StatusClass;
 import be.elevenways.zenit.traffic.common.TrafficTable;
+import be.elevenways.zenit.traffic.server.LevelTotals;
 import be.elevenways.zenit.traffic.server.TrafficQuery;
 import be.elevenways.zenit.traffic.server.TrafficTotals;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -24,14 +29,15 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 import static be.elevenways.hohenheim.server.mcp.ToolArgumentWord.ADDRESS;
 import static be.elevenways.hohenheim.server.mcp.ToolArgumentWord.DOMAIN;
 
 /**
- * Hohenheim's hand-declared tools over a site's traffic and a zone's questions: the access log read and the counted
- * totals; {@link HohenheimTools} offers them beside its own.
+ * Hohenheim's hand-declared tools over a site's traffic, a zone's questions and what a server or an app did: the
+ * access log read, the counted totals and the kept levels; {@link HohenheimTools} offers them beside its own.
  *
  * AIDEV-NOTE: declarations only, as in HohenheimTools: who may read and what is read are the operations'
  * (SiteAccessLogOperations, TrafficReads), the panel reading through the same operations.
@@ -68,7 +74,112 @@ final class HohenheimTrafficTools {
             .formerArgument(DOMAIN.former(), DOMAIN.word())
             .route(TrafficReads.READ_ZONE, HohenheimTrafficTools::zoneQuestions)
             .build();
-        return List.of(accessLog, traffic, zoneQueries);
+        // What a server or an app did over a span, from the levels the minute sampler keeps.
+        McpHostTool usage = McpCodeTool.builder("usage_read", HohenheimTools.words("mcp_tool_usage_read"),
+                McpHostTool.Annotations.ofReadOnly())
+            .code(HohenheimTools.words("mcp_code_usage_read"))
+            .route(UsageReads.READ_SERVER, HohenheimTrafficTools::usage)
+            .route(UsageReads.READ_APP, HohenheimTrafficTools::usage)
+            .build();
+        return List.of(accessLog, traffic, zoneQueries, usage);
+    }
+
+    /**
+     * What a server or an app did over a span: the span in office time, each level's average and highest, the bytes
+     * moved, the highest processor moment, one line per step that kept a reading, a server's filesystems, then, when
+     * asked, its apps by processor and by memory, whose names a person gave, as untrusted text. Exact figures.
+     */
+    static @NonNull McpResponse usage(@NonNull McpToolContext context, UsageReads.@Nullable Read read) {
+        McpResponse response = McpResponse.create();
+        if (read == null) {
+            return response.line("usage: nothing read");
+        }
+        TrafficQuery query = read.query();
+        response.line("span: " + local(query.from()) + " to " + local(query.to()) + " office time, per "
+            + query.granularity().storageKey());
+        if (read.cores() > 0) {
+            response.line("cores: " + read.cores() + "; processor is cores busy on average, " + read.cores()
+                + " is every core busy");
+        }
+        if (!read.counted()) {
+            response.line("levels: none kept in this span; servers and apps are read every minute while Hohenheim"
+                + " runs");
+        }
+        for (Map.Entry<UsageLevel, LevelTotals> level : read.levels().entrySet()) {
+            response.line(level.getKey().storageKey() + ": average " + UsageReads.value(level.getKey(),
+                level.getValue().average()) + ", highest " + UsageReads.value(level.getKey(),
+                level.getValue().highest()) + ", " + level.getValue().count() + " readings");
+        }
+        response.line("network: received " + read.network().bytesReceived() + " bytes, sent "
+            + read.network().bytesSent() + " bytes");
+        DataBuckets processor = read.steps().get(UsageLevel.PROCESSOR);
+        DataBucket peak = null;
+        if (processor != null && processor.series().size() > 1) {
+            for (DataBucket bucket : processor.series().get(1).buckets()) {
+                if (bucket.value() != null && (peak == null || bucket.value() > orZero(peak.value()))) {
+                    peak = bucket;
+                }
+            }
+        }
+        if (peak != null) {
+            response.line("processor highest moment: the step of " + peak.key() + ", "
+                + UsageReads.value(UsageLevel.PROCESSOR, orZero(peak.value())));
+        }
+        if (read.counted()) {
+            response.line("steps, each its start, then for " + String.join(" and ", UsageReads.STEPPED.stream()
+                .map(UsageLevel::storageKey).toList()) + " the average and the highest; steps without a reading"
+                + " are left out:");
+            int steps = processor == null || processor.series().isEmpty() ? 0
+                : processor.series().getFirst().buckets().size();
+            for (int step = 0; step < steps; step++) {
+                List<String> values = new ArrayList<>();
+                boolean any = false;
+                for (UsageLevel level : UsageReads.STEPPED) {
+                    DataBuckets buckets = read.steps().get(level);
+                    for (DataSeries series : buckets == null ? List.<DataSeries>of() : buckets.series()) {
+                        Double value = series.buckets().get(step).value();
+                        any |= value != null;
+                        values.add(value == null ? "-" : UsageReads.value(level, value));
+                    }
+                }
+                if (any) {
+                    response.line(processor.series().getFirst().buckets().get(step).key() + ": "
+                        + String.join(", ", values));
+                }
+            }
+        }
+        for (UsageReads.Disk disk : read.disks()) {
+            response.line("filesystem " + disk.mount() + ": used average " + Math.round(disk.used().average())
+                + " bytes, highest " + Math.round(disk.used().highest()) + " bytes"
+                + (disk.size() == null ? "" : ", size " + Math.round(disk.size().highest()) + " bytes"));
+        }
+        if (read.apps() != null) {
+            apps(context, response, "apps by processor", read.apps(), UsageLevel.PROCESSOR);
+            apps(context, response, "apps by memory", Objects.requireNonNull(read.appsMemory()),
+                UsageLevel.MEMORY_USED);
+        }
+        return response;
+    }
+
+    /** A ranking of a server's apps, each its code, the level's average and highest, then its name, untrusted. */
+    private static void apps(@NonNull McpToolContext context, @NonNull McpResponse response, @NonNull String what,
+                             @NonNull List<UsageReads.AppUse> apps, @NonNull UsageLevel level) {
+        List<String> keys = new ArrayList<>();
+        for (UsageReads.AppUse app : apps) {
+            keys.add(String.valueOf(app.appId()));
+        }
+        Map<String, String> codes = keys.isEmpty() ? Map.of()
+            : RecordCodes.codes(InstanceModel.MODEL_ID, keys, context.access());
+        List<String> rows = new ArrayList<>();
+        for (UsageReads.AppUse app : apps) {
+            LevelTotals kept = level == UsageLevel.PROCESSOR ? app.processor() : app.memory();
+            rows.add(codes.getOrDefault(String.valueOf(app.appId()), "-") + " " + (kept == null ? "not read"
+                : "average " + UsageReads.value(level, kept.average()) + ", highest "
+                    + UsageReads.value(level, kept.highest())) + " " + app.name());
+        }
+        response.line(what + ", the most first, each its code, average and highest, then its name:");
+        response.untrusted(what.replace(' ', '_'), rows.isEmpty() ? "none kept in this span" : String.join("\n",
+            rows));
     }
 
     /** One page of a site's lines: which of how many first, then the lines, which visitors wrote, as untrusted text. */

@@ -8,19 +8,7 @@ import be.elevenways.hohenheim.model.HostAlertLatchModel;
 import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.NotificationChannelModel;
-import be.elevenways.hohenheim.server.host.DiskSpace;
-import be.elevenways.hohenheim.server.host.DriveSelfTests;
-import be.elevenways.hohenheim.server.host.HostAlerts;
-import be.elevenways.hohenheim.server.host.HostDrives;
-import be.elevenways.hohenheim.server.host.HostMemory;
-import be.elevenways.hohenheim.server.host.HostProbe;
-import be.elevenways.hohenheim.server.host.HostShell;
-import be.elevenways.hohenheim.server.host.HostStorage;
-import be.elevenways.hohenheim.server.host.PrivilegedHelper;
-import be.elevenways.hohenheim.server.host.StorageDevice;
-import be.elevenways.hohenheim.server.host.StorageHealth;
-import be.elevenways.hohenheim.server.host.StorageHealthSource;
-import be.elevenways.hohenheim.server.host.StorageHealthSources;
+import be.elevenways.hohenheim.server.host.*;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.TenantConduits;
@@ -555,7 +543,7 @@ class StorageHealthJourneyTest {
             host.set(HostModel.RUNTIME, HostModel.RUNTIME_INCUS);
             host.set(HostModel.INCUS_URL, incusUrl);
         }
-        assertThat(HostMemory.measurable(host)).as(row).isEqualTo(measurable);
+        assertThat(HostReadings.measurable(host)).as(row).isEqualTo(measurable);
     }
 
     @Test

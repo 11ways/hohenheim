@@ -91,7 +91,7 @@ final class HohenheimAppNetworkTools {
             + before.bytesSent());
         List<DataSeries> series = read.steps().series();
         if (!read.counted()) {
-            response.line("steps: none, nothing counted in this span: the app's counters are read every 5 minutes"
+            response.line("steps: none, nothing counted in this span: the app's counters are read every minute"
                 + " while it runs, every second while someone watches its Metrics tab");
         } else {
             response.line("steps, each its start, then bytes received and sent; steps without bytes are left out:");

@@ -5,7 +5,8 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.cms.AttentionCollector;
 import be.elevenways.hohenheim.server.cms.MemoryAttention;
-import be.elevenways.hohenheim.server.host.HostMemory;
+import be.elevenways.hohenheim.server.host.HostReadings;
+import be.elevenways.hohenheim.server.host.HostReadings.Memory;
 import be.elevenways.hohenheim.server.instance.MemoryHealth;
 import be.elevenways.hohenheim.server.instance.MemoryHistory;
 import be.elevenways.hohenheim.server.runtime.DockerStatsFeed;
@@ -27,6 +28,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -161,12 +163,12 @@ class MemoryHealthAttentionTest {
                         + "/admin/hosts/" + tight + "/open");
 
                 // 7. The readings themselves: the kernel's meminfo, and Docker's working set without page cache.
-                assertThat(HostMemory.parse("MemTotal:       16384 kB\nMemAvailable:    4096 kB\n"
-                        + "SwapTotal:        2048 kB\nSwapFree:          512 kB\n"))
+                assertThat(Objects.requireNonNull(HostReadings.parse("@@hh meminfo\nMemTotal:       16384 kB\n"
+                        + "MemAvailable:    4096 kB\nSwapTotal:        2048 kB\nSwapFree:          512 kB\n")).memory())
                     .as("step 7: meminfo in kB read as bytes")
-                    .isEqualTo(new HostMemory.Reading(16384 * 1024L, 4096 * 1024L, 2048 * 1024L, 512 * 1024L, null));
-                assertThat(HostMemory.parse("MemTotal: 16384 kB\n")).as("step 7: a missing line reads nothing")
-                    .isNull();
+                    .isEqualTo(new Memory(16384 * 1024L, 4096 * 1024L, 2048 * 1024L, 512 * 1024L, null));
+                assertThat(HostReadings.parse("@@hh meminfo\nMemTotal: 16384 kB\n"))
+                    .as("step 7: a missing line reads nothing").isNull();
                 assertThat(DockerStatsFeed.workingSetOf(Map.of("usage", 300 * MIB,
                         "stats", Map.of("inactive_file", 100 * MIB))))
                     .as("step 7: cgroup v2 usage less its inactive file cache").isEqualTo(200 * MIB);
@@ -230,7 +232,7 @@ class MemoryHealthAttentionTest {
         row.set(HostModel.NAME, PREFIX + name);
         row.set(HostModel.MODE, HostModel.MODE_SSH);
         row.set(HostModel.CAPABILITIES, Map.of("mem_total", total));
-        HostMemory.record(row, new HostMemory.Reading(total, available, swapTotal, swapFree, null), at);
+        HostReadings.record(row, new Memory(total, available, swapTotal, swapFree, null), at);
         servers.save(row);
         int id = row.get(HostModel.ID);
         made.add(id);

@@ -63,12 +63,13 @@ public final class ServerProgramCheck {
 
     /** @return the shell lines that print {@code present <command>} or {@code missing <command>} for each program */
     public static @NonNull String lines(@NonNull List<ServerProgram> programs) {
-        StringBuilder commands = new StringBuilder();
+        List<String> commands = new ArrayList<>();
         for (ServerProgram program : programs) {
-            commands.append(' ').append(HostShell.quote(program.command()));
+            commands.add(program.command());
         }
+        String quoted = HostShell.quoteEach(commands);
         // The PATH every child of the controller runs with, before the shell's own: sbin is not on every login's.
-        return "PATH=" + SystemUsers.SAFE_PATH + ":$PATH; for c in" + commands + "; do if command -v \"$c\""
+        return "PATH=" + SystemUsers.SAFE_PATH + ":$PATH; for c in" + quoted + "; do if command -v \"$c\""
             + " >/dev/null 2>&1; then echo \"present $c\"; else echo \"missing $c\"; fi; done";
     }
 

@@ -5,7 +5,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.host.DriveSelfTests;
-import be.elevenways.hohenheim.server.host.HostMemory;
+import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -60,7 +60,7 @@ public class RunDriveSelfTests extends ScheduledTask {
     @Override
     public void executor(TaskContext ctx) {
         for (Row server : Models.get(HostModel.class).find().all()) {
-            if (server.get(HostModel.QUARANTINED_AT) != null || !HostMemory.measurable(server)) {
+            if (server.get(HostModel.QUARANTINED_AT) != null || !HostReadings.measurable(server)) {
                 continue;
             }
             DriveSelfTests.runDue(server, HostShell.forHost(server), Now.instant());

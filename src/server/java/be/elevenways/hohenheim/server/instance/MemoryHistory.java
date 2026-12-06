@@ -28,7 +28,10 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class MemoryHistory {
 
-    /** How often ObserveInstanceMemory takes a sample of every running app. */
+    /**
+     * How often a sample is kept: ObserveInstanceMemory reads every minute, and a track keeps one sample of each such
+     * span ({@link #record}), so a week's window stays as small as it was.
+     */
     public static final Duration SAMPLE_INTERVAL = Duration.ofMinutes(5);
 
     /** The longest silence a window may hold and still count as watched: three missed sweeps. */
@@ -65,15 +68,20 @@ public final class MemoryHistory {
     }
 
     /**
-     * Records one sample, dropping the app's samples older than {@code keep} before it.
+     * Records one sample, dropping the app's samples older than {@code keep} before it; a sample sooner than
+     * {@link #SAMPLE_INTERVAL} after the track's last (less half a minute, the sweep's own drift) is not kept.
      *
      * @param keep the longest window any check judges
      */
     public static void record(int instanceId, @NonNull Sample sample, @NonNull Duration keep) {
         RecentSamples<Sample> track = TRACKS.computeIfAbsent(instanceId, id -> new RecentSamples<>());
         synchronized (track) {
+            List<Sample> held = track.list();
+            if (!held.isEmpty() && sample.at().isBefore(held.getLast().at().plus(SAMPLE_INTERVAL).minusSeconds(30))) {
+                return;
+            }
             Instant oldest = sample.at().minus(keep);
-            track.dropOldestWhile(held -> held.at().isBefore(oldest));
+            track.dropOldestWhile(kept -> kept.at().isBefore(oldest));
             track.add(sample);
         }
     }

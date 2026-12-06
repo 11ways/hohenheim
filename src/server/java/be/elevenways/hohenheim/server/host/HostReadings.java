@@ -1,0 +1,494 @@
+package be.elevenways.hohenheim.server.host;
+
+import be.elevenways.hohenheim.model.HostMode;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.DataDirectory;
+import be.elevenways.protoblast.common.Blast;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * What a server is doing, read from its own kernel in one shell round trip a minute: processor counters, cores,
+ * load, pressure, memory, network counters of its real cards, uptime, temperatures and the filesystems that matter;
+ * the memory part is stored as the {@link HostFact#MEM_AVAILABLE}, {@link HostFact#SWAP_TOTAL} and
+ * {@link HostFact#SWAP_FREE} facts beside its memory total, and the figures worked out of two readings
+ * ({@link Usage}, by {@code UsageCounting}) as one structured value under {@link #USAGE_KEY}.
+ *
+ * AIDEV-NOTE: the daemon's {@code /info} gives only the total, which is the budget apps are booked against; whether
+ * the host is really short of memory only its kernel says. A host whose shell does not reach that machine (an Incus
+ * host reached over its API alone) is not measured: its facts stay absent, which every reader takes as no news.
+ *
+ * AIDEV-NOTE: counters (processor, network) say nothing on their own: a share is the growth between two readings,
+ * which UsageCounting keeps. Every part but the memory is optional: a kernel without pressure files, a machine
+ * without sensors or a df that timed out leaves its part empty and the rest stands. The filesystems are read through
+ * {@code timeout}, so a hung network mount costs the read its bound and nothing more.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+public final class HostReadings {
+
+    /** The capabilities key the worked-out figures are stored under; its stamp is the facts' own. */
+    public static final String USAGE_KEY = "usage";
+
+    /** What starts each part of the read's output, followed by its name. */
+    static final String MARK = "@@hh ";
+
+    /** The seconds df may take before the filesystems part is left empty. */
+    static final int DISK_SECONDS = 5;
+
+    /** The hwmon chips that are a processor's own sensor; the warmest of them is the processor's temperature. */
+    static final Set<String> PROCESSOR_SENSORS = Set.of("k10temp", "coretemp", "zenpower", "cpu_thermal",
+        "soc_thermal");
+
+    /** A df row of the script's column order: size, used, then the mount, which may hold spaces. */
+    private static final Pattern DISK_ROW = Pattern.compile("(\\d+)\\s+(\\d+)\\s+(\\S.*)");
+
+    /**
+     * The memory as the kernel tells it.
+     *
+     * @param measuredAt when it was measured, null for a reading not stored yet
+     */
+    public record Memory(long totalBytes, long availableBytes, long swapTotalBytes, long swapFreeBytes,
+                          @Nullable Instant measuredAt) {
+
+        /** @return the swap in use */
+        public long swapUsedBytes() {
+            return Math.max(0, this.swapTotalBytes - this.swapFreeBytes);
+        }
+    }
+
+    /**
+     * The processor's counters since boot, in clock ticks summed over every core.
+     *
+     * @param busy   every tick not idle and not waiting for a disk
+     * @param waited the ticks idle while a disk was awaited ({@code iowait})
+     * @param total  every tick
+     */
+    public record Counters(long busy, long waited, long total) {
+    }
+
+    /** A real network card's counters since it came up. */
+    public record Card(@NonNull String name, long receivedBytes, long sentBytes) {
+    }
+
+    /**
+     * One temperature sensor.
+     *
+     * @param chip     the hwmon chip's name ({@code k10temp})
+     * @param highest  the limit the sensor itself reports ({@code temp*_max}), null without one
+     * @param critical its critical limit ({@code temp*_crit}), null without one
+     */
+    public record Sensor(@NonNull String chip, double celsius, @Nullable Double highest, @Nullable Double critical) {
+    }
+
+    /** One filesystem that matters, by where it is mounted. */
+    public record Filesystem(@NonNull String mount, long sizeBytes, long usedBytes) {
+    }
+
+    /**
+     * One minute's reading.
+     *
+     * @param freeBytes      {@code MemFree}: memory holding nothing at all
+     * @param zfsCacheBytes  the ZFS cache above its least size, which the kernel gives back but does not count
+     *                       available; 0 without ZFS
+     * @param processor      the counters, null when {@code /proc/stat} was not read
+     * @param cores          the processor's cores, 0 when not read
+     * @param load           the 5-minute load average, null when not read
+     * @param waitingDisk    the share of the last minute work stood waiting for a disk (pressure), null without
+     * @param waitingMemory  the same for memory, null without pressure files
+     * @param uptimeSeconds  the seconds since boot, null when not read
+     */
+    public record Reading(@NonNull Memory memory, long freeBytes, long zfsCacheBytes, @Nullable Counters processor,
+                          int cores, @Nullable Double load, @Nullable Double waitingDisk,
+                          @Nullable Double waitingMemory, @Nullable Long uptimeSeconds, @NonNull List<Card> cards,
+                          @NonNull List<Sensor> sensors, @NonNull List<Filesystem> filesystems) {
+
+        public Reading {
+            cards = List.copyOf(cards);
+            sensors = List.copyOf(sensors);
+            filesystems = List.copyOf(filesystems);
+        }
+
+        /** @return memory in use: the total less what is available, the ZFS cache counted as cache, never below 0 */
+        public long usedBytes() {
+            return Math.max(0, this.memory.totalBytes() - this.memory.availableBytes() - this.zfsCacheBytes);
+        }
+
+        /** @return what is free for new work: available, the ZFS cache included */
+        public long availableBytes() {
+            return this.memory.availableBytes() + this.zfsCacheBytes;
+        }
+
+        /** @return the part of what is free that is disk cache the kernel gives back */
+        public long cacheBytes() {
+            return Math.max(0, this.memory.availableBytes() - this.freeBytes) + this.zfsCacheBytes;
+        }
+
+        /** @return the warmest processor sensor, null on a machine without one */
+        public @Nullable Sensor processorSensor() {
+            Sensor warmest = null;
+            for (Sensor sensor : this.sensors) {
+                if (PROCESSOR_SENSORS.contains(sensor.chip()) && (warmest == null
+                    || sensor.celsius() > warmest.celsius())) {
+                    warmest = sensor;
+                }
+            }
+            return warmest;
+        }
+    }
+
+    /**
+     * What a server is doing, worked out of its two latest readings and stored on its record, so a list and a read
+     * use stored data.
+     *
+     * @param processorCores the cores busy on average over the minute, null after a first reading
+     * @param receivedPerSecond bytes its real cards received per second over the minute, null after a first reading
+     * @param upSince        when it started, null when not read
+     * @param temperature    the processor's temperature, null without a sensor
+     * @param measuredAt     when it was read
+     */
+    public record Usage(@Nullable Double processorCores, int cores, @Nullable Double load,
+                        @Nullable Double waitingDisk, @Nullable Double waitingMemory, long totalBytes,
+                        long usedBytes, long availableBytes, long cacheBytes, long swapTotalBytes, long swapUsedBytes,
+                        @Nullable Long receivedPerSecond, @Nullable Long sentPerSecond, @Nullable Instant upSince,
+                        @Nullable Double temperature, @NonNull List<Filesystem> filesystems,
+                        @NonNull Instant measuredAt) {
+
+        public Usage {
+            filesystems = List.copyOf(filesystems);
+        }
+
+        @NonNull Map<String, Object> toMap() {
+            Map<String, Object> map = new LinkedHashMap<>();
+            put(map, "processor_cores", this.processorCores);
+            map.put("cores", this.cores);
+            put(map, "load", this.load);
+            put(map, "waiting_disk", this.waitingDisk);
+            put(map, "waiting_memory", this.waitingMemory);
+            map.put("total", this.totalBytes);
+            map.put("used", this.usedBytes);
+            map.put("available", this.availableBytes);
+            map.put("cache", this.cacheBytes);
+            map.put("swap_total", this.swapTotalBytes);
+            map.put("swap_used", this.swapUsedBytes);
+            put(map, "received_per_second", this.receivedPerSecond);
+            put(map, "sent_per_second", this.sentPerSecond);
+            put(map, "up_since", this.upSince == null ? null : this.upSince.toString());
+            put(map, "temperature", this.temperature);
+            List<Map<String, Object>> disks = new ArrayList<>();
+            for (Filesystem filesystem : this.filesystems) {
+                disks.add(Map.of("mount", filesystem.mount(), "size", filesystem.sizeBytes(),
+                    "used", filesystem.usedBytes()));
+            }
+            map.put("filesystems", disks);
+            map.put("at", this.measuredAt.toString());
+            return map;
+        }
+
+        static @Nullable Usage fromMap(@NonNull Map<?, ?> map) {
+            Instant at = instant(map.get("at"));
+            if (at == null) {
+                return null;
+            }
+            List<Filesystem> filesystems = new ArrayList<>();
+            if (map.get("filesystems") instanceof List<?> disks) {
+                for (Object disk : disks) {
+                    if (disk instanceof Map<?, ?> one && one.get("mount") instanceof String mount) {
+                        filesystems.add(new Filesystem(mount, whole(one.get("size")), whole(one.get("used"))));
+                    }
+                }
+            }
+            Long received = map.get("received_per_second") instanceof Number number ? number.longValue() : null;
+            Long sent = map.get("sent_per_second") instanceof Number number ? number.longValue() : null;
+            return new Usage(decimal(map.get("processor_cores")), (int) whole(map.get("cores")),
+                decimal(map.get("load")), decimal(map.get("waiting_disk")), decimal(map.get("waiting_memory")),
+                whole(map.get("total")), whole(map.get("used")), whole(map.get("available")),
+                whole(map.get("cache")), whole(map.get("swap_total")), whole(map.get("swap_used")), received, sent,
+                instant(map.get("up_since")), decimal(map.get("temperature")), filesystems, at);
+        }
+    }
+
+    private HostReadings() {
+    }
+
+    /**
+     * Whether the host's shell runs on that host itself, so its kernel can be read: one with an ssh lane, and one in
+     * local mode whose daemon is this machine's (its socket, or the controller's own row, {@link
+     * HostModel#LOCAL_HOST_NAME}, whatever its Incus address).
+     *
+     * AIDEV-NOTE: an Incus host addressed over https stores the mode {@code local} too (the mode is the docker
+     * transport), yet without an ssh lane its shell is the controller's own: that would read the controller's kernel as
+     * another machine's. The controller's own row is this machine by definition (HostService routes it to the local
+     * shell and socket), so its Incus over https is read locally; another row naming this machine's address over https
+     * is not recognised as this machine and stays unmeasured until it gets an ssh lane.
+     */
+    public static boolean measurable(@NonNull Row server) {
+        return HostModel.hasSshLane(server) || HostMode.LOCAL.declaredBy(server)
+            && (!HostModel.isIncusHttps(server) || HostModel.LOCAL_HOST_NAME.equals(server.get(HostModel.NAME)));
+    }
+
+    /** @return the server's paths whose filesystems matter: its root, each storage area's, and Hohenheim's own data */
+    public static @NonNull List<String> pathsThatMatter(@NonNull Row server) {
+        Set<String> paths = new LinkedHashSet<>();
+        paths.add("/");
+        for (StorageAreas.Area area : StorageAreas.of(server)) {
+            paths.add(area.root());
+        }
+        // Hohenheim's data is on the machine it runs on: the controller's own row.
+        if (HostModel.LOCAL_HOST_NAME.equals(server.get(HostModel.NAME))) {
+            paths.add(DataDirectory.path().toAbsolutePath().toString());
+        }
+        return List.copyOf(paths);
+    }
+
+    /** @return the one script of a minute's reading, the filesystems of {@code paths} included */
+    public static @NonNull String script(@NonNull List<String> paths) {
+        String quoted = HostShell.quoteEach(paths);
+        return "echo '" + MARK + "stat'; grep -E '^cpu' /proc/stat; "
+            + "echo '" + MARK + "loadavg'; cat /proc/loadavg; "
+            + "echo '" + MARK + "pressure_io'; cat /proc/pressure/io 2>/dev/null; "
+            + "echo '" + MARK + "pressure_memory'; cat /proc/pressure/memory 2>/dev/null; "
+            + "echo '" + MARK + "meminfo'; grep -E '^(MemTotal|MemAvailable|MemFree|SwapTotal|SwapFree):' /proc/meminfo; "
+            + "echo '" + MARK + "arc'; grep -E '^(size|c_min) ' /proc/spl/kstat/zfs/arcstats 2>/dev/null; "
+            + "echo '" + MARK + "net'; for d in /sys/class/net/*; do [ -e \"$d/device\" ] && echo \"${d##*/} "
+            + "$(cat \"$d/statistics/rx_bytes\" 2>/dev/null) $(cat \"$d/statistics/tx_bytes\" 2>/dev/null)\"; done; "
+            + "echo '" + MARK + "uptime'; cat /proc/uptime; "
+            + "echo '" + MARK + "temp'; for f in /sys/class/hwmon/hwmon*/temp*_input; do [ -e \"$f\" ] || continue; "
+            + "b=${f%_input}; echo \"$(cat \"${f%/*}/name\" 2>/dev/null || echo -) $(cat \"$f\") "
+            + "$(cat \"${b}_max\" 2>/dev/null || echo -) $(cat \"${b}_crit\" 2>/dev/null || echo -)\"; done; "
+            + "echo '" + MARK + "disk'; timeout " + DISK_SECONDS + " df -B1 --output=size,used,target --" + quoted
+            + " 2>/dev/null; echo '" + MARK + "end'";
+    }
+
+    /** @return the server's reading now over {@code shell}, null when it would not answer or its memory is missing */
+    public static @Nullable Reading read(@NonNull Row server, @NonNull HostShell shell) {
+        HostShell.Result result = shell.run(script(pathsThatMatter(server)));
+        Reading reading = result.ok() || result.text().contains(MARK + "end") ? parse(result.text()) : null;
+        if (reading == null) {
+            Blast.log("HOST READINGS: could not read", server.get(HostModel.NAME), "-", result.text());
+        }
+        return reading;
+    }
+
+    /** @return the reading in a {@link #script}'s output, null when its memory part is missing */
+    public static @Nullable Reading parse(@NonNull String output) {
+        Map<String, List<String>> parts = new HashMap<>();
+        List<String> part = null;
+        for (String line : output.split("\n")) {
+            if (line.startsWith(MARK)) {
+                part = parts.computeIfAbsent(line.substring(MARK.length()).trim(), ignored -> new ArrayList<>());
+            } else if (part != null && !line.isBlank()) {
+                part.add(line.trim());
+            }
+        }
+        Map<String, Long> kilobytes = new HashMap<>();
+        for (String line : parts.getOrDefault("meminfo", List.of())) {
+            String[] fields = line.split("\\s+");
+            if (fields.length >= 2 && fields[0].endsWith(":")) {
+                Long value = number(fields[1]);
+                if (value != null) {
+                    kilobytes.put(fields[0].substring(0, fields[0].length() - 1), value);
+                }
+            }
+        }
+        Long total = kilobytes.get("MemTotal");
+        Long available = kilobytes.get("MemAvailable");
+        Long swapTotal = kilobytes.get("SwapTotal");
+        Long swapFree = kilobytes.get("SwapFree");
+        if (total == null || available == null || swapTotal == null || swapFree == null || total <= 0) {
+            return null;
+        }
+        Memory memory = new Memory(total * 1024, available * 1024, swapTotal * 1024, swapFree * 1024, null);
+        long free = kilobytes.getOrDefault("MemFree", available) * 1024;
+
+        Counters processor = null;
+        int cores = 0;
+        for (String line : parts.getOrDefault("stat", List.of())) {
+            String[] fields = line.split("\\s+");
+            if ("cpu".equals(fields[0]) && fields.length >= 5) {
+                long all = 0;
+                // user nice system idle iowait irq softirq steal: guest time is already inside user and nice.
+                for (int at = 1; at < Math.min(fields.length, 9); at++) {
+                    Long ticks = number(fields[at]);
+                    all += ticks == null ? 0 : ticks;
+                }
+                long idle = orZero(number(fields[4]));
+                long iowait = fields.length > 5 ? orZero(number(fields[5])) : 0;
+                // Steal is the hypervisor running another guest: no work of this machine, so never busy.
+                long steal = fields.length > 8 ? orZero(number(fields[8])) : 0;
+                processor = new Counters(all - idle - iowait - steal, iowait, all);
+            } else if (fields[0].matches("cpu\\d+")) {
+                cores++;
+            }
+        }
+
+        Double load = null;
+        List<String> loadavg = parts.getOrDefault("loadavg", List.of());
+        if (!loadavg.isEmpty()) {
+            String[] fields = loadavg.getFirst().split("\\s+");
+            load = fields.length > 1 ? decimal(fields[1]) : null;
+        }
+
+        long zfsCache = 0;
+        Map<String, Long> arc = new HashMap<>();
+        for (String line : parts.getOrDefault("arc", List.of())) {
+            String[] fields = line.split("\\s+");
+            Long value = fields.length >= 3 ? number(fields[2]) : null;
+            if (value != null) {
+                arc.put(fields[0], value);
+            }
+        }
+        if (arc.containsKey("size") && arc.containsKey("c_min")) {
+            zfsCache = Math.max(0, arc.get("size") - arc.get("c_min"));
+        }
+
+        List<Card> cards = new ArrayList<>();
+        for (String line : parts.getOrDefault("net", List.of())) {
+            String[] fields = line.split("\\s+");
+            Long received = fields.length == 3 ? number(fields[1]) : null;
+            Long sent = fields.length == 3 ? number(fields[2]) : null;
+            if (received != null && sent != null) {
+                cards.add(new Card(fields[0], received, sent));
+            }
+        }
+
+        Long uptime = null;
+        List<String> uptimeLines = parts.getOrDefault("uptime", List.of());
+        if (!uptimeLines.isEmpty()) {
+            Double seconds = decimal(uptimeLines.getFirst().split("\\s+")[0]);
+            uptime = seconds == null ? null : (long) Math.floor(seconds);
+        }
+
+        List<Sensor> sensors = new ArrayList<>();
+        for (String line : parts.getOrDefault("temp", List.of())) {
+            String[] fields = line.split("\\s+");
+            Long milli = fields.length == 4 ? number(fields[1]) : null;
+            if (milli != null) {
+                Long highest = number(fields[2]);
+                Long critical = number(fields[3]);
+                sensors.add(new Sensor(fields[0], milli / 1000.0, highest == null ? null : highest / 1000.0,
+                    critical == null ? null : critical / 1000.0));
+            }
+        }
+
+        List<Filesystem> filesystems = new ArrayList<>();
+        Set<String> mounts = new LinkedHashSet<>();
+        for (String line : parts.getOrDefault("disk", List.of())) {
+            // The mount is last and taken whole, so one holding a space reads too; the header has no figures and
+            // two paths on one filesystem name its mount once.
+            Matcher row = DISK_ROW.matcher(line);
+            Long size = row.matches() ? number(row.group(1)) : null;
+            Long used = size != null ? number(row.group(2)) : null;
+            if (size != null && used != null && size > 0 && mounts.add(row.group(3))) {
+                filesystems.add(new Filesystem(row.group(3), size, used));
+            }
+        }
+        return new Reading(memory, free, zfsCache, processor, cores, load,
+            pressure(parts.get("pressure_io")), pressure(parts.get("pressure_memory")), uptime, cards, sensors,
+            filesystems);
+    }
+
+    /** Records a memory reading on the row, stamped {@code at}, without saving it. */
+    public static void record(@NonNull Row server, @NonNull Memory reading, @NonNull Instant at) {
+        HostPreflight.recordReadings(server, Map.of(HostFact.MEM_AVAILABLE, reading.availableBytes(),
+            HostFact.SWAP_TOTAL, reading.swapTotalBytes(), HostFact.SWAP_FREE, reading.swapFreeBytes()), at);
+    }
+
+    /** Records what the server is doing on the row, stamped with its reading, without saving it. */
+    public static void record(@NonNull Row server, @NonNull Usage usage) {
+        HostPreflight.recordKeyed(server, Map.of(USAGE_KEY, usage.toMap()), usage.measuredAt());
+    }
+
+    /** @return what the server was last read doing, null when it never was */
+    public static @Nullable Usage usageOf(@NonNull Row server) {
+        return server.get(HostModel.CAPABILITIES) instanceof Map<?, ?> capabilities
+            && capabilities.get(USAGE_KEY) instanceof Map<?, ?> stored ? Usage.fromMap(stored) : null;
+    }
+
+    /** @return the host's stored reading against its stored memory total, null when it was never measured */
+    public static @Nullable Memory memoryOf(@NonNull Row server) {
+        long[] stored = HostPreflight.storedFigures(server, HostFact.MEM_TOTAL, HostFact.MEM_AVAILABLE,
+            HostFact.SWAP_TOTAL, HostFact.SWAP_FREE);
+        if (stored == null || stored[0] <= 0) {
+            return null;
+        }
+        return new Memory(stored[0], stored[1], stored[2], stored[3],
+            HostPreflight.factMeasuredAt(server, HostFact.MEM_AVAILABLE.token()));
+    }
+
+    /** @return the share of the last minute some work stood waiting ({@code some avg60}), null without the file */
+    private static @Nullable Double pressure(@Nullable List<String> lines) {
+        if (lines == null) {
+            return null;
+        }
+        for (String line : lines) {
+            if (line.startsWith("some ")) {
+                for (String field : line.split("\\s+")) {
+                    if (field.startsWith("avg60=")) {
+                        Double percent = decimal(field.substring("avg60=".length()));
+                        return percent == null ? null : percent / 100;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static @Nullable Long number(@NonNull String text) {
+        try {
+            return Long.parseLong(text);
+        } catch (NumberFormatException notANumber) {
+            return null;
+        }
+    }
+
+    private static @Nullable Double decimal(@NonNull String text) {
+        try {
+            return Double.parseDouble(text);
+        } catch (NumberFormatException notANumber) {
+            return null;
+        }
+    }
+
+    private static @Nullable Double decimal(@Nullable Object stored) {
+        return stored instanceof Number number ? number.doubleValue() : null;
+    }
+
+    private static long whole(@Nullable Object stored) {
+        return stored instanceof Number number ? number.longValue() : 0;
+    }
+
+    private static long orZero(@Nullable Long value) {
+        return value == null ? 0 : value;
+    }
+
+    private static void put(@NonNull Map<String, Object> map, @NonNull String key, @Nullable Object value) {
+        if (value != null) {
+            map.put(key, value);
+        }
+    }
+
+    private static @Nullable Instant instant(@Nullable Object stored) {
+        if (stored == null) {
+            return null;
+        }
+        try {
+            return Instant.parse(String.valueOf(stored));
+        } catch (RuntimeException unreadable) {
+            return null;
+        }
+    }
+}

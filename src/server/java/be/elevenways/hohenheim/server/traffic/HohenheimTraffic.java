@@ -17,9 +17,10 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
- * Hohenheim's four traffic stores: the proxy's, one source per site plus one for names nobody serves; the DNS
- * server's, one source per zone; the apps', one source per app, fed by its network counters (AppCounters); the
- * checks from outside's (asks); all under the data path, on the office clock.
+ * Hohenheim's five traffic stores: the proxy's, one source per site plus one for names nobody serves; the DNS
+ * server's, one source per zone; the apps', one source per app, fed by its network counters (AppCounters) and its
+ * processor and memory levels (UsageCounting); the checks from outside's (asks); the servers', one source per server
+ * and one per filesystem that matters on it (UsageCounting); all under the data path, on the office clock.
  *
  * AIDEV-NOTE: a store opens at its first hit or read, not at boot, so a role that never sees traffic keeps no files
  * and boot waits for nothing. Counting a hit takes no lock: the open store is read from one volatile slot and checked
@@ -59,7 +60,9 @@ public final class HohenheimTraffic {
          * The checks from outside (CheckRounds): one source per watched address or thing and one per asker of it,
          * kept by their own rule so the months table always holds this year and the whole of the last.
          */
-        ASKS("asks", new TrafficKeeping(2, 31, 25));
+        ASKS("asks", new TrafficKeeping(2, 31, 25)),
+        /** What each server is doing: its levels and its real cards' bytes, and each filesystem's use and size. */
+        SERVERS("servers", null);
 
         private final @NonNull String directory;
         private final @Nullable TrafficKeeping keeping;
@@ -155,6 +158,16 @@ public final class HohenheimTraffic {
     /** @return the source key of an app's bytes: its id, which never changes and is never reused */
     public static @NonNull String appSource(int appId) {
         return String.valueOf(appId);
+    }
+
+    /** @return the source key of what a server is doing: its id, which never changes and is never reused */
+    public static @NonNull String serverSource(int serverId) {
+        return String.valueOf(serverId);
+    }
+
+    /** @return the source key of one filesystem of a server, by where it is mounted ({@code 4/disk/}, the root) */
+    public static @NonNull String diskSource(int serverId, @NonNull String mount) {
+        return serverSource(serverId) + "/disk" + mount;
     }
 
     /** @return hits dropped since this process started: no room in a queue, or counted while stopped */

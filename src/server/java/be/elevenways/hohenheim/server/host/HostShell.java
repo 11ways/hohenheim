@@ -21,6 +21,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Collection;
 import java.util.List;
 
 /**
@@ -167,6 +168,15 @@ public interface HostShell {
     static @NonNull String quote(@Nullable String value) {
         String text = value == null ? "" : value;
         return "'" + text.replace("'", "'\\''") + "'";
+    }
+
+    /** @return each value quoted for the shell, each preceded by one space, ready to follow a command */
+    static @NonNull String quoteEach(@NonNull Collection<String> values) {
+        StringBuilder quoted = new StringBuilder();
+        for (String value : values) {
+            quoted.append(' ').append(quote(value));
+        }
+        return quoted.toString();
     }
 
     /** The process-backed implementation; local argv or the pinned ssh argv. */
