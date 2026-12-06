@@ -118,8 +118,9 @@ class PrivateNamesClusterJourneyTest {
             assertThat(kuifje.ask("dig " + office[0] + " A inside")).as("step 3: Kuifje, Robbedoes's")
                 .isEqualTo("dig NXDOMAIN -");
 
-            // 4. One VPN: each server holds its connection and polls it; both answer every device's name.
-            VpnConnections.save(FakeNetbird.ADDRESS, Secret.of(FakeNetbird.TOKEN));
+            // 4. One VPN: each server holds its connection and polls it; both answer every device's name. Both
+            //    switches are off, as on every stored connection: with the label on both, the polls only read.
+            VpnConnections.save(FakeNetbird.ADDRESS, Secret.of(FakeNetbird.TOKEN), null);
             assertThat(kuifje.ask("vpn-connect " + vpn.plainPort())).as("step 4: Kuifje connects")
                 .startsWith("saved Saved: the VPN at vpn.example.test answered");
             VpnDeviceNames.poll();
@@ -134,9 +135,11 @@ class PrivateNamesClusterJourneyTest {
                 assertThat(kuifje.ask("dig " + asked + "." + ending + " A inside"))
                     .as("step 4: Kuifje answers %s", asked).isEqualTo(expected);
             }
+            assertThat(vpn.requests()).as("step 4: switched off, only reads")
+                .allMatch(request -> request.method().equals("GET"));
 
-            // 5. One group for the installation, kept by the master alone: Kuifje reports where it answers in its
-            //    status, the master names itself and Kuifje, and Kuifje's polls write no group.
+            // 5. One group for the installation, kept by the master alone once its switch is on: Kuifje reports
+            //    where it answers in its status, the master names itself and Kuifje, and Kuifje's polls write no group.
             int robbedoesPort = freeUdpPort();
             int kuifjePort = freeUdpPort();
             assertThat(kuifje.ask("vpn-listen " + kuifjePort)).as("step 5: Kuifje is a device")
@@ -147,6 +150,7 @@ class PrivateNamesClusterJourneyTest {
                 .where(LinkedServerModel.NAME.eq("Kuifje")).first();
             assertThat((Object) LinkedServers.check(kuifjeRow).get(LinkedServerModel.VPN_DNS))
                 .as("step 5: Kuifje's status").isEqualTo("127.0.0.1:" + kuifjePort);
+            VpnConnections.save(FakeNetbird.ADDRESS, null, true);
             VpnDeviceNames.poll();
             assertThat(kuifje.ask("vpn-poll")).as("step 5: Kuifje polls again").startsWith("devices ");
             assertThat(vpn.heldIn("/dns/nameservers")).as("step 5: one group").singleElement()

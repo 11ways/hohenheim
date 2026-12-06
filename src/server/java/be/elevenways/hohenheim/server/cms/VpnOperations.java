@@ -71,13 +71,20 @@ public final class VpnOperations {
         .label(HohenheimMicrocopy.VPN.of("vpn_token"))
         .help(HohenheimMicrocopy.VPN.of("vpn_token_help")).build();
 
+    /** The switch sending the devices to Hohenheim for the private names; left out, it keeps its value. */
+    public static final BooleanField SEND_PRIVATE_NAMES = BooleanField.builder("send_private_names")
+        .label(HohenheimMicrocopy.VPN.of("vpn_send_private_names"))
+        .help(HohenheimMicrocopy.VPN.of("vpn_send_private_names_help")).build();
+
     /**
      * The connection as the pipeline coerced it.
      *
-     * @param address the address given
-     * @param token   the token given, null to keep the stored one
+     * @param address          the address given
+     * @param token            the token given, null to keep the stored one
+     * @param sendPrivateNames the switch given, null to keep it
      */
-    public record ConnectionInput(@Nullable String address, @Nullable Secret token) {
+    public record ConnectionInput(@Nullable String address, @Nullable Secret token,
+                                  @Nullable Boolean sendPrivateNames) {
     }
 
     /**
@@ -104,14 +111,17 @@ public final class VpnOperations {
             .noSubject()
             .noun(VpnConnectionModel.REF)
             .gate(HohenheimSources.OPERATOR)
-            .input(OperationInput.of(FormSpec.builder().add(Plain.of(ADDRESS)).add(Plain.of(TOKEN)).build(),
+            .input(OperationInput.of(FormSpec.builder().add(Plain.of(ADDRESS)).add(Plain.of(TOKEN))
+                    .add(Plain.of(SEND_PRIVATE_NAMES)).build(),
                     ConnectionInput.class,
                     values -> new ConnectionInput(
                         values.get(ADDRESS.getName()) instanceof String text && !text.isBlank() ? text.strip() : null,
                         values.get(TOKEN.getName()) instanceof Secret given && !given.reveal().isBlank() ? given
-                            : null))
+                            : null,
+                        values.get(SEND_PRIVATE_NAMES.getName()) instanceof Boolean sends ? sends : null))
                 .component(ADDRESS.getName(), "address")
-                .component(TOKEN.getName(), "token"))
+                .component(TOKEN.getName(), "token")
+                .component(SEND_PRIVATE_NAMES.getName(), "sendPrivateNames"))
             .result(Microcopy.class)
             .facts(OperationFact.REACHES_OUTSIDE)
             .command(CmsCommands.EXTERNAL)
@@ -163,8 +173,8 @@ public final class VpnOperations {
         OperationHandlers.attach(CONNECTION_SET)
             .handle(call -> {
                 ConnectionInput input = call.input();
-                return VpnConnections.save(input == null ? null : input.address(), input == null ? null
-                    : input.token());
+                return input == null ? VpnConnections.save(null, null, null)
+                    : VpnConnections.save(input.address(), input.token(), input.sendPrivateNames());
             });
         OperationHandlers.attach(CONNECTION_TEST).handle(call -> VpnConnections.test());
         OperationHandlers.attach(CONNECTION_READ).handle(call -> connection());

@@ -6,6 +6,7 @@ import be.elevenways.protoblast.common.i18n.wording.Noun;
 import be.elevenways.protoblast.common.i18n.wording.NounFact;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.behaviour.HistoryBehaviour;
+import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.DateTimeField;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.IntegerField;
@@ -87,6 +88,18 @@ public class VpnConnectionModel extends Model {
      */
     public static final StringField NAMESERVER_GROUP = SCHEMA.addField(StringField.builder()
         .name("nameserver_group").build());
+
+    /**
+     * Whether the VPN's devices are sent to Hohenheim for the private names: off, nothing is ever written to the VPN.
+     *
+     * AIDEV-NOTE: off by default and on every connection stored before it existed (the people running a live VPN's
+     * rule, 2026-12-06): a plain deploy must never change DNS on devices that people work on.
+     */
+    public static final BooleanField SEND_PRIVATE_NAMES = SCHEMA.addField(BooleanField.builder("send_private_names")
+        .defaultValue(false)
+        .label(HohenheimMicrocopy.VPN.of("vpn_send_private_names"))
+        .help(HohenheimMicrocopy.VPN.of("vpn_send_private_names_help"))
+        .build());
 
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());

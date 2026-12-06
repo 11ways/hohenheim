@@ -1486,7 +1486,7 @@ public final class ForkedHohenheim implements AutoCloseable {
             } catch (IOException failed) {
                 throw new UncheckedIOException(failed);
             }
-            return VpnConnections.save(FakeNetbird.ADDRESS, Secret.of(FakeNetbird.TOKEN))
+            return VpnConnections.save(FakeNetbird.ADDRESS, Secret.of(FakeNetbird.TOKEN), null)
                 .tryResolve(LocaleChain.ofTags("en"), MessageResolvers.getDefault());
         }
         /** @return whether the condition held within ten seconds */

@@ -37,6 +37,9 @@ final class VpnNameserverGroup {
     /** How many servers one nameserver group takes (NetBird's API). */
     static final int MOST_SERVERS = 3;
 
+    /** Held by every write of the group and by the connection's save, so the switch and the group stay in step. */
+    static final Object WRITES = new Object();
+
     private VpnNameserverGroup() {
     }
 
@@ -93,6 +96,26 @@ final class VpnNameserverGroup {
             named.add(server.get("ip") + ":" + server.get("port"));
         }
         return List.copyOf(named);
+    }
+
+    /**
+     * Deletes the group Hohenheim made, by the id NetBird gave it: the switch turned off. A group already gone is gone.
+     *
+     * @return whether the delete was sent: false for an id NetBird could not have given
+     * @throws NetbirdApi.Refused when the VPN refused the delete for any reason but the group being gone
+     */
+    static boolean remove(@NonNull NetbirdApi api, @NonNull String id) {
+        if (!NetbirdApi.isId(id)) {
+            return false;
+        }
+        try {
+            api.delete("/dns/nameservers/" + id);
+        } catch (NetbirdApi.Refused refused) {
+            if (refused.failure() != NetbirdApi.Failure.NOT_FOUND) {
+                throw refused;
+            }
+        }
+        return true;
     }
 
     private static @NonNull Map<String, Object> server(@NonNull String ip, int port) {

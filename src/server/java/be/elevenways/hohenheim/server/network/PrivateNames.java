@@ -70,12 +70,18 @@ public final class PrivateNames {
 
     /** @return the ending every private name ends in: {@code vpn.11ways.be}, or the setting's {@code internal} */
     public static @NonNull String ending() {
-        Row zone = realZone();
-        if (zone != null) {
-            return Objects.requireNonNull(DnsZoneModel.privateEndingOf(zone));
+        String labelled = labelledEnding();
+        if (labelled != null) {
+            return labelled;
         }
         String ending = DnsNames.bareDomain(Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Networks.NAME_ENDING));
         return ending.isEmpty() ? "internal" : ending;
+    }
+
+    /** @return the ending a real zone's label gives, null while none carries one: the fallback is never the VPN's */
+    public static @Nullable String labelledEnding() {
+        Row zone = realZone();
+        return zone == null ? null : DnsZoneModel.privateEndingOf(zone);
     }
 
     /**

@@ -101,15 +101,17 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
             assertThat(vpn.last("GET", "/peers").authorization()).as("step 4: the stored token asked")
                 .isEqualTo("Token " + FakeNetbird.TOKEN);
 
-            // 5. The Settings tab draws the form, what the last asking found and the way to the VPN's panel; never
-            //    the token. The read and the test say the same.
+            // 5. The Settings tab draws the form, its switch for the private names off, what the last asking found
+            //    and the way to the VPN's panel; never the token. The read and the test say the same.
             String page = adminGet(CmsRoutes.list(HohenheimSlugs.ADMIN, HohenheimSlugs.VPN).toUrl()).body();
             assertThat(page).as("step 5: the tab").contains("Address of the VPN").contains("Test the connection")
                 .contains(FakeNetbird.ADDRESS).contains("It last answered on").contains("knew 2 devices then")
-                .contains("stay in the VPN").doesNotContain(FakeNetbird.TOKEN);
+                .contains("stay in the VPN").contains("Send private-name questions to Hohenheim")
+                .contains("Private-name questions are not sent to Hohenheim").doesNotContain(FakeNetbird.TOKEN);
             McpHttpSession.Answer read = admin.call("vpn_read", Map.of("about", "connection"));
             assertThat(read.text()).as("step 5: " + read.text()).contains("The VPN at " + FakeNetbird.ADDRESS + ".")
-                .contains("knew 2 devices then").doesNotContain(FakeNetbird.TOKEN);
+                .contains("knew 2 devices then").contains("nothing is written to the VPN")
+                .doesNotContain(FakeNetbird.TOKEN);
             McpHttpSession.Answer tested = admin.call("vpn_connection_test", Map.of());
             assertThat(tested.text()).as("step 5: " + tested.text())
                 .contains("The VPN at vpn.example.test answered and knows 2 devices.");

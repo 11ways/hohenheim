@@ -82,6 +82,7 @@ public final class VpnConnectionPage extends PanelPage {
         vars.put("refusal", VpnOperations.refusal(row));
         Map<String, Object> presets = new HashMap<>();
         if (address != null) presets.put(VpnOperations.ADDRESS.getName(), address);
+        presets.put(VpnOperations.SEND_PRIVATE_NAMES.getName(), VpnConnections.sendsPrivateNames());
         if (PageActions.open(request, this, SAVE.id(), presets) instanceof PageActions.Form save) {
             vars.put("save", save.state());
         }

@@ -59,11 +59,18 @@ public final class VpnConnections {
     /**
      * Saves the connection after the VPN at {@code address} answered and accepted the token.
      *
-     * @param token the token given, null to keep the stored one (for the same address only)
+     * AIDEV-NOTE: an explicit off with a nameserver group of Hohenheim's stored for this VPN deletes that group, by its
+     * stored id only, before anything is stored: a VPN refusing the delete refuses the save, so the switch never
+     * says off while Hohenheim's rule stands. Left out (null), the switch keeps its value and nothing is deleted. The
+     * delete and the store hold the group's lock, so a poll in between never makes the group again.
+     *
+     * @param token             the token given, null to keep the stored one (for the same address only)
+     * @param sendPrivateNames  whether the devices are sent to Hohenheim for the private names, null to keep it
      * @return what the save did
      * @throws Violations naming the address or the token, or the VPN's own refusal; nothing is stored then
      */
-    public static @NonNull Microcopy save(@Nullable String address, @Nullable Secret token) {
+    public static @NonNull Microcopy save(@Nullable String address, @Nullable Secret token,
+                                          @Nullable Boolean sendPrivateNames) {
         if (address == null || address.isBlank()) {
             throw Violations.ofField("address", address, HohenheimMicrocopy.VPN.of("vpn_address_required"));
         }
@@ -83,32 +90,50 @@ public final class VpnConnections {
             throw Violations.ofField("token", null, HohenheimMicrocopy.VPN.of("vpn_token_required"));
         }
         int devices;
+        NetbirdApi api = new NetbirdApi(normalized, key);
         try {
-            devices = new NetbirdApi(normalized, key).devices();
+            devices = api.devices();
         } catch (NetbirdApi.Refused refused) {
             throw Violations.ofForm(refused.words());
         }
-        row = stored();
-        if (row == null) {
-            row = model().createEmptyRow();
-            row.set(VpnConnectionModel.ID, VpnConnectionModel.SINGLETON_ID);
+        boolean newToken = token != null || stored == null;
+        synchronized (VpnNameserverGroup.WRITES) {
+            row = stored();
+            if (row == null) {
+                row = model().createEmptyRow();
+                row.set(VpnConnectionModel.ID, VpnConnectionModel.SINGLETON_ID);
+            }
+            Instant now = Now.instant();
+            if (!normalized.equals(row.get(VpnConnectionModel.ADDRESS))) {
+                // Another VPN: the nameserver group Hohenheim made lives in the one it leaves.
+                row.set(VpnConnectionModel.NAMESERVER_GROUP, null);
+            }
+            String made = row.get(VpnConnectionModel.NAMESERVER_GROUP);
+            boolean removed = false;
+            if (Boolean.FALSE.equals(sendPrivateNames) && made != null) {
+                try {
+                    removed = VpnNameserverGroup.remove(api, made);
+                } catch (NetbirdApi.Refused refused) {
+                    throw Violations.ofForm(refused.words());
+                }
+                row.set(VpnConnectionModel.NAMESERVER_GROUP, null);
+            }
+            if (sendPrivateNames != null) {
+                row.set(VpnConnectionModel.SEND_PRIVATE_NAMES, sendPrivateNames);
+            }
+            row.set(VpnConnectionModel.ADDRESS, normalized);
+            if (newToken) {
+                row.set(VpnConnectionModel.ACCESS_TOKEN, key);
+                row.set(VpnConnectionModel.TOKEN_SET_AT, now);
+            }
+            row.set(VpnConnectionModel.ANSWERED_AT, now);
+            row.set(VpnConnectionModel.DEVICES, devices);
+            row.set(VpnConnectionModel.REFUSED_SINCE, null);
+            row.set(VpnConnectionModel.UNANSWERED_SINCE, null);
+            model().save(row);
+            return HohenheimMicrocopy.VPN.of(removed ? "vpn_saved_rule_removed" : "vpn_saved")
+                .withArg("host", hostOf(normalized)).withArg("devices", devices);
         }
-        Instant now = Now.instant();
-        if (!normalized.equals(row.get(VpnConnectionModel.ADDRESS))) {
-            // Another VPN: the nameserver group Hohenheim made lives in the one it leaves.
-            row.set(VpnConnectionModel.NAMESERVER_GROUP, null);
-        }
-        row.set(VpnConnectionModel.ADDRESS, normalized);
-        if (token != null || stored == null) {
-            row.set(VpnConnectionModel.ACCESS_TOKEN, key);
-            row.set(VpnConnectionModel.TOKEN_SET_AT, now);
-        }
-        row.set(VpnConnectionModel.ANSWERED_AT, now);
-        row.set(VpnConnectionModel.DEVICES, devices);
-        row.set(VpnConnectionModel.REFUSED_SINCE, null);
-        row.set(VpnConnectionModel.UNANSWERED_SINCE, null);
-        model().save(row);
-        return HohenheimMicrocopy.VPN.of("vpn_saved").withArg("host", hostOf(normalized)).withArg("devices", devices);
     }
 
     /**
@@ -129,6 +154,12 @@ public final class VpnConnections {
     public static @Nullable String nameserverGroup() {
         Row row = stored();
         return row == null ? null : row.get(VpnConnectionModel.NAMESERVER_GROUP);
+    }
+
+    /** @return whether the stored connection sends the devices to Hohenheim for the private names; false while none */
+    public static boolean sendsPrivateNames() {
+        Row row = stored();
+        return row != null && Boolean.TRUE.equals(row.get(VpnConnectionModel.SEND_PRIVATE_NAMES));
     }
 
     /** Remembers the nameserver group Hohenheim made (null: it is gone), while the connection asked is still stored. */

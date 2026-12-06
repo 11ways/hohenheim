@@ -93,6 +93,9 @@ import java.util.List;
  * Which declared port a claim is for (lane hh-p4, wave P4, 2026-12-06): port_allocations.port_name, the name of the
  * published port in its owner's settings, one nullable column (null: a claim no named port made, which a redeploy
  * matches by its shape as before); down() drops it before every other block.
+ * The VPN told only when switched on (lane hh-v2b, wave V2b, 2026-12-06): vpn_connections.send_private_names, whether
+ * the VPN's devices are sent to Hohenheim for the private names, false on every stored connection; down() drops it
+ * before every other block.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -359,10 +362,15 @@ public final class M023_KeptDatabases extends HohenheimMigration {
         // Which declared port a claim is for (lane hh-p4, wave P4, 2026-12-06).
         builder.alterTable("port_allocations", table -> table.addColumn("port_name", ColumnType.STRING,
             column -> column.nullable(true).maxLength(255)));
+        // The VPN told only when switched on (lane hh-v2b, wave V2b, 2026-12-06).
+        builder.alterTable("vpn_connections", table -> table.addColumn("send_private_names", ColumnType.BOOLEAN,
+            column -> column.nullable(false).defaultValue(false)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // The VPN told only when switched on (lane hh-v2b, wave V2b, 2026-12-06).
+        builder.alterTable("vpn_connections", table -> table.dropColumn("send_private_names"));
         // Which declared port a claim is for (lane hh-p4, wave P4, 2026-12-06).
         builder.alterTable("port_allocations", table -> table.dropColumn("port_name"));
         // Private names under a real zone (lane hh-v2, wave V2, 2026-12-06).

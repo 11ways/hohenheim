@@ -83,12 +83,21 @@ public final class VpnDeviceNames {
     /**
      * Tells the VPN which servers answer the ending now in force: at once on a changed label, and on every poll.
      * Only the master does (or a server no other manages); a linked server never writes the group.
+     *
+     * AIDEV-NOTE: nothing at all is written to the VPN unless the connection's switch is on AND a real zone carries
+     * the private names' label (the people running a live VPN's rule, 2026-12-06): never for the fallback ending, so a
+     * plain deploy changes DNS on no device. Off, a group Hohenheim made stays until the switch's save deletes it.
+     * The switch is read under the group's lock, which that save holds while it deletes and stores.
      */
     public static void tellVpn() {
-        if (VpnConnections.stored() == null) {
-            return;
+        synchronized (VpnNameserverGroup.WRITES) {
+            tell();
         }
-        if (LinkedServers.master() != null) {
+    }
+
+    private static void tell() {
+        String ending = PrivateNames.labelledEnding();
+        if (!VpnConnections.sendsPrivateNames() || ending == null || LinkedServers.master() != null) {
             asked = List.of();
             return;
         }
@@ -105,7 +114,6 @@ public final class VpnDeviceNames {
                 answering.add(where);
             }
         }
-        String ending = PrivateNames.ending();
         try {
             asked = VpnConnections.call(api -> VpnNameserverGroup.keepInStep(api, ending, answering));
         } catch (Violations refused) {
@@ -202,7 +210,8 @@ public final class VpnDeviceNames {
 
     /**
      * @return what the VPN's page and its read say of the devices' names: their ending and where they are answered,
-     *         the servers the VPN sends those questions to, and each device that got no name with why
+     *         whether the VPN is told and which servers it sends those questions to, and each device that got no name
+     *         with why
      */
     public static @NonNull List<Microcopy> lines() {
         List<Microcopy> lines = new ArrayList<>();
@@ -211,8 +220,15 @@ public final class VpnDeviceNames {
         lines.add(own == null ? HohenheimMicrocopy.VPN.of("vpn_device_names_nowhere").withArg("ending", ending)
             : HohenheimMicrocopy.VPN.of("vpn_device_names_here").withArg("ending", ending)
                 .withArg("address", own + ":" + VpnDnsListener.port()));
-        if (!asked.isEmpty()) {
-            lines.add(HohenheimMicrocopy.VPN.of("vpn_device_names_asked").withArg("ending", ending)
+        String labelled = PrivateNames.labelledEnding();
+        if (!VpnConnections.sendsPrivateNames()) {
+            lines.add(HohenheimMicrocopy.VPN.of("vpn_names_not_sent"));
+        } else if (labelled == null) {
+            lines.add(HohenheimMicrocopy.VPN.of("vpn_names_sent_no_label"));
+        } else if (asked.isEmpty()) {
+            lines.add(HohenheimMicrocopy.VPN.of("vpn_names_sent_none_told").withArg("ending", labelled));
+        } else {
+            lines.add(HohenheimMicrocopy.VPN.of("vpn_device_names_asked").withArg("ending", labelled)
                 .withArg("servers", String.join(", ", asked)));
         }
         for (Unnamed each : unnamed) {
