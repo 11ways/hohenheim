@@ -147,6 +147,10 @@ public final class HohenheimWidgets {
     public static final DisplayWidget HOST_DEVICES = register("host_devices", HohenheimTemplateIds.WIDGET_HOST_DEVICES,
         HohenheimMicrocopy.SERVER_OVERVIEW.of("devices_heading"), "microchip");
 
+    /** A server's networks of one's own (board FO154 screen 1): apps, way out, the VPN and addresses of each. */
+    public static final DisplayWidget HOST_NETWORKS = register("host_networks",
+        HohenheimTemplateIds.WIDGET_HOST_NETWORKS, HohenheimMicrocopy.OWN_NETWORK.of("net_plural"), "network-wired");
+
     /** What a server is doing now and over a span (board FO158 screen 1): its Processor, Memory, Network and Disks. */
     public static final DisplayWidget SERVER_USAGE = register("server_usage",
         HohenheimTemplateIds.WIDGET_SERVER_USAGE, HohenheimMicrocopy.USAGE.of("heading"), "gauge");

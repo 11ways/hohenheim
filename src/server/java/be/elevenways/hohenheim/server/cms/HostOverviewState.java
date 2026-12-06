@@ -23,6 +23,7 @@ import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.host.HostAppsView;
 import be.elevenways.hohenheim.host.WorkloadView;
 import be.elevenways.hohenheim.model.*;
+import be.elevenways.hohenheim.network.ServerNetworksView;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.host.HostDevices;
 import be.elevenways.hohenheim.server.host.HostReadings;
@@ -277,6 +278,12 @@ public final class HostOverviewState {
         if (devices != null) {
             bands.add(band(new WidgetTree(List.of(new WidgetInstance(HohenheimWidgets.HOST_DEVICES.id(), Map.of())
                 .withData(devices)))));
+        }
+        // Its networks of its own under its devices (board FO154 screen 1): only a server that can hold one lists them.
+        ServerNetworksView networks = NetworkParts.serverView(server, panelSlug, accessContext);
+        if (networks != null) {
+            bands.add(band(new WidgetTree(List.of(new WidgetInstance(HohenheimWidgets.HOST_NETWORKS.id(), Map.of())
+                .withData(networks)))));
         }
 
         List<TrustLaneView> lanes = trustLanes(server);

@@ -265,6 +265,12 @@ public final class OwnNetworks {
         }
     }
 
+    /** @return the name an app takes on the network when it is added without one: its own folded, numbered when taken */
+    public static @NonNull String nextLabel(@NonNull Row network, @NonNull Row app) {
+        return memberLabelFor(null, app.get(InstanceModel.NAME),
+            Models.get(NetworkMemberModel.class).findOf(network.get(NetworkModel.ID)));
+    }
+
     /**
      * Where a network's forwarder on that machine sends its names: the inside listener on the loopback for the
      * controller's own machine; for another machine its bind address, when that is one a machine can reach.

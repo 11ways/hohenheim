@@ -9,7 +9,6 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.NetworkMemberModel;
 import be.elevenways.hohenheim.model.NetworkModel;
 import be.elevenways.hohenheim.network.NetworkWayOut;
-import be.elevenways.hohenheim.server.cms.AddNetworkApp;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
@@ -29,20 +28,21 @@ import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.auth.model.UserModel;
-import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
+import be.elevenways.zenit.cms.common.resource.RecordOverview;
+import be.elevenways.zenit.common.net.IpRanges;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
-import be.elevenways.zenit.server.operation.OperationPipeline;
-import be.elevenways.zenit.server.operation.OperationRequest;
+import com.microsoft.playwright.Page;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
 import java.net.http.HttpResponse;
+import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -59,8 +59,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * A network of one's own through the real MCP endpoint and the panel, its machine played by a recording applier: an
  * operator makes one on an Incus server in a block nothing on the machine uses, adds apps to it at fixed addresses
  * under names in the inside-only zone, gives it a way out through one of them, reads it by tool, on the server's
- * Networks, on its own page and on an app's Network tab, adds an app through the page's dialog, and takes it down
- * again, every refusal said in words before anything changes and every removed app taken off at once.
+ * overview, on its own page and on an app's Network tab, adds an app through the page's dialog, and takes it down
+ * again, every refusal said in words before anything changes and every removed app taken off at once. Each screen of
+ * board FO154 it walks is saved under build/own-networks/ to compare with the board.
  *
  * AIDEV-NOTE: the applier stands in for the bridge, the Docker network, the nft chains and the route: that the apps
  * reach each other by name and address, that None and a stopped gateway fail closed, that an app outside cannot
@@ -71,7 +72,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * @author Jelle De Loecker
  * @since  0.10.0
  */
-class OwnNetworksJourneyTest extends HohenheimHttpTestBase {
+class OwnNetworksJourneyTest extends HohenheimTestBase {
+
+    private static final String DIALOG = ".pl-alertdialog-modal[data-open]";
+    private static final String OK = DIALOG + " pl-button[data-cms-confirm-ok]";
+    private static final Path SHOTS = Path.of("build", "own-networks");
 
     private static final String PREFIX = "own-net-";
 
@@ -149,6 +154,31 @@ class OwnNetworksJourneyTest extends HohenheimHttpTestBase {
             assertRefused(admin.call("network_set", Map.of("server", incusCode, "name", name.toUpperCase())),
                 "step 2: the same name again", "is already called " + name);
 
+            // 2b. Board screen 2: the make form under the server says what a network is before it asks anything, the
+            //     name with what names on it end in, the way out as three cards naming the server, the proposed block
+            //     read in words with its Change and why it was chosen, the VPN tick, and Make the network.
+            page.setViewportSize(1500, 900);
+            navigateToApp(CmsRoutes.createUnder(HohenheimSlugs.ADMIN, HohenheimSlugs.NETWORKS, incus).toUrl());
+            waitForHydration();
+            assertContainsText("[data-cms-record-lead]", "Apps on a network reach each other on every port and find"
+                + " each other by name. Nothing else reaches them unless you allow it.", "step 2b: the form's lead");
+            String makeForm = page.locator("main").textContent();
+            String incusName = String.valueOf((Object) incusRow.get(HostModel.NAME));
+            assertThat(makeForm).as("step 2b: the form, in the board's order")
+                .contains("Make a network").contains("Names on it end in its name, then ." + OwnNetworks.ending())
+                .contains("Nothing on it reaches the internet, " + incusName + " or any other app.")
+                .contains("Through " + incusName).contains("Through an app")
+                .contains("Chosen because nothing the server knows and nothing the VPN leads to uses them. They cannot"
+                    + " change later.")
+                .contains("Reachable over the VPN").doesNotContain("Over the VPN");
+            String proposed = OwnNetworks.blockFor(incusRow, null);
+            IpRanges.Range proposedBlock = Objects.requireNonNull(OwnNetworkState.blockOf(proposed));
+            assertThat(makeForm).as("step 2b: the proposed block read in words, its field folded under Change")
+                .contains(NetworkSubnets.addressAt(proposedBlock, 1) + " to " + NetworkSubnets.addressAt(proposedBlock,
+                    (1 << (32 - proposedBlock.prefixLength())) - 2)).contains("Change");
+            assertThat(page.locator("pl-button[data-cms-form-save]").first().textContent())
+                .as("step 2b: the button makes it").contains("Make the network");
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("2-make-form.png")).setFullPage(true));
             // 3. Two apps join under their names, at the first addresses of the block; the inside-only zone holds
             //    their names at once, the machine is given the network when an app starts (its card is taken at the
             //    next start), and an app joins only once.
@@ -236,8 +266,9 @@ class OwnNetworksJourneyTest extends HohenheimHttpTestBase {
 
             // 6. The web app's Network tab says the network in both lists, through the one seam, with its drawn Leave,
             //    every app on the network reaching it on every port at its name, and how it leaves; the server's
-            //    Networks say the network's apps, way out and addresses, and the network's own page lists its apps by
-            //    their names, each with its drawn Remove.
+            //    overview lists the network with its apps, way out through the gate as a link, VPN and addresses, and
+            //    no Networks tab; the network's own page, one page under "Network on <server>", lists its apps by
+            //    their whole names, each with its drawn Remove.
             HttpResponse<String> tab = httpGet(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.INSTANCES, web,
                 HohenheimSlugs.Tab.NETWORK).toUrl(), sessionToken);
             String gateName = InstanceModel.nameOf(Objects.requireNonNull(Models.get(InstanceModel.class)
@@ -250,17 +281,36 @@ class OwnNetworksJourneyTest extends HohenheimHttpTestBase {
                 .contains("data-hh-app-reaching-line=\"network:" + networkId + "\"")
                 .contains("Every app on " + name).contains("Every port")
                 .contains("It leaves through network " + name);
-            HttpResponse<String> servers = httpGet(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.HOSTS,
-                incus, HohenheimSlugs.Tab.NETWORKS).toUrl(), sessionToken);
-            assertThat(servers.body()).as("step 6: the server's Networks")
+            navigateToApp(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.HOSTS, incus, RecordOverview.SLUG)
+                .toUrl());
+            waitForHydration();
+            String row = "[data-hh-server-network='" + networkId + "']";
+            assertThat(page.locator("[data-hh-server-networks] pl-card-title").textContent())
+                .as("step 6: the overview's Networks").contains("Networks");
+            assertThat(page.locator(row).textContent()).as("step 6: the network's row")
                 .contains(name).contains("Through the app " + gateName)
                 .contains(state.gateway() + " to " + state.gateway().replaceAll("\\.1$", ".254"));
-            HttpResponse<String> page = httpGet(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.NETWORKS,
-                networkId, HohenheimSlugs.Tab.SUMMARY).toUrl(), sessionToken);
-            assertThat(page.body()).as("step 6: the network's page")
-                .contains("data-hh-network-add").contains("They reach each other on every port.")
-                .contains("web." + name + "." + OwnNetworks.ending()).contains(gateAddress)
-                .contains("data-action-id=\"hohenheim:delete_network_app\"").contains(">Remove<");
+            assertThat(page.locator(row + " pl-table-cell").nth(1).textContent().trim())
+                .as("step 6: its two apps").isEqualTo("2");
+            assertThat(page.locator(row + " [data-hh-server-network-way-out] a").getAttribute("href"))
+                .as("step 6: the gate is a link to its page").contains("/" + gate);
+            assertContainsText("[data-hh-network-make]", "Make a network", "step 6: Make a network beside it");
+            assertContainsText("[data-hh-server-networks-after]", "An app that is on none of them is hidden behind "
+                + incusName + " or on the local network. Its own page says which.", "step 6: the line under it");
+            assertThat(page.locator("pl-nav-tab:has-text('Networks'), [role='tab']:has-text('Networks')").count())
+                .as("step 6: no Networks tab").isZero();
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("1-server.png")).setFullPage(true));
+            navigateToApp(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.NETWORKS, networkId,
+                HohenheimSlugs.Tab.SUMMARY).toUrl());
+            waitForHydration();
+            assertContainsText("[data-cms-record-lead]", "Network on " + incusName, "step 6: the page's lead");
+            assertThat(page.locator("[data-hh-network-page]").textContent()).as("step 6: the network's page")
+                .contains("They reach each other on every port.")
+                .contains("web." + name + "." + OwnNetworks.ending()).contains(gateAddress).contains("Remove")
+                .contains("In and out").contains("Reachable over the VPN");
+            assertThat(page.locator("[data-hh-network-add]").count()).as("step 6: its Add an app").isEqualTo(1);
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("3-network-page.png"))
+                .setFullPage(true));
 
             // 6b. A member is bound to the network's machine: moving it to another server is refused in words
             //     naming the network, as an app link is.
@@ -269,16 +319,39 @@ class OwnNetworksJourneyTest extends HohenheimHttpTestBase {
             assertThat(bound).as("step 6b: the move is refused").isNotNull();
             assertThat(bound.key()).as("step 6b: by the network's own words").isEqualTo("migrate_network_member");
 
-            // 7. The page's Add an app adds a third app, keeping its own way out; a removed app takes its place on the
-            //    network and its name along.
-            OperationPipeline.invoke(OperationRequest.of(AddNetworkApp.ADD, CmsPlacementSurface.ADMIN_ACTION)
-                .caller(operator).subjects(List.of(Objects.requireNonNull(Models.get(NetworkModel.class)
-                    .findById(networkId)))).form(Map.of("app", String.valueOf(spare), "way", "own")));
+            // 7. The page's Add an app is one dialog titled by the network: the app with what it may be, the two ways
+            //    out as cards (the network's, its own), and once an app is picked the sentence of what it becomes at
+            //    the next free address; it adds the third app keeping its own way out. A removed app takes its place
+            //    on the network and its name along.
+            click("[data-hh-network-add] pl-button");
+            page.waitForSelector(DIALOG + " pl-select[name='app']");
+            assertContainsText(DIALOG + " pl-alert-dialog-title", "Add an app", "step 7: the dialog");
+            assertContainsText(DIALOG + " pl-alert-dialog-description", name, "step 7: names the network");
+            assertThat(page.locator(DIALOG).textContent()).as("step 7: the app and the two ways out")
+                .contains("Any app of " + incusName + ", whatever it is made from.")
+                .contains(name + "'s").contains("Through the app " + gateName)
+                .contains("Its own, as now").contains("Through " + incusName + ": the internet, and nothing else.");
+            assertContainsText(OK, "Add the app", "step 7: the button adds it");
+            chooseOptionOf(DIALOG + " pl-select[name='app']", String.valueOf(spare));
+            String spareApp = InstanceModel.nameOf(Objects.requireNonNull(Models.get(InstanceModel.class)
+                .findById(spare)));
+            String spareAddress = state.gateway().replaceAll("\\.1$", ".12");
+            page.waitForCondition(() -> page.locator(DIALOG + " [data-cms-action-input-summary]").textContent()
+                .contains(spareAddress));
+            assertThat(page.locator(DIALOG + " [data-cms-action-input-summary]").textContent().trim())
+                .as("step 7: what it becomes").isEqualTo(spareApp + " becomes " + OwnNetworks.labelOf(spareApp) + "."
+                    + name + "." + OwnNetworks.ending() + " at " + spareAddress + " when it next restarts.");
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("3b-add-an-app.png")));
+            waitForNavigationEnded(() -> click(OK));
+            waitForHidden(DIALOG);
+            page.waitForSelector("[data-hh-network-app-address]:has-text('" + spareAddress + "')");
             Row spareMember = Objects.requireNonNull(Models.get(NetworkMemberModel.class).findPair(networkId, spare),
                 "step 7: the dialog's member");
             assertThat((Object) spareMember.get(NetworkMemberModel.TAKES_WAY_OUT)).as("step 7: keeps its own")
                 .isEqualTo(false);
             String spareName = spareMember.get(NetworkMemberModel.LABEL) + "." + name;
+            assertThat((Object) spareMember.get(NetworkMemberModel.ADDRESS)).as("step 7: at the address it said")
+                .isEqualTo(spareAddress);
             assertThat(records(zone, name)).as("step 7: named after the app").containsKey(spareName);
             new InstanceService().destroy(spare);
             assertThat(Models.get(NetworkMemberModel.class).findOfApps(List.of(spare))).as("step 7: its place")

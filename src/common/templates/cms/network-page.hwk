@@ -1,6 +1,6 @@
-{#- A network of one's own's one page (NetworkPage, board FO154 screen 3): "Network on <server>", its facts (way out,
-    addresses, what names on it end in), the apps on it with their whole names and addresses and each one's Remove
-    under the Add an app dialog, then what goes in and out: whether it is reachable over the VPN. -#}
+{#- A network of one's own's one page (NetworkPage, board FO154 screen 3): "Network on <server>" as its heading's lead,
+    its facts (way out, addresses, what names on it end in), the apps on it with their whole names and addresses and
+    each one's Remove under the Add an app dialog, then what goes in and out: whether it is reachable over the VPN. -#}
 {% declare title: String %}
 {% declare head: RecordHeadState = null %}
 {% declare view: NetworkPageView %}
@@ -9,7 +9,6 @@
 {% block "main" %}
 <section class="cms-resource-list-page cms-record-tab-page" data-hh-network-page>
     {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
-    <p class="text-muted" data-hh-network-on>{{ view.onServer }}</p>
     <pl-property-list variant="grid" data-hh-network-facts>
         <pl-property label={% t("net_way_out", scope: "own_network") %} data-hh-network-way-out>{{ view.wayOut }}</pl-property>
         <pl-property label={% t("net_subnet", scope: "own_network") %} data-hh-network-addresses><span class="font-mono">{{ view.addresses }}</span></pl-property>

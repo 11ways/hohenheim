@@ -8,14 +8,18 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.NetworkMemberModel;
 import be.elevenways.hohenheim.model.NetworkModel;
 import be.elevenways.hohenheim.network.NetworkWayOut;
+import be.elevenways.hohenheim.network.ServerNetworksView;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.HohenheimRoles.Role;
+import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.resource.CellMapper;
-import be.elevenways.zenit.cms.common.resource.ChildList;
 import be.elevenways.zenit.cms.common.resource.ListChrome;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
+import be.elevenways.zenit.cms.common.resource.RecordLead;
+import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.cms.common.resource.RecordTab;
 import be.elevenways.zenit.cms.common.resource.ResourceForm;
 import be.elevenways.zenit.cms.common.resource.ResourceList;
@@ -27,6 +31,7 @@ import be.elevenways.zenit.cms.common.schema.ColumnSpec;
 import be.elevenways.zenit.cms.common.schema.TableSpec;
 import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.edit.EditContext;
+import be.elevenways.zenit.common.edit.FieldGroup;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.edit.OptionSource;
@@ -37,6 +42,8 @@ import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -51,8 +58,8 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * A server's networks of one's own (board FO154): its Networks tab, a network's one page with its apps, the make and
- * change form, and the writes the {@code network_set} and {@code delete} tools run.
+ * A server's networks of one's own (board FO154): the list on its server's overview, a network's one page with its
+ * apps, the make and change form, and the writes the {@code network_set} and {@code delete} tools run.
  *
  * AIDEV-NOTE: an operator surface (DESIGN-own-networks section 3: inside a network apps reach each other freely, so
  * only operators make one or add to it): the admin panel alone declares it. Every rule of a network is the model's
@@ -66,7 +73,7 @@ public final class NetworkParts {
     /** The subject of a network's own operations: one network. */
     public static final SubjectType<Row> NETWORK = SubjectType.record(NetworkModel.REF);
 
-    /** A network's make and change, through its server's Networks tab's own form. */
+    /** A network's make and change, through the form made under its server. */
     public static final PanelRecordWrites WRITES = PanelRecordWrites.of("network", NetworkModel.MODEL_ID, NETWORK,
             NetworkModel.ID, HohenheimSlugs.NETWORKS)
         .parent("server", HohenheimMicrocopy.HELP.of("network_server"), NetworkModel.SERVER_ID, HostModel.MODEL_ID)
@@ -138,11 +145,26 @@ public final class NetworkParts {
         return values;
     }
 
-    /**
-     * The list's computed cells of a page of networks, read once for the page: how many apps each has, its way out
-     * naming its server or gateway app, whether it is reachable over the VPN, and its addresses.
-     */
-    static @NonNull CellMapper<Row> cells(@NonNull List<Row> networks) {
+    /** What a page of networks shows beside each: how many apps it has, its server's name and its gateway app's. */
+    private record Read(@NonNull Map<Integer, Long> counts, @NonNull Map<Integer, String> servers,
+                        @NonNull Map<Integer, String> gateways) {
+
+        long appsOf(@NonNull Row network) {
+            return this.counts.getOrDefault((Integer) network.get(NetworkModel.ID), 0L);
+        }
+
+        @Nullable String gatewayOf(@NonNull Row network) {
+            return this.gateways.get((Integer) network.get(NetworkModel.GATEWAY_INSTANCE_ID));
+        }
+
+        @NonNull Microcopy wayOutOf(@NonNull Row network) {
+            return OwnNetworks.wayOutWords(NetworkModel.wayOutOf(network),
+                this.servers.getOrDefault((Integer) network.get(NetworkModel.SERVER_ID), ""), this.gatewayOf(network));
+        }
+    }
+
+    /** @return the apps, servers and gateway apps of a page of networks, read in three queries whatever its size */
+    private static @NonNull Read read(@NonNull List<Row> networks) {
         List<Integer> ids = new ArrayList<>();
         Set<Integer> serverIds = new HashSet<>();
         Set<Integer> gatewayIds = new HashSet<>();
@@ -168,16 +190,73 @@ public final class NetworkParts {
                 gateways.put(app.get(InstanceModel.ID), InstanceModel.nameOf(app));
             }
         }
+        return new Read(counts, servers, gateways);
+    }
+
+    /** @return "Reachable" for a network reachable over the VPN, nothing otherwise */
+    private static @NonNull Microcopy vpnWords(@NonNull Row network) {
+        return Boolean.TRUE.equals(network.get(NetworkModel.VPN))
+            ? HohenheimMicrocopy.OWN_NETWORK.of("net_vpn_reachable") : Microcopy.literal("");
+    }
+
+    /**
+     * The list's computed cells of a page of networks, read once for the page: how many apps each has, its way out
+     * naming its server or gateway app, whether it is reachable over the VPN, and its addresses.
+     */
+    static @NonNull CellMapper<Row> cells(@NonNull List<Row> networks) {
+        Read read = read(networks);
         return (network, column) -> switch (column.name()) {
-            case APPS_COLUMN -> counts.getOrDefault((Integer) network.get(NetworkModel.ID), 0L);
-            case WAY_OUT_COLUMN -> OwnNetworks.wayOutWords(NetworkModel.wayOutOf(network),
-                servers.getOrDefault((Integer) network.get(NetworkModel.SERVER_ID), ""),
-                gateways.get((Integer) network.get(NetworkModel.GATEWAY_INSTANCE_ID)));
-            case VPN_COLUMN -> Boolean.TRUE.equals(network.get(NetworkModel.VPN))
-                ? HohenheimMicrocopy.OWN_NETWORK.of("net_vpn_reachable") : Microcopy.literal("");
+            case APPS_COLUMN -> read.appsOf(network);
+            case WAY_OUT_COLUMN -> read.wayOutOf(network);
+            case VPN_COLUMN -> vpnWords(network);
             case ADDRESSES_COLUMN -> OwnNetworks.spanOf(network.get(NetworkModel.SUBNET));
             default -> null;
         };
+    }
+
+    /**
+     * A server's networks on its overview (board FO154 screen 1), each linked to its page, the gateway app linked to
+     * its own; the Make a network link for an administrator.
+     *
+     * @return null for a server that holds no network of its own (only Incus does) or one without the role
+     */
+    static @Nullable ServerNetworksView serverView(@NonNull Row server, @NonNull String panelSlug,
+                                                   @NonNull AccessContext access) {
+        if (!registered() || !HostModel.isIncus(server)) {
+            return null;
+        }
+        Integer serverId = server.get(HostModel.ID);
+        List<Row> networks = Models.get(NetworkModel.class).find().where(NetworkModel.SERVER_ID.eq(serverId))
+            .orderBy(NetworkModel.NAME, SortOrder.ASC).all();
+        Read read = read(networks);
+        boolean admin = HohenheimAccess.isAdmin(access);
+        List<ServerNetworksView.Network> rows = new ArrayList<>();
+        for (Row network : networks) {
+            Integer networkId = network.get(NetworkModel.ID);
+            String gateway = NetworkModel.wayOutOf(network) == NetworkWayOut.APP ? read.gatewayOf(network) : null;
+            String gatewayRef = gateway == null ? null : AdminRecordLinks.detailUrl(InstanceModel.MODEL_ID,
+                String.valueOf((Object) network.get(NetworkModel.GATEWAY_INSTANCE_ID)));
+            rows.add(new ServerNetworksView.Network(String.valueOf(networkId),
+                String.valueOf((Object) network.get(NetworkModel.NAME)),
+                CmsRoutes.subpage(panelSlug, HohenheimSlugs.NETWORKS, networkId, HohenheimSlugs.Tab.SUMMARY).toUrl(),
+                read.appsOf(network),
+                gateway == null ? read.wayOutOf(network) : HohenheimMicrocopy.OWN_NETWORK.of("net_way_out_through"),
+                gateway, gatewayRef == null ? "" : gatewayRef, vpnWords(network),
+                Objects.requireNonNullElse(OwnNetworks.spanOf(network.get(NetworkModel.SUBNET)),
+                    Microcopy.literal(""))));
+        }
+        String make = admin ? CmsRoutes.createUnder(panelSlug, HohenheimSlugs.NETWORKS, serverId).toUrl() : "";
+        return new ServerNetworksView(rows, make, HohenheimMicrocopy.OWN_NETWORK.of("net_lead")
+            .withArg("server", String.valueOf((Object) server.get(HostModel.NAME))));
+    }
+
+    /** The addresses card of the make form: the block read in words, the field folded under "Change". */
+    private static final String ADDRESSES_GROUP = "addresses";
+
+    /** @return the block as the make form says it, "10.10.10.1 to 10.10.10.254"; null draws the field open */
+    private static @Nullable Microcopy addressesSentence(@NonNull Map<String, Object> values) {
+        Object subnet = values.get(NetworkModel.SUBNET.getName());
+        return subnet instanceof String block ? OwnNetworks.spanOf(block) : null;
     }
 
     /** @return the operator's networks, each page the network's one page (NetworkPage) and its history */
@@ -186,11 +265,15 @@ public final class NetworkParts {
         RelationPick gateway = RelationPick.of(NetworkModel.GATEWAY_INSTANCE_ID, InstanceModel.MODEL_ID).build();
         FormSpec form = FormSpec.builder()
             .createTitle(HohenheimMicrocopy.OWN_NETWORK.of("net_create_title"))
+            .group(FieldGroup.of(ADDRESSES_GROUP, HohenheimMicrocopy.OWN_NETWORK.of("net_subnet"))
+                .describe(HohenheimMicrocopy.OWN_NETWORK.of("net_subnet_chosen"))
+                .summary(NetworkParts::addressesSentence))
             .add(server)
             .add(Plain.of(NetworkModel.NAME).withHelp(NetworkParts::namesHelp))
             .add(wayOutCards())
             .add(gateway)
-            .add(NetworkModel.SUBNET)
+            .add(Plain.of(NetworkModel.SUBNET).inGroup(ADDRESSES_GROUP)
+                .withHelp(record -> HohenheimMicrocopy.OWN_NETWORK.of("net_subnet_change_help")))
             .add(NetworkModel.VPN)
             .showWhen(NetworkModel.GATEWAY_INSTANCE_ID.getName(), NetworkModel.WAY_OUT.getName(),
                 NetworkWayOut.APP.token())
@@ -218,12 +301,17 @@ public final class NetworkParts {
             .navGroup(HohenheimPanel.NETWORK_GROUP)
             .navOrder(45)
             .showInNav(false)
-            .parent(ResourceParent.of(HohenheimSlugs.HOSTS, NetworkModel.SERVER_ID).tab(HohenheimSlugs.Tab.NETWORKS)
+            // A network is made from its server's overview, where its networks are listed (board FO154 screen 1).
+            .parent(ResourceParent.of(HohenheimSlugs.HOSTS, NetworkModel.SERVER_ID).tab(RecordOverview.SLUG)
                 .fixed())
             .reads(ResourceReads.rows().pageBatch((networks, access) -> cells(networks)))
-            // A network is made on its server's Networks tab, the server fixed there; the block proposed is one
-            // nothing on that machine uses (OwnNetworks.blockFor), judged again by the write.
+            // A network is made from its server's overview, the server fixed there; the block proposed is one nothing
+            // on that machine uses (OwnNetworks.blockFor), judged again by the write.
             .form(ResourceForm.<Row>of(form).withoutQuickCreate()
+                .createLead(request -> HohenheimMicrocopy.OWN_NETWORK.of("net_create_lead"))
+                .lead((network, access) -> network.get(NetworkModel.ID) == null ? null
+                    : new RecordLead(HohenheimMicrocopy.OWN_NETWORK.of("net_on_server")
+                        .withArg("server", serverNameOf(network, null)), null))
                 .createLabel(HohenheimMicrocopy.OWN_NETWORK.of("net_make"))
                 .createDefaults((access, panel) -> proposedBlock(access.conduit()))
                 .inlineEditable(NetworkModel.VPN)
@@ -241,14 +329,5 @@ public final class NetworkParts {
     /** @return whether this server registers the networks' resources, so a page may list them */
     static boolean registered() {
         return HohenheimRoles.anyEnabled(ROLE);
-    }
-
-    /** The Networks section of a server, in its tabs beside its facts: the networks it holds. Only Incus holds one. */
-    public static @NonNull ChildList<Row> tab() {
-        return ChildList.<Row>of(admin())
-            .icon(Icon.of("network-wired"))
-            .lead(HohenheimMicrocopy.OWN_NETWORK.of("net_lead"))
-            .visibleWhen((server, access) -> HostModel.isIncus(server))
-            .hide(HohenheimSlugs.NETWORKS, NetworkModel.SERVER_ID.getName());
     }
 }

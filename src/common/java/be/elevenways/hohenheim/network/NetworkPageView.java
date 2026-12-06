@@ -11,9 +11,8 @@ import java.util.List;
 
 /**
  * A network's one page (board FO154 screen 3): its facts, the apps on it with their names and addresses there, and
- * what goes in and out.
+ * what goes in and out; "Network on Kumulus" is its heading's lead (NetworkParts).
  *
- * @param onServer  "Network on Kumulus"
  * @param wayOut    its way out, naming the server or the app it leaves through
  * @param addresses its block, "10.10.10.1 to 10.10.10.254"
  * @param namesEnd  what every name on it ends in, {@code .lab.internal}
@@ -24,7 +23,7 @@ import java.util.List;
  * @since  0.10.0
  */
 @HawkeyeClass
-public record NetworkPageView(@NonNull Microcopy onServer, @NonNull Microcopy wayOut, @NonNull Microcopy addresses,
+public record NetworkPageView(@NonNull Microcopy wayOut, @NonNull Microcopy addresses,
                               @NonNull String namesEnd, @NonNull List<App> apps, @Nullable InvokeActionState add,
                               @Nullable SwitchState vpn, @NonNull Microcopy vpnWords) {
 

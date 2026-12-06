@@ -301,17 +301,11 @@ public final class HostParts {
             .relatedPages(RelatedPage.toPeer(HohenheimSlugs.RECONCILE_FINDINGS)).build();
     }
 
-    /**
-     * @return the server's tabs; Networks only where its resource is registered, so a server without the role boots
-     */
+    /** @return the server's tabs; its networks of its own are a band on its overview (HostOverviewState) */
     private static @NonNull List<RecordTab<Row>> tabs() {
-        List<RecordTab<Row>> tabs = new ArrayList<>(List.of(RecordOverview.<Row>fields(RecordOverview.SLUG,
+        return List.of(RecordOverview.<Row>fields(RecordOverview.SLUG,
                 HohenheimMicrocopy.SERVER.of("overview")).withoutFields().widgets(HostOverviewState::widgets),
-            new HostMediaTab(), new ServerScreenActions.Tab()));
-        if (NetworkParts.registered()) {
-            tabs.add(NetworkParts.tab());
-        }
-        return tabs;
+            new HostMediaTab(), new ServerScreenActions.Tab());
     }
 
     static boolean local(@Nullable Object record) {

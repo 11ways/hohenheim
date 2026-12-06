@@ -103,7 +103,6 @@ public final class NetworkPage implements RecordTab.Rendered<Row> {
         Integer gatewayId = network.get(NetworkModel.GATEWAY_INSTANCE_ID);
         boolean vpn = Boolean.TRUE.equals(network.get(NetworkModel.VPN));
         NetworkPageView view = new NetworkPageView(
-            HohenheimMicrocopy.OWN_NETWORK.of("net_on_server").withArg("server", serverName),
             OwnNetworks.wayOutWords(NetworkModel.wayOutOf(network), serverName,
                 gatewayId == null ? null : names.get(gatewayId)),
             Objects.requireNonNullElse(OwnNetworks.spanOf(network.get(NetworkModel.SUBNET)), Microcopy.literal("")),

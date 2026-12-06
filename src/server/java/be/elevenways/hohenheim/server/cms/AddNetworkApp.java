@@ -19,8 +19,11 @@ import be.elevenways.zenit.cms.common.action.PanelAction;
 import be.elevenways.zenit.common.edit.EditContext;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.zenit.common.edit.FormSpec;
+import be.elevenways.zenit.common.edit.FormStep;
 import be.elevenways.zenit.common.edit.OptionSource;
 import be.elevenways.zenit.common.edit.Select;
+import be.elevenways.zenit.common.edit.StepAnswers;
+import be.elevenways.zenit.common.edit.SummaryLine;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationCommand;
 import be.elevenways.zenit.common.operation.OperationFact;
@@ -79,11 +82,17 @@ public final class AddNetworkApp {
     static final StringField WAY = StringField.builder("way")
         .label(HohenheimMicrocopy.OWN_NETWORK.of("net_add_app_way")).required().build();
 
+    /**
+     * The dialog's form (board FO154 screen 3): the app with what it may be under it, the two ways out as cards, and
+     * one step whose summary reads its own answers, so the sentence of what the app becomes follows the app picked.
+     */
     private static final FormSpec FORM = FormSpec.builder()
         .add(Select.of(APP).options(OptionSource.dynamic(AddNetworkApp::apps))
-            .help(record -> record instanceof Row network ? preview(network) : null).build())
+            .help(record -> record instanceof Row network ? offered(network) : null).build())
         .add(Select.of(WAY).options(OptionSource.dynamic(AddNetworkApp::ways))
             .presentation(Select.Presentation.CARDS).clearable(false).build())
+        .step(new FormStep("add", HohenheimMicrocopy.OWN_NETWORK.of("net_add_app"), null,
+            List.of(APP.getName(), WAY.getName())).summarizedWithItsOwn(AddNetworkApp::becomes))
         .build();
 
     /**
@@ -191,13 +200,30 @@ public final class AddNetworkApp {
                     .withArg("server", server)));
     }
 
-    /** @return which apps it offers, and what the one picked becomes: its name there, at the next free address */
-    private static @Nullable Microcopy preview(@NonNull Row network) {
-        String address = OwnNetworks.nextAddress(network);
-        return address == null ? HohenheimMicrocopy.OWN_NETWORK.of("net_add_app_full")
-            : HohenheimMicrocopy.OWN_NETWORK.of("net_add_app_preview")
-                .withArg("server", NetworkParts.serverNameOf(network, null))
-                .withArg("domain", OwnNetworks.stateOf(network).domain()).withArg("address", address);
+    /** @return which apps it offers; that the network is full when no address is left */
+    private static @NonNull Microcopy offered(@NonNull Row network) {
+        return OwnNetworks.nextAddress(network) == null ? HohenheimMicrocopy.OWN_NETWORK.of("net_add_app_full")
+            : HohenheimMicrocopy.OWN_NETWORK.of("net_add_app_any")
+                .withArg("server", NetworkParts.serverNameOf(network, null));
+    }
+
+    /**
+     * @return what the app picked becomes: its whole name there at the next free address, from its next restart;
+     *         nothing until an app is picked or while the network is full
+     */
+    private static @NonNull List<SummaryLine> becomes(@NonNull StepAnswers answers) {
+        Row network = answers.subject(Row.class);
+        Integer appId = RawValues.intOr(Objects.requireNonNullElse(answers.text(APP.getName()), "").trim(), 0);
+        Row app = network == null || appId == null || appId <= 0 ? null
+            : Models.get(InstanceModel.class).findById(appId);
+        String address = app == null ? null : OwnNetworks.nextAddress(network);
+        if (app == null || address == null) {
+            return List.of();
+        }
+        return List.of(new SummaryLine(HohenheimMicrocopy.OWN_NETWORK.of("net_add_app"),
+            HohenheimMicrocopy.OWN_NETWORK.of("net_add_app_becomes").withArg("app", InstanceModel.nameOf(app))
+                .withArg("name", OwnNetworks.nextLabel(network, app) + "." + OwnNetworks.stateOf(network).domain())
+                .withArg("address", address)));
     }
 
     /** @return the new member row's id, written through the member's own write hooks */

@@ -89,7 +89,8 @@ public class NetworkModel extends Model {
 
     /** Whether it is reachable over the VPN: stored, acting from the wave that brings the VPN connection. */
     public static final BooleanField VPN = SCHEMA.addField(BooleanField.builder("vpn").defaultValue(false)
-        .label(HohenheimMicrocopy.OWN_NETWORK.of("net_vpn")).help(HohenheimMicrocopy.OWN_NETWORK.of("net_vpn_help"))
+        .label(HohenheimMicrocopy.OWN_NETWORK.of("net_vpn_switch"))
+        .help(HohenheimMicrocopy.OWN_NETWORK.of("net_vpn_help"))
         .build());
 
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());

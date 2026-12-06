@@ -24305,7 +24305,7 @@
   "net_singular": {"text": "Netwerk", "scope": "own_network"},
   "net_nav_hint": {"text": "Eigen netwerken op een server: de apps erop bereiken elkaar op naam en adres, en verlaten het alleen langs de weg die het zegt.", "scope": "own_network"},
   "net_empty": {"text": "Maak er een en voeg dan de apps toe die elkaar moeten bereiken.", "scope": "own_network"},
-  "net_lead": {"text": "Een app op geen ervan zit verborgen achter zijn server of op het lokale netwerk. Zijn eigen pagina zegt welk van de twee.", "scope": "own_network"},
+  "net_lead": {"text": "Een app die op geen ervan staat, zit verborgen achter {$server} of op het lokale netwerk. Zijn eigen pagina zegt welk van de twee.", "scope": "own_network"},
   "net_create_title": {"text": "Een netwerk maken", "scope": "own_network"},
   "net_name": {"text": "Naam", "scope": "own_network"},
   "net_label": {"text": "Naam in adressen", "scope": "own_network"},
@@ -24432,7 +24432,7 @@
   "net_make": {"text": "Maak het netwerk", "scope": "own_network"},
   "net_column_apps": {"text": "Apps", "scope": "own_network"},
   "net_vpn_reachable": {"text": "Bereikbaar", "scope": "own_network"},
-  "net_vpn_help": {"text": "Toestellen die de VPN toelaat, bereiken zijn apps bij naam, via een kleine app die Hohenheim eraan toevoegt. Het wordt nu bewaard en werkt zodra Hohenheim de VPN-verbinding heeft.", "scope": "own_network"},
+  "net_vpn_help": {"text": "Toestellen die de VPN toelaat, bereiken zijn apps bij naam, via een kleine app die Hohenheim eraan toevoegt. Voorlopig enkel bewaard: Hohenheim voegt die app nog niet toe.", "scope": "own_network"},
   "net_on_server": {"text": "Netwerk op {$server}", "scope": "own_network"},
   "net_names": {"text": "Namen", "scope": "own_network"},
   "net_names_end": {"text": "Eindigen op", "scope": "own_network"},
@@ -24451,7 +24451,7 @@
   "net_add_app_way": {"text": "Zijn weg naar buiten", "scope": "own_network"},
   "net_add_app_confirm": {"text": "Voeg de app toe", "scope": "own_network"},
   "net_add_app_full": {"text": "Het netwerk is vol: er is geen adres meer voor nog een app.", "scope": "own_network"},
-  "net_add_app_preview": {"text": "Elke app van {$server}, waarvan hij ook gemaakt is. Hij wordt zijn naam, dan .{$domain}, op {$address} wanneer hij de volgende keer herstart.", "scope": "own_network"},
+  "net_add_app_any": {"text": "Elke app van {$server}, waarvan hij ook gemaakt is.", "scope": "own_network"},
   "net_add_app_takes": {"text": "Die van {$network}", "scope": "own_network"},
   "net_add_app_takes_none": {"text": "Geen: hij bereikt enkel wat op {$network} staat.", "scope": "own_network"},
   "net_add_app_takes_server": {"text": "Via {$server}: het internet, en verder niets.", "scope": "own_network"},
@@ -24658,5 +24658,10 @@
   "processor_busy": {"text": "Serverprocessor druk", "scope": "notification_event"},
   "processor_calm": {"text": "Serverprocessor weer rustig", "scope": "notification_event"},
   "too_hot": {"text": "Server te warm", "scope": "notification_event"},
-  "cooled": {"text": "Server weer afgekoeld", "scope": "notification_event"}
+  "cooled": {"text": "Server weer afgekoeld", "scope": "notification_event"},
+  "net_way_out_through": {"text": "Via de app", "scope": "own_network"},
+  "net_create_lead": {"text": "Apps op een netwerk bereiken elkaar op elke poort en vinden elkaar bij naam. Niets anders bereikt ze, tenzij u het toelaat.", "scope": "own_network"},
+  "net_subnet_chosen": {"text": "Gekozen omdat niets wat de server kent en niets waar de VPN naartoe leidt ze gebruikt. Ze kunnen later niet veranderen.", "scope": "own_network"},
+  "net_subnet_change_help": {"text": "Een IPv4-blok van /16 tot /26, zoals 10.10.3.0/24; leeg gelaten kiest Hohenheim er een die niets gebruikt.", "scope": "own_network"},
+  "net_add_app_becomes": {"text": "{$app} wordt {$name} op {$address} wanneer hij de volgende keer herstart.", "scope": "own_network"}
 }

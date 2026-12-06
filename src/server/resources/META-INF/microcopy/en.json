@@ -24305,7 +24305,7 @@
   "net_singular": {"text": "Network", "scope": "own_network"},
   "net_nav_hint": {"text": "Networks of one's own on a server: the apps on one reach each other by name and address, and leave it only the way it says.", "scope": "own_network"},
   "net_empty": {"text": "Make one, then add the apps that should reach each other.", "scope": "own_network"},
-  "net_lead": {"text": "An app on none of them is hidden behind its server or on the local network. Its own page says which.", "scope": "own_network"},
+  "net_lead": {"text": "An app that is on none of them is hidden behind {$server} or on the local network. Its own page says which.", "scope": "own_network"},
   "net_create_title": {"text": "Make a network", "scope": "own_network"},
   "net_name": {"text": "Name", "scope": "own_network"},
   "net_label": {"text": "Name in addresses", "scope": "own_network"},
@@ -24432,7 +24432,7 @@
   "net_make": {"text": "Make the network", "scope": "own_network"},
   "net_column_apps": {"text": "Apps", "scope": "own_network"},
   "net_vpn_reachable": {"text": "Reachable", "scope": "own_network"},
-  "net_vpn_help": {"text": "Devices the VPN allows reach its apps by name, through a small app that Hohenheim adds to it. It is kept now and acts once Hohenheim holds the VPN connection.", "scope": "own_network"},
+  "net_vpn_help": {"text": "Devices the VPN allows reach its apps by name, through a small app that Hohenheim adds to it. Kept for now: Hohenheim does not add that app yet.", "scope": "own_network"},
   "net_on_server": {"text": "Network on {$server}", "scope": "own_network"},
   "net_names": {"text": "Names", "scope": "own_network"},
   "net_names_end": {"text": "End in", "scope": "own_network"},
@@ -24451,7 +24451,7 @@
   "net_add_app_way": {"text": "Its way out", "scope": "own_network"},
   "net_add_app_confirm": {"text": "Add the app", "scope": "own_network"},
   "net_add_app_full": {"text": "The network is full: no address is left for another app.", "scope": "own_network"},
-  "net_add_app_preview": {"text": "Any app of {$server}, whatever it is made from. It becomes its name, then .{$domain}, at {$address} when it next restarts.", "scope": "own_network"},
+  "net_add_app_any": {"text": "Any app of {$server}, whatever it is made from.", "scope": "own_network"},
   "net_add_app_takes": {"text": "{$network}'s", "scope": "own_network"},
   "net_add_app_takes_none": {"text": "None: it reaches only what is on {$network}.", "scope": "own_network"},
   "net_add_app_takes_server": {"text": "Through {$server}: the internet, and nothing else.", "scope": "own_network"},
@@ -24658,5 +24658,10 @@
   "processor_busy": {"text": "Server processor busy", "scope": "notification_event"},
   "processor_calm": {"text": "Server processor calm again", "scope": "notification_event"},
   "too_hot": {"text": "Server too hot", "scope": "notification_event"},
-  "cooled": {"text": "Server cooled down again", "scope": "notification_event"}
+  "cooled": {"text": "Server cooled down again", "scope": "notification_event"},
+  "net_way_out_through": {"text": "Through the app", "scope": "own_network"},
+  "net_create_lead": {"text": "Apps on a network reach each other on every port and find each other by name. Nothing else reaches them unless you allow it.", "scope": "own_network"},
+  "net_subnet_chosen": {"text": "Chosen because nothing the server knows and nothing the VPN leads to uses them. They cannot change later.", "scope": "own_network"},
+  "net_subnet_change_help": {"text": "An IPv4 block from /16 to /26, like 10.10.3.0/24; left empty, Hohenheim picks one nothing uses.", "scope": "own_network"},
+  "net_add_app_becomes": {"text": "{$app} becomes {$name} at {$address} when it next restarts.", "scope": "own_network"}
 }
