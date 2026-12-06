@@ -1,0 +1,713 @@
+package be.elevenways.hohenheim.server.vpn;
+
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.NetworkModel;
+import be.elevenways.hohenheim.model.StoredRows;
+import be.elevenways.hohenheim.model.VpnConnectionModel;
+import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
+import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.InstanceVariables;
+import be.elevenways.hohenheim.server.instance.OwnedInstances;
+import be.elevenways.hohenheim.server.network.OwnNetworkMachine;
+import be.elevenways.hohenheim.server.network.OwnNetworkState;
+import be.elevenways.hohenheim.server.network.OwnNetworks;
+import be.elevenways.hohenheim.server.network.PrivateNames;
+import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.thread.JobRunnerGroup;
+import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
+import be.elevenways.zenit.common.orm.datasource.Datasource;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.datasource.context.RemoveFromDatasource;
+import be.elevenways.zenit.common.orm.datasource.context.SaveToDatasource;
+import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.security.ExecutionIdentity;
+import be.elevenways.zenit.common.validation.Violations;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * THE one home of a network's way in to the VPN (design section 3, board FO154 screens 2, 3 and 6): for a network
+ * ticked "Reachable over the VPN" while the VPN connection opens networks, a group, a setup key putting the way in
+ * there, a VPN network leading to the block with the group as its masquerading router, a nameserver group sending the
+ * network's names to its own address, and the way-in app ({@link VpnWayInKind}) at the block's way-in address;
+ * unticked, switched off or removed, exactly those are deleted again, by the ids NetBird gave them.
+ *
+ * AIDEV-NOTE: nothing is ever asked of the VPN for a network that is not ticked and holds no id, nor for any network
+ * while the connection does not open networks: a switch that is off sends nothing. Each object is Hohenheim's by the
+ * id stored on its network (NetworkModel.vpnMade), never by its name, so an operator's object of the same name is
+ * left alone, and one an operator deleted is made again by the next round. A setup key's key is shown by NetBird once:
+ * it goes straight to the way in's secret variable, and a way in that is gone takes a new key, the old one deleted.
+ * Who reaches the network is the operator's: Hohenheim makes no access policy, it reads the policies that lead to the
+ * range ({@link #reachOf}).
+ *
+ * AIDEV-NOTE: rounds run one at a time on their own runner, after a tick's write commits, after the connection's
+ * save and every minute (KeepVpnWayIns), under the VPN's one write lock (VpnNameserverGroup.WRITES), so a switch
+ * turned off in a save never meets a round making what it deletes.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+public final class VpnWayIns {
+
+    /** The attribution a way-in app is written under: its network owns it. */
+    public static final String SOURCE = "vpn_way_in";
+
+    /** Rounds run here, one at a time and coalesced. */
+    private static final JobRunnerGroup.Member ROUNDS =
+        RuntimeJobs.GROUP.member("vpn-way-ins", JobRunnerGroup.StopMode.DRAIN, 1);
+
+    /** Whether a round is queued and has not started yet. */
+    private static final AtomicBoolean QUEUED = new AtomicBoolean();
+
+    /** What the last round read of who reaches each open network, by network id. */
+    private static final Map<Integer, Reach> REACH = new ConcurrentHashMap<>();
+
+    /** How many device names a page shows before "and N more". */
+    public static final int NAMES_SHOWN = 2;
+
+    private static volatile boolean installed;
+
+    private static volatile @Nullable String managementForTest;
+
+    /** What a way in's workload is deployed and destroyed through: its server's, unless a test's journey stands in. */
+    public interface Workloads {
+
+        /** Deploys the way in's workload as its row declares it. */
+        void deploy(int instanceId);
+
+        /** Destroys the way in: its workload and its row. */
+        void destroy(int instanceId);
+    }
+
+    private static final Workloads INSTANCES = new Workloads() {
+        @Override
+        public void deploy(int instanceId) {
+            new InstanceService().deploy(instanceId);
+        }
+
+        @Override
+        public void destroy(int instanceId) {
+            new InstanceService().destroy(instanceId);
+        }
+    };
+
+    private static volatile @Nullable Workloads workloadsForTest;
+
+    /**
+     * Who the VPN lets reach a network: the groups of the access policies leading to its range, their devices
+     * (the way in's own left out), and the first of their names.
+     */
+    public record Reach(@NonNull List<String> groups, int devices, @NonNull List<String> names) {
+    }
+
+    private VpnWayIns() {
+    }
+
+    /** Installs the network rows' hooks; idempotent. */
+    public static synchronized void install() {
+        if (installed) {
+            return;
+        }
+        installed = true;
+        NetworkModel.SCHEMA.addBeforeValidateHook(VpnWayIns::beforeNetworkWrite);
+        NetworkModel.SCHEMA.addAfterSaveHook(VpnWayIns::afterNetworkSave);
+        NetworkModel.SCHEMA.addBeforeRemoveHook(VpnWayIns::beforeNetworkRemove);
+    }
+
+    /** @param management the address a way in signs in at instead of the connection's, null for the connection's */
+    public static void overrideManagementForTest(@Nullable String management) {
+        managementForTest = management;
+    }
+
+    /** @param workloads what way ins are deployed and destroyed through, null for their servers */
+    public static void overrideWorkloadsForTest(@Nullable Workloads workloads) {
+        workloadsForTest = workloads;
+    }
+
+    private static @NonNull Workloads workloads() {
+        Workloads standIn = workloadsForTest;
+        return standIn != null ? standIn : INSTANCES;
+    }
+
+    // -- what the rest of Hohenheim reads ----------------------------------------------------------------------------
+
+    /** @return the network a way-in app is the way in of, null for any other app or none */
+    public static @Nullable Integer networkOfWayIn(@Nullable Row instance) {
+        if (instance == null || !VpnWayInKind.ID.toString().equals(instance.get(InstanceModel.KIND))
+                || !NetworkModel.MODEL_ID.toString().equals(instance.get(InstanceModel.GENERATED_FOR_MODEL))) {
+            return null;
+        }
+        return instance.get(InstanceModel.GENERATED_FOR_ID);
+    }
+
+    /** @return the instance id of a network's way in, null while it has none */
+    public static @Nullable Integer wayInOf(int networkId) {
+        Row instance = wayInRow(networkId);
+        return instance == null ? null : instance.get(InstanceModel.ID);
+    }
+
+    /** @return who the last round found reaching an open network, null while none read it */
+    public static @Nullable Reach reachOf(int networkId) {
+        return REACH.get(networkId);
+    }
+
+    /** @return whether the stored connection opens ticked networks to the VPN; false while none is stored */
+    public static boolean opensNetworks() {
+        Row row = VpnConnections.stored();
+        return row != null && Boolean.TRUE.equals(row.get(VpnConnectionModel.OPEN_NETWORKS));
+    }
+
+    /** @return the ticked networks that are open to the VPN now, oldest first */
+    public static @NonNull List<Row> openNetworks() {
+        List<Row> open = new ArrayList<>();
+        for (Row network : Models.get(NetworkModel.class).find().where(NetworkModel.VPN.eq(true)).all()) {
+            if (network.get(NetworkModel.VPN_NETWORK) != null) {
+                open.add(network);
+            }
+        }
+        return open;
+    }
+
+    // -- rounds --------------------------------------------------------------------------------------------------------
+
+    /** Asks for a round once the write in flight commits, or now when none is in flight. */
+    public static void requestAfterCommit() {
+        Datasource datasource = Models.get(NetworkModel.class).getResolvedDatasource();
+        if (datasource.hasActiveTransaction()) {
+            datasource.afterCommit(VpnWayIns::request);
+        } else {
+            request();
+        }
+    }
+
+    private static void request() {
+        if (!QUEUED.compareAndSet(false, true)) {
+            return;
+        }
+        ROUNDS.get().runAsync(() -> ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.VPN_WAY_IN, () -> {
+            QUEUED.set(false);
+            keepAll();
+        }));
+    }
+
+    /**
+     * Waits until no round is queued or running; a test's settle before it reads what a round wrote.
+     *
+     * @return false when a round was still in flight at the timeout
+     */
+    public static boolean awaitIdle(@NonNull Duration timeout) {
+        return ROUNDS.awaitIdle(timeout);
+    }
+
+    /** Keeps every network's way in as its tick and the connection say; a network that fails is logged and left. */
+    public static void keepAll() {
+        synchronized (VpnNameserverGroup.WRITES) {
+            Row connection = VpnConnections.stored();
+            if (connection != null && connection.get(VpnConnectionModel.REFUSED_SINCE) != null) {
+                // A refused token changes nothing: no network is opened or closed until a token is accepted.
+                return;
+            }
+            boolean open = opensNetworks();
+            List<Row> asked = new ArrayList<>();
+            for (Row network : Models.get(NetworkModel.class).find().all()) {
+                boolean ticked = Boolean.TRUE.equals(network.get(NetworkModel.VPN));
+                if ((open && ticked) || (connection != null && holdsAny(network))) {
+                    asked.add(network);
+                } else {
+                    REACH.remove((Integer) network.get(NetworkModel.ID));
+                    if (!ticked || !open) {
+                        destroyWayIn(network);
+                    }
+                }
+            }
+            if (asked.isEmpty()) {
+                return;
+            }
+            try {
+                VpnConnections.call(api -> {
+                    Lists lists = Lists.read(api);
+                    for (Row network : asked) {
+                        try {
+                            if (open && Boolean.TRUE.equals(network.get(NetworkModel.VPN))) {
+                                keepOpen(api, lists, network);
+                            } else {
+                                close(api, network);
+                            }
+                        } catch (NetbirdApi.Refused refused) {
+                            if (refused.failure() == NetbirdApi.Failure.TOKEN_REFUSED
+                                    || refused.failure() == NetbirdApi.Failure.NO_ANSWER) {
+                                throw refused;
+                            }
+                            Blast.log("VPN: the way in of network", network.get(NetworkModel.NAME), "was not kept -",
+                                refused.detail());
+                        } catch (RuntimeException failed) {
+                            Blast.log("VPN: the way in of network", network.get(NetworkModel.NAME), "was not kept -",
+                                failed.getMessage());
+                        }
+                    }
+                    return null;
+                });
+            } catch (Violations unanswered) {
+                Blast.log("VPN: the way ins were not kept -", unanswered.getMessage());
+            }
+        }
+    }
+
+    /**
+     * Deletes what Hohenheim made in the VPN for every network, and their way ins: the connection's switch turned
+     * off. Held by the caller under VpnNameserverGroup.WRITES.
+     *
+     * @return how many networks were closed
+     * @throws NetbirdApi.Refused when the VPN refused a delete for any reason but the object being gone
+     */
+    static int closeAll(@NonNull NetbirdApi api) {
+        int closed = 0;
+        for (Row network : Models.get(NetworkModel.class).find().all()) {
+            if (holdsAny(network) || wayInRow(network.get(NetworkModel.ID)) != null) {
+                close(api, network);
+                closed++;
+            }
+        }
+        return closed;
+    }
+
+    /** Forgets what Hohenheim made in a VPN the connection leaves: the objects stay in that VPN, the way ins go. */
+    static void forgetAll() {
+        for (Row network : Models.get(NetworkModel.class).find().all()) {
+            if (holdsAny(network)) {
+                for (StringField made : NetworkModel.vpnMade()) {
+                    keep(network, made, null);
+                }
+            }
+            destroyWayIn(network);
+        }
+    }
+
+    // -- one network ---------------------------------------------------------------------------------------------------
+
+    /** What one round read of the VPN, once for all networks. */
+    private record Lists(@NonNull Map<String, Map<?, ?>> groups, @NonNull Set<String> keys,
+                         @NonNull Map<String, Map<?, ?>> networks, @NonNull Map<String, Map<?, ?>> nameservers,
+                         @NonNull List<?> policies, @NonNull Map<String, Map<?, ?>> peers) {
+
+        static @NonNull Lists read(@NonNull NetbirdApi api) {
+            Set<String> keys = new LinkedHashSet<>();
+            NetbirdApi.byId(api.getList("/setup-keys")).forEach((id, key) -> {
+                if (!Boolean.TRUE.equals(key.get("revoked"))) {
+                    keys.add(id);
+                }
+            });
+            return new Lists(NetbirdApi.byId(api.getList("/groups")), keys,
+                NetbirdApi.byId(api.getList("/networks")), NetbirdApi.byId(api.getList("/dns/nameservers")),
+                api.getList("/policies"), NetbirdApi.byId(api.getList("/peers")));
+        }
+    }
+
+    /** Makes what is missing of an open network's objects and its way in, and reads who reaches it. */
+    private static void keepOpen(@NonNull NetbirdApi api, @NonNull Lists lists, @NonNull Row network) {
+        int networkId = network.get(NetworkModel.ID);
+        // Checked before anything is written: a network whose machine holds no way in gets nothing in the VPN.
+        Row docker = wayInHost(network);
+        OwnNetworkState state = OwnNetworks.stateOf(network);
+        String named = "Hohenheim " + state.domain();
+        String group = network.get(NetworkModel.VPN_GROUP);
+        boolean newGroup = false;
+        if (!lists.groups().containsKey(group)) {
+            group = madeId(api.post("/groups", body("name", named + " way in")));
+            keep(network, NetworkModel.VPN_GROUP, group);
+            newGroup = true;
+        }
+        Row wayIn = wayInRow(networkId);
+        String key = network.get(NetworkModel.VPN_SETUP_KEY);
+        String secret = null;
+        if (newGroup || wayIn == null || !lists.keys().contains(key)) {
+            if (key != null && lists.keys().contains(key)) {
+                deleteGone(api, "/setup-keys/" + key);
+            }
+            Map<?, ?> made = api.post("/setup-keys", body("name", named + " way in", "type", "reusable",
+                "expires_in", 0, "auto_groups", List.of(group), "usage_limit", 0, "ephemeral", true));
+            key = madeId(made);
+            secret = made.get("key") instanceof String text ? text : null;
+            keep(network, NetworkModel.VPN_SETUP_KEY, key);
+        }
+        String vpnNetwork = network.get(NetworkModel.VPN_NETWORK);
+        Map<?, ?> standing = lists.networks().get(vpnNetwork);
+        if (standing == null) {
+            vpnNetwork = madeId(api.post("/networks", body("name", named, "description",
+                "Kept by Hohenheim: the network " + state.name() + " through its way in")));
+            keep(network, NetworkModel.VPN_NETWORK, vpnNetwork);
+            standing = Map.of();
+        }
+        String resource = network.get(NetworkModel.VPN_RESOURCE);
+        if (!NetbirdApi.ids(standing.get("resources")).contains(resource)) {
+            resource = madeId(api.post("/networks/" + vpnNetwork + "/resources", body("name", state.name(),
+                "description", "Kept by Hohenheim", "address", state.subnet(), "enabled", true, "groups", List.of())));
+            keep(network, NetworkModel.VPN_RESOURCE, resource);
+        }
+        String router = network.get(NetworkModel.VPN_ROUTER);
+        if (newGroup || !NetbirdApi.ids(standing.get("routers")).contains(router)) {
+            if (router != null && NetbirdApi.ids(standing.get("routers")).contains(router)) {
+                deleteGone(api, "/networks/" + vpnNetwork + "/routers/" + router);
+            }
+            router = madeId(api.post("/networks/" + vpnNetwork + "/routers", body("peer_groups", List.of(group),
+                "metric", 9999, "masquerade", true, "enabled", true)));
+            keep(network, NetworkModel.VPN_ROUTER, router);
+        }
+        keepNameservers(api, lists, network, state, named);
+        if (secret != null || wayIn == null || !deployed(wayIn)) {
+            deployWayIn(network, state, docker, secret);
+        }
+        REACH.put(networkId, reach(lists, resource, group));
+    }
+
+    /** Makes or changes the nameserver group sending the network's names to its own address. */
+    private static void keepNameservers(@NonNull NetbirdApi api, @NonNull Lists lists, @NonNull Row network,
+                                        @NonNull OwnNetworkState state, @NonNull String named) {
+        String id = network.get(NetworkModel.VPN_NAMESERVER_GROUP);
+        Map<?, ?> ours = lists.nameservers().get(id);
+        Map<String, Object> server = new LinkedHashMap<>();
+        server.put("ip", state.gateway());
+        server.put("ns_type", "udp");
+        server.put("port", 53);
+        Map<String, Object> wanted = body("name", named, "description", "Kept by Hohenheim: the names of network "
+                + state.name(), "nameservers", List.of(server), "enabled", true, "primary", false,
+            "domains", List.of(state.domain()), "search_domains_enabled", false);
+        if (ours == null) {
+            wanted.put("groups", List.of(NetbirdApi.groupAll(lists.groups())));
+            keep(network, NetworkModel.VPN_NAMESERVER_GROUP, madeId(api.post("/dns/nameservers", wanted)));
+        } else if (!Objects.equals(ours.get("domains"), wanted.get("domains"))
+                || !(ours.get("nameservers") instanceof List<?> servers) || servers.size() != 1
+                || !(servers.getFirst() instanceof Map<?, ?> one) || !state.gateway().equals(one.get("ip"))) {
+            wanted.put("groups", NetbirdApi.ids(ours.get("groups")));
+            api.put("/dns/nameservers/" + id, wanted);
+        }
+    }
+
+    /** Deletes what Hohenheim made for one network, by id, the way in last; each id is forgotten once it is gone. */
+    private static void close(@NonNull NetbirdApi api, @NonNull Row network) {
+        String nameservers = network.get(NetworkModel.VPN_NAMESERVER_GROUP);
+        if (NetbirdApi.isId(nameservers)) {
+            deleteGone(api, "/dns/nameservers/" + nameservers);
+        }
+        keep(network, NetworkModel.VPN_NAMESERVER_GROUP, null);
+        String vpnNetwork = network.get(NetworkModel.VPN_NETWORK);
+        if (NetbirdApi.isId(vpnNetwork)) {
+            // NetBird deletes a network's resources and routers with it (measured on 0.84.1).
+            deleteGone(api, "/networks/" + vpnNetwork);
+        }
+        keep(network, NetworkModel.VPN_NETWORK, null);
+        keep(network, NetworkModel.VPN_RESOURCE, null);
+        keep(network, NetworkModel.VPN_ROUTER, null);
+        String key = network.get(NetworkModel.VPN_SETUP_KEY);
+        if (NetbirdApi.isId(key)) {
+            deleteGone(api, "/setup-keys/" + key);
+        }
+        keep(network, NetworkModel.VPN_SETUP_KEY, null);
+        String group = network.get(NetworkModel.VPN_GROUP);
+        if (NetbirdApi.isId(group)) {
+            Object standing = getGone(api, "/groups/" + group);
+            if (standing instanceof Map<?, ?> object) {
+                // Only the way in's own device goes: the peer of that group carrying the name Hohenheim gave it
+                // (NB_HOSTNAME names the peer; its hostname field is the container's own).
+                String named = wayInHostname(OwnNetworks.stateOf(network));
+                if (object.get("peers") instanceof List<?> peers) {
+                    for (Object each : peers) {
+                        if (each instanceof Map<?, ?> peer && named.equals(peer.get("name"))
+                                && peer.get("id") instanceof String id && NetbirdApi.isId(id)) {
+                            deleteGone(api, "/peers/" + id);
+                        }
+                    }
+                }
+                deleteGone(api, "/groups/" + group);
+            }
+        }
+        keep(network, NetworkModel.VPN_GROUP, null);
+        REACH.remove((Integer) network.get(NetworkModel.ID));
+        destroyWayIn(network);
+    }
+
+    /** @return who reaches the range: the enabled rules leading to its resource, their source groups and devices */
+    private static @NonNull Reach reach(@NonNull Lists lists, @NonNull String resource, @NonNull String wayInGroup) {
+        Set<String> groupIds = new LinkedHashSet<>();
+        for (Object each : lists.policies()) {
+            if (!(each instanceof Map<?, ?> policy) || !Boolean.TRUE.equals(policy.get("enabled"))
+                    || !(policy.get("rules") instanceof List<?> rules)) {
+                continue;
+            }
+            for (Object rule : rules) {
+                if (rule instanceof Map<?, ?> one && Boolean.TRUE.equals(one.get("enabled"))
+                        && one.get("destinationResource") instanceof Map<?, ?> destination
+                        && resource.equals(destination.get("id"))) {
+                    groupIds.addAll(NetbirdApi.ids(one.get("sources")));
+                }
+            }
+        }
+        List<String> groups = new ArrayList<>();
+        Set<String> devices = new LinkedHashSet<>();
+        Set<String> wayIns = new LinkedHashSet<>(
+            NetbirdApi.ids(lists.groups().getOrDefault(wayInGroup, Map.of()).get("peers")));
+        for (String id : groupIds) {
+            Map<?, ?> group = lists.groups().get(id);
+            if (group == null) {
+                continue;
+            }
+            groups.add(String.valueOf(group.get("name")));
+            for (String peer : NetbirdApi.ids(group.get("peers"))) {
+                if (!wayIns.contains(peer)) {
+                    devices.add(peer);
+                }
+            }
+        }
+        TreeSet<String> names = new TreeSet<>();
+        for (String peer : devices) {
+            Map<?, ?> device = lists.peers().get(peer);
+            Object name = device == null ? null : device.get("dns_label") instanceof String label && !label.isBlank()
+                ? label : device.get("name");
+            if (name != null) {
+                names.add(String.valueOf(name));
+            }
+        }
+        return new Reach(List.copyOf(groups), devices.size(), List.copyOf(names));
+    }
+
+    // -- the way-in app ------------------------------------------------------------------------------------------------
+
+    private static @Nullable Row wayInRow(@Nullable Integer networkId) {
+        if (networkId == null) {
+            return null;
+        }
+        Row owned = OwnedInstances.soleOwnedBy(NetworkModel.MODEL_ID, networkId);
+        return owned != null && VpnWayInKind.ID.toString().equals(owned.get(InstanceModel.KIND)) ? owned : null;
+    }
+
+    /** @return whether the way in's last deploy reached its container */
+    private static boolean deployed(@NonNull Row wayIn) {
+        Object status = wayIn.get(InstanceModel.STATUS);
+        return InstanceModel.STATUS_RUNNING.equals(status) || InstanceModel.STATUS_STARTING.equals(status);
+    }
+
+    /** @return the name the way in gives itself in the VPN, which also finds its device there */
+    private static @NonNull String wayInHostname(@NonNull OwnNetworkState state) {
+        return PrivateNames.WAY_IN + "-" + state.label();
+    }
+
+    /**
+     * @return the Docker server of the network's machine, which holds its way in
+     * @throws IllegalStateException when the machine runs no Docker daemon Hohenheim knows
+     */
+    private static @NonNull Row wayInHost(@NonNull Row network) {
+        Row server = Objects.requireNonNull(Models.get(HostModel.class).findById(network.get(NetworkModel.SERVER_ID)),
+            "the network's server");
+        Row docker = OwnNetworkMachine.of(server).docker();
+        if (docker == null) {
+            throw new IllegalStateException("the machine of " + server.get(HostModel.NAME) + " runs no Docker daemon"
+                + " Hohenheim knows, so it holds no way in");
+        }
+        return docker;
+    }
+
+    /**
+     * Writes the way in's row and its key, deploys it, and puts its name into the inside zone.
+     *
+     * AIDEV-NOTE: the way in is a Docker app of the network's machine (OwnNetworkMachine.docker), as every app on the
+     * network is one of that machine: a machine running no Docker daemon Hohenheim knows gets no way in, said in the
+     * round's log line before anything is written to the VPN. A way in whose last deploy did not reach its container
+     * is deployed again each round, with the key it holds.
+     */
+    private static void deployWayIn(@NonNull Row network, @NonNull OwnNetworkState state, @NonNull Row docker,
+                                    @Nullable String secret) {
+        int networkId = state.networkId();
+        Row connection = Objects.requireNonNull(VpnConnections.stored());
+        String management = Objects.requireNonNullElse(managementForTest,
+            String.valueOf((Object) connection.get(VpnConnectionModel.ADDRESS)));
+        try {
+            OwnedInstances.inScope(SOURCE, NetworkModel.MODEL_ID, networkId, () -> {
+                Row instance = wayInRow(networkId);
+                if (instance == null) {
+                    instance = Models.get(InstanceModel.class).createEmptyRow();
+                }
+                instance.set(InstanceModel.NAME, "vpn-way-in-" + state.label());
+                instance.set(InstanceModel.KIND, VpnWayInKind.ID.toString());
+                instance.set(InstanceModel.HOST_ID, docker.get(HostModel.ID));
+                instance.set(InstanceModel.CRASH_POLICY, InstanceModel.CRASH_RESTART);
+                Map<String, Object> settings = new LinkedHashMap<>();
+                settings.put(VpnWayInKind.MANAGEMENT.getName(), management);
+                settings.put(VpnWayInKind.HOSTNAME.getName(), wayInHostname(state));
+                instance.set(InstanceModel.SETTINGS, settings);
+                InstanceModel.saveConfiguration(instance);
+                int instanceId = instance.get(InstanceModel.ID);
+                if (secret != null) {
+                    new InstanceVariables().storeSecretEnvironment(instanceId,
+                        Map.of(VpnWayInKind.SETUP_KEY_VARIABLE, secret));
+                }
+                OwnNetworks.publishNames(network);
+                workloads().deploy(instanceId);
+                return null;
+            });
+        } catch (RuntimeException | Error unchecked) {
+            throw unchecked;
+        } catch (Exception failed) {
+            throw new IllegalStateException(failed);
+        }
+    }
+
+    /** Destroys a network's way in, when it has one, and takes its name out of the inside zone. */
+    private static void destroyWayIn(@NonNull Row network) {
+        int networkId = network.get(NetworkModel.ID);
+        Row wayIn = wayInRow(networkId);
+        if (wayIn == null) {
+            return;
+        }
+        int instanceId = wayIn.get(InstanceModel.ID);
+        OwnedInstances.inScopeUnchecked(SOURCE, NetworkModel.MODEL_ID, networkId, () -> {
+            workloads().destroy(instanceId);
+        });
+        Row stillThere = Models.get(NetworkModel.class).findById(networkId);
+        if (stillThere != null) {
+            OwnNetworks.publishNames(stillThere);
+        }
+    }
+
+    // -- the hooks -----------------------------------------------------------------------------------------------------
+
+    /** Marks, per thread, that the network being saved changed its tick; the save's own after hook asks the round. */
+    private static final ThreadLocal<Boolean> TICK_CHANGED = new ThreadLocal<>();
+
+    /** A changed tick is noted before the write; nothing else of a network's write asks for a round. */
+    private static void beforeNetworkWrite(@NonNull SaveToDatasource context) {
+        Row row = context.getRow();
+        if (row == null) {
+            return;
+        }
+        Row stored = StoredRows.of(Models.get(NetworkModel.class), row);
+        if (stored == null ? Boolean.TRUE.equals(row.get(NetworkModel.VPN)) : row.changes(NetworkModel.VPN, stored)) {
+            TICK_CHANGED.set(true);
+        }
+    }
+
+    /** Asks for a round once a changed tick's write has landed, after its commit when it is in a transaction. */
+    private static void afterNetworkSave(@NonNull SaveToDatasource context) {
+        if (Boolean.TRUE.equals(TICK_CHANGED.get())) {
+            TICK_CHANGED.remove();
+            requestAfterCommit();
+        }
+    }
+
+    /**
+     * Closes a removed network's way in first: what Hohenheim made in the VPN is deleted, and a VPN refusing that
+     * refuses the removal, so nothing of Hohenheim's is left in the VPN under an id nobody keeps.
+     */
+    private static void beforeNetworkRemove(@NonNull RemoveFromDatasource context) {
+        List<Row> doomed = new ArrayList<>();
+        context.eachDoomedRow(doomed::add);
+        for (Row row : doomed) {
+            Integer id = row.get(NetworkModel.ID);
+            Row network = id == null ? null : Models.get(NetworkModel.class).findById(id);
+            if (network == null) {
+                continue;
+            }
+            synchronized (VpnNameserverGroup.WRITES) {
+                if (holdsAny(network) && VpnConnections.stored() != null) {
+                    VpnConnections.call(api -> {
+                        close(api, network);
+                        return null;
+                    });
+                } else {
+                    destroyWayIn(network);
+                }
+            }
+        }
+    }
+
+    // -- helpers -------------------------------------------------------------------------------------------------------
+
+    private static boolean holdsAny(@NonNull Row network) {
+        for (StringField made : NetworkModel.vpnMade()) {
+            if (network.get(made) != null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Writes one id of what was made for the network, as a column update: no activity line, no network hooks. */
+    private static void keep(@NonNull Row network, @NonNull StringField field, @Nullable String id) {
+        if (Objects.equals(network.get(field), id)) {
+            return;
+        }
+        Models.get(NetworkModel.class).find().where(NetworkModel.ID.eq(network.get(NetworkModel.ID)))
+            .assign(field, id).updateAll();
+        network.set(field, id);
+    }
+
+    private static @NonNull Map<String, Object> body(@NonNull Object... pairs) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        for (int at = 0; at + 1 < pairs.length; at += 2) {
+            body.put((String) pairs[at], pairs[at + 1]);
+        }
+        return body;
+    }
+
+    /** @return the id the VPN gave what it made */
+    private static @NonNull String madeId(@NonNull Map<?, ?> made) {
+        if (made.get("id") instanceof String id && NetbirdApi.isId(id)) {
+            return id;
+        }
+        throw new NetbirdApi.Refused(NetbirdApi.Failure.NOT_NETBIRD, "an answer without an id");
+    }
+
+    /** Deletes one object; one already gone is gone. */
+    private static void deleteGone(@NonNull NetbirdApi api, @NonNull String path) {
+        try {
+            api.delete(path);
+        } catch (NetbirdApi.Refused refused) {
+            if (refused.failure() != NetbirdApi.Failure.NOT_FOUND) {
+                throw refused;
+            }
+        }
+    }
+
+    /** @return the object at the path, null when it is gone */
+    private static @Nullable Object getGone(@NonNull NetbirdApi api, @NonNull String path) {
+        try {
+            return api.get(path);
+        } catch (NetbirdApi.Refused refused) {
+            if (refused.failure() != NetbirdApi.Failure.NOT_FOUND) {
+                throw refused;
+            }
+            return null;
+        }
+    }
+
+    /** @return the VPN page's lines on networks: which are reachable over it, or that none are opened */
+    public static @NonNull List<Microcopy> pageLines() {
+        List<Microcopy> lines = new ArrayList<>();
+        if (!opensNetworks()) {
+            lines.add(HohenheimMicrocopy.VPN.of("vpn_networks_not_opened"));
+            return lines;
+        }
+        for (Row network : openNetworks()) {
+            Row server = Models.get(HostModel.class).findById(network.get(NetworkModel.SERVER_ID));
+            lines.add(HohenheimMicrocopy.VPN.of("vpn_network_open_line")
+                .withArg("network", String.valueOf((Object) network.get(NetworkModel.NAME)))
+                .withArg("server", server == null ? "" : String.valueOf((Object) server.get(HostModel.NAME))));
+        }
+        return lines;
+    }
+}

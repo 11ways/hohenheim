@@ -5,6 +5,7 @@
 {% declare title: String %}
 {% declare pageLead: Microcopy %}
 {% declare refusal: Microcopy = null %}
+{% declare refusalText: Microcopy = null %}
 {% declare save: PageFormState = null %}
 {% declare test: PageFormState = null %}
 {% declare lines: List<Microcopy> %}
@@ -17,7 +18,7 @@
 <section class="cms-resource-form-page" data-hh-vpn>
     {% render "zenitcms:page-header" var:title=title var:lead=pageLead %}
     {% if refusal != null %}
-    <pl-alert variant="destructive" data-hh-vpn-refused><pl-alert-description>{{ refusal }}</pl-alert-description></pl-alert>
+    <pl-alert variant="warning" data-hh-vpn-refused><pl-alert-title>{{ refusal }}</pl-alert-title><pl-alert-description>{{ refusalText }}</pl-alert-description></pl-alert>
     {% /if %}
     {% if save != null %}
     {% render "zenitcms:form/page-action" var:page=save %}

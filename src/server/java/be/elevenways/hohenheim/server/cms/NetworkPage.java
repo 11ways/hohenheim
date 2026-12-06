@@ -7,11 +7,15 @@ import be.elevenways.hohenheim.HohenheimTemplateIds;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.NetworkMemberModel;
 import be.elevenways.hohenheim.model.NetworkModel;
+import be.elevenways.hohenheim.model.VpnConnectionModel;
 import be.elevenways.hohenheim.network.NetworkPageView;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.network.OwnNetworkState;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
+import be.elevenways.hohenheim.server.vpn.VpnConnections;
+import be.elevenways.hohenheim.server.vpn.VpnWayIns;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.i18n.wording.ListStyle;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.cms.common.action.PanelAction;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
@@ -29,6 +33,7 @@ import be.elevenways.zenit.common.ui.Icon;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -102,20 +107,72 @@ public final class NetworkPage implements RecordTab.Rendered<Row> {
 
         Integer gatewayId = network.get(NetworkModel.GATEWAY_INSTANCE_ID);
         boolean vpn = Boolean.TRUE.equals(network.get(NetworkModel.VPN));
+        VpnLines lines = vpn ? vpnLines(network) : VpnLines.NONE;
+        NetworkPageView.WayIn wayIn = state.wayIn() == null ? null : new NetworkPageView.WayIn(
+            HohenheimMicrocopy.OWN_NETWORK.of("net_way_in_app"), state.wayInName(), state.wayInAddress());
         NetworkPageView view = new NetworkPageView(
             OwnNetworks.wayOutWords(NetworkModel.wayOutOf(network), serverName,
                 gatewayId == null ? null : names.get(gatewayId)),
             Objects.requireNonNullElse(OwnNetworks.spanOf(network.get(NetworkModel.SUBNET)), Microcopy.literal("")),
-            "." + state.domain(), apps,
+            "." + state.domain(), apps, wayIn,
             CmsSupport.tabAction(request, ADD, HohenheimSlugs.NETWORKS, network, this.slug(), pageUrl),
             RecordSwitch.of(request.panel(), CmsSupport.rowEntry(request.panel(), HohenheimSlugs.NETWORKS), network,
                 NetworkModel.VPN.getName(), HohenheimMicrocopy.OWN_NETWORK.of("net_vpn_switch"), false, access),
-            HohenheimMicrocopy.OWN_NETWORK.of(vpn ? "net_vpn_on" : "net_vpn_off"));
+            HohenheimMicrocopy.OWN_NETWORK.of(vpn ? "net_vpn_on" : "net_vpn_off"),
+            CmsRoutes.list(request.panelSlug(), HohenheimSlugs.VPN).toUrl(), lines.reach(), lines.names(),
+            lines.more(), lines.note(), lines.unanswered(), lines.unansweredText());
 
         Map<String, Object> vars = new HashMap<>();
         vars.put("title", String.valueOf((Object) network.get(NetworkModel.NAME)));
         vars.put("head", recordHead(conduit));
         vars.put("view", view);
         return new RenderTemplateResult(HohenheimTemplateIds.NETWORK_PAGE, vars);
+    }
+
+    /** What "In and out" says of a ticked network beside its switch; every part null says nothing more. */
+    private record VpnLines(@Nullable Microcopy reach, @Nullable Microcopy names, @Nullable Microcopy more,
+                            @Nullable Microcopy note, @Nullable Microcopy unanswered,
+                            @Nullable Microcopy unansweredText) {
+
+        static final VpnLines NONE = new VpnLines(null, null, null, null, null, null);
+    }
+
+    /**
+     * The board's words for a ticked network: why nothing is written while the connection opens no networks; while
+     * the VPN does not answer, the alert alone; else who reaches it as the last round read it.
+     */
+    private static @NonNull VpnLines vpnLines(@NonNull Row network) {
+        if (!VpnWayIns.opensNetworks()) {
+            return new VpnLines(null, null, null, HohenheimMicrocopy.OWN_NETWORK.of("net_vpn_not_opened"), null, null);
+        }
+        Row connection = VpnConnections.stored();
+        Instant silent = connection == null ? null : connection.get(VpnConnectionModel.UNANSWERED_SINCE);
+        if (silent != null) {
+            return new VpnLines(null, null, null, null,
+                HohenheimMicrocopy.OWN_NETWORK.of("net_vpn_unanswered_title").withArg("since", silent),
+                HohenheimMicrocopy.OWN_NETWORK.of("net_vpn_unanswered_text")
+                    .withArg("network", String.valueOf((Object) network.get(NetworkModel.NAME))));
+        }
+        VpnWayIns.Reach reach = VpnWayIns.reachOf(network.get(NetworkModel.ID));
+        if (reach == null) {
+            return VpnLines.NONE;
+        }
+        if (reach.groups().isEmpty()) {
+            return new VpnLines(HohenheimMicrocopy.OWN_NETWORK.of("net_vpn_reach_nobody"), null, null, null, null,
+                null);
+        }
+        List<Microcopy> groups = reach.groups().stream().map(Microcopy::literal).toList();
+        Microcopy says = HohenheimMicrocopy.OWN_NETWORK.of("net_vpn_reach_groups").withArg("count", groups.size())
+            .withArg("groups", Microcopy.list(groups, ListStyle.CONJUNCTION))
+            .withArg("devices", HohenheimMicrocopy.OWN_NETWORK.of("net_vpn_devices").withArg("count", reach.devices()));
+        List<Microcopy> shown = reach.names().stream().limit(VpnWayIns.NAMES_SHOWN).map(Microcopy::literal).toList();
+        int more = reach.devices() - shown.size();
+        Microcopy names = shown.isEmpty() ? null : more > 0
+            ? HohenheimMicrocopy.OWN_NETWORK.of("net_vpn_names_and").withArg("names", Microcopy.list(shown,
+                ListStyle.UNITS))
+            : Microcopy.list(shown, ListStyle.CONJUNCTION);
+        Microcopy moreWords = shown.isEmpty() || more <= 0 ? null
+            : HohenheimMicrocopy.OWN_NETWORK.of("net_vpn_more").withArg("count", more);
+        return new VpnLines(says, names, moreWords, null, null, null);
     }
 }

@@ -8,6 +8,7 @@ import be.elevenways.protoblast.common.i18n.wording.Noun;
 import be.elevenways.protoblast.common.i18n.wording.NounFact;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.edit.EditView;
+import be.elevenways.zenit.common.edit.InputType;
 import be.elevenways.zenit.common.operation.AssistantNoun;
 import be.elevenways.zenit.common.orm.behaviour.HistoryBehaviour;
 import be.elevenways.zenit.common.orm.code.RecordCodeBehaviour;
@@ -34,8 +35,8 @@ import java.util.Map;
  * members are {@link NetworkMemberModel} rows.
  *
  * AIDEV-NOTE: the block and the bridge are chosen once, when it is made, and never change: every member's address and
- * the bridge both engines share hang on them (OwnNetworks). The VPN tick is stored and does nothing yet; the VPN
- * connection that acts on it is a later wave (DESIGN-own-networks section 3).
+ * the bridge both engines share hang on them (OwnNetworks). The VPN tick acts only while the VPN connection opens
+ * networks (VpnWayIns); the ids of what that made in the VPN are kept here, written by VpnWayIns alone.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -87,16 +88,45 @@ public class NetworkModel extends Model {
     public static final IntegerField GATEWAY_INSTANCE_ID = SCHEMA.addField(IntegerField.builder()
         .name("gateway_instance_id").nullable(true).label(HohenheimMicrocopy.OWN_NETWORK.of("net_gateway")).build());
 
-    /** Whether it is reachable over the VPN: stored, acting from the wave that brings the VPN connection. */
+    /** Whether it is reachable over the VPN; drawn as the board's checkbox, not a switch. */
     public static final BooleanField VPN = SCHEMA.addField(BooleanField.builder("vpn").defaultValue(false)
+        .inputHint(InputType.CHECKBOX)
         .label(HohenheimMicrocopy.OWN_NETWORK.of("net_vpn_switch"))
         .help(HohenheimMicrocopy.OWN_NETWORK.of("net_vpn_help"))
         .build());
 
+    /** The id NetBird gave the group of the network's way in; its setup key puts the way in there. */
+    public static final StringField VPN_GROUP = SCHEMA.addField(StringField.builder().name("vpn_group").build());
+
+    /** The id NetBird gave the setup key the way in joins with. */
+    public static final StringField VPN_SETUP_KEY = SCHEMA.addField(StringField.builder().name("vpn_setup_key")
+        .build());
+
+    /** The id NetBird gave the network that leads to the block. */
+    public static final StringField VPN_NETWORK = SCHEMA.addField(StringField.builder().name("vpn_network").build());
+
+    /** The id NetBird gave the block as a resource of that network. */
+    public static final StringField VPN_RESOURCE = SCHEMA.addField(StringField.builder().name("vpn_resource")
+        .build());
+
+    /** The id NetBird gave the router of that network: the way in's group, masquerading. */
+    public static final StringField VPN_ROUTER = SCHEMA.addField(StringField.builder().name("vpn_router").build());
+
+    /** The id NetBird gave the nameserver group sending the network's names to its own address. */
+    public static final StringField VPN_NAMESERVER_GROUP = SCHEMA.addField(StringField.builder()
+        .name("vpn_nameserver_group").build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 
-    public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.optional().changes());
+    /** What VpnWayIns keeps of the VPN is no one's change: those columns get no activity line. */
+    public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.optional().changes()
+        .except(VPN_GROUP, VPN_SETUP_KEY, VPN_NETWORK, VPN_RESOURCE, VPN_ROUTER, VPN_NAMESERVER_GROUP));
+
+    /** @return the columns holding what Hohenheim made in the VPN for a network, in the order they are made */
+    public static @NonNull List<StringField> vpnMade() {
+        return List.of(VPN_GROUP, VPN_SETUP_KEY, VPN_NETWORK, VPN_RESOURCE, VPN_ROUTER, VPN_NAMESERVER_GROUP);
+    }
 
     static {
         AssistantNoun.declare(MODEL_ID, NetworkModel.class, "network");

@@ -101,6 +101,18 @@ public class VpnConnectionModel extends Model {
         .help(HohenheimMicrocopy.VPN.of("vpn_send_private_names_help"))
         .build());
 
+    /**
+     * Whether a network ticked "Reachable over the VPN" is opened to it: off, a tick writes nothing to the VPN.
+     *
+     * AIDEV-NOTE: off by default, as SEND_PRIVATE_NAMES: what a tick makes in the VPN (a setup key, a network with
+     * its routing peer and range, a nameserver group) is written only once an operator switched this on.
+     */
+    public static final BooleanField OPEN_NETWORKS = SCHEMA.addField(BooleanField.builder("open_networks")
+        .defaultValue(false)
+        .label(HohenheimMicrocopy.VPN.of("vpn_open_networks"))
+        .help(HohenheimMicrocopy.VPN.of("vpn_open_networks_help"))
+        .build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 

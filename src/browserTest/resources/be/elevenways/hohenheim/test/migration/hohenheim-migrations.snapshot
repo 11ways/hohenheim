@@ -403,7 +403,7 @@ table migration:be.elevenways.hohenheim@2026_12_04_000003
   op add_column:instances:restore_settled|string|null=true|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null
   op add_column:instances:restore_way_back|string|null=true|uniq=false|pk=false|auto=false|def=none|len=1024|prec=null,null
 table migration:be.elevenways.hohenheim@2026_12_04_000004
-  checksum 3e2aaaf3be2c8dbbb013c7eb56de14506fc4e5a5159827522f12c0739b67247f
+  checksum 6692f1f50259f88ce084e1b3bdec7a9bccd00dfc6a58e3ad2847d85ed3ae36bd
   class be.elevenways.hohenheim.migration.M023_KeptDatabases
   name kept_databases
   op add_column:disk_pool_parts:array_uuid|string|null=true|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null
@@ -428,6 +428,12 @@ table migration:be.elevenways.hohenheim@2026_12_04_000004
   op add_column:instances:imported_config|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:linked_servers:vpn_dns|string|null=true|uniq=false|pk=false|auto=false|def=none|len=100|prec=null,null
   op add_column:managed_databases:deleted_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:networks:vpn_group|string|null=true|uniq=false|pk=false|auto=false|def=none|len=100|prec=null,null
+  op add_column:networks:vpn_nameserver_group|string|null=true|uniq=false|pk=false|auto=false|def=none|len=100|prec=null,null
+  op add_column:networks:vpn_network|string|null=true|uniq=false|pk=false|auto=false|def=none|len=100|prec=null,null
+  op add_column:networks:vpn_resource|string|null=true|uniq=false|pk=false|auto=false|def=none|len=100|prec=null,null
+  op add_column:networks:vpn_router|string|null=true|uniq=false|pk=false|auto=false|def=none|len=100|prec=null,null
+  op add_column:networks:vpn_setup_key|string|null=true|uniq=false|pk=false|auto=false|def=none|len=100|prec=null,null
   op add_column:port_allocations:last_port|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:port_allocations:port_name|string|null=true|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null
   op add_column:server_drives:pool_allowed|boolean|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
@@ -448,6 +454,7 @@ table migration:be.elevenways.hohenheim@2026_12_04_000004
   op add_column:stacks:start_order|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:stacks:start_wait_seconds|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:vpn_connections:nameserver_group|string|null=true|uniq=false|pk=false|auto=false|def=none|len=100|prec=null,null
+  op add_column:vpn_connections:open_networks|boolean|null=false|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null
   op add_column:vpn_connections:send_private_names|boolean|null=false|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null
   op add_column:watched_things:asked_from|string|null=true|uniq=false|pk=false|auto=false|def=none|len=100|prec=null,null
   op add_index:certificate_hand_overs:certificate_hand_overs_folder(instance_id,folder):unique

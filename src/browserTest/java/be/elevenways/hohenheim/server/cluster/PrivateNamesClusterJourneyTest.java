@@ -120,7 +120,7 @@ class PrivateNamesClusterJourneyTest {
 
             // 4. One VPN: each server holds its connection and polls it; both answer every device's name. Both
             //    switches are off, as on every stored connection: with the label on both, the polls only read.
-            VpnConnections.save(FakeNetbird.ADDRESS, Secret.of(FakeNetbird.TOKEN), null);
+            VpnConnections.save(FakeNetbird.ADDRESS, Secret.of(FakeNetbird.TOKEN), null, null);
             assertThat(kuifje.ask("vpn-connect " + vpn.plainPort())).as("step 4: Kuifje connects")
                 .startsWith("saved Saved: the VPN at vpn.example.test answered");
             VpnDeviceNames.poll();
@@ -150,7 +150,7 @@ class PrivateNamesClusterJourneyTest {
                 .where(LinkedServerModel.NAME.eq("Kuifje")).first();
             assertThat((Object) LinkedServers.check(kuifjeRow).get(LinkedServerModel.VPN_DNS))
                 .as("step 5: Kuifje's status").isEqualTo("127.0.0.1:" + kuifjePort);
-            VpnConnections.save(FakeNetbird.ADDRESS, null, true);
+            VpnConnections.save(FakeNetbird.ADDRESS, null, true, null);
             VpnDeviceNames.poll();
             assertThat(kuifje.ask("vpn-poll")).as("step 5: Kuifje polls again").startsWith("devices ");
             assertThat(vpn.heldIn("/dns/nameservers")).as("step 5: one group").singleElement()

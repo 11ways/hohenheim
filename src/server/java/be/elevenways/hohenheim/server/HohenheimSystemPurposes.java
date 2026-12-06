@@ -74,6 +74,8 @@ public final class HohenheimSystemPurposes {
     public static final @NonNull SystemPurpose GIT_CONNECTION_COPIES = declare("git_connection_copies");
     /** A certificate handed to an app written into it again after its renewal, and the app restarted or signalled. */
     public static final @NonNull SystemPurpose CERTIFICATE_HAND_OVER = declare("certificate_hand_over");
+    /** A network's way in to the VPN kept as its tick and the VPN connection say (VpnWayIns). */
+    public static final @NonNull SystemPurpose VPN_WAY_IN = declare("vpn_way_in");
 
     private HohenheimSystemPurposes() {
     }

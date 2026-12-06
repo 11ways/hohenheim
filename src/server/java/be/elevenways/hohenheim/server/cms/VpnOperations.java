@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.HohenheimVerbs;
 import be.elevenways.hohenheim.activity.OperationSentences;
+import be.elevenways.hohenheim.model.NetworkModel;
 import be.elevenways.hohenheim.model.VpnConnectionModel;
 import be.elevenways.hohenheim.server.vpn.NetbirdApi;
 import be.elevenways.hohenheim.server.vpn.NetbirdField;
@@ -12,7 +13,9 @@ import be.elevenways.hohenheim.server.vpn.NetbirdShape;
 import be.elevenways.hohenheim.server.vpn.NetbirdSubject;
 import be.elevenways.hohenheim.server.vpn.VpnConnections;
 import be.elevenways.hohenheim.server.vpn.VpnDeviceNames;
+import be.elevenways.hohenheim.server.vpn.VpnWayIns;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.i18n.wording.ListStyle;
 import be.elevenways.zenit.common.edit.Array;
 import be.elevenways.zenit.common.edit.FormEntry;
 import be.elevenways.zenit.common.edit.FormSpec;
@@ -76,15 +79,21 @@ public final class VpnOperations {
         .label(HohenheimMicrocopy.VPN.of("vpn_send_private_names"))
         .help(HohenheimMicrocopy.VPN.of("vpn_send_private_names_help")).build();
 
+    /** The switch opening ticked networks to the VPN; left out, it keeps its value. */
+    public static final BooleanField OPEN_NETWORKS = BooleanField.builder("open_networks")
+        .label(HohenheimMicrocopy.VPN.of("vpn_open_networks"))
+        .help(HohenheimMicrocopy.VPN.of("vpn_open_networks_help")).build();
+
     /**
      * The connection as the pipeline coerced it.
      *
      * @param address          the address given
      * @param token            the token given, null to keep the stored one
      * @param sendPrivateNames the switch given, null to keep it
+     * @param openNetworks     the switch opening networks given, null to keep it
      */
     public record ConnectionInput(@Nullable String address, @Nullable Secret token,
-                                  @Nullable Boolean sendPrivateNames) {
+                                  @Nullable Boolean sendPrivateNames, @Nullable Boolean openNetworks) {
     }
 
     /**
@@ -112,16 +121,18 @@ public final class VpnOperations {
             .noun(VpnConnectionModel.REF)
             .gate(HohenheimSources.OPERATOR)
             .input(OperationInput.of(FormSpec.builder().add(Plain.of(ADDRESS)).add(Plain.of(TOKEN))
-                    .add(Plain.of(SEND_PRIVATE_NAMES)).build(),
+                    .add(Plain.of(SEND_PRIVATE_NAMES)).add(Plain.of(OPEN_NETWORKS)).build(),
                     ConnectionInput.class,
                     values -> new ConnectionInput(
                         values.get(ADDRESS.getName()) instanceof String text && !text.isBlank() ? text.strip() : null,
                         values.get(TOKEN.getName()) instanceof Secret given && !given.reveal().isBlank() ? given
                             : null,
-                        values.get(SEND_PRIVATE_NAMES.getName()) instanceof Boolean sends ? sends : null))
+                        values.get(SEND_PRIVATE_NAMES.getName()) instanceof Boolean sends ? sends : null,
+                        values.get(OPEN_NETWORKS.getName()) instanceof Boolean opens ? opens : null))
                 .component(ADDRESS.getName(), "address")
                 .component(TOKEN.getName(), "token")
-                .component(SEND_PRIVATE_NAMES.getName(), "sendPrivateNames"))
+                .component(SEND_PRIVATE_NAMES.getName(), "sendPrivateNames")
+                .component(OPEN_NETWORKS.getName(), "openNetworks"))
             .result(Microcopy.class)
             .facts(OperationFact.REACHES_OUTSIDE)
             .command(CmsCommands.EXTERNAL)
@@ -173,8 +184,9 @@ public final class VpnOperations {
         OperationHandlers.attach(CONNECTION_SET)
             .handle(call -> {
                 ConnectionInput input = call.input();
-                return input == null ? VpnConnections.save(null, null, null)
-                    : VpnConnections.save(input.address(), input.token(), input.sendPrivateNames());
+                return input == null ? VpnConnections.save(null, null, null, null)
+                    : VpnConnections.save(input.address(), input.token(), input.sendPrivateNames(),
+                        input.openNetworks());
             });
         OperationHandlers.attach(CONNECTION_TEST).handle(call -> VpnConnections.test());
         OperationHandlers.attach(CONNECTION_READ).handle(call -> connection());
@@ -227,6 +239,7 @@ public final class VpnOperations {
         Instant silent = row.get(VpnConnectionModel.UNANSWERED_SINCE);
         if (silent != null) lines.add(HohenheimMicrocopy.VPN.of("vpn_unanswered_line").withArg("since", silent));
         lines.addAll(VpnDeviceNames.lines());
+        lines.addAll(VpnWayIns.pageLines());
         return lines;
     }
 
@@ -236,6 +249,14 @@ public final class VpnOperations {
         return since == null ? null : HohenheimMicrocopy.VPN.of("vpn_refused_line").withArg("since", since);
     }
 
+    /** @return what stays and what waits while the VPN refuses the token, naming the networks still reachable */
+    public static @NonNull Microcopy refusalText() {
+        List<Microcopy> open = VpnWayIns.openNetworks().stream()
+            .map(network -> Microcopy.literal(String.valueOf((Object) network.get(NetworkModel.NAME)))).toList();
+        return HohenheimMicrocopy.VPN.of("vpn_refused_text").withArg("count", open.size())
+            .withArg("networks", Microcopy.list(open, ListStyle.CONJUNCTION));
+    }
+
     private static @NonNull VpnRead connection() {
         Row row = VpnConnections.stored();
         if (row == null || row.get(VpnConnectionModel.ADDRESS) == null) {
@@ -243,7 +264,10 @@ public final class VpnOperations {
         }
         List<Microcopy> notes = new ArrayList<>();
         Microcopy refused = refusal(row);
-        if (refused != null) notes.add(refused);
+        if (refused != null) {
+            notes.add(refused);
+            notes.add(refusalText());
+        }
         notes.addAll(stateLines(row));
         return new VpnRead(HohenheimMicrocopy.VPN.of("vpn_connection_heading")
             .withArg("address", String.valueOf((Object) row.get(VpnConnectionModel.ADDRESS))), notes, List.of());
@@ -331,7 +355,7 @@ public final class VpnOperations {
                 StringField item = StringField.builder("text").build();
                 yield Array.of(ListField.builder(item).name(field.argument()).help(help).build(), item).build();
             }
-            case CHOICE, OBJECT, OBJECTS, FREE_OBJECT -> JsonValue.of(field.argument()).schema(shape.schema())
+            case CHOICE, OBJECT, OBJECTS, USERS_BY_GROUP -> JsonValue.of(field.argument()).schema(shape.schema())
                 .help(help).build();
         };
     }
@@ -369,7 +393,7 @@ public final class VpnOperations {
         Map<String, Object> given = new LinkedHashMap<>();
         for (NetbirdField field : subject.fields()) {
             Object value = values.get(field.argument());
-            if (value != null) given.put(field.name(), value);
+            if (value != null) given.put(field.name(), field.shape().requestOfGiven(value));
         }
         return given;
     }

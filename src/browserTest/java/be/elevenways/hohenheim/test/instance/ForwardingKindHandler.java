@@ -124,6 +124,9 @@ public abstract class ForwardingKindHandler implements InstanceKindHandler {
 
     @Override public @NonNull List<PutOnlineReach> putOnlineReaches() { return this.real.putOnlineReaches(); }
     @Override public @NonNull List<String> portSettings() { return this.real.portSettings(); }
+    @Override public @Nullable Object publishedPorts(@NonNull Map<String, Object> settings) {
+        return this.real.publishedPorts(settings);
+    }
 
     @Override
     public void requirePlaceableOn(@NonNull String serverName, @NonNull Map<String, Object> settings,

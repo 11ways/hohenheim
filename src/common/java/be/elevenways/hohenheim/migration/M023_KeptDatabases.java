@@ -96,6 +96,10 @@ import java.util.List;
  * The VPN told only when switched on (lane hh-v2b, wave V2b, 2026-12-06): vpn_connections.send_private_names, whether
  * the VPN's devices are sent to Hohenheim for the private names, false on every stored connection; down() drops it
  * before every other block.
+ * The VPN's way in (lane hh-b1b, wave B1b, 2026-12-06): vpn_connections.open_networks, whether ticked networks are
+ * opened to the VPN, false on every stored connection; networks.vpn_group, vpn_setup_key, vpn_network, vpn_resource,
+ * vpn_router and vpn_nameserver_group, the ids NetBird gave what Hohenheim made for a network, null on every stored
+ * row; down() drops all seven before every other block.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -365,10 +369,27 @@ public final class M023_KeptDatabases extends HohenheimMigration {
         // The VPN told only when switched on (lane hh-v2b, wave V2b, 2026-12-06).
         builder.alterTable("vpn_connections", table -> table.addColumn("send_private_names", ColumnType.BOOLEAN,
             column -> column.nullable(false).defaultValue(false)));
+        // The VPN's way in (lane hh-b1b, wave B1b, 2026-12-06).
+        builder.alterTable("vpn_connections", table -> table.addColumn("open_networks", ColumnType.BOOLEAN,
+            column -> column.nullable(false).defaultValue(false)));
+        builder.alterTable("networks", table -> {
+            for (String made : List.of("vpn_group", "vpn_setup_key", "vpn_network", "vpn_resource", "vpn_router",
+                    "vpn_nameserver_group")) {
+                table.addColumn(made, ColumnType.STRING, column -> column.nullable(true).maxLength(100));
+            }
+        });
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // The VPN's way in (lane hh-b1b, wave B1b, 2026-12-06).
+        builder.alterTable("networks", table -> {
+            for (String made : List.of("vpn_group", "vpn_setup_key", "vpn_network", "vpn_resource", "vpn_router",
+                    "vpn_nameserver_group")) {
+                table.dropColumn(made);
+            }
+        });
+        builder.alterTable("vpn_connections", table -> table.dropColumn("open_networks"));
         // The VPN told only when switched on (lane hh-v2b, wave V2b, 2026-12-06).
         builder.alterTable("vpn_connections", table -> table.dropColumn("send_private_names"));
         // Which declared port a claim is for (lane hh-p4, wave P4, 2026-12-06).

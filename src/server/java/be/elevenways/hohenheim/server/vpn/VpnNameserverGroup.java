@@ -2,7 +2,6 @@ package be.elevenways.hohenheim.server.vpn;
 
 import be.elevenways.hohenheim.RawValues;
 import org.checkerframework.checker.nullness.qual.NonNull;
-import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -81,7 +80,8 @@ final class VpnNameserverGroup {
         body.put("description", "Kept by Hohenheim: questions for " + ending + " go to the servers answering them");
         body.put("nameservers", servers);
         body.put("enabled", true);
-        body.put("groups", ours == null ? List.of(groupAll(api)) : ids(ours.get("groups")));
+        body.put("groups", ours == null ? List.of(NetbirdApi.groupAll(NetbirdApi.byId(api.getList("/groups"))))
+            : NetbirdApi.ids(ours.get("groups")));
         body.put("primary", false);
         body.put("domains", List.of(ending));
         body.put("search_domains_enabled", false);
@@ -148,30 +148,4 @@ final class VpnNameserverGroup {
         return stood.equals(wanted);
     }
 
-    /** @return the ids of a list NetBird answered as objects or as ids */
-    private static @NonNull List<String> ids(@Nullable Object answered) {
-        List<String> ids = new ArrayList<>();
-        if (answered instanceof List<?> list) {
-            for (Object each : list) {
-                Object id = each instanceof Map<?, ?> object ? object.get("id") : each;
-                if (id instanceof String text) {
-                    ids.add(text);
-                }
-            }
-        }
-        return ids;
-    }
-
-    /** @return the id of NetBird's group All, which every device is in */
-    private static @NonNull String groupAll(@NonNull NetbirdApi api) {
-        if (api.get("/groups") instanceof List<?> groups) {
-            for (Object each : groups) {
-                if (each instanceof Map<?, ?> group && "All".equals(group.get("name"))
-                        && group.get("id") instanceof String id) {
-                    return id;
-                }
-            }
-        }
-        throw new NetbirdApi.Refused(NetbirdApi.Failure.NOT_NETBIRD, "GET /groups: no group All");
-    }
 }

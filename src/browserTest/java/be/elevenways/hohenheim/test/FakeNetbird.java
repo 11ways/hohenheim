@@ -264,9 +264,25 @@ public final class FakeNetbird implements AutoCloseable {
                     return;
                 }
                 Map<String, Object> stored = new LinkedHashMap<>();
-                stored.put("id", String.format("cs1new%014d", this.made.incrementAndGet()));
+                String id = String.format("cs1new%014d", this.made.incrementAndGet());
+                stored.put("id", id);
                 stored.putAll(asked);
-                collection.put(String.valueOf(stored.get("id")), stored);
+                if (path.equals("/setup-keys")) {
+                    // NetBird shows a key once, in the answer that made it.
+                    stored.put("key", "B1B" + id.toUpperCase());
+                    stored.put("revoked", false);
+                } else if (path.equals("/groups")) {
+                    stored.put("peers", List.of());
+                } else if (path.equals("/networks")) {
+                    stored.put("resources", new ArrayList<>());
+                    stored.put("routers", new ArrayList<>());
+                    this.collections.put("/networks/" + id + "/resources", new LinkedHashMap<>());
+                    this.collections.put("/networks/" + id + "/routers", new LinkedHashMap<>());
+                } else if (path.startsWith("/networks/") && (path.endsWith("/resources")
+                        || path.endsWith("/routers"))) {
+                    listOf(path).add(id);
+                }
+                collection.put(id, stored);
                 answer(exchange, 200, stored);
             } else {
                 answer(exchange, 405, object("message", "method not allowed", "code", 405));
@@ -291,10 +307,31 @@ public final class FakeNetbird implements AutoCloseable {
             }
             case "DELETE" -> {
                 parent.remove(id);
+                String parentPath = path.substring(0, slash);
+                if (parentPath.equals("/networks")) {
+                    // NetBird deletes a network's resources and routers with it.
+                    this.collections.remove(path + "/resources");
+                    this.collections.remove(path + "/routers");
+                } else if (parentPath.startsWith("/networks/")) {
+                    listOf(parentPath).remove(id);
+                }
                 answer(exchange, 200, null);
             }
             default -> answer(exchange, 405, object("message", "method not allowed", "code", 405));
         }
+    }
+
+    /** @return the list of ids a network keeps of the resources or the routers under this collection path */
+    @SuppressWarnings("unchecked")
+    private List<Object> listOf(String nested) {
+        String[] parts = nested.split("/");
+        Map<String, Object> network = this.collections.get("/networks").get(parts[2]);
+        Object ids = network.get(parts[3]);
+        if (!(ids instanceof ArrayList<?>)) {
+            ids = new ArrayList<>(ids instanceof List<?> list ? list : List.of());
+            network.put(parts[3], ids);
+        }
+        return (List<Object>) ids;
     }
 
     @SuppressWarnings("unchecked")

@@ -25,7 +25,7 @@
             </pl-section-header-actions>
             {% /if %}
         </pl-section-header>
-        {% if view.apps %}
+        {% if view.apps or view.wayIn != null %}
         {#- The carrier form every row's Remove submits through by form=, so its confirmation and gate come with it. -#}
         <form id="hh-network-apps-form" method="post">
             {% csrf() %}
@@ -47,6 +47,14 @@
                     <pl-table-cell nowrap={% true %}>{% if app.remove != null %}{% render "zenitcms:action/invoke-button" var:action=app.remove var:size="sm" var:variant=ButtonVariant.GHOST var:formId="hh-network-apps-form" %}{% /if %}</pl-table-cell>
                 </pl-table-row>
                 {% /each %}
+                {% if view.wayIn != null %}
+                <pl-table-row data-hh-network-way-in>
+                    <pl-table-cell nowrap={% true %}><span class="text-muted">{{ view.wayIn.label }}</span></pl-table-cell>
+                    <pl-table-cell nowrap={% true %}><span class="font-mono text-muted">{{ view.wayIn.name }}</span></pl-table-cell>
+                    <pl-table-cell nowrap={% true %}><span class="font-mono text-muted">{{ view.wayIn.address }}</span></pl-table-cell>
+                    <pl-table-cell nowrap={% true %}></pl-table-cell>
+                </pl-table-row>
+                {% /if %}
             </pl-table-body>
         </pl-table>
         </pl-scroll-area>
@@ -62,10 +70,23 @@
         <pl-section-header>
             <h2>{{ t("net_in_and_out", scope: "own_network") }}</h2>
         </pl-section-header>
+        {% if view.unanswered != null %}
+        <pl-alert variant="warning" data-hh-network-vpn-unanswered>
+            <pl-alert-title>{{ view.unanswered }}</pl-alert-title>
+            <pl-alert-description>{{ view.unansweredText }}</pl-alert-description>
+        </pl-alert>
+        {% /if %}
         {% if view.vpn != null %}
-        <p data-hh-network-vpn><cms-record-switch control={% view.vpn %}></cms-record-switch> {{ t("net_vpn_switch", scope: "own_network") }}</p>
+        <p data-hh-network-vpn><cms-record-switch control={% view.vpn %}></cms-record-switch>
+            {% if view.reach != null %}{{ t("net_vpn_reach_lead", scope: "own_network") }} {% if view.vpnHref != "" %}<a href={% view.vpnHref %}>{{ t("net_vpn_the_vpn", scope: "own_network") }}</a>{% else %}{{ t("net_vpn_the_vpn", scope: "own_network") }}{% /if %}{{ view.reach }}{% else %}{% if view.unanswered != null %}{{ t("net_vpn_on", scope: "own_network") }}{% else %}{{ t("net_vpn_switch", scope: "own_network") }}{% /if %}{% /if %}</p>
         {% else %}
         <p data-hh-network-vpn>{{ view.vpnWords }}</p>
+        {% /if %}
+        {% if view.reachNames != null %}
+        <p class="text-muted" data-hh-network-vpn-names>{{ view.reachNames }}{% if view.reachMore != null %} <a href={% view.vpnHref %}>{{ view.reachMore }}</a>{% /if %}</p>
+        {% /if %}
+        {% if view.vpnNote != null %}
+        <p class="text-muted" data-hh-network-vpn-note>{{ view.vpnNote }} <a href={% view.vpnHref %}>{{ t("net_vpn_connection_link", scope: "own_network") }}</a></p>
         {% /if %}
     </section>
 </section>

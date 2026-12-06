@@ -62,15 +62,18 @@ public final class VpnConnections {
      * AIDEV-NOTE: an explicit off with a nameserver group of Hohenheim's stored for this VPN deletes that group, by its
      * stored id only, before anything is stored: a VPN refusing the delete refuses the save, so the switch never
      * says off while Hohenheim's rule stands. Left out (null), the switch keeps its value and nothing is deleted. The
-     * delete and the store hold the group's lock, so a poll in between never makes the group again.
+     * delete and the store hold the group's lock, so a poll in between never makes the group again. The switch that
+     * opens networks works alike: off, everything Hohenheim made for networks is deleted first (VpnWayIns.closeAll);
+     * on, a round opens the ticked networks once the save has landed.
      *
      * @param token             the token given, null to keep the stored one (for the same address only)
      * @param sendPrivateNames  whether the devices are sent to Hohenheim for the private names, null to keep it
+     * @param openNetworks      whether ticked networks are opened to the VPN, null to keep it
      * @return what the save did
      * @throws Violations naming the address or the token, or the VPN's own refusal; nothing is stored then
      */
     public static @NonNull Microcopy save(@Nullable String address, @Nullable Secret token,
-                                          @Nullable Boolean sendPrivateNames) {
+                                          @Nullable Boolean sendPrivateNames, @Nullable Boolean openNetworks) {
         if (address == null || address.isBlank()) {
             throw Violations.ofField("address", address, HohenheimMicrocopy.VPN.of("vpn_address_required"));
         }
@@ -105,8 +108,9 @@ public final class VpnConnections {
             }
             Instant now = Now.instant();
             if (!normalized.equals(row.get(VpnConnectionModel.ADDRESS))) {
-                // Another VPN: the nameserver group Hohenheim made lives in the one it leaves.
+                // Another VPN: the nameserver group and the networks' objects Hohenheim made live in the one it leaves.
                 row.set(VpnConnectionModel.NAMESERVER_GROUP, null);
+                VpnWayIns.forgetAll();
             }
             String made = row.get(VpnConnectionModel.NAMESERVER_GROUP);
             boolean removed = false;
@@ -117,6 +121,17 @@ public final class VpnConnections {
                     throw Violations.ofForm(refused.words());
                 }
                 row.set(VpnConnectionModel.NAMESERVER_GROUP, null);
+            }
+            int closed = 0;
+            if (Boolean.FALSE.equals(openNetworks) && opensNetworks(row)) {
+                try {
+                    closed = VpnWayIns.closeAll(api);
+                } catch (NetbirdApi.Refused refused) {
+                    throw Violations.ofForm(refused.words());
+                }
+            }
+            if (openNetworks != null) {
+                row.set(VpnConnectionModel.OPEN_NETWORKS, openNetworks);
             }
             if (sendPrivateNames != null) {
                 row.set(VpnConnectionModel.SEND_PRIVATE_NAMES, sendPrivateNames);
@@ -131,8 +146,12 @@ public final class VpnConnections {
             row.set(VpnConnectionModel.REFUSED_SINCE, null);
             row.set(VpnConnectionModel.UNANSWERED_SINCE, null);
             model().save(row);
-            return HohenheimMicrocopy.VPN.of(removed ? "vpn_saved_rule_removed" : "vpn_saved")
-                .withArg("host", hostOf(normalized)).withArg("devices", devices);
+            if (Boolean.TRUE.equals(row.get(VpnConnectionModel.OPEN_NETWORKS))) {
+                VpnWayIns.requestAfterCommit();
+            }
+            String said = closed > 0 ? "vpn_saved_networks_closed" : removed ? "vpn_saved_rule_removed" : "vpn_saved";
+            return HohenheimMicrocopy.VPN.of(said).withArg("host", hostOf(normalized)).withArg("devices", devices)
+                .withArg("closed", closed);
         }
     }
 
@@ -160,6 +179,11 @@ public final class VpnConnections {
     public static boolean sendsPrivateNames() {
         Row row = stored();
         return row != null && Boolean.TRUE.equals(row.get(VpnConnectionModel.SEND_PRIVATE_NAMES));
+    }
+
+    /** @return whether a connection row opens ticked networks to the VPN */
+    private static boolean opensNetworks(@NonNull Row row) {
+        return Boolean.TRUE.equals(row.get(VpnConnectionModel.OPEN_NETWORKS));
     }
 
     /** Remembers the nameserver group Hohenheim made (null: it is gone), while the connection asked is still stored. */

@@ -32,7 +32,7 @@ public record NetbirdShape(@NonNull Kind kind, @NonNull List<String> values,
 
     /** What one value is. */
     public enum Kind {
-        TEXT, FLAG, WHOLE, TEXTS, IDS, CHOICE, OBJECT, OBJECTS, FREE_OBJECT
+        TEXT, FLAG, WHOLE, TEXTS, IDS, CHOICE, OBJECT, OBJECTS, USERS_BY_GROUP
     }
 
     public static final NetbirdShape TEXT = of(Kind.TEXT);
@@ -41,8 +41,12 @@ public record NetbirdShape(@NonNull Kind kind, @NonNull List<String> values,
     public static final NetbirdShape TEXTS = of(Kind.TEXTS);
     /** A list of NetBird ids; an answered object stands for its id. */
     public static final NetbirdShape IDS = of(Kind.IDS);
-    /** An object whose members the docs leave open (a rule's authorized_groups: group id to local users). */
-    public static final NetbirdShape FREE_OBJECT = of(Kind.FREE_OBJECT);
+    /**
+     * A rule's authorized_groups: NetBird's map from a group id to the local users it may sign in as, which a tool
+     * takes as a typed list of entries ({@code group}, {@code users}).
+     */
+    public static final NetbirdShape USERS_BY_GROUP = new NetbirdShape(Kind.USERS_BY_GROUP, List.of(),
+        Map.of("group", TEXT, "users", TEXTS));
 
     public NetbirdShape {
         values = List.copyOf(values);
@@ -85,7 +89,7 @@ public record NetbirdShape(@NonNull Kind kind, @NonNull List<String> values,
     /** @return whether a tool takes it as plain JSON rather than a text, a flag, a number or a list of texts */
     public boolean json() {
         return this.kind == Kind.CHOICE || this.kind == Kind.OBJECT || this.kind == Kind.OBJECTS
-            || this.kind == Kind.FREE_OBJECT;
+            || this.kind == Kind.USERS_BY_GROUP;
     }
 
     /** @return the JSON schema of a value of this shape */
@@ -98,7 +102,8 @@ public record NetbirdShape(@NonNull Kind kind, @NonNull List<String> values,
             case CHOICE -> FormJsonSchema.property(JsonSchemaType.STRING, this.values, null);
             case OBJECT -> FormJsonSchema.object(this.memberSchemas(), List.of());
             case OBJECTS -> FormJsonSchema.array(FormJsonSchema.object(this.memberSchemas(), List.of()));
-            case FREE_OBJECT -> FormJsonSchema.property(JsonSchemaType.OBJECT, null, null);
+            case USERS_BY_GROUP -> FormJsonSchema.array(FormJsonSchema.object(this.memberSchemas(),
+                List.of("group", "users")));
         };
     }
 
@@ -123,6 +128,40 @@ public record NetbirdShape(@NonNull Kind kind, @NonNull List<String> values,
             case WHOLE -> answered instanceof Number number ? number.longValue() : answered;
             default -> answered;
         };
+    }
+
+    /** @return the value a request sends for one a tool was given in this place, null for none */
+    public @Nullable Object requestOfGiven(@Nullable Object given) {
+        if (given == null) return null;
+        return switch (this.kind) {
+            case OBJECT -> given instanceof Map<?, ?> map ? this.givenMembers(map) : given;
+            case OBJECTS -> {
+                if (!(given instanceof List<?> list)) yield given;
+                List<Object> items = new ArrayList<>();
+                for (Object item : list) items.add(item instanceof Map<?, ?> map ? this.givenMembers(map) : item);
+                yield items;
+            }
+            case USERS_BY_GROUP -> {
+                if (!(given instanceof List<?> entries)) yield given;
+                Map<String, Object> byGroup = new LinkedHashMap<>();
+                for (Object entry : entries) {
+                    if (entry instanceof Map<?, ?> one && one.get("group") instanceof String group) {
+                        byGroup.put(group, one.get("users") instanceof List<?> users ? List.copyOf(users) : List.of());
+                    }
+                }
+                yield byGroup;
+            }
+            default -> given;
+        };
+    }
+
+    private @NonNull Map<String, Object> givenMembers(@NonNull Map<?, ?> given) {
+        Map<String, Object> request = new LinkedHashMap<>();
+        given.forEach((name, value) -> {
+            NetbirdShape shape = this.members.get(String.valueOf(name));
+            request.put(String.valueOf(name), shape == null ? value : shape.requestOfGiven(value));
+        });
+        return request;
     }
 
     private @NonNull Map<String, Object> memberValues(@NonNull Map<?, ?> answered) {

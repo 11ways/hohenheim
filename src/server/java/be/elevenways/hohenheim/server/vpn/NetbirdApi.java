@@ -16,6 +16,8 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -151,6 +153,44 @@ public final class NetbirdApi {
     /** @return whether the text can be one of NetBird's ids, which a path carries as it is */
     public static boolean isId(@Nullable String text) {
         return text != null && ID.matcher(text).matches();
+    }
+
+    /** @return the objects of a list NetBird answered, by their id; an item without an id is left out */
+    public static @NonNull Map<String, Map<?, ?>> byId(@NonNull List<?> answered) {
+        Map<String, Map<?, ?>> objects = new LinkedHashMap<>();
+        for (Object each : answered) {
+            if (each instanceof Map<?, ?> object && object.get("id") instanceof String id) {
+                objects.put(id, object);
+            }
+        }
+        return objects;
+    }
+
+    /** @return the ids of a list NetBird answered as objects or as ids; empty for none */
+    public static @NonNull List<String> ids(@Nullable Object answered) {
+        List<String> ids = new ArrayList<>();
+        if (answered instanceof List<?> list) {
+            for (Object each : list) {
+                Object id = each instanceof Map<?, ?> object ? object.get("id") : each;
+                if (id instanceof String text) {
+                    ids.add(text);
+                }
+            }
+        }
+        return ids;
+    }
+
+    /**
+     * @return the id of NetBird's group All, which every device is in
+     * @throws Refused when the groups hold none
+     */
+    public static @NonNull String groupAll(@NonNull Map<String, Map<?, ?>> groups) {
+        for (Map.Entry<String, Map<?, ?>> group : groups.entrySet()) {
+            if ("All".equals(group.getValue().get("name"))) {
+                return group.getKey();
+            }
+        }
+        throw new Refused(Failure.NOT_NETBIRD, "GET /groups: no group All");
     }
 
     /** @return the parsed answer of a GET of {@code path} (under {@code /api}) */

@@ -28,24 +28,25 @@ import java.util.Map;
  * guest and a Docker app alike (with br_netfilter, bridged frames meet the same forward hook as {@code iifname} of the
  * bridge). So there is one enforcement for both engines, never an ACL per engine that could disagree with the chains.
  *
- * AIDEV-NOTE: the block is cut as .1 the bridge (gateway and name server), .2 the way in (kept for the VPN wave), .10
- * up to three quarters the members, then an eighth for Incus's own DHCP hand-outs and the last eighth Docker's
- * ip-range: neither engine ever hands out an address a member row holds.
+ * AIDEV-NOTE: the block is cut as .1 the bridge (gateway and name server), .2 the way in (the VPN's routing app,
+ * VpnWayIns), .10 up to three quarters the members, then an eighth for Incus's own DHCP hand-outs and the last eighth
+ * Docker's ip-range: neither engine ever hands out an address a member row holds.
  *
  * @param members  every member, oldest first
  * @param forwarder where the network's forwarder sends its part of the ending ({@code address#port}), null for nowhere
+ * @param wayIn    the instance id of the network's way in, null while it has none
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 public record OwnNetworkState(int networkId, @NonNull String name, @NonNull String label,
                               IpRanges.@NonNull Range block, @NonNull NetworkWayOut wayOut,
                               @Nullable Integer gatewayInstanceId, @NonNull List<Member> members,
-                              @NonNull String ending, @Nullable String forwarder) {
+                              @NonNull String ending, @Nullable String forwarder, @Nullable Integer wayIn) {
 
     /** The bridge's offset in its block: the gateway and name server of its members. */
     public static final int GATEWAY_OFFSET = 1;
 
-    /** The way in's offset, kept for the VPN's routing app. */
+    /** The way in's offset: the VPN's routing app (VpnWayIns). */
     public static final int WAY_IN_OFFSET = 2;
 
     /** The first member's offset. */
@@ -65,9 +66,10 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
     public record Member(int instanceId, @NonNull String address, @NonNull String label, boolean takesWayOut) {
     }
 
-    /** @return the state a network's row and its members' rows declare */
+    /** @return the state a network's row, its members' rows and its way in declare */
     public static @NonNull OwnNetworkState of(@NonNull Row network, @NonNull List<Row> memberRows,
-                                              @NonNull String ending, @Nullable String forwarder) {
+                                              @NonNull String ending, @Nullable String forwarder,
+                                              @Nullable Integer wayIn) {
         IpRanges.Range block = AccessRuleModel.parseNetwork(network.get(NetworkModel.SUBNET));
         if (block == null) {
             throw new IllegalStateException("network " + network.get(NetworkModel.ID) + " holds no block");
@@ -79,7 +81,7 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
         }
         return new OwnNetworkState(network.get(NetworkModel.ID), network.get(NetworkModel.NAME),
             network.get(NetworkModel.LABEL), block, NetworkModel.wayOutOf(network),
-            network.get(NetworkModel.GATEWAY_INSTANCE_ID), List.copyOf(members), ending, forwarder);
+            network.get(NetworkModel.GATEWAY_INSTANCE_ID), List.copyOf(members), ending, forwarder, wayIn);
     }
 
     // -- the block ------------------------------------------------------------
@@ -92,6 +94,21 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
     /** @return the bridge's own address: the members' gateway and name server */
     public @NonNull String gateway() {
         return NetworkSubnets.addressAt(this.block, GATEWAY_OFFSET);
+    }
+
+    /** @return the way in's address: the VPN's devices reach the block through it */
+    public @NonNull String wayInAddress() {
+        return NetworkSubnets.addressAt(this.block, WAY_IN_OFFSET);
+    }
+
+    /** @return the way in's whole name: {@code way-in.lab.internal} */
+    public @NonNull String wayInName() {
+        return PrivateNames.WAY_IN + "." + this.domain();
+    }
+
+    /** @return the card the way in gets: beside its own way out, never a gateway */
+    public @NonNull NetworkCard wayInCard() {
+        return new NetworkCard(this.bridge(), this.dockerNetwork(), this.wayInAddress(), this.gateway(), false, false);
     }
 
     private int size() {
@@ -151,11 +168,14 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
         return member.label() + "." + this.domain();
     }
 
-    /** @return each member's name relative to the ending's zone ({@code pc-1.lab}) with its address */
+    /** @return each member's name relative to the ending's zone ({@code pc-1.lab}) with its address, the way in's too */
     public @NonNull Map<String, String> zoneRecords() {
         Map<String, String> records = new LinkedHashMap<>();
         for (Member member : this.members) {
             records.put(member.label() + "." + this.label, member.address());
+        }
+        if (this.wayIn != null) {
+            records.put(PrivateNames.WAY_IN + "." + this.label, this.wayInAddress());
         }
         return records;
     }

@@ -101,13 +101,16 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
             assertThat(vpn.last("GET", "/peers").authorization()).as("step 4: the stored token asked")
                 .isEqualTo("Token " + FakeNetbird.TOKEN);
 
-            // 5. The Settings tab draws the form, its switch for the private names off, what the last asking found
-            //    and the way to the VPN's panel; never the token. The read and the test say the same.
+            // 5. The Settings tab draws the form, its switches for the private names and for opening networks off,
+            //    what the last asking found and the way to the VPN's panel; never the token. The read and the test say
+            //    the same.
             String page = adminGet(CmsRoutes.list(HohenheimSlugs.ADMIN, HohenheimSlugs.VPN).toUrl()).body();
             assertThat(page).as("step 5: the tab").contains("Address of the VPN").contains("Test the connection")
                 .contains(FakeNetbird.ADDRESS).contains("It last answered on").contains("knew 2 devices then")
                 .contains("stay in the VPN").contains("Send private-name questions to Hohenheim")
-                .contains("Private-name questions are not sent to Hohenheim").doesNotContain(FakeNetbird.TOKEN);
+                .contains("Private-name questions are not sent to Hohenheim").contains("Open networks to the VPN")
+                .contains("Networks are not opened to the VPN: a network ticked Reachable over the VPN writes nothing"
+                    + " to it.").doesNotContain(FakeNetbird.TOKEN);
             McpHttpSession.Answer read = admin.call("vpn_read", Map.of("about", "connection"));
             assertThat(read.text()).as("step 5: " + read.text()).contains("The VPN at " + FakeNetbird.ADDRESS + ".")
                 .contains("knew 2 devices then").contains("nothing is written to the VPN")
@@ -216,13 +219,20 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
                 .noneMatch(request -> request.method().equals("PUT") && request.path().startsWith("/networks"));
             vpn.answerAsSomethingElse(false);
 
-            // 14. The VPN stops accepting the token: a call says so, and the connection says since when.
+            // 14. The VPN stops accepting the token: a call says so, the connection says since when, and the Settings
+            //     tab leads with board FO154 screen 6's alert: since when, and what stays and what waits.
             vpn.accept("nbp_rotated");
             McpHttpSession.Answer rejected = admin.call("vpn_read", Map.of("about", "group"));
             assertThat(rejected.error()).as("step 14: " + rejected.text()).isTrue();
             assertThat(rejected.text()).as("step 14: why").contains("The VPN refused the token");
             McpHttpSession.Answer since = admin.call("vpn_read", Map.of("about", "connection"));
-            assertThat(since.text()).as("step 14: " + since.text()).contains("The VPN has refused the token since");
+            assertThat(since.text()).as("step 14: " + since.text()).contains("The VPN has refused the token since")
+                .contains("Names are answered as they were. Until a token is accepted, Hohenheim cannot read who"
+                    + " reaches a network or name a new device, and no network can be made reachable or closed.");
+            String refusedPage = adminGet(CmsRoutes.list(HohenheimSlugs.ADMIN, HohenheimSlugs.VPN).toUrl()).body();
+            assertThat(refusedPage).as("step 14: the alert").contains("data-hh-vpn-refused")
+                .contains("The VPN has refused the token since").contains("no network can be made reachable or closed")
+                .contains("Kept encrypted. With it Hohenheim adds its own way in and its own rules for names");
         }
     }
 }

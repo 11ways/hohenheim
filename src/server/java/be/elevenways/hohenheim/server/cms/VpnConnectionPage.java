@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.HohenheimTemplateIds;
 import be.elevenways.hohenheim.model.VpnConnectionModel;
 import be.elevenways.hohenheim.server.vpn.VpnConnections;
+import be.elevenways.hohenheim.server.vpn.VpnWayIns;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
@@ -79,10 +80,13 @@ public final class VpnConnectionPage extends PanelPage {
         Map<String, Object> vars = new HashMap<>();
         vars.put("title", HohenheimMicrocopy.VPN.of("vpn_page_title").asString(request.conduit()));
         vars.put("pageLead", HohenheimMicrocopy.VPN.of("vpn_lead"));
-        vars.put("refusal", VpnOperations.refusal(row));
+        Microcopy refusal = VpnOperations.refusal(row);
+        vars.put("refusal", refusal);
+        if (refusal != null) vars.put("refusalText", VpnOperations.refusalText());
         Map<String, Object> presets = new HashMap<>();
         if (address != null) presets.put(VpnOperations.ADDRESS.getName(), address);
         presets.put(VpnOperations.SEND_PRIVATE_NAMES.getName(), VpnConnections.sendsPrivateNames());
+        presets.put(VpnOperations.OPEN_NETWORKS.getName(), VpnWayIns.opensNetworks());
         if (PageActions.open(request, this, SAVE.id(), presets) instanceof PageActions.Form save) {
             vars.put("save", save.state());
         }

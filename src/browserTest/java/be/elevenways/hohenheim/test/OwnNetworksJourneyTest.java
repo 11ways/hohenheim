@@ -6,8 +6,10 @@ import be.elevenways.hohenheim.model.DnsRecordModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.NetworkMemberModel;
 import be.elevenways.hohenheim.model.NetworkModel;
+import be.elevenways.hohenheim.model.VpnConnectionModel;
 import be.elevenways.hohenheim.network.NetworkWayOut;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
@@ -20,6 +22,9 @@ import be.elevenways.hohenheim.server.network.OwnNetworkState;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.runtime.NetworkCard;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
+import be.elevenways.hohenheim.server.util.Json;
+import be.elevenways.hohenheim.server.vpn.VpnWayInKind;
+import be.elevenways.hohenheim.server.vpn.VpnWayIns;
 import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -43,6 +48,8 @@ import org.junit.jupiter.api.Test;
 import java.net.URI;
 import java.net.http.HttpResponse;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -51,6 +58,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -363,6 +371,161 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                 .isEmpty();
             assertThat(records(zone, name)).as("step 7: its name").doesNotContainKey(spareName);
 
+            // 7b. The VPN's way in (board FO154 screens 2, 3 and 6), against a NetBird in this process. Connected with
+            //     both switches off, as every stored connection is: the tick is kept, nothing is asked of the VPN, and
+            //     the page says why.
+            try (FakeNetbird vpn = FakeNetbird.start()) {
+                WayIns wayIns = new WayIns();
+                VpnWayIns.overrideWorkloadsForTest(wayIns);
+                cleanUp.push(() -> VpnWayIns.overrideWorkloadsForTest(null));
+                cleanUp.push(OwnNetworksJourneyTest::forgetConnection);
+                forgetConnection();
+                assertThat(admin.call("vpn_connection_set", Map.of("address", FakeNetbird.ADDRESS, "token",
+                    FakeNetbird.TOKEN)).error()).as("step 7b: connected").isFalse();
+                String networkPage = CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.NETWORKS, networkId,
+                    HohenheimSlugs.Tab.SUMMARY).toUrl();
+                int asked = vpn.requests().size();
+                tick(networkId, true);
+                assertThat(VpnWayIns.awaitIdle(Duration.ofSeconds(20))).as("step 7b: the round settled").isTrue();
+                VpnWayIns.keepAll();
+                assertThat(vpn.requests().subList(asked, vpn.requests().size())).as("step 7b: nothing asked").isEmpty();
+                assertThat((Object) Models.get(NetworkModel.class).findById(networkId).get(NetworkModel.VPN))
+                    .as("step 7b: the tick is kept").isEqualTo(true);
+                navigateToApp(networkPage);
+                waitForHydration();
+                assertContainsText("[data-hh-network-vpn-note]", "Ticked, but nothing is written to the VPN: its"
+                    + " connection does not open networks.", "step 7b: the page says why");
+
+                // 7c. The connection opens networks: one round makes exactly a group, a setup key putting the way in
+                //     there, a network leading to the block with the group as its masquerading router, and a
+                //     nameserver group sending the network's names to its own address; Hohenheim keeps every id. The
+                //     way in is an app the network owns, its key a secret variable never answered, its name in the
+                //     inside zone and its card at the block's way-in address; the page draws it under the apps.
+                asked = vpn.requests().size();
+                McpHttpSession.Answer opened = admin.call("vpn_connection_set", Map.of("address", FakeNetbird.ADDRESS,
+                    "open_networks", true));
+                assertThat(opened.error()).as("step 7c: " + opened.text()).isFalse();
+                assertThat(VpnWayIns.awaitIdle(Duration.ofSeconds(20))).as("step 7c: the round settled").isTrue();
+                Map<String, String> ids = madeFor(networkId);
+                assertThat(ids.values()).as("step 7c: every id kept " + ids)
+                    .allMatch(id -> id != null && id.startsWith("cs1new"));
+                String net = ids.get("vpn_network");
+                assertThat(writes(vpn, asked)).as("step 7c: exactly what a tick makes").containsExactly(
+                    "POST /groups", "POST /setup-keys", "POST /networks", "POST /networks/" + net + "/resources",
+                    "POST /networks/" + net + "/routers", "POST /dns/nameservers");
+                String named = "Hohenheim " + state.domain();
+                assertThat(Json.stringify(vpn.last("POST", "/setup-keys").body())).as("step 7c: a reusable, ephemeral"
+                    + " key in the group").isEqualTo(Json.stringify(FakeNetbird.object("name", named + " way in",
+                        "type", "reusable", "expires_in", 0, "auto_groups", List.of(ids.get("vpn_group")),
+                        "usage_limit", 0, "ephemeral", true)));
+                assertThat(Json.stringify(vpn.last("POST", "/networks/" + net + "/resources").body()))
+                    .as("step 7c: the block").isEqualTo(Json.stringify(FakeNetbird.object("name", name, "description",
+                        "Kept by Hohenheim", "address", state.subnet(), "enabled", true, "groups", List.of())));
+                assertThat(Json.stringify(vpn.last("POST", "/networks/" + net + "/routers").body()))
+                    .as("step 7c: the way in's group routes").isEqualTo(Json.stringify(FakeNetbird.object(
+                        "peer_groups", List.of(ids.get("vpn_group")), "metric", 9999, "masquerade", true,
+                        "enabled", true)));
+                assertThat(Json.stringify(vpn.last("POST", "/dns/nameservers").body())).as("step 7c: the names")
+                    .contains("\"domains\":[\"" + state.domain() + "\"]")
+                    .contains("\"groups\":[\"" + FakeNetbird.GROUP_ALL + "\"]")
+                    .contains("\"ip\":\"" + state.gateway() + "\"");
+                Integer wayIn = VpnWayIns.wayInOf(networkId);
+                assertThat(wayIn).as("step 7c: the way in").isNotNull();
+                assertThat(wayIns.deployed).as("step 7c: deployed once").containsExactly(wayIn);
+                Row wayInRow = Objects.requireNonNull(Models.get(InstanceModel.class).findById(wayIn));
+                assertThat((Object) wayInRow.get(InstanceModel.KIND)).as("step 7c: its kind")
+                    .isEqualTo(VpnWayInKind.ID.toString());
+                assertThat(Models.get(InstanceVariableModel.class).findByInstanceId(wayIn).stream()
+                    .map(variable -> (Object) variable.get(InstanceVariableModel.KEY)).toList())
+                    .as("step 7c: the key's lane")
+                    .containsExactly(VpnWayInKind.SETUP_KEY_VARIABLE);
+                String wayInAddress = state.gateway().replaceAll("\\.1$", ".2");
+                assertThat(records(zone, name)).as("step 7c: its name").containsEntry("way-in." + name, wayInAddress);
+                assertThat(OwnNetworks.cardsFor(wayIn)).as("step 7c: its card beside its own way out")
+                    .singleElement().matches(card -> !card.takesWayOut() && !card.forwards())
+                    .extracting(NetworkCard::address).isEqualTo(wayInAddress);
+
+                // 7d. Who reaches it is the operator's: an access policy from the group Office to the block makes the
+                //     page say the group and its devices, the way in's own left out, and a round with everything in
+                //     place writes nothing. The way in is a muted row under the apps, with no Remove.
+                vpn.hold("/groups", FakeNetbird.object("id", "cs1grpoffice00000001", "name", "Office", "peers_count", 2,
+                    "peers", List.of(FakeNetbird.object("id", FakeNetbird.PEER_ONE, "name", "lambik-laptop"),
+                        FakeNetbird.object("id", FakeNetbird.PEER_TWO, "name", "kumulus-phone"))));
+                vpn.hold("/policies", FakeNetbird.object("id", "cs1polway00000000001", "name", "Office to lab",
+                    "enabled", true, "rules", List.of(FakeNetbird.object("id", "cs1polway00000000001", "name",
+                        "Office to lab", "enabled", true, "action", "accept", "bidirectional", false, "protocol", "all",
+                        "sources", List.of(FakeNetbird.object("id", "cs1grpoffice00000001", "name", "Office")),
+                        "destinationResource", FakeNetbird.object("id", ids.get("vpn_resource"), "type", "subnet")))));
+                asked = vpn.requests().size();
+                VpnWayIns.keepAll();
+                assertThat(writes(vpn, asked)).as("step 7d: nothing to make").isEmpty();
+                navigateToApp(networkPage);
+                waitForHydration();
+                assertContainsText("[data-hh-network-vpn]", "the VPN, by its group Office: 2 devices.",
+                    "step 7d: by its group and devices");
+                assertContainsText("[data-hh-network-vpn-names]", "kumulus-phone.netbird.cloud and"
+                    + " lambik-laptop.netbird.cloud", "step 7d: their names");
+                assertThat(page.locator("[data-hh-network-vpn] a").getAttribute("href"))
+                    .as("step 7d: the VPN is a link to its page").contains("/" + HohenheimSlugs.VPN);
+                assertThat(page.locator("[data-hh-network-way-in]").textContent()).as("step 7d: the muted way in")
+                    .contains("The VPN's way in").contains("way-in." + name + "." + OwnNetworks.ending())
+                    .contains(wayInAddress).doesNotContain("Remove");
+                page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("3c-network-page-vpn.png"))
+                    .setFullPage(true));
+
+                // 7e. The VPN stops answering: the board's alert says since when, and the line only that it is
+                //     reachable over it.
+                answeredSince(Instant.parse("2026-12-05T02:12:00Z"));
+                navigateToApp(networkPage);
+                waitForHydration();
+                assertContainsText("[data-hh-network-vpn-unanswered]", "The VPN has not answered since",
+                    "step 7e: the alert");
+                assertContainsText("[data-hh-network-vpn-unanswered]", name + " stays reachable over it as it was. Who"
+                    + " reaches it is not known until the VPN answers. Hohenheim keeps asking.", "step 7e: its words");
+                assertThat(page.locator("[data-hh-network-vpn]").textContent()).as("step 7e: only reachable")
+                    .contains("Reachable over the VPN.").doesNotContain("Office");
+                answeredSince(null);
+
+                // 7f. Unticked, exactly what was made is deleted by its id, the way in destroyed and its name gone; a
+                //     round after asks nothing at all.
+                asked = vpn.requests().size();
+                tick(networkId, false);
+                assertThat(VpnWayIns.awaitIdle(Duration.ofSeconds(20))).as("step 7f: the round settled").isTrue();
+                assertThat(writes(vpn, asked)).as("step 7f: deleted by id").containsExactly(
+                    "DELETE /dns/nameservers/" + ids.get("vpn_nameserver_group"), "DELETE /networks/" + net,
+                    "DELETE /setup-keys/" + ids.get("vpn_setup_key"), "DELETE /groups/" + ids.get("vpn_group"));
+                assertThat(madeFor(networkId).values()).as("step 7f: no id kept").containsOnlyNulls();
+                assertThat(VpnWayIns.wayInOf(networkId)).as("step 7f: no way in").isNull();
+                assertThat(wayIns.destroyed).as("step 7f: destroyed").containsExactly(wayIn);
+                assertThat(records(zone, name)).as("step 7f: its name gone").doesNotContainKey("way-in." + name);
+                asked = vpn.requests().size();
+                VpnWayIns.keepAll();
+                assertThat(vpn.requests().subList(asked, vpn.requests().size())).as("step 7f: nothing asked").isEmpty();
+
+                // 7g. Ticked again it is made again; the connection's switch turned off deletes it all in its save and
+                //     says so, and from then on a ticked network asks nothing.
+                tick(networkId, true);
+                assertThat(VpnWayIns.awaitIdle(Duration.ofSeconds(20))).as("step 7g: the round settled").isTrue();
+                Map<String, String> again = madeFor(networkId);
+                assertThat(again.values()).as("step 7g: made again").doesNotContainNull();
+                asked = vpn.requests().size();
+                McpHttpSession.Answer closed = admin.call("vpn_connection_set", Map.of("address",
+                    FakeNetbird.ADDRESS, "open_networks", false));
+                assertThat(closed.text()).as("step 7g: " + closed.text())
+                    .contains("What Hohenheim made in it for 1 network was deleted");
+                assertThat(writes(vpn, asked)).as("step 7g: deleted by id").containsExactly(
+                    "DELETE /dns/nameservers/" + again.get("vpn_nameserver_group"),
+                    "DELETE /networks/" + again.get("vpn_network"), "DELETE /setup-keys/" + again.get("vpn_setup_key"),
+                    "DELETE /groups/" + again.get("vpn_group"));
+                assertThat(VpnWayIns.wayInOf(networkId)).as("step 7g: no way in").isNull();
+                assertThat(VpnWayIns.awaitIdle(Duration.ofSeconds(20))).as("step 7g: the round settled").isTrue();
+                asked = vpn.requests().size();
+                VpnWayIns.keepAll();
+                assertThat(vpn.requests().subList(asked, vpn.requests().size())).as("step 7g: nothing asked").isEmpty();
+                tick(networkId, false);
+                assertThat(VpnWayIns.awaitIdle(Duration.ofSeconds(20))).as("step 7g: settled").isTrue();
+            }
+
             // 8. A network holding apps is not deleted; once its way out is its own again and its apps are off, it
             //    goes, its names and its machine's parts with it.
             assertRefused(admin.call("delete", Map.of("code", networkCode)), "step 8: apps on it",
@@ -422,6 +585,59 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             HardDeletes.byId(Models.get(InstanceModel.class), id);
         });
         return id;
+    }
+
+    /** Ticks or unticks "Reachable over the VPN" on a network, as its page's switch does. */
+    private static void tick(int networkId, boolean on) {
+        Row network = Objects.requireNonNull(Models.get(NetworkModel.class).findById(networkId));
+        network.set(NetworkModel.VPN, on);
+        Models.get(NetworkModel.class).save(network);
+    }
+
+    /** @return the ids of what Hohenheim made in the VPN for a network, by column */
+    private static Map<String, String> madeFor(int networkId) {
+        Row network = Objects.requireNonNull(Models.get(NetworkModel.class).findById(networkId));
+        Map<String, String> made = new LinkedHashMap<>();
+        NetworkModel.vpnMade().forEach(field -> made.put(field.getName(), network.get(field)));
+        return made;
+    }
+
+    /** @return every request but a read the VPN was sent since {@code from}, as METHOD path */
+    private static List<String> writes(FakeNetbird vpn, int from) {
+        List<FakeNetbird.Request> requests = vpn.requests();
+        return requests.subList(from, requests.size()).stream().filter(request -> !request.method().equals("GET"))
+            .map(request -> request.method() + " " + request.path()).toList();
+    }
+
+    /** Sets since when the stored VPN has not answered, null for answering. */
+    private static void answeredSince(@Nullable Instant since) {
+        Models.get(VpnConnectionModel.class).find().where(VpnConnectionModel.ID.eq(VpnConnectionModel.SINGLETON_ID))
+            .assign(VpnConnectionModel.UNANSWERED_SINCE, since).updateAll();
+    }
+
+    private static void forgetConnection() {
+        Row stored = Models.get(VpnConnectionModel.class).findById(VpnConnectionModel.SINGLETON_ID);
+        if (stored != null) Models.get(VpnConnectionModel.class).delete(stored);
+    }
+
+    /** Way ins kept as rows only: their workloads are VpnWayInLiveTest's proof. */
+    private static final class WayIns implements VpnWayIns.Workloads {
+
+        private final List<Integer> deployed = new CopyOnWriteArrayList<>();
+        private final List<Integer> destroyed = new CopyOnWriteArrayList<>();
+
+        @Override
+        public void deploy(int instanceId) {
+            this.deployed.add(instanceId);
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
+                .assign(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING).updateAll();
+        }
+
+        @Override
+        public void destroy(int instanceId) {
+            this.destroyed.add(instanceId);
+            InstanceRowCleanup.delete(instanceId);
+        }
     }
 
     private static void assertRefused(McpHttpSession.Answer answer, String step, String words) {

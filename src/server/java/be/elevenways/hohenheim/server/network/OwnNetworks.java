@@ -27,6 +27,7 @@ import be.elevenways.hohenheim.server.runtime.NetworkCard;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.hohenheim.server.security.IpLiterals;
 import be.elevenways.hohenheim.server.vpn.VpnDeviceNames;
+import be.elevenways.hohenheim.server.vpn.VpnWayIns;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.text.SlugText;
@@ -140,6 +141,7 @@ public final class OwnNetworks {
         NetworkMemberModel.SCHEMA.addAfterSaveHook(OwnNetworks::afterMemberSave);
         NetworkMemberModel.SCHEMA.addBeforeRemoveHook(OwnNetworks::beforeMemberRemove);
         NetworkMemberModel.SCHEMA.addAfterRemoveHook(OwnNetworks::afterMemberRemove);
+        VpnWayIns.install();
         // A read of ONE network says its apps by name and address and how it is left; a list reads no members per row.
         RecordReadLines.register(NetworkModel.MODEL_ID, OwnNetworks.class, (keys, access) -> {
             if (keys.size() != 1) {
@@ -168,7 +170,7 @@ public final class OwnNetworks {
 
     /**
      * The cards an app has on networks of one's own, each network written to its machine first, so a started app
-     * finds its network as its rows declare it.
+     * finds its network as its rows declare it; a network's way in gets its card at the way-in address.
      *
      * @throws IOException when a network cannot be written: the app does not start on a network that is not there
      */
@@ -186,6 +188,13 @@ public final class OwnNetworks {
                     cards.add(state.cardOf(each));
                 }
             }
+        }
+        Integer wayInOf = VpnWayIns.networkOfWayIn(Models.get(InstanceModel.class).findById(instanceId));
+        Row network = wayInOf == null ? null : Models.get(NetworkModel.class).findById(wayInOf);
+        if (network != null) {
+            OwnNetworkState state = stateOf(network);
+            applyTo(state, network);
+            cards.add(state.wayInCard());
         }
         return List.copyOf(cards);
     }
@@ -214,12 +223,13 @@ public final class OwnNetworks {
         return null;
     }
 
-    /** @return the network's computed state from its rows and the installation's ending */
+    /** @return the network's computed state from its rows, its way in and the installation's ending */
     public static @NonNull OwnNetworkState stateOf(@NonNull Row network) {
         Row server = Models.get(HostModel.class).findById(network.get(NetworkModel.SERVER_ID));
         String forwarder = server == null ? null : forwarderFor(OwnNetworkMachine.keyOf(server));
-        return OwnNetworkState.of(network, Models.get(NetworkMemberModel.class).findOf(network.get(NetworkModel.ID)),
-            ending(), forwarder);
+        int id = network.get(NetworkModel.ID);
+        return OwnNetworkState.of(network, Models.get(NetworkMemberModel.class).findOf(id), ending(), forwarder,
+            VpnWayIns.wayInOf(id));
     }
 
     /** @return the installation's ending, {@code internal} by default; see {@link PrivateNames#ending} */
@@ -973,7 +983,7 @@ public final class OwnNetworks {
         for (Row network : Models.get(NetworkModel.class).find().all()) {
             List<Row> members = Models.get(NetworkMemberModel.class).findOf(network.get(NetworkModel.ID));
             Row server = Models.get(HostModel.class).findById(network.get(NetworkModel.SERVER_ID));
-            if (members.isEmpty() || server == null) {
+            if (server == null || (members.isEmpty() && VpnWayIns.wayInOf(network.get(NetworkModel.ID)) == null)) {
                 continue;
             }
             OwnNetworkState state = stateOf(network);
@@ -1013,8 +1023,8 @@ public final class OwnNetworks {
 
     // -- the names --------------------------------------------------------------
 
-    /** Writes the network's names into the inside zone: one address row per app, nothing else. */
-    static void publishNames(@NonNull Row network) {
+    /** Writes the network's names into the inside zone: one address row per app and its way in, nothing else. */
+    public static void publishNames(@NonNull Row network) {
         OwnNetworkState state = stateOf(network);
         int zoneId = insideZone(state.ending()).get(DnsZoneModel.ID);
         GeneratedDnsRecords.keepAddresses(attributionOf(state.networkId()), zoneId, state.zoneRecords(),

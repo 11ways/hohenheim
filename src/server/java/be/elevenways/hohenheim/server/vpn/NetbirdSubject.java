@@ -54,7 +54,7 @@ public final class NetbirdSubject {
         "protocol", NetbirdShape.choice("all", "tcp", "udp", "icmp", "netbird-ssh"),
         "ports", NetbirdShape.TEXTS,
         "port_ranges", PORT_RANGES,
-        "authorized_groups", NetbirdShape.FREE_OBJECT,
+        "authorized_groups", NetbirdShape.USERS_BY_GROUP,
         "sources", NetbirdShape.IDS,
         "sourceResource", RESOURCE,
         "destinations", NetbirdShape.IDS,

@@ -13,19 +13,30 @@ import java.util.List;
  * A network's one page (board FO154 screen 3): its facts, the apps on it with their names and addresses there, and
  * what goes in and out; "Network on Kumulus" is its heading's lead (NetworkParts).
  *
- * @param wayOut    its way out, naming the server or the app it leaves through
- * @param addresses its block, "10.10.10.1 to 10.10.10.254"
- * @param namesEnd  what every name on it ends in, {@code .lab.internal}
- * @param add       the Add an app dialog, null for a reader offered none
- * @param vpn       its "Reachable over the VPN" switch, null for a reader who may not change it
- * @param vpnWords  whether it is reachable over the VPN, for a reader drawn no switch
+ * @param wayOut      its way out, naming the server or the app it leaves through
+ * @param addresses   its block, "10.10.10.1 to 10.10.10.254"
+ * @param namesEnd    what every name on it ends in, {@code .lab.internal}
+ * @param wayIn       its way in, drawn as a muted row under the apps; null while it has none
+ * @param add         the Add an app dialog, null for a reader offered none
+ * @param vpn         its "Reachable over the VPN" switch, null for a reader who may not change it
+ * @param vpnWords    whether it is reachable over the VPN, for a reader drawn no switch
+ * @param vpnHref     the VPN connection's page, empty for a reader who does not open it
+ * @param reach       after "Reachable over the VPN": by which groups and how many devices; null to say no more
+ * @param reachNames  the first devices' names, null for none
+ * @param reachMore   "7 more", null when every device is named
+ * @param vpnNote     why a tick writes nothing to the VPN, null while it does
+ * @param unanswered  the alert's title while the VPN does not answer, null while it answers
+ * @param unansweredText the alert's words under that title
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 @HawkeyeClass
 public record NetworkPageView(@NonNull Microcopy wayOut, @NonNull Microcopy addresses,
-                              @NonNull String namesEnd, @NonNull List<App> apps, @Nullable InvokeActionState add,
-                              @Nullable SwitchState vpn, @NonNull Microcopy vpnWords) {
+                              @NonNull String namesEnd, @NonNull List<App> apps, @Nullable WayIn wayIn,
+                              @Nullable InvokeActionState add, @Nullable SwitchState vpn, @NonNull Microcopy vpnWords,
+                              @NonNull String vpnHref, @Nullable Microcopy reach, @Nullable Microcopy reachNames,
+                              @Nullable Microcopy reachMore, @Nullable Microcopy vpnNote,
+                              @Nullable Microcopy unanswered, @Nullable Microcopy unansweredText) {
 
     /**
      * One app on the network.
@@ -37,5 +48,14 @@ public record NetworkPageView(@NonNull Microcopy wayOut, @NonNull Microcopy addr
     @HawkeyeClass
     public record App(@NonNull String key, @NonNull String app, @NonNull String href, @NonNull String name,
                       @NonNull String address, @Nullable InvokeActionState remove) {
+    }
+
+    /**
+     * The network's way in: no Remove, as its network alone makes and removes it.
+     *
+     * @param name its whole name on the network, {@code way-in.lab.internal}
+     */
+    @HawkeyeClass
+    public record WayIn(@NonNull Microcopy label, @NonNull String name, @NonNull String address) {
     }
 }
