@@ -1,6 +1,7 @@
-{#- A shared folder's one page (SharedFolderPage, board FO153 screen 3): "Shared folder on <server>" as its heading's
-    lead, its facts (where it lives, what it holds, the room left), the apps using it with where it is inside each,
-    whether each may write and each one's Take away, then the group its writers share. -#}
+{#- A shared folder's one page (SharedFolderPage, board FO153 screens 3 and 5): "Shared folder on <server>" as its
+    heading's lead, the warning that a folder on another machine is away, its facts (where it lives, what it holds, the
+    room left), the apps using it with where it is inside each, whether each may write and each one's Take away, then
+    whose its files are and, for a folder on another machine, where a computer opens it. -#}
 {% declare title: String %}
 {% declare head: RecordHeadState = null %}
 {% declare view: SharedFolderPageView %}
@@ -9,10 +10,17 @@
 {% block "main" %}
 <section class="cms-resource-list-page cms-record-tab-page" data-hh-shared-folder-page>
     {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    {% if view.away != null %}
+    <pl-alert variant="warning" data-hh-shared-folder-away><pl-alert-title>{{ view.away }}</pl-alert-title>{% if view.awayDetail != null %}<pl-alert-description>{{ view.awayDetail }}</pl-alert-description>{% /if %}</pl-alert>
+    {% /if %}
+    {% if view.refused != null %}
+    <pl-alert variant="warning" data-hh-shared-folder-refused><pl-alert-title>{{ view.refused }}</pl-alert-title></pl-alert>
+    {% /if %}
     <pl-property-list variant="grid" data-hh-shared-folder-facts>
         <pl-property label={% t("sf_lives_on", scope: "shared_folder") %} data-hh-shared-folder-lives-on>{{ view.livesOn }}</pl-property>
         <pl-property label={% t("sf_holds", scope: "shared_folder") %} data-hh-shared-folder-holds>{{ view.holds }}</pl-property>
         <pl-property label={% t("sf_room_left", scope: "shared_folder") %} data-hh-shared-folder-room>{{ view.roomLeft }}</pl-property>
+        {% if view.seen != null %}<pl-property label={% t("sf_remote_seen_at", scope: "shared_folder") %} data-hh-shared-folder-seen>{{ view.seen }}</pl-property>{% /if %}
     </pl-property-list>
 
     <section id="used-by" data-hh-shared-folder-uses>
@@ -58,6 +66,7 @@
             <h2>{{ t("sf_files", scope: "shared_folder") }}</h2>
         </pl-section-header>
         <p class="text-muted" data-hh-shared-folder-group>{{ view.group }}</p>
+        {% if view.computers != null %}<p class="text-muted" data-hh-shared-folder-computers>{{ view.computers }}</p>{% /if %}
     </section>
 </section>
 {% /block %}

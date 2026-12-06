@@ -12,6 +12,7 @@ import be.elevenways.zenit.common.operation.AssistantNoun;
 import be.elevenways.zenit.common.orm.behaviour.HistoryBehaviour;
 import be.elevenways.zenit.common.orm.code.RecordCodeBehaviour;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.DateTimeField;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.IntegerField;
@@ -29,9 +30,9 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * One folder of a server that several of its apps use and that people open from their own computers: its name, the
- * storage area it lives on, its size limit and the one group number its writers share; the apps using it are
- * {@link SharedFolderUseModel} rows.
+ * One folder of a server that several of its apps use and that people open from their own computers: its name, where
+ * it lives (a storage area of the server, or another machine's folder mounted there), its size limit and the one group
+ * number its writers share; the apps using it are {@link SharedFolderUseModel} rows.
  *
  * AIDEV-NOTE: it is no storage area (an area is where folders live, this is a folder) and no instance volume: every
  * {@code instance_volumes} row is snapshotted, backed up, filled from an image, moved and deleted WITH its app, and a
@@ -40,6 +41,10 @@ import java.util.Map;
  *
  * AIDEV-NOTE: the server, the area and the group are chosen once, when it is made, and never change: every mount of
  * every app using it and every file's group hang on them (SharedFolders).
+ *
+ * AIDEV-NOTE: a folder on another machine ({@link #REMOTE_KIND} set) has no area, size limit or group: the other
+ * machine owns its files and their numbers, and Hohenheim never changes an owner or group there (SharedFolders). Its
+ * place is the helper's mount point, {@code /srv/hohenheim/remote/sf<id>} (RemoteFolders).
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -91,6 +96,100 @@ public class SharedFolderModel extends Model {
 
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
+
+    /** How another machine gives out the folder ({@code RemoteFolderKinds}); null for a folder on a storage area. */
+    public static final StringField REMOTE_KIND = SCHEMA.addField(StringField.builder().name("remote_kind")
+        .nullable(true).label(HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_kind"))
+        .help(HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_kind_help")).visibleIn(EditView.CREATE, EditView.DETAIL)
+        .build());
+
+    /** The other machine's name or address, never translated. */
+    public static final StringField REMOTE_ADDRESS = SCHEMA.addField(StringField.builder().name("remote_address")
+        .nullable(true).label(HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_address")).placeholder("nas.example")
+        .monospace().visibleIn(EditView.CREATE, EditView.DETAIL).build());
+
+    /** The folder there, as the other machine gives it out: an absolute path, never translated. */
+    public static final StringField REMOTE_PATH = SCHEMA.addField(StringField.builder().name("remote_path")
+        .nullable(true).label(HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_path")).placeholder("/volume1/archive")
+        .monospace().visibleIn(EditView.CREATE, EditView.DETAIL).build());
+
+    /** The version of its kind it is mounted with; null for the kind's first ({@code RemoteFolderKind.versions}). */
+    public static final StringField REMOTE_VERSION = SCHEMA.addField(StringField.builder().name("remote_version")
+        .nullable(true).label(HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_version"))
+        .help(HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_version_help"))
+        .visibleIn(EditView.CREATE, EditView.DETAIL).build());
+
+    /** The mount's further options, a comma list the helper's remote-mount arm allows; null for none. */
+    public static final StringField REMOTE_OPTIONS = SCHEMA.addField(StringField.builder().name("remote_options")
+        .nullable(true).label(HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_options"))
+        .help(HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_options_help")).monospace()
+        .visibleIn(EditView.CREATE, EditView.DETAIL).build());
+
+    /** The account the other machine is signed in to with, for a kind that signs in; never translated. */
+    public static final StringField REMOTE_ACCOUNT = SCHEMA.addField(StringField.builder().name("remote_account")
+        .nullable(true).label(HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_account"))
+        .visibleIn(EditView.CREATE, EditView.DETAIL).build());
+
+    /** That account's password: encrypted at rest, handed to the helper on stdin alone (RemoteMounts). */
+    public static final StringField REMOTE_PASSWORD = SCHEMA.addField(StringField.builder().name("remote_password")
+        .nullable(true).secret().encrypted().label(HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_password"))
+        .help(HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_password_help"))
+        .visibleIn(EditView.CREATE).build());
+
+    /**
+     * The Kerberos principal an NFS folder's files are written as (sec=krb5, krb5i or krb5p), the number of the server
+     * its ticket is kept for, and its keytab, base64, encrypted at rest and handed to the helper on stdin alone.
+     */
+    public static final StringField REMOTE_PRINCIPAL = SCHEMA.addField(StringField.builder().name("remote_principal")
+        .nullable(true).label(HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_principal"))
+        .help(HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_principal_help")).placeholder("archive@EXAMPLE.ORG")
+        .monospace().visibleIn(EditView.CREATE, EditView.DETAIL).build());
+
+    /** The server's number {@link #REMOTE_PRINCIPAL}'s ticket is kept for: the uid its apps write the folder as. */
+    public static final IntegerField REMOTE_UID = SCHEMA.addField(IntegerField.builder().name("remote_uid")
+        .nullable(true).label(HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_uid"))
+        .help(HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_uid_help")).visibleIn(EditView.CREATE, EditView.DETAIL)
+        .build());
+
+    /** {@link #REMOTE_PRINCIPAL}'s keytab, base64 ({@code base64 -w0 archive.keytab}). */
+    public static final StringField REMOTE_KEYTAB = SCHEMA.addField(StringField.builder().name("remote_keytab")
+        .nullable(true).secret().encrypted().label(HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_keytab"))
+        .help(HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_keytab_help")).visibleIn(EditView.CREATE).build());
+
+    /** Since when the other machine's folder is away (not mounted, or not answering); null while it is there. */
+    public static final DateTimeField AWAY_SINCE = SCHEMA.addField(DateTimeField.builder().name("away_since")
+        .nullable(true).label(HohenheimMicrocopy.SHARED_FOLDER.of("sf_away_since")).visibleIn(EditView.DETAIL)
+        .build());
+
+    /**
+     * Whether {@link #REMOTE_UID} may be a user who logs in on the server: its {@code /tmp/krb5cc_<uid>} is then that
+     * user's own ticket cache, which Hohenheim owns from then on and replaces with the folder's principal.
+     */
+    public static final BooleanField HOST_USER_TICKETS = SCHEMA.addField(BooleanField.builder("host_user_tickets")
+        .nullable(true).label(HohenheimMicrocopy.SHARED_FOLDER.of("sf_host_user_tickets"))
+        .help(HohenheimMicrocopy.SHARED_FOLDER.of("sf_host_user_tickets_help"))
+        .visibleIn(EditView.CREATE, EditView.DETAIL).build());
+
+    /**
+     * What the last look at the other machine's folder found, as RemoteMounts.Facts writes it: its page and an app's
+     * start read it, never the machine itself (RemoteFolders.watch stores it).
+     */
+    public static final TextField REMOTE_SEEN = SCHEMA.addField(TextField.builder().name("remote_seen").nullable(true)
+        .build());
+
+    /** When {@link #REMOTE_SEEN} was looked at. */
+    public static final DateTimeField REMOTE_SEEN_AT = SCHEMA.addField(DateTimeField.builder().name("remote_seen_at")
+        .nullable(true).label(HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_seen_at")).visibleIn(EditView.DETAIL)
+        .build());
+
+    /** How many looks in a row found it there (at most two): the apps that waited start again at the second. */
+    public static final IntegerField REMOTE_THERE_RUNS = SCHEMA.addField(IntegerField.builder()
+        .name("remote_there_runs").nullable(true).build());
+
+    /** Why its last mount or ticket was refused, the helper's own words; null once it is mounted. */
+    public static final TextField REMOTE_REFUSAL = SCHEMA.addField(TextField.builder().name("remote_refusal")
+        .nullable(true).label(HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_refusal")).visibleIn(EditView.DETAIL)
+        .build());
 
     public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.optional().changes());
 

@@ -104,6 +104,12 @@ final class HohenheimHostTools {
             .route(HostParts.RENAME_AREA, HohenheimMcpAnswers::said, REMOVE, "false", RENAME, "true")
             .route(HostParts.UNREGISTER_AREA, HohenheimMcpAnswers::said, REMOVE, "true", RENAME, "false")
             .build();
+        // A server's Kerberos for the NFS folders of other machines it mounts: realm, domain, KDCs and host keytab.
+        McpHostTool kerberosSet = McpCodeTool.builder("server_kerberos_set",
+                HohenheimTools.words("mcp_tool_host_kerberos_set"), HohenheimTools.writes())
+            .code(HohenheimTools.words("mcp_code_host"))
+            .route(HostParts.SET_KERBEROS, HohenheimMcpAnswers::said)
+            .build();
         // A server's disk pools: a pool made from its drives and a name, a drive of one replaced, drives added, its
         // spare reserve switched (reserve true or false), or one taken apart (its name typed again under typed); with
         // preview true only judged and its plan answered, nothing touched; the server's read lists the pools.
@@ -205,8 +211,9 @@ final class HohenheimHostTools {
                 HohenheimTools.words("stack_service_thing"))
             .route(HostingRecordWrites.SERVICES.change(), HohenheimMcpAnswers::changed)
             .build();
-        return List.of(hostSet, admission, trust, keyReset, areaSet, poolSet, leftovers, programs, images, media,
-            projectSet, personSet, addressSet, lookSet, allowanceSet, environmentSet, stackSet, serviceSet, purge);
+        return List.of(hostSet, admission, trust, keyReset, areaSet, kerberosSet, poolSet, leftovers, programs, images,
+            media, projectSet, personSet, addressSet, lookSet, allowanceSet, environmentSet, stackSet, serviceSet,
+            purge);
     }
 
     /** A purge is queued on the stack's worker; its history records it once it settled. */

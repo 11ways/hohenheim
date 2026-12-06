@@ -397,6 +397,20 @@ public interface InstanceKindHandler extends InstanceKindInfo {
     }
 
     /**
+     * Whether what this kind's workload writes into a mounted folder carries, on the server, the numbers it runs as
+     * inside, the fact a writing use of a folder on another machine that stores the writer's numbers (NFS by address)
+     * rests on (SharedFolders).
+     *
+     * AIDEV-NOTE: false unless a kind declares it. Measured on daystrom 2026-12-06 (Incus 7.3, NFS 4.2): a privileged
+     * system container's user 1000 writes as 1000 on the other machine; an unprivileged one's writes as 1001000 there
+     * (its numbers are shifted) and sees the folder's files as 65534. A Docker container shifts nothing here
+     * (HostPreflight.usernsCheck). A virtual machine's share was not measured, so it declares nothing.
+     */
+    default boolean writesAsServerNumbers(@NonNull Map<String, Object> settings) {
+        return false;
+    }
+
+    /**
      * How a running app of this kind is held still for the instant its folders are snapshotted (a backup, a
      * snapshot): its game package's say, else stopped for the instant and started again.
      *

@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.docker;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
@@ -668,7 +669,10 @@ public final class ContainerHardening {
     static void requireVolumeRootSource(@Nullable Object rawSource) {
 
         String source = trimmed(rawSource);
-        List<String> roots = StorageAreas.allRoots();
+        // The mount points of shared folders on other machines are the one bound beside the storage areas: the
+        // per-instance half below still asks for the mounting app's use of that very folder.
+        List<String> roots = new ArrayList<>(StorageAreas.allRoots());
+        roots.add(PrivilegedHelper.REMOTE_ROOT);
 
         boolean contained = false;
         for (String root : roots) {

@@ -403,7 +403,7 @@ table migration:be.elevenways.hohenheim@2026_12_04_000003
   op add_column:instances:restore_settled|string|null=true|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null
   op add_column:instances:restore_way_back|string|null=true|uniq=false|pk=false|auto=false|def=none|len=1024|prec=null,null
 table migration:be.elevenways.hohenheim@2026_12_04_000004
-  checksum be8dddac2879f65e240dac504e4975ab3a7607eb2e0a2a176953e1856d265af2
+  checksum 05ca16f58c0db78ef82dc68f3d0b85bd3399a602915293cab05cba2bc52f1493
   class be.elevenways.hohenheim.migration.M023_KeptDatabases
   name kept_databases
   op add_column:disk_pool_parts:array_uuid|string|null=true|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null
@@ -440,9 +440,30 @@ table migration:be.elevenways.hohenheim@2026_12_04_000004
   op add_column:server_drives:pool_allowed|boolean|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:server_drives:pool_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:server_drives:pool_role|string|null=true|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null
+  op add_column:servers:kerberos_domain|string|null=true|uniq=false|pk=false|auto=false|def=none|len=253|prec=null,null
+  op add_column:servers:kerberos_kdcs|string|null=true|uniq=false|pk=false|auto=false|def=none|len=1024|prec=null,null
+  op add_column:servers:kerberos_keytab|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:servers:kerberos_realm|string|null=true|uniq=false|pk=false|auto=false|def=none|len=253|prec=null,null
+  op add_column:servers:kerberos_taken_over|boolean|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:servers:screen|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:shared_folder_uses:taken_away_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:shared_folders:away_since|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:shared_folders:host_user_tickets|boolean|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:shared_folders:ledger_refusal|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:shared_folders:remote_account|string|null=true|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null
+  op add_column:shared_folders:remote_address|string|null=true|uniq=false|pk=false|auto=false|def=none|len=253|prec=null,null
+  op add_column:shared_folders:remote_keytab|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:shared_folders:remote_kind|string|null=true|uniq=false|pk=false|auto=false|def=none|len=16|prec=null,null
+  op add_column:shared_folders:remote_options|string|null=true|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null
+  op add_column:shared_folders:remote_password|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:shared_folders:remote_path|string|null=true|uniq=false|pk=false|auto=false|def=none|len=1024|prec=null,null
+  op add_column:shared_folders:remote_principal|string|null=true|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null
+  op add_column:shared_folders:remote_refusal|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:shared_folders:remote_seen_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:shared_folders:remote_seen|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:shared_folders:remote_there_runs|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:shared_folders:remote_uid|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:shared_folders:remote_version|string|null=true|uniq=false|pk=false|auto=false|def=none|len=8|prec=null,null
   op add_column:site_domains:slow_millis|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:site_outages:address|string|null=true|uniq=false|pk=false|auto=false|def=none|len=2048|prec=null,null
   op add_column:site_outages:asked_by|string|null=true|uniq=false|pk=false|auto=false|def=none|len=512|prec=null,null
@@ -495,6 +516,7 @@ table migration:be.elevenways.hohenheim@2026_12_04_000004
   op add_index:site_outages:site_outages_ended_at_index(ended_at)
   op add_index:site_outages:site_outages_open_key_unique(open_key):unique
   op add_index:watched_things:watched_things_report_digest_unique(report_digest):unique
+  op change_column:shared_folders:group_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op change_column:site_outages:site_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op create_table:certificate_hand_overs[id|integer|null=false|uniq=true|pk=true|auto=true|def=none|len=null|prec=null,null,instance_id|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=instances.id:CASCADE:null,certificate_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=certificates.id:CASCADE:null,name|string|null=false|uniq=false|pk=false|auto=false|def=none|len=253|prec=null,null,folder|string|null=false|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null,on_renewal|string|null=false|uniq=false|pk=false|auto=false|def=none|len=16|prec=null,null,written_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,renewal_error|string|null=true|uniq=false|pk=false|auto=false|def=none|len=1000|prec=null,null,renewal_failed_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,created_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,updated_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null]
   op create_table:disk_pool_journals[id|integer|null=false|uniq=true|pk=true|auto=true|def=none|len=null|prec=null,null,pool_id|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=disk_pools.id:CASCADE:null,operation|string|null=false|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null,phase|string|null=false|uniq=false|pk=false|auto=false|def=none|len=16|prec=null,null,step|string|null=false|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null,about|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,plan|text|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,before|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,created_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,updated_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null]

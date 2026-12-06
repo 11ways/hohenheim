@@ -322,6 +322,12 @@ public final class SystemContainerKind implements InstanceKindHandler {
         return !RawValues.isOn(settings, PRIVILEGED_FLAG);
     }
 
+    /** Only a privileged one: an unprivileged one's numbers are shifted on the server (InstanceKindHandler). */
+    @Override
+    public boolean writesAsServerNumbers(@NonNull Map<String, Object> settings) {
+        return RawValues.isOn(settings, PRIVILEGED_FLAG);
+    }
+
     @Override
     public boolean keepsOwnDisk() {
         return true;

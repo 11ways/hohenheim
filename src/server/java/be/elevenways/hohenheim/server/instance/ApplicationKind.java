@@ -295,6 +295,7 @@ public final class ApplicationKind implements InstanceKindHandler {
 
     /** Its releases are Docker containers, whose root holds no CAP_SYS_ADMIN to remount with (ContainerHardening). */
     @Override public boolean keepsMountsReadOnly(@NonNull Map<String, Object> settings) { return true; }
+    @Override public boolean writesAsServerNumbers(@NonNull Map<String, Object> settings) { return true; }
 
     /** May name a runtime image as its build base; optional, unlike the workspace. */
     @Override public boolean usesRuntimeImage() { return true; }

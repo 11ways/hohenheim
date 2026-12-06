@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.server.incus.IncusKernelIsolation;
 import be.elevenways.hohenheim.server.incus.IncusNetworkPolicy;
 import be.elevenways.hohenheim.server.incus.IncusReaper;
 import be.elevenways.hohenheim.server.incus.IncusLanParent;
+import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.util.ArchiveTree;
 import be.elevenways.hohenheim.server.util.StreamRead;
 import be.elevenways.protoblast.common.Blast;
@@ -605,22 +606,27 @@ public final class IncusInstanceRuntime
      * by a running guest at once, measured: same pid before and after).
      *
      * AIDEV-NOTE: a guest of another controller sharing the daemon is never touched (its handle has another token),
-     * and only Hohenheim's own {@code false} is ever taken away, never an operator's other value.
+     * and only Hohenheim's own {@code false} is ever taken away, never an operator's other value. A guest using a
+     * shared folder on another machine keeps Hohenheim's start whatever the server's order says: its start waits for
+     * that folder (RemoteFolders), which the daemon's own start at the machine's boot would not.
      */
     @Override
     public void applyServerStartPolicy(boolean controllerStarts) throws IOException {
         String prefix = ControllerScope.kindPrefix(ControllerScope.KIND_INSTANCE);
         for (Map<String, Object> instance : this.incus.instances()) {
             String name = String.valueOf(instance.get("name"));
-            if (!name.startsWith(prefix) || IncusDefinitions.ownerOf(instance) == null) {
+            OwnerLabels.Owner owner = IncusDefinitions.ownerOf(instance);
+            if (!name.startsWith(prefix) || owner == null) {
                 continue;
             }
+            Integer instanceId = OwnerLabels.instanceIdOf(owner);
+            boolean wanted = controllerStarts || instanceId != null && SharedFolders.usesRemote(instanceId);
             Map<?, ?> config = instance.get("config") instanceof Map<?, ?> map ? map : Map.of();
             boolean leftToUs = IncusDefinitions.CONTROLLER_STARTS.equals(config.get(IncusDefinitions.AUTOSTART_KEY));
-            if (leftToUs == controllerStarts) {
+            if (leftToUs == wanted) {
                 continue;
             }
-            this.incus.editInstance(name, (held, devices) -> IncusDefinitions.applyStartPolicy(held, controllerStarts));
+            this.incus.editInstance(name, (held, devices) -> IncusDefinitions.applyStartPolicy(held, wanted));
         }
     }
 

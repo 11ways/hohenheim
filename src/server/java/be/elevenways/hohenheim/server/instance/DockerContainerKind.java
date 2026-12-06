@@ -295,6 +295,7 @@ public final class DockerContainerKind implements InstanceKindHandler {
 
     /** Its root holds no CAP_SYS_ADMIN to remount with (ContainerHardening). */
     @Override public boolean keepsMountsReadOnly(@NonNull Map<String, Object> settings) { return true; }
+    @Override public boolean writesAsServerNumbers(@NonNull Map<String, Object> settings) { return true; }
 
     /**
      * A container app that declares no volume places on any host; one that declares a volume needs a host whose volume

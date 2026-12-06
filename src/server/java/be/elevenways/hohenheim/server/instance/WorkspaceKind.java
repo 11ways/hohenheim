@@ -212,6 +212,7 @@ public final class WorkspaceKind implements InstanceKindHandler {
 
     /** A Docker container or an unprivileged system container: neither root may remount (InstanceKindHandler). */
     @Override public boolean keepsMountsReadOnly(@NonNull Map<String, Object> settings) { return true; }
+    @Override public boolean writesAsServerNumbers(@NonNull Map<String, Object> settings) { return true; }
 
     /**
      * The volume root's quota, and on an Incus server its storage pool ({@link IncusSpecs#requirePoolPlaceable}); a

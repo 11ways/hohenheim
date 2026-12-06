@@ -23,6 +23,8 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.vpn.VpnLanRoute;
+import be.elevenways.hohenheim.shared.RemoteFolderKind;
+import be.elevenways.hohenheim.shared.RemoteFolderKinds;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.registry.Registry;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -33,6 +35,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -169,9 +172,13 @@ public final class ProgramUses {
     public static final ProgramUse DEVICE_NAMES = everywhere("device_names", List.of(ServerPrograms.LSPCI),
         server -> !HostModel.isIncus(server));
 
-    /** The group and default ACL of a server's shared folders (the helper's volume-share), where it holds one. */
+    /**
+     * The group and default ACL of a server's shared folders on its own storage (the helper's volume-share), where it
+     * holds one; a folder of another machine has no group of Hohenheim's.
+     */
     public static final ProgramUse SHARED_FOLDERS = everywhere("shared_folders", List.of(ServerPrograms.SETFACL),
-        server -> !Models.get(SharedFolderModel.class).findOnServer(server.get(HostModel.ID)).isEmpty());
+        server -> Models.get(SharedFolderModel.class).findOnServer(server.get(HostModel.ID)).stream()
+            .anyMatch(folder -> folder.get(SharedFolderModel.REMOTE_KIND) == null));
 
     /** The route table of a network's way out through one of its apps (OwnNetworks), where a network leaves so. */
     public static final ProgramUse NETWORK_WAY_OUT = everywhere("network_way_out", List.of(ServerPrograms.IP),
@@ -202,6 +209,39 @@ public final class ProgramUses {
      */
     public static final ProgramUse VPN_LAN_ROUTE = everywhere("vpn_lan_route", List.of(ServerPrograms.NETBIRD,
         ServerPrograms.GPG, ServerPrograms.CURL), VpnLanRoute::routes);
+
+    /** A shared folder of another machine on the server: the program its kind mounts with (RemoteFolders). */
+    public static final ProgramUse REMOTE_FOLDERS = register(new Use("remote_folders", ProgramUses::remotePrograms,
+        ProgramUses::remoteProgramsOn));
+
+    /** @return the program every kind of a folder on another machine is mounted with */
+    private static @NonNull List<ServerProgram> remotePrograms() {
+        List<ServerProgram> programs = new ArrayList<>();
+        for (RemoteFolderKind kind : RemoteFolderKinds.all()) {
+            programs.add(Objects.requireNonNull(ServerPrograms.byCommand(kind.mountProgram()), kind.mountProgram()));
+        }
+        programs.addAll(List.of(ServerPrograms.KINIT, ServerPrograms.KLIST, ServerPrograms.NFSIDMAP,
+            ServerPrograms.RPC_GSSD));
+        return programs;
+    }
+
+    /** @return the programs the kinds of the server's folders on other machines are mounted with */
+    private static @NonNull List<ServerProgram> remoteProgramsOn(@NonNull Row server) {
+        Set<ServerProgram> programs = new LinkedHashSet<>();
+        for (Row folder : Models.get(SharedFolderModel.class).find().where(SharedFolderModel.SERVER_ID.eq(
+                server.get(HostModel.ID))).and(SharedFolderModel.REMOTE_KIND.isNotNull()).all()) {
+            RemoteFolderKind kind = RemoteFolderKinds.forToken(folder.get(SharedFolderModel.REMOTE_KIND));
+            ServerProgram program = kind == null ? null : ServerPrograms.byCommand(kind.mountProgram());
+            if (program != null) {
+                programs.add(program);
+            }
+        }
+        if (server.get(HostModel.KERBEROS_REALM) != null) {
+            programs.addAll(List.of(ServerPrograms.MOUNT_NFS, ServerPrograms.KINIT, ServerPrograms.KLIST,
+                ServerPrograms.NFSIDMAP, ServerPrograms.RPC_GSSD));
+        }
+        return new ArrayList<>(programs);
+    }
 
     /** @return whether an app on the server declares settings that make it run {@code program} */
     private static boolean anAppNeeds(@NonNull Row server, @NonNull ServerProgram program) {

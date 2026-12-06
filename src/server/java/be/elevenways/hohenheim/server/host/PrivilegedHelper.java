@@ -57,13 +57,16 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 23;
+    public static final int VERSION = 24;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
 
     /** The highest group number a shared folder is given: the helper's {@code SHARED_GROUP_LAST}. */
     public static final int SHARED_GROUP_LAST = 8999;
+
+    /** Where a shared folder of another machine is mounted, {@code <root>/sf<id>}: the helper's {@code REMOTE_ROOT}. */
+    public static final String REMOTE_ROOT = "/srv/hohenheim/remote";
 
     /**
      * The helper version whose nft verbs take Hohenheim's own bridge-family tables (who may reach a card on the local
@@ -372,7 +375,28 @@ public final class PrivilegedHelper {
          * {@code /etc/subgid} (shadow's usermod); release drops the folder's line and that mapping once the folder is
          * gone; list prints the ledger's lines of folders on the helper's own storage (since 23).
          */
-        VOLUME_GROUP("volume-group", 23, false, true);
+        VOLUME_GROUP("volume-group", 23, false, true),
+
+        /**
+         * {@code <name> mount|read nfs|smb <machine> <folder> <version> <options|-> [<account>] | unmount}: a shared
+         * folder of another machine at {@link #REMOTE_ROOT}{@code /<name>}, mounted over an empty immutable directory
+         * (NFS by address, or SMB 3 encrypted with an account whose password comes on stdin; hard, nosuid, nodev),
+         * read (whether it is mounted and answers, its room, owner and whether root may write) or unmounted (since
+         * 24). Asked only for such a folder, so an older helper refuses that in words.
+         */
+        REMOTE_MOUNT("remote-mount", 24, false, true),
+
+        /**
+         * {@code set <realm> <domain> <kdc>[,<kdc>...] | read | clear}: the server's Kerberos for NFS, its host keytab
+         * base64 on stdin; rpc.gssd pointed at a krb5.conf and keytab of Hohenheim's own (since 24).
+         */
+        REMOTE_KERBEROS("remote-kerberos", 24, false, true),
+
+        /**
+         * {@code <name> <uid> <principal>}: the ticket of a Kerberos folder's principal in the server's ticket cache of
+         * that number, which rpc.gssd hands the NFS client, from the keytab on stdin, renewed halfway (since 24).
+         */
+        REMOTE_TICKET("remote-ticket", 24, false, true);
 
         private final String token;
         private final int since;

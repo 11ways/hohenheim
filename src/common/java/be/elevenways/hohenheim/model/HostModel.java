@@ -451,6 +451,31 @@ public class HostModel extends Model {
         TextField.builder().name("incus_client_key").nullable(true)
             .secret().encrypted().build());
 
+    // -- Kerberos for the NFS folders of other machines it mounts (RemoteFolders) --------
+
+    /** The Kerberos realm its NFS folders sign in to; null while it has no Kerberos settings. */
+    public static final StringField KERBEROS_REALM = SCHEMA.addField(
+        StringField.builder().name("kerberos_realm").nullable(true).build());
+
+    /** The domain owners are mapped by name in (idmapd's Domain): user@domain on the other machine. */
+    public static final StringField KERBEROS_DOMAIN = SCHEMA.addField(
+        StringField.builder().name("kerberos_domain").nullable(true).build());
+
+    /** The realm's KDCs, a comma list of names or addresses, each with an optional :port. */
+    public static final StringField KERBEROS_KDCS = SCHEMA.addField(
+        StringField.builder().name("kerberos_kdcs").nullable(true).build());
+
+    /** Its host keytab, base64; encrypted at rest, never rendered, handed to its helper on stdin alone. */
+    public static final TextField KERBEROS_KEYTAB = SCHEMA.addField(
+        TextField.builder().name("kerberos_keytab").nullable(true).secret().encrypted().build());
+
+    /**
+     * Whether its NFS Kerberos was taken over from settings Hohenheim did not write (server_kerberos_set's take_over),
+     * as its helper records it too; null or false where Hohenheim wrote them from nothing.
+     */
+    public static final BooleanField KERBEROS_TAKEN_OVER = SCHEMA.addField(
+        BooleanField.builder("kerberos_taken_over").nullable(true).build());
+
     /** The controller version that last probed this host (compatibility-window bookkeeping). */
     public static final StringField CONTROLLER_VERSION = SCHEMA.addField(
         StringField.builder().name("controller_version").nullable(true).build());

@@ -10,7 +10,10 @@ import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.HohenheimRoles.Role;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.instance.RemoteFolders;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
+import be.elevenways.hohenheim.shared.RemoteFolderKind;
+import be.elevenways.hohenheim.shared.RemoteFolderKinds;
 import be.elevenways.hohenheim.shared.ServerSharedFoldersView;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
@@ -37,6 +40,7 @@ import be.elevenways.zenit.common.edit.Select;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.ui.Icon;
@@ -69,8 +73,12 @@ public final class SharedFolderParts {
             FOLDER, SharedFolderModel.ID, HohenheimSlugs.SHARED_FOLDERS)
         .parent("server", HohenheimMicrocopy.HELP.of("shared_folder_server"), SharedFolderModel.SERVER_ID,
             HostModel.MODEL_ID)
-        .createOnly(List.of(SharedFolderModel.NAME, SharedFolderModel.AREA_ID))
-        .settings(List.of(SharedFolderModel.QUOTA_BYTES))
+        .createOnly(List.of(SharedFolderModel.NAME, SharedFolderModel.AREA_ID, SharedFolderModel.REMOTE_KIND,
+            SharedFolderModel.REMOTE_ADDRESS, SharedFolderModel.REMOTE_PATH, SharedFolderModel.REMOTE_VERSION,
+            SharedFolderModel.REMOTE_OPTIONS, SharedFolderModel.REMOTE_ACCOUNT, SharedFolderModel.REMOTE_PRINCIPAL,
+            SharedFolderModel.REMOTE_UID, SharedFolderModel.HOST_USER_TICKETS))
+        .settings(List.of(SharedFolderModel.QUOTA_BYTES, SharedFolderModel.REMOTE_PASSWORD,
+            SharedFolderModel.REMOTE_KEYTAB))
         .build();
 
     /** A shared folder's removal, refused while an app uses it (SharedFolders). */
@@ -92,8 +100,13 @@ public final class SharedFolderParts {
         return server == null ? "" : String.valueOf((Object) server.get(HostModel.NAME));
     }
 
-    /** @return the storage area a folder lives on, in words */
+    /** @return where a folder lives, in words: its storage area, or the other machine's folder and how it is mounted */
     static @NonNull Microcopy livesOn(@NonNull Row folder) {
+        RemoteFolderKind kind = RemoteFolders.kindOf(folder);
+        if (kind != null) {
+            return HohenheimMicrocopy.SHARED_FOLDER.of("sf_lives_on_remote").withArg("kind", kind.label())
+                .withArg("source", RemoteFolders.sourceOf(folder));
+        }
         Row server = SharedFolders.serverOf(folder);
         return server == null ? Microcopy.literal("") : SharedFolders.areaOf(folder, server).words();
     }
@@ -135,7 +148,7 @@ public final class SharedFolderParts {
                 String.valueOf((Object) folder.get(SharedFolderModel.NAME)),
                 CmsRoutes.subpage(panelSlug, HohenheimSlugs.SHARED_FOLDERS, folderId, HohenheimSlugs.Tab.SUMMARY)
                     .toUrl(),
-                SharedFolders.areaOf(folder, server).words(), counts.getOrDefault(folderId, 0L)));
+                livesOn(folder), counts.getOrDefault(folderId, 0L)));
         }
         String make = HohenheimAccess.isAdmin(access)
             ? CmsRoutes.createUnder(panelSlug, HohenheimSlugs.SHARED_FOLDERS, serverId).toUrl() : "";
@@ -149,13 +162,62 @@ public final class SharedFolderParts {
         // lives is a pick of every server's areas, each offered while its own server is the one chosen beside it.
         Select<Integer> area = Select.of(SharedFolderModel.AREA_ID).options(OptionSource.dynamic(context -> areas()))
             .presentation(Select.Presentation.CARDS).clearable(true).build();
-        FormSpec form = FormSpec.builder()
+        // Another machine's folder (board FO153 screen 5): how it gives it out, then where, each of its kind's
+        // versions offered under it; an area and a size limit only for a folder on this server.
+        Select<String> remoteKind = Select.of(SharedFolderModel.REMOTE_KIND)
+            .options(OptionSource.dynamic(context -> remoteKinds())).presentation(Select.Presentation.CARDS)
+            .clearable(true).build();
+        Select<String> remoteVersion = Select.of(SharedFolderModel.REMOTE_VERSION)
+            .options(OptionSource.dynamic(context -> remoteVersions())).clearable(true).build();
+        String kindEntry = SharedFolderModel.REMOTE_KIND.getName();
+        FormSpec.Builder fields = FormSpec.builder()
             .createTitle(HohenheimMicrocopy.SHARED_FOLDER.of("sf_make"))
             .add(server)
             .add(Plain.of(SharedFolderModel.NAME))
             .add(area)
+            .add(remoteKind)
+            .add(SharedFolderModel.REMOTE_ADDRESS)
+            .add(SharedFolderModel.REMOTE_PATH)
+            .add(SharedFolderModel.REMOTE_ACCOUNT)
+            .add(SharedFolderModel.REMOTE_PASSWORD)
+            .add(remoteVersion)
+            .add(SharedFolderModel.REMOTE_OPTIONS)
+            .add(SharedFolderModel.REMOTE_PRINCIPAL)
+            .add(SharedFolderModel.REMOTE_UID)
+            .add(SharedFolderModel.HOST_USER_TICKETS)
+            .add(SharedFolderModel.REMOTE_KEYTAB)
+            .add(SharedFolderModel.AWAY_SINCE)
+            .add(SharedFolderModel.REMOTE_SEEN_AT)
+            .add(SharedFolderModel.REMOTE_REFUSAL)
             .add(SharedFolderModel.QUOTA_BYTES)
-            .build();
+            .showWhenEmpty(SharedFolderModel.AREA_ID.getName(), kindEntry)
+            .showWhenEmpty(SharedFolderModel.QUOTA_BYTES.getName(), kindEntry);
+        List<String> kinds = new ArrayList<>();
+        List<String> signing = new ArrayList<>();
+        List<String> kerberos = new ArrayList<>();
+        for (RemoteFolderKind kind : RemoteFolderKinds.all()) {
+            kinds.add(kind.token());
+            if (kind.signsIn()) {
+                signing.add(kind.token());
+            }
+            if (kind.offersKerberos()) {
+                kerberos.add(kind.token());
+            }
+        }
+        for (Field<?, ?> remote : List.<Field<?, ?>>of(SharedFolderModel.REMOTE_ADDRESS, SharedFolderModel.REMOTE_PATH,
+                SharedFolderModel.REMOTE_VERSION, SharedFolderModel.REMOTE_OPTIONS, SharedFolderModel.AWAY_SINCE,
+                SharedFolderModel.REMOTE_SEEN_AT, SharedFolderModel.REMOTE_REFUSAL)) {
+            fields.showWhen(remote.getName(), kindEntry, kinds.toArray(String[]::new));
+        }
+        for (Field<?, ?> account : List.<Field<?, ?>>of(SharedFolderModel.REMOTE_ACCOUNT,
+                SharedFolderModel.REMOTE_PASSWORD)) {
+            fields.showWhen(account.getName(), kindEntry, signing.toArray(String[]::new));
+        }
+        for (Field<?, ?> ticket : List.<Field<?, ?>>of(SharedFolderModel.REMOTE_PRINCIPAL, SharedFolderModel.REMOTE_UID,
+                SharedFolderModel.HOST_USER_TICKETS, SharedFolderModel.REMOTE_KEYTAB)) {
+            fields.showWhen(ticket.getName(), kindEntry, kerberos.toArray(String[]::new));
+        }
+        FormSpec form = fields.build();
         TableSpec<Row> table = TableSpec.<Row>builder()
             .column(ColumnSpec.fromField(SharedFolderModel.NAME).build())
             .column(ColumnSpec.virtual(LIVES_ON_COLUMN, HohenheimMicrocopy.SHARED_FOLDER.of("sf_lives_on")).build())
@@ -205,6 +267,26 @@ public final class SharedFolderParts {
                     .offeredWhen(SharedFolderModel.SERVER_ID.getName(), String.valueOf(serverId)));
             }
         });
+        return options;
+    }
+
+    /** @return every kind of folder on another machine as a card: its name and what it means */
+    private static @NonNull List<FieldOption<String>> remoteKinds() {
+        return FieldOption.eachOf(RemoteFolderKinds.all(), RemoteFolderKind::token, RemoteFolderKind::label,
+            RemoteFolderKind::description);
+    }
+
+    /** @return every version of every kind, each offered while its kind is the one chosen */
+    private static @NonNull List<FieldOption<String>> remoteVersions() {
+        List<FieldOption<String>> options = new ArrayList<>();
+        for (RemoteFolderKind kind : RemoteFolderKinds.all()) {
+            for (String version : kind.versions()) {
+                options.add(FieldOption.of(version, version.equals(kind.versions().get(0))
+                        ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_version_newest").withArg("version", version)
+                        : Microcopy.literal(version))
+                    .offeredWhen(SharedFolderModel.REMOTE_KIND.getName(), kind.token()));
+            }
+        }
         return options;
     }
 }

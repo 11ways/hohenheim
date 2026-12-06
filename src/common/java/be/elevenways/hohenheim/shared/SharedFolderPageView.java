@@ -9,19 +9,27 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.util.List;
 
 /**
- * A shared folder's one page (board FO153 screen 3): where it lives, what it holds and the room left, the apps using
- * it with where it is inside each and whether each may write, and the group its writers share.
+ * A shared folder's one page (board FO153 screens 3 and 5): where it lives, what it holds and the room left, the apps
+ * using it with where it is inside each and whether each may write, and whose its files are.
  *
- * @param livesOn  the storage area it lives on, in words
- * @param holds    what it holds as last measured, "Not measured" where its area cannot say
- * @param roomLeft the room left under its size limit, or of its area for one without a limit
- * @param group    the line naming the group its writers share
+ * @param livesOn    the storage area it lives on, or the other machine's folder, in words
+ * @param holds      what it holds as last measured, "Not measured" where its area cannot say
+ * @param roomLeft   the room left under its size limit, or of its area for one without a limit
+ * @param group      the line saying whose its files are: the group its writers share, or the other machine's
+ * @param away       the warning that the other machine's folder is away, null while it is there or on this server
+ * @param awayDetail what that means for its apps, null with no warning
+ * @param computers  where a computer opens a folder on another machine, null for one on this server
+ * @param seen       when Hohenheim last looked at a folder on another machine and what that look knew, null for one
+ *                   on this server
+ * @param refused    why the last mount or ticket of a folder on another machine was refused, null for none
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 @HawkeyeClass
 public record SharedFolderPageView(@NonNull Microcopy livesOn, @NonNull Microcopy holds, @NonNull Microcopy roomLeft,
-                                   @NonNull List<Use> uses, @NonNull Microcopy group) {
+                                   @NonNull List<Use> uses, @NonNull Microcopy group, @Nullable Microcopy away,
+                                   @Nullable Microcopy awayDetail, @Nullable Microcopy computers,
+                                   @Nullable Microcopy seen, @Nullable Microcopy refused) {
 
     /**
      * One app using it.

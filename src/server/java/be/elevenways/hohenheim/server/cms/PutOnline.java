@@ -1088,10 +1088,8 @@ public final class PutOnline {
 
     /** The HTTPS step's cards, one per {@link HttpsChoice}, in the vocabulary's order. */
     private static @NonNull Select<String> httpsChoice() {
-        List<FieldOption<String>> options = new ArrayList<>();
-        for (HttpsChoice choice : HttpsChoice.values()) {
-            options.add(FieldOption.of(choice.token(), choice.label()).withDescription(choice.help()));
-        }
+        List<FieldOption<String>> options = FieldOption.eachOf(List.of(HttpsChoice.values()), HttpsChoice::token,
+            HttpsChoice::label, HttpsChoice::help);
         return Select.of(HTTPS)
             .options(OptionSource.of(options))
             .presentation(Select.Presentation.CARDS)

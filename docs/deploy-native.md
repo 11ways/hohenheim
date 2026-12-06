@@ -309,6 +309,8 @@ guest (a database dump, a workspace's own git) are no server's programs.
 | `sudo` | `sudo` | base | every server | root work through the privileged helper |
 | `chattr` | `e2fsprogs` | base | every server | app folders on its storage areas |
 | `lsattr` | `e2fsprogs` | base | every server | app folders on its storage areas |
+| `setfacl` | `acl` | base | every server | shared folders on its storage areas |
+| `ip` | `iproute2` | base | every server | a network of its own that leaves through one of its apps |
 | `dockerd` | `docker-ce` | docker | every server | the Docker runtime |
 | `docker` | `docker-ce-cli` | docker | every server | Docker reached over SSH; runtime images on Incus |
 | `btrfs` | `btrfs-progs` | btrfs | every server | app folders on its storage areas; making and keeping a disk pool |
@@ -351,14 +353,44 @@ guest (a database dump, a workspace's own git) are no server's programs.
 | `chvt` | `kbd` | screen | every server | its own screen showing a page or nothing |
 | `wlr-randr` | `wlr-randr` | screen | every server | its own screen showing a page or nothing |
 | `netbird` | `netbird` | vpn | every server | a server routing its local network into the VPN |
+| `mount.nfs` | `nfs-common` | remote | every server | a shared folder on another machine |
+| `mount.cifs` | `cifs-utils` | remote | every server | a shared folder on another machine |
+| `kinit` | `krb5-user` | remote | every server | a shared folder on another machine over NFS with Kerberos |
+| `klist` | `krb5-user` | remote | every server | a shared folder on another machine over NFS with Kerberos |
+| `nfsidmap` | `nfs-common` | remote | every server | a shared folder on another machine over NFS with Kerberos |
+| `rpc.gssd` | `nfs-common` | remote | every server | a shared folder on another machine over NFS with Kerberos |
 
 "Installed" names the installer step: base on every run; docker with the instances, databases or stacks role;
 btrfs with a btrfs volume root, loop file or Incus pool; xfs with an XFS `--area`; incus with `--incus-pool`; pool
 with `--pool-drive` or `--pool-controller`, while one of the pool's tools is missing; screen never by the installer's
 run, only by Install what is missing once a server's own screen was chosen to show a page or nothing; vpn never by
 the installer's run, only by the helper once a server was chosen to route its local network into the VPN (NetBird's
-own repository, its key trusted by fingerprint, the client at the version the helper pins); with its storage never,
-as it comes with the ZFS pool made before the installer runs (a ZFS place without its tools is refused).
+own repository, its key trusted by fingerprint, the client at the version the helper pins); remote never by the
+installer's run, only by Install what is missing once a shared folder on another machine was made on the server
+(Debian's `nfs-common` brings `rpcbind`, which listens on port 111: keep it behind the firewall); with its storage
+never, as it comes with the ZFS pool made before the installer runs (a ZFS place without its tools is refused).
+
+### A shared folder on another machine over NFS with Kerberos
+
+`server_kerberos_set` gives a server its NFS Kerberos (realm, KDCs, the domain owners are named in, its host
+keytab). Hohenheim never takes over what it did not write: when the server already runs `rpc.gssd` on settings of its
+own, holds NFS mounts with Kerberos that Hohenheim did not make, or names another `Domain` in `/etc/idmapd.conf`, the
+call is refused naming what it found, unless it says `take_over: true`; that choice is recorded on the server (and in
+`/etc/hohenheim/kerberos/state`). Taking the settings away again (a blank realm) puts back what was changed:
+`idmapd.conf` as it was, Hohenheim's own `rpc.gssd` drop-ins gone, and `rpc.gssd` stopped only when Hohenheim started
+it, started again on the server's own settings when it ran before.
+
+A folder's ticket is kept in the server's `/tmp/krb5cc_<number>` of the folder's `remote_uid`, the number its apps
+write as (a privileged container's own numbers). When the server's passwd gives that number to a user who logs in
+there (a shell other than `nologin` or `false`), the folder is refused unless it says `host_user_tickets: true`: that
+user's own ticket cache then belongs to Hohenheim, which replaces the ticket there with the folder's principal. For
+archdev on the new Kumulus (its `/mnt/alia` as uid 1000), whether uid 1000 is a login user on the host and whether
+Hohenheim may own its tickets is the infrastructure session's decision: with no such user, nothing is needed; with
+one, either give the folder another number or make it with `host_user_tickets: true`.
+
+While the other machine (or its KDC, once the ticket really ended) is away, a running app's reads and writes on the
+folder are held by the hard mount until it is back, and no app that uses it is started; an app refused meanwhile is
+started again once two looks of the minute's watch in a row found the folder back.
 
 ### The first administrator
 

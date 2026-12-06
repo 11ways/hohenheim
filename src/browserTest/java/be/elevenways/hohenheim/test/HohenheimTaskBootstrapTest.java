@@ -43,6 +43,7 @@ import be.elevenways.hohenheim.server.task.UpdateSystemIpAddresses;
 import be.elevenways.hohenheim.server.task.UpdateSystemUsers;
 import be.elevenways.hohenheim.server.task.VerifyIncusIsolation;
 import be.elevenways.hohenheim.server.task.VerifyWorkloadIsolation;
+import be.elevenways.hohenheim.server.task.WatchRemoteFolders;
 import be.elevenways.hohenheim.server.task.WatchSiteOutages;
 import be.elevenways.zenit.common.task.ScheduleDeclaration;
 import be.elevenways.zenit.common.task.ScheduleKind;
@@ -133,7 +134,8 @@ class HohenheimTaskBootstrapTest {
         UpdateSystemUsers.class,
         VerifyIncusIsolation.class,
         VerifyWorkloadIsolation.class,
-        WatchSiteOutages.class);
+        WatchSiteOutages.class,
+        WatchRemoteFolders.class);
 
     private static TaskService service;
 

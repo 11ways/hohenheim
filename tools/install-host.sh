@@ -98,7 +98,8 @@ write_file() {
 # area, an Incus pool, a disk pool's drives); the screen step never on a run of its own, only through the helper. The
 # package steps below read it, and so does the privileged helper's programs-install arm, which gets it written in at
 # install (@PROGRAM_PACKAGES@): Hohenheim installs a program a server lacks by this same table (a server's own screen
-# chosen to show a page or nothing asks for the screen step's). ServerProgramsDriftTest binds it to
+# chosen to show a page or nothing asks for the screen step's, a shared folder on another machine the remote step's).
+# ServerProgramsDriftTest binds it to
 # be.elevenways.hohenheim.server.host.ServerPrograms both ways; a program that comes with Debian or with its storage
 # (ZFS) is never in it. Debian is the one distribution this installer supports, so a package is a Debian package.
 PROGRAM_PACKAGES="
@@ -118,6 +119,8 @@ pool:lvm2:lvs pool:lvm2:pvmove pool:lvm2:vgreduce pool:lvm2:lvreduce pool:btrfs-
 pool:e2fsprogs:filefrag
 screen:cage:cage screen:firefox-esr:firefox-esr screen:kbd:chvt screen:wlr-randr:wlr-randr
 vpn:netbird:netbird
+remote:nfs-common:mount.nfs remote:cifs-utils:mount.cifs remote:krb5-user:kinit remote:krb5-user:klist
+remote:nfs-common:nfsidmap remote:nfs-common:rpc.gssd
 "
 
 # The packages of step $1 of PROGRAM_PACKAGES, each once, in the table's order, separated by spaces.
@@ -1963,7 +1966,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=23
+HELPER_VERSION=24
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -2026,6 +2029,381 @@ if [ "$(readlink /proc/self/ns/mnt)" != "$machine_ns" ]; then
 fi
 unset HOHENHEIM_HELPER_ENTERED machine_ns
 
+# Where a shared folder of another machine is mounted (remote-mount): $REMOTE_ROOT/sf<its record's number>, each an
+# empty directory made immutable before anything is mounted on it, so nothing lands on this machine's disk while that
+# folder is not mounted there. Each folder's changes take a lock of its own in REMOTE_LOCKS, so a folder whose machine
+# hangs never holds another's, and this machine's Kerberos takes one too; the credentials and keytabs passing through
+# are written there, a folder only root reads.
+REMOTE_ROOT=/srv/hohenheim/remote
+REMOTE_LOCKS=/run/hohenheim-remote
+# How long one step that touches a mount may take (its mount point's state, listing and flags, mount, umount, df,
+# stat) before it is stopped, and the seconds after that before it is killed: a hung mount holds its step, never the
+# helper.
+REMOTE_STEP=10
+REMOTE_KILL=2
+# How long a change of one folder (or of this machine's Kerberos) waits for another change of it to end.
+REMOTE_LOCK_WAIT=20
+# The NFS security flavours the remote-mount arm mounts with: by address, or Kerberos (krb5 signs in, krb5i also checks
+# every message, krb5p also encrypts it) once remote-kerberos gave this machine its realm and keytab.
+REMOTE_NFS_SECURITIES="sys krb5 krb5i krb5p"
+# This machine's Kerberos for NFS (remote-kerberos): its own krb5.conf and keytab, never /etc/krb5.conf or
+# /etc/krb5.keytab, which belong to whoever else uses Kerberos here; rpc.gssd is pointed at them by a drop-in. Its
+# state file records what the first set found and changed, which clear puts back.
+KERBEROS_DIR=/etc/hohenheim/kerberos
+KERBEROS_GSSD=/etc/systemd/system/rpc-gssd.service.d/hohenheim.conf
+KERBEROS_NFS_CONF=/etc/nfs.conf.d/hohenheim-gssd.conf
+# The most base64 a keytab may come as on stdin (64 KiB); a longer one is refused, never cut.
+KERBEROS_KEYTAB_MAX=65536
+
+# Sets REMOTE_POINT to the mount point of the shared folder of another machine named $1: sf, then its record's number.
+remote_point() {
+    local plain='^sf[1-9][0-9]{0,8}$'
+    [[ "$1" =~ $plain ]] || refuse "'$1' is not the name of a shared folder of another machine"
+    REMOTE_POINT="$REMOTE_ROOT/$1"
+}
+
+# Runs "$@" as one step on a mount: stopped after REMOTE_STEP seconds and killed REMOTE_KILL seconds later, its status
+# then 124 or 137.
+remote_step() {
+    timeout -k "$REMOTE_KILL" "$REMOTE_STEP" "$@"
+}
+
+# Takes lock $1 of REMOTE_LOCKS on descriptor 8 within $2 seconds, or refuses naming what it guards ($3).
+remote_lock() {
+    [ ! -L "$REMOTE_LOCKS" ] || refuse "'$REMOTE_LOCKS' lies through a symlink"
+    mkdir -p -m 0700 -- "$REMOTE_LOCKS" || refuse "'$REMOTE_LOCKS' cannot be made"
+    exec 8>"$REMOTE_LOCKS/$1.lock" || refuse "the lock of $3 cannot be opened"
+    flock -w "$2" 8 || refuse "another change of $3 works on this machine now; nothing was done"
+}
+
+# Sets REMOTE_HELD to the source mounted at REMOTE_POINT, read from the mount table, which never touches the mount
+# itself; empty while nothing is mounted there.
+remote_held() {
+    REMOTE_HELD="$(remote_step awk -v point="$REMOTE_POINT" '$5 == point {
+        for (i = 7; i <= NF; i++) if ($i == "-") { print $(i + 2); exit } }' /proc/self/mountinfo)" || REMOTE_HELD=""
+}
+
+# Prints the mount points of this machine's NFS mounts signed in with Kerberos: $1 ours, those under REMOTE_ROOT, or
+# elsewhere, every other one; one line, separated by spaces.
+kerberos_mounts() {
+    awk -v root="$REMOTE_ROOT/" -v want="$1" '{
+        for (i = 7; i <= NF; i++) if ($i == "-") break
+        if (($(i + 1) == "nfs" || $(i + 1) == "nfs4") && $(i + 3) ~ /(^|,)sec=krb5/) {
+            if ((want == "ours") == (index($5, root) == 1)) print $5
+        }
+    }' /proc/self/mountinfo | tr '\n' ' ' | sed 's/ $//'
+}
+
+# Prints idmapd.conf's Domain, nothing where it names none.
+idmapd_domain() {
+    [ -f /etc/idmapd.conf ] || return 0
+    awk -F'=' '/^[ \t]*Domain[ \t]*=/ { v = $2; gsub(/^[ \t]+|[ \t]+$/, "", v); print v; exit }' /etc/idmapd.conf
+}
+
+# Prints the value of key $1 in this machine's Kerberos state, nothing for none.
+kerberos_state() {
+    [ -f "$KERBEROS_DIR/state" ] || return 0
+    awk -F'=' -v key="$1" '$1 == key { print substr($0, length(key) + 2); exit }' "$KERBEROS_DIR/state"
+}
+
+# Sets KERBEROS_KEYTAB to the base64 keytab on stdin, refusing one longer than KERBEROS_KEYTAB_MAX ($1 says what was
+# then left undone).
+kerberos_keytab_in() {
+    KERBEROS_KEYTAB="$(head -c $((KERBEROS_KEYTAB_MAX + 2)))"
+    [ "${#KERBEROS_KEYTAB}" -le "$KERBEROS_KEYTAB_MAX" ] \
+        || refuse "the keytab is longer than $KERBEROS_KEYTAB_MAX characters of base64; $1"
+}
+
+# Sets REMOTE_KIND, REMOTE_SOURCE, REMOTE_HOST, REMOTE_PORT, REMOTE_TYPE, REMOTE_ACCOUNT and REMOTE_OPTIONS from a
+# folder of another machine: kind $1 (nfs or smb), the machine $2 (a host name, an IPv4 address or a bracketed IPv6
+# one), its folder $3, the version $4, the options $5 ('-' for none, else a comma list of the kind's allowed set) and,
+# for smb only, the account $6. nfs: a plain absolute path, by address (sec=sys), version 3, 4, 4.0, 4.1 or 4.2,
+# options noatime, nconnect=1..16, rsize=N and wsize=N (N 1024..1048576). smb: a share and folders in it (archive or
+# archive/films), always encrypted (seal), version 3, 3.0, 3.02 or 3.1.1, options noatime, uid=N, gid=N, file_mode=0NNN
+# and dir_mode=0NNN, which choose who owns the files as this machine shows them (the other machine stores what the
+# account writes as the account). Every mount is hard (an app's reads and writes wait while the machine is away),
+# nosuid and nodev; no other option is ever passed. The options are split with globbing off (the helper's own set -f,
+# never turned back on), so no file name of the working folder ever stands in for one.
+remote_spec() {
+    local kind="$1" host="$2" folder="$3" version="$4" options="$5" account="${6:-}" option value extra=""
+    local name='^[A-Za-z0-9]([A-Za-z0-9-]{0,62})(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}))*$' v6='^\[[0-9A-Fa-f:.]{2,45}\]$'
+    local path='^/[A-Za-z0-9._@+/-]{1,1023}$' share='^[A-Za-z0-9._@+$-]{1,80}(/[A-Za-z0-9._@+$-]{1,255}){0,16}$'
+    local user='^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$' streams='^([1-9]|1[0-6])$' block='^[1-9][0-9]{3,6}$'
+    local number='^(0|[1-9][0-9]{0,9})$' mode='^0[0-7]{3}$'
+    if [[ "$host" =~ $v6 ]]; then
+        REMOTE_HOST="${host:1:${#host}-2}"
+    elif [[ "$host" =~ $name ]] && [ "${#host}" -le 253 ]; then
+        REMOTE_HOST="$host"
+    else
+        refuse "'$host' is not a machine's name or address"
+    fi
+    case "$kind" in
+        nfs)
+            [[ "$folder" =~ $path ]] || refuse "'$folder' is not a plain absolute path"
+            case "$folder/" in
+                *//*|*/./*|*/../*) refuse "'$folder' is not a plain absolute path" ;;
+            esac
+            case "$version" in
+                3|4|4.0|4.1|4.2) ;;
+                *) refuse "'$version' is not an NFS version (3, 4, 4.0, 4.1 or 4.2)" ;;
+            esac
+            REMOTE_TYPE=nfs
+            REMOTE_PORT=2049
+            REMOTE_SOURCE="$host:$folder"
+            REMOTE_ACCOUNT=""
+            REMOTE_OPTIONS="vers=$version,hard,nosuid,nodev"
+            ;;
+        smb)
+            [[ "$folder" =~ $share ]] || refuse "'$folder' is not a share and plain folders in it"
+            case "/$folder/" in
+                */./*|*/../*) refuse "'$folder' is not a share and plain folders in it" ;;
+            esac
+            case "$version" in
+                3|3.0|3.02|3.1.1) ;;
+                *) refuse "'$version' is not an SMB 3 version (3, 3.0, 3.02 or 3.1.1)" ;;
+            esac
+            [[ "$account" =~ $user ]] || refuse "'$account' is not a plain account name"
+            REMOTE_TYPE=cifs
+            REMOTE_PORT=445
+            REMOTE_SOURCE="//$host/$folder"
+            REMOTE_ACCOUNT="$account"
+            REMOTE_OPTIONS="vers=$version,seal,hard,nosuid,nodev"
+            ;;
+        *) refuse "'$kind' is not a kind of folder this helper mounts" ;;
+    esac
+    REMOTE_KIND="$kind"
+    # NFS's security flavour: sec=sys (by address) unless an option names another of REMOTE_NFS_SECURITIES; krb5,
+    # krb5i and krb5p join that set once the machine is given a keytab, rpc.gssd and its idmapd domain.
+    local security=sys
+    if [ "$options" != - ]; then
+        local IFS=,
+        for option in $options; do
+            value="${option#*=}"
+            case "$kind:$option" in
+                nfs:noatime|smb:noatime) ;;
+                nfs:sec=*)
+                    case " $REMOTE_NFS_SECURITIES " in
+                        *" $value "*) security="$value" ;;
+                        *) refuse "'$option' is not a security this helper mounts NFS with ($REMOTE_NFS_SECURITIES)" ;;
+                    esac
+                    [ "$security" = sys ] || [ -s "$KERBEROS_DIR/krb5.keytab" ] \
+                        || refuse "'$option' needs this machine's Kerberos settings first (remote-kerberos); nothing was mounted"
+                    continue
+                    ;;
+                nfs:nconnect=*) [[ "$value" =~ $streams ]] || refuse "'$option' is not nconnect=1..16" ;;
+                nfs:rsize=*|nfs:wsize=*)
+                    [[ "$value" =~ $block ]] && [ "$value" -ge 1024 ] && [ "$value" -le 1048576 ] \
+                        || refuse "'$option' is not ${option%%=*}=1024..1048576"
+                    ;;
+                smb:uid=*|smb:gid=*)
+                    [[ "$value" =~ $number ]] && [ "$value" -le 4294967294 ] \
+                        || refuse "'$option' is not ${option%%=*}=<a number>"
+                    ;;
+                smb:file_mode=*|smb:dir_mode=*)
+                    [[ "$value" =~ $mode ]] || refuse "'$option' is not ${option%%=*}=0NNN"
+                    ;;
+                *) refuse "'$option' is not an option this helper mounts a $kind folder with" ;;
+            esac
+            extra="$extra,$option"
+        done
+    fi
+    REMOTE_OPTIONS="$REMOTE_OPTIONS$extra"
+    REMOTE_SECURITY=""
+    if [ "$kind" = nfs ]; then
+        REMOTE_OPTIONS="$REMOTE_OPTIONS,sec=$security"
+        REMOTE_SECURITY="$security"
+    fi
+}
+
+# Writes this machine's Kerberos for NFS from realm $1, domain $2 (the idmapd domain owners are mapped by name in) and
+# KDCs $3 (a comma list of names or addresses, each with an optional :port), the host keytab coming base64 on stdin:
+# KERBEROS_DIR's krb5.conf and keytab, rpc.gssd pointed at them (its keytab-file in nfs.conf.d, KRB5_CONFIG and its
+# start condition in a drop-in), idmapd.conf's Domain (its first text kept beside), then rpc.gssd restarted.
+# AIDEV-NOTE: never a silent take-over of what is not Hohenheim's: rpc.gssd running without Hohenheim's drop-in, NFS
+# mounts with Kerberos outside REMOTE_ROOT, or an idmapd Domain naming another domain that Hohenheim did not write are
+# each named and refused, unless $4 is take-over (or an earlier set took it over), which the state records. The first
+# set records what it found (whether rpc.gssd ran, which folders it made) so clear puts back exactly that.
+kerberos_set() {
+    local realm='^[A-Z0-9]([A-Z0-9.-]{0,252})$' domain='^[a-z0-9]([a-z0-9-]{0,62})(\.[a-z0-9]([a-z0-9-]{0,62}))*$'
+    local kdc='^[A-Za-z0-9]([A-Za-z0-9.-]{0,252})(:[1-9][0-9]{0,4})?$' one kdcs="" fresh listed found="" current
+    local state="$KERBEROS_DIR/state" ours=no wrote="" taken elsewhere gssd_was conf_dir dropin_dir
+    [[ "$1" =~ $realm ]] || refuse "'$1' is not a Kerberos realm (capitals, digits, dots and dashes)"
+    [[ "$2" =~ $domain ]] || refuse "'$2' is not a domain name"
+    IFS=, read -r -a listed <<< "$3"
+    [ "${#listed[@]}" -ge 1 ] && [ "${#listed[@]}" -le 8 ] || refuse "give one to eight KDCs"
+    for one in "${listed[@]}"; do
+        [[ "$one" =~ $kdc ]] || refuse "'$one' is not a KDC's name or address"
+        kdcs="$kdcs        kdc = $one"$'\n'
+    done
+    kerberos_keytab_in "nothing was changed"
+    command -v kinit >/dev/null 2>&1 && command -v klist >/dev/null 2>&1 \
+        || refuse "kinit is missing (package krb5-user); nothing was changed"
+    command -v rpc.gssd >/dev/null 2>&1 || refuse "rpc.gssd is missing (package nfs-common); nothing was changed"
+    [ ! -L /etc/hohenheim ] && [ ! -L "$KERBEROS_DIR" ] || refuse "'$KERBEROS_DIR' lies through a symlink"
+    if [ -f "$state" ]; then
+        ours=yes
+        wrote="$(kerberos_state domain)"
+    fi
+    taken="$(kerberos_state taken_over)"
+    if systemctl is-active --quiet rpc-gssd && [ ! -f "$KERBEROS_GSSD" ]; then
+        found="rpc.gssd runs with settings Hohenheim did not write"
+    fi
+    elsewhere="$(kerberos_mounts elsewhere)"
+    [ -z "$elsewhere" ] || found="${found:+$found; }NFS mounts with Kerberos that Hohenheim did not make: $elsewhere"
+    current="$(idmapd_domain)"
+    if [ -n "$current" ] && [ "$current" != "$2" ] && { [ "$ours" = no ] || [ "$current" != "$wrote" ]; }; then
+        found="${found:+$found; }idmapd's Domain is $current"
+    fi
+    if [ -n "$found" ]; then
+        [ "$4" = take-over ] || [ "$taken" = yes ] \
+            || refuse "this machine's NFS Kerberos is not Hohenheim's: $found; nothing was changed (take_over takes it over)"
+        taken=yes
+    fi
+    mkdir -p -m 0755 -- "$KERBEROS_DIR"
+    fresh="$(mktemp -- "$KERBEROS_DIR/keytab.XXXXXX")" || refuse "the keytab could not be written; nothing was changed"
+    trap 'rm -f -- "${fresh:-}"' EXIT
+    printf '%s' "$KERBEROS_KEYTAB" | base64 -d > "$fresh" 2>/dev/null && [ -s "$fresh" ] \
+        || refuse "the keytab is not base64; nothing was changed"
+    KRB5_CONFIG=/dev/null klist -k -t "$fresh" >/dev/null 2>&1 || refuse "the keytab is not a keytab; nothing was changed"
+    if [ "$ours" = no ]; then
+        # What the first set finds, before it changes anything: what clear puts back.
+        gssd_was=no
+        systemctl is-active --quiet rpc-gssd && gssd_was=yes
+        conf_dir=no
+        [ -d "${KERBEROS_NFS_CONF%/*}" ] || conf_dir=yes
+        dropin_dir=no
+        [ -d "${KERBEROS_GSSD%/*}" ] || dropin_dir=yes
+        cp -p -- /etc/idmapd.conf "$KERBEROS_DIR/idmapd.conf.orig" 2>/dev/null || : > "$KERBEROS_DIR/idmapd.conf.orig"
+    else
+        gssd_was="$(kerberos_state gssd_was_active)"
+        conf_dir="$(kerberos_state nfs_conf_dir_made)"
+        dropin_dir="$(kerberos_state gssd_dropin_dir_made)"
+    fi
+    printf 'gssd_was_active=%s\nnfs_conf_dir_made=%s\ngssd_dropin_dir_made=%s\ntaken_over=%s\ndomain=%s\n' \
+        "$gssd_was" "$conf_dir" "$dropin_dir" "${taken:-no}" "$2" > "$state"
+    chmod 0600 -- "$fresh"
+    mv -fT -- "$fresh" "$KERBEROS_DIR/krb5.keytab"
+    printf '[libdefaults]\n    default_realm = %s\n    dns_lookup_kdc = false\n    dns_lookup_realm = false\n' "$1" \
+        > "$KERBEROS_DIR/krb5.conf"
+    printf '    rdns = false\n    dns_canonicalize_hostname = false\n\n[realms]\n    %s = {\n%s    }\n\n' "$1" "$kdcs" \
+        >> "$KERBEROS_DIR/krb5.conf"
+    printf '[domain_realm]\n    .%s = %s\n    %s = %s\n' "$2" "$1" "$2" "$1" >> "$KERBEROS_DIR/krb5.conf"
+    mkdir -p -- "${KERBEROS_NFS_CONF%/*}" "${KERBEROS_GSSD%/*}"
+    printf '[gssd]\nkeytab-file=%s\n' "$KERBEROS_DIR/krb5.keytab" > "$KERBEROS_NFS_CONF"
+    printf '[Unit]\nConditionPathExists=\nConditionPathExists=%s\n\n[Service]\nEnvironment=KRB5_CONFIG=%s\n' \
+        "$KERBEROS_DIR/krb5.keytab" "$KERBEROS_DIR/krb5.conf" > "$KERBEROS_GSSD"
+    if grep -qE '^[#; ]*Domain[ ]*=' /etc/idmapd.conf 2>/dev/null; then
+        sed -i -E "0,/^[#; ]*Domain[ ]*=.*/s//Domain = $2/" /etc/idmapd.conf
+    elif grep -q '^\[General\]' /etc/idmapd.conf 2>/dev/null; then
+        sed -i -E "s/^\[General\]$/[General]\nDomain = $2/" /etc/idmapd.conf
+    else
+        printf '[General]\nDomain = %s\n' "$2" >> /etc/idmapd.conf
+    fi
+    systemctl daemon-reload
+    systemctl restart rpc-gssd || refuse "rpc.gssd did not start with these settings"
+    nfsidmap -c >/dev/null 2>&1 || true
+}
+
+# Takes this machine's Kerberos for NFS away, refused while a Kerberos folder of Hohenheim's is mounted: exactly what
+# the first set changed is put back (idmapd.conf as it was, its own rpc.gssd settings and the folders it made gone),
+# and rpc.gssd is stopped only when Hohenheim started it, else started again on the machine's own settings.
+kerberos_clear() {
+    local gssd_was conf_dir dropin_dir
+    [ -f "$KERBEROS_DIR/state" ] || return 0
+    [ -z "$(kerberos_mounts ours)" ] || refuse "a folder is mounted with Kerberos, so the settings stay"
+    gssd_was="$(kerberos_state gssd_was_active)"
+    conf_dir="$(kerberos_state nfs_conf_dir_made)"
+    dropin_dir="$(kerberos_state gssd_dropin_dir_made)"
+    rm -f -- "$KERBEROS_GSSD" "$KERBEROS_NFS_CONF"
+    [ "$dropin_dir" != yes ] || rmdir -- "${KERBEROS_GSSD%/*}" 2>/dev/null || true
+    [ "$conf_dir" != yes ] || rmdir -- "${KERBEROS_NFS_CONF%/*}" 2>/dev/null || true
+    if [ -e "$KERBEROS_DIR/idmapd.conf.orig" ]; then
+        if [ -s "$KERBEROS_DIR/idmapd.conf.orig" ]; then
+            cat -- "$KERBEROS_DIR/idmapd.conf.orig" > /etc/idmapd.conf
+        else
+            rm -f -- /etc/idmapd.conf
+        fi
+    fi
+    systemctl daemon-reload
+    if [ "$gssd_was" = yes ]; then
+        systemctl restart rpc-gssd || refuse "rpc.gssd did not start again on this machine's own settings"
+    else
+        systemctl stop rpc-gssd 2>/dev/null || true
+    fi
+    nfsidmap -c >/dev/null 2>&1 || true
+    rm -f -- "$KERBEROS_DIR/krb5.keytab" "$KERBEROS_DIR/krb5.conf" "$KERBEROS_DIR/idmapd.conf.orig" \
+        "$KERBEROS_DIR/state"
+    rmdir -- "$KERBEROS_DIR" 2>/dev/null || true
+}
+
+# Prints this machine's Kerberos for NFS: its realm and domain, none where it has none, whether rpc.gssd runs and
+# whether Hohenheim took it over.
+kerberos_facts() {
+    if [ -s "$KERBEROS_DIR/krb5.keytab" ]; then
+        printf 'kerberos %s %s\n' "$(awk '/default_realm/ {print $3; exit}' "$KERBEROS_DIR/krb5.conf")" \
+            "$(idmapd_domain)"
+    else
+        printf 'kerberos none\n'
+    fi
+    if systemctl is-active --quiet rpc-gssd; then printf 'gssd active\n'; else printf 'gssd inactive\n'; fi
+    printf 'taken-over %s\n' "$( [ "$(kerberos_state taken_over)" = yes ] && echo yes || echo no)"
+}
+
+# Whether the ticket cache $1 holds a ticket of principal $2 that has not ended; sets TICKET_START and TICKET_END.
+ticket_valid() {
+    local listed start end
+    klist -s -c "FILE:$1" 2>/dev/null || return 1
+    listed="$(LC_ALL=C klist -c "FILE:$1" 2>/dev/null)" || return 1
+    printf '%s\n' "$listed" | grep -qxF "Default principal: $2" || return 1
+    start="$(printf '%s\n' "$listed" | awk '/krbtgt\// {print $1" "$2; exit}')"
+    end="$(printf '%s\n' "$listed" | awk '/krbtgt\// {print $3" "$4; exit}')"
+    start="$(date -d "$start" +%s 2>/dev/null)" && end="$(date -d "$end" +%s 2>/dev/null)" || return 1
+    TICKET_START="$start"
+    TICKET_END="$end"
+}
+
+# Whether the ticket cache $1 holds a ticket of principal $2 not yet halfway through its life; sets TICKET_END.
+ticket_fresh() {
+    ticket_valid "$1" "$2" || return 1
+    [ "$(date +%s)" -lt $(( TICKET_START + (TICKET_END - TICKET_START) / 2 )) ]
+}
+
+# Whether the machine of REMOTE_HOST answers on its kind's port within $1 seconds; a mount never waits past it.
+remote_answers() {
+    timeout -k 1 "$1" bash -c 'exec 3<>"/dev/tcp/$1/$2"' remote "$REMOTE_HOST" "$REMOTE_PORT" >/dev/null 2>&1
+}
+
+# Prints what is at REMOTE_POINT: whether REMOTE_SOURCE is mounted there (other: something else is), whether its
+# machine answers within three seconds, and while both its size and room, its top folder's owner, group and mode and
+# whether this machine's root may write there (the other machine's answer: it may squash root), each a step of three
+# seconds. A step that did not end in time says stalled and ends the read, which the controller reads as not known.
+remote_facts() {
+    local mounted=no answers=no line status REMOTE_STEP=3 REMOTE_KILL=1
+    remote_held
+    if [ "$REMOTE_HELD" = "$REMOTE_SOURCE" ]; then mounted=yes; elif [ -n "$REMOTE_HELD" ]; then mounted=other; fi
+    if remote_answers 3; then answers=yes; fi
+    printf 'mounted %s\nanswers %s\n' "$mounted" "$answers"
+    if [ "$mounted" != yes ] || [ "$answers" != yes ]; then
+        return 0
+    fi
+    status=0
+    line="$(remote_step df -B1 --output=size,avail -- "$REMOTE_POINT" 2>/dev/null)" || status=$?
+    if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then printf 'stalled yes\n'; return 0; fi
+    line="$(printf '%s\n' "$line" | tail -n 1 | tr -s ' ' | sed 's/^ //')"
+    [ "$status" -ne 0 ] || [ -z "$line" ] || printf 'space %s\n' "$line"
+    status=0
+    line="$(remote_step stat -c '%u %g %a' -- "$REMOTE_POINT" 2>/dev/null)" || status=$?
+    if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then printf 'stalled yes\n'; return 0; fi
+    [ "$status" -ne 0 ] || [ -z "$line" ] || printf 'owner %s\n' "$line"
+    status=0
+    remote_step test -w "$REMOTE_POINT" || status=$?
+    case "$status" in
+        0) printf 'writable yes\n' ;;
+        124|137) printf 'stalled yes\n' ;;
+        *) printf 'writable no\n' ;;
+    esac
+}
+
 usage() {
     printf 'usage: hohenheim-helper volume-create|volume-usage|volume-destroy|volume-in-place <path>\n' >&2
     printf '       hohenheim-helper volume-prune <instance folder>\n' >&2
@@ -2068,6 +2446,9 @@ usage() {
     printf '       hohenheim-helper vpn-route ranges <ranges> | down\n' >&2
     printf '       hohenheim-helper volume-group <path> claim [<group>]|map|release\n' >&2
     printf '       hohenheim-helper volume-group list\n' >&2
+    printf '       hohenheim-helper remote-mount <name> mount|read nfs|smb <machine> <folder> <version> <options|-> [<account>] | unmount\n' >&2
+    printf '       hohenheim-helper remote-kerberos set <realm> <domain> <kdc>[,<kdc>...] [take-over] < base64 keytab | read | clear\n' >&2
+    printf '       hohenheim-helper remote-ticket <name> <uid> <principal> [host-user] < base64 keytab\n' >&2
     exit 64
 }
 
@@ -4627,6 +5008,179 @@ case "$verb" in
                 ;;
             *) usage ;;
         esac
+        ;;
+    remote-mount)
+        # A shared folder of another machine (remote_spec: NFS by address or Kerberos, or SMB 3 encrypted with an
+        # account whose password comes on stdin): mount puts it at $REMOTE_ROOT/<name>, read says what is there
+        # (remote_facts), unmount takes it away and removes its mount point. The mount point is an empty directory made
+        # immutable before anything is mounted on it and kept so, so while the other machine's folder is not mounted there
+        # nothing writes beside it on this machine's disk, root in a privileged container neither (measured on daystrom
+        # 2026-12-06). A mount point holding another source, or holding anything while nothing is mounted, is refused;
+        # so is a machine that does not answer on its kind's port, before the mount would wait for it.
+        # AIDEV-NOTE: one machine that hangs never holds another's folder or this helper: mount and unmount take the
+        # folder's own lock, read takes none, whether something is mounted is read from the mount table, and every step
+        # that touches a mount runs under timeout -k (remote_step); an unmount that does not end falls back to a lazy one.
+        [ $# -ge 2 ] || usage
+        remote_point "$1"
+        case "$2" in
+            mount|read)
+                if [ "$3" = smb ]; then [ $# -eq 8 ] || usage; else [ $# -eq 7 ] || usage; fi
+                remote_spec "$3" "$4" "$5" "$6" "$7" "${8:-}"
+                ;;
+            unmount) [ $# -eq 2 ] || usage ;;
+            *) usage ;;
+        esac
+        [ ! -L "${REMOTE_ROOT%/*}" ] && [ ! -L "$REMOTE_ROOT" ] || refuse "'$REMOTE_ROOT' lies through a symlink"
+        if [ "$2" = read ]; then
+            remote_facts
+            exit 0
+        fi
+        # An account's password comes on stdin, never as an argument: at most 512 characters and no line break, refused
+        # rather than cut, before anything else is looked at.
+        password=""
+        if [ "$2" = mount ] && [ -n "$REMOTE_ACCOUNT" ]; then
+            IFS= read -r -d '' -n 514 password || true
+            password="${password%$'\n'}"
+            [ -n "$password" ] || refuse "no password was given for $REMOTE_ACCOUNT; nothing was mounted"
+            [ "${#password}" -le 512 ] \
+                || refuse "the password of $REMOTE_ACCOUNT is longer than 512 characters; nothing was mounted"
+            case "$password" in
+                *$'\n'*|*$'\r'*) refuse "the password of $REMOTE_ACCOUNT holds a line break; nothing was mounted" ;;
+            esac
+        fi
+        remote_lock "$1" "$REMOTE_LOCK_WAIT" "$1"
+        remote_held
+        if [ -z "$REMOTE_HELD" ]; then
+            # Nothing is mounted there, so its own folder is read, never a mount.
+            remote_step test ! -L "$REMOTE_POINT" || refuse "'$REMOTE_POINT' lies through a symlink"
+        fi
+        if [ "$2" = unmount ]; then
+            if [ -n "$REMOTE_HELD" ]; then
+                remote_step umount -- "$REMOTE_POINT" 2>/dev/null || remote_step umount -l -- "$REMOTE_POINT" \
+                    || refuse "'$REMOTE_POINT' could not be unmounted"
+            fi
+            if remote_step test -d "$REMOTE_POINT"; then
+                remote_step chattr -i -- "$REMOTE_POINT" \
+                    || refuse "'$REMOTE_POINT' could not be made writable to be removed"
+                remote_step rmdir -- "$REMOTE_POINT" || refuse "'$REMOTE_POINT' is not empty, so it stays"
+            fi
+            exit 0
+        fi
+        if [ -n "$REMOTE_HELD" ]; then
+            [ "$REMOTE_HELD" = "$REMOTE_SOURCE" ] || refuse "'$REMOTE_POINT' holds $REMOTE_HELD, not $REMOTE_SOURCE"
+        else
+            command -v "mount.$REMOTE_TYPE" >/dev/null 2>&1 \
+                || refuse "mount.$REMOTE_TYPE is missing (package $( [ "$REMOTE_TYPE" = nfs ] && echo nfs-common || echo cifs-utils)); nothing was mounted"
+            # The password goes into a credentials file only root reads, removed when this helper ends, whatever ends
+            # it.
+            credentials=""
+            if [ -n "$REMOTE_ACCOUNT" ]; then
+                credentials="$(mktemp -- "$REMOTE_LOCKS/credentials.XXXXXX")" \
+                    || refuse "the account's credentials could not be written; nothing was mounted"
+                trap 'rm -f -- "$credentials"' EXIT
+                chmod 0600 -- "$credentials"
+                printf 'username=%s\npassword=%s\n' "$REMOTE_ACCOUNT" "$password" > "$credentials"
+                unset password
+            fi
+            mkdir -p -- "$REMOTE_ROOT"
+            remote_step test -d "$REMOTE_POINT" || remote_step mkdir -m 0755 -- "$REMOTE_POINT" \
+                || refuse "'$REMOTE_POINT' could not be made; nothing was mounted"
+            listing="$(remote_step ls -A -- "$REMOTE_POINT")" \
+                || refuse "'$REMOTE_POINT' could not be read; nothing was mounted"
+            [ -z "$listing" ] || refuse "'$REMOTE_POINT' holds files while nothing is mounted there; nothing was mounted"
+            remote_step chattr +i -- "$REMOTE_POINT" \
+                || refuse "'$REMOTE_POINT' could not be made unwritable; nothing was mounted"
+            remote_answers 5 \
+                || refuse "$REMOTE_HOST does not answer on port $REMOTE_PORT ($REMOTE_KIND); nothing was mounted"
+            if [ -n "$REMOTE_SECURITY" ] && [ "$REMOTE_SECURITY" != sys ]; then
+                # This machine's Kerberos stays as it is while a Kerberos folder is mounted (clear checks after it).
+                exec 7>"$REMOTE_LOCKS/kerberos.lock" || refuse "the lock of this machine's Kerberos cannot be opened"
+                flock -s -w 20 7 || refuse "another change of this machine's Kerberos works now; nothing was mounted"
+                systemctl is-active --quiet rpc-gssd \
+                    || refuse "rpc.gssd does not run, so a $REMOTE_SECURITY folder cannot be mounted; nothing was mounted"
+            fi
+            timeout -k "$REMOTE_KILL" 30 mount -t "$REMOTE_TYPE" \
+                -o "$REMOTE_OPTIONS${credentials:+,credentials=$credentials}" -- "$REMOTE_SOURCE" "$REMOTE_POINT" \
+                || refuse "$REMOTE_SOURCE could not be mounted within 30 seconds"
+            if [ -n "$credentials" ]; then
+                rm -f -- "$credentials"
+            fi
+        fi
+        remote_facts
+        ;;
+    remote-kerberos)
+        # This machine's Kerberos for NFS: set (kerberos_set) from a realm, a domain and KDCs with the host keytab on
+        # stdin, and take-over to take over what another made of it; read; or clear (kerberos_clear). Under the
+        # Kerberos lock, which a Kerberos folder's mount holds shared.
+        [ $# -ge 1 ] || usage
+        case "$1" in
+            set) [ $# -eq 4 ] || { [ $# -eq 5 ] && [ "$5" = take-over ]; } || usage ;;
+            read|clear) [ $# -eq 1 ] || usage ;;
+            *) usage ;;
+        esac
+        remote_lock kerberos "$REMOTE_LOCK_WAIT" "this machine's Kerberos"
+        case "$1" in
+            set) kerberos_set "$2" "$3" "$4" "${5:-}" ;;
+            clear) kerberos_clear ;;
+        esac
+        kerberos_facts
+        ;;
+    remote-ticket)
+        # The ticket of principal $3 for number $2 of this machine, which rpc.gssd hands the NFS client for that
+        # number's files (its ticket cache /tmp/krb5cc_<number>, measured on daystrom 2026-12-06: a guest's own cache is
+        # never read), under its folder's lock: fetched from the keytab on stdin, which is never kept here, once none is
+        # there or the one there is halfway through its life; written beside and renamed into place, so no symlink
+        # there is followed. A fetch that fails while the ticket there is still valid keeps it and says so (a KDC away
+        # takes no folder away before its ticket ends).
+        # AIDEV-NOTE: a number the machine's passwd gives a user who logs in (a shell other than nologin or false) is
+        # refused unless the call ends in host-user: /tmp/krb5cc_<number> is then that user's own ticket cache, which
+        # Hohenheim owns from then on and replaces with the folder's principal.
+        [ $# -eq 3 ] || { [ $# -eq 4 ] && [ "$4" = host-user ]; } || usage
+        remote_point "$1"
+        number='^[1-9][0-9]{0,9}$'
+        principal='^[A-Za-z0-9._-]{1,64}(/[A-Za-z0-9._-]{1,253})?@[A-Z0-9.-]{1,253}$'
+        [[ "$2" =~ $number ]] && [ "$2" -le 4294967294 ] || refuse "'$2' is not a number of this machine other than root's"
+        [[ "$3" =~ $principal ]] || refuse "'$3' is not a Kerberos principal"
+        account="$(getent passwd "$2" || true)"
+        if [ -n "$account" ] && [ "${4:-}" != host-user ]; then
+            case "${account##*:}" in
+                */nologin|*/false) ;;
+                *) refuse "number $2 is ${account%%:*}, who logs in on this machine, so its ticket cache is that user's own; no ticket was fetched (host_user_tickets lets Hohenheim own it)" ;;
+            esac
+        fi
+        kerberos_keytab_in "no ticket was fetched"
+        [ -s "$KERBEROS_DIR/krb5.conf" ] || refuse "this machine has no Kerberos settings, so no ticket was fetched"
+        remote_lock "$1" "$REMOTE_LOCK_WAIT" "$1"
+        export KRB5_CONFIG="$KERBEROS_DIR/krb5.conf"
+        cache="/tmp/krb5cc_$2"
+        [ ! -L "$cache" ] || refuse "'$cache' is a symlink; no ticket was fetched"
+        if [ -e "$cache" ]; then
+            held="$(stat -c %u -- "$cache")"
+            [ "$held" = "$2" ] || refuse "'$cache' belongs to number $held, not $2; no ticket was fetched"
+        fi
+        renewal=""
+        if ! ticket_fresh "$cache" "$3"; then
+            keytab="$(mktemp -- "$REMOTE_LOCKS/keytab.XXXXXX")" || refuse "no keytab could be written"
+            fresh="$(mktemp -- "/tmp/krb5cc_$2.XXXXXX")" || refuse "no ticket cache could be written"
+            trap 'rm -f -- "$keytab" "$fresh"' EXIT
+            chmod 0600 -- "$keytab"
+            printf '%s' "$KERBEROS_KEYTAB" | base64 -d > "$keytab" 2>/dev/null && [ -s "$keytab" ] \
+                || refuse "the keytab of $3 is not base64; no ticket was fetched"
+            if said="$(timeout -k 2 15 kinit -k -t "$keytab" -c "FILE:$fresh" "$3" 2>&1)"; then
+                rm -f -- "$keytab"
+                chown "$2" -- "$fresh" && chmod 0600 -- "$fresh" && mv -fT -- "$fresh" "$cache" \
+                    || refuse "the ticket of $3 could not be put at '$cache'"
+                ticket_valid "$cache" "$3" || true
+            else
+                rm -f -- "$keytab" "$fresh"
+                said="$(printf '%s\n' "$said" | tail -n 1)"
+                said="${said:-kinit did not end within 15 seconds (the KDC does not answer)}"
+                ticket_valid "$cache" "$3" || refuse "no ticket for $3: $said"
+                renewal="$said"
+            fi
+        fi
+        printf 'ticket %s %s\n' "${TICKET_END:-0}" "$3"
+        [ -z "$renewal" ] || printf 'renewal-failed %s\n' "$renewal"
         ;;
     *)
         usage

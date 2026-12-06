@@ -597,6 +597,9 @@ public final class InstanceService {
                 resolved.handler().isolation(),
                 resolved.row().get(InstanceModel.QUOTA_BUCKET));
         }
+        // An app that uses a folder on another machine never starts on its empty mount point: the folder is mounted now,
+        // or the start is refused in words, before anything is stopped (RemoteFolders).
+        RemoteFolders.requireThere(instanceId);
         // An app whose named volumes are not moved: made anew it is refused, started it starts the container it has,
         // and one whose container is gone is refused; each decided here, before anything is stopped (R14 U2, U3).
         InstanceStatus existing = switch (bring) {
@@ -757,7 +760,9 @@ public final class InstanceService {
         // Hohenheim, so no write after it can fail and leave a made guest with the daemon's own start (ServerStarts).
         // Its cards on networks of one's own are read from its member rows at every create, each network written to
         // its machine first, so a change of them takes at the next start (OwnNetworks).
-        InstanceSpec spec = declared.withControllerStarts(ServerStarts.ordersStarts(resolved.serverId()))
+        // A guest using a folder on another machine is left to Hohenheim's start too, which waits for that folder.
+        InstanceSpec spec = declared.withControllerStarts(ServerStarts.ordersStarts(resolved.serverId())
+                || SharedFolders.usesRemote(instanceId))
             .withNetworkCards(OwnNetworks.cardsFor(instanceId));
         // The run this create replaces keeps its last output where the Console tab and a log read of a missing
         // container find it: a crashed run's log is never lost to its redeploy (F52). Best effort: a write that fails

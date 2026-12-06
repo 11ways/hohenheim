@@ -98,7 +98,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("23 4629450f71c819dda588341ad751af68305e5e61e17a3ec51629556ad8fbe06b");
+            .isEqualTo("24 3c5a1c064dcac8eccf6aa2696a953288f03338c374cea725340e102c014d76f0");
 
         // 7. The SMART read is one text: the helper's smart-health arm runs exactly the lines a root controller runs
         //    itself, so the two cannot drift apart (one waking sleeping drives, one dropping smartctl's status).
@@ -289,5 +289,59 @@ class PrivilegedHelperDriftTest {
             .as("step 17: subgid through usermod alone")
             .contains("--add-subgids \"$1-$1\" root").contains("--del-subgids \"$1-$1\" root")
             .doesNotContain("> \"$SUBGID\"").doesNotContain(">> \"$SUBGID\"");
+
+        // 18. (SFC) A shared folder on another machine: helper 24's remote-mount, remote-kerberos and remote-ticket
+        //     arms work under the one root the controller names, asked only for such a folder, so no server is told
+        //     to bring its helper level for them; an account's password and a keytab reach the helper on stdin.
+        for (PrivilegedHelper.Verb remote : List.of(PrivilegedHelper.Verb.REMOTE_MOUNT,
+                PrivilegedHelper.Verb.REMOTE_KERBEROS, PrivilegedHelper.Verb.REMOTE_TICKET)) {
+            assertThat(List.of(remote.since(), remote.optional())).as("step 18: %s is since 24 and optional",
+                remote.token()).containsExactly(24, true);
+        }
+        assertThat(PrivilegedHelper.needed()).as("step 18: no server is asked for helper 24").isLessThan(24);
+        assertThat(body).as("step 18: the root the controller mounts under")
+            .contains("\nREMOTE_ROOT=" + PrivilegedHelper.REMOTE_ROOT + "\n")
+            .as("step 18: the password read from stdin, refused past the controller's bound, never cut, into a"
+                + " credentials file removed on every exit")
+            .contains("IFS= read -r -d '' -n 514 password").contains("[ \"${#password}\" -le "
+                + RemoteFolders.PASSWORD_MAX + " ]").contains("trap 'rm -f -- \"$credentials\"' EXIT")
+            .as("step 18: a keytab refused past the controller's bound, never cut")
+            .contains("\nKERBEROS_KEYTAB_MAX=" + RemoteFolders.KEYTAB_MAX + "\n")
+            .as("step 18: the mount point immutable before anything is mounted on it")
+            .contains("remote_step chattr +i -- \"$REMOTE_POINT\"")
+            .as("step 18: a folder's keytab from stdin into a file removed on every exit, never kept")
+            .contains("trap 'rm -f -- \"$keytab\" \"$fresh\"' EXIT").contains("            rm -f -- \"$keytab\"\n")
+            .as("step 18: Kerberos of Hohenheim's own, never the server's /etc/krb5.conf")
+            .contains("\nKERBEROS_DIR=/etc/hohenheim/kerberos\n").doesNotContain("> /etc/krb5.conf");
+
+        // 19. (SFCb) One machine that hangs never holds another's folder nor the helper: each folder its own lock, a
+        //     read none, the mount table read for what is mounted, every step on a mount under timeout -k, and an
+        //     unmount that does not end falls back to a lazy one.
+        String remoteArm = body.substring(body.indexOf("\n    remote-mount)\n"),
+            body.indexOf("\n    remote-kerberos)\n"));
+        assertThat(body).as("step 19: per-folder locks, no one lock of every folder")
+            .contains("\nREMOTE_LOCKS=/run/hohenheim-remote\n").doesNotContain("REMOTE_LOCK=")
+            .contains("    timeout -k \"$REMOTE_KILL\" \"$REMOTE_STEP\" \"$@\"\n")
+            .contains("/proc/self/mountinfo")
+            .as("step 19: globbing off in the whole helper, so no option is a file name")
+            .contains("\nset -f\n");
+        int spec = body.indexOf("\nremote_spec() {\n");
+        assertThat(body.substring(spec, body.indexOf("\n}\n", spec))).as("step 19: and never back on for the options")
+            .contains("for option in $options; do").doesNotContain("set +f");
+        assertThat(remoteArm).as("step 19: the folder's own lock, after the read")
+            .contains("        remote_lock \"$1\" \"$REMOTE_LOCK_WAIT\" \"$1\"\n")
+            .as("step 19: lazy once the unmount does not end")
+            .contains("remote_step umount -- \"$REMOTE_POINT\" 2>/dev/null || remote_step umount -l -- \"$REMOTE_POINT\"")
+            .doesNotContain("mountpoint ").doesNotContain("findmnt ");
+        assertThat(remoteArm.indexOf("            remote_facts\n            exit 0\n"))
+            .as("step 19: the read takes no lock").isPositive().isLessThan(remoteArm.indexOf("remote_lock "));
+        for (String line : remoteArm.split("\n")) {
+            String code = line.trim();
+            if (!code.startsWith("#") && code.matches(".*\\b(umount|mount -t|chattr|rmdir|ls -A|mkdir -m|test -d"
+                    + "|test ! -L)\\b.*")) {
+                assertThat(code).as("step 19: a step on a mount is bounded: %s", code)
+                    .containsAnyOf("remote_step ", "timeout -k ");
+            }
+        }
     }
 }

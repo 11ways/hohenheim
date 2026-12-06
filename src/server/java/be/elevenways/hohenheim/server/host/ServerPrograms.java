@@ -190,12 +190,30 @@ public final class ServerPrograms {
     /** The NetBird client of a server routing its local network into the VPN. */
     public static final ServerProgram NETBIRD = server("netbird", "netbird", InstallerStep.VPN);
 
+    /** Mounting a shared folder of another machine over NFS, by the privileged helper's remote-mount arm. */
+    public static final ServerProgram MOUNT_NFS = server("mount.nfs", "nfs-common", InstallerStep.REMOTE);
+
+    /** Mounting a shared folder of another machine over SMB 3, by the privileged helper's remote-mount arm. */
+    public static final ServerProgram MOUNT_CIFS = server("mount.cifs", "cifs-utils", InstallerStep.REMOTE);
+
+    /** A Kerberos NFS folder's ticket, fetched from its keytab by the helper's remote-ticket arm. */
+    public static final ServerProgram KINIT = server("kinit", "krb5-user", InstallerStep.REMOTE);
+
+    /** Whether a Kerberos NFS folder's ticket is still halfway fresh, and a keytab's check (remote-kerberos). */
+    public static final ServerProgram KLIST = server("klist", "krb5-user", InstallerStep.REMOTE);
+
+    /** Forgetting the owner names an NFS client mapped before the domain changed (remote-kerberos). */
+    public static final ServerProgram NFSIDMAP = server("nfsidmap", "nfs-common", InstallerStep.REMOTE);
+
+    /** The NFS client's Kerberos daemon, pointed at Hohenheim's own krb5.conf and keytab (remote-kerberos). */
+    public static final ServerProgram RPC_GSSD = server("rpc.gssd", "nfs-common", InstallerStep.REMOTE);
+
     static {
         // Debian's required packages: every Debian install has them, so no server is asked for them; declared for the
         // audit of what the helper and the heartbeat run (ServerProgramsDriftTest).
         for (String command : List.of("base64", "basename", "cat", "chmod", "chown", "cp", "cut", "dd", "df",
                 "dirname", "head", "ls", "mkdir", "mktemp", "mv", "readlink", "rm", "rmdir", "sleep", "sort", "stat",
-                "sync", "timeout", "tr", "wc", "sha256sum", "tail")) {
+                "sync", "timeout", "tr", "wc", "sha256sum", "tail", "date")) {
             server(command, "coreutils", InstallerStep.DEBIAN);
         }
         for (String command : List.of("blkid", "findmnt", "flock", "lsblk", "mountpoint", "prlimit", "setpriv",
@@ -222,6 +240,8 @@ public final class ServerPrograms {
         // A shared folder's group, given by the helper's volume-share arm.
         server("chgrp", "coreutils", InstallerStep.DEBIAN);
         server("find", "findutils", InstallerStep.DEBIAN);
+        // A shared folder of another machine, mounted by the helper's remote-mount arm (mount.nfs is its own program).
+        server("mount", "mount", InstallerStep.DEBIAN);
     }
 
     private ServerPrograms() {

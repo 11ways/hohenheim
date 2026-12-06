@@ -169,6 +169,9 @@ public final class HostParts {
     /** Gives a storage area of a host another name. */
     public static final Operation<Row, ?, Microcopy> RENAME_AREA = StorageAreaActions.RENAME;
 
+    /** Sets a server's Kerberos for the NFS folders of other machines it mounts (server_kerberos_set). */
+    public static final Operation<Row, ?, Microcopy> SET_KERBEROS = ServerKerberosActions.SET;
+
     /** Previews a disk pool of a host's drives; nothing is touched. */
     public static final Operation<Row, ?, Microcopy> PREVIEW_POOL = DiskPoolActions.PREVIEW;
 

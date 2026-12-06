@@ -6,10 +6,12 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.model.SharedGroupReleaseModel;
+import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
+import be.elevenways.hohenheim.server.host.HostAlerts;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.incus.IncusClient;
@@ -17,6 +19,7 @@ import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.InstanceMigrations;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.instance.RemoteFolders;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.instance.SystemContainerKind;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
@@ -29,6 +32,7 @@ import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.hohenheim.test.instance.FakeIncusTransport;
+import be.elevenways.hohenheim.test.instance.FakeRemoteMounts;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
@@ -46,6 +50,7 @@ import org.junit.jupiter.api.Test;
 
 import java.net.URI;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.LinkedHashMap;
@@ -499,6 +504,451 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             FakeHostVolumes.uninstall();
             local.restore();
         }
+    }
+
+    /**
+     * A shared folder on another machine (board FO153 screen 5; Kumulus's NAS, 2026-12-06): made over SMB 3 with an
+     * account, its password reaching the server's mount on stdin alone and never an answer, the mount run in the
+     * background after the save; one whose machine does not answer is made and its refusal said; a Docker app writes in
+     * it through the same mount map and funnel; NFS stores the writer's numbers, so an unprivileged system container may
+     * not write there and a privileged one may; Kerberos is never taken over silently, a login user's number gets no
+     * ticket without host_user_tickets, and a KDC away keeps a still-valid ticket; the watch looks at every folder at
+     * once, a look that did not end in time is unknown and never away, and a folder counts as back only after two
+     * looks in a row; while the machine is away the app is not started and its page says so from what the watch
+     * stored; forgotten, it is only unmounted.
+     */
+    @Test
+    void aFolderOnAnotherMachineIsWaitedForWhileAwayAndForgottenWithoutTouchingIt() throws Exception {
+        URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
+        McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
+        String tag = McpCalls.letters();
+        Deque<Runnable> cleanUp = new ArrayDeque<>();
+        HostFixtures.LocalHostState local = HostFixtures.captureLocal();
+        FakeHostVolumes.install();
+        FakeRemoteMounts.install();
+        try (FakeApps apps = FakeApps.install((SqlDatasource) Models.get(InstanceModel.class)
+                .getResolvedDatasource())) {
+            AccessContext operator = TenantConduits.operator();
+            McpHttpSession admin = McpCalls.presetSession(server, endpoint,
+                TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+            int serverId = HostModel.localHostId();
+            Row serverRow = Objects.requireNonNull(Models.get(HostModel.class).findById(serverId));
+            String serverName = String.valueOf((Object) serverRow.get(HostModel.NAME));
+            String serverCode = McpCalls.code(HostModel.MODEL_ID, serverId, operator);
+            int media = app(cleanUp, "nas-media-" + tag);
+            int stranger = app(cleanUp, "nas-stranger-" + tag);
+            String mediaCode = McpCalls.code(InstanceModel.MODEL_ID, media, operator);
+            String name = "alia-" + tag;
+            String nas = "paljas-" + tag + ".example";
+
+            // 1. Refused in words before anything reaches the server: SMB without its account and password, a kind
+            //    Hohenheim does not know, and a password the helper would refuse (a line break), never cut.
+            assertRefused(admin.call("shared_folder_set", Map.of("server", serverCode, "name", name, "remote_kind",
+                "smb", "remote_address", nas, "remote_path", "alia")), "step 1: no account", "Give the account");
+            assertRefused(admin.call("shared_folder_set", Map.of("server", serverCode, "name", name, "remote_kind",
+                "sshfs", "remote_address", nas, "remote_path", "alia")), "step 1: an unknown kind",
+                "applies only when remote_kind is one of");
+            assertRefused(admin.call("shared_folder_set", Map.of("server", serverCode, "name", name, "remote_kind",
+                "smb", "remote_address", nas, "remote_path", "alia", "remote_account", "skerit", "remote_password",
+                "two\nlines")), "step 1: a password with a line break", "hold no line break");
+            assertThat(FakeRemoteMounts.SEEN).as("step 1: nothing reached the server").isEmpty();
+
+            // 2. Made over SMB 3: mounted on its server in the background once its save committed, by the helper's
+            //    arm, in the arm's order, its password on stdin and in no answer; it has no area, size limit or group
+            //    of this server; what the mount found is stored on it.
+            McpHttpSession.Answer made = admin.call("shared_folder_set", Map.of("server", serverCode, "name", name,
+                "remote_kind", "smb", "remote_address", nas, "remote_path", "alia", "remote_account", "skerit",
+                "remote_password", "nas-secret-" + tag, "remote_options", "uid=1000,gid=1000"));
+            assertThat(made.error()).as("step 2: " + made.text()).isFalse();
+            assertThat(made.text()).as("step 2: no password in the answer").doesNotContain("nas-secret-" + tag);
+            settle("step 2");
+            Row folder = Objects.requireNonNull(Models.get(SharedFolderModel.class).findNamed(serverId, name),
+                "step 2: the folder");
+            int folderId = folder.get(SharedFolderModel.ID);
+            cleanUp.push(() -> forgetRow(folderId));
+            String folderCode = McpCalls.code(SharedFolderModel.MODEL_ID, folderId, operator);
+            String point = PrivilegedHelper.REMOTE_ROOT + "/sf" + folderId;
+            assertThat(FakeRemoteMounts.SEEN).as("step 2: THE ASSERTION, mounted by the arm, the account an argument")
+                .contains("mount " + serverName + " sf" + folderId + " smb " + nas + " alia 3 uid=1000,gid=1000 skerit");
+            assertThat(FakeRemoteMounts.PASSWORDS).as("step 2: its password on stdin alone")
+                .containsEntry(serverName + " sf" + folderId, "nas-secret-" + tag);
+            assertThat(List.of(SharedFolders.hostPathOf(folder), String.valueOf((Object) folder.get(
+                    SharedFolderModel.GROUP_ID)), String.valueOf((Object) folder.get(SharedFolderModel.AREA_ID))))
+                .as("step 2: its place is its mount point; no group, no area").containsExactly(point, "null", "null");
+            assertThat(RemoteFolders.seen(folder).there()).as("step 2: what the mount found is stored").isTrue();
+            assertThat(InstanceVolumes.instanceOfHostPath(point)).as("step 2: never read as an app's folder").isNull();
+            assertThat(FakeHostVolumes.SEEN).as("step 2: nothing of the storage areas was asked").isEmpty();
+
+            // 3. A folder whose machine does not answer is made, and the refusal of its background mount is stored
+            //    and said on its page; then it is forgotten again.
+            FakeRemoteMounts.AWAY.add("gone-" + tag + ".example");
+            McpHttpSession.Answer gone = admin.call("shared_folder_set", Map.of("server", serverCode, "name",
+                "gone-" + tag, "remote_kind", "nfs", "remote_address", "gone-" + tag + ".example", "remote_path",
+                "/volume1/x"));
+            assertThat(gone.error()).as("step 3: made, " + gone.text()).isFalse();
+            settle("step 3");
+            Row goneRow = Objects.requireNonNull(Models.get(SharedFolderModel.class).findNamed(serverId, "gone-" + tag));
+            int goneId = goneRow.get(SharedFolderModel.ID);
+            cleanUp.push(() -> forgetRow(goneId));
+            assertThat(String.valueOf((Object) goneRow.get(SharedFolderModel.REMOTE_REFUSAL)))
+                .as("step 3: THE ASSERTION, its mount's refusal stored").contains("does not answer");
+            navigateToApp(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.SHARED_FOLDERS, goneId,
+                HohenheimSlugs.Tab.SUMMARY).toUrl());
+            waitForHydration();
+            assertThat(page.locator("[data-hh-shared-folder-refused]").textContent())
+                .as("step 3: and said on its page").contains("does not answer");
+            assertThat(admin.call("delete", Map.of("code", McpCalls.code(SharedFolderModel.MODEL_ID, goneId,
+                operator))).error()).as("step 3: forgotten").isFalse();
+            settle("step 3");
+
+            // 4. A Docker app writes in it through the same mount map and funnel; it runs in no extra group, and a
+            //    stranger's bind of the mount point is refused.
+            assertThat(admin.call("shared_folder_app_set", Map.of("app", mediaCode, "folder", folderCode,
+                "container_path", "/mnt/alia", "writes", true)).error()).as("step 4: given").isFalse();
+            assertThat(InstanceVolumes.workloadMounts(media)).as("step 4: its mounts").containsEntry(point,
+                "/mnt/alia");
+            assertThat(SharedFolders.writerGroupsOf(media)).as("step 4: no group of this server").isEmpty();
+            ContainerHardening.applyTo(body(media, point, "/mnt/alia", false, null), DockerContainerKind.HARDENING);
+            assertThatThrownBy(() -> ContainerHardening.applyTo(body(stranger, point, "/mnt/alia", true, null),
+                    DockerContainerKind.HARDENING)).as("step 4: a stranger's bind")
+                .hasMessageContaining("nor a shared folder");
+
+            // 5. NFS stores what is written under the writer's numbers: on an Incus server, an unprivileged system
+            //    container is refused a writing use in words, and a privileged one is given it.
+            int incusId = HostFixtures.admittedIncusHost(PREFIX + "nas-incus-" + tag);
+            cleanUp.push(() -> HostFixtures.remove(incusId));
+            McpHttpSession.Answer nfs = admin.call("shared_folder_set", Map.of("server",
+                McpCalls.code(HostModel.MODEL_ID, incusId, operator), "name", "archive-" + tag, "remote_kind", "nfs",
+                "remote_address", nas, "remote_path", "/volume1/archive", "remote_version", "4.1"));
+            assertThat(nfs.error()).as("step 5: " + nfs.text()).isFalse();
+            settle("step 5");
+            Row archive = Objects.requireNonNull(Models.get(SharedFolderModel.class).findNamed(incusId,
+                "archive-" + tag));
+            int archiveId = archive.get(SharedFolderModel.ID);
+            cleanUp.push(() -> forgetRow(archiveId));
+            assertThat(FakeRemoteMounts.SEEN).as("step 5: by address, no account")
+                .contains("mount " + PREFIX + "nas-incus-" + tag + " sf" + archiveId + " nfs " + nas
+                    + " /volume1/archive 4.1 -");
+            String archiveCode = McpCalls.code(SharedFolderModel.MODEL_ID, archiveId, operator);
+            int unprivileged = systemContainer(cleanUp, "nas-unprivileged-" + tag, incusId, false);
+            int privileged = systemContainer(cleanUp, "nas-privileged-" + tag, incusId, true);
+            assertRefused(admin.call("shared_folder_app_set", Map.of("app", McpCalls.code(InstanceModel.MODEL_ID,
+                unprivileged, operator), "folder", archiveCode, "container_path", "/archive", "writes", true)),
+                "step 5: an unprivileged writer", "numbers are shifted");
+            assertThat(admin.call("shared_folder_app_set", Map.of("app", McpCalls.code(InstanceModel.MODEL_ID,
+                unprivileged, operator), "folder", archiveCode, "container_path", "/archive")).error())
+                .as("step 5: it may read").isFalse();
+            assertThat(admin.call("shared_folder_app_set", Map.of("app", McpCalls.code(InstanceModel.MODEL_ID,
+                privileged, operator), "folder", archiveCode, "container_path", "/mnt/alia", "writes", true)).error())
+                .as("step 5: THE ASSERTION, the privileged container writes (archdev)").isFalse();
+            assertThat(SharedFolders.usesRemote(privileged)).as("step 5: its start is left to Hohenheim").isTrue();
+
+            // 5b. NFS with Kerberos (archdev's /mnt/alia, sec=krb5p): refused while the server has no Kerberos; the
+            //     server's Kerberos is never taken over silently: settings Hohenheim did not write there are refused
+            //     in the helper's words, and taken over only with take_over, which is recorded on the server and
+            //     shown on none of its views; then the folder is made with its principal, number and keytab, whose
+            //     ticket is fetched before the mount and never answered; a second principal for that number is
+            //     refused.
+            String incusCode = McpCalls.code(HostModel.MODEL_ID, incusId, operator);
+            String incusName = PREFIX + "nas-incus-" + tag;
+            Map<String, Object> krb = new LinkedHashMap<>(Map.of("server", incusCode, "name", "krb-" + tag,
+                "remote_kind", "nfs", "remote_address", nas, "remote_path", "/volume1/alia", "remote_options",
+                "sec=krb5p", "remote_principal", "archive@KUMULUS.TEST", "remote_uid", 1000));
+            krb.put("remote_keytab", "a2V5dGFiLW9mLWFyY2hpdmU=");
+            assertRefused(admin.call("shared_folder_set", krb), "step 5b: no Kerberos on the server",
+                "has no Kerberos settings yet");
+            FakeRemoteMounts.FOREIGN_KERBEROS.add(incusName);
+            Map<String, Object> kerberosSettings = new LinkedHashMap<>(Map.of("code", incusCode, "realm",
+                "KUMULUS.TEST", "domain", "kumulus.test", "kdcs", "kdc1.kumulus.test,kdc2.kumulus.test:88", "keytab",
+                "aG9zdC1rZXl0YWI="));
+            assertRefused(admin.call("server_kerberos_set", kerberosSettings),
+                "step 5b: THE ASSERTION, another's Kerberos is not taken over silently", "is not Hohenheim's");
+            assertThat((Object) Objects.requireNonNull(Models.get(HostModel.class).findById(incusId))
+                .get(HostModel.KERBEROS_REALM)).as("step 5b: nothing stored").isNull();
+            kerberosSettings.put("take_over", true);
+            McpHttpSession.Answer kerberos = admin.call("server_kerberos_set", kerberosSettings);
+            assertThat(kerberos.error()).as("step 5b: " + kerberos.text()).isFalse();
+            assertThat(kerberos.text()).as("step 5b: taken over, in words, no keytab in the answer")
+                .contains("took over").doesNotContain("aG9zdC1rZXl0YWI=");
+            assertThat(FakeRemoteMounts.SEEN).as("step 5b: given to the server, taking over")
+                .contains("kerberos " + incusName + " KUMULUS.TEST kumulus.test kdc1.kumulus.test,kdc2.kumulus.test:88"
+                    + " take-over");
+            assertThat((Object) Objects.requireNonNull(Models.get(HostModel.class).findById(incusId))
+                .get(HostModel.KERBEROS_TAKEN_OVER)).as("step 5b: recorded on the server").isEqualTo(true);
+            assertThat(admin.call("read", Map.of("codes", List.of(incusCode))).text())
+                .as("step 5b: on none of its views")
+                .doesNotContain("aG9zdC1rZXl0YWI=").doesNotContain("kdc1.kumulus.test").doesNotContain("KUMULUS.TEST");
+            McpHttpSession.Answer madeKrb = admin.call("shared_folder_set", krb);
+            assertThat(madeKrb.error()).as("step 5b: " + madeKrb.text()).isFalse();
+            assertThat(madeKrb.text()).as("step 5b: no keytab in the answer").doesNotContain("a2V5dGFi");
+            settle("step 5b");
+            Row krbFolder = Objects.requireNonNull(Models.get(SharedFolderModel.class).findNamed(incusId, "krb-" + tag));
+            int krbId = krbFolder.get(SharedFolderModel.ID);
+            cleanUp.push(() -> forgetRow(krbId));
+            List<String> seen = List.copyOf(FakeRemoteMounts.SEEN);
+            String ticketLine = "ticket " + incusName + " sf" + krbId + " 1000 archive@KUMULUS.TEST";
+            String mountLine = "mount " + incusName + " sf" + krbId + " nfs " + nas + " /volume1/alia 4 sec=krb5p";
+            assertThat(seen).as("step 5b: its ticket fetched, then mounted").contains(ticketLine, mountLine);
+            assertThat(seen.indexOf(ticketLine)).as("step 5b: the ticket first").isLessThan(seen.indexOf(mountLine));
+            assertThat(FakeRemoteMounts.KEYTABS).as("step 5b: its keytab on stdin alone")
+                .containsEntry(incusName + " 1000 archive@KUMULUS.TEST", "a2V5dGFiLW9mLWFyY2hpdmU=");
+            Map<String, Object> second = new LinkedHashMap<>(krb);
+            second.put("name", "krb2-" + tag);
+            second.put("remote_principal", "other@KUMULUS.TEST");
+            assertRefused(admin.call("shared_folder_set", second), "step 5b: a second principal for number 1000",
+                "one number has one ticket");
+
+            // 5c. A number the server gives a user who logs in gets no ticket: the folder's background mount is refused
+            //     in words naming host_user_tickets; a folder that says host_user_tickets gets its ticket there.
+            FakeRemoteMounts.LOGIN_UIDS.add(1001);
+            Map<String, Object> login = new LinkedHashMap<>(krb);
+            login.putAll(Map.of("name", "krb-login-" + tag, "remote_principal", "login@KUMULUS.TEST", "remote_uid",
+                1001));
+            assertThat(admin.call("shared_folder_set", login).error()).as("step 5c: made").isFalse();
+            settle("step 5c");
+            Row loginRow = Objects.requireNonNull(Models.get(SharedFolderModel.class).findNamed(incusId,
+                "krb-login-" + tag));
+            int loginId = loginRow.get(SharedFolderModel.ID);
+            cleanUp.push(() -> forgetRow(loginId));
+            assertThat(String.valueOf((Object) loginRow.get(SharedFolderModel.REMOTE_REFUSAL)))
+                .as("step 5c: THE ASSERTION, a login user's number is refused").contains("who logs in on this machine")
+                .contains("host_user_tickets");
+            assertThat(FakeRemoteMounts.mounted(incusName, "sf" + loginId)).as("step 5c: not mounted").isFalse();
+            Map<String, Object> owned = new LinkedHashMap<>(login);
+            owned.putAll(Map.of("name", "krb-owned-" + tag, "host_user_tickets", true));
+            assertThat(admin.call("shared_folder_set", owned).error()).as("step 5c: made, owning it").isFalse();
+            settle("step 5c");
+            int ownedId = Objects.requireNonNull(Models.get(SharedFolderModel.class).findNamed(incusId,
+                "krb-owned-" + tag)).get(SharedFolderModel.ID);
+            cleanUp.push(() -> forgetRow(ownedId));
+            assertThat(FakeRemoteMounts.SEEN).as("step 5c: its ticket fetched for that user, owned")
+                .contains("ticket " + incusName + " sf" + ownedId + " 1001 login@KUMULUS.TEST host-user");
+            assertThat(FakeRemoteMounts.mounted(incusName, "sf" + ownedId)).as("step 5c: mounted").isTrue();
+            for (int forgotten : List.of(loginId, ownedId)) {
+                assertThat(admin.call("delete", Map.of("code", McpCalls.code(SharedFolderModel.MODEL_ID, forgotten,
+                    operator))).error()).as("step 5c: forgotten").isFalse();
+            }
+            settle("step 5c");
+
+            // 5d. A KDC away while the mount is up and its ticket still valid keeps the folder there; once that ticket
+            //     really ended it is away; with a ticket to be had again it counts as back only at the second look.
+            FakeRemoteMounts.NO_TICKET.add("archive@KUMULUS.TEST");
+            RemoteFolders.watch();
+            assertThat(awaySince(krbId)).as("step 5d: THE ASSERTION, its ticket still valid, it is there").isNull();
+            FakeRemoteMounts.VALID_TICKET.remove("archive@KUMULUS.TEST");
+            RemoteFolders.watch();
+            assertThat(awaySince(krbId)).as("step 5d: its ticket ended with the KDC away: away").isNotNull();
+            FakeRemoteMounts.NO_TICKET.clear();
+            RemoteFolders.watch();
+            assertThat(awaySince(krbId)).as("step 5d: one look there is not back yet").isNotNull();
+            RemoteFolders.watch();
+            assertThat(awaySince(krbId)).as("step 5d: the second look in a row is").isNull();
+            assertRefused(admin.call("server_kerberos_set", Map.of("code", incusCode, "realm", "")),
+                "step 5d: the server's Kerberos stays while the folder does", "signs in with Kerberos");
+            assertThat(admin.call("delete", Map.of("code", McpCalls.code(SharedFolderModel.MODEL_ID, krbId,
+                operator))).error()).as("step 5d: the folder forgotten").isFalse();
+            settle("step 5d");
+            assertThat(admin.call("server_kerberos_set", Map.of("code", incusCode, "realm", "")).error())
+                .as("step 5d: then the server's Kerberos is taken away").isFalse();
+            assertThat(FakeRemoteMounts.SEEN).as("step 5d: cleared on the server").contains("kerberos " + incusName
+                + " clear");
+
+            // 6. The app runs, its container binding the mount point.
+            ApplicationReleases.converge(media, Map.of());
+            int serving = Objects.requireNonNull(ApplicationReleases.ownedServing(media), "step 6: a release")
+                .get(InstanceModel.ID);
+            cleanUp.push(() -> ApplicationReleases.destroyFor(media));
+            String container = FakeDockerDaemon.handleOf(serving);
+            assertThat(apps.daemon().bindsOf(container)).as("step 6: the container binds it")
+                .containsEntry(point, "/mnt/alia");
+
+            // 7. The machine goes away and its mount with it (a restart of this server): the app's start reads it
+            //    once and is refused in words before anything stops, the folder is marked away and its latch moved,
+            //    which alerts once; a second start is refused from what is stored, without asking the server.
+            FakeRemoteMounts.AWAY.add(nas);
+            FakeRemoteMounts.lose(serverName, "sf" + folderId);
+            assertThatThrownBy(() -> new InstanceService().restart(media))
+                .as("step 7: THE ASSERTION, no start on an empty mount point")
+                .isInstanceOfSatisfying(Violations.class, refused -> assertThat(refused.all().get(0).message().key())
+                    .isEqualTo("shared_folder_remote_away"));
+            assertThat(apps.daemon().bindsOf(container)).as("step 7: the running container was left as it was")
+                .containsEntry(point, "/mnt/alia");
+            assertThat(awaySince(folderId)).as("step 7: marked away").isNotNull();
+            assertThat(HostAlerts.of(serverRow).judged("shared_folder:" + folderId)).as("step 7: its latch")
+                .isEqualTo("away");
+            int asked = FakeRemoteMounts.SEEN.size();
+            assertThatThrownBy(() -> new InstanceService().restart(media)).as("step 7: from what is stored")
+                .hasMessageContaining("no look since found it back");
+            page.setViewportSize(1500, 900);
+            navigateToApp(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.SHARED_FOLDERS, folderId,
+                HohenheimSlugs.Tab.SUMMARY).toUrl());
+            waitForHydration();
+            assertThat(FakeRemoteMounts.SEEN.size()).as("step 7: neither the start nor its page asked the server")
+                .isEqualTo(asked);
+            assertThat(page.locator("[data-hh-shared-folder-away]").textContent()).as("step 7: its page says so")
+                .contains(nas + " has not answered since").contains("reads and writes held until " + nas)
+                .doesNotContain("Nothing is lost");
+            assertThat(page.locator("[data-hh-shared-folder-lives-on]").textContent()).as("step 7: where it lives")
+                .contains("Another machine").contains(nas + ":alia");
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("5-remote-away.png"))
+                .setFullPage(true));
+
+            // 8. It answers again: the watch mounts it, but it counts as back only once a second look in a row found
+            //    it there; then the app starts with it bound, and its page shows what the watch stored and when.
+            FakeRemoteMounts.AWAY.remove(nas);
+            RemoteFolders.watch();
+            assertThat(FakeRemoteMounts.mounted(serverName, "sf" + folderId)).as("step 8: mounted again").isTrue();
+            assertThat(awaySince(folderId)).as("step 8: THE ASSERTION, one look is not back yet").isNotNull();
+            assertThat(HostAlerts.of(serverRow).judged("shared_folder:" + folderId)).as("step 8: still away")
+                .isEqualTo("away");
+            RemoteFolders.watch();
+            assertThat(awaySince(folderId)).as("step 8: back at the second look").isNull();
+            assertThat(HostAlerts.of(serverRow).judged("shared_folder:" + folderId)).as("step 8: its latch")
+                .isEqualTo("there");
+            new InstanceService().restart(media);
+            assertThat(apps.daemon().bindsOf(FakeDockerDaemon.handleOf(serving))).as("step 8: started with it")
+                .containsEntry(point, "/mnt/alia");
+            navigateToApp(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.SHARED_FOLDERS, folderId,
+                HohenheimSlugs.Tab.SUMMARY).toUrl());
+            waitForHydration();
+            assertThat(page.locator("main").textContent()).as("step 8: its page: the machine's files and room")
+                .contains("Its files are " + nas).contains("number 1026").contains("on " + nas)
+                .contains("Last looked at").doesNotContain("has not answered");
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("5b-remote-there.png"))
+                .setFullPage(true));
+
+            // 8b. A look that does not end in time is not known, never away: nothing is mounted or judged, its page
+            //     says it, and an app's start is refused for it without marking the folder away.
+            FakeRemoteMounts.UNKNOWN.add(nas);
+            int before = FakeRemoteMounts.SEEN.size();
+            RemoteFolders.watch();
+            assertThat(FakeRemoteMounts.SEEN.subList(before, FakeRemoteMounts.SEEN.size()))
+                .as("step 8b: no mount on a look not known").noneMatch(line -> line.startsWith("mount " + serverName
+                    + " sf" + folderId + " "));
+            assertThat(awaySince(folderId)).as("step 8b: THE ASSERTION, not known is not away").isNull();
+            assertThat(HostAlerts.of(serverRow).judged("shared_folder:" + folderId)).as("step 8b: its latch stays")
+                .isEqualTo("there");
+            assertThatThrownBy(() -> new InstanceService().restart(media)).as("step 8b: a start is refused")
+                .hasMessageContaining("whether it is there is not known");
+            assertThat(awaySince(folderId)).as("step 8b: without marking it away").isNull();
+            navigateToApp(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.SHARED_FOLDERS, folderId,
+                HohenheimSlugs.Tab.SUMMARY).toUrl());
+            waitForHydration();
+            assertThat(page.locator("[data-hh-shared-folder-seen]").textContent()).as("step 8b: its page says it")
+                .contains("did not answer that look in time");
+            FakeRemoteMounts.UNKNOWN.clear();
+
+            // 8c. The watch looks at every folder at once: a machine whose look hangs holds no other folder's look.
+            //     The slow machine's folder is made before the quick one's, so a watch looking one after another
+            //     would hold its look until it is unknown; at once, the quick look lets it go and it is there.
+            String slow = "slow-" + tag + ".example";
+            String quick = "quick-" + tag + ".example";
+            int slowId = remoteFolder(admin, serverCode, serverId, "slow-" + tag, slow, cleanUp);
+            int quickId = remoteFolder(admin, serverCode, serverId, "quick-" + tag, quick, cleanUp);
+            assertThat(slowId).as("step 8c: the slow folder first").isLessThan(quickId);
+            FakeRemoteMounts.STUCK.add(slow);
+            FakeRemoteMounts.releaser = quick;
+            FakeRemoteMounts.holdStuck();
+            RemoteFolders.watch();
+            Row slowRow = Objects.requireNonNull(Models.get(SharedFolderModel.class).findById(slowId));
+            assertThat(RemoteFolders.seen(slowRow).there()).as("step 8c: THE ASSERTION, looked at alongside").isTrue();
+            FakeRemoteMounts.releaser = null;
+            FakeRemoteMounts.holdStuck();
+            RemoteFolders.watch();
+            slowRow = Objects.requireNonNull(Models.get(SharedFolderModel.class).findById(slowId));
+            assertThat(RemoteFolders.seen(slowRow).known()).as("step 8c: held past its bound: not known").isFalse();
+            assertThat(awaySince(slowId)).as("step 8c: and not away").isNull();
+            assertThat(RemoteFolders.seen(Objects.requireNonNull(Models.get(SharedFolderModel.class)
+                .findById(quickId))).there()).as("step 8c: the quick one judged meanwhile").isTrue();
+            FakeRemoteMounts.STUCK.clear();
+            for (int forgotten : List.of(slowId, quickId)) {
+                assertThat(admin.call("delete", Map.of("code", McpCalls.code(SharedFolderModel.MODEL_ID, forgotten,
+                    operator))).error()).as("step 8c: forgotten").isFalse();
+            }
+            settle("step 8c");
+
+            // 9. Board screen 5's make form: another machine's kinds as cards, the account asked for SMB alone.
+            navigateToApp(CmsRoutes.createUnder(HohenheimSlugs.ADMIN, HohenheimSlugs.SHARED_FOLDERS, serverId)
+                .toUrl());
+            waitForHydration();
+            assertThat(page.locator("main").textContent()).as("step 9: the make form offers another machine")
+                .contains("On another machine").contains("It asks a name and a password")
+                .contains("It allows this server by its address");
+            page.getByText("It asks a name and a password").first().click();
+            assertThat(page.getByText("Account there").first().isVisible()).as("step 9: SMB asks its account")
+                .isTrue();
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("5-remote-make.png"))
+                .setFullPage(true));
+
+            // 10. Forgotten: refused while used; once its use is taken away it is only unmounted, in the background,
+            //     its latch gone.
+            assertRefused(admin.call("delete", Map.of("code", folderCode)), "step 10: used", "is still used by");
+            for (Row use : Models.get(SharedFolderUseModel.class).findOf(folderId)) {
+                Models.get(SharedFolderUseModel.class).delete(use);
+            }
+            McpHttpSession.Answer forgotten = admin.call("delete", Map.of("code", folderCode));
+            assertThat(forgotten.error()).as("step 10: " + forgotten.text()).isFalse();
+            settle("step 10");
+            assertThat(FakeRemoteMounts.SEEN).as("step 10: THE ASSERTION, unmounted, nothing deleted there")
+                .contains("unmount " + serverName + " sf" + folderId);
+            assertThat(FakeRemoteMounts.mounted(serverName, "sf" + folderId)).as("step 10: not mounted").isFalse();
+            assertThat(HostAlerts.of(serverRow).judged("shared_folder:" + folderId)).as("step 10: no latch")
+                .isNull();
+        } finally {
+            while (!cleanUp.isEmpty()) cleanUp.pop().run();
+            HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(10));
+            FakeRemoteMounts.uninstall();
+            FakeHostVolumes.uninstall();
+            local.restore();
+        }
+    }
+
+    /** Waits for the mounts and unmounts a save or removal handed to the background. */
+    private static void settle(String step) {
+        assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(10))).as(step + ": the background settled")
+            .isTrue();
+    }
+
+    /** @return since when the folder is away, null while it is there */
+    private static Object awaySince(int folderId) {
+        return Objects.requireNonNull(Models.get(SharedFolderModel.class).findById(folderId))
+            .get(SharedFolderModel.AWAY_SINCE);
+    }
+
+    /** @return an NFS folder of that machine made on the server and mounted, removed at the end */
+    private static int remoteFolder(McpHttpSession admin, String serverCode, int serverId, String name,
+                                    String machine, Deque<Runnable> cleanUp) {
+        McpHttpSession.Answer made = admin.call("shared_folder_set", Map.of("server", serverCode, "name", name,
+            "remote_kind", "nfs", "remote_address", machine, "remote_path", "/volume1/" + name));
+        assertThat(made.error()).as(name + ": " + made.text()).isFalse();
+        settle(name);
+        int id = Objects.requireNonNull(Models.get(SharedFolderModel.class).findNamed(serverId, name))
+            .get(SharedFolderModel.ID);
+        cleanUp.push(() -> forgetRow(id));
+        return id;
+    }
+
+    /** Removes a folder's row and its uses, if a step left it. */
+    private static void forgetRow(int folderId) {
+        HardDeletes.where(Models.get(SharedFolderUseModel.class), SharedFolderUseModel.FOLDER_ID.eq(folderId));
+        HardDeletes.byId(Models.get(SharedFolderModel.class), folderId);
+    }
+
+    /** @return a stopped system container on that server, privileged or not, removed at the end */
+    private static int systemContainer(Deque<Runnable> cleanUp, String name, int serverId, boolean privileged) {
+        Row row = Models.get(InstanceModel.class).createEmptyRow();
+        Map.of(InstanceModel.NAME.getName(), PREFIX + name, InstanceModel.KIND.getName(), SystemContainerKind.ID
+                .toString(), InstanceModel.SETTINGS.getName(), new LinkedHashMap<>(Map.of("image", "debian/12",
+                SystemContainerKind.PRIVILEGED_FLAG.getName(), privileged)),
+            InstanceModel.STATUS.getName(), InstanceModel.STATUS_STOPPED, InstanceModel.HOST_ID.getName(), serverId)
+            .forEach(row::set);
+        Models.get(InstanceModel.class).save(row);
+        int id = row.get(InstanceModel.ID);
+        cleanUp.push(() -> {
+            HardDeletes.where(Models.get(SharedFolderUseModel.class), SharedFolderUseModel.INSTANCE_ID.eq(id));
+            HardDeletes.byId(Models.get(InstanceModel.class), id);
+        });
+        return id;
     }
 
     /** @return a system container's spec of an app, with the folders its workload mounts */

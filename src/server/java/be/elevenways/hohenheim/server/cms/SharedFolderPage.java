@@ -10,6 +10,8 @@ import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.host.RemoteMounts;
+import be.elevenways.hohenheim.server.instance.RemoteFolders;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.shared.SharedFolderPageView;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -27,6 +29,7 @@ import be.elevenways.zenit.common.ui.Icon;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -79,6 +82,9 @@ public final class SharedFolderPage implements RecordTab.Rendered<Row> {
             apps, pageUrl, InstanceOperations.RESTART.id());
         Microcopy takeAwayLabel = HohenheimMicrocopy.SHARED_FOLDER.of("sf_take_away");
         List<SharedFolderPageView.Use> rows = new ArrayList<>();
+        boolean remote = RemoteFolders.isRemote(folder);
+        Instant awaySince = folder.get(SharedFolderModel.AWAY_SINCE);
+        String machine = String.valueOf((Object) folder.get(SharedFolderModel.REMOTE_ADDRESS));
         for (Row use : uses) {
             int appId = use.get(SharedFolderUseModel.INSTANCE_ID);
             String href = AdminRecordLinks.detailUrl(InstanceModel.MODEL_ID, String.valueOf(appId));
@@ -91,24 +97,65 @@ public final class SharedFolderPage implements RecordTab.Rendered<Row> {
                 String.valueOf((Object) use.get(SharedFolderUseModel.CONTAINER_PATH)),
                 HohenheimMicrocopy.SHARED_FOLDER.of(Boolean.TRUE.equals(use.get(SharedFolderUseModel.WRITES))
                     ? "sf_read_write" : "sf_read_only"),
-                waits ? HohenheimMicrocopy.SHARED_FOLDER.of(takenAway ? "sf_use_leaves" : "sf_use_arrives") : null,
+                waits ? HohenheimMicrocopy.SHARED_FOLDER.of(takenAway ? "sf_use_leaves" : "sf_use_arrives")
+                    : remote && awaySince != null && app != null
+                        && InstanceModel.STATUS_ERROR.equals(app.get(InstanceModel.STATUS))
+                        ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_use_waits_machine").withArg("machine", machine)
+                        : null,
                 takeAway == null ? null : CmsSupport.relabelled(takeAway, takeAwayLabel),
                 waits && app != null ? restarts.apply(app) : null));
         }
-        Long used = SharedFolders.usedBytes(folder);
-        Long quota = folder.get(SharedFolderModel.QUOTA_BYTES);
         Microcopy livesOn = SharedFolderParts.livesOn(folder);
-        Microcopy holds = used == null ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_holds_unmeasured")
-            : HohenheimMicrocopy.SHARED_FOLDER.of("sf_holds_bytes").withArg("used", used);
-        Microcopy roomLeft = quota == null || quota <= 0
-            ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_room_area").withArg("area", livesOn)
-            : HohenheimMicrocopy.SHARED_FOLDER.of("sf_room_limit").withArg("left",
-                Math.max(0L, quota - (used == null ? 0L : used))).withArg("size", quota);
-        String refused = folder.get(SharedFolderModel.LEDGER_REFUSAL);
-        SharedFolderPageView view = new SharedFolderPageView(livesOn, holds, roomLeft, rows,
-            HohenheimMicrocopy.SHARED_FOLDER.of(refused == null ? "sf_group_line" : "sf_group_line_refused")
-                .withArg("group", String.valueOf((Object) folder.get(SharedFolderModel.GROUP_ID)))
-                .withArg("reason", refused == null ? "" : refused));
+        SharedFolderPageView view;
+        if (remote) {
+            // What the minute's watch last found, with when: the page never waits on the other machine.
+            RemoteMounts.Facts facts = RemoteFolders.seen(folder);
+            Instant seenAt = folder.get(SharedFolderModel.REMOTE_SEEN_AT);
+            Microcopy holds = facts.sizeBytes() == null || facts.freeBytes() == null
+                ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_holds_unmeasured")
+                : HohenheimMicrocopy.SHARED_FOLDER.of("sf_holds_bytes")
+                    .withArg("used", Math.max(0L, facts.sizeBytes() - facts.freeBytes()));
+            Microcopy roomLeft = facts.freeBytes() == null ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_holds_unmeasured")
+                : HohenheimMicrocopy.SHARED_FOLDER.of("sf_room_remote").withArg("left", facts.freeBytes())
+                    .withArg("size", facts.sizeBytes() == null ? 0L : facts.sizeBytes()).withArg("machine", machine);
+            Microcopy owner = RemoteFolders.usesKerberos(folder)
+                ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_files_kerberos").withArg("machine", machine)
+                    .withArg("principal", String.valueOf((Object) folder.get(SharedFolderModel.REMOTE_PRINCIPAL)))
+                    .withArg("uid", String.valueOf((Object) folder.get(SharedFolderModel.REMOTE_UID)))
+                : facts.owner() == null ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_files")
+                    .withArg("machine", machine)
+                : HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_files_owner").withArg("machine", machine)
+                    .withArg("owner", facts.owner().split(" ")[0]).withArg("group", facts.owner().split(" ")[1])
+                    .withArg("mode", facts.owner().split(" ")[2]);
+            Microcopy seen = seenAt == null ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_not_seen")
+                : facts.known() ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_seen").withArg("at", seenAt)
+                : HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_seen_unknown").withArg("machine", machine)
+                    .withArg("at", seenAt);
+            String refusal = folder.get(SharedFolderModel.REMOTE_REFUSAL);
+            view = new SharedFolderPageView(livesOn, holds, roomLeft, rows, owner,
+                awaySince == null ? null : HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_away")
+                    .withArg("machine", machine).withArg("since", awaySince),
+                awaySince == null ? null : HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_away_detail")
+                    .withArg("folder", String.valueOf((Object) folder.get(SharedFolderModel.NAME)))
+                    .withArg("machine", machine),
+                HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_computers").withArg("machine", machine), seen,
+                refusal == null ? null : HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_refused")
+                    .withArg("reason", refusal));
+        } else {
+            Long used = SharedFolders.usedBytes(folder);
+            Long quota = folder.get(SharedFolderModel.QUOTA_BYTES);
+            Microcopy holds = used == null ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_holds_unmeasured")
+                : HohenheimMicrocopy.SHARED_FOLDER.of("sf_holds_bytes").withArg("used", used);
+            Microcopy roomLeft = quota == null || quota <= 0
+                ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_room_area").withArg("area", livesOn)
+                : HohenheimMicrocopy.SHARED_FOLDER.of("sf_room_limit").withArg("left",
+                    Math.max(0L, quota - (used == null ? 0L : used))).withArg("size", quota);
+            String refused = folder.get(SharedFolderModel.LEDGER_REFUSAL);
+            view = new SharedFolderPageView(livesOn, holds, roomLeft, rows,
+                HohenheimMicrocopy.SHARED_FOLDER.of(refused == null ? "sf_group_line" : "sf_group_line_refused")
+                    .withArg("group", String.valueOf((Object) folder.get(SharedFolderModel.GROUP_ID)))
+                    .withArg("reason", refused == null ? "" : refused), null, null, null, null, null);
+        }
 
         Map<String, Object> vars = new HashMap<>();
         vars.put("title", String.valueOf((Object) folder.get(SharedFolderModel.NAME)));

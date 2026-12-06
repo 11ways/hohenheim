@@ -126,11 +126,7 @@ public final class ServerScreenActions {
 
     /** @return the kinds as the choice offers them, each with its quiet words */
     private static @NonNull List<FieldOption<String>> kinds() {
-        List<FieldOption<String>> options = new ArrayList<>();
-        for (ScreenShows shows : ServerScreens.kinds()) {
-            options.add(FieldOption.of(shows.token(), shows.label()).withDescription(shows.lead()));
-        }
-        return options;
+        return FieldOption.eachOf(ServerScreens.kinds(), ScreenShows::token, ScreenShows::label, ScreenShows::lead);
     }
 
     /** @return the choice the form's values name */

@@ -1,0 +1,701 @@
+package be.elevenways.hohenheim.server.instance;
+
+import be.elevenways.hohenheim.AttentionSeverity;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimViolations;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.SharedFolderModel;
+import be.elevenways.hohenheim.model.SharedFolderUseModel;
+import be.elevenways.hohenheim.server.HandlerSupport;
+import be.elevenways.hohenheim.server.host.HostAlerts;
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.RemoteMounts;
+import be.elevenways.hohenheim.server.notification.Alerts;
+import be.elevenways.hohenheim.server.notification.NotificationEvents;
+import be.elevenways.hohenheim.shared.RemoteFolderKind;
+import be.elevenways.hohenheim.shared.RemoteFolderKinds;
+import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.thread.JobRunnerGroup;
+import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
+import be.elevenways.zenit.common.orm.datasource.Datasource;
+import be.elevenways.zenit.common.orm.datasource.Db;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.validation.Violations;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+
+/**
+ * THE rules of a shared folder on another machine (SharedFolderModel.REMOTE_KIND): where it is mounted, its mount
+ * through the server's helper (RemoteMounts), whether it is there, the start of an app that uses it while it is away,
+ * the alert when it goes and comes back, and the apps it lets start again then.
+ *
+ * AIDEV-NOTE: an app that uses such a folder never starts on its empty mount point: its start reads what the minute's
+ * watch stored and asks the server once, within a bound, and is refused in words unless the folder is there
+ * ({@link #requireThere}); its Incus guest is made with its daemon's own start left to Hohenheim
+ * (InstanceService.createPrepared, IncusInstanceRuntime.applyServerStartPolicy) so a machine's boot does not start it
+ * first, and the mount point itself is immutable while nothing is mounted (the helper's remote-mount arm), so not even
+ * root in a privileged container writes beside the other machine's folder on this disk. A workload that runs while the
+ * other machine goes away has its reads and writes hang on its hard mount until it is back (measured on daystrom
+ * 2026-12-06, NFS and SMB 3); one whose start was refused meanwhile is started again once two watches in a row found it
+ * back ({@link #watch}). Hard, never soft: with smbd stopped 180 s a hard cifs mount held the writer and resumed it 1 s
+ * after smbd came back with its write intact, while a soft one failed the write and a listing with EHOSTDOWN after
+ * about 10 s (daystrom 2026-12-06).
+ *
+ * AIDEV-NOTE: no controller thread waits on another machine: a folder's page renders what the watch stored, with its
+ * age; a save's mount and a removal's unmount run in the background, their result stored on the folder (its page and
+ * read say it); the watch looks at every folder at once, each bounded by its own helper calls, and skips a folder whose
+ * last look still runs. A look that did not end in time is not known, never away: nothing is mounted or judged on it.
+ * AIDEV-NOTE: whose files: the other machine's. Hohenheim never changes an owner, group or mode there; NFS stores what
+ * an app writes under the numbers the app wrote it as (so an unprivileged system container, whose numbers are shifted,
+ * is refused a writing use, SharedFolders), SMB under the signed-in account (uid=, gid=, file_mode= and dir_mode= of
+ * its options choose how this server shows them).
+ *
+ * AIDEV-NOTE: Kerberos (NFS sec=krb5, krb5i, krb5p): rpc.gssd hands the NFS client the ticket in the HOST's
+ * /tmp/krb5cc_<uid> of the uid that touches a file, a guest's own cache never (measured on daystrom 2026-12-06), so a
+ * privileged container's uid 1000 writes with the ticket the helper's remote-ticket arm keeps there for the folder's
+ * number, and root (anywhere) uses the server's machine credential, which the other machine maps to nobody. The ticket
+ * is renewed by this watch's minute through that arm (fetched again once halfway through its life), not by a systemd
+ * timer on the server: one mechanism, and the folder's keytab is handed on stdin each time and never kept on the
+ * server. A renewal that fails while the ticket is still valid keeps it, so a KDC away takes the folder away only once
+ * its ticket really ends. A number of a user who logs in on the server is refused unless the folder says
+ * host_user_tickets (that user's own cache is then Hohenheim's).
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+public final class RemoteFolders {
+
+    /** The latch subject of one folder's presence: {@code shared_folder:<id>}. */
+    private static final String LATCH = "shared_folder:";
+
+    /** How many watches in a row must find a folder there before it counts as back and its waiting apps start. */
+    static final int THERE_RUNS = 2;
+
+    /** The most an account's password may be: what the helper's remote-mount arm takes, refused beyond, never cut. */
+    public static final int PASSWORD_MAX = 512;
+
+    /** The most base64 a keytab may be: the helper's {@code KERBEROS_KEYTAB_MAX}. */
+    public static final int KEYTAB_MAX = 65536;
+
+    /**
+     * How long the minute's watch waits for its looks; one still running then goes on and is skipped by the next
+     * minute until it ends, each bounded by its own helper calls (RemoteMounts.Shell).
+     */
+    private static final long WATCH_WAIT_SECONDS = 50;
+
+    /** The pool the watch's looks run on, one per folder at once. */
+    private static final JobRunnerGroup.Member WATCHERS =
+        RuntimeJobs.GROUP.member("hh-remote-folder-watch", JobRunnerGroup.StopMode.CANCEL, 8);
+
+    /** The folders whose look runs now. */
+    private static final Set<Integer> LOOKING = ConcurrentHashMap.newKeySet();
+
+    private RemoteFolders() {
+    }
+
+    /** Whether a folder on another machine is there, as its alerts' latch stores it. */
+    private enum Presence implements HostAlerts.Judged {
+
+        /** Mounted, and its machine answers. */
+        THERE,
+
+        /** Not mounted, or its machine does not answer. */
+        AWAY;
+
+        @Override
+        public @NonNull String token() {
+            return this.name().toLowerCase(Locale.ROOT);
+        }
+
+        @Override
+        public @Nullable AttentionSeverity severity() {
+            return switch (this) {
+                case THERE -> null;
+                case AWAY -> AttentionSeverity.WARNING;
+            };
+        }
+
+        /** @return the member a stored token names; a token this build does not know fails closed as away */
+        static @NonNull Presence ofToken(@NonNull String token) {
+            return THERE.token().equals(token) ? THERE : AWAY;
+        }
+    }
+
+    /** @return whether the folder lives on another machine */
+    public static boolean isRemote(@NonNull Row folder) {
+        return folder.get(SharedFolderModel.REMOTE_KIND) != null;
+    }
+
+    /** @return how the other machine gives the folder out; null for a folder on a storage area or an unknown kind */
+    public static @Nullable RemoteFolderKind kindOf(@NonNull Row folder) {
+        return RemoteFolderKinds.forToken(folder.get(SharedFolderModel.REMOTE_KIND));
+    }
+
+    /** @return the name of the folder's mount point: {@code sf<id>} */
+    public static @NonNull String nameOf(@NonNull Row folder) {
+        return "sf" + Objects.requireNonNull((Integer) folder.get(SharedFolderModel.ID), "a saved folder's id");
+    }
+
+    /** @return the folder's mount point on its server */
+    public static @NonNull String pointOf(@NonNull Row folder) {
+        return PrivilegedHelper.REMOTE_ROOT + "/" + nameOf(folder);
+    }
+
+    /** @return the other machine's folder as its kind writes it: {@code nas.example:/volume1/alia} */
+    public static @NonNull String sourceOf(@NonNull Row folder) {
+        return folder.get(SharedFolderModel.REMOTE_ADDRESS) + ":" + folder.get(SharedFolderModel.REMOTE_PATH);
+    }
+
+    /** @return the NFS security the folder is mounted with (sys unless its options name another); null for SMB */
+    public static @Nullable String securityOf(@NonNull Row folder) {
+        RemoteFolderKind kind = kindOf(folder);
+        if (kind == null || !kind.offersKerberos()) {
+            return null;
+        }
+        String options = folder.get(SharedFolderModel.REMOTE_OPTIONS);
+        String security = "sys";
+        for (String option : options == null ? new String[0] : options.split(",")) {
+            if (option.trim().startsWith("sec=")) {
+                security = option.trim().substring(4);
+            }
+        }
+        return security;
+    }
+
+    /** @return whether the folder signs in with Kerberos (sec=krb5, krb5i or krb5p): its files need a ticket */
+    public static boolean usesKerberos(@NonNull Row folder) {
+        String security = securityOf(folder);
+        return security != null && !security.equals("sys");
+    }
+
+    /**
+     * Checks a folder on another machine being made, before its save: a known kind, its machine and folder there, a
+     * version the kind offers and, for a kind that signs in, its account and password; what it has not (an area, a size
+     * limit, a group, an account for a kind that does not sign in) is cleared. The strict shape of every value is the
+     * helper's, which the mount in the same save asks.
+     *
+     * @throws Violations naming the field
+     */
+    static void checkNew(@NonNull Row row) {
+        RemoteFolderKind kind = kindOf(row);
+        if (kind == null) {
+            throw Violations.ofField(SharedFolderModel.REMOTE_KIND.getName(), row.get(SharedFolderModel.REMOTE_KIND),
+                HohenheimMicrocopy.VIOLATIONS.of("shared_folder_remote_kind_unknown"));
+        }
+        Violations missing = new Violations();
+        requireText(row, SharedFolderModel.REMOTE_ADDRESS, "shared_folder_remote_address_required", missing);
+        requireText(row, SharedFolderModel.REMOTE_PATH, "shared_folder_remote_path_required", missing);
+        if (kind.signsIn()) {
+            requireText(row, SharedFolderModel.REMOTE_ACCOUNT, "shared_folder_remote_account_required", missing);
+            requireText(row, SharedFolderModel.REMOTE_PASSWORD, "shared_folder_remote_password_required", missing);
+        } else {
+            row.set(SharedFolderModel.REMOTE_ACCOUNT, null);
+            row.set(SharedFolderModel.REMOTE_PASSWORD, null);
+        }
+        if (usesKerberos(row)) {
+            checkKerberos(row, missing);
+        } else {
+            row.set(SharedFolderModel.REMOTE_PRINCIPAL, null);
+            row.set(SharedFolderModel.REMOTE_KEYTAB, null);
+            row.set(SharedFolderModel.REMOTE_UID, null);
+        }
+        String version = row.get(SharedFolderModel.REMOTE_VERSION);
+        if (version != null && !version.isBlank() && !kind.versions().contains(version.trim())) {
+            missing.addAll(Violations.ofField(SharedFolderModel.REMOTE_VERSION.getName(), version,
+                HohenheimMicrocopy.VIOLATIONS.of("shared_folder_remote_version_unknown").withArg("version", version)
+                    .withArg("versions", String.join(", ", kind.versions()))));
+        }
+        missing.addAll(secretsRefused(row));
+        if (!missing.isEmpty()) {
+            throw missing;
+        }
+        row.set(SharedFolderModel.REMOTE_VERSION, version == null || version.isBlank() ? null : version.trim());
+        row.set(SharedFolderModel.AREA_ID, null);
+        row.set(SharedFolderModel.QUOTA_BYTES, null);
+        row.set(SharedFolderModel.GROUP_ID, null);
+        row.set(SharedFolderModel.AWAY_SINCE, null);
+    }
+
+    /**
+     * @return the refusals of a folder's password or keytab as the helper would refuse them, never cut: a password
+     *         past {@link #PASSWORD_MAX} or holding a line break, a keytab past {@link #KEYTAB_MAX}; none when fine
+     */
+    static @NonNull Violations secretsRefused(@NonNull Row row) {
+        Violations refused = new Violations();
+        String password = row.get(SharedFolderModel.REMOTE_PASSWORD);
+        if (password != null && (password.length() > PASSWORD_MAX || password.indexOf('\n') >= 0
+                || password.indexOf('\r') >= 0)) {
+            refused.addAll(Violations.ofField(SharedFolderModel.REMOTE_PASSWORD.getName(), null,
+                HohenheimMicrocopy.VIOLATIONS.of("shared_folder_remote_password_shape").withArg("max", PASSWORD_MAX)));
+        }
+        String keytab = row.get(SharedFolderModel.REMOTE_KEYTAB);
+        if (keytab != null && keytab.trim().length() > KEYTAB_MAX) {
+            refused.addAll(Violations.ofField(SharedFolderModel.REMOTE_KEYTAB.getName(), null,
+                HohenheimMicrocopy.VIOLATIONS.of("remote_keytab_too_long").withArg("max", KEYTAB_MAX)));
+        }
+        return refused;
+    }
+
+    private static void requireText(@NonNull Row row, @NonNull StringField field, @NonNull String key,
+                                    @NonNull Violations missing) {
+        String value = row.get(field);
+        if (value == null || value.isBlank()) {
+            missing.addAll(Violations.ofField(field.getName(), value, HohenheimMicrocopy.VIOLATIONS.of(key)));
+        } else if (field != SharedFolderModel.REMOTE_PASSWORD && field != SharedFolderModel.REMOTE_KEYTAB) {
+            row.set(field, value.trim());
+        }
+    }
+
+    /**
+     * A Kerberos folder's server must have its Kerberos settings; the folder its principal, keytab and a number other
+     * than root's, which no other folder of that server gives another principal (one ticket cache per number).
+     */
+    private static void checkKerberos(@NonNull Row row, @NonNull Violations missing) {
+        Row server = SharedFolders.serverOf(row);
+        if (server == null || server.get(HostModel.KERBEROS_REALM) == null) {
+            missing.addAll(Violations.ofField(SharedFolderModel.REMOTE_OPTIONS.getName(),
+                row.get(SharedFolderModel.REMOTE_OPTIONS), HohenheimMicrocopy.VIOLATIONS.of(
+                    "shared_folder_remote_kerberos_unset").withArg("server", server == null ? ""
+                    : String.valueOf((Object) server.get(HostModel.NAME)))));
+        }
+        requireText(row, SharedFolderModel.REMOTE_PRINCIPAL, "shared_folder_remote_principal_required", missing);
+        requireText(row, SharedFolderModel.REMOTE_KEYTAB, "shared_folder_remote_keytab_required", missing);
+        Integer uid = row.get(SharedFolderModel.REMOTE_UID);
+        if (uid == null || uid < 1) {
+            missing.addAll(Violations.ofField(SharedFolderModel.REMOTE_UID.getName(), uid,
+                HohenheimMicrocopy.VIOLATIONS.of("shared_folder_remote_uid_required")));
+            return;
+        }
+        String principal = row.get(SharedFolderModel.REMOTE_PRINCIPAL);
+        for (Row other : Models.get(SharedFolderModel.class).find().noCache()
+                .where(SharedFolderModel.SERVER_ID.eq(row.get(SharedFolderModel.SERVER_ID)))
+                .and(SharedFolderModel.REMOTE_UID.eq(uid)).all()) {
+            if (!Objects.equals(other.get(SharedFolderModel.ID), row.get(SharedFolderModel.ID))
+                    && !Objects.equals(other.get(SharedFolderModel.REMOTE_PRINCIPAL), principal)) {
+                missing.addAll(Violations.ofField(SharedFolderModel.REMOTE_UID.getName(), uid,
+                    HohenheimMicrocopy.VIOLATIONS.of("shared_folder_remote_uid_taken").withArg("uid", uid)
+                        .withArg("folder", String.valueOf((Object) other.get(SharedFolderModel.NAME)))
+                        .withArg("principal", String.valueOf((Object) other.get(SharedFolderModel.REMOTE_PRINCIPAL)))));
+            }
+        }
+    }
+
+    /** @return the helper's mount arguments of a folder on another machine */
+    private static @NonNull List<String> argumentsOf(@NonNull Row folder) {
+        RemoteFolderKind kind = kindOf(folder);
+        if (kind == null) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("shared_folder_remote_kind_unknown"));
+        }
+        return kind.mountArguments(String.valueOf((Object) folder.get(SharedFolderModel.REMOTE_ADDRESS)),
+            String.valueOf((Object) folder.get(SharedFolderModel.REMOTE_PATH)),
+            folder.get(SharedFolderModel.REMOTE_VERSION), folder.get(SharedFolderModel.REMOTE_OPTIONS),
+            folder.get(SharedFolderModel.REMOTE_ACCOUNT));
+    }
+
+    /** @return the password a kind that signs in hands the helper on stdin; null for one that does not */
+    private static @Nullable String passwordOf(@NonNull Row folder) {
+        RemoteFolderKind kind = kindOf(folder);
+        return kind != null && kind.signsIn() ? folder.get(SharedFolderModel.REMOTE_PASSWORD) : null;
+    }
+
+    /**
+     * Mounts the folder on its server, which does nothing while it is mounted, its ticket first for a Kerberos one.
+     *
+     * @return what is there
+     * @throws Violations in the helper's words: its machine does not answer, the mount failed, a value it refuses
+     */
+    static RemoteMounts.@NonNull Facts mount(@NonNull Row folder, @NonNull Row server) {
+        ticket(folder, server);
+        return RemoteMounts.forHost(server).mount(nameOf(folder), argumentsOf(folder), passwordOf(folder));
+    }
+
+    /**
+     * Fetches or keeps the ticket a Kerberos folder's files are written with, for its number on its server; nothing
+     * for another folder. Its helper renews it once it is halfway through its life, so the minute's watch keeps it, and
+     * keeps one still valid when no new one can be had (said in the log).
+     *
+     * @throws Violations {@code shared_folder_remote_no_ticket} in the helper's words: no valid ticket and the KDC does
+     *                    not answer, the keytab is refused, or the number is a login user's
+     */
+    static void ticket(@NonNull Row folder, @NonNull Row server) {
+        if (!usesKerberos(folder)) {
+            return;
+        }
+        String principal = String.valueOf((Object) folder.get(SharedFolderModel.REMOTE_PRINCIPAL));
+        RemoteMounts.Ticket ticket;
+        try {
+            ticket = RemoteMounts.forHost(server).ticket(nameOf(folder), Objects.requireNonNull(
+                (Integer) folder.get(SharedFolderModel.REMOTE_UID), "a Kerberos folder's number"), principal,
+                String.valueOf((Object) folder.get(SharedFolderModel.REMOTE_KEYTAB)),
+                Boolean.TRUE.equals(folder.get(SharedFolderModel.HOST_USER_TICKETS)));
+        } catch (Violations refused) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("shared_folder_remote_no_ticket")
+                .withArg("principal", principal).withArg("reason", refused.all().isEmpty()
+                    ? Microcopy.literal(String.valueOf(refused.getMessage())) : refused.all().getFirst().message()));
+        }
+        if (ticket.renewalFailed() != null) {
+            Blast.log("SHARED FOLDER: the ticket of", principal, "on", server.get(HostModel.NAME), "was not renewed and"
+                + " is kept until", ticket.ends(), "-", ticket.renewalFailed());
+        }
+    }
+
+    /** @return what the minute's watch last found at the folder, {@link RemoteMounts.Facts#UNKNOWN} before its first look */
+    public static RemoteMounts.@NonNull Facts seen(@NonNull Row folder) {
+        String seen = folder.get(SharedFolderModel.REMOTE_SEEN);
+        return seen == null ? RemoteMounts.Facts.UNKNOWN : RemoteMounts.Facts.parse(seen);
+    }
+
+    /**
+     * Mounts a folder just saved, once its save committed, in the background: what came of it is stored on the folder
+     * (what is there, or the helper's refusal), which its page and read say.
+     */
+    static void mountAfterSave(int folderId) {
+        Models.get(SharedFolderModel.class).getResolvedDatasource().afterTransactionOutcome(committed -> {
+            if (committed) {
+                HandlerSupport.inBackgroundLogged("SHARED FOLDER: the mount of folder " + folderId,
+                    () -> mountNow(folderId));
+            }
+        });
+    }
+
+    /** Mounts the folder now and stores what came of it. */
+    private static void mountNow(int folderId) {
+        Row folder = Models.get(SharedFolderModel.class).find().noCache().where(SharedFolderModel.ID.eq(folderId))
+            .first();
+        Row server = folder == null ? null : SharedFolders.serverOf(folder);
+        if (folder == null || server == null || !isRemote(folder)) {
+            return;
+        }
+        try {
+            store(folderId, mount(folder, server), null, null);
+        } catch (RuntimeException refused) {
+            store(folderId, null, HohenheimViolations.reasonOf(refused), null);
+        }
+    }
+
+    /**
+     * Stores what a look or a mount found: its facts and when (null keeps them), its refusal (null for none) and how
+     * many looks in a row found it there (null keeps it). An update of the row alone, no save: no history of it.
+     */
+    private static void store(int folderId, RemoteMounts.@Nullable Facts facts, @Nullable String refusal,
+                              @Nullable Integer runs) {
+        var update = Models.get(SharedFolderModel.class).find().where(SharedFolderModel.ID.eq(folderId))
+            .assign(SharedFolderModel.REMOTE_REFUSAL, refusal);
+        if (facts != null) {
+            update = update.assign(SharedFolderModel.REMOTE_SEEN, facts.text())
+                .assign(SharedFolderModel.REMOTE_SEEN_AT, Now.instant());
+        }
+        if (runs != null) {
+            update = update.assign(SharedFolderModel.REMOTE_THERE_RUNS, runs);
+        }
+        update.updateAll();
+    }
+
+    /**
+     * Forgets a folder whose row went: its latch now, its unmount in the background (lazily once its machine holds
+     * it); nothing on the other machine is touched, and an unmount refused is named in the log.
+     */
+    static void forget(@NonNull Row server, @NonNull String name, int folderId) {
+        HostAlerts.of(server).forget(LATCH + folderId, Alerts.about(SharedFolderModel.MODEL_ID, folderId), null);
+        HandlerSupport.inBackgroundLogged("SHARED FOLDER: the unmount of " + name + " on " + server.get(HostModel.NAME),
+            () -> RemoteMounts.forHost(server).unmount(name));
+    }
+
+    // -- a server's Kerberos ---------------------------------------------------------------------
+
+    /**
+     * Gives a server its Kerberos for NFS folders, or takes it away with a blank realm: written on the server by its
+     * helper first, then stored, so a refusal there stores nothing. A blank keytab keeps the one stored; taking it away
+     * is refused while a Kerberos folder of the server remains. Settings on the server that Hohenheim did not write are
+     * refused in the helper's words unless {@code takeOver}; a take-over stays recorded on the server's row.
+     *
+     * @return the words of what was done
+     * @throws Violations naming the field, or in the helper's words
+     */
+    public static @NonNull Microcopy setKerberos(@NonNull Row server, @Nullable String realm, @Nullable String domain,
+                                                 @Nullable String kdcs, @Nullable String keytab, boolean takeOver) {
+        String serverName = String.valueOf((Object) server.get(HostModel.NAME));
+        int serverId = server.get(HostModel.ID);
+        if (realm == null || realm.isBlank()) {
+            for (Row folder : Models.get(SharedFolderModel.class).find().noCache()
+                    .where(SharedFolderModel.SERVER_ID.eq(serverId)).and(SharedFolderModel.REMOTE_KIND.isNotNull()).all()) {
+                if (usesKerberos(folder)) {
+                    throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("server_kerberos_in_use")
+                        .withArg("server", serverName)
+                        .withArg("folder", String.valueOf((Object) folder.get(SharedFolderModel.NAME))));
+                }
+            }
+            RemoteMounts.forHost(server).kerberos(null, false);
+            storeKerberos(serverId, null, false);
+            return HohenheimMicrocopy.SERVER.of("kerberos_cleared").withArg("server", serverName);
+        }
+        String given = keytab == null || keytab.isBlank() ? server.get(HostModel.KERBEROS_KEYTAB) : keytab.trim();
+        Violations missing = new Violations();
+        if (domain == null || domain.isBlank()) {
+            missing.addAll(Violations.ofField("domain", domain,
+                HohenheimMicrocopy.VIOLATIONS.of("server_kerberos_domain_required")));
+        }
+        if (kdcs == null || kdcs.isBlank()) {
+            missing.addAll(Violations.ofField("kdcs", kdcs,
+                HohenheimMicrocopy.VIOLATIONS.of("server_kerberos_kdcs_required")));
+        }
+        if (given == null || given.isBlank()) {
+            missing.addAll(Violations.ofField("keytab", null,
+                HohenheimMicrocopy.VIOLATIONS.of("server_kerberos_keytab_required")));
+        } else if (given.length() > KEYTAB_MAX) {
+            missing.addAll(Violations.ofField("keytab", null,
+                HohenheimMicrocopy.VIOLATIONS.of("remote_keytab_too_long").withArg("max", KEYTAB_MAX)));
+        }
+        if (!missing.isEmpty()) {
+            throw missing;
+        }
+        RemoteMounts.Kerberos kerberos = new RemoteMounts.Kerberos(realm.trim(), Objects.requireNonNull(domain).trim(),
+            Objects.requireNonNull(kdcs).replaceAll("\\s+", ""), Objects.requireNonNull(given));
+        boolean takenOver = RemoteMounts.forHost(server).kerberos(kerberos,
+            takeOver || Boolean.TRUE.equals(server.get(HostModel.KERBEROS_TAKEN_OVER)));
+        storeKerberos(serverId, kerberos, takenOver);
+        return HohenheimMicrocopy.SERVER.of(takenOver ? "kerberos_taken_over" : "kerberos_set")
+            .withArg("server", serverName).withArg("realm", kerberos.realm()).withArg("domain", kerberos.domain());
+    }
+
+    /** Stores a server's Kerberos through its row's save, so its keytab is encrypted as every secret is. */
+    private static void storeKerberos(int serverId, RemoteMounts.@Nullable Kerberos kerberos, boolean takenOver) {
+        Row fresh = Objects.requireNonNull(Models.get(HostModel.class).findById(serverId), "the server");
+        fresh.set(HostModel.KERBEROS_REALM, kerberos == null ? null : kerberos.realm());
+        fresh.set(HostModel.KERBEROS_DOMAIN, kerberos == null ? null : kerberos.domain());
+        fresh.set(HostModel.KERBEROS_KDCS, kerberos == null ? null : kerberos.kdcs());
+        fresh.set(HostModel.KERBEROS_KEYTAB, kerberos == null ? null : kerberos.keytab());
+        fresh.set(HostModel.KERBEROS_TAKEN_OVER, kerberos == null ? null : takenOver);
+        Models.get(HostModel.class).save(fresh);
+    }
+
+    // -- an app that uses one --------------------------------------------------------------
+
+    /**
+     * Refuses the start of an app while a folder on another machine it mounts is not there: one the watch stored away
+     * and has not found back since is refused without asking its machine; every other is read once on its server,
+     * within RemoteMounts.Shell.READ_SECONDS. One read away is marked so (its alert, its page); one whose read did not
+     * end in time is not known, refused without being marked; one there has its Kerberos ticket kept first.
+     *
+     * @throws Violations {@code shared_folder_remote_away} naming the app, the folder and why
+     */
+    public static void requireThere(int instanceId) {
+        List<Row> folders = SharedFolders.remoteFoldersMountedBy(instanceId);
+        if (folders.isEmpty()) {
+            return;
+        }
+        Row app = Models.get(InstanceModel.class).findById(instanceId);
+        String appName = app == null ? String.valueOf(instanceId) : InstanceModel.nameOf(app);
+        for (Row folder : folders) {
+            Row server = SharedFolders.serverOf(folder);
+            if (server == null) {
+                continue;
+            }
+            String machine = String.valueOf((Object) folder.get(SharedFolderModel.REMOTE_ADDRESS));
+            Instant awaySince = folder.get(SharedFolderModel.AWAY_SINCE);
+            Integer runs = folder.get(SharedFolderModel.REMOTE_THERE_RUNS);
+            if (awaySince != null && (runs == null || runs == 0)) {
+                throw refusal(appName, folder, HohenheimMicrocopy.VIOLATIONS.of("shared_folder_remote_away_since")
+                    .withArg("machine", machine).withArg("since", awaySince));
+            }
+            RemoteMounts.Facts facts = RemoteMounts.forHost(server).read(nameOf(folder), argumentsOf(folder));
+            if (!facts.known()) {
+                throw refusal(appName, folder, HohenheimMicrocopy.VIOLATIONS.of("shared_folder_remote_unknown")
+                    .withArg("machine", machine));
+            }
+            if (!facts.there()) {
+                judge(folder, server, false);
+                throw refusal(appName, folder, HohenheimMicrocopy.VIOLATIONS.of(facts.answers()
+                    ? "shared_folder_remote_not_mounted" : "shared_folder_remote_not_answering")
+                    .withArg("machine", machine));
+            }
+            try {
+                ticket(folder, server);
+            } catch (Violations noTicket) {
+                judge(folder, server, false);
+                throw refusal(appName, folder, noTicket.all().isEmpty()
+                    ? Microcopy.literal(String.valueOf(noTicket.getMessage())) : noTicket.all().getFirst().message());
+            }
+        }
+    }
+
+    /** @return the refusal of an app's start naming the folder and why */
+    private static @NonNull Violations refusal(@NonNull String appName, @NonNull Row folder, @NonNull Microcopy why) {
+        return Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("shared_folder_remote_away")
+            .withArg("app", appName).withArg("folder", String.valueOf((Object) folder.get(SharedFolderModel.NAME)))
+            .withArg("reason", why));
+    }
+
+    // -- watching them ------------------------------------------------------------------------
+
+    /**
+     * Looks at every folder on another machine once, all at once ({@link #look} each), and waits for those looks at
+     * most {@link #WATCH_WAIT_SECONDS}; a folder whose last look still runs is skipped.
+     *
+     * @return how many folders were looked at or are still being looked at
+     */
+    public static int watch() {
+        Datasource datasource = Db.currentOrDefault();
+        List<CompletableFuture<Void>> looks = new ArrayList<>();
+        int looked = 0;
+        for (Row folder : Models.get(SharedFolderModel.class).find().noCache()
+                .where(SharedFolderModel.REMOTE_KIND.isNotNull()).all()) {
+            Row server = SharedFolders.serverOf(folder);
+            if (server == null) {
+                continue;
+            }
+            looked++;
+            int folderId = folder.get(SharedFolderModel.ID);
+            if (!LOOKING.add(folderId)) {
+                continue;
+            }
+            looks.add(WATCHERS.get().runAsync(() -> {
+                try {
+                    Db.run(datasource, () -> look(folder, server));
+                } catch (RuntimeException failed) {
+                    Blast.log("SHARED FOLDER: the look at", sourceOf(folder), "on", server.get(HostModel.NAME),
+                        "failed -", failed.getMessage());
+                } finally {
+                    LOOKING.remove(folderId);
+                }
+            }));
+        }
+        try {
+            CompletableFuture.allOf(looks.toArray(CompletableFuture[]::new)).get(WATCH_WAIT_SECONDS, TimeUnit.SECONDS);
+        } catch (TimeoutException late) {
+            Blast.log("SHARED FOLDER: a look at a folder on another machine runs past", WATCH_WAIT_SECONDS,
+                "s; it goes on, bounded by its own helper calls, and the next watch skips it until it ends");
+        } catch (ExecutionException failed) {
+            Blast.log("SHARED FOLDER: a look failed -", failed.getMessage());
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+        return looked;
+    }
+
+    /**
+     * Looks at one folder: reads it on its server; one not known is stored so and left as it was (no mount, no
+     * judgement); one not mounted while its machine answers is mounted; a Kerberos one there has its ticket kept. It is
+     * then marked away at once, or back only once {@link #THERE_RUNS} looks in a row found it there, when the apps whose
+     * start it refused meanwhile start again.
+     */
+    private static void look(@NonNull Row folder, @NonNull Row server) {
+        int folderId = folder.get(SharedFolderModel.ID);
+        RemoteMounts.Facts facts = RemoteMounts.forHost(server).read(nameOf(folder), argumentsOf(folder));
+        String refusal = folder.get(SharedFolderModel.REMOTE_REFUSAL);
+        if (!facts.known()) {
+            store(folderId, facts, refusal, null);
+            return;
+        }
+        if (!facts.mounted() && !facts.other() && facts.answers()) {
+            try {
+                facts = mount(folder, server);
+                refusal = null;
+            } catch (RuntimeException refused) {
+                refusal = HohenheimViolations.reasonOf(refused);
+                Blast.log("SHARED FOLDER:", sourceOf(folder), "answers but was not mounted on",
+                    server.get(HostModel.NAME), "-", refusal);
+            }
+        }
+        boolean there = facts.there();
+        if (there) {
+            try {
+                ticket(folder, server);
+                refusal = null;
+            } catch (Violations noTicket) {
+                there = false;
+                refusal = HohenheimViolations.reasonOf(noTicket);
+                Blast.log("SHARED FOLDER:", sourceOf(folder), "has no ticket on", server.get(HostModel.NAME), "-",
+                    refusal);
+            }
+        }
+        Integer before = folder.get(SharedFolderModel.REMOTE_THERE_RUNS);
+        int runs = there ? Math.min(THERE_RUNS, (before == null ? 0 : before) + 1) : 0;
+        store(folderId, facts, refusal, runs);
+        Instant awaySince = folder.get(SharedFolderModel.AWAY_SINCE);
+        if (!there) {
+            judge(folder, server, false);
+        } else if (runs >= THERE_RUNS) {
+            judge(folder, server, true);
+            if (awaySince != null) {
+                startWaiting(folder, server, awaySince);
+            }
+        }
+    }
+
+    /**
+     * Marks a folder there or away: {@code away_since} set when it goes (with no look in a row finding it there) and
+     * cleared when it is back (bookkeeping, no history), and its latch moved, whose won move sends the one alert.
+     */
+    private static void judge(@NonNull Row folder, @NonNull Row server, boolean there) {
+        int folderId = folder.get(SharedFolderModel.ID);
+        SharedFolderModel model = Models.get(SharedFolderModel.class);
+        if (there) {
+            model.find().where(SharedFolderModel.ID.eq(folderId)).and(SharedFolderModel.AWAY_SINCE.isNotNull())
+                .assign(SharedFolderModel.AWAY_SINCE, null).updateAll();
+        } else {
+            model.find().where(SharedFolderModel.ID.eq(folderId)).assign(SharedFolderModel.REMOTE_THERE_RUNS, 0)
+                .updateAll();
+            model.find().where(SharedFolderModel.ID.eq(folderId)).and(SharedFolderModel.AWAY_SINCE.isNull())
+                .assign(SharedFolderModel.AWAY_SINCE, Now.instant()).updateAll();
+        }
+        String name = String.valueOf((Object) folder.get(SharedFolderModel.NAME));
+        String serverName = String.valueOf((Object) server.get(HostModel.NAME));
+        String machine = String.valueOf((Object) folder.get(SharedFolderModel.REMOTE_ADDRESS));
+        HostAlerts.of(server).judge(LATCH + folderId, there ? Presence.THERE : Presence.AWAY, Presence::ofToken,
+            Alerts.about(SharedFolderModel.MODEL_ID, folderId),
+            () -> new HostAlerts.Alarm(NotificationEvents.SHARED_FOLDER_AWAY,
+                HohenheimMicrocopy.ALERT.of("shared_folder_away_subject").withArg("folder", name)
+                    .withArg("server", serverName).withArg("machine", machine),
+                HohenheimMicrocopy.ALERT.of("shared_folder_away_body").withArg("folder", name)
+                    .withArg("machine", machine)),
+            () -> new HostAlerts.Alarm(NotificationEvents.SHARED_FOLDER_BACK,
+                HohenheimMicrocopy.ALERT.of("shared_folder_back_subject").withArg("folder", name)
+                    .withArg("server", serverName).withArg("machine", machine), null));
+    }
+
+    /**
+     * Starts again each app using the folder whose start was refused while it was away: one in error since then,
+     * through the background restart every refused start shares (InstanceStatusReconciler), which decides again under
+     * the app's claim and records a new refusal as its cause.
+     */
+    private static void startWaiting(@NonNull Row folder, @NonNull Row server, @NonNull Instant awaySince) {
+        List<Integer> appIds = new ArrayList<>();
+        for (Row use : Models.get(SharedFolderUseModel.class).findOf(folder.get(SharedFolderModel.ID))) {
+            if (use.get(SharedFolderUseModel.TAKEN_AWAY_AT) == null) {
+                appIds.add(use.get(SharedFolderUseModel.INSTANCE_ID));
+            }
+        }
+        if (appIds.isEmpty()) {
+            return;
+        }
+        for (Row app : Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.in(appIds)).all()) {
+            Instant stopped = app.get(InstanceModel.STOPPAGE_AT);
+            if (!InstanceModel.STATUS_ERROR.equals(app.get(InstanceModel.STATUS)) || stopped == null
+                    || stopped.isBefore(awaySince)) {
+                continue;
+            }
+            Blast.log("SHARED FOLDER:", sourceOf(folder), "is back on", server.get(HostModel.NAME), "- starting",
+                InstanceModel.nameOf(app), "again");
+            InstanceStatusReconciler.redeployInBackground(new InstanceService(), app.get(InstanceModel.ID),
+                server.get(HostModel.ID), InstanceModel.nameOf(app), Set.of(InstanceModel.STATUS_ERROR));
+        }
+    }
+}

@@ -108,7 +108,11 @@ public enum NotificationEvents {
     /** UsageTrouble raises this ONCE when a server's processor reaches its sensor's own limit, again at its critical. */
     TOO_HOT("too_hot"),
     /** UsageTrouble raises this when a server it alerted about is below its sensor's limit again. */
-    COOLED("cooled");
+    COOLED("cooled"),
+    /** RemoteFolders raises this ONCE when a shared folder on another machine is not mounted or does not answer. */
+    SHARED_FOLDER_AWAY("shared_folder_away"),
+    /** RemoteFolders raises this when a shared folder on another machine it alerted about is there again. */
+    SHARED_FOLDER_BACK("shared_folder_back");
 
     /** Every declared event token, in declaration order; DERIVED, never hand-listed. */
     public static final List<String> ALL =

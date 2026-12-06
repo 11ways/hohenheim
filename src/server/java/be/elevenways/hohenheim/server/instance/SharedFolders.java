@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
+import be.elevenways.hohenheim.shared.RemoteFolderKind;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -101,8 +102,11 @@ public final class SharedFolders {
 
     // -- where a folder lives --------------------------------------------------------
 
-    /** @return the folder's directory on its server: {@code <area root>/shared/<name>} */
+    /** @return the folder's directory on its server: {@code <area root>/shared/<name>}, or its mount point there */
     public static @NonNull String hostPathOf(@NonNull Row folder) {
+        if (RemoteFolders.isRemote(folder)) {
+            return RemoteFolders.pointOf(folder);
+        }
         Row server = Objects.requireNonNull(serverOf(folder), "a shared folder's server");
         return pathOn(areaOf(folder, server), folder.get(SharedFolderModel.NAME));
     }
@@ -129,7 +133,7 @@ public final class SharedFolders {
     public static @NonNull List<String> onArea(@NonNull Row server, StorageAreas.@NonNull Area area) {
         List<String> names = new ArrayList<>();
         for (Row folder : Models.get(SharedFolderModel.class).findOnServer(server.get(HostModel.ID))) {
-            if (areaOf(folder, server).id() == area.id()) {
+            if (!RemoteFolders.isRemote(folder) && areaOf(folder, server).id() == area.id()) {
                 names.add(folder.get(SharedFolderModel.NAME));
             }
         }
@@ -138,8 +142,12 @@ public final class SharedFolders {
 
     // -- what the drivers ask --------------------------------------------------------------
 
-    /** One app's use of a folder as a mount: the folder's directory, where it is inside the app, and whether it writes. */
-    public record Mount(@NonNull String hostPath, @NonNull String containerPath, boolean writes, int group) {
+    /**
+     * One app's use of a folder as a mount: the folder's directory, where it is inside the app, whether it writes, and
+     * the folder's group, null for a folder on another machine, whose numbers are that machine's.
+     */
+    public record Mount(@NonNull String hostPath, @NonNull String containerPath, boolean writes,
+                        @Nullable Integer group) {
     }
 
     /**
@@ -185,9 +193,10 @@ public final class SharedFolders {
             if (server == null) {
                 continue;
             }
-            mounts.add(new Mount(pathOn(areaOf(folder, server), folder.get(SharedFolderModel.NAME)),
+            mounts.add(new Mount(RemoteFolders.isRemote(folder) ? RemoteFolders.pointOf(folder)
+                    : pathOn(areaOf(folder, server), folder.get(SharedFolderModel.NAME)),
                 use.get(SharedFolderUseModel.CONTAINER_PATH), Boolean.TRUE.equals(use.get(SharedFolderUseModel.WRITES)),
-                folder.get(SharedFolderModel.GROUP_ID)));
+                RemoteFolders.isRemote(folder) ? null : folder.get(SharedFolderModel.GROUP_ID)));
         }
         return mounts;
     }
@@ -244,7 +253,7 @@ public final class SharedFolders {
     public static @NonNull Set<Integer> writerGroupsAmong(@NonNull List<Mount> mounts) {
         Set<Integer> groups = new LinkedHashSet<>();
         for (Mount mount : mounts) {
-            if (mount.writes()) {
+            if (mount.writes() && mount.group() != null) {
                 groups.add(mount.group());
             }
         }
@@ -327,7 +336,7 @@ public final class SharedFolders {
         }
         for (Row folder : writing.isEmpty() ? List.<Row>of() : foldersOf(writing).values()) {
             Row server = serverOf(folder);
-            if (server != null) {
+            if (server != null && !RemoteFolders.isRemote(folder)) {
                 StorageAreas.Area area = areaOf(folder, server);
                 StorageAreas.operations(server, area).mapGroup(pathOn(area, folder.get(SharedFolderModel.NAME)));
             }
@@ -412,7 +421,7 @@ public final class SharedFolders {
     /** @return how much the folder holds now, null where its area cannot say */
     public static @Nullable Long usedBytes(@NonNull Row folder) {
         Row server = serverOf(folder);
-        if (server == null) {
+        if (server == null || RemoteFolders.isRemote(folder)) {
             return null;
         }
         try {
@@ -435,11 +444,19 @@ public final class SharedFolders {
         Row stored = StoredRows.of(model, row);
         if (stored != null) {
             for (Field<?, ?> fixed : List.<Field<?, ?>>of(SharedFolderModel.SERVER_ID, SharedFolderModel.NAME,
-                    SharedFolderModel.AREA_ID, SharedFolderModel.GROUP_ID)) {
+                    SharedFolderModel.AREA_ID, SharedFolderModel.GROUP_ID, SharedFolderModel.REMOTE_KIND,
+                    SharedFolderModel.REMOTE_ADDRESS, SharedFolderModel.REMOTE_PATH, SharedFolderModel.REMOTE_VERSION,
+                    SharedFolderModel.REMOTE_OPTIONS, SharedFolderModel.REMOTE_ACCOUNT,
+                    SharedFolderModel.REMOTE_PRINCIPAL, SharedFolderModel.REMOTE_UID,
+                    SharedFolderModel.HOST_USER_TICKETS)) {
                 if (row.changes(fixed, stored)) {
                     throw Violations.ofField(fixed.getName(), null,
                         HohenheimMicrocopy.VIOLATIONS.of("shared_folder_fixed"));
                 }
+            }
+            Violations secrets = RemoteFolders.secretsRefused(row);
+            if (!secrets.isEmpty()) {
+                throw secrets;
             }
             return;
         }
@@ -462,6 +479,12 @@ public final class SharedFolders {
             }
         }
         row.set(SharedFolderModel.NAME, name);
+        // A folder on another machine has no area, size limit or group of this server: its mount, run in the background
+        // once this save committed (afterFolderSave), is all of it here.
+        if (row.get(SharedFolderModel.REMOTE_KIND) != null) {
+            RemoteFolders.checkNew(row);
+            return;
+        }
         Integer areaId = row.get(SharedFolderModel.AREA_ID);
         if (areaId != null) {
             StorageAreas.Area area = StorageAreas.byId(server, areaId);
@@ -523,6 +546,12 @@ public final class SharedFolders {
             return;
         }
         Row server = Objects.requireNonNull(serverOf(row), "a shared folder's server");
+        if (RemoteFolders.isRemote(row)) {
+            // Mounted after every save that committed, in the background, which does nothing while it is mounted: what
+            // came of it is stored on the folder, never waited for here (RemoteFolders).
+            RemoteFolders.mountAfterSave(row.get(SharedFolderModel.ID));
+            return;
+        }
         StorageAreas.Area area = areaOf(row, server);
         VolumeOperations operations = StorageAreas.operations(server, area);
         String path = pathOn(area, row.get(SharedFolderModel.NAME));
@@ -548,7 +577,8 @@ public final class SharedFolders {
         Map<Integer, List<Row>> byServer = new LinkedHashMap<>();
         for (Row folder : model.find().noCache().all()) {
             Integer serverId = folder.get(SharedFolderModel.SERVER_ID);
-            if (serverId != null) {
+            // A folder of another machine holds no number of the ledger.
+            if (serverId != null && !RemoteFolders.isRemote(folder)) {
                 byServer.computeIfAbsent(serverId, id -> new ArrayList<>()).add(folder);
             }
         }
@@ -640,17 +670,19 @@ public final class SharedFolders {
             }
             Row server = serverOf(row);
             if (server != null) {
-                StorageAreas.Area area = areaOf(row, server);
-                doomed.add(new Gone(server, area, pathOn(area, row.get(SharedFolderModel.NAME)),
-                    row.get(SharedFolderModel.GROUP_ID)));
+                boolean remote = RemoteFolders.isRemote(row);
+                StorageAreas.Area area = remote ? null : areaOf(row, server);
+                doomed.add(new Gone(server, area, remote ? RemoteFolders.nameOf(row)
+                    : pathOn(Objects.requireNonNull(area), row.get(SharedFolderModel.NAME)),
+                    row.get(SharedFolderModel.GROUP_ID), id));
             }
         });
         context.setAttribute(DOOMED, List.copyOf(doomed));
     }
 
-    /** One folder a removal takes, kept from before its statement to after it. */
-    private record Gone(@NonNull Row server, StorageAreas.@NonNull Area area, @NonNull String path,
-                        @NonNull Integer group) {
+    /** One folder a removal takes, kept from before its statement to after it; no area for one on another machine. */
+    private record Gone(@NonNull Row server, StorageAreas.@Nullable Area area, @NonNull String path,
+                        @Nullable Integer group, int id) {
     }
 
     /**
@@ -665,6 +697,10 @@ public final class SharedFolders {
         SharedGroupReleaseModel releases = Models.get(SharedGroupReleaseModel.class);
         for (Object each : doomed) {
             if (each instanceof Gone gone) {
+                if (gone.area() == null) {
+                    // A folder of another machine held no number of the ledger.
+                    continue;
+                }
                 Integer serverId = gone.server().get(HostModel.ID);
                 releases.find().where(SharedGroupReleaseModel.SERVER_ID.eq(serverId))
                     .where(SharedGroupReleaseModel.HOST_PATH.eq(gone.path())).delete();
@@ -680,7 +716,10 @@ public final class SharedFolders {
                 return;
             }
             for (Object each : doomed) {
-                if (each instanceof Gone gone) {
+                if (each instanceof Gone gone && gone.area() == null) {
+                    // Forgotten: its mount goes, nothing on the other machine is touched.
+                    RemoteFolders.forget(gone.server(), gone.path(), gone.id());
+                } else if (each instanceof Gone gone) {
                     try {
                         VolumeOperations operations = StorageAreas.operations(gone.server(), gone.area());
                         operations.destroy(gone.path());
@@ -746,6 +785,16 @@ public final class SharedFolders {
                 HohenheimMicrocopy.VIOLATIONS.of("shared_folder_use_reads_undone").withArg("app", appName)
                     .withArg("folder", folderName));
         }
+        // An app whose numbers are shifted on the server writes as a number the other machine does not know, where
+        // that machine stores what is written under the writer's numbers (NFS by address; measured on daystrom).
+        RemoteFolderKind remote = RemoteFolders.kindOf(folder);
+        if (remote != null && remote.storesWritersNumbers()
+                && Boolean.TRUE.equals(row.afterWrite(SharedFolderUseModel.WRITES, stored))
+                && !handler.writesAsServerNumbers(InstanceModel.settingsOf(app))) {
+            throw Violations.ofField(SharedFolderUseModel.WRITES.getName(), true,
+                HohenheimMicrocopy.VIOLATIONS.of("shared_folder_use_remote_numbers").withArg("app", appName)
+                    .withArg("folder", folderName));
+        }
         Row pair = stored != null ? stored : model.findPair(folderId, appId);
         if (pair != null && pair.get(SharedFolderUseModel.TAKEN_AWAY_AT) != null) {
             // Taken away while it ran: the app holds it until its next restart, and the row says so until then.
@@ -775,5 +824,35 @@ public final class SharedFolders {
             uses.put(use.get(SharedFolderUseModel.INSTANCE_ID), use);
         }
         return uses;
+    }
+
+    /** @return whether an app (a release: its application) uses a folder on another machine, taken away or not */
+    public static boolean usesRemote(int instanceId) {
+        List<Row> uses = Models.get(SharedFolderUseModel.class).findOfApp(ownerOf(instanceId));
+        if (uses.isEmpty()) {
+            return false;
+        }
+        for (Row folder : foldersOf(uses).values()) {
+            if (RemoteFolders.isRemote(folder)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** @return the folders on other machines a workload of the app mounts ({@link #mountsOf}), in its uses' order */
+    static @NonNull List<Row> remoteFoldersMountedBy(int instanceId) {
+        String prefix = PrivilegedHelper.REMOTE_ROOT + "/sf";
+        List<Row> folders = new ArrayList<>();
+        for (Mount mount : mountsOf(instanceId)) {
+            if (mount.group() == null && mount.hostPath().startsWith(prefix)) {
+                Row folder = Models.get(SharedFolderModel.class).findById(
+                    Integer.parseInt(mount.hostPath().substring(prefix.length())));
+                if (folder != null) {
+                    folders.add(folder);
+                }
+            }
+        }
+        return folders;
     }
 }

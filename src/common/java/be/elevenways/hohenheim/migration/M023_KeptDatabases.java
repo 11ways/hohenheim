@@ -117,6 +117,12 @@ import java.util.List;
  * anonymous volumes a remake kept rather than remove unread, and shared_folders.ledger_refusal, why the folder's
  * machine refused to enter it in its ledger with its own number; null on every stored row; down() drops both before
  * every other block.
+ * A shared folder on another machine (lane hh-sfc, wave SFC, 2026-12-06): shared_folders.remote_kind, remote_address,
+ * remote_path, remote_version, remote_options, remote_account, remote_password, remote_principal, remote_keytab,
+ * remote_uid, host_user_tickets, away_since, remote_seen, remote_seen_at, remote_there_runs and remote_refusal, and
+ * servers.kerberos_realm, kerberos_domain, kerberos_kdcs, kerberos_keytab and kerberos_taken_over, null on every
+ * stored row, and group_id nullable, as such a folder has no group of its own; down() forgets the folders on other
+ * machines, then drops those columns and makes group_id required again, before every other block.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -462,10 +468,54 @@ public final class M023_KeptDatabases extends HohenheimMigration {
             table.timestamps();
             table.unique("shared_group_releases_path", List.of("server_id", "host_path"));
         });
+        // A shared folder on another machine (lane hh-sfc, wave SFC, 2026-12-06).
+        builder.alterTable("shared_folders", table -> {
+            table.addColumn("remote_kind", ColumnType.STRING, column -> column.nullable(true).maxLength(16));
+            table.addColumn("remote_address", ColumnType.STRING, column -> column.nullable(true).maxLength(253));
+            table.addColumn("remote_path", ColumnType.STRING, column -> column.nullable(true).maxLength(1024));
+            table.addColumn("remote_version", ColumnType.STRING, column -> column.nullable(true).maxLength(8));
+            table.addColumn("remote_options", ColumnType.STRING, column -> column.nullable(true).maxLength(255));
+            table.addColumn("remote_account", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
+            table.addColumn("remote_password", ColumnType.TEXT, column -> column.nullable(true));
+            table.addColumn("remote_principal", ColumnType.STRING, column -> column.nullable(true).maxLength(255));
+            table.addColumn("remote_keytab", ColumnType.TEXT, column -> column.nullable(true));
+            table.addColumn("remote_uid", ColumnType.INTEGER, column -> column.nullable(true));
+            table.addColumn("host_user_tickets", ColumnType.BOOLEAN, column -> column.nullable(true));
+            table.addColumn("away_since", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("remote_seen", ColumnType.TEXT, column -> column.nullable(true));
+            table.addColumn("remote_seen_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("remote_there_runs", ColumnType.INTEGER, column -> column.nullable(true));
+            table.addColumn("remote_refusal", ColumnType.TEXT, column -> column.nullable(true));
+            table.changeColumn("group_id", ColumnType.INTEGER, column -> column.nullable(true));
+        });
+        builder.alterTable("servers", table -> {
+            table.addColumn("kerberos_realm", ColumnType.STRING, column -> column.nullable(true).maxLength(253));
+            table.addColumn("kerberos_domain", ColumnType.STRING, column -> column.nullable(true).maxLength(253));
+            table.addColumn("kerberos_kdcs", ColumnType.STRING, column -> column.nullable(true).maxLength(1024));
+            table.addColumn("kerberos_keytab", ColumnType.TEXT, column -> column.nullable(true));
+            table.addColumn("kerberos_taken_over", ColumnType.BOOLEAN, column -> column.nullable(true));
+        });
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // A shared folder on another machine (lane hh-sfc, wave SFC, 2026-12-06): those folders are forgotten first.
+        builder.data("forget the shared folders on other machines", "1", M023_KeptDatabases::forgetRemoteFolders);
+        builder.alterTable("shared_folders", table -> {
+            table.changeColumn("group_id", ColumnType.INTEGER, column -> column.nullable(false));
+            for (String added : List.of("remote_kind", "remote_address", "remote_path", "remote_version",
+                    "remote_options", "remote_account", "remote_password", "remote_principal", "remote_keytab",
+                    "remote_uid", "host_user_tickets", "away_since", "remote_seen", "remote_seen_at",
+                    "remote_there_runs", "remote_refusal")) {
+                table.dropColumn(added);
+            }
+        });
+        builder.alterTable("servers", table -> {
+            for (String added : List.of("kerberos_realm", "kerberos_domain", "kerberos_kdcs", "kerberos_keytab",
+                    "kerberos_taken_over")) {
+                table.dropColumn(added);
+            }
+        });
         // The group numbers this installation's removed shared folders held, until given back (wave SF2f).
         builder.dropTable("shared_group_releases");
         // Kept image volumes are data everywhere (lane hh-sf2b, wave SF2e, 2026-12-06).
@@ -618,6 +668,15 @@ public final class M023_KeptDatabases extends HohenheimMigration {
                     }
                 }
             }
+        });
+    }
+
+    /** Deletes every shared folder on another machine, which a schema without them cannot hold: down() only. */
+    static void forgetRemoteFolders(@NonNull Datasource datasource) {
+        Db.run(datasource, () -> {
+            IntegerField id = IntegerField.builder().name("id").build();
+            StringField kind = StringField.builder().name("remote_kind").build();
+            new FrozenModel("shared_folders", id, kind).find().where(kind.isNotNull()).delete();
         });
     }
 
