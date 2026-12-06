@@ -53,6 +53,7 @@ import be.elevenways.zenit.cms.common.resource.ListChrome;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.cms.common.resource.RecordLead;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
+import be.elevenways.zenit.cms.common.resource.RecordTab;
 import be.elevenways.zenit.cms.common.resource.RelatedPage;
 import be.elevenways.zenit.cms.common.resource.ResourceFieldBinding;
 import be.elevenways.zenit.cms.common.resource.ResourceForm;
@@ -296,12 +297,21 @@ public final class HostParts {
                     HohenheimMicrocopy.SERVER.of("delete_confirm")))
                 .forRow((host, request) -> deleteBody(host)))
             .actions(actions)
-            .tabs(ResourceTabs.<Row>of(List.of(RecordOverview.<Row>fields(RecordOverview.SLUG,
-                HohenheimMicrocopy.SERVER.of("overview"))
-                    .withoutFields().widgets(HostOverviewState::widgets), new HostMediaTab(),
-                new ServerScreenActions.Tab(), NetworkParts.tab()))
-                .withHistory().historyInStrip().withContributions())
+            .tabs(ResourceTabs.<Row>of(tabs()).withHistory().historyInStrip().withContributions())
             .relatedPages(RelatedPage.toPeer(HohenheimSlugs.RECONCILE_FINDINGS)).build();
+    }
+
+    /**
+     * @return the server's tabs; Networks only where its resource is registered, so a server without the role boots
+     */
+    private static @NonNull List<RecordTab<Row>> tabs() {
+        List<RecordTab<Row>> tabs = new ArrayList<>(List.of(RecordOverview.<Row>fields(RecordOverview.SLUG,
+                HohenheimMicrocopy.SERVER.of("overview")).withoutFields().widgets(HostOverviewState::widgets),
+            new HostMediaTab(), new ServerScreenActions.Tab()));
+        if (NetworkParts.registered()) {
+            tabs.add(NetworkParts.tab());
+        }
+        return tabs;
     }
 
     static boolean local(@Nullable Object record) {

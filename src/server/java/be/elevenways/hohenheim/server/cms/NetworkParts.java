@@ -8,6 +8,8 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.NetworkMemberModel;
 import be.elevenways.hohenheim.model.NetworkModel;
 import be.elevenways.hohenheim.network.NetworkWayOut;
+import be.elevenways.hohenheim.server.HohenheimRoles;
+import be.elevenways.hohenheim.server.HohenheimRoles.Role;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.cms.common.resource.CellMapper;
@@ -231,6 +233,14 @@ public final class NetworkParts {
             .writes(ResourceMutations.rows().create().update().delete().build())
             .tabs(ResourceTabs.<Row>of(List.<RecordTab<Row>>of(new NetworkPage())).withHistory().withContributions())
             .build();
+    }
+
+    /** The role whose panel holds the networks and the apps on them (HohenheimPanel registers both under it). */
+    static final Role ROLE = Role.INSTANCES;
+
+    /** @return whether this server registers the networks' resources, so a page may list them */
+    static boolean registered() {
+        return HohenheimRoles.anyEnabled(ROLE);
     }
 
     /** The Networks section of a server, in its tabs beside its facts: the networks it holds. Only Incus holds one. */
