@@ -78,6 +78,26 @@ public interface InstanceRuntime {
     }
 
     /**
+     * Whether a saved change of published ports reaches a RUNNING workload in place, through
+     * {@link #updatePublications}; false means only a workload made anew publishes them (Docker's port bindings are
+     * stamped at create).
+     */
+    default boolean updatesPublicationsInPlace() {
+        return false;
+    }
+
+    /**
+     * Publish exactly {@code spec}'s publications, their host ports claimed, from its running workload without
+     * restarting it.
+     *
+     * @throws IOException when the daemon refuses, or this driver has no such path
+     */
+    default void updatePublications(@NonNull InstanceSpec spec) throws IOException {
+        throw new IOException("This driver cannot change the published ports of '" + spec.handle()
+            + "' while it runs; a workload made anew publishes them.");
+    }
+
+    /**
      * Whether the stopped workload was stopped by its server going down while it ran, and its daemon leaves its start
      * to Hohenheim ({@link #applyServerStartPolicy}); false when the daemon cannot be asked.
      *

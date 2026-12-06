@@ -8736,10 +8736,10 @@
     "text": "Poort {$name} publiceert op {$address}, dat noch de hele host noch loopback is",
     "scope": "violations"
   },
-  "vm_port_loopback": {
-    "text": "Poort {$name} publiceert alleen op loopback, maar een virtuele machine publiceert haar poorten op elk adres van haar host",
-    "scope": "violations"
-  },
+  "guest_port_loopback": [
+    {"scope": "violations", "text": "Poort {$name} publiceert alleen op loopback, maar een systeemcontainer publiceert zijn poorten op elk adres van zijn host"},
+    {"scope": "violations", "workload": "virtual_machine", "text": "Poort {$name} publiceert alleen op loopback, maar een virtuele machine publiceert haar poorten op elk adres van haar host"}
+  ],
   "vm_lan_ports": {
     "text": "Een machine op het lokale netwerk is bereikbaar op haar eigen adres en publiceert dus geen poorten via haar host. Verwijder de gepubliceerde poorten, of houd haar verborgen achter de host.",
     "scope": "violations"
@@ -13215,6 +13215,10 @@
     "text": "Een nieuw maximaal geheugen, een nieuwe swap of een nieuwe CPU-limiet geldt zodra u opslaat. Op een Docker-host herstart de app en is die even niet bereikbaar; op een Incus-host verandert ze ter plaatse. Een nieuw gereserveerd geheugen verandert meteen wat de host boekt en herstart niets; een draaiende app op een Docker-host krijgt het bij haar volgende deploy of herstart.",
     "scope": "form_section"
   },
+  "ports_description": [
+    {"scope": "form_section", "text": "Gewijzigde gepubliceerde poorten gelden zodra u opslaat: een draaiende app op een Docker-host herstart en is even niet bereikbaar; een draaiende systeemcontainer neemt ze ter plaatse over en blijft draaien."},
+    {"scope": "form_section", "workload": "virtual_machine", "text": "Gewijzigde gepubliceerde poorten gelden zodra u opslaat: een draaiende virtuele machine herstart en is even niet bereikbaar."}
+  ],
   "deployment": {
     "text": "Uitrollen",
     "scope": "form_section"
@@ -19969,7 +19973,7 @@
   "published_ports": [
     {"scope": "hohenheim_field", "text": "Gepubliceerde poorten"},
     {"scope": "help", "text": "Poorten gepubliceerd op elk adres van de host, per naam: game, query, rcon of voice, dan [hostpoort:]containerpoort/protocol, zoals 25565/tcp. Een lege hostpoort wordt gekozen bij het starten."},
-    {"scope": "help", "workload": "virtual_machine", "text": "Poorten gepubliceerd op elk adres van de host, per naam: game, query, rcon of voice, dan [hostpoort:]poort in de virtuele machine/protocol, zoals 25565/tcp. Een lege hostpoort wordt gekozen bij het starten."}
+    {"scope": "help", "workload": "virtual_machine", "text": "Poorten gepubliceerd op elk adres van de host, per naam: game, query, rcon of voice, dan [hostpoort:]poort in de virtuele machine/protocol, zoals 25565/tcp. Een lege hostpoort wordt gekozen bij het starten. Een gewijzigde poort opslaan herstart een draaiende machine."}
   ],
   "srv_service": [
     {"scope": "hohenheim_field", "text": "SRV-dienst"},

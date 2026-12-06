@@ -265,7 +265,8 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
 
     /**
      * The settings other waves added to the template forms' kinds, by variant: guest options, pools, imports, the
-     * start order (start_order, start_wait_seconds), a container's swap limit, a machine's TPM and its guest drivers.
+     * start order (start_order, start_wait_seconds), a container's swap limit, a machine's TPM and its guest drivers,
+     * and a system container's published ports.
      */
     private static final Map<String, List<String>> KIND_SETTINGS = Map.of(
         "hohenheim:application", List.of("start_order at=31" + NUMBER, "start_wait_seconds at=32" + DURATION),
@@ -280,7 +281,13 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
                 + " binding=",
             "storage_pool at=12 kind=zenitforms:control/string input=text required=false readonly=false options="
                 + " binding=",
-            "swap_limit_mb at=13" + NUMBER, "start_order at=14" + NUMBER, "start_wait_seconds at=15" + DURATION),
+            "swap_limit_mb at=13" + NUMBER, "start_order at=14" + NUMBER, "start_wait_seconds at=15" + DURATION,
+            "published_ports at=16 kind=zenitforms:form/key-value input=text required=false readonly=false options="
+                + " binding=",
+            "srv_service at=17 kind=zenitforms:control/string input=text required=false readonly=false options="
+                + " binding=",
+            "game_package at=18 kind=zenitforms:control/text input=multiline required=false readonly=false options="
+                + " binding="),
         "hohenheim:vm", List.of(
             "mac_address at=14 kind=zenitforms:control/string input=text required=false readonly=false options="
                 + " binding=",

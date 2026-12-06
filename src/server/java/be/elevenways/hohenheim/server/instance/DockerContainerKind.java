@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.instance.ConsoleKind;
 import be.elevenways.hohenheim.instance.DeviceHolder;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.instance.StartOrder;
+import be.elevenways.hohenheim.instance.WorkloadIsolation;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.ContainerSettings;
@@ -38,6 +39,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -178,6 +180,7 @@ public final class DockerContainerKind implements InstanceKindHandler {
     // AIDEV-NOTE: after the fields -- Schema.addSection validates membership eagerly.
     static {
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.PORTS,
+            HohenheimFormSections.portsNote(WorkloadIsolation.SHARED_KERNEL),
             List.of(PORT_PROTOCOL.getName(), PORT_EXPOSURE.getName(), HOST_PORT.getName(), PUBLISHED_PORTS.getName(),
                 SRV_SERVICE.getName())));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.LIMITS,
@@ -250,6 +253,19 @@ public final class DockerContainerKind implements InstanceKindHandler {
     public @NonNull List<String> portSettings() {
         return List.of(CONTAINER_PORT.getName(), PORT_PROTOCOL.getName(), PORT_EXPOSURE.getName(), HOST_PORT.getName(),
             PUBLISHED_PORTS.getName());
+    }
+
+    /** Its named published ports and its one container port's publication, which a running app takes when saved. */
+    @Override
+    public @Nullable Object publishedPorts(@NonNull Map<String, Object> settings) {
+        Object single;
+        try {
+            single = publicationOf(settings);
+        } catch (Violations halfDeclared) {
+            single = List.of(String.valueOf(settings.get(PORT_PROTOCOL.getName())),
+                String.valueOf(settings.get(PORT_EXPOSURE.getName())), String.valueOf(settings.get(HOST_PORT.getName())));
+        }
+        return Arrays.asList(InstanceKindHandler.super.publishedPorts(settings), single);
     }
 
     @Override

@@ -99,6 +99,13 @@ public class PortAllocationModel extends Model {
     public static final StringField ALLOCATION_MODE = SCHEMA.addField(
         StringField.builder().name("allocation_mode").build());
 
+    /**
+     * The name of the published port in its owner's settings this claim is for, so a redeploy gives each port back its
+     * own number; null for a claim no named port made, which is matched by its shape.
+     */
+    public static final StringField PORT_NAME = SCHEMA.addField(
+        StringField.builder().name("port_name").build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(
         DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(

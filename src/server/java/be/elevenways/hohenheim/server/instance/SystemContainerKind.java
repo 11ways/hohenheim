@@ -11,6 +11,10 @@ import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.app.PutOnlineGroup;
+import be.elevenways.hohenheim.app.PutOnlineReach;
+import be.elevenways.hohenheim.instance.WorkloadIsolation;
+import be.elevenways.hohenheim.ports.PublishedPort;
+import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.HohenheimFormSections;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
@@ -32,6 +36,7 @@ import be.elevenways.zenit.common.orm.field.EnumField;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.field.StringMapField;
+import be.elevenways.zenit.common.orm.field.TextField;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.model.Schema;
 import be.elevenways.zenit.common.security.AccessContext;
@@ -162,6 +167,28 @@ public final class SystemContainerKind implements InstanceKindHandler {
     /** The wait after it came up before the next app starts ({@link StartOrder}). */
     public static final IntegerField START_WAIT = SETTINGS_SCHEMA.addField(StartOrder.waitField());
 
+    /** What contains it: the host's own kernel, the fact {@link #isolation()} answers and its ports' help words. */
+    private static final WorkloadIsolation ISOLATION = WorkloadIsolation.SHARED_KERNEL;
+
+    /**
+     * The ports it publishes on every address of its host, by name, exactly as a VM's ({@link VmKind#PUBLISHED_PORTS}):
+     * each a NAT proxy of the host forwarding to its eth0, pinned to a static address of the bridge for it.
+     *
+     * AIDEV-NOTE: measured on daystrom 2026-12-06 (Incus 7.3, an alpine/3.22 container): a NAT proxy writes one nft
+     * dnat rule for a port and ONE range rule for a run kept on its numbers (per-port rules only for a run moved to
+     * other numbers, which PublishedPort refuses), reached from another machine, and its rules go with the device or
+     * the container. A NAT proxy listening on 127.0.0.1 is accepted but forwards nothing (route_localnet is 0), so a
+     * loopback-only port is refused as for a VM. Pinning eth0 and adding or removing proxies on a RUNNING container
+     * is taken at once in one definition write, its processes untouched (IncusInstanceRuntime#updatePublications).
+     */
+    public static final StringMapField PUBLISHED_PORTS = SETTINGS_SCHEMA.addField(
+        InstanceKindFields.publishedPorts(ISOLATION));
+
+    public static final StringField SRV_SERVICE = SETTINGS_SCHEMA.addField(InstanceKindFields.srvService());
+
+    /** The guest's own game package ({@link GamePackages}), asked on its published ports. */
+    public static final TextField GAME_PACKAGE = SETTINGS_SCHEMA.addField(GamePackages.field());
+
     // A pet box is decided by its image, where that image comes from, what it carries and
     // whether it is privileged; the four ceilings all have "unset means unbounded" and
     // fold under one header. AIDEV-NOTE: after the fields -- membership is validated eagerly.
@@ -172,6 +199,9 @@ public final class SystemContainerKind implements InstanceKindHandler {
                 CPU_LIMIT.getName(), ROOT_DISK_GB.getName(), NETWORK_LIMIT_MBIT.getName())));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.NETWORK,
             IncusSpecs.NIC_SETTINGS));
+        SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.PORTS,
+            HohenheimFormSections.portsNote(ISOLATION),
+            List.of(PUBLISHED_PORTS.getName(), SRV_SERVICE.getName(), GAME_PACKAGE.getName())));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.serverStart());
     }
 
@@ -189,6 +219,27 @@ public final class SystemContainerKind implements InstanceKindHandler {
     public Icon getIcon() { return Icon.of("cubes"); }
 
     @Override public PutOnlineGroup putOnlineGroup() { return PutOnlineGroup.MACHINE; }
+
+    /** A system container that publishes ports is a service reached on them; any other is a machine. */
+    @Override
+    public @NonNull PutOnlineReach reachOf(@NonNull Map<String, Object> settings) {
+        return PublishedPort.declaredIn(settings) ? PutOnlineReach.PORTS : PutOnlineReach.NONE;
+    }
+
+    /** Put online as a machine, or as a service reached on the ports it publishes, as a VM is. */
+    @Override
+    public @NonNull List<PutOnlineReach> putOnlineReaches() {
+        return List.of(PutOnlineReach.NONE, PutOnlineReach.PORTS);
+    }
+
+    /** The published ports, and the network mode that decides whether ports publish at all. */
+    @Override
+    public @NonNull List<String> portSettings() {
+        return List.of(PUBLISHED_PORTS.getName(), NETWORK_MODE.getName());
+    }
+
+    @Override
+    public @NonNull WorkloadIsolation isolation() { return ISOLATION; }
 
     /** A whole Linux system from its image ("Linux system, images:debian/12"), LXC beside it. */
     @Override
@@ -242,13 +293,14 @@ public final class SystemContainerKind implements InstanceKindHandler {
     @Override
     public @NonNull InstanceSpec specFor(int instanceId, @NonNull Map<String, Object> settings) {
         boolean privileged = RawValues.isOn(settings, PRIVILEGED_FLAG);
-        // No command override (a system container boots its init), and no port publication yet (proxy devices are a
-        // later mechanism); its folders ride the spec's binds, its rootfs is its own disk.
+        // No command override (a system container boots its init); its ports are NAT proxies as a VM's are, its
+        // folders ride the spec's binds, its rootfs is its own disk.
         return IncusSpecs.spec(instanceId, settings, defaultFootprintMb(settings),
                 privileged ? PRIVILEGED : UNPRIVILEGED)
             .env(EnvVars.toMap(settings.get(InstanceKindFields.ENVIRONMENT_VARIABLES)))
             .binds(InstanceVolumes.declaredMounts(instanceId))
             .nesting(RawValues.isOn(settings, NESTING))
+            .publications(VmKind.publicationsOf(settings, ISOLATION))
             .build();
     }
 

@@ -235,6 +235,7 @@ public final class VmKind implements InstanceKindHandler {
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.NETWORK,
             IncusSpecs.NIC_SETTINGS));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.PORTS,
+            HohenheimFormSections.portsNote(ISOLATION),
             List.of(PUBLISHED_PORTS.getName(), SRV_SERVICE.getName(), GAME_PACKAGE.getName())));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.serverStart());
     }
@@ -347,7 +348,7 @@ public final class VmKind implements InstanceKindHandler {
             .legacyBios(RawValues.isOn(settings, LEGACY_BIOS))
             .tpm(RawValues.isOn(settings, TPM))
             .guestDrivers(GuestDrivers.of(settings))
-            .publications(publicationsOf(settings))
+            .publications(publicationsOf(settings, ISOLATION))
             .binds(InstanceVolumes.declaredMounts(instanceId))
             .build();
     }
@@ -410,17 +411,22 @@ public final class VmKind implements InstanceKindHandler {
     }
 
     /**
+     * The publications of an Incus guest, a VM's or a system container's: their ports are NAT proxies on every host
+     * address, so one on loopback alone is refused in the guest's own words.
+     *
+     * @param isolation what contains the guest, whose token words the refusal
      * @return every published port as a public publication
-     * @throws Violations naming a port declared on loopback, a VM's ports being NAT proxies on every host address, or
-     *                    any port of a guest whose network mode publishes none
+     * @throws Violations naming a port declared on loopback, or any port of a guest whose network mode publishes none
      */
-    static @NonNull List<PortPublication> publicationsOf(@NonNull Map<String, Object> settings) {
+    static @NonNull List<PortPublication> publicationsOf(@NonNull Map<String, Object> settings,
+                                                         @NonNull WorkloadIsolation isolation) {
         InstanceDeclarations.requirePortsTheModePublishes(settings);
         List<PortPublication> publications = new ArrayList<>();
         for (PublishedPort port : PublishedPort.of(settings)) {
             if (port.loopback()) {
                 throw Violations.ofField("settings." + PublishedPort.FIELD, port.spec(),
-                    HohenheimMicrocopy.VIOLATIONS.of("vm_port_loopback").withArg("name", port.name()));
+                    HohenheimMicrocopy.VIOLATIONS.of("guest_port_loopback").withFilter("workload", isolation.token())
+                        .withArg("name", port.name()));
             }
             publications.add(PortPublication.of(port));
         }

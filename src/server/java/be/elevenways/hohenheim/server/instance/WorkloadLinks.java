@@ -19,6 +19,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -298,7 +299,7 @@ public final class WorkloadLinks {
             return false;
         }
         Set<Integer> preallocated = new LinkedHashSet<>();
-        Set<Integer> recorded = new LinkedHashSet<>();
+        Map<Integer, String> recorded = new LinkedHashMap<>();
         for (Row claim : PortLedger.claimsOf(InstanceModel.MODEL_ID, instanceId)) {
             Integer port = claim.get(PortAllocationModel.PORT);
             if (port == null) {
@@ -307,20 +308,20 @@ public final class WorkloadLinks {
             if (PortLedger.isPreallocated(claim)) {
                 preallocated.add(port);
             } else if (!PortLedger.isReleasing(claim)) {
-                recorded.add(port);
+                recorded.put(port, claim.get(PortAllocationModel.PORT_NAME));
             }
         }
-        Set<Integer> published = new LinkedHashSet<>();
+        // A port still published keeps the name of the port its claim was recorded for; a moved one has none.
+        Map<Integer, String> published = new LinkedHashMap<>();
         for (InstanceStatus.PublishedPort port : status.publishedPorts()) {
             if (!preallocated.contains(port.hostPort())) {
-                published.add(port.hostPort());
+                published.put(port.hostPort(), recorded.get(port.hostPort()));
             }
         }
-        if (published.isEmpty() || published.equals(recorded)) {
+        if (published.isEmpty() || published.keySet().equals(recorded.keySet())) {
             return false;
         }
-        PortLedger.recordObservedAll(serverId, "127.0.0.1", new ArrayList<>(published), "tcp",
-            InstanceModel.MODEL_ID, instanceId, null);
+        PortLedger.recordObservedNamed(serverId, "127.0.0.1", published, "tcp", InstanceModel.MODEL_ID, instanceId);
         return true;
     }
 }

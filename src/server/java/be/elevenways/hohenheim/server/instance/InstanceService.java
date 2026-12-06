@@ -668,7 +668,7 @@ public final class InstanceService {
             // Every record-after publication's observed port is recorded in ONE call: the
             // ledger supersedes whatever observed claims the owner held that are not in
             // the set, so a call per publication kept only the last one.
-            List<Integer> observedPorts = new ArrayList<>();
+            Map<Integer, String> observedPorts = new LinkedHashMap<>();
             for (var publication : spec.publications()) {
                 if (publication.requiresPreallocation()) {
                     // A pre-allocated claim already exists (written before create);
@@ -681,12 +681,12 @@ public final class InstanceService {
                         ? null : status.publishedPorts().get(0))
                     : status.publishedFor(publication.containerPort(), publication.protocol());
                 if (observed != null) {
-                    observedPorts.add(observed.hostPort());
+                    observedPorts.put(observed.hostPort(), publication.name());
                 }
             }
             if (!observedPorts.isEmpty()) {
-                PortLedger.recordObservedAll(resolved.serverId(), BIND_ADDRESS, observedPorts,
-                    "tcp", InstanceModel.MODEL_ID, instanceId, null);
+                PortLedger.recordObservedNamed(resolved.serverId(), BIND_ADDRESS, observedPorts,
+                    "tcp", InstanceModel.MODEL_ID, instanceId);
             }
             if (watch != null) {
                 InstanceConsoles.arm(watch, instanceId);
@@ -1856,6 +1856,48 @@ public final class InstanceService {
             } catch (IOException refused) {
                 throw DeployFailure.refusal(resolved.row(), refused);
             }
+            return null;
+        });
+    }
+
+    /**
+     * Bring a live workload's saved published ports, and its ceilings with them, to its daemon: in place where its
+     * runtime updates both so, its new ports claimed first and the daemon's publication verified after, nothing
+     * restarting; else by a deploy that makes it anew. Ports no longer declared have their claims parked.
+     *
+     * AIDEV-NOTE: both facts are asked because the in-place lane writes the ceilings too: a runtime taking ports in
+     * place but not ceilings would lose a ceiling saved beside a port.
+     *
+     * @throws Violations the claim's refusal, the deploy's, or the daemon's refusal of the in-place update in its words
+     */
+    public void applyPublications(int instanceId) {
+        if (MoveWork.waitsOut(liveRow(instanceId), DeployTrigger.SYSTEM)) {
+            return;
+        }
+        operation(instanceId, () -> {
+            Resolved resolved = resolve(instanceId);
+            if (!InstanceResize.isLive(resolved.row().get(InstanceModel.STATUS))) {
+                return null;
+            }
+            if (!resolved.runtime().updatesPublicationsInPlace() || !resolved.runtime().updatesCeilingsInPlace()) {
+                deploy(instanceId, DeployTrigger.SYSTEM);
+                return null;
+            }
+            HohenheimAccess.requireOperationCapability(instanceId, HohenheimCapabilities.POWER);
+            InstanceSpec spec = PortPublications.ensureClaimed(resolved, instanceId);
+            try {
+                resolved.runtime().updatePublications(spec);
+                resolved.runtime().updateCeilings(spec);
+                PortPublications.verifyPublished(resolved, spec, resolved.runtime().status(spec.handle()));
+            } catch (PortPublications.PublicationMismatch stopped) {
+                // The verification stopped the workload: settled as a failed deploy, its claims released.
+                throw failedDeploy(resolved, instanceId, stopped);
+            } catch (IOException refused) {
+                // The daemon kept the definition it had, so the workload runs on as it was.
+                throw DeployFailure.refusal(resolved.row(), refused);
+            }
+            // A game address rides the game port's host port, which this may have moved.
+            GameDomains.afterInstanceDeploy(instanceId);
             return null;
         });
     }

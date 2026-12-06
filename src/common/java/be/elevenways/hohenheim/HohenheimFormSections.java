@@ -3,6 +3,7 @@ package be.elevenways.hohenheim;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.edit.FormSection;
 import be.elevenways.hohenheim.instance.StartOrder;
+import be.elevenways.hohenheim.instance.WorkloadIsolation;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.util.ArrayList;
@@ -122,6 +123,14 @@ public final class HohenheimFormSections {
     /** @return the line under a limits section saying what saving a new memory or CPU limit does to a running app */
     public static @NonNull Microcopy limitsNote() {
         return HohenheimMicrocopy.FORM_SECTION.of("limits_description");
+    }
+
+    /**
+     * @return the line under a Ports section saying what saving changed published ports does to a running workload of
+     *         this isolation, worded for it as its ports help is
+     */
+    public static @NonNull Microcopy portsNote(@NonNull WorkloadIsolation isolation) {
+        return HohenheimMicrocopy.FORM_SECTION.of("ports_description").withFilter("workload", isolation.token());
     }
 
     /** @return the folded section of an app's start order and wait, saying they apply the next time its server starts */

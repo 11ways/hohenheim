@@ -403,7 +403,7 @@ table migration:be.elevenways.hohenheim@2026_12_04_000003
   op add_column:instances:restore_settled|string|null=true|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null
   op add_column:instances:restore_way_back|string|null=true|uniq=false|pk=false|auto=false|def=none|len=1024|prec=null,null
 table migration:be.elevenways.hohenheim@2026_12_04_000004
-  checksum bcecdc6fcd1ac5d5f0e8dfebfee3b109738361dd5d65c254a1f682d118adbae9
+  checksum c261a3ccde285b18ba9d6ef6ac51fc58af972a8d047b59e5a044ed7ce0ad0b53
   class be.elevenways.hohenheim.migration.M023_KeptDatabases
   name kept_databases
   op add_column:disk_pool_parts:array_uuid|string|null=true|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null
@@ -429,6 +429,7 @@ table migration:be.elevenways.hohenheim@2026_12_04_000004
   op add_column:linked_servers:vpn_dns|string|null=true|uniq=false|pk=false|auto=false|def=none|len=100|prec=null,null
   op add_column:managed_databases:deleted_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:port_allocations:last_port|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:port_allocations:port_name|string|null=true|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null
   op add_column:server_drives:pool_allowed|boolean|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:server_drives:pool_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:server_drives:pool_role|string|null=true|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null

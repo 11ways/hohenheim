@@ -37,6 +37,8 @@ import be.elevenways.hohenheim.server.instance.InstanceFigures;
 import be.elevenways.hohenheim.server.instance.InstanceMigrations;
 import be.elevenways.hohenheim.server.instance.InstanceOperationHandlers;
 import be.elevenways.hohenheim.server.instance.InstanceConsoles;
+import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
+import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.PublishedPortProbe;
 import be.elevenways.hohenheim.test.ApiSupport;
@@ -126,6 +128,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestReporter;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
 import java.net.InetAddress;
@@ -3184,23 +3188,29 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
     }
 
     /**
-     * A virtual machine goes online as a service on its own ports, a first-class choice beside the machine card: its
-     * wizard asks Where, Options and the shared Ports step; one run creates it, claims its game port, realizes it as
-     * a NAT proxy device of the Incus daemon and gives it its game address; its Overview says where players connect.
+     * A machine of Incus, a virtual machine or a system container, goes online as a service on its own ports, a
+     * first-class choice beside its machine card: its wizard asks Where, Options and the shared Ports step; one run
+     * creates it, claims its game port, realizes it as a NAT proxy device of the Incus daemon and gives it its game
+     * address; its Overview says where players connect. Every word about the guest's port is its kind's own.
      */
-    @Test
-    void aVirtualMachineGoesOnlineOnItsOwnPorts() throws Exception {
+    @ParameterizedTest(name = "{0}")
+    @CsvSource({
+        "hohenheim:vm, images:alpine/3.22/cloud, vm, virtual machine",
+        "hohenheim:system_container, images:alpine/3.22, lxc, system container"})
+    void anIncusMachineGoesOnlineOnItsOwnPorts(String kind, String image, String label, String machineWords)
+            throws Exception {
         AccessContext operator = TenantConduits.operator();
-        String kind = "hohenheim:vm";
+        InstanceKindHandler handler = InstanceKinds.getHandler(kind);
+        String workload = handler.isolation().token();
 
-        // 1. The chooser offers the virtual machine a second way, on its own ports; the machine card keeps its flow.
+        // 1. The chooser offers the machine a second way, on its own ports; the machine card keeps its flow.
         String chooser = adminGet("/admin/" + HohenheimSlugs.PUT_ONLINE).body();
-        assertThat(chooser).as("step 1: a card for the virtual machine on its own ports")
+        assertThat(chooser).as("step 1: a card for the machine on its own ports")
             .contains("instance:" + kind + "@ports");
         assertThat(adminGet("/admin/" + HohenheimSlugs.PUT_ONLINE + "?choice=instance:" + kind + "@ports").headers()
                 .firstValue("location").orElse(""))
             .as("step 1: the ports card opens the machine's wizard reached on its ports")
-            .contains("workload=hohenheim%3Avm").contains("reach=ports");
+            .contains("workload=" + kind.replace(":", "%3A")).contains("reach=ports");
         assertThat(adminGet("/admin/" + HohenheimSlugs.PUT_ONLINE + "?choice=instance:" + kind).headers()
                 .firstValue("location").orElse(""))
             .as("step 1: the machine card still opens the machine wizard").doesNotContain("reach=");
@@ -3218,12 +3228,21 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             .doesNotContain("settings.published_ports").contains("name=\"settings.image\"");
         assertThat(wizard).as("step 2: the Ports step's lead never calls the guest's port a container port")
             .contains("what it is for, the port and its protocol").doesNotContain("its container port");
-        assertThat(VmKind.PUBLISHED_PORTS.getAttribute(FieldAttributes.HELP).filters().asMap().get("workload"))
-            .as("step 2: its Configuration's ports help is worded for a virtual machine")
-            .isEqualTo(WorkloadIsolation.VIRTUAL_MACHINE.token());
+        assertThat(handler.getSchema().getField(PublishedPort.FIELD).getAttribute(FieldAttributes.HELP).filters()
+                .asMap().get("workload"))
+            .as("step 2: its Configuration's ports help is worded for its kind").isEqualTo(workload);
+
+        // 2a. A port on loopback alone is refused in its kind's words: an Incus machine's ports are NAT proxies on
+        //     every address of its host.
+        Throwable loopback = catchThrowable(() -> handler.specFor(0, new LinkedHashMap<>(Map.of("image", image,
+            PublishedPort.FIELD, Map.of("game", "127.0.0.1::25565/tcp")))));
+        assertThat(loopback).as("step 2a: refused").isInstanceOf(Violations.class);
+        assertThat(MicrocopyText.say(((Violations) loopback).all().getFirst().message()))
+            .as("step 2a: in its kind's words").isEqualTo("Port game publishes on loopback only, but a "
+                + machineWords + " publishes its ports on every address of its host");
 
         try (FakeIncusSocket incus = FakeIncusSocket.start()) {
-            int vmHost = HostFixtures.admittedIncusHost(PREFIX + "vm-host");
+            int vmHost = HostFixtures.admittedIncusHost(PREFIX + label + "-host");
             Row host = Models.get(HostModel.class).findById(vmHost);
             host.set(HostModel.MODE, HostModel.MODE_LOCAL);
             host.set(HostModel.INCUS_URL, incus.url());
@@ -3231,13 +3250,13 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             Models.get(HostModel.class).save(host);
             Integer vmId = null;
             try {
-                String gameAddress = "vm." + ORIGIN;
+                String gameAddress = label + "." + ORIGIN;
                 Map<String, Object> form = new LinkedHashMap<>();
-                form.put(InstanceModel.NAME.getName(), PREFIX + "vm-service");
+                form.put(InstanceModel.NAME.getName(), PREFIX + label + "-service");
                 form.put("hostId", vmHost);
                 form.put(InstanceModel.KIND.getName(), kind);
                 form.put(InstanceModel.SETTINGS.getName(), new LinkedHashMap<>(Map.of("image",
-                    "images:alpine/3.22/cloud", PublishedPort.SRV_SERVICE, "minecraft")));
+                    image, PublishedPort.SRV_SERVICE, "minecraft")));
                 form.put(PutOnline.PORTS, List.of(portRow("game", "25565", "tcp")));
                 form.put(PutOnline.GAME_ADDRESS.getName(), gameAddress);
 
@@ -3252,8 +3271,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                     steps.subList(0, steps.indexOf(ports) + 1).stream().flatMap(step -> step.entryNames().stream())
                         .toList(), ports);
                 assertThat(summary.getLast().value().filters().asMap().get("workload"))
-                    .as("step 2b: the game row is worded for a virtual machine")
-                    .isEqualTo(WorkloadIsolation.VIRTUAL_MACHINE.token());
+                    .as("step 2b: the game row is worded for its kind").isEqualTo(workload);
 
                 // 3. One run with a game port and a game address: app, ports and game address done, and started.
                 OperationRun run = RunWaits.ended(RunWaits.runOf(OperationPipeline.invoke(
@@ -3261,7 +3279,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                             .caller(operator).form(form))),
                     operator, "step 3");
                 Row vm = Models.get(InstanceModel.class).find()
-                    .where(InstanceModel.NAME.eq(PREFIX + "vm-service")).first();
+                    .where(InstanceModel.NAME.eq(PREFIX + label + "-service")).first();
                 assertThat(vm).as("step 3: the machine exists (%s)", run.outcome()).isNotNull();
                 vmId = vm.get(InstanceModel.ID);
                 assertThat(run.status()).as("step 3: the run succeeded (%s)", run.outcome())
@@ -3298,7 +3316,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                     });
 
                 // 6. Its game address has an SRV record on the game port, and its Overview says where to connect.
-                Row srv = zoneRecord("_minecraft._tcp.vm", DnsRecordModel.TYPE_SRV);
+                Row srv = zoneRecord("_minecraft._tcp." + label, DnsRecordModel.TYPE_SRV);
                 assertThat(srv).as("step 6: an SRV record for the game address exists").isNotNull();
                 assertThat(DnsRecordModel.portOf(srv)).as("step 6: on the game port").isEqualTo(hostPort);
                 String overview = adminGet("/admin/instances/" + vmId + "/page/overview").body();

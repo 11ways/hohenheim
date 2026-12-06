@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.instance.InstanceKindInfo;
 import be.elevenways.hohenheim.instance.NamedVolumeSettings;
 import be.elevenways.hohenheim.instance.WorkloadIsolation;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.game.GamePackage;
 import be.elevenways.hohenheim.server.game.GamePackages;
@@ -568,6 +569,24 @@ public interface InstanceKindHandler extends InstanceKindInfo {
      */
     default @NonNull List<String> portSettings() {
         return List.of();
+    }
+
+    /**
+     * What of {@code settings} this kind publishes as ports, compared before and after a save: a change on a running
+     * workload is applied to it ({@code InstanceResize.Apply.PORTS}); null for a kind publishing none.
+     *
+     * AIDEV-NOTE: the ports as the kind reads them, never the stored text: a form save posts an empty map where a
+     * record saved before the field existed holds no key, and that moves nothing.
+     */
+    default @Nullable Object publishedPorts(@NonNull Map<String, Object> settings) {
+        if (!portSettings().contains(PublishedPort.FIELD)) {
+            return null;
+        }
+        try {
+            return PublishedPort.of(settings);
+        } catch (Violations unspelled) {
+            return settings.get(PublishedPort.FIELD);
+        }
     }
 
     /**

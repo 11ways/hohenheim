@@ -317,7 +317,7 @@ public final class PortLedger {
     public static void claim(int serverId, @Nullable Object hostIp, int port,
                              @Nullable Object protocol, @Nullable Identifier ownerModel,
                              @Nullable Integer ownerId, @Nullable String note) {
-        claimCore(serverId, hostIp, port, port, protocol, ownerModel, ownerId, note, null);
+        claimCore(serverId, hostIp, port, port, protocol, ownerModel, ownerId, note, null, null);
     }
 
     /**
@@ -333,7 +333,7 @@ public final class PortLedger {
                                          @NonNull Identifier ownerModel, int ownerId,
                                          @Nullable String note) {
         claimCore(serverId, hostIp, port, port, protocol, ownerModel, ownerId, note,
-            PortAllocationModel.MODE_PREALLOCATED);
+            PortAllocationModel.MODE_PREALLOCATED, null);
     }
 
     /**
@@ -347,16 +347,30 @@ public final class PortLedger {
                                             @NonNull Identifier ownerModel, int ownerId,
                                             @Nullable String note) {
         claimCore(serverId, hostIp, first, last, protocol, ownerModel, ownerId, note,
-            PortAllocationModel.MODE_PREALLOCATED);
+            PortAllocationModel.MODE_PREALLOCATED, null);
+    }
+
+    /**
+     * {@link #claimPreallocatedRun} for the published port of an owner's settings named {@code portName}, which the
+     * claim records, so the owner's next deploy gives that port back this number ({@link PortAllocationModel#PORT_NAME}).
+     *
+     * @param last {@code first} for one port
+     * @throws PortConflict when another owner already holds (or is still releasing) a port of it
+     */
+    public static void claimNamedPort(int serverId, @Nullable Object hostIp, int first, int last,
+                                      @Nullable Object protocol, @NonNull Identifier ownerModel, int ownerId,
+                                      @Nullable String portName) {
+        claimCore(serverId, hostIp, first, last, protocol, ownerModel, ownerId, null,
+            PortAllocationModel.MODE_PREALLOCATED, portName);
     }
 
     private static void claimCore(int serverId, @Nullable Object hostIp, int first, int last,
                                   @Nullable Object protocol, @Nullable Identifier ownerModel,
                                   @Nullable Integer ownerId, @Nullable String note,
-                                  @Nullable String mode) {
+                                  @Nullable String mode, @Nullable String portName) {
         String key = claimKeyOf(serverId, hostIp, first, last, protocol);
         claimExclusively(serverId, key, () -> writeClaim(serverId, hostIp, first, last, protocol,
-            key, ownerModel, ownerId, note, mode));
+            key, ownerModel, ownerId, note, mode, portName));
     }
 
     /**
@@ -371,7 +385,7 @@ public final class PortLedger {
     private static void writeClaim(int serverId, @Nullable Object hostIp, int first, int last,
                                    @Nullable Object protocol, @NonNull String key,
                                    @Nullable Identifier ownerModel, @Nullable Integer ownerId,
-                                   @Nullable String note, @Nullable String mode) {
+                                   @Nullable String note, @Nullable String mode, @Nullable String portName) {
         Row rival = rivalHolder(serverId, hostIp, first, last, protocol, ownerModel, ownerId);
         if (rival != null) {
             throw new PortConflict(key, rival, describeHolder(rival), null);
@@ -408,6 +422,7 @@ public final class PortLedger {
         row.set(PortAllocationModel.NOTE, note);
         row.set(PortAllocationModel.STATUS, PortAllocationModel.STATUS_HELD);
         row.set(PortAllocationModel.ALLOCATION_MODE, mode);
+        row.set(PortAllocationModel.PORT_NAME, portName);
         try {
             ledger.save(row);
         } catch (DuplicateKeyException conflict) {
@@ -642,8 +657,32 @@ public final class PortLedger {
                                             @Nullable Object protocol,
                                             @NonNull Identifier ownerModel, int ownerId,
                                             @Nullable String note) {
+        Map<Integer, String> unnamed = new LinkedHashMap<>();
+        ports.forEach(port -> unnamed.put(port, null));
+        return recordObserved(serverId, hostIp, unnamed, protocol, ownerModel, ownerId, note);
+    }
+
+    /**
+     * {@link #recordObservedAll} of an owner's published ports, each observed port recording the name of the published
+     * port it is for ({@link PortAllocationModel#PORT_NAME}), so the owner's next deploy asks each port's own number.
+     *
+     * @param namedPorts each observed host port to the name of its published port, null for an unnamed one
+     * @return whether every port was recorded; false means a stale/rival row holds a tuple
+     */
+    public static boolean recordObservedNamed(int serverId, @Nullable Object hostIp,
+                                              @NonNull Map<Integer, @Nullable String> namedPorts,
+                                              @Nullable Object protocol,
+                                              @NonNull Identifier ownerModel, int ownerId) {
+        return recordObserved(serverId, hostIp, namedPorts, protocol, ownerModel, ownerId, null);
+    }
+
+    private static boolean recordObserved(int serverId, @Nullable Object hostIp,
+                                          @NonNull Map<Integer, @Nullable String> namedPorts,
+                                          @Nullable Object protocol,
+                                          @NonNull Identifier ownerModel, int ownerId,
+                                          @Nullable String note) {
         Set<String> observed = new LinkedHashSet<>();
-        for (int port : ports) {
+        for (int port : namedPorts.keySet()) {
             observed.add(claimKeyOf(serverId, hostIp, port, protocol));
         }
         Model ledger = Models.get(PortAllocationModel.class);
@@ -654,9 +693,10 @@ public final class PortLedger {
             }
         }
         boolean recorded = true;
-        for (int port : ports) {
+        for (Map.Entry<Integer, @Nullable String> named : namedPorts.entrySet()) {
+            int port = named.getKey();
             try {
-                claimObserved(serverId, hostIp, port, protocol, ownerModel, ownerId, note);
+                claimObserved(serverId, hostIp, port, protocol, ownerModel, ownerId, note, named.getValue());
             } catch (PortConflict conflict) {
                 Blast.log("PORTS: observed port", port, "of", ownerModel + " #" + ownerId,
                     "could not be recorded -", conflict.getMessage(),
@@ -673,9 +713,10 @@ public final class PortLedger {
      * A pre-allocated reservation or an ownerless row is never superseded; it stays the reported conflict.
      */
     private static void claimObserved(int serverId, @Nullable Object hostIp, int port, @Nullable Object protocol,
-                                      @NonNull Identifier ownerModel, int ownerId, @Nullable String note) {
+                                      @NonNull Identifier ownerModel, int ownerId, @Nullable String note,
+                                      @Nullable String portName) {
         try {
-            claim(serverId, hostIp, port, protocol, ownerModel, ownerId, note);
+            claimCore(serverId, hostIp, port, port, protocol, ownerModel, ownerId, note, null, portName);
         } catch (PortConflict conflict) {
             Row stale = conflict.getHolderClaim();
             if (stale == null || isPreallocated(stale) || stale.get(PortAllocationModel.OWNER_ID) == null) {
@@ -684,7 +725,7 @@ public final class PortLedger {
             Blast.log("PORTS: observed port", port, "of", ownerModel + " #" + ownerId, "supersedes the stale row of",
                 describeHolder(stale));
             Models.get(PortAllocationModel.class).delete(stale.get(PortAllocationModel.ID));
-            claim(serverId, hostIp, port, protocol, ownerModel, ownerId, note);
+            claimCore(serverId, hostIp, port, port, protocol, ownerModel, ownerId, note, null, portName);
         }
     }
 

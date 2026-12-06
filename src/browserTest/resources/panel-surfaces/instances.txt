@@ -167,6 +167,9 @@ control CREATE%20settings[hohenheim:system_container]/settings.storage_pool at=1
 control CREATE%20settings[hohenheim:system_container]/settings.swap_limit_mb at=13 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:system_container]/settings.start_order at=14 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:system_container]/settings.start_wait_seconds at=15 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:system_container]/settings.published_ports at=16 kind=zenitforms:form/key-value input=text required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:system_container]/settings.srv_service at=17 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:system_container]/settings.game_package at=18 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:vm]/settings.image at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:vm]/settings.cloud_init at=1 kind=zenitforms:control/text input=secret required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:vm]/settings.memory_limit_mb at=2 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
@@ -409,6 +412,9 @@ control CREATE%20settings[hohenheim:system_container]/settings.storage_pool at=1
 control CREATE%20settings[hohenheim:system_container]/settings.swap_limit_mb at=13 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:system_container]/settings.start_order at=14 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:system_container]/settings.start_wait_seconds at=15 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:system_container]/settings.published_ports at=16 kind=zenitforms:form/key-value input=text required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:system_container]/settings.srv_service at=17 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:system_container]/settings.game_package at=18 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:vm]/settings.image at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:vm]/settings.cloud_init at=1 kind=zenitforms:control/text input=secret required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:vm]/settings.memory_limit_mb at=2 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
@@ -595,6 +601,9 @@ control EDIT%20settings[hohenheim:system_container]/settings.storage_pool at=12 
 control EDIT%20settings[hohenheim:system_container]/settings.swap_limit_mb at=13 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:system_container]/settings.start_order at=14 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:system_container]/settings.start_wait_seconds at=15 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:system_container]/settings.published_ports at=16 kind=zenitforms:form/key-value input=text required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:system_container]/settings.srv_service at=17 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:system_container]/settings.game_package at=18 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:vm]/settings.image at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:vm]/settings.cloud_init at=1 kind=zenitforms:control/text input=secret required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:vm]/settings.memory_limit_mb at=2 kind=zenitforms:control/number input=number required=false readonly=false options= binding=

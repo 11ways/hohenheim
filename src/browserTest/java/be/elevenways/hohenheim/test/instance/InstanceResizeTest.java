@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.test.instance;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
+import be.elevenways.hohenheim.HohenheimFormSections;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.zenit.cms.server.panel.PartsWrites;
 import be.elevenways.hohenheim.server.cms.InstanceParts;
@@ -11,11 +12,13 @@ import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.instance.StartOrder;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.incus.IncusClient;
+import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceResize;
 import be.elevenways.hohenheim.server.instance.InstanceResize.Apply;
@@ -26,11 +29,13 @@ import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.IncusWorkloadType;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.test.HardDeletes;
+import be.elevenways.hohenheim.test.MicrocopyText;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
+import be.elevenways.zenit.common.orm.field.attributes.FieldAttributes;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
@@ -50,9 +55,9 @@ import java.util.stream.Stream;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * A saved change REACHES THE LIVE WORKLOAD: a new memory or CPU limit is applied to a running one (made anew where
- * its runtime stamps ceilings at create, in place where it updates them), and a setting its kind takes only by a
- * restart (a system container's network mode, MAC address and nesting) restarts it.
+ * A saved change REACHES THE LIVE WORKLOAD: a new memory or CPU limit, or new published ports, are applied to a running
+ * one (made anew where its runtime stamps them at create, in place where it updates them), and a setting its kind
+ * takes only by a restart (a system container's network mode, MAC address and nesting) restarts it.
  *
  * AIDEV-NOTE: the defect this pins was silent by construction. The save persisted the
  * setting and moved BOTH ledgers -- the host budget and the owner budget, through the
@@ -75,6 +80,7 @@ class InstanceResizeTest {
     private static final String SYSTEM_KIND = "hohenheim:system_container";
     private static final InstanceKindHandler SYSTEM_CONTAINER = new SystemContainerKind();
     private static final InstanceKindHandler VM = new VmKind();
+    private static final InstanceKindHandler DOCKER = new DockerContainerKind();
 
     private static SqlDatasource datasource;
 
@@ -144,7 +150,39 @@ class InstanceResizeTest {
             Arguments.of("a TPM turned on restarts a running VM", limits(512, null),
                 with(limits(512, null), "tpm", true), InstanceModel.STATUS_RUNNING, VM, Apply.RESTART),
             Arguments.of("a TPM turned off on a stopped VM waits for its start", with(limits(512, null), "tpm", true),
-                limits(512, null), InstanceModel.STATUS_STOPPED, VM, Apply.NONE));
+                limits(512, null), InstanceModel.STATUS_STOPPED, VM, Apply.NONE),
+            Arguments.of("a port published by a running system container", limits(512, null),
+                with(limits(512, null), PublishedPort.FIELD, Map.of("game", "25565/tcp")),
+                InstanceModel.STATUS_RUNNING, SYSTEM_CONTAINER, Apply.PORTS),
+            Arguments.of("a port and memory: one ports apply brings both", limits(512, null),
+                with(limits(1024, null), PublishedPort.FIELD, Map.of("game", "25565/tcp")),
+                InstanceModel.STATUS_RUNNING, SYSTEM_CONTAINER, Apply.PORTS),
+            Arguments.of("a port moved to another host port", with(limits(512, null), PublishedPort.FIELD,
+                    Map.of("game", "30001:25565/tcp")), with(limits(512, null), PublishedPort.FIELD,
+                    Map.of("game", "30002:25565/tcp")), InstanceModel.STATUS_RUNNING, SYSTEM_CONTAINER, Apply.PORTS),
+            Arguments.of("an empty port map publishes nothing more", limits(512, null),
+                with(limits(512, null), PublishedPort.FIELD, Map.of()), InstanceModel.STATUS_RUNNING,
+                SYSTEM_CONTAINER, Apply.NONE),
+            Arguments.of("a port published by a stopped system container waits for its start", limits(512, null),
+                with(limits(512, null), PublishedPort.FIELD, Map.of("game", "25565/tcp")),
+                InstanceModel.STATUS_STOPPED, SYSTEM_CONTAINER, Apply.NONE),
+            Arguments.of("a port and a MAC: the restart wins", limits(512, null),
+                with(with(limits(512, null), PublishedPort.FIELD, Map.of("game", "25565/tcp")),
+                    GuestMacAddress.SETTING, "bc:24:11:00:00:01"), InstanceModel.STATUS_RUNNING, SYSTEM_CONTAINER,
+                Apply.RESTART),
+            Arguments.of("a port published by a running VM", limits(512, null),
+                with(limits(512, null), PublishedPort.FIELD, Map.of("game", "25565/tcp")),
+                InstanceModel.STATUS_RUNNING, VM, Apply.PORTS),
+            Arguments.of("a port published by a running Docker app", limits(512, null),
+                with(limits(512, null), PublishedPort.FIELD, Map.of("game", "25565/tcp")),
+                InstanceModel.STATUS_RUNNING, DOCKER, Apply.PORTS),
+            Arguments.of("a running Docker app's one container port moved to another host port",
+                with(with(limits(512, null), "container_port", 25565), "host_port", 30001),
+                with(with(limits(512, null), "container_port", 25565), "host_port", 30002),
+                InstanceModel.STATUS_RUNNING, DOCKER, Apply.PORTS),
+            Arguments.of("a Docker app's empty port fields publish nothing more", limits(512, null),
+                with(with(with(limits(512, null), "port_protocol", ""), "port_exposure", ""), "host_port", ""),
+                InstanceModel.STATUS_RUNNING, DOCKER, Apply.NONE));
     }
 
     @ParameterizedTest(name = "{0}")
@@ -223,6 +261,34 @@ class InstanceResizeTest {
             update(container, with(carried, InstanceKindFields.SWAP_LIMIT_MB, 256));
             assertThat(this.applied).as("step 6: beside the memory, a ceiling")
                 .containsExactly("CEILINGS " + container);
+
+            // 6b. A port published by the running system container asks for its ports to be applied; the same
+            //     ports saved again ask nothing.
+            this.applied.clear();
+            Map<String, Object> published = with(with(carried, InstanceKindFields.SWAP_LIMIT_MB, 256),
+                PublishedPort.FIELD, Map.of("game", "25565/tcp"));
+            update(container, published);
+            update(container, published);
+            assertThat(this.applied).as("step 6b: one ports apply for the one change")
+                .containsExactly("PORTS " + container);
+
+            // 6c. A running Docker app's new port asks the same apply, which makes it anew; the Ports section the
+            //     save is made from says first which kind restarts and which takes it in place, and a machine's
+            //     ports help says it restarts.
+            this.applied.clear();
+            update(running, with(limits(1024, null), PublishedPort.FIELD, Map.of("game", "25565/tcp")));
+            assertThat(this.applied).as("step 6c: a Docker app's port is applied too").containsExactly("PORTS "
+                + running);
+            String inPlace = "Changed published ports apply when you save: a running app on a Docker host restarts"
+                + " and is briefly down; a running system container takes them in place and keeps running.";
+            assertThat(List.of(portsNote(DOCKER), portsNote(SYSTEM_CONTAINER), portsNote(VM)))
+                .as("step 6c: each kind's Ports section says what saving a port does to it while it runs")
+                .containsExactly(inPlace, inPlace, "Changed published ports apply when you save: a running virtual"
+                    + " machine restarts and is briefly down.");
+            assertThat(MicrocopyText.say(VM.getSchema().getField(PublishedPort.FIELD)
+                    .getAttribute(FieldAttributes.HELP)))
+                .as("step 6c: a machine's ports help says it too")
+                .endsWith(" Saving a changed port restarts a running machine.");
         });
 
         // 7. THE RUNTIME'S FACT: an Incus system container updates ceilings in place; a VM is not claimed (not
@@ -231,9 +297,11 @@ class InstanceResizeTest {
         IncusInstanceRuntime lxc = new IncusInstanceRuntime(new IncusClient(daemon), Egress.OPEN,
             IncusWorkloadType.CONTAINER, null, null);
         assertThat(lxc.updatesCeilingsInPlace()).as("step 7: a system container").isTrue();
-        assertThat(new IncusInstanceRuntime(new IncusClient(daemon), Egress.OPEN,
-                IncusWorkloadType.VIRTUAL_MACHINE, null, null).updatesCeilingsInPlace())
-            .as("step 7: a virtual machine").isFalse();
+        assertThat(lxc.updatesPublicationsInPlace()).as("step 7: its ports too (measured)").isTrue();
+        IncusInstanceRuntime vm = new IncusInstanceRuntime(new IncusClient(daemon), Egress.OPEN,
+            IncusWorkloadType.VIRTUAL_MACHINE, null, null);
+        assertThat(vm.updatesCeilingsInPlace()).as("step 7: a virtual machine").isFalse();
+        assertThat(vm.updatesPublicationsInPlace()).as("step 7: nor its ports").isFalse();
 
         // 8. The in-place lane writes the ceiling keys and nothing else: nesting and the NIC stay as they are, and a
         //    fractional core count is a time quota (a percentage would only be a weight).
@@ -346,6 +414,13 @@ class InstanceResizeTest {
         return row.get(InstanceModel.SETTINGS) instanceof Map<?, ?> settings
             && settings.get("memory_limit_mb") instanceof Number number
                 ? number.intValue() : null;
+    }
+
+    /** @return the words under a kind's Ports section */
+    private static String portsNote(InstanceKindHandler kind) {
+        return kind.getSchema().getSections().stream()
+            .filter(section -> HohenheimFormSections.PORTS.equals(section.id()))
+            .map(section -> MicrocopyText.say(section.description())).findFirst().orElseThrow();
     }
 
     @SuppressWarnings("unchecked")

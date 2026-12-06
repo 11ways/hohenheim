@@ -487,6 +487,57 @@ public final class IncusInstanceRuntime
         }
     }
 
+    // -- published ports while it runs ------------------------------------------
+
+    /**
+     * A system container takes a new pin and new proxies while it runs: measured on daystrom 2026-12-06 (Incus 7.3),
+     * ONE definition write pinning a running container's eth0 to the address it leased and adding two NAT proxies
+     * left its init's process id unchanged, a listener started before it kept answering, and the proxies forwarded at
+     * once; a removed proxy took its rules with it. A VM is not claimed (not measured), so it keeps the deploy lane.
+     */
+    @Override
+    public boolean updatesPublicationsInPlace() {
+        return this.type == IncusWorkloadType.CONTAINER;
+    }
+
+    /**
+     * Change the running workload's pin and its NAT proxies to exactly {@code spec}'s publications; nothing else of
+     * its definition is touched.
+     *
+     * AIDEV-NOTE: eth0 changes in its {@code ipv4.address} alone, never written wholesale as a converge writes it. A
+     * converge also pins the MAC the daemon minted ({@link IncusDefinitions#applyMacAddress}), and any other key on a
+     * running container's NIC makes the daemon replug it, its interface left DOWN with no address (the restart-bound
+     * MAC of InstanceResize). Found on daystrom 2026-12-06: the wholesale write left the guest unreachable through
+     * every port, old and new. An eth0 the definition does not hold is written wholesale: that repairs it.
+     */
+    @Override
+    public void updatePublications(@NonNull InstanceSpec spec) throws IOException {
+        this.incus.editInstance(spec.handle(), (config, devices) -> {
+            boolean hidden = NetworkCard.mainOf(spec.networkCards()) == null
+                && spec.networkMode().carriesIsolationAcl();
+            if (!hidden) {
+                requireNothingPublished(spec);
+                IncusPublishedPorts.apply(spec, null, devices);
+                return;
+            }
+            if (!(devices.get(IncusNetworkPolicy.NIC) instanceof Map<?, ?> held)) {
+                applyNetworkDevices(spec, config, devices);
+                return;
+            }
+            Map<String, Object> nic = new LinkedHashMap<>();
+            held.forEach((key, value) -> nic.put(String.valueOf(key), value));
+            String guest = spec.publications().isEmpty() ? null : IncusPublishedPorts.guestAddress(this.incus,
+                IncusDefinitions.managedNetworkName(this.incus), spec.handle(), held);
+            if (guest == null) {
+                nic.remove(IncusPublishedPorts.ADDRESS_KEY);
+            } else {
+                nic.put(IncusPublishedPorts.ADDRESS_KEY, guest);
+            }
+            devices.put(IncusNetworkPolicy.NIC, nic);
+            IncusPublishedPorts.apply(spec, guest, devices);
+        });
+    }
+
     // -- starts with the server -------------------------------------------------
 
     /**

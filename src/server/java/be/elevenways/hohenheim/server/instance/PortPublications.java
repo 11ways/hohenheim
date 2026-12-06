@@ -104,18 +104,55 @@ public final class PortPublications {
                                                   boolean remember) {
         InstanceSpec spec = resolved.spec();
         // The reusable-claim scan matches ONE publication against the owner's existing reservations, so a
-        // multi-publication spec resolves them in declaration order and each claim is consumed at most once (two
-        // publications of the same shape must never both resolve to the same reserved number).
-        List<PortPublication> claimed = new ArrayList<>();
+        // multi-publication spec resolves them one at a time and each claim is consumed at most once (two
+        // publications of the same shape must never both resolve to the same reserved number). Chosen host ports
+        // resolve first, as reserve() does, and each port takes back the claim recorded for it by name (mayServe): an
+        // open port scanned before them would take the reservation of a port whose number the settings name (found
+        // on daystrom 2026-12-06, a port added to a running container swapped the host ports of two ports).
+        List<PortPublication> publications = spec.publications();
+        Set<String> declared = namesOf(publications);
+        PortPublication[] claimed = new PortPublication[publications.size()];
         List<Row> observed = new ArrayList<>(PortLedger.claimsOf(InstanceModel.MODEL_ID, instanceId));
         observed.removeIf(PortLedger::isPreallocated);
         Set<Integer> remembered = new HashSet<>();
-        for (PortPublication publication : spec.publications()) {
-            claimed.add(publication.requiresPreallocation()
-                ? claimOne(resolved.serverId(), instanceId, publication, existing, consumed)
-                : remember ? remembered(resolved, publication, observed, remembered) : publication);
+        for (boolean chosen : new boolean[] {true, false}) {
+            for (int index = 0; index < claimed.length; index++) {
+                PortPublication publication = publications.get(index);
+                if ((publication.declaredHostPort() != null) != chosen) {
+                    continue;
+                }
+                claimed[index] = publication.requiresPreallocation()
+                    ? claimOne(resolved.serverId(), instanceId, publication, existing, consumed, declared)
+                    : remember ? remembered(resolved, publication, observed, remembered, declared) : publication;
+            }
         }
-        return spec.withPreallocatedPorts(claimed);
+        return spec.withPreallocatedPorts(List.of(claimed));
+    }
+
+    /** @return the names of the published ports {@code publications} were declared as */
+    private static @NonNull Set<String> namesOf(@NonNull List<PortPublication> publications) {
+        Set<String> names = new HashSet<>();
+        for (PortPublication publication : publications) {
+            if (publication.name() != null) {
+                names.add(publication.name());
+            }
+        }
+        return names;
+    }
+
+    /**
+     * Whether {@code claim} may serve {@code publication} in this pass of a two-pass match: the first takes only the
+     * claim recorded for this very port, the second one recorded for no port the owner still declares.
+     *
+     * AIDEV-NOTE: found on daystrom 2026-12-06: matched by shape alone, a port added to a running container took the
+     * claim of a port beside it, so two ports swapped their host numbers; a claim made before the port name was
+     * recorded (null) is matched by its shape as it always was.
+     */
+    private static boolean mayServe(@NonNull Row claim, @NonNull PortPublication publication, boolean own,
+                                    @NonNull Set<String> declared) {
+        String recordedFor = claim.get(PortAllocationModel.PORT_NAME);
+        return own ? publication.name() != null && publication.name().equals(recordedFor)
+            : recordedFor == null || !declared.contains(recordedFor);
     }
 
     /**
@@ -130,25 +167,29 @@ public final class PortPublications {
      */
     private static @NonNull PortPublication remembered(InstanceService.@NonNull Resolved resolved,
                                                        @NonNull PortPublication publication,
-                                                       @NonNull List<Row> observed, @NonNull Set<Integer> taken) {
-        for (Row claim : observed) {
-            Integer id = claim.get(PortAllocationModel.ID);
-            Integer port = claim.get(PortAllocationModel.PORT);
-            if (id == null || port == null || taken.contains(id) || PortLedger.isReleasing(claim)
-                    || !Objects.equals(claim.get(PortAllocationModel.HOST_ID), resolved.serverId())
-                    || !publication.protocol().equals(claim.get(PortAllocationModel.PROTOCOL))
-                    || !publication.ledgerBindAddress().equals(claim.get(PortAllocationModel.HOST_IP))) {
-                continue;
+                                                       @NonNull List<Row> observed, @NonNull Set<Integer> taken,
+                                                       @NonNull Set<String> declared) {
+        for (boolean own : new boolean[] {true, false}) {
+            for (Row claim : observed) {
+                Integer id = claim.get(PortAllocationModel.ID);
+                Integer port = claim.get(PortAllocationModel.PORT);
+                if (id == null || port == null || taken.contains(id) || PortLedger.isReleasing(claim)
+                        || !mayServe(claim, publication, own, declared)
+                        || !Objects.equals(claim.get(PortAllocationModel.HOST_ID), resolved.serverId())
+                        || !publication.protocol().equals(claim.get(PortAllocationModel.PROTOCOL))
+                        || !publication.ledgerBindAddress().equals(claim.get(PortAllocationModel.HOST_IP))) {
+                    continue;
+                }
+                taken.add(id);
+                boolean live = InstanceModel.SERVABLE_STATUSES.contains(resolved.row().get(InstanceModel.STATUS));
+                if (!live && isLocalHost(resolved.serverId())
+                        && !PortProbe.isFree(publication.ledgerBindAddress(), port, publication.protocol())) {
+                    Blast.log("PORTS: host port", port, "of instance", resolved.row().get(InstanceModel.ID),
+                        "was taken while it was down; the daemon picks a new one");
+                    return publication;
+                }
+                return publication.withPreallocatedPort(port);
             }
-            taken.add(id);
-            boolean live = InstanceModel.SERVABLE_STATUSES.contains(resolved.row().get(InstanceModel.STATUS));
-            if (!live && isLocalHost(resolved.serverId())
-                    && !PortProbe.isFree(publication.ledgerBindAddress(), port, publication.protocol())) {
-                Blast.log("PORTS: host port", port, "of instance", resolved.row().get(InstanceModel.ID),
-                    "was taken while it was down; the daemon picks a new one");
-                return publication;
-            }
-            return publication.withPreallocatedPort(port);
         }
         return publication;
     }
@@ -166,12 +207,13 @@ public final class PortPublications {
         // Chosen ports first: an open port must never take, from the window, a number a later entry chose.
         PortPublication[] claimed = new PortPublication[publications.size()];
         Set<Integer> consumed = new HashSet<>();
+        Set<String> declared = namesOf(publications);
         List<Row> existing = PortLedger.preallocatedClaimsOf(InstanceModel.MODEL_ID, instanceId);
         for (boolean chosen : new boolean[] {true, false}) {
             for (int index = 0; index < claimed.length; index++) {
                 PortPublication publication = publications.get(index);
                 if ((publication.declaredHostPort() != null) == chosen) {
-                    claimed[index] = claimOne(serverId, instanceId, publication, existing, consumed);
+                    claimed[index] = claimOne(serverId, instanceId, publication, existing, consumed, declared);
                 }
             }
         }
@@ -229,31 +271,37 @@ public final class PortPublications {
             PortLedger.describeHolder(rival));
     }
 
-    /** Resolve ONE pre-allocation-shaped publication to a held claim; a run of ports is one claim of the whole run. */
+    /**
+     * Resolve ONE pre-allocation-shaped publication to a held claim; a run of ports is one claim of the whole run. The
+     * claim recorded for this port is reused first, then one of the same shape no other declared port holds.
+     */
     private static @NonNull PortPublication claimOne(int serverId,
                                                      int instanceId,
                                                      @NonNull PortPublication publication,
                                                      @NonNull List<Row> existing,
-                                                     @NonNull Set<Integer> consumed) {
+                                                     @NonNull Set<Integer> consumed,
+                                                     @NonNull Set<String> declared) {
         String bind = publication.ledgerBindAddress();
         String protocol = publication.protocol();
         Row reusable = null;
-        for (Row claim : existing) {
-            Integer id = claim.get(PortAllocationModel.ID);
-            if (id == null || consumed.contains(id)) {
-                continue;
-            }
-            Integer port = claim.get(PortAllocationModel.PORT);
-            boolean matches = reusable == null
-                && Objects.equals(claim.get(PortAllocationModel.HOST_ID), serverId)
-                && protocol.equals(claim.get(PortAllocationModel.PROTOCOL))
-                && bind.equals(claim.get(PortAllocationModel.HOST_IP))
-                && Objects.equals(claim.get(PortAllocationModel.LAST_PORT), publication.lastPort())
-                && (publication.declaredHostPort() == null
-                    || publication.declaredHostPort().equals(port));
-            if (matches) {
-                reusable = claim;
-                consumed.add(id);
+        for (boolean own : new boolean[] {true, false}) {
+            for (Row claim : existing) {
+                Integer id = claim.get(PortAllocationModel.ID);
+                if (reusable != null || id == null || consumed.contains(id)
+                        || !mayServe(claim, publication, own, declared)) {
+                    continue;
+                }
+                Integer port = claim.get(PortAllocationModel.PORT);
+                boolean matches = Objects.equals(claim.get(PortAllocationModel.HOST_ID), serverId)
+                    && protocol.equals(claim.get(PortAllocationModel.PROTOCOL))
+                    && bind.equals(claim.get(PortAllocationModel.HOST_IP))
+                    && Objects.equals(claim.get(PortAllocationModel.LAST_PORT), publication.lastPort())
+                    && (publication.declaredHostPort() == null
+                        || publication.declaredHostPort().equals(port));
+                if (matches) {
+                    reusable = claim;
+                    consumed.add(id);
+                }
             }
         }
         if (reusable != null) {
@@ -286,8 +334,8 @@ public final class PortPublications {
                 continue;
             }
             try {
-                PortLedger.claimPreallocated(serverId, bind, port, protocol,
-                    InstanceModel.MODEL_ID, instanceId, null);
+                PortLedger.claimNamedPort(serverId, bind, port, port, protocol, InstanceModel.MODEL_ID, instanceId,
+                    publication.name());
             } catch (PortLedger.PortConflict lost) {
                 continue;   // a rival writer took it between the read and the insert
             }
@@ -515,12 +563,8 @@ public final class PortPublications {
     private static void claimPreallocated(int serverId, @NonNull String bind, int port,
                                           @NonNull PortPublication publication, @NonNull String protocol,
                                           int instanceId) {
-        if (publication.lastPort() != null) {
-            PortLedger.claimPreallocatedRun(serverId, bind, port, port + publication.portCount() - 1, protocol,
-                InstanceModel.MODEL_ID, instanceId, null);
-        } else {
-            PortLedger.claimPreallocated(serverId, bind, port, protocol, InstanceModel.MODEL_ID, instanceId, null);
-        }
+        PortLedger.claimNamedPort(serverId, bind, port, port + publication.portCount() - 1, protocol,
+            InstanceModel.MODEL_ID, instanceId, publication.name());
     }
 
     /**

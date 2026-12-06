@@ -21,8 +21,8 @@ import java.util.function.ObjIntConsumer;
 
 /**
  * THE way a saved settings change reaches a LIVE workload: new {@code memory_limit_mb} or {@code cpu_limit} ceilings
- * are applied (in place where its runtime updates them so, else by making the workload anew), and a setting its kind
- * declares restart-bound ({@link InstanceKindHandler#restartBound}) restarts it.
+ * and new published ports are applied (in place where its runtime updates them so, else by making the workload anew),
+ * and a setting its kind declares restart-bound ({@link InstanceKindHandler#restartBound}) restarts it.
  *
  * AIDEV-NOTE: this exists because the two tiers disagreed, and only one of them was
  * right. Saving a Memory limit on {@code /admin/databases} reprovisions
@@ -43,13 +43,18 @@ import java.util.function.ObjIntConsumer;
  * container and only takes effect at its next start, so either is applied by a restart, which converges the
  * definition while the workload is off. A restart applies the ceilings too, so it wins over them.
  *
+ * AIDEV-NOTE: published ports used to wait for somebody's restart as the ceilings once did: the save stored them and
+ * nothing claimed or published them. Whether they reach a running workload in place is the RUNTIME's fact as well
+ * ({@link InstanceRuntime#updatesPublicationsInPlace}); the ports apply brings moved ceilings along, so a save moving
+ * both is one apply.
+ *
  * The rule, and it is the DATABASE tier's rule verbatim: an unchanged setting is a no-op
  * (a recreate drops every live connection, so "the operator pressed Save" must never mean
  * "bounce the workload"), and a STOPPED workload only persists -- it has no container
  * carrying a stale definition, and the next start reads the stored settings anyway.
  *
- * Localization: nothing here is user-facing text; the consequence is NAMED on the form by the limits section's note
- * and by each restart-bound setting's help.
+ * Localization: nothing here is user-facing text; the consequence is NAMED on the form by the limits section's note,
+ * the Ports section's note ({@code HohenheimFormSections.portsNote}) and by each restart-bound setting's help.
  */
 public final class InstanceResize {
 
@@ -61,6 +66,9 @@ public final class InstanceResize {
 
         /** The memory or cpu ceiling moved. */
         CEILINGS,
+
+        /** The published ports moved, and maybe the ceilings with them: the apply brings both. */
+        PORTS,
 
         /** A setting the workload takes only by a restart moved. */
         RESTART
@@ -107,6 +115,9 @@ public final class InstanceResize {
         Map<String, Object> fresh = after == null ? Map.of() : after;
         if (kind != null && !Objects.equals(kind.restartBound(old), kind.restartBound(fresh))) {
             return Apply.RESTART;
+        }
+        if (kind != null && !Objects.equals(kind.publishedPorts(old), kind.publishedPorts(fresh))) {
+            return Apply.PORTS;
         }
         ResourceLimits oldLimits = ResourceLimits.fromSettings(old);
         ResourceLimits freshLimits = ResourceLimits.fromSettings(fresh);
@@ -170,6 +181,7 @@ public final class InstanceResize {
                 switch (apply) {
                     case NONE -> { }
                     case CEILINGS -> service.applyCeilings(instanceId);
+                    case PORTS -> service.applyPublications(instanceId);
                     case RESTART -> service.restart(instanceId, DeployTrigger.SYSTEM);
                 }
             } catch (RuntimeException refused) {

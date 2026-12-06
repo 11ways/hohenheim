@@ -8746,10 +8746,10 @@
     "text": "Port {$name} publishes on {$address}, which is neither the whole host nor loopback",
     "scope": "violations"
   },
-  "vm_port_loopback": {
-    "text": "Port {$name} publishes on loopback only, but a virtual machine publishes its ports on every address of its host",
-    "scope": "violations"
-  },
+  "guest_port_loopback": [
+    {"scope": "violations", "text": "Port {$name} publishes on loopback only, but a system container publishes its ports on every address of its host"},
+    {"scope": "violations", "workload": "virtual_machine", "text": "Port {$name} publishes on loopback only, but a virtual machine publishes its ports on every address of its host"}
+  ],
   "vm_lan_ports": {
     "text": "A machine on the local network is reached on its own address, so it publishes no ports through its host. Remove its published ports, or keep it hidden behind its host.",
     "scope": "violations"
@@ -13215,6 +13215,10 @@
     "text": "A new maximum memory, swap or CPU limit applies when you save. On a Docker host the app restarts and is briefly down; on an Incus host it changes in place. A new reserved memory changes what its host books at once and restarts nothing; a running app on a Docker host gets it at its next deploy or restart.",
     "scope": "form_section"
   },
+  "ports_description": [
+    {"scope": "form_section", "text": "Changed published ports apply when you save: a running app on a Docker host restarts and is briefly down; a running system container takes them in place and keeps running."},
+    {"scope": "form_section", "workload": "virtual_machine", "text": "Changed published ports apply when you save: a running virtual machine restarts and is briefly down."}
+  ],
   "deployment": {
     "text": "Deployment",
     "scope": "form_section"
@@ -19969,7 +19973,7 @@
   "published_ports": [
     {"scope": "hohenheim_field", "text": "Published ports"},
     {"scope": "help", "text": "Ports published on every address of the host, by name: game, query, rcon or voice, then [host port:]container port/protocol, such as 25565/tcp. An empty host port is picked when it starts."},
-    {"scope": "help", "workload": "virtual_machine", "text": "Ports published on every address of the host, by name: game, query, rcon or voice, then [host port:]port in the virtual machine/protocol, such as 25565/tcp. An empty host port is picked when it starts."}
+    {"scope": "help", "workload": "virtual_machine", "text": "Ports published on every address of the host, by name: game, query, rcon or voice, then [host port:]port in the virtual machine/protocol, such as 25565/tcp. An empty host port is picked when it starts. Saving a changed port restarts a running machine."}
   ],
   "srv_service": [
     {"scope": "hohenheim_field", "text": "SRV service"},

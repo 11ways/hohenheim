@@ -15,6 +15,8 @@ import be.elevenways.hohenheim.server.runtime.PortPublication;
 import be.elevenways.hohenheim.server.util.Json;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -25,19 +27,21 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * A machine's published ports on an Incus daemon: one NAT proxy per port or run of ports, forwarding every host
- * address to the guest's eth0, which is pinned to a free address of the bridge, kept by a converge, re-pinned on an
- * import's destination.
+ * A machine's published ports on an Incus daemon, a virtual machine's and a system container's alike: one NAT proxy per
+ * port or run of ports, forwarding every host address to the guest's eth0, which is pinned to a free address of the
+ * bridge, kept by a converge, re-pinned on an import's destination, and rewritten in place on a running container.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 class IncusPublishedPortsTest extends HohenheimTestBase {
 
-    @Test
-    void aMachinesPortsAreNatProxiesToItsPinnedAddressAcrossConvergeStartAndImport() throws Exception {
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(IncusWorkloadType.class)
+    void aMachinesPortsAreNatProxiesToItsPinnedAddressAcrossConvergeStartAndImport(IncusWorkloadType type)
+            throws Exception {
         FakeIncusTransport daemon = new FakeIncusTransport();
-        IncusInstanceRuntime incus = runtime(daemon);
+        IncusInstanceRuntime incus = runtime(daemon, type);
         daemon.dynamicLeases.add(Map.of("address", "10.120.5.254", "hostname", "someone-else", "type", "dynamic"));
         InstanceSpec machine = spec("ports-vm", 30001, 30002);
 
@@ -90,7 +94,7 @@ class IncusPublishedPortsTest extends HohenheimTestBase {
             InstanceSpec copy = spec("ports-copy", 30001, 30002).withPreallocatedPorts(List.of(
                 new PortPublication(25565, "tcp", true, 30001, 31001),
                 new PortPublication(25565, "udp", true, 30002, 31002)));
-            runtime(destination).importBackup(copy, exported, Map.of(), false,
+            runtime(destination, type).importBackup(copy, exported, Map.of(), false,
                 NativeSnapshotSupport.Made.UNNOTED);
             Map<String, Object> landed = devicesOf(destination, copy.handle());
             assertThat(((Map<?, ?>) landed.get("eth0")).get("ipv4.address"))
@@ -99,20 +103,20 @@ class IncusPublishedPortsTest extends HohenheimTestBase {
                 .as("step 4: its proxy connects to that address").isEqualTo("tcp:10.77.0.254:25565");
             assertThat(((Map<?, ?>) landed.get("hohport-udp-25565")).get("listen"))
                 .as("step 4: on the port claimed for it").isEqualTo("udp:0.0.0.0:31002");
-            runtime(destination).start(copy.handle());
+            runtime(destination, type).start(copy.handle());
 
             // 5. A migration (no claim yet) keeps the declared ports; a machine publishing nothing is unpinned, so its
             //    source address cannot refuse the import either.
             FakeIncusTransport moved = new FakeIncusTransport();
             moved.bridgeAddress = "10.88.0.1/24";
-            runtime(moved).importBackup(machine, exported, Map.of(), false,
+            runtime(moved, type).importBackup(machine, exported, Map.of(), false,
                 NativeSnapshotSupport.Made.UNNOTED);
             assertThat(((Map<?, ?>) devicesOf(moved, machine.handle()).get("hohport-tcp-25565")).get("listen"))
                 .as("step 5: a migration keeps the declared port").isEqualTo("tcp:0.0.0.0:30001");
             FakeIncusTransport plain = new FakeIncusTransport();
             plain.bridgeAddress = "10.99.0.1/24";
             InstanceSpec unpublished = spec("ports-none");
-            runtime(plain).importBackup(unpublished, exported, Map.of(), false,
+            runtime(plain, type).importBackup(unpublished, exported, Map.of(), false,
                 NativeSnapshotSupport.Made.UNNOTED);
             Map<String, Object> bare = devicesOf(plain, unpublished.handle());
             assertThat(((Map<?, ?>) bare.get("eth0")).containsKey("ipv4.address")).as("step 5: no pin without ports")
@@ -122,9 +126,34 @@ class IncusPublishedPortsTest extends HohenheimTestBase {
             Files.deleteIfExists(exported);
         }
 
-        // 6. Destroy takes the machine and its proxies.
+        // 6. Running, a port added and one removed reach it in one definition write where its runtime takes them in
+        //    place (a system container, measured; a virtual machine is made anew by its deploy instead): eth0 is
+        //    left exactly as held, its pin kept and no minted MAC written onto it (that would replug it, DOWN), the
+        //    new port's proxy is added, the removed one's goes, and the status reads exactly that.
+        assertThat(incus.updatesPublicationsInPlace()).as("step 6: in place for a system container only")
+            .isEqualTo(type == IncusWorkloadType.CONTAINER);
+        if (incus.updatesPublicationsInPlace()) {
+            daemon.instanceStatus = "Running";
+            configOf(daemon, machine.handle()).put("volatile.eth0.hwaddr", "10:66:6a:00:00:01");
+            Object heldNic = devicesOf(daemon, machine.handle()).get("eth0");
+            incus.updatePublications(spec(machine.handle(), List.of(
+                new PortPublication(25565, "tcp", true, 30001, 30001),
+                new PortPublication(7777, "tcp", true, null, 30003))));
+            Map<String, Object> changed = devicesOf(daemon, machine.handle());
+            assertThat(changed.get("eth0")).as("step 6: eth0 untouched, its pin kept").isEqualTo(heldNic);
+            assertThat(changed.keySet().stream().filter(name -> name.startsWith("hohport-")).toList())
+                .as("step 6: the game port stays, the new port is added, the query port goes")
+                .containsExactlyInAnyOrder("hohport-tcp-25565", "hohport-tcp-7777");
+            InstanceStatus changedStatus = incus.status(machine.handle());
+            assertThat(changedStatus.publishedFor(7777, "tcp").hostPort()).as("step 6: the new port on its claim")
+                .isEqualTo(30003);
+            assertThat(changedStatus.publishedFor(25565, "udp")).as("step 6: the removed port is gone").isNull();
+            daemon.instanceStatus = "Stopped";
+        }
+
+        // 7. Destroy takes the machine and its proxies.
         incus.destroy(machine.handle());
-        assertThat(daemon.instances).as("step 6: the machine is gone").doesNotContainKey(machine.handle());
+        assertThat(daemon.instances).as("step 7: the machine is gone").doesNotContainKey(machine.handle());
     }
 
     /**
@@ -134,7 +163,7 @@ class IncusPublishedPortsTest extends HohenheimTestBase {
     @Test
     void aRunOfPortsIsOneNatProxyReadBackAsEveryPort() throws Exception {
         FakeIncusTransport daemon = new FakeIncusTransport();
-        IncusInstanceRuntime incus = runtime(daemon);
+        IncusInstanceRuntime incus = runtime(daemon, IncusWorkloadType.VIRTUAL_MACHINE);
         InstanceSpec machine = InstanceSpec.builder("ports-run-vm", "alpine/3.22/cloud", ResourceLimits.none(),
                 new ContainerHardening.Profile("fake", List.of()),
                 OwnerLabels.of(InstanceModel.MODEL_ID, Math.abs("ports-run-vm".hashCode())))
@@ -160,8 +189,8 @@ class IncusPublishedPortsTest extends HohenheimTestBase {
         incus.destroy(machine.handle());
     }
 
-    private static IncusInstanceRuntime runtime(FakeIncusTransport daemon) {
-        return new IncusInstanceRuntime(new IncusClient(daemon), Egress.OPEN, IncusWorkloadType.VIRTUAL_MACHINE, null);
+    private static IncusInstanceRuntime runtime(FakeIncusTransport daemon, IncusWorkloadType type) {
+        return new IncusInstanceRuntime(new IncusClient(daemon), Egress.OPEN, type, null);
     }
 
     @SuppressWarnings("unchecked")
@@ -170,13 +199,21 @@ class IncusPublishedPortsTest extends HohenheimTestBase {
     }
 
     private static InstanceSpec spec(String handle, int... hostPorts) {
-        List<PortPublication> publications = hostPorts.length == 0 ? List.of() : List.of(
+        return spec(handle, hostPorts.length == 0 ? List.of() : List.of(
             new PortPublication(25565, "tcp", true, hostPorts[0], null),
-            new PortPublication(25565, "udp", true, hostPorts[1], null));
+            new PortPublication(25565, "udp", true, hostPorts[1], null)));
+    }
+
+    private static InstanceSpec spec(String handle, List<PortPublication> publications) {
         return InstanceSpec.builder(handle, "alpine/3.22/cloud", ResourceLimits.none(),
                 new ContainerHardening.Profile("fake", List.of()),
                 OwnerLabels.of(InstanceModel.MODEL_ID, Math.abs(handle.hashCode())))
             .publications(publications)
             .build();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> configOf(FakeIncusTransport daemon, String handle) {
+        return (Map<String, Object>) daemon.instances.get(handle).get("config");
     }
 }

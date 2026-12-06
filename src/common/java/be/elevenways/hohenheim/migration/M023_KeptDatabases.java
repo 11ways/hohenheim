@@ -90,6 +90,9 @@ import java.util.List;
  * zone where the private names live, null on every stored zone; vpn_connections.nameserver_group, the id of the group
  * Hohenheim made in the VPN, and linked_servers.vpn_dns, where a linked server answers its VPN devices, both null on
  * every stored row; down() drops all three before every other block.
+ * Which declared port a claim is for (lane hh-p4, wave P4, 2026-12-06): port_allocations.port_name, the name of the
+ * published port in its owner's settings, one nullable column (null: a claim no named port made, which a redeploy
+ * matches by its shape as before); down() drops it before every other block.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -353,10 +356,15 @@ public final class M023_KeptDatabases extends HohenheimMigration {
             column -> column.nullable(true).maxLength(100)));
         builder.alterTable("linked_servers", table -> table.addColumn("vpn_dns", ColumnType.STRING,
             column -> column.nullable(true).maxLength(100)));
+        // Which declared port a claim is for (lane hh-p4, wave P4, 2026-12-06).
+        builder.alterTable("port_allocations", table -> table.addColumn("port_name", ColumnType.STRING,
+            column -> column.nullable(true).maxLength(255)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // Which declared port a claim is for (lane hh-p4, wave P4, 2026-12-06).
+        builder.alterTable("port_allocations", table -> table.dropColumn("port_name"));
         // Private names under a real zone (lane hh-v2, wave V2, 2026-12-06).
         builder.alterTable("linked_servers", table -> table.dropColumn("vpn_dns"));
         builder.alterTable("vpn_connections", table -> table.dropColumn("nameserver_group"));
