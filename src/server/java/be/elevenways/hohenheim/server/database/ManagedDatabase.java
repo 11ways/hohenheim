@@ -17,8 +17,11 @@ import be.elevenways.zenit.common.security.KnownValueRedactor;
 import be.elevenways.zenit.server.security.SecureTokens;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.SequenceInputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -528,7 +531,8 @@ public class ManagedDatabase {
          * bytes: the exec pipe has no half-close, so {@code head -c} is what gives the
          * client its EOF and lets it exit. User, database and owner role travel as
          * positional arguments (never interpolated into the body); the password rides
-         * {@link #restoreEnv}. Consumed by {@code DockerClient.execWithStdin}.
+         * {@link #restoreEnv}. Consumed by {@code DockerClient.execWithStdin}. {@code bytes}
+         * counts the dump and its {@link #restoreTrailer}.
          *
          * AIDEV-NOTE: {@code ownerRole} is how a restore run with the engine's ROOT
          * credentials still leaves every object owned by the record's own role: Postgres
@@ -554,11 +558,13 @@ public class ManagedDatabase {
                 throw new IllegalArgumentException("Not a restorable owner role: '" + ownerRole + "'");
             }
             String body = switch (this) {
-                // ON_ERROR_STOP makes a failed statement abort with non-zero, and --single-transaction runs the whole
-                // load as ONE transaction, so a failure rolls the --clean drops back too (restoresAtomically); the
-                // SET ROLE line goes FIRST on the same session.
-                case POSTGRES -> "{ if [ -n \"$4\" ]; then printf 'SET ROLE \"%s\";\\n' \"$4\"; fi;"
-                    + " head -c \"$1\"; } | psql -v ON_ERROR_STOP=1 --single-transaction -U \"$2\" -d \"$3\"";
+                // ON_ERROR_STOP makes a failed statement abort with non-zero. The load runs in ONE transaction opened
+                // here and committed only by the trailer after the dump's last byte (restoreTrailer), so a failure, and
+                // an input cut short (a feed that failed, a controller gone), rolls the --clean drops back too
+                // (FailedLoad.ROLLED_BACK). Never --single-transaction: psql COMMITs at the end of its input, so a
+                // cut-short load was committed (measured on daystrom 2026-12-06). SET ROLE goes on the same session.
+                case POSTGRES -> "{ printf 'BEGIN;\\n'; if [ -n \"$4\" ]; then printf 'SET ROLE \"%s\";\\n' \"$4\"; fi;"
+                    + " head -c \"$1\"; } | psql -v ON_ERROR_STOP=1 -U \"$2\" -d \"$3\"";
                 case MYSQL -> "head -c \"$1\" | mysql -u \"$2\" \"$3\"";
                 // --drop replaces existing collections. The archive carries its own db name ($5, this database's
                 // when the archive names none): --nsInclude keeps the load to that one database whatever else an
@@ -585,7 +591,7 @@ public class ManagedDatabase {
          *         archive (a text dump's own switch is {@link #databaseSwitchIn}, an RDB holds no names)
          * @throws MongoArchive.Unreadable when the file is no archive of this engine
          */
-        public @Nullable Set<String> archivedDatabases(@NonNull Path dump) throws IOException {
+        public @Nullable Set<String> archivedDatabases(@NonNull DumpSource dump) throws IOException {
             return switch (this) {
                 case MONGO -> MongoArchive.databasesIn(dump);
                 case POSTGRES, MYSQL, REDIS -> null;
@@ -598,16 +604,29 @@ public class ManagedDatabase {
         }
 
         /**
-         * Whether a failed {@link #restoreFromStdinCommand} load leaves the database as it was.
-         *
-         * AIDEV-NOTE: only PostgreSQL loads in one transaction. MySQL commits every DROP and CREATE TABLE on its own,
-         * mongorestore --drop replaces collection by collection and a redis restore swaps its RDB before the restart
-         * that can still fail, so a failed load of those may leave the dump's contents mixed with the previous ones.
+         * What {@link #restoreFromStdinCommand}'s stdin carries after the dump's last byte: what makes the load count,
+         * so an input cut short before it loads nothing that lasts where the engine allows that.
          */
-        public boolean restoresAtomically() {
+        public byte @NonNull [] restoreTrailer() {
             return switch (this) {
-                case POSTGRES -> true;
-                case MYSQL, MONGO, REDIS -> false;
+                case POSTGRES -> "\nCOMMIT;\n".getBytes(StandardCharsets.US_ASCII);
+                case MYSQL, MONGO, REDIS -> new byte[0];
+            };
+        }
+
+        /**
+         * What a load that fails part way leaves of the database it loads into.
+         *
+         * AIDEV-NOTE: only PostgreSQL loads in one transaction. MySQL commits every DROP and CREATE TABLE on its own
+         * and mongorestore --drop replaces collection by collection, so each table or collection the load reached is
+         * dropped first and may stay empty or partly loaded; a redis restore swaps its RDB before the restart that can
+         * still fail.
+         */
+        public @NonNull FailedLoad failedLoad() {
+            return switch (this) {
+                case POSTGRES -> FailedLoad.ROLLED_BACK;
+                case MYSQL, MONGO -> FailedLoad.DROPPED_AS_LOADED;
+                case REDIS -> FailedLoad.MIXED;
             };
         }
 
@@ -646,7 +665,7 @@ public class ManagedDatabase {
          *
          * @return the offending statement, trimmed; null when none was found or the engine dumps no text
          */
-        public @Nullable String databaseSwitchIn(@NonNull Path dump) throws IOException {
+        public @Nullable String databaseSwitchIn(@NonNull DumpSource dump) throws IOException {
             boolean text = switch (this) {
                 case POSTGRES, MYSQL -> true;
                 case REDIS, MONGO -> false;
@@ -657,7 +676,8 @@ public class ManagedDatabase {
             long read = 0;
             char[] chunk = new char[64 * 1024];
             StringBuilder line = new StringBuilder();
-            try (BufferedReader reader = Files.newBufferedReader(dump, StandardCharsets.ISO_8859_1)) {
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(dump.open(), StandardCharsets.ISO_8859_1), 64 * 1024)) {
                 int count;
                 while (read < HEADER_SCAN_CHARS
                         && (count = reader.read(chunk, 0, (int) Math.min(chunk.length, HEADER_SCAN_CHARS - read)))
@@ -1719,6 +1739,40 @@ public class ManagedDatabase {
     }
 
     /**
+     * What a load that fails part way leaves of its database ({@link Engine#failedLoad}), with the words a failed
+     * in-place restore says it in.
+     */
+    public enum FailedLoad {
+
+        /** One transaction: the database is as it was. */
+        ROLLED_BACK("database_restore_failed_unchanged_detail", false),
+
+        /** Each table or collection the load reached was dropped first and may be empty or partly loaded. */
+        DROPPED_AS_LOADED("database_restore_failed_dropped_detail", true),
+
+        /** Possibly a mix of the backup and the previous contents. */
+        MIXED("database_restore_failed_mixed_detail", true);
+
+        private final @NonNull String wordsKey;
+        private final boolean namesPreRestoreDump;
+
+        FailedLoad(@NonNull String wordsKey, boolean namesPreRestoreDump) {
+            this.wordsKey = wordsKey;
+            this.namesPreRestoreDump = namesPreRestoreDump;
+        }
+
+        /** @return the violations key of a failed in-place restore that left this */
+        public @NonNull String wordsKey() {
+            return this.wordsKey;
+        }
+
+        /** @return whether its words name the pre-restore dump to recover from ({@code before}, {@code dump}) */
+        public boolean namesPreRestoreDump() {
+            return this.namesPreRestoreDump;
+        }
+    }
+
+    /**
      * A dump whose tool ended before it finished without a word on its errors: its engine went away under it, as it
      * does while it is restarted or made again (R10 Q5, "failed (exit 128): ").
      *
@@ -1903,20 +1957,19 @@ public class ManagedDatabase {
         Path tempFile = Files.createTempFile("hohenheim-restore", "." + engine.dumpExtension());
         try {
             Files.writeString(tempFile, dump, StandardCharsets.UTF_8);
-            restoreFromFile(handle, engine, user, password, database, tempFile, null);
+            restoreFromFile(handle, engine, user, password, database, DumpSource.file(tempFile), null);
         } finally {
             Files.deleteIfExists(tempFile);
         }
     }
 
     /**
-     * Restore a dump file into a running database, STREAMED: the file is piped into the
+     * Restore a dump into a running database, STREAMED: the source is piped into the
      * engine's own client over an exec's stdin (binary-safe, so it handles SQL text and
      * the Mongo archive alike), so neither the controller heap nor the container's
-     * writable layer ever holds a copy of the dump. Redis is restored by swapping its RDB
-     * and restarting the container -- that lane still pushes the file through the archive
-     * API and buffers it, which an RDB's size has never made a problem.
-     *
+     * writable layer ever holds a copy of the dump, and a sealed source is never
+     * decrypted onto a disk. Redis is restored by swapping its RDB and restarting the
+     * container, the RDB streamed into the container as a one-entry archive.
      * @param ownerRole the role that must own what the restore creates (a shared record's
      *                  user), or null to restore as {@code user}; see
      *                  {@link Engine#restoreFromStdinCommand}
@@ -1927,17 +1980,19 @@ public class ManagedDatabase {
      *                                       by the restart the restore requires)
      */
     public @NonNull String restoreFromFile(String handle, Engine engine, String user, String password,
-                                           String database, Path source, @Nullable String ownerRole)
+                                           String database, DumpSource source, @Nullable String ownerRole)
             throws IOException {
         if (engine == Engine.REDIS) {
             restoreRedis(handle, user, password, database, source);
             return "";
         }
+        byte[] trailer = engine.restoreTrailer();
         // Resolve the command first so an unsupported engine fails before any byte moves.
-        List<String> command = engine.restoreFromStdinCommand(user, database, Files.size(source),
+        List<String> command = engine.restoreFromStdinCommand(user, database, source.size() + trailer.length,
             ownerRole, soleArchivedDatabase(engine, handle, source));
         DockerClient.ExecResult result;
-        try (InputStream in = Files.newInputStream(source)) {
+        // The trailer is read only once the source reached its end: a source that fails first never commits.
+        try (InputStream in = new SequenceInputStream(source.open(), new ByteArrayInputStream(trailer))) {
             result = docker.execWithStdin(handle, command, engine.restoreEnv(password), in);
         }
         if (result.exitCode() != 0) {
@@ -1966,7 +2021,7 @@ public class ManagedDatabase {
      * @return the one database the dump's archive holds, null when it names none
      * @throws IOException when it holds several: a load into one database cannot honour them
      */
-    private static @Nullable String soleArchivedDatabase(Engine engine, String handle, Path source)
+    private static @Nullable String soleArchivedDatabase(Engine engine, String handle, DumpSource source)
             throws IOException {
         Set<String> archived = engine.archivedDatabases(source);
         if (archived == null || archived.isEmpty()) {
@@ -1986,15 +2041,15 @@ public class ManagedDatabase {
      * ONE magic check for both directions: capture asserts what it produced, restore
      * asserts what it was handed.
      *
-     * @throws IOException naming {@code what} when the file does not start with REDIS
+     * @throws IOException naming {@code what} when the dump does not start with REDIS
      */
-    static void requireRdbMagic(Path file, String what) throws IOException {
-        try (var in = Files.newInputStream(file)) {
+    static void requireRdbMagic(DumpSource dump, String what) throws IOException {
+        try (var in = dump.open()) {
             requireRdbMagic(in.readNBytes(REDIS_RDB_MAGIC.length()), what);
         }
     }
 
-    /** {@link #requireRdbMagic(Path, String)} of a dump's first bytes. */
+    /** {@link #requireRdbMagic(DumpSource, String)} of a dump's first bytes. */
     private static void requireRdbMagic(byte[] header, String what) throws IOException {
         if (!REDIS_RDB_MAGIC.equals(new String(header, StandardCharsets.US_ASCII))) {
             throw new IOException("Not a redis RDB dump (missing REDIS magic): " + what);
@@ -2002,24 +2057,23 @@ public class ManagedDatabase {
     }
 
     // AIDEV-NOTE: Redis only reads its RDB at startup, so there is no live restore. Instead the
-    // dump is copied into the data volume (via exec -- the archive API cannot write into mounts)
-    // and the server is restarted around it: SHUTDOWN NOSAVE stops the container without saving
-    // over the new file, and the restart loads it. A scheduled bgsave between the copy and the
-    // shutdown could still overwrite it; that window is milliseconds and a retry recovers.
+    // dump is streamed into /tmp of the container as a one-entry archive (the archive API cannot
+    // write into mounts), copied into the data volume via exec, and the server is restarted around
+    // it: SHUTDOWN NOSAVE stops the container without saving over the new file, and the restart
+    // loads it. A source that fails while it streams fails the archive before the copy, so the
+    // data volume is as it was. A scheduled bgsave between the copy and the shutdown could still
+    // overwrite it; that window is milliseconds and a retry recovers.
     private void restoreRedis(String handle, String user, String password, String database,
-                              Path source) throws IOException {
-        requireRdbMagic(source, String.valueOf(source));
+                              DumpSource source) throws IOException {
+        requireRdbMagic(source, source.describe());
 
         requirePersistentData(handle, Engine.REDIS.dataPath);
 
         String fileName = "hohenheim-restore.rdb";
-        Path tempDir = Files.createTempDirectory("hohenheim-restore");
-        try {
-            Files.copy(source, tempDir.resolve(fileName));
-            docker.putArchiveFromDirectory(handle, "/tmp", tempDir, Tar.Ownerships.AS_ON_DISK);
-        } finally {
-            Files.deleteIfExists(tempDir.resolve(fileName));
-            Files.deleteIfExists(tempDir);
+        long size = source.size();
+        try (InputStream in = source.open()) {
+            docker.putArchiveEntries(handle, "/tmp", null,
+                writer -> writer.addFile(fileName, size, 0600, Now.instant().getEpochSecond(), in));
         }
 
         // "dump.rdb" in the data dir is the stock image's dbfilename/dir.

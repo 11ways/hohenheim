@@ -68,6 +68,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
@@ -165,12 +166,10 @@ class DatabaseDumpTargetTest {
                     .as("step 2a: in the format a restore reads").isEqualTo("HDB2");
                 assertThat(Files.exists(written.directory())).as("step 2a: its staging directory is gone").isFalse();
 
-                // 3. It is listed for a restore, and its download decrypts to the very dump.
+                // 3. It is listed for a restore, and a restore reads the very dump from it.
                 assertThat(DatabaseBackups.stored(shopId)).extracting(DatabaseBackups.Stored::id)
                     .as("step 3: listed").containsExactly((Integer) dump.get(DatabaseDumpModel.ID));
-                Path work = Files.createTempDirectory("dump-fetch");
-                Path plain = DatabaseBackups.fetchVerified(dump, work);
-                assertThat(Files.readString(plain)).as("step 3: the round trip is exact")
+                assertThat(DumpTargetFixture.restoredText(dump)).as("step 3: the round trip is exact")
                     .isEqualTo(DumpTargetFixture.DUMP_SQL + "1);\n");
 
                 // 3a. The boot's stored-id reconciler rewrites the target's kind (stored as hohenheim:filesystem) to
@@ -182,39 +181,40 @@ class DatabaseDumpTargetTest {
                     .where(BackupTargetModel.NAME.eq(target.name())).first(), "step 3a: the target");
                 assertThat((String) reconciled.get(BackupTargetModel.KIND)).as("step 3a: the kind's spelling today")
                     .isEqualTo(LocalFolderStorageKind.ID.toString());
-                assertThat(Files.readString(DatabaseBackups.fetchVerified(dump, work))).as("step 3a: THE ASSERTION,"
+                assertThat(DumpTargetFixture.restoredText(dump)).as("step 3a: THE ASSERTION,"
                     + " the dump still downloads").isEqualTo(DumpTargetFixture.DUMP_SQL + "1);\n");
                 assertThat(((RegistryMemberField) GitProviderModel.KIND).memberFor("hohenheim:ssh"))
                     .as("step 3a: hohenheim:ssh is still the git connection kind").isNotNull();
 
                 // 3b. A dump the size of a real one is stored a fraction of its size, and the two forms stored before
-                // still download to the very dump: uncompressed (HDB1, as every dump was until 2026-12-03) and
-                // compressed from a plain file staged first (HDB2, as every dump was until 2026-12-06).
+                // still restore the very dump: uncompressed (HDB1, as every dump was until 2026-12-03) and
+                // compressed from a plain file staged first (HDB2, as every dump was until 2026-12-06), each into a
+                // new database, streamed from its artifact.
                 Row bulkyDump = DatabaseBackups.backUp(service, "bulkyshop");
-                Path bulkyPlain = DatabaseBackups.fetchVerified(bulkyDump, work);
-                String bulkyText = Files.readString(bulkyPlain);
+                String bulkyText = DumpTargetFixture.restoredText(bulkyDump);
                 assertThat(bulkyText).as("step 3b: the round trip is exact").startsWith(DumpTargetFixture.DUMP_SQL)
                     .endsWith(DumpTargetFixture.BULKY_LAST_LINE);
-                long plainBytes = Files.size(bulkyPlain);
+                byte[] bulkyBytes = bulkyText.getBytes(StandardCharsets.UTF_8);
                 long compressedBytes = bulkyDump.get(DatabaseDumpModel.SIZE_BYTES);
                 Path bulkyArtifact = target.artifactOf(bulkyDump);
                 BackupCipher.encryptWriting(new byte[] {'H', 'D', 'B', '1'}, bulkyArtifact,
-                    FieldEncryption.requireKeyring(), cipher -> Files.copy(bulkyPlain, cipher));
+                    FieldEncryption.requireKeyring(), cipher -> cipher.write(bulkyBytes));
                 long uncompressedBytes = Files.size(bulkyArtifact);
-                System.out.println("DUMP SIZE: a " + plainBytes + "-byte test dump is stored as " + uncompressedBytes
-                    + " bytes uncompressed (HDB1) and " + compressedBytes + " bytes compressed (HDB2)");
+                System.out.println("DUMP SIZE: a " + bulkyBytes.length + "-byte test dump is stored as "
+                    + uncompressedBytes + " bytes uncompressed (HDB1) and " + compressedBytes
+                    + " bytes compressed (HDB2)");
                 assertThat(compressedBytes * 4).as("step 3b: compressed to under a quarter")
                     .isLessThan(uncompressedBytes);
                 Models.get(DatabaseDumpModel.class).find()
                     .where(DatabaseDumpModel.ID.eq(bulkyDump.get(DatabaseDumpModel.ID)))
                     .assign(DatabaseDumpModel.SHA256, SecureTokens.sha256Hex(bulkyArtifact))
                     .assign(DatabaseDumpModel.SIZE_BYTES, uncompressedBytes).updateAll();
-                Row oldForm = Models.get(DatabaseDumpModel.class).findById(bulkyDump.get(DatabaseDumpModel.ID));
-                assertThat(Files.readString(DatabaseBackups.fetchVerified(oldForm, work)))
-                    .as("step 3b: an uncompressed dump stays restorable").isEqualTo(bulkyText);
+                DatabaseRestores.restoreToNew(service, bulkyDump.get(DatabaseDumpModel.ID), "bulkyhdbone");
+                assertThat(service.loaded().getLast()).as("step 3b: THE ASSERTION, an uncompressed dump restores")
+                    .isEqualTo("bulkyhdbone: " + bulkyText);
                 BackupCipher.encryptWriting(new byte[] {'H', 'D', 'B', '2'}, bulkyArtifact,
                     FieldEncryption.requireKeyring(), cipher -> {
-                        try (InputStream deflated = new DeflaterInputStream(Files.newInputStream(bulkyPlain))) {
+                        try (InputStream deflated = new DeflaterInputStream(new ByteArrayInputStream(bulkyBytes))) {
                             deflated.transferTo(cipher);
                         }
                     });
@@ -222,9 +222,14 @@ class DatabaseDumpTargetTest {
                     .where(DatabaseDumpModel.ID.eq(bulkyDump.get(DatabaseDumpModel.ID)))
                     .assign(DatabaseDumpModel.SHA256, SecureTokens.sha256Hex(bulkyArtifact))
                     .assign(DatabaseDumpModel.SIZE_BYTES, Files.size(bulkyArtifact)).updateAll();
-                Row twoPass = Models.get(DatabaseDumpModel.class).findById(bulkyDump.get(DatabaseDumpModel.ID));
-                assertThat(Files.readString(DatabaseBackups.fetchVerified(twoPass, work)))
-                    .as("step 3b: a dump compressed from a staged plain file stays restorable").isEqualTo(bulkyText);
+                DatabaseRestores.restoreToNew(service, bulkyDump.get(DatabaseDumpModel.ID), "bulkyhdbtwo");
+                assertThat(service.loaded().getLast())
+                    .as("step 3b: THE ASSERTION, a dump compressed from a staged plain file restores")
+                    .isEqualTo("bulkyhdbtwo: " + bulkyText);
+                assertThat(service.loadStaging().subList(service.loadStaging().size() - 2,
+                        service.loadStaging().size()))
+                    .as("step 3b: each load streamed from the artifact alone, no plain dump staged beside it")
+                    .containsOnly(List.of("dump.hdb rw-------"));
 
                 // 3c. A dump the target has no room for (estimated from the previous one) is refused before the
                 // engine dumps a byte, in the operator's words, and its FAILED row is what the attention item reads.
@@ -296,16 +301,33 @@ class DatabaseDumpTargetTest {
                 setEngine(dumpId, DatabaseModel.ENGINE_POSTGRES);
 
                 // 6. A tampered artifact is refused whole, before the pre-restore dump.
+                List<String> loadedBefore = service.loaded();
                 byte[] tampered = Arrays.copyOf(stored, stored.length);
                 tampered[tampered.length - 1] ^= 0x01;
                 Files.write(artifact, tampered);
-                assertThatThrownBy(() -> DatabaseBackups.fetchVerified(dump, work))
+                assertThatThrownBy(() -> DumpTargetFixture.restoredText(dump))
                     .as("step 6: the checksum refuses it").hasMessageContaining("checksum");
                 assertThat(catchThrowable(() -> DatabaseRestores.restoreInPlace(service,
                         dump.get(DatabaseDumpModel.ID))))
                     .as("step 6: the restore refuses it as unusable").isInstanceOfSatisfying(DomainRefusal.class,
                         refusal -> assertThat(refusal.is(HohenheimRefusalReason.DATABASE_DUMP_UNUSABLE)).isTrue());
                 assertThat(Models.get(DatabaseDumpModel.class).find().count()).isEqualTo(rowsBefore);
+
+                // 6a. The same artifact under a row whose checksum matches it (a row written for a bad artifact): the
+                //     verifying pass reads it to its GCM tag and refuses it there, before a byte of it reaches the
+                //     engine and before the pre-restore dump.
+                Models.get(DatabaseDumpModel.class).find().where(DatabaseDumpModel.ID.eq(dumpId))
+                    .assign(DatabaseDumpModel.SHA256, SecureTokens.sha256Hex(artifact)).updateAll();
+                assertThat(catchThrowable(() -> DatabaseRestores.restoreInPlace(service, dumpId)))
+                    .as("step 6a: THE ASSERTION, refused by its tag").isInstanceOfSatisfying(DomainRefusal.class,
+                        refusal -> {
+                            assertThat(refusal.is(HohenheimRefusalReason.DATABASE_DUMP_UNUSABLE)).isTrue();
+                            assertThat(String.valueOf(refusal.words().args().get("reason")))
+                                .contains("fails authentication");
+                        });
+                assertThat(service.loaded()).as("step 6a: nothing reached the engine").isEqualTo(loadedBefore);
+                assertThat(Models.get(DatabaseDumpModel.class).find().count()).as("step 6a: no pre-restore dump")
+                    .isEqualTo(rowsBefore);
 
                 // 7. A missing artifact is refused the same way, naming that it is missing.
                 Files.delete(artifact);
@@ -352,9 +374,8 @@ class DatabaseDumpTargetTest {
                         .as("step 8b: its own three kept, where the server keeps two")
                         .containsExactly((Integer) fourth.get(DatabaseDumpModel.ID),
                             (Integer) third.get(DatabaseDumpModel.ID), (Integer) second.get(DatabaseDumpModel.ID));
-                    Path fetched = DatabaseBackups.fetchVerified(fourth, Files.createTempDirectory("dump-own-fetch"));
-                    assertThat(Files.readString(fetched)).as("step 8b: the restore reads it from its own storage")
-                        .startsWith(DumpTargetFixture.DUMP_SQL);
+                    assertThat(DumpTargetFixture.restoredText(fourth))
+                        .as("step 8b: the restore reads it from its own storage").startsWith(DumpTargetFixture.DUMP_SQL);
                     Row ownRow = Objects.requireNonNull(Models.get(BackupTargetModel.class).findById(ownId));
                     Models.get(DatabaseDumpModel.class).find()
                         .where(DatabaseDumpModel.ID.eq((Integer) fourth.get(DatabaseDumpModel.ID))).delete();
@@ -382,7 +403,8 @@ class DatabaseDumpTargetTest {
         } finally {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.BACKUP_RETENTION, previousRetention);
             Models.get(DatabaseDumpModel.class).find().delete();
-            HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.eq("dumpshop"));
+            HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.in(List.of("dumpshop",
+                "bulkyhdbone", "bulkyhdbtwo")));
             HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.eq("brokendump"));
             HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.eq("endeddump"));
             HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.eq("bulkyshop"));
@@ -435,7 +457,7 @@ class DatabaseDumpTargetTest {
                     .resolve(String.valueOf((Object) dump.get(DatabaseDumpModel.REMOTE_KEY)));
                 assertThat(SecureTokens.sha256Hex(artifact)).as("step 3: the server holds what the row recorded")
                     .isEqualTo(dump.get(DatabaseDumpModel.SHA256));
-                assertThat(Files.readString(DatabaseBackups.fetchVerified(dump, Files.createTempDirectory("sftp"))))
+                assertThat(DumpTargetFixture.restoredText(dump))
                     .as("step 3: the round trip is exact").isEqualTo(DumpTargetFixture.DUMP_SQL + "1);\n");
             }
 
@@ -574,8 +596,8 @@ class DatabaseDumpTargetTest {
                 .as("step 1: the staging area is its owner's alone").isEqualTo("rwx------");
             int dumpId = dump.get(DatabaseDumpModel.ID);
 
-            // 2. In place: a fresh dump first, then the load, under the lock, from an owner-only file in an
-            //    owner-only directory.
+            // 2. In place: a fresh dump first, then the load, under the lock, streamed from the stored artifact: its
+            //    staging held that owner-only artifact alone while the engine loaded it, never a plain dump.
             DatabaseRestores.Restored restored = DatabaseRestores.restoreInPlace(service, dumpId);
             Row before = restored.record();
             Microcopy done = HohenheimMicrocopy.DATABASE_DUMP.of("dump_restored_in_place");
@@ -586,8 +608,8 @@ class DatabaseDumpTargetTest {
             assertThat((String) before.get(DatabaseDumpModel.STATUS)).isEqualTo(BackupStatus.COMPLETE.key());
             assertThat(service.loaded()).as("step 2: the stored dump was loaded")
                 .containsExactly("lockshop: " + DumpTargetFixture.DUMP_SQL + "1);\n");
-            assertThat(service.loadPermissions()).as("step 2: the plaintext is its owner's alone")
-                .containsExactly("rw------- in rwx------");
+            assertThat(service.loadStaging()).as("step 2: THE ASSERTION, no plaintext staged during the load")
+                .containsExactly(List.of("dump.hdb rw-------"));
 
             // 3. The Restore tab's upload, as restore_database_from_file runs it, is the same in-place restore: its own
             //    fresh dump first, then the load.
@@ -658,10 +680,14 @@ class DatabaseDumpTargetTest {
             assertThat(DatabaseBackups.stored(ephemeral.get(DatabaseModel.ID))).as("step 3c: and nothing was dumped")
                 .isEmpty();
 
-            // 4. A PostgreSQL load runs as one transaction, so its failure says the database is as it was.
+            // 4. A PostgreSQL load runs as one transaction its stdin commits only after the dump's last byte, so its
+            //    failure says the database is as it was (a load cut short rolls back too: LargeDumpStagingLiveTest).
             assertThat(ManagedDatabase.Engine.POSTGRES.restoreFromStdinCommand("appuser", "appdb", 1, null, null)
                     .get(2))
-                .as("step 4: one transaction").contains("--single-transaction");
+                .as("step 4: the transaction opened before the dump").startsWith("{ printf 'BEGIN;\\n';")
+                .doesNotContain("--single-transaction");
+            assertThat(new String(ManagedDatabase.Engine.POSTGRES.restoreTrailer(), StandardCharsets.US_ASCII))
+                .as("step 4: and committed after it").isEqualTo("\nCOMMIT;\n");
             int pgDump = DatabaseBackups.backUp(service, "halfwaypg").get(DatabaseDumpModel.ID);
             assertThat(catchThrowable(() -> DatabaseRestores.restoreInPlace(service, pgDump)))
                 .as("step 4: refused as rolled back").isInstanceOfSatisfying(DomainRefusal.class, refusal -> {
@@ -669,16 +695,18 @@ class DatabaseDumpTargetTest {
                     assertThat(refusal.words().key()).isEqualTo("database_restore_failed_unchanged_detail");
                 });
 
-            // 5. A MySQL load commits as it goes: its failure says the database may be mixed and names the
-            //    pre-restore dump to recover from.
+            // 5. A MySQL load drops each table before it loads it and commits as it goes: its failure says so, and
+            //    names the pre-restore dump to recover from.
             int myDump = DatabaseBackups.backUp(service, "halfwaymy").get(DatabaseDumpModel.ID);
             Throwable mixed = catchThrowable(() -> DatabaseRestores.restoreInPlace(service, myDump));
             int preRestore = DatabaseBackups.newest(mysql.get(DatabaseModel.ID)).id();
             assertThat(preRestore).as("step 5: the pre-restore dump was stored").isGreaterThan(myDump);
-            assertThat(mixed).as("step 5: refused as possibly mixed").isInstanceOfSatisfying(DomainRefusal.class,
+            assertThat(mixed).as("step 5: refused as dropped table by table").isInstanceOfSatisfying(DomainRefusal.class,
                 refusal -> {
                     assertThat(refusal.is(HohenheimRefusalReason.DATABASE_RESTORE_FAILED)).isTrue();
-                    assertThat(refusal.words().key()).isEqualTo("database_restore_failed_mixed_detail");
+                    assertThat(refusal.words().key()).isEqualTo("database_restore_failed_dropped_detail");
+                    assertThat(MicrocopyText.say(refusal.words())).as("step 5: in words that say it drops first")
+                        .contains("drops each table or collection before it loads it again");
                     assertThat(refusal.words().args().get("dump")).as("step 5: naming the dump to recover from")
                         .isEqualTo(String.valueOf(preRestore));
                 });

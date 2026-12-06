@@ -4,6 +4,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.server.database.DatabaseService;
+import be.elevenways.hohenheim.server.database.DumpSource;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.test.live.LiveLane;
@@ -217,7 +218,7 @@ class BinaryBackupTest {
         try {
             Files.writeString(dummy, "not an rdb file", StandardCharsets.UTF_8);
             assertThatThrownBy(() -> databases.restoreFromFile(
-                    "any-handle", ManagedDatabase.Engine.REDIS, "u", "p", "d", dummy, null))
+                    "any-handle", ManagedDatabase.Engine.REDIS, "u", "p", "d", DumpSource.file(dummy), null))
                 .isInstanceOf(IOException.class)
                 .hasMessageContaining("REDIS magic");
         } finally {

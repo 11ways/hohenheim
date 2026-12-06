@@ -10,8 +10,6 @@ import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.Set;
@@ -88,9 +86,9 @@ final class MongoArchive {
      * @throws Unreadable when the file is no mongodump archive, is cut short inside its prelude, or names a database
      *                    no MongoDB accepts
      */
-    static @NonNull Set<String> databasesIn(@NonNull Path archive) throws IOException {
+    static @NonNull Set<String> databasesIn(@NonNull DumpSource archive) throws IOException {
         Set<String> databases = new LinkedHashSet<>();
-        try (InputStream in = new BufferedInputStream(Files.newInputStream(archive))) {
+        try (InputStream in = new BufferedInputStream(archive.open())) {
             if (int32(in) != MAGIC) {
                 throw notAnArchive("no mongodump magic number");
             }

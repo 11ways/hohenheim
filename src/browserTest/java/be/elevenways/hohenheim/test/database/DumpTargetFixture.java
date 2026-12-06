@@ -5,9 +5,11 @@ import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.DatabaseDumpModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.DatabaseContentLock;
 import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.hohenheim.server.database.DumpForm;
+import be.elevenways.hohenheim.server.database.DumpSource;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.test.HardDeletes;
@@ -19,6 +21,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -105,6 +108,21 @@ public final class DumpTargetFixture implements AutoCloseable {
     }
 
     /**
+     * Reads a stored dump as a restore reads it: verified whole into a staging directory of its own, then streamed;
+     * the directory goes with it.
+     *
+     * @return the dump's plain text
+     */
+    public static @NonNull String restoredText(@NonNull Row dump) throws IOException {
+        Path work = DatabaseBackups.stagingDirectory("fixture-read-");
+        try (InputStream in = DatabaseBackups.openVerified(dump, work).open()) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        } finally {
+            FileTrees.deleteQuietly(work);
+        }
+    }
+
+    /**
      * A bare managed-database record (no engine behind it), for a dump lane whose dump is scripted.
      *
      * @return the saved row
@@ -134,14 +152,14 @@ public final class DumpTargetFixture implements AutoCloseable {
 
     /**
      * The scripted engine: dumps and loads refuse to run outside the database's content lock, a load records what it
-     * loaded and the permissions it found, and the name prefixes {@code halfway} and {@code stuck} fail a load,
-     * {@code unprovisionable} a provision (after its record exists) and {@code stuck} a destroy.
+     * loaded and what its staging held while it loaded, and the name prefixes {@code halfway} and {@code stuck} fail a
+     * load, {@code unprovisionable} a provision (after its record exists) and {@code stuck} a destroy.
      */
     public static final class Scripted extends DatabaseService {
 
         private final @NonNull AtomicInteger counter;
         private final List<String> loaded = new ArrayList<>();
-        private final List<String> loadPermissions = new ArrayList<>();
+        private final List<List<String>> loadStaging = new ArrayList<>();
         private final List<Staged> staged = new CopyOnWriteArrayList<>();
         private volatile @Nullable Park park;
 
@@ -154,9 +172,12 @@ public final class DumpTargetFixture implements AutoCloseable {
             return List.copyOf(this.loaded);
         }
 
-        /** @return each load's file and directory permissions, as {@code "<file> in <directory>"} */
-        public @NonNull List<String> loadPermissions() {
-            return List.copyOf(this.loadPermissions);
+        /**
+         * @return per load of a stored dump, the files of its staging directory while it loaded, each as
+         *         {@code "<name> <permissions>"}; a load of a plain file records nothing here
+         */
+        public @NonNull List<List<String>> loadStaging() {
+            return List.copyOf(this.loadStaging);
         }
 
         /**
@@ -214,17 +235,37 @@ public final class DumpTargetFixture implements AutoCloseable {
         }
 
         @Override
-        public @NonNull String restoreFromFile(String name, Path source,
+        public @NonNull String restoreFromFile(String name, DumpSource source,
                                                InstanceOperationLock.@NonNull Contention contention)
                 throws IOException {
             requireLocked(name);
-            this.loadPermissions.add(PosixFilePermissions.toString(Files.getPosixFilePermissions(source)) + " in "
-                + PosixFilePermissions.toString(Files.getPosixFilePermissions(source.getParent())));
+            if (source instanceof DumpSource.Sealed sealed) {
+                Path staging = sealed.artifact().getParent();
+                try (Stream<Path> files = Files.list(staging)) {
+                    this.loadStaging.add(files.map(file -> file.getFileName() + " " + permissions(file)).sorted()
+                        .toList());
+                }
+            }
             if (name.startsWith("halfway") || name.startsWith("stuck")) {
                 throw new IOException("psql exited 3: ERROR: relation \"things\" already exists");
             }
-            this.loaded.add(name + ": " + Files.readString(source));
+            String content;
+            try (InputStream in = source.open()) {
+                content = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            }
+            if (content.getBytes(StandardCharsets.UTF_8).length != source.size()) {
+                throw new IOException("the load was told " + source.size() + " bytes and read another number");
+            }
+            this.loaded.add(name + ": " + content);
             return name.startsWith("talking") ? CLIENT_SAID : "";
+        }
+
+        private static String permissions(Path file) {
+            try {
+                return PosixFilePermissions.toString(Files.getPosixFilePermissions(file));
+            } catch (IOException gone) {
+                return "gone";
+            }
         }
 
         /** What the scripted client of a database named "talking..." ends its load with. */

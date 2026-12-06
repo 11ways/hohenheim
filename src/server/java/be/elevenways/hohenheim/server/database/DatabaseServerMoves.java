@@ -486,7 +486,7 @@ public final class DatabaseServerMoves {
         Row backup = DatabaseBackups.backUp(this.service, name, InstanceOperationLock.Contention.QUEUE);
         Path work = DatabaseBackups.stagingDirectory("move-");
         try {
-            Path plain = DatabaseBackups.fetchVerified(backup, work);
+            DumpSource plain = DatabaseBackups.openVerified(backup, work);
             this.service.underCredentialClaim(row, InstanceOperationLock.Contention.QUEUE, (current, source) -> {
                 this.copiedGenerations.put(landing.databaseId(), DatabaseModel.credentialGenerationOf(current));
                 if (landing.engineId() == null) {
@@ -505,7 +505,7 @@ public final class DatabaseServerMoves {
 
     /** A dedicated landing: its own engine deployed on the target, the backup loaded into it, fingerprints compared. */
     private void landDedicated(@NonNull Row current, @NonNull EngineHost source, @NonNull Landing landing, int serverId,
-                               @NonNull Path plain, @NonNull String before) throws IOException {
+                               @NonNull DumpSource plain, @NonNull String before) throws IOException {
         // Stamped before the deploy: the rollback removes the engine the record owns on the target, which the plan
         // refused to find there before this deploy made it.
         stamp(landing, serverId);
@@ -522,7 +522,7 @@ public final class DatabaseServerMoves {
     }
 
     /** A shared landing: THE landing of a logical database, stamped as made only once the engine held neither name. */
-    private void landShared(@NonNull Row current, @NonNull Landing landing, int serverId, @NonNull Path plain,
+    private void landShared(@NonNull Row current, @NonNull Landing landing, int serverId, @NonNull DumpSource plain,
                             @NonNull String before) throws IOException {
         int engineId = Objects.requireNonNull(landing.engineId());
         DatabaseEngines.ensureRunning(engineId);

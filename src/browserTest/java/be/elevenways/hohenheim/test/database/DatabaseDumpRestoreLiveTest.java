@@ -120,8 +120,8 @@ class DatabaseDumpRestoreLiveTest {
             assertThat((String) before.get(DatabaseDumpModel.STATUS)).isEqualTo(BackupStatus.COMPLETE.key());
             assertThat(psql(docker, name, PASSWORD, "SELECT x FROM things ORDER BY x"))
                 .as("step 4: the dumped rows are back").isEqualTo("7");
-            Path saved = DatabaseBackups.fetchVerified(before, work);
-            assertThat(Files.readString(saved)).as("step 4: the pre-restore dump holds what the restore replaced")
+            assertThat(DumpTargetFixture.restoredText(before))
+                .as("step 4: the pre-restore dump holds what the restore replaced")
                 .contains("\n7\n8\n");
             assertThat(DatabaseBackups.stored(created.get(DatabaseModel.ID))).as("step 4: listing is per database")
                 .isEmpty();

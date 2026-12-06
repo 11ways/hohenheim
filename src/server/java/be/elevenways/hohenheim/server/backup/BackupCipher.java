@@ -10,6 +10,7 @@ import org.bouncycastle.crypto.params.AEADParameters;
 import org.bouncycastle.crypto.params.KeyParameter;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -22,7 +23,7 @@ import java.security.SecureRandom;
 import java.util.zip.Deflater;
 import java.util.zip.DeflaterOutputStream;
 import java.util.zip.Inflater;
-import java.util.zip.InflaterOutputStream;
+import java.util.zip.InflaterInputStream;
 
 /**
  * Whole-file AES-256-GCM under the field-encryption keyring, the one cipher every artifact stored on a backup target
@@ -34,7 +35,6 @@ import java.util.zip.InflaterOutputStream;
  * never read back; its encrypt counts its input in an int and throws "SunJCE provider only supports input size up to
  * 2147483647 bytes" past 2 GiB (GaloisCounterMode.GCMEncrypt.checkDataLength), which failed every nightly dump of a
  * database over 2 GiB from 2026-11-08 on. BouncyCastle releases output as it goes and checks the tag at the end; the
- * plaintext lands in a file {@link #decrypt} deletes when the tag fails, so nothing unauthenticated ever reaches a
  * restore. The format is standard AES-256-GCM with a 128-bit tag, byte-identical to what the JDK cipher wrote, so
  * every artifact written before still opens. One key and IV cover at most {@link #MAX_PLAINTEXT_BYTES}: a larger
  * plaintext is refused before a byte is written, never cut into an artifact that cannot be read back.
@@ -44,7 +44,7 @@ import java.util.zip.InflaterOutputStream;
  * it by its producer (a database's dump tool), so neither a plain copy nor a second file ever lands on a disk: a dump
  * needs room for its compressed artifact alone (Feeny 2026-12-06: a mongo dump past 27 GB plain filled its staging disk
  * before its compressed copy was begun). The magic is the caller's statement of which of the forms an artifact is
- * ({@link #readMagic}); {@link #decryptInflated} reads it back the same way.
+ * ({@link #readMagic}); {@link #decryptingInflated} reads it back the same way, as a stream.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -175,56 +175,26 @@ public final class BackupCipher {
      */
     public static void decrypt(byte @NonNull [] magic, @NonNull Path encrypted, @NonNull Path plainOut,
                                @NonNull EncryptionKeyring keyring) throws IOException {
-        decrypt(magic, encrypted, plainOut, BackupKeys.of(keyring), false);
+        decrypt(magic, encrypted, plainOut, BackupKeys.of(keyring));
     }
 
     /** {@link #decrypt(byte[], Path, Path, EncryptionKeyring)} under {@code keys}. */
     public static void decrypt(byte @NonNull [] magic, @NonNull Path encrypted, @NonNull Path plainOut,
                                @NonNull BackupKeys keys) throws IOException {
-        decrypt(magic, encrypted, plainOut, keys, false);
-    }
-
-    /**
-     * {@link #decrypt} of an artifact {@link #encryptDeflatedTo} wrote, inflating the plaintext as it lands.
-     *
-     * @throws IOException as {@link #decrypt} does, and when the compressed stream does not end where the ciphertext
-     *                     does; the plaintext file is removed before it is thrown
-     */
-    public static void decryptInflated(byte @NonNull [] magic, @NonNull Path encrypted, @NonNull Path plainOut,
-                                       @NonNull EncryptionKeyring keyring) throws IOException {
-        decrypt(magic, encrypted, plainOut, BackupKeys.of(keyring), true);
-    }
-
-    private static void decrypt(byte @NonNull [] magic, @NonNull Path encrypted, @NonNull Path plainOut,
-                                @NonNull BackupKeys keyring, boolean inflate) throws IOException {
         boolean verified = false;
-        Inflater inflater = inflate ? new Inflater() : null;
         try (InputStream in = Files.newInputStream(encrypted)) {
-            GCMModeCipher cipher = opened(magic, in, keyring);
-            OutputStream file = Files.newOutputStream(plainOut,
-                StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
-            InflaterOutputStream inflating = inflater == null ? null
-                : new InflaterOutputStream(file, inflater, CHUNK_BYTES);
-            try (OutputStream out = inflating == null ? file : inflating) {
+            GCMModeCipher cipher = opened(magic, in, keys);
+            try (OutputStream out = Files.newOutputStream(plainOut,
+                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)) {
                 stream(cipher, in, out, encrypted, MAX_PLAINTEXT_BYTES + GCM_TAG_BITS / 8);
                 try {
                     finish(cipher, out);
                 } catch (InvalidCipherTextException tampered) {
                     throw tampered(tampered);
                 }
-                if (inflating != null && inflater != null) {
-                    inflating.finish();
-                    if (!inflater.finished()) {
-                        throw new IOException("Backup artifact's compressed content ends before its stream does;"
-                            + " it is refused whole");
-                    }
-                }
             }
             verified = true;
         } finally {
-            if (inflater != null) {
-                inflater.end();
-            }
             if (!verified) {
                 Files.deleteIfExists(plainOut);
             }
@@ -232,12 +202,13 @@ public final class BackupCipher {
     }
 
     /**
-     * The plaintext of an artifact read as it streams in, for a CHECK that keeps nothing of it (an in-place restore's
-     * first look at its backup), never for a restore: its bytes are released before the tag at the end is verified.
+     * The plaintext of an artifact read as it streams in: for a CHECK that keeps nothing of it (an in-place restore's
+     * first look at its backup), or for a load of an artifact a whole read of this stream already verified (a database
+     * restore's second pass, {@code DumpSource.Sealed}).
      *
      * AIDEV-NOTE: the tag is verified when the stream reaches its end, which throws there; a reader that stops before
-     * the end has verified nothing, so a check drains it. A restore decrypts to a file ({@link #decrypt}), which is
-     * deleted unless the tag holds.
+     * the end has verified nothing, so a check drains it. Its bytes are released BEFORE the tag at the end is
+     * verified, so nothing may act on them until one whole read verified the artifact.
      *
      * @param source what the artifact is, named by a refusal
      * @throws IOException naming the corruption of the header now, and of the tag at the end of the stream
@@ -247,6 +218,19 @@ public final class BackupCipher {
             throws IOException {
         return new Decrypting(opened(magic, encrypted, BackupKeys.of(keyring)), encrypted, source,
             MAX_PLAINTEXT_BYTES + GCM_TAG_BITS / 8);
+    }
+
+    /**
+     * {@link #decrypting} of an artifact {@link #encryptDeflatedTo} wrote, inflated as it streams; the same rule holds
+     * for its bytes.
+     *
+     * @throws IOException as {@link #decrypting} does, and at the end of the stream when the compressed content ends
+     *                     before the ciphertext does or the ciphertext before it
+     */
+    public static @NonNull InputStream decryptingInflated(byte @NonNull [] magic, @NonNull InputStream encrypted,
+                                                         @NonNull String source, @NonNull EncryptionKeyring keyring)
+            throws IOException {
+        return new Inflating(decrypting(magic, encrypted, source, keyring));
     }
 
     /**
@@ -355,6 +339,62 @@ public final class BackupCipher {
         @Override
         public void close() throws IOException {
             this.in.close();
+        }
+    }
+
+    /**
+     * The inflated side of {@link #decryptingInflated}: its end is the compressed stream's, and only once the
+     * ciphertext ended there too (its tag verified) with nothing between them.
+     */
+    private static final class Inflating extends InputStream {
+
+        private final @NonNull InputStream decrypted;
+        private final @NonNull Inflater inflater = new Inflater();
+        private final @NonNull InflaterInputStream inflating;
+        private boolean ended;
+
+        Inflating(@NonNull InputStream decrypted) {
+            this.decrypted = decrypted;
+            this.inflating = new InflaterInputStream(decrypted, this.inflater, CHUNK_BYTES);
+        }
+
+        @Override
+        public int read() throws IOException {
+            byte[] one = new byte[1];
+            int count = this.read(one, 0, 1);
+            return count < 0 ? -1 : one[0] & 0xFF;
+        }
+
+        @Override
+        public int read(byte @NonNull [] bytes, int offset, int length) throws IOException {
+            if (this.ended) {
+                return -1;
+            }
+            int count;
+            try {
+                count = this.inflating.read(bytes, offset, length);
+            } catch (EOFException cut) {
+                throw new IOException("Backup artifact's compressed content is cut short before its end;"
+                    + " it is refused whole", cut);
+            }
+            if (count < 0) {
+                // The compressed stream ended: the ciphertext must end here too, which verifies its tag.
+                if (this.inflater.getRemaining() > 0 || this.decrypted.read() >= 0) {
+                    throw new IOException("Backup artifact holds data after its compressed content;"
+                        + " it is refused whole");
+                }
+                this.ended = true;
+            }
+            return count;
+        }
+
+        @Override
+        public void close() throws IOException {
+            try {
+                this.decrypted.close();
+            } finally {
+                this.inflater.end();
+            }
         }
     }
 

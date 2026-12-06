@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test.database;
 
+import be.elevenways.hohenheim.server.database.DumpSource;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import org.junit.jupiter.api.Test;
 
@@ -31,15 +32,15 @@ class DumpHeaderScanTest {
     @Test
     void anArchiveNamesTheDatabasesItHoldsInItsPrelude() throws IOException {
         // 1. An archive of one database names it, whatever the database it is loaded into is called.
-        assertThat(MONGO.archivedDatabases(ARCHIVES.resolve("one-database.archive")))
+        assertThat(MONGO.archivedDatabases(DumpSource.file(ARCHIVES.resolve("one-database.archive"))))
             .as("step 1: the one database").containsExactly("srcdb");
 
         // 2. An archive of a whole server names every database, admin included, each once.
-        assertThat(MONGO.archivedDatabases(ARCHIVES.resolve("whole-server.archive")))
+        assertThat(MONGO.archivedDatabases(DumpSource.file(ARCHIVES.resolve("whole-server.archive"))))
             .as("step 2: every database of the server").containsExactlyInAnyOrder("admin", "second", "srcdb", "target");
 
         // 3. A database without collections dumps an archive that names none.
-        assertThat(MONGO.archivedDatabases(ARCHIVES.resolve("no-collections.archive")))
+        assertThat(MONGO.archivedDatabases(DumpSource.file(ARCHIVES.resolve("no-collections.archive"))))
             .as("step 3: no collection, no name").isEmpty();
 
         // 4. A gzip stream, a text dump, an archive cut inside its prelude and an empty file are no archive.
@@ -50,7 +51,7 @@ class DumpHeaderScanTest {
             Path file = Files.createTempFile("archive-scan", ".archive");
             try {
                 Files.write(file, broken);
-                assertThatThrownBy(() -> MONGO.archivedDatabases(file))
+                assertThatThrownBy(() -> MONGO.archivedDatabases(DumpSource.file(file)))
                     .as("step 4: %s bytes are no mongodump archive", broken.length)
                     .isInstanceOf(IOException.class).hasMessageStartingWith("not a mongodump archive");
             } finally {
@@ -59,7 +60,7 @@ class DumpHeaderScanTest {
         }
 
         // 5. The engines whose dumps are text or an RDB name no database in an archive.
-        assertThat(POSTGRES.archivedDatabases(ARCHIVES.resolve("one-database.archive")))
+        assertThat(POSTGRES.archivedDatabases(DumpSource.file(ARCHIVES.resolve("one-database.archive"))))
             .as("step 5: not asked of a text dump").isNull();
     }
 
@@ -108,7 +109,8 @@ class DumpHeaderScanTest {
                 }
                 out.write("\nCREATE DATABASE late;\n");
             }
-            assertThat(POSTGRES.databaseSwitchIn(huge)).as("step 4: nothing past the cap is read").isNull();
+            assertThat(POSTGRES.databaseSwitchIn(DumpSource.file(huge))).as("step 4: nothing past the cap is read")
+                .isNull();
         } finally {
             Files.deleteIfExists(huge);
         }
@@ -118,7 +120,7 @@ class DumpHeaderScanTest {
         Path file = Files.createTempFile("header-scan", ".sql");
         try {
             Files.writeString(file, dump, StandardCharsets.ISO_8859_1);
-            return engine.databaseSwitchIn(file);
+            return engine.databaseSwitchIn(DumpSource.file(file));
         } finally {
             Files.deleteIfExists(file);
         }

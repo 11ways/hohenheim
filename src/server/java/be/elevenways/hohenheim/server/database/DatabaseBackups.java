@@ -41,11 +41,15 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.file.FileStore;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -536,15 +540,25 @@ public final class DatabaseBackups {
     }
 
     /**
-     * Downloads a complete dump into {@code workDir}, re-hashes it against its row, decrypts it and inflates it (a dump
-     * written before compression is only decrypted: its magic says which). A dump written in one pass and one compressed
-     * from a plain file before are the same {@code HDB2} artifact.
+     * Downloads a complete dump's artifact into {@code workDir} and verifies it whole without writing a byte of its
+     * plaintext: one read hashes it against its row, decrypts it to its GCM tag and inflates it to the end of its
+     * compressed stream (a dump written before compression is only decrypted: its magic says which), counting the plain
+     * bytes a load is handed. A dump written in one pass and one compressed from a plain file before are the same
+     * {@code HDB2} artifact.
      *
-     * @return the verified plaintext dump; the caller deletes {@code workDir}
+     * AIDEV-NOTE: the FIRST of a restore's two passes; the second streams the artifact again, decrypted and inflated,
+     * into the engine's client ({@link DumpSource.Sealed}). Nothing of a corrupt or tampered artifact reaches an engine:
+     * this pass ends at its tag before a restore opens it again. A checksum that does not match is the refusal even when
+     * the decryption failed first, so a changed artifact is named as one. Only the artifact is staged, judged against
+     * the staging disk's room before it is fetched.
+     *
+     * @return the verified dump, read from the artifact in {@code workDir}; the caller deletes {@code workDir}
+     * @throws DumpOverCap naming the staging folder when its disk has no room for the artifact and the reserve
      * @throws IOException naming why the dump cannot be used: not complete, missing on its target, its checksum,
-     *                     its magic or its GCM tag not matching
+     *                     its magic, its GCM tag or its compressed stream not matching
      */
-    public static @NonNull Path fetchVerified(@NonNull Row dump, @NonNull Path workDir) throws IOException {
+    public static DumpSource.@NonNull Sealed openVerified(@NonNull Row dump, @NonNull Path workDir)
+            throws IOException {
         String key = dump.get(DatabaseDumpModel.REMOTE_KEY);
         if (!DatabaseDumpModel.isRestorable(dump) || key == null || !key.endsWith(ENCRYPTED_SUFFIX)) {
             throw new IOException("Dump " + dump.get(DatabaseDumpModel.ID) + " is not complete");
@@ -561,27 +575,36 @@ public final class DatabaseBackups {
         if (!BackupStorages.exists(target, key)) {
             throw new IOException("The stored dump " + key + " is missing on its backup target");
         }
+        Long recordedBytes = dump.get(DatabaseDumpModel.SIZE_BYTES);
+        requireRoom(workDir, String.valueOf((Object) dump.get(DatabaseDumpModel.DATABASE_NAME)),
+            recordedBytes == null ? 0 : recordedBytes);
         BackupStorages.retrieve(target, key, encrypted);
         DurableFiles.restrictToOwner(encrypted);
-        String sha = SecureTokens.sha256Hex(encrypted);
+        boolean deflated = !Arrays.equals(BackupCipher.readMagic(encrypted, MAGIC_PLAIN.length), MAGIC_PLAIN);
+        MessageDigest digest = SecureTokens.sha256();
+        long plainBytes = 0;
+        IOException unreadable = null;
+        try (InputStream hashed = new DigestInputStream(Files.newInputStream(encrypted), digest)) {
+            try {
+                // Anything but HDB1 must be the compressed form: a foreign magic is refused by the cipher, naming it.
+                // Not closed here: closing it would close the hashed stream before the rest of it is hashed.
+                InputStream plain = DumpSource.Sealed.plaintextOf(hashed, deflated, key,
+                    FieldEncryption.requireKeyring());
+                plainBytes = plain.transferTo(OutputStream.nullOutputStream());
+            } catch (IOException refused) {
+                unreadable = refused;
+            }
+            hashed.transferTo(OutputStream.nullOutputStream());
+        }
+        String sha = SecureTokens.hex(digest.digest());
         if (!sha.equals(dump.get(DatabaseDumpModel.SHA256))) {
             throw new IOException("The stored dump " + key + " does not match its recorded checksum (recorded sha256 "
                 + dump.get(DatabaseDumpModel.SHA256) + ", found " + sha + "); it is refused whole");
         }
-        String plainName = key.substring(key.lastIndexOf('/') + 1, key.length() - ENCRYPTED_SUFFIX.length());
-        Path plain = workDir.resolve(plainName);
-        // Created owner-only and empty before a byte is decrypted into it.
-        Files.deleteIfExists(plain);
-        Files.createFile(plain);
-        DurableFiles.restrictToOwner(plain);
-        if (Arrays.equals(BackupCipher.readMagic(encrypted, MAGIC_PLAIN.length), MAGIC_PLAIN)) {
-            BackupCipher.decrypt(MAGIC_PLAIN, encrypted, plain, FieldEncryption.requireKeyring());
-        } else {
-            // Anything else must be the compressed form: a foreign magic is refused by the cipher, naming it.
-            BackupCipher.decryptInflated(MAGIC_DEFLATED, encrypted, plain, FieldEncryption.requireKeyring());
+        if (unreadable != null) {
+            throw unreadable;
         }
-        Files.delete(encrypted);
-        return plain;
+        return new DumpSource.Sealed(encrypted, deflated, FieldEncryption.requireKeyring(), plainBytes);
     }
 
     /**

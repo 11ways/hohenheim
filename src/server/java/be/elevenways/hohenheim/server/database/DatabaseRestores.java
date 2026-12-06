@@ -64,12 +64,14 @@ import java.util.zip.ZipException;
  * creates or connects to a database of its own (ManagedDatabase.Engine.databaseSwitchIn), which a load into one
  * database cannot honour.
  *
- * AIDEV-NOTE: there is no second restore implementation here. A stored dump is fetched and verified
- * ({@link DatabaseBackups#fetchVerified}) BEFORE anything is created or overwritten, and every load goes through
- * {@link DatabaseService#restoreFromFile}, which refuses a tenant-originated call: restores are operator acts. A
- * restore into a new database is DEDICATED on the dump's image, so the same engine version serves it; the operator
- * moves it onto a shared engine afterwards if wanted. Its cleanup acts on the record id its own insert created, never
- * on the name: a name another record holds is refused by that insert, and a refused insert removes nothing.
+ * AIDEV-NOTE: there is no second restore implementation here. A stored dump's artifact is fetched and verified whole
+ * ({@link DatabaseBackups#openVerified}) BEFORE anything is created or overwritten, and every load goes through
+ * {@link DatabaseService#restoreFromFile}, which refuses a tenant-originated call: restores are operator acts. The
+ * verified artifact is decrypted again as the load reads it ({@link DumpSource.Sealed}): no plaintext of a stored dump
+ * is ever staged. A restore into a new database is DEDICATED on the dump's image, so the same engine version serves
+ * it; the operator moves it onto a shared engine afterwards if wanted. Its cleanup acts on the record id its own
+ * insert created, never on the name: a name another record holds is refused by that insert, and a refused insert
+ * removes nothing.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -118,7 +120,7 @@ public final class DatabaseRestores {
         Path work = null;
         try {
             work = workDirectory(dumpId);
-            Path plain = fetch(dump, work);
+            DumpSource plain = fetch(dump, work);
             requireOneDatabase(engine, newName, plain);
             String user = source != null ? source.get(DatabaseModel.DB_USER) : null;
             String database = dump.get(DatabaseDumpModel.DB_NAME);
@@ -290,7 +292,7 @@ public final class DatabaseRestores {
             };
             work = directory;
             return replace(service, database, () -> {
-                Path plain = staged(name, dump, directory);
+                DumpSource plain = staged(name, dump, directory);
                 fetched.run();
                 return plain;
             });
@@ -306,7 +308,7 @@ public final class DatabaseRestores {
     private static final int GZIP_MAGIC_TWO = 0x8b;
 
     /** @return the plain dump in {@code work}: the tree file read there, inflated when it is gzip */
-    private static @NonNull Path staged(@NonNull String name, @NonNull OutsideDump dump, @NonNull Path work)
+    private static @NonNull DumpSource staged(@NonNull String name, @NonNull OutsideDump dump, @NonNull Path work)
             throws IOException {
         long cap = ManagedDatabase.maxDumpBytes();
         Path source = switch (dump) {
@@ -335,7 +337,7 @@ public final class DatabaseRestores {
             }
         };
         if (!gzip(source)) {
-            return source;
+            return DumpSource.file(source);
         }
         Path plain = work.resolve("inflated");
         judgeStagingRoom(name, work, Files.size(source));
@@ -363,7 +365,7 @@ public final class DatabaseRestores {
             throw outsideUnusable(name, HohenheimMicrocopy.VIOLATIONS.of("database_dump_gzip_broken"));
         }
         Files.delete(source);
-        return plain;
+        return DumpSource.file(plain);
     }
 
     /** @return whether the file starts as a gzip stream */
@@ -397,7 +399,7 @@ public final class DatabaseRestores {
      * @throws DomainRefusal {@code database_restore_failed} naming what the failed load left
      */
     private static @NonNull Restored replace(@NonNull DatabaseService service, @NonNull Row database,
-                                             DatabaseService.@NonNull ThrowingSupplier<Path> plaintext)
+                                             DatabaseService.@NonNull ThrowingSupplier<DumpSource> plaintext)
             throws IOException {
         String name = database.get(DatabaseModel.NAME);
         ManagedDatabase.Engine engine = ManagedDatabase.Engine.forToken(database.get(DatabaseModel.ENGINE));
@@ -407,7 +409,7 @@ public final class DatabaseRestores {
         }
         InstanceOperationLock.Contention refuse = InstanceOperationLock.Contention.REFUSE;
         return DatabaseContentLock.exclusive(database.get(DatabaseModel.ID), refuse, () -> {
-            Path plain = plaintext.get();
+            DumpSource plain = plaintext.get();
             if (engine != null) {
                 requireOneDatabase(engine, name, plain);
             }
@@ -432,7 +434,7 @@ public final class DatabaseRestores {
      *                       {@code database_dump_unusable} for a file that is no archive of the engine
      */
     private static void requireOneDatabase(ManagedDatabase.@NonNull Engine engine, @NonNull String name,
-                                           @NonNull Path plain) throws IOException {
+                                           @NonNull DumpSource plain) throws IOException {
         String statement = engine.databaseSwitchIn(plain);
         if (statement != null) {
             String quoted = statement.length() <= QUOTED_STATEMENT ? statement
@@ -459,23 +461,27 @@ public final class DatabaseRestores {
         }
     }
 
-    /** The refusal of a failed in-place load, in words that say what the database holds now. */
+    /**
+     * The refusal of a failed in-place load, in words that say what the database holds now: as it was (an engine that
+     * loads in one transaction), or each table or collection the load reached dropped and maybe partly loaded, or
+     * possibly mixed; the last two name the pre-restore dump to recover from.
+     */
     private static @NonNull DomainRefusal restoreFailed(@NonNull Row database, @NonNull Row before,
                                                         @NonNull Exception failed) {
         String name = database.get(DatabaseModel.NAME);
         ManagedDatabase.Engine engine = ManagedDatabase.Engine.forToken(database.get(DatabaseModel.ENGINE));
         String reason = HohenheimViolations.reasonOf(failed);
-        boolean unchanged = engine != null && engine.restoresAtomically();
-        Microcopy words = unchanged
-            ? HohenheimMicrocopy.VIOLATIONS.of("database_restore_failed_unchanged_detail")
-                .withArg("name", name).withArg("reason", reason)
-            : HohenheimMicrocopy.VIOLATIONS.of("database_restore_failed_mixed_detail")
-                .withArg("name", name).withArg("reason", reason)
-                .withArg("before", before.get(DatabaseDumpModel.CREATED_AT))
+        // An engine this build does not know is judged the least it can promise.
+        ManagedDatabase.FailedLoad left = engine == null ? ManagedDatabase.FailedLoad.MIXED : engine.failedLoad();
+        Microcopy words = HohenheimMicrocopy.VIOLATIONS.of(left.wordsKey())
+            .withArg("name", name).withArg("reason", reason);
+        if (left.namesPreRestoreDump()) {
+            words = words.withArg("before", before.get(DatabaseDumpModel.CREATED_AT))
                 .withArg("dump", String.valueOf((Object) before.get(DatabaseDumpModel.ID)));
+        }
         return DomainRefusal.caused(HohenheimRefusalReason.DATABASE_RESTORE_FAILED,
-            "in-place restore of " + name + " failed " + (unchanged ? "and was rolled back" : "part way")
-                + " after pre-restore dump " + before.get(DatabaseDumpModel.ID) + ": " + reason, null, words, failed);
+            "in-place restore of " + name + " failed (" + left + ") after pre-restore dump "
+                + before.get(DatabaseDumpModel.ID) + ": " + reason, null, words, failed);
     }
 
     /**
@@ -507,7 +513,7 @@ public final class DatabaseRestores {
      * @throws DomainRefusal {@code database_dump_kind_mismatch} for a database of another engine
      */
     static @NonNull String load(@NonNull DatabaseService service, @NonNull Row dump, @NonNull Row database,
-                                @NonNull Path plain) {
+                                @NonNull DumpSource plain) {
         requireSameKind(dump, database);
         try {
             return service.restoreFromFile(database.get(DatabaseModel.NAME), plain,
@@ -553,9 +559,13 @@ public final class DatabaseRestores {
     }
 
     /** @throws DomainRefusal {@code database_dump_unusable} naming why the artifact cannot be used */
-    private static @NonNull Path fetch(@NonNull Row dump, @NonNull Path work) {
+    private static @NonNull DumpSource fetch(@NonNull Row dump, @NonNull Path work) {
         try {
-            return DatabaseBackups.fetchVerified(dump, work);
+            return DatabaseBackups.openVerified(dump, work);
+        } catch (DumpOverCap noRoom) {
+            throw new DomainRefusal(HohenheimRefusalReason.DATABASE_DUMP_UNUSABLE, "dump "
+                + dump.get(DatabaseDumpModel.ID) + ": " + noRoom.getMessage(),
+                HohenheimMicrocopy.VIOLATIONS.of("database_dump_unusable_detail").withArg("reason", noRoom.words()));
         } catch (IOException refused) {
             throw unusable(dump.get(DatabaseDumpModel.ID), String.valueOf(refused.getMessage()));
         }

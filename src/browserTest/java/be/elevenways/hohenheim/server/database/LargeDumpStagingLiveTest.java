@@ -51,13 +51,15 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 /**
  * A real MongoDB on a remote Docker host whose plain dump would not fit its staging disk's room is backed up all the
  * same, compressed and encrypted as it streams into one staged file, staged on the disk with the most room, and the
- * stored dump restores in place the very documents it was made of.
+ * stored dump restores in place the very documents it was made of, streamed from its artifact into the engine with no
+ * plain dump staged; a real PostgreSQL whose restore input fails part way is left as it was.
  *
  * AIDEV-NOTE: the engine runs on the live ssh lane's host (daystrom, prefix bk1-), the staging disk is the
  * controller's: a small real disk is the user-writable tmpfs under /run/user, its free space shaped with a ballast file
  * between the compressed and the plain size, measured first. The engine is ephemeral, so its data is bounded by the
  * 1 GiB tmpfs every ephemeral engine gets; the plain dump is under a gigabyte, the shape of the proof is the same.
- * Each dump's staging peak is sampled while it runs ({@link PeakStaged}): the bytes the disk had to hold at once.
+ * Each dump's and the restore's staging peak is sampled while it runs ({@link PeakStaged}): the bytes the disk had to
+ * hold at once.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -73,6 +75,9 @@ class LargeDumpStagingLiveTest {
 
     /** The last Mongo line without AVX, which daystrom's CPU lacks; its shell is the legacy {@code mongo}. */
     private static final String MONGO_IMAGE = "mongo:4.4";
+
+    /** The PostgreSQL every live database test on daystrom runs. */
+    private static final String PG_IMAGE = "postgres:17-alpine";
 
     /** The small real disk: the user's own tmpfs, found by the user's id. */
     private static Path smallDisk;
@@ -135,6 +140,7 @@ class LargeDumpStagingLiveTest {
         String password = "bk1-pw-" + stamp;
         Path smallStaging = smallDisk.resolve("bk1-staging-" + stamp);
         Path smallArea = smallDisk.resolve("bk1-area-" + stamp);
+        String pgName = "bk2pg" + stamp;
         Path ballast = smallDisk.resolve("bk1-ballast-" + stamp);
         Path bigDisk = Files.createTempDirectory("bk1-big");
         String previousBackupPath = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.BACKUP_PATH);
@@ -243,17 +249,25 @@ class LargeDumpStagingLiveTest {
             assertThat(shapedPeak).as("step 6: its staging peak stayed under the plain dump")
                 .isLessThanOrEqualTo(onSmallBytes).isLessThan(plainBytes);
 
-            // 7. It downloads, verified and inflated, to the very archive the plain dump is.
+            // 7. A restore reads it verified whole without a byte of plaintext on the disk: the very archive the
+            //    plain dump is, streamed from the artifact, which is the only file staged.
             Path work = Files.createTempDirectory(bigDisk, "d2-fetch");
-            Path fetched = DatabaseBackups.fetchVerified(onSmall, work);
-            assertThat(Files.size(fetched)).as("step 7: the plain archive's size").isEqualTo(plainBytes);
-            assertThat(head(fetched)).as("step 7: a mongodump archive").isEqualTo(head(plain));
+            DumpSource.Sealed fetched = DatabaseBackups.openVerified(onSmall, work);
+            assertThat(fetched.size()).as("step 7: the plain archive's size").isEqualTo(plainBytes);
+            try (InputStream streamed = fetched.open()) {
+                assertThat(streamed.readNBytes(4)).as("step 7: a mongodump archive").isEqualTo(head(plain));
+            }
+            try (Stream<Path> staged = Files.list(work)) {
+                assertThat(staged.map(file -> file.getFileName().toString()).toList())
+                    .as("step 7: the artifact alone is staged").containsExactly("dump.hdb");
+            }
             FileTrees.delete(work);
 
             // 8. THE RESTORE: the ballast gone and the staging back on the big disk, the orders dropped from the
             //    database, the dump made on the shaped disk restores them in place: the very documents, hashed as
-            //    they were before the drop. (In place: a new database is a persistent engine, which this test host
-            //    has no quota-capable volume backend for.)
+            //    they were before the drop, streamed from the artifact, so the staging disk held the artifact and the
+            //    pre-restore dump, never the plain archive. (In place: a new database is a persistent engine, which
+            //    this test host has no quota-capable volume backend for.)
             Files.delete(ballast);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.BACKUP_PATH,
                 bigDisk.resolve("restore-root").toString());
@@ -266,17 +280,54 @@ class LargeDumpStagingLiveTest {
             assertThat(mongo(there, databaseId, password, count)).as("step 8: the orders are gone").isEqualTo("0");
             long restoreStart = System.nanoTime();
             long restorePeak;
+            Row preRestore;
             try (PeakStaged peak = new PeakStaged(bigDisk)) {
-                DatabaseRestores.restoreInPlace(databases, onSmall.get(DatabaseDumpModel.ID));
+                preRestore = DatabaseRestores.restoreInPlace(databases, onSmall.get(DatabaseDumpModel.ID)).record();
                 restorePeak = peak.stop();
             }
-            System.out.println("BK1 MEASURE: restored in place in " + seconds(restoreStart) + " s, staging peak "
-                + restorePeak + " bytes (the pre-restore dump, the artifact and its plain dump)");
+            long preRestoreBytes = preRestore.get(DatabaseDumpModel.SIZE_BYTES);
+            System.out.println("BK2 MEASURE: restored in place in " + seconds(restoreStart) + " s, staging peak "
+                + restorePeak + " bytes; the artifact " + onSmallBytes + " bytes, the pre-restore dump "
+                + preRestoreBytes + " bytes, the plain archive " + plainBytes + " bytes");
+            assertThat(restorePeak).as("step 8: THE MEASUREMENT, the staging held the two artifacts, no plain archive")
+                .isPositive().isLessThanOrEqualTo(onSmallBytes + preRestoreBytes).isLessThan(plainBytes);
             assertThat(mongo(there, databaseId, password, count)).as("step 8: every order restored")
                 .isEqualTo(String.valueOf(BATCHES * 1000L));
             assertThat(mongo(there, databaseId, password, hash))
                 .as("step 8: THE ASSERTION, the restored orders hash as they did before the drop")
                 .isNotBlank().isEqualTo(sourceHash);
+
+            // 9. A PostgreSQL restore whose input fails part way (its verified artifact cut in half before the load
+            //    reads it again) is refused naming the input, and the database is as it was: the load commits only
+            //    after the dump's last byte. The intact artifact then restores.
+            databases.create(pgName, ManagedDatabase.Engine.POSTGRES, PG_IMAGE, "appuser", password, "appdb", true,
+                HOST);
+            int pgId = Models.get(DatabaseModel.class).findByName(pgName).get(DatabaseModel.ID);
+            psql(there, pgId, password, "CREATE TABLE things (n integer, note text); INSERT INTO things"
+                + " SELECT g, md5(g::text) FROM generate_series(1, 20000) g");
+            Row pgDump = DatabaseBackups.backUp(databases, pgName);
+            psql(there, pgId, password, "INSERT INTO things VALUES (-1, 'after the dump')");
+            Path pgWork = Files.createTempDirectory(bigDisk, "bk2-pg");
+            DumpSource.Sealed verified = DatabaseBackups.openVerified(pgDump, pgWork);
+            long whole = Files.size(verified.artifact());
+            try (FileChannel artifact = FileChannel.open(verified.artifact(), StandardOpenOption.WRITE)) {
+                artifact.truncate(whole / 2);
+            }
+            long cutStart = System.nanoTime();
+            Throwable cut = catchThrowable(() -> databases.restoreFromFile(pgName, verified,
+                InstanceOperationLock.Contention.QUEUE));
+            System.out.println("BK2 MEASURE: a load cut at byte " + whole / 2 + " of " + whole + " refused in "
+                + seconds(cutStart) + " s: " + cut);
+            assertThat(cut).as("step 9: refused naming its input").isInstanceOf(IOException.class)
+                .hasMessageContaining("could not be read to its end");
+            assertThat(seconds(cutStart)).as("step 9: at once, never after the stall watchdog").isLessThan(60.0);
+            assertThat(psql(there, pgId, password, "SELECT count(*) || ' ' || min(n) FROM things"))
+                .as("step 9: THE ASSERTION, the database as it was, the row after the dump included")
+                .isEqualTo("20001 -1");
+            FileTrees.delete(pgWork);
+            DatabaseRestores.restoreInPlace(databases, pgDump.get(DatabaseDumpModel.ID));
+            assertThat(psql(there, pgId, password, "SELECT count(*) || ' ' || min(n) FROM things"))
+                .as("step 9: the intact artifact restores the dumped rows").isEqualTo("20000 1");
         } finally {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.BACKUP_PATH, previousBackupPath);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, previousVolumeRoot);
@@ -284,10 +335,12 @@ class LargeDumpStagingLiveTest {
             FileTrees.deleteQuietly(smallStaging);
             FileTrees.deleteQuietly(smallArea);
             FileTrees.deleteQuietly(bigDisk);
-            try {
-                databases.destroy(name, true);
-            } catch (IOException | RuntimeException alreadyGone) {
-                System.out.println("=== cleanup: database " + name + " -> " + alreadyGone.getMessage());
+            for (String each : List.of(pgName, name)) {
+                try {
+                    databases.destroy(each, true);
+                } catch (IOException | RuntimeException alreadyGone) {
+                    System.out.println("=== cleanup: database " + each + " -> " + alreadyGone.getMessage());
+                }
             }
         }
     }
@@ -402,6 +455,17 @@ class LargeDumpStagingLiveTest {
             "mongo", "--username", "appuser", "--password", password, "--authenticationDatabase", "admin",
             "--quiet", "--eval", script), List.of(), DockerClient.LONG_OP_TIMEOUT_MS);
         assertThat(result.exitCode()).withFailMessage("mongo failed: %s", result.stderr()).isZero();
+        return result.stdout().trim();
+    }
+
+    /** Runs one statement in the database's PostgreSQL as its own user and returns what it printed, tuples only. */
+    private static String psql(int serverId, int databaseId, String password, String sql) throws IOException {
+        String handle = DatabaseInstances.handleOf(databaseId);
+        assertThat(handle).as("database %s has an engine", databaseId).isNotNull();
+        DockerClient.ExecResult result = new HostService().clientFor(serverId).exec(handle, List.of(
+            "psql", "-U", "appuser", "-d", "appdb", "-v", "ON_ERROR_STOP=1", "-tAc", sql),
+            List.of("PGPASSWORD=" + password), DockerClient.LONG_OP_TIMEOUT_MS);
+        assertThat(result.exitCode()).withFailMessage("psql failed: %s", result.stderr()).isZero();
         return result.stdout().trim();
     }
 

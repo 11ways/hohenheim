@@ -97,9 +97,8 @@ class BackupDatabasesTaskTest {
             assertThat(dumps).as("pruned to retention").hasSize(1);
             assertThat(dumps.get(0).id()).as("the fresh dump survived").isGreaterThan(first.get(DatabaseDumpModel.ID));
             assertThat(Files.exists(firstArtifact)).as("the pruned dump left the target").isFalse();
-            Path plain = DatabaseBackups.fetchVerified(Models.get(DatabaseDumpModel.class).findById(dumps.get(0).id()),
-                Files.createTempDirectory("nightly-fetch"));
-            assertThat(Files.readString(plain)).as("a real dump").contains("CREATE TABLE");
+            assertThat(DumpTargetFixture.restoredText(Models.get(DatabaseDumpModel.class).findById(dumps.get(0).id())))
+                .as("a real dump").contains("CREATE TABLE");
 
             // Ephemeral (tmpfs, wiped-on-restart) databases are declared throwaway and are skipped entirely.
             Integer ephemeralId = Models.get(DatabaseModel.class).findByName(ephemeralName).get(DatabaseModel.ID);

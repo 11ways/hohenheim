@@ -632,7 +632,8 @@ public final class CarriedDatabases {
         shape.set(DatabaseModel.DB_USER, carried.user());
         shape.set(DatabaseModel.DB_PASSWORD, carried.password());
         int[] made = {0};
-        service.landLogical(shape, target, carried.user(), dump, carried.fingerprint(), new DatabaseService.MadeFact() {
+        DumpSource source = DumpSource.file(dump);
+        service.landLogical(shape, target, carried.user(), source, carried.fingerprint(), new DatabaseService.MadeFact() {
             @Override
             public void made() {
                 made[0] = attachNew(service, carried, owner, serverId, target.image(), engineId);
@@ -663,7 +664,7 @@ public final class CarriedDatabases {
         DatabaseContentLock.exclusive(id, InstanceOperationLock.Contention.QUEUE, () -> service.underCredentialClaim(
             Objects.requireNonNull(Models.get(DatabaseModel.class).findById(id)),
             InstanceOperationLock.Contention.QUEUE, (current, host) -> {
-                service.loadInto(current, host, dump);
+                service.loadInto(current, host, DumpSource.file(dump));
                 String after = service.fingerprint(host, service.handleOf(current, host), carried.databaseName());
                 if (!carried.fingerprint().equals(after)) {
                     throw new IOException("Content fingerprint of database '" + carried.name() + "' differs after"

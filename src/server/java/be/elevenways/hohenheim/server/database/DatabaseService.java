@@ -1659,17 +1659,18 @@ public class DatabaseService extends DatasourceScoped {
      * @return the closing line of the engine's client ({@link ManagedDatabase#restoreFromFile}), empty when it said none
      */
     public @NonNull String restoreFromFile(String name, Path source) throws IOException {
-        return restoreFromFile(name, source, InstanceOperationLock.Contention.REFUSE);
+        return restoreFromFile(name, DumpSource.file(source), InstanceOperationLock.Contention.REFUSE);
     }
 
     /**
-     * {@link #restoreFromFile(String, Path)}, meeting a running dump, restore or operation as {@code contention} says.
+     * {@link #restoreFromFile(String, Path)} of any dump source, meeting a running dump, restore or operation as
+     * {@code contention} says.
      *
      * AIDEV-NOTE: the load logs in as {@link EngineHost#loadInto} says: a dedicated engine's root IS the record's
      * user; a SHARED record's load runs as the record's own login where the engine allows it, so what the dump creates
      * is the tenant's and nothing it says reaches another tenant's database.
      */
-    public @NonNull String restoreFromFile(String name, Path source,
+    public @NonNull String restoreFromFile(String name, DumpSource source,
                                            InstanceOperationLock.@NonNull Contention contention) throws IOException {
         // No `restore` capability exists: an uploaded dump is arbitrary SQL a tenant may have written and no
         // delegated surface offers it, so this stays an operator act. A tenant-originated call is refused outright
@@ -1686,7 +1687,8 @@ public class DatabaseService extends DatasourceScoped {
      *
      * @return the closing line of the engine's client, empty when it said none
      */
-    @NonNull String loadInto(@NonNull Row current, @NonNull EngineHost host, @NonNull Path source) throws IOException {
+    @NonNull String loadInto(@NonNull Row current, @NonNull EngineHost host, @NonNull DumpSource source)
+            throws IOException {
         EngineHost.Load load = host.loadInto(current);
         return managedFor(host.serverId()).restoreFromFile(handleOf(current, host), host.engine(),
             load.user(), load.password(), current.get(DatabaseModel.DB_NAME), source, load.ownerRole());
@@ -2036,7 +2038,7 @@ public class DatabaseService extends DatasourceScoped {
                     // 4-5. Land it (a name or user already there is refused, never taken over), then switch the record,
                     //      stamping its old dedicated engine as the copy this move still retires; a password change
                     //      waiting on the claim then finds it shared.
-                    landLogical(current, target, user, dump, before, MadeFact.IN_PROCESS, () -> {
+                    landLogical(current, target, user, DumpSource.file(dump), before, MadeFact.IN_PROCESS, () -> {
                         exec(() -> {
                             Row fresh = model().findById(recordId);
                             fresh.set(DatabaseModel.PLACEMENT, DatabaseModel.PLACEMENT_SHARED);
@@ -2445,7 +2447,7 @@ public class DatabaseService extends DatasourceScoped {
      * @param before the fingerprint of the copy the dump came from
      * @throws IOException naming the step that failed; nothing was switched
      */
-    void landLogical(@NonNull Row current, @NonNull EngineHost target, @NonNull String user, @NonNull Path dump,
+    void landLogical(@NonNull Row current, @NonNull EngineHost target, @NonNull String user, @NonNull DumpSource dump,
                      @NonNull String before, @NonNull MadeFact fact, @NonNull ThrowingSupplier<?> verified)
             throws IOException {
         String database = current.get(DatabaseModel.DB_NAME);

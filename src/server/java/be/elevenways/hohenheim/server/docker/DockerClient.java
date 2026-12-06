@@ -1206,9 +1206,14 @@ public class DockerClient {
      *
      * AIDEV-NOTE: the watchdog ends a STALL ({@link #LONG_OP_TIMEOUT_MS} with neither a chunk taken on stdin nor a
      * frame of output on either stream), never a load that keeps moving: a 16 GB dump loads for far longer than ten
-     * minutes. The watchdog's close ends the chunk stream, so the stall is judged once the stream ended.
+     * minutes. The watchdog's close ends the chunk stream, so the stall is judged once the stream ended. An input that
+     * cannot be READ to its end (a source failing part way) closes the stream at once, so the command sees its input
+     * end there rather than wait out the watchdog, and the call throws that failure whatever the command's exit: what
+     * was loaded is short of the input (a PostgreSQL load commits only from its trailer, so it loads nothing). A WRITE
+     * that fails is the command's doing (it exited early), answered by its exit code as before.
      *
      * @return the exit code, with stdout and stderr each kept to 64 KiB of text
+     * @throws IOException naming the input's failure when the input could not be read to its end
      */
     @SuppressWarnings("unchecked")
     public ExecResult execWithStdin(String containerId, List<String> command, List<String> env,
@@ -1218,6 +1223,7 @@ public class DockerClient {
         ByteArrayOutputStream stdout = new ByteArrayOutputStream();
         ByteArrayOutputStream stderr = new ByteArrayOutputStream();
         IOException[] feedFailure = new IOException[1];
+        IOException[] inputFailure = new IOException[1];
         try (ContainerStream stream = ContainerStream.open(streamTransport(), request,
                 timeoutMillis, true, false)) {
             Watchdog.Deadline watchdog = Watchdog.idle(stream::close, LONG_OP_TIMEOUT_MS);
@@ -1225,7 +1231,7 @@ public class DockerClient {
                 byte[] chunk = new byte[64 * 1024];
                 try {
                     int read;
-                    while ((read = in.read(chunk)) != -1) {
+                    while ((read = readInput(in, chunk, inputFailure)) != -1) {
                         if (read == chunk.length) {
                             stream.writeStdin(chunk);
                         } else if (read > 0) {
@@ -1235,6 +1241,9 @@ public class DockerClient {
                     }
                 } catch (IOException e) {
                     feedFailure[0] = e;
+                    if (inputFailure[0] != null) {
+                        stream.close();
+                    }
                 }
             });
             try {
@@ -1252,11 +1261,15 @@ public class DockerClient {
                     Thread.currentThread().interrupt();
                 }
             }
-            if (watchdog.expired()) {
+            if (watchdog.expired() && inputFailure[0] == null) {
                 throw stalled(null);
             }
         }
 
+        if (inputFailure[0] != null) {
+            throw new IOException("Docker exec input could not be read to its end; the command was given less: "
+                + inputFailure[0].getMessage(), inputFailure[0]);
+        }
         int exitCode = this.execExitCode(execId);
         if (exitCode == 0 && feedFailure[0] != null) {
             // The process claims success while the input never fully arrived: a truncated
@@ -1267,6 +1280,21 @@ public class DockerClient {
         return new ExecResult(exitCode,
             new String(stdout.toByteArray(), StandardCharsets.UTF_8),
             new String(stderr.toByteArray(), StandardCharsets.UTF_8));
+    }
+
+    /**
+     * One read of an exec's input, a failure of which is recorded as the input's own.
+     *
+     * @throws IOException the read's failure, also kept in {@code failure}
+     */
+    private static int readInput(InputStream in, byte[] chunk, IOException[] failure) throws IOException {
+        try {
+            return in.read(chunk);
+        } catch (IOException | RuntimeException e) {
+            IOException failed = e instanceof IOException io ? io : new IOException(e.getMessage(), e);
+            failure[0] = failed;
+            throw failed;
+        }
     }
 
     /** @return the refusal of an exec stream nothing moved on for {@link #LONG_OP_TIMEOUT_MS} */
