@@ -12,6 +12,7 @@ import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.server.database.DatabaseService;
+import be.elevenways.hohenheim.server.database.DumpForm;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.DockerStreamConnection;
@@ -163,13 +164,15 @@ class StreamingBackupTest {
 
                 @Override
                 public Path backupToFile(String name, Path directory, String baseName,
-                                         InstanceOperationLock.Contention contention) throws IOException {
+                                         InstanceOperationLock.Contention contention, DumpForm form)
+                        throws IOException {
                     if ("broken".equals(name)) {
                         throw new IllegalStateException("boom: not an IOException");
                     }
                     Files.createDirectories(directory);
-                    Path dump = directory.resolve(baseName + ".sql");
-                    Files.writeString(dump, "-- dump of " + name);
+                    Path dump = directory.resolve(baseName + ".sql" + form.suffix());
+                    form.writeFile(dump, name, ManagedDatabase.DumpBound.ROOM,
+                        plain -> plain.write(("-- dump of " + name).getBytes(StandardCharsets.UTF_8)));
                     return dump;
                 }
             };

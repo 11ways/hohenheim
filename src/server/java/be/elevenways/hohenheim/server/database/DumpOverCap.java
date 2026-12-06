@@ -58,13 +58,31 @@ public final class DumpOverCap extends IOException {
      * A dump refused before it started because its staging disk has too little room for it: the disk would fill, and a
      * full disk takes the engines on it down with the dump.
      *
+     * @param folder      the staging folder whose disk was measured
      * @param freeBytes   what the staging disk has free
      * @param neededBytes what the dump needs there, the reserve kept free included
      */
-    static @NonNull DumpOverCap noRoom(@NonNull String name, long freeBytes, long neededBytes) {
-        return new DumpOverCap("Dump of database '" + name + "' refused: its staging disk has too little free space"
-            + " for it (nothing was written)", HohenheimMicrocopy.ALERT.of("dump_no_room")
-            .withArg("free", freeBytes).withArg("needed", neededBytes), null);
+    static @NonNull DumpOverCap noRoom(@NonNull String name, @NonNull String folder, long freeBytes,
+                                       long neededBytes) {
+        return new DumpOverCap("Dump of database '" + name + "' refused: its staging disk (" + folder + ") has too"
+            + " little free space for it (nothing was written)", HohenheimMicrocopy.ALERT.of("dump_no_room")
+            .withArg("folder", folder).withArg("free", freeBytes).withArg("needed", neededBytes), null);
+    }
+
+    /**
+     * A dump stopped while it was written because its staging disk ran short of the reserve kept free there; what it
+     * had written is deleted by its writer.
+     *
+     * @param folder      the staging folder whose disk was measured
+     * @param freeBytes   what the staging disk had free when it was read
+     * @param neededBytes what had to stay free there for the next chunk, the reserve included
+     */
+    static @NonNull DumpOverCap ranShort(@NonNull String name, @NonNull String folder, long freeBytes,
+                                         long neededBytes) {
+        return new DumpOverCap("Dump of database '" + name + "' stopped: its staging disk (" + folder + ") ran short"
+            + " of free space while it was written; the partial file was deleted",
+            HohenheimMicrocopy.ALERT.of("dump_ran_short").withArg("folder", folder).withArg("free", freeBytes)
+                .withArg("needed", neededBytes), null);
     }
 
     /**

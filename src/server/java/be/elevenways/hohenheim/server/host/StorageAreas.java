@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.StorageAreaModel;
 import be.elevenways.hohenheim.model.StoredRows;
+import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.common.i18n.PlantedNames;
@@ -27,6 +28,7 @@ import be.elevenways.zenit.server.operation.RecordReadLines;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -442,6 +444,9 @@ public final class StorageAreas {
         Models.get(InstanceVolumeModel.class).find().where(InstanceVolumeModel.AREA_ID.eq(area.id()))
             .assign(InstanceVolumeModel.AREA_ID, null).bypassBehaviours().updateAll();
         Models.get(StorageAreaModel.class).find().where(StorageAreaModel.ID.eq(area.id())).delete();
+        if (Objects.equals(server.get(HostModel.ID), HostModel.localHostId())) {
+            DatabaseBackups.areaGivenUp(Path.of(area.root()));
+        }
         return area;
     }
 

@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.database.DatabaseContentLock;
 import be.elevenways.hohenheim.server.database.DatabaseService;
+import be.elevenways.hohenheim.server.database.DumpForm;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.test.HardDeletes;
@@ -18,6 +19,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -25,9 +27,11 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 
 /**
  * A filesystem backup target in a temporary directory, named by the {@code database.backup_target} setting while the
@@ -138,6 +142,7 @@ public final class DumpTargetFixture implements AutoCloseable {
         private final @NonNull AtomicInteger counter;
         private final List<String> loaded = new ArrayList<>();
         private final List<String> loadPermissions = new ArrayList<>();
+        private final List<Staged> staged = new CopyOnWriteArrayList<>();
         private volatile @Nullable Park park;
 
         private Scripted(@NonNull AtomicInteger counter) {
@@ -164,7 +169,8 @@ public final class DumpTargetFixture implements AutoCloseable {
 
         @Override
         public Path backupToFile(String name, Path directory, String baseName,
-                                 InstanceOperationLock.@NonNull Contention contention) throws IOException {
+                                 InstanceOperationLock.@NonNull Contention contention, @NonNull DumpForm form)
+                throws IOException {
             requireLocked(name);
             Park parked = this.park;
             if (parked != null) {
@@ -184,7 +190,7 @@ public final class DumpTargetFixture implements AutoCloseable {
                 throw new ManagedDatabase.DumpEnded("hohenheim-fixture-instance-32", 128);
             }
             Files.createDirectories(directory);
-            Path dump = directory.resolve(baseName + ".sql");
+            Path dump = directory.resolve(baseName + ".sql" + form.suffix());
             StringBuilder sql = new StringBuilder(DUMP_SQL + this.counter.incrementAndGet() + ");\n");
             if (name.startsWith("bulky")) {
                 for (int row = 1; row <= BULKY_ROWS; row++) {
@@ -192,8 +198,19 @@ public final class DumpTargetFixture implements AutoCloseable {
                         .append("@example.com', 'Order ").append(row).append(" paid by bank transfer');\n");
                 }
             }
-            Files.writeString(dump, sql);
+            // The engine's bytes through the service's own file write: the form a backup asks for, its cap and room.
+            form.writeFile(dump, name, ManagedDatabase.DumpBound.ROOM,
+                plain -> plain.write(sql.toString().getBytes(StandardCharsets.UTF_8)));
+            try (Stream<Path> files = Files.list(directory)) {
+                this.staged.add(new Staged(directory, files.map(file -> file.getFileName().toString()).sorted()
+                    .toList()));
+            }
             return dump;
+        }
+
+        /** @return every dump's directory with the files in it once the dump was written, in order */
+        public @NonNull List<Staged> staged() {
+            return List.copyOf(this.staged);
         }
 
         @Override
@@ -251,5 +268,13 @@ public final class DumpTargetFixture implements AutoCloseable {
         Models.get(DatabaseDumpModel.class).find().where(DatabaseDumpModel.TARGET_ID.eq(this.targetId)).delete();
         Models.get(BackupTargetModel.class).find().where(BackupTargetModel.ID.eq(this.targetId)).delete();
         FileTrees.deleteQuietly(this.root);
+    }
+
+    /**
+     * One scripted dump's directory and the files in it once it was written.
+     *
+     * @param files their names, sorted
+     */
+    public record Staged(@NonNull Path directory, @NonNull List<String> files) {
     }
 }

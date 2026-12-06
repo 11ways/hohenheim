@@ -3,13 +3,15 @@ package be.elevenways.hohenheim.test.database;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.DockerTransport;
 
+import be.elevenways.hohenheim.server.util.StreamRead;
+
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
+import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
@@ -44,11 +46,10 @@ final class ScriptedDumpDocker extends DockerClient {
     }
 
     @Override
-    public long getArchiveFileTo(String containerId, String path,
-                                 Path outFile, long maxBytes) throws IOException {
+    public <T> T readArchiveFile(String containerId, String path, long maxBytes, @NonNull StreamRead<T> reading)
+            throws IOException {
         this.fetched.add(path);
-        Files.write(outFile, this.dumpBytes);
-        return this.dumpBytes.length;
+        return reading.read(new ByteArrayInputStream(this.dumpBytes));
     }
 
     /** Streams the scripted bytes as the dump's stdout, recording the command like {@link #exec}. */

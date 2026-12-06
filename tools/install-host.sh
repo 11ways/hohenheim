@@ -1139,9 +1139,12 @@ SCREEN_UNIT=hohenheim-screen
 SCREEN_SCRIPT=/usr/local/libexec/hohenheim/hohenheim-screen
 SCREEN_PAM=/etc/pam.d/hohenheim-screen
 SCREEN_TTY=tty7
+# The folder Hohenheim stages backups and dumps in on each storage area (staging-own), its dot name kept out of every
+# folder glob below.
+STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=17
+HELPER_VERSION=18
 
 refuse() {
     printf 'hohenheim-helper: refused: %s\n' "$*" >&2
@@ -1204,6 +1207,7 @@ usage() {
     printf '       hohenheim-helper server-restart\n' >&2
     printf '       hohenheim-helper screen-read\n' >&2
     printf '       hohenheim-helper screen-show console|page|nothing < page address\n' >&2
+    printf '       hohenheim-helper staging-own <area root>\n' >&2
     exit 64
 }
 
@@ -3263,6 +3267,32 @@ case "$verb" in
         fi
         [ "$(cat "$SCREEN_HOME/shows")" = "$shows" ] || refuse "$SCREEN_HOME/shows does not read back as written"
         screen_state
+        ;;
+    staging-own)
+        # The staging folder of one storage area, made when missing and given to the account sudo runs this for (the
+        # service), mode 0700: only at the mount point of the first area, a further area or a mounted pool.
+        [ $# -eq 1 ] || usage
+        staging_root=""
+        for candidate in "$VOLUME_ROOT_FIRST" ${AREA_ROOTS[@]+"${AREA_ROOTS[@]}"}; do
+            [ "$1" != "$candidate" ] || staging_root="$candidate"
+        done
+        while read -r candidate; do
+            [ -z "$candidate" ] || [ "$1" != "$candidate" ] || staging_root="$candidate"
+        done <<< "$(pool_roots)"
+        [ -n "$staging_root" ] || refuse "'$1' is not the mount point of a storage area or pool of this server"
+        case "${SUDO_UID:-}" in
+            ''|0|*[!0-9]*) refuse "staging-own gives the folder to the account sudo runs it for, and sudo named none" ;;
+        esac
+        case "${SUDO_GID:-}" in
+            ''|*[!0-9]*) refuse "staging-own gives the folder to the group sudo runs it for, and sudo named none" ;;
+        esac
+        enter "$staging_root" ""
+        ensure_dir "$STAGING_FOLDER"
+        # Entered with the per-component checks, then changed as "." alone: a symlink or a folder swapped in after the
+        # check above is refused or never followed, so root changes nothing but the folder it stands in.
+        enter "$staging_root" "$STAGING_FOLDER"
+        chown -h "$SUDO_UID:$SUDO_GID" .
+        chmod 0700 .
         ;;
     *)
         usage

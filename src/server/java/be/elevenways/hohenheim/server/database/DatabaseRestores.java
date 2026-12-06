@@ -376,7 +376,7 @@ public final class DatabaseRestores {
     /** Refuses a staging write its disk has no room for, in the dump's own words. */
     private static void judgeStagingRoom(@NonNull String name, @NonNull Path work, long bytes) throws IOException {
         try {
-            DatabaseBackups.judgeRoom(name, Files.getFileStore(work).getUsableSpace(), bytes);
+            DatabaseBackups.judgeRoom(name, work.toString(), Files.getFileStore(work).getUsableSpace(), bytes);
         } catch (DumpOverCap refused) {
             throw outsideUnusable(name, refused.words());
         }

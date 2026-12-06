@@ -1560,16 +1560,20 @@ public class DatabaseService extends DatasourceScoped {
      * never by {@code database.max_dump_mb} ({@link ManagedDatabase.DumpBound#ROOM}).
      */
     public Path backupToFile(String name, Path directory, String baseName) throws IOException {
-        return backupToFile(name, directory, baseName, InstanceOperationLock.Contention.REFUSE);
+        return backupToFile(name, directory, baseName, InstanceOperationLock.Contention.REFUSE, DumpForm.PLAIN);
     }
 
-    /** {@link #backupToFile(String, Path, String)}, meeting a running dump, restore or operation as told. */
+    /**
+     * {@link #backupToFile(String, Path, String)}, meeting a running dump, restore or operation as told, written in
+     * {@code form}: the file's name then ends in the form's suffix after the engine's extension.
+     */
     public Path backupToFile(String name, Path directory, String baseName,
-                             InstanceOperationLock.@NonNull Contention contention) throws IOException {
+                             InstanceOperationLock.@NonNull Contention contention, @NonNull DumpForm form)
+            throws IOException {
         Row row = requireWith(name, HohenheimCapabilities.BACKUPS);
         return DatabaseContentLock.exclusive(row.get(DatabaseModel.ID), contention, () -> underCredentialClaim(row,
             contention, (current, host) -> dumpToFile(current, host, directory, baseName,
-                ManagedDatabase.DumpBound.ROOM)));
+                ManagedDatabase.DumpBound.ROOM, form)));
     }
 
     /**
@@ -1577,19 +1581,20 @@ public class DatabaseService extends DatasourceScoped {
      * {@link #underCredentialClaim}.
      *
      * @param bound what bounds the dump besides its disk's room
+     * @param form  what the dump becomes on its disk
      * @throws IllegalStateException when the calling thread does not hold the record's {@link DatabaseContentLock}
      */
     Path dumpToFile(Row current, EngineHost host, Path directory, String baseName,
-                    ManagedDatabase.@NonNull DumpBound bound) throws IOException {
+                    ManagedDatabase.@NonNull DumpBound bound, @NonNull DumpForm form) throws IOException {
         Integer recordId = current.get(DatabaseModel.ID);
         if (recordId == null || !DatabaseContentLock.isHeldHere(recordId)) {
             throw new IllegalStateException("Managed database " + current.get(DatabaseModel.NAME)
                 + " is dumped outside its content lease");
         }
         Files.createDirectories(directory);
-        Path target = directory.resolve(baseName + "." + host.engine().dumpExtension());
+        Path target = directory.resolve(baseName + "." + host.engine().dumpExtension() + form.suffix());
         managedFor(host.serverId()).backupToFile(handleOf(current, host), host.engine(),
-            host.rootUser(), host.rootPassword(), current.get(DatabaseModel.DB_NAME), target, bound);
+            host.rootUser(), host.rootPassword(), current.get(DatabaseModel.DB_NAME), target, bound, form);
         return target;
     }
 
@@ -1995,7 +2000,7 @@ public class DatabaseService extends DatasourceScoped {
 
                     // 2. Dump the dedicated engine; the file is the rollback.
                     Path dump = dumpToFile(current, old, backupRoot.resolve("moves").resolve(name), UtcStamp.now(),
-                        ManagedDatabase.DumpBound.SETTING);
+                        ManagedDatabase.DumpBound.SETTING, DumpForm.PLAIN);
                     String before = fingerprint(old, handleOf(current, old), database);
 
                     // 3. The shared engine, up. Its reservation may exceed the host budget by what

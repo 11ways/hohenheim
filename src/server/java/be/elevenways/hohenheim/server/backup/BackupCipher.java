@@ -20,7 +20,7 @@ import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.zip.Deflater;
-import java.util.zip.DeflaterInputStream;
+import java.util.zip.DeflaterOutputStream;
 import java.util.zip.Inflater;
 import java.util.zip.InflaterOutputStream;
 
@@ -39,9 +39,12 @@ import java.util.zip.InflaterOutputStream;
  * every artifact written before still opens. One key and IV cover at most {@link #MAX_PLAINTEXT_BYTES}: a larger
  * plaintext is refused before a byte is written, never cut into an artifact that cannot be read back.
  *
- * AIDEV-NOTE: {@link #encryptDeflated} compresses the plaintext (zlib) in the same pass, BEFORE the cipher: ciphertext
- * does not compress, so a compression after encryption saves nothing. The magic is the caller's statement of which
- * of the two an artifact is ({@link #readMagic}); {@link #decryptInflated} reads it back the same way.
+ * AIDEV-NOTE: {@link #encryptDeflatedTo} compresses the plaintext (zlib) in the same pass, BEFORE the cipher:
+ * ciphertext does not compress, so a compression after encryption saves nothing. The plaintext is written straight into
+ * it by its producer (a database's dump tool), so neither a plain copy nor a second file ever lands on a disk: a dump
+ * needs room for its compressed artifact alone (Feeny 2026-12-06: a mongo dump past 27 GB plain filled its staging disk
+ * before its compressed copy was begun). The magic is the caller's statement of which of the forms an artifact is
+ * ({@link #readMagic}); {@link #decryptInflated} reads it back the same way.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -75,23 +78,7 @@ public final class BackupCipher {
             throw tooLarge(plainFile.toString(), size, MAX_PLAINTEXT_BYTES);
         }
         try (InputStream in = Files.newInputStream(plainFile)) {
-            encryptStream(magic, plainFile, outFile, BackupKeys.of(keyring), plain -> pump(in, plain));
-        }
-    }
-
-    /**
-     * {@link #encrypt}, the plaintext zlib-compressed on its way into the cipher; {@link #MAX_PLAINTEXT_BYTES} holds on
-     * the compressed bytes.
-     *
-     * @throws IOException as {@link #encrypt} does; {@code outFile} is removed whenever the encryption does not finish
-     */
-    public static void encryptDeflated(byte @NonNull [] magic, @NonNull Path plainFile, @NonNull Path outFile,
-                                       @NonNull EncryptionKeyring keyring) throws IOException {
-        Deflater deflater = new Deflater(Deflater.DEFAULT_COMPRESSION);
-        try (InputStream in = new DeflaterInputStream(Files.newInputStream(plainFile), deflater, CHUNK_BYTES)) {
-            encryptStream(magic, plainFile, outFile, BackupKeys.of(keyring), plain -> pump(in, plain));
-        } finally {
-            deflater.end();
+            encryptStream(magic, plainFile.toString(), outFile, BackupKeys.of(keyring), plain -> pump(in, plain));
         }
     }
 
@@ -111,48 +98,77 @@ public final class BackupCipher {
      */
     public static void encryptWriting(byte @NonNull [] magic, @NonNull Path outFile, @NonNull EncryptionKeyring keyring,
                                       @NonNull Plaintext plaintext) throws IOException {
-        encryptStream(magic, outFile, outFile, BackupKeys.of(keyring), plaintext);
+        encryptStream(magic, outFile.toString(), outFile, BackupKeys.of(keyring), plaintext);
     }
 
     /** {@link #encryptWriting(byte[], Path, EncryptionKeyring, Plaintext)} under {@code keys}. */
     public static void encryptWriting(byte @NonNull [] magic, @NonNull Path outFile, @NonNull BackupKeys keys,
                                       @NonNull Plaintext plaintext) throws IOException {
-        encryptStream(magic, outFile, outFile, keys, plaintext);
+        encryptStream(magic, outFile.toString(), outFile, keys, plaintext);
+    }
+
+    /**
+     * The compressed and encrypted artifact of a plaintext written straight into it, onto an open stream: the header,
+     * the zlib stream of everything {@code plaintext} writes through the cipher, then the tag; {@code out} stays open.
+     * {@link #MAX_PLAINTEXT_BYTES} holds on the compressed bytes.
+     *
+     * @param source what the plaintext is, named by a refusal
+     * @throws IOException what the writing threw, or naming {@link #MAX_PLAINTEXT_BYTES} once the compressed bytes pass
+     *                     it; what reached {@code out} is then no artifact, and the caller discards it
+     */
+    public static void encryptDeflatedTo(byte @NonNull [] magic, @NonNull OutputStream out, @NonNull String source,
+                                         @NonNull EncryptionKeyring keyring, @NonNull Plaintext plaintext)
+            throws IOException {
+        Deflater deflater = new Deflater(Deflater.DEFAULT_COMPRESSION);
+        try {
+            writeEncrypted(magic, out, source, BackupKeys.of(keyring), sink -> {
+                DeflaterOutputStream deflating = new DeflaterOutputStream(sink, deflater, CHUNK_BYTES);
+                plaintext.writeTo(new KeptOpen(deflating));
+                deflating.finish();
+            });
+        } finally {
+            deflater.end();
+        }
     }
 
     /** The one encryption of every form: the header, then everything the plaintext writes through the cipher. */
-    private static void encryptStream(byte @NonNull [] magic, @NonNull Path source, @NonNull Path outFile,
-                                      @NonNull BackupKeys keyring, @NonNull Plaintext plaintext)
-            throws IOException {
-        String keyId = keyring.activeKeyId();
-        byte[] keyIdBytes = keyId.getBytes(StandardCharsets.UTF_8);
-        byte[] iv = new byte[IV_BYTES];
-        RANDOM.nextBytes(iv);
-        GCMModeCipher cipher = gcm(true, magic, keyring.activeKey().getEncoded(), iv, keyIdBytes);
+    private static void encryptStream(byte @NonNull [] magic, @NonNull String source, @NonNull Path outFile,
+                                      @NonNull BackupKeys keyring, @NonNull Plaintext plaintext) throws IOException {
         OutputStream out = Files.newOutputStream(outFile,
             StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
         // Removed only once this call has opened it: an outFile it never reached stays as it was.
         boolean written = false;
         try {
             try (out) {
-                out.write(magic);
-                out.write((keyIdBytes.length >> 8) & 0xFF);
-                out.write(keyIdBytes.length & 0xFF);
-                out.write(keyIdBytes);
-                out.write(iv);
-                // The source may have grown since it was measured: the limit holds on what is actually written.
-                plaintext.writeTo(new CipherSink(cipher, out, source, MAX_PLAINTEXT_BYTES));
-                try {
-                    finish(cipher, out);
-                } catch (InvalidCipherTextException impossible) {
-                    throw new IOException("Backup encryption failed", impossible);
-                }
+                writeEncrypted(magic, out, source, keyring, plaintext);
             }
             written = true;
         } finally {
             if (!written) {
                 Files.deleteIfExists(outFile);
             }
+        }
+    }
+
+    /** The header, then everything the plaintext writes through the cipher, then the tag, onto an open stream. */
+    private static void writeEncrypted(byte @NonNull [] magic, @NonNull OutputStream out, @NonNull String source,
+                                       @NonNull BackupKeys keyring, @NonNull Plaintext plaintext) throws IOException {
+        String keyId = keyring.activeKeyId();
+        byte[] keyIdBytes = keyId.getBytes(StandardCharsets.UTF_8);
+        byte[] iv = new byte[IV_BYTES];
+        RANDOM.nextBytes(iv);
+        GCMModeCipher cipher = gcm(true, magic, keyring.activeKey().getEncoded(), iv, keyIdBytes);
+        out.write(magic);
+        out.write((keyIdBytes.length >> 8) & 0xFF);
+        out.write(keyIdBytes.length & 0xFF);
+        out.write(keyIdBytes);
+        out.write(iv);
+        // The source may have grown since it was measured: the limit holds on what is actually written.
+        plaintext.writeTo(new CipherSink(cipher, out, source, MAX_PLAINTEXT_BYTES));
+        try {
+            finish(cipher, out);
+        } catch (InvalidCipherTextException impossible) {
+            throw new IOException("Backup encryption failed", impossible);
         }
     }
 
@@ -185,7 +201,7 @@ public final class BackupCipher {
     }
 
     /**
-     * {@link #decrypt} of an artifact {@link #encryptDeflated} wrote, inflating the plaintext as it lands.
+     * {@link #decrypt} of an artifact {@link #encryptDeflatedTo} wrote, inflating the plaintext as it lands.
      *
      * @throws IOException as {@link #decrypt} does, and when the compressed stream does not end where the ciphertext
      *                     does; the plaintext file is removed before it is thrown
@@ -376,7 +392,7 @@ public final class BackupCipher {
      */
     private static void stream(@NonNull GCMModeCipher cipher, @NonNull InputStream in, @NonNull OutputStream out,
                                @NonNull Path source, long maxInputBytes) throws IOException {
-        pump(in, new CipherSink(cipher, out, source, maxInputBytes));
+        pump(in, new CipherSink(cipher, out, source.toString(), maxInputBytes));
     }
 
     /** Copies all of {@code in} into {@code out}, a chunk at a time. */
@@ -397,12 +413,12 @@ public final class BackupCipher {
 
         private final @NonNull GCMModeCipher cipher;
         private final @NonNull OutputStream out;
-        private final @NonNull Path source;
+        private final @NonNull String source;
         private final long maxInputBytes;
         private byte[] chunk;
         private long total;
 
-        CipherSink(@NonNull GCMModeCipher cipher, @NonNull OutputStream out, @NonNull Path source,
+        CipherSink(@NonNull GCMModeCipher cipher, @NonNull OutputStream out, @NonNull String source,
                    long maxInputBytes) {
             this.cipher = cipher;
             this.out = out;
@@ -420,7 +436,7 @@ public final class BackupCipher {
         public void write(byte @NonNull [] bytes, int offset, int length) throws IOException {
             this.total += length;
             if (this.total > this.maxInputBytes) {
-                throw tooLarge(this.source.toString(), this.total, this.maxInputBytes);
+                throw tooLarge(this.source, this.total, this.maxInputBytes);
             }
             int needed = this.cipher.getUpdateOutputSize(length);
             if (this.chunk.length < needed) {
@@ -438,6 +454,36 @@ public final class BackupCipher {
         @Override
         public void close() {
             // The encryption writes the tag and closes the file.
+        }
+    }
+
+    /** A writer's view of a stream it may close without ending it: the compression is finished by its owner. */
+    private static final class KeptOpen extends OutputStream {
+
+        private final @NonNull OutputStream out;
+
+        KeptOpen(@NonNull OutputStream out) {
+            this.out = out;
+        }
+
+        @Override
+        public void write(int value) throws IOException {
+            this.out.write(value);
+        }
+
+        @Override
+        public void write(byte @NonNull [] bytes, int offset, int length) throws IOException {
+            this.out.write(bytes, offset, length);
+        }
+
+        @Override
+        public void flush() throws IOException {
+            this.out.flush();
+        }
+
+        @Override
+        public void close() throws IOException {
+            this.out.flush();
         }
     }
 

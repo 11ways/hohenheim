@@ -7,16 +7,13 @@ import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.instance.ConsoleEpisodes;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.WorkloadLiveness;
-import be.elevenways.hohenheim.server.util.Http11;
 import be.elevenways.hohenheim.server.util.Tar;
-import be.elevenways.protoblast.diagnostic.AtomicFiles;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.time.Pace;
 import java.time.Duration;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.security.KnownValueRedactor;
-import be.elevenways.zenit.server.io.DurableFiles;
 import be.elevenways.zenit.server.security.SecureTokens;
 
 import java.io.BufferedReader;
@@ -1686,7 +1683,7 @@ public class ManagedDatabase {
         return result.stdout();
     }
 
-    /** The setting's bound on one dump ({@link DumpBound#SETTING}), enforced ON the stream by the client. */
+    /** The setting's bound on one dump ({@link DumpBound#SETTING}), judged on the bytes written ({@link DumpForm}). */
     static long maxDumpBytes() {
         return HohenheimSettings.positiveMbAsBytes(HohenheimSettings.Database.MAX_DUMP_MB);
     }
@@ -1716,11 +1713,6 @@ public class ManagedDatabase {
         }
     }
 
-    /** The cap refusal of a dump cut off mid-transfer, translated to name the setting an operator would raise. */
-    private static IOException capRefusal(String handle, Http11.BodyCapExceededException cause) {
-        return DumpOverCap.cutOff(handle, maxDumpBytes(), cause);
-    }
-
     /**
      * A dump whose tool ended before it finished without a word on its errors: its engine went away under it, as it
      * does while it is restarted or made again (R10 Q5, "failed (exit 128): ").
@@ -1736,18 +1728,8 @@ public class ManagedDatabase {
     }
 
     /**
-     * The cap refusal for a dump whose size is KNOWN before any byte is transferred: it
-     * names the number an operator has to set, and no transfer was started.
-     */
-    private static IOException capRefusal(String handle, long actualBytes) {
-        return DumpOverCap.sized(handle, actualBytes, maxDumpBytes());
-    }
-
-    /**
-     * Refuse a binary dump that already exists inside the container when it is over the
-     * cap, BEFORE fetching it: a mongodump archive is uncompressed BSON, several times the
-     * on-disk size, and copying gigabytes only to delete them at the cap is the wrong way
-     * to learn the number.
+     * Refuse a plain RDB that already exists inside the container when it is over the cap, BEFORE fetching it:
+     * copying it only to delete it at the cap is the wrong way to learn the number to set.
      */
     private void requireUnderCap(String handle, String containerPath, long capBytes) throws IOException {
         DockerClient.ExecResult stat = docker.exec(handle,
@@ -1764,101 +1746,93 @@ public class ManagedDatabase {
                 + stat.stdout().trim() + "'");
         }
         if (bytes > capBytes) {
-            throw capRefusal(handle, bytes);
+            throw DumpOverCap.sized(handle, bytes, capBytes);
         }
     }
 
     /**
-     * Back up any engine to a file, STREAMED end to end: SQL text dumps and mongodump archives go exec-stdout to disk,
-     * a Redis RDB goes archive-API to disk -- controller heap never holds a dump (the 2026-08-31 nightly OOM class),
-     * and only Redis stages a copy inside its container. The write lands in a staged sibling ({@link AtomicFiles})
-     * that is fsynced and then committed into place on success, so a failed or over-cap dump never leaves a file that
-     * could pass for a backup, and a crash right after the commit never leaves a committed name over unwritten blocks.
-     * Bounded by {@code database.max_dump_mb} ({@link DumpBound#SETTING}).
+     * Back up any engine to a plain file under {@code database.max_dump_mb}, streamed end to end.
      *
-     * @throws IOException naming {@code database.max_dump_mb} when the dump exceeds the cap
+     * @throws IOException naming {@code database.max_dump_mb} when the written bytes pass the setting's bound
      */
-    // AIDEV-NOTE: an RDB must land in the container's writable layer (/tmp), not on a mount: the Docker archive API
-    // (getArchiveFileTo) cannot read files inside a tmpfs (or volume) mount. So redis dumps via `--rdb` (not SAVE,
-    // which writes to the /data mount) into a PRIVATE directory of its own, see privateDumpDirectory. Mongo's private
-    // directory holds only its credentials file.
+    // AIDEV-NOTE: SQL text dumps and mongodump archives go exec-stdout to disk, a Redis RDB goes archive-API to disk --
+    // controller heap never holds a dump (the 2026-08-31 nightly OOM class) -- through DumpForm.writeFile, so a sealed
+    // dump never lands plain and a failed or over-cap dump leaves no file. An RDB must land in the container's
+    // writable layer (/tmp), not on a mount: the Docker archive API (readArchiveFile) cannot read files inside a
+    // tmpfs (or volume) mount. So redis dumps via `--rdb` (not SAVE, which writes to the /data mount) into a PRIVATE
+    // directory of its own, see privateDumpDirectory. Mongo's private directory holds only its credentials file.
     public void backupToFile(String handle, Engine engine, String user, String password,
                              String database, Path target) throws IOException {
-        backupToFile(handle, engine, user, password, database, target, DumpBound.SETTING);
+        backupToFile(handle, engine, user, password, database, target, DumpBound.SETTING, DumpForm.PLAIN);
     }
 
     /**
-     * {@link #backupToFile(String, Engine, String, String, String, Path)} under {@code bound}.
+     * {@link #backupToFile(String, Engine, String, String, String, Path)} under {@code bound}, written in
+     * {@code form}.
      *
-     * @throws IOException naming {@code database.max_dump_mb} when the dump exceeds the setting's bound
+     * @throws IOException naming {@code database.max_dump_mb} when the written bytes pass the setting's bound
      */
     public void backupToFile(String handle, Engine engine, String user, String password,
-                             String database, Path target, @NonNull DumpBound bound) throws IOException {
-        long capBytes = bound.bytes();
-        try (AtomicFiles.Staged staged = AtomicFiles.stage(target)) {
-            Path partial = staged.path();
-            switch (engine) {
-                case POSTGRES, MYSQL -> {
-                    DockerClient.ExecStreamResult result;
-                    try (var out = ReservedDiskOutput.onDiskOf(Files.newOutputStream(partial), partial, handle,
-                            DatabaseBackups.DUMP_FREE_RESERVE_BYTES)) {
-                        result = docker.execStreamed(handle, engine.dumpCommand(user, database),
-                            engine.dumpEnv(password), out, capBytes);
-                    }
-                    if (result.exitCode() != 0 && result.stderr().isBlank()) {
-                        throw new DumpEnded(handle, result.exitCode());
-                    }
-                    if (result.exitCode() != 0) {
-                        throw new IOException("Database backup of '" + handle + "' failed (exit "
-                            + result.exitCode() + "): " + result.stderr().trim());
-                    }
+                             String database, Path target, @NonNull DumpBound bound, @NonNull DumpForm form)
+            throws IOException {
+        switch (engine) {
+            case POSTGRES, MYSQL -> form.writeFile(target, handle, bound, plain -> {
+                DockerClient.ExecStreamResult result = docker.execStreamed(handle,
+                    engine.dumpCommand(user, database), engine.dumpEnv(password), plain, Long.MAX_VALUE);
+                if (result.exitCode() != 0 && result.stderr().isBlank()) {
+                    throw new DumpEnded(handle, result.exitCode());
                 }
-                case REDIS -> {
-                    String directory = privateDumpDirectory(handle);
-                    try {
-                        String rdbPath = directory + "/dump.rdb";
-                        DockerClient.ExecResult save = docker.exec(handle,
-                            List.of("redis-cli", "--rdb", rdbPath), engine.readyEnv(password),
-                            DockerClient.LONG_OP_TIMEOUT_MS);
-                        if (save.exitCode() != 0) {
-                            throw new IOException("redis dump failed for '" + handle + "': "
-                                + save.stderr().trim());
-                        }
-                        requireUnderCap(handle, rdbPath, capBytes);
-                        docker.getArchiveFileTo(handle, rdbPath, partial, capBytes);
-                    } finally {
-                        removeDumpDirectory(handle, directory);
-                    }
-                    // The exit code alone is a liar: redis-cli has shipped exit 0 while
-                    // writing an error line (NOAUTH) into the dump file. The restore path
-                    // checks the RDB magic; a backup that would fail that check is not a
-                    // backup and must fail NOW, at capture, not months later at restore.
-                    requireRdbMagic(partial, "redis dump of '" + handle
-                        + "' (redis-cli exited 0 but produced no RDB; an error reply such as"
-                        + " NOAUTH may have landed in the dump file)");
+                if (result.exitCode() != 0) {
+                    throw new IOException("Database backup of '" + handle + "' failed (exit "
+                        + result.exitCode() + "): " + result.stderr().trim());
                 }
-                case MONGO -> {
-                    String directory = privateDumpDirectory(handle);
-                    try {
-                        DockerClient.ExecStreamResult result;
-                        try (var out = ReservedDiskOutput.onDiskOf(Files.newOutputStream(partial), partial, handle,
-                                DatabaseBackups.DUMP_FREE_RESERVE_BYTES)) {
-                            result = docker.execStreamed(handle, engine.mongoDumpCommand(directory, user, database),
-                                engine.dumpEnv(password), out, capBytes);
-                        }
-                        if (result.exitCode() != 0) {
-                            throw new IOException("mongodump failed for '" + handle + "': " + result.stderr().trim());
-                        }
-                    } finally {
-                        removeDumpDirectory(handle, directory);
+            });
+            case REDIS -> {
+                String directory = privateDumpDirectory(handle);
+                try {
+                    String rdbPath = directory + "/dump.rdb";
+                    DockerClient.ExecResult save = docker.exec(handle,
+                        List.of("redis-cli", "--rdb", rdbPath), engine.readyEnv(password),
+                        DockerClient.LONG_OP_TIMEOUT_MS);
+                    if (save.exitCode() != 0) {
+                        throw new IOException("redis dump failed for '" + handle + "': "
+                            + save.stderr().trim());
                     }
+                    if (form instanceof DumpForm.Plain) {
+                        // Its written bytes are the RDB's own: an RDB over the bound is refused before it is fetched.
+                        requireUnderCap(handle, rdbPath, bound.bytes());
+                    }
+                    // The exit code alone is a liar: redis-cli has shipped exit 0 while writing an error line
+                    // (NOAUTH) into the dump file. The restore path checks the RDB magic; a backup that would fail
+                    // that check is not a backup and must fail NOW, at capture, not months later at restore.
+                    form.writeFile(target, handle, bound, plain -> docker.readArchiveFile(handle, rdbPath,
+                        Long.MAX_VALUE, in -> {
+                            byte[] header = in.readNBytes(REDIS_RDB_MAGIC.length());
+                            requireRdbMagic(header, "redis dump of '" + handle + "' (redis-cli exited 0 but"
+                                + " produced no RDB; an error reply such as NOAUTH may have landed in the dump file)");
+                            plain.write(header);
+                            return in.transferTo(plain);
+                        }));
+                } finally {
+                    removeDumpDirectory(handle, directory);
                 }
             }
-            DurableFiles.forceFile(partial);
-            staged.commit();
-            DurableFiles.forceDirectory(target.getParent());
-        } catch (Http11.BodyCapExceededException overCap) {
-            throw capRefusal(handle, overCap);
+            case MONGO -> {
+                String directory = privateDumpDirectory(handle);
+                try {
+                    form.writeFile(target, handle, bound, plain -> {
+                        DockerClient.ExecStreamResult result = docker.execStreamed(handle,
+                            engine.mongoDumpCommand(directory, user, database), engine.dumpEnv(password), plain,
+                            Long.MAX_VALUE);
+                        if (result.exitCode() != 0) {
+                            throw new IOException("mongodump failed for '" + handle + "': "
+                                + result.stderr().trim());
+                        }
+                    });
+                } finally {
+                    removeDumpDirectory(handle, directory);
+                }
+            }
         }
     }
 
@@ -2010,12 +1984,15 @@ public class ManagedDatabase {
      * @throws IOException naming {@code what} when the file does not start with REDIS
      */
     static void requireRdbMagic(Path file, String what) throws IOException {
-        byte[] header = new byte[REDIS_RDB_MAGIC.length()];
         try (var in = Files.newInputStream(file)) {
-            if (in.read(header) != header.length
-                || !REDIS_RDB_MAGIC.equals(new String(header, StandardCharsets.US_ASCII))) {
-                throw new IOException("Not a redis RDB dump (missing REDIS magic): " + what);
-            }
+            requireRdbMagic(in.readNBytes(REDIS_RDB_MAGIC.length()), what);
+        }
+    }
+
+    /** {@link #requireRdbMagic(Path, String)} of a dump's first bytes. */
+    private static void requireRdbMagic(byte[] header, String what) throws IOException {
+        if (!REDIS_RDB_MAGIC.equals(new String(header, StandardCharsets.US_ASCII))) {
+            throw new IOException("Not a redis RDB dump (missing REDIS magic): " + what);
         }
     }
 

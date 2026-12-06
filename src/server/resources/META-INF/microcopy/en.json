@@ -15477,7 +15477,7 @@
     "scope": "alert"
   },
   "dump_no_room": {
-    "text": "the disk the dump is staged on has {$free :bytes} free, and the dump needs {$needed :bytes} there so the disk does not fill. Nothing was written; free some space or move old backups off this host.",
+    "text": "the disk the dump is staged on ({$folder}) has {$free :bytes} free, and the dump needs {$needed :bytes} there so the disk does not fill. Nothing was written; free some space or move old backups off this host.",
     "scope": "alert"
   },
   "dump_target_no_room": {
@@ -15486,6 +15486,10 @@
   },
   "dump_cut_off": {
     "text": "the dump grew past the {$cap :bytes} the Max dump size setting allows and was cut off; its partial file was deleted.",
+    "scope": "alert"
+  },
+  "dump_ran_short": {
+    "text": "the disk the dump was staged on ({$folder}) ran short while it was written: it had {$free :bytes} free, and the dump needs {$needed :bytes} there so the disk does not fill. The dump was stopped and its partial file was deleted; free some space or move old backups off this host.",
     "scope": "alert"
   },
   "isolation_contained_subject": {

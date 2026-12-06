@@ -505,6 +505,33 @@ status" no
     OUT="$(printf 'https://status.example.org/"board\n' | apart "$HELPER" screen-show page)"
     expect "a quote in a page's address is refused" "$OUT" "is no plain http or https address"
     expect "and the refusal never says the address" "$OUT" "status.example.org" no
+    # 2j. staging-own makes a staging folder only at the mount point of a storage area of this server, and only for the
+    #     account sudo names as its caller: anything else is refused in words before anything is made.
+    OUT="$(apart "$HELPER" staging-own /etc)"
+    expect "staging-own refuses a folder that is no area of this server" "$OUT" \
+        "hohenheim-helper: refused: '/etc' is not the mount point of a storage area or pool of this server"
+    expect "with the helper's refusal status" "$OUT" "status 77"
+    OUT="$(unset SUDO_UID; apart "$HELPER" staging-own '@VOLUME_ROOT@')"
+    expect "staging-own refuses to give the folder to nobody" "$OUT" \
+        "hohenheim-helper: refused: staging-own gives the folder to the account sudo runs it for, and sudo named none"
+    OUT="$(apart "$HELPER" staging-own)"
+    expect "staging-own takes the area's mount point" "$OUT" "status 64"
+    #     A symlink planted at the staging folder of a real area is refused, and what it points at stays as it was:
+    #     root never follows a path a writer can swap.
+    AREA="$WORK/staging-area"
+    PLANTED="$WORK/planted-target"
+    mkdir -p "$AREA" "$PLANTED"
+    chmod 0755 "$PLANTED"
+    ln -s "$PLANTED" "$AREA/.hohenheim-staging"
+    AREA_HELPER="$WORK/hohenheim-helper-area"
+    sed "s|@VOLUME_ROOT@|$AREA|" "$HELPER" > "$AREA_HELPER"
+    chmod +x "$AREA_HELPER"
+    BEFORE="$(stat -c '%a %u:%g' "$PLANTED")"
+    OUT="$(SUDO_UID=4242 SUDO_GID=4242 apart "$AREA_HELPER" staging-own "$AREA")"
+    expect "staging-own refuses a symlink planted at the staging folder" "$OUT" \
+        "hohenheim-helper: refused: '.hohenheim-staging' is a symlink"
+    expect "with the helper's refusal status" "$OUT" "status 77"
+    expect "and the symlink's target is untouched" "$(stat -c '%a %u:%g' "$PLANTED")" "$BEFORE"
 fi
 
 # 3. Refusals.

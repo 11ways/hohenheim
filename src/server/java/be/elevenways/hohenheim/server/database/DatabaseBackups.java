@@ -8,12 +8,16 @@ import be.elevenways.hohenheim.model.BackupStatus;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.DatabaseDumpModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.Retention;
 import be.elevenways.hohenheim.server.BootSettle;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.backup.BackupCipher;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.hohenheim.server.backup.UploadLedger;
+import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.notification.Alerts;
@@ -38,24 +42,30 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.file.FileStore;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Stream;
 
 /**
  * The stored dumps of managed databases: every dump (the nightly task, "Back up now", an in-place restore's
- * pre-restore backup) is compressed and encrypted with the field-encryption keyring in one pass and stored on THE
- * backup target the {@code database.backup_target} setting names, and recorded as a {@link DatabaseDumpModel} row a
- * restore lists.
+ * pre-restore backup) is compressed and encrypted with the field-encryption keyring as the engine writes it, into ONE
+ * staged file ({@link DumpForm#sealed}), stored on THE backup target the {@code database.backup_target} setting names,
+ * and recorded as a {@link DatabaseDumpModel} row a restore lists.
  *
  * AIDEV-NOTE: the target is the ONE path a dump takes. The local directory that used to be the record is now only
  * the staging area: owner-only, each dump's or restore's directory deleted in a finally block, and swept at boot
@@ -63,6 +73,14 @@ import java.util.stream.Stream;
  * on this machine. A row goes
  * COMPLETE only after the target re-hashed the committed artifact and the hash matched the uploaded bytes, the
  * InstanceBackups rule, and a restore re-hashes what it downloads against that row before it decrypts.
+ *
+ * AIDEV-NOTE: the staging disk is CHOSEN for each dump or restore ({@link #stagingDirectory}): the configured staging
+ * root or the staging folder of a storage area of this machine, whichever disk has the most free space (Feeny
+ * 2026-12-06: the configured root sat on a root filesystem with 29 GB free beside areas with 98 and 158 GB). A dump is
+ * staged once, compressed and encrypted, never as a plain dump beside its compressed copy. It is staged rather than
+ * written straight to the target so the target is judged on the real size before a byte lands there, a failed dump
+ * never leaves a partial artifact on it, the staged file's hash is compared with the target's own, and a storage that
+ * needs a known length (S3, SFTP) takes it as every other does.
  *
  * AIDEV-NOTE: dumps written by the directory store before this ledger existed ({@code <backup_path>/<name>/*.sql})
  * are left where they are, unencrypted and unlisted: nothing here reads, prunes or deletes them. They stay restorable
@@ -76,7 +94,7 @@ public final class DatabaseBackups {
     /** The magic of a dump written uncompressed, before dumps were compressed; still read, never written. */
     static final byte[] MAGIC_PLAIN = {'H', 'D', 'B', '1'};
 
-    /** The magic of a dump zlib-compressed before its encryption ({@link BackupCipher#encryptDeflated}). */
+    /** The magic of a dump zlib-compressed before its encryption ({@link BackupCipher#encryptDeflatedTo}). */
     static final byte[] MAGIC_DEFLATED = {'H', 'D', 'B', '2'};
 
     /** The suffix of an encrypted dump's key, after the engine's own extension. */
@@ -206,9 +224,9 @@ public final class DatabaseBackups {
     }
 
     /**
-     * Dumps one database, compresses and encrypts the dump, stores it on the target and verifies it there, then prunes
-     * the database's older dumps to the retention setting, all holding the database's {@link DatabaseContentLock};
-     * refused at once while another dump or restore of it runs.
+     * Dumps one database, compressed and encrypted as it streams into one staged file on the disk with the most room,
+     * stores it on the target and verifies it there, then prunes the database's older dumps to the retention setting,
+     * all holding the database's {@link DatabaseContentLock}; refused at once while another dump or restore of it runs.
      *
      * @return the COMPLETE ledger row
      * @throws IOException when the target is unset or unhealthy or has no room for the dump, or the staging, the dump,
@@ -262,35 +280,32 @@ public final class DatabaseBackups {
             staging = stagingDirectory("dump-");
             Stored previous = newest(databaseId);
             long previousBytes = previous == null ? 0 : previous.bytes();
-            // Estimated from the previous artifact: the target gets about as much again, and the staging disk holds
-            // the plain dump and its compressed copy, at least twice that. The dump's own write keeps the staging
-            // reserve exactly (ReservedDiskOutput); the encryption and the upload are judged on the real sizes.
+            // Estimated from the previous artifact, compressed and encrypted as this one is: the target gets about as
+            // much again, and the staging disk holds just that, no plain dump beside it. The dump's own write keeps
+            // the staging reserve exactly (ReservedDiskOutput); the upload is judged on the real size.
             requireTargetRoom(target, name, previousBytes);
-            requireRoom(staging, name, Math.multiplyExact(previousBytes, 2));
+            requireRoom(staging, name, previousBytes);
             String stamp = UtcStamp.now();
-            Path plain;
+            Path sealed;
             try {
-                plain = service.backupToFile(name, staging, stamp, contention);
+                sealed = service.backupToFile(name, staging, stamp, contention,
+                    DumpForm.sealed(FieldEncryption.requireKeyring()));
             } catch (ManagedDatabase.DumpEnded ended) {
                 throw dumpEnded(database, ended);
             }
-            DurableFiles.restrictToOwner(plain);
-            String extension = plain.getFileName().toString().substring(stamp.length());
+            DurableFiles.restrictToOwner(sealed);
+            // The engine's extension, then the sealed form's: ".sql.hdb".
+            String extension = sealed.getFileName().toString().substring(stamp.length());
             // AIDEV-NOTE: the controller token leads (a target is shared infrastructure) and the row id is in the
             // key, so two dumps inside one second never write one artifact: the InstanceBackups key rule.
             key = ControllerIdentity.token() + "/database-" + name + "/" + stamp + "-"
-                + dump.get(DatabaseDumpModel.ID) + extension + ENCRYPTED_SUFFIX;
-            Path encrypted = staging.resolve("dump" + ENCRYPTED_SUFFIX);
-            requireRoom(staging, name, Files.size(plain));
-            BackupCipher.encryptDeflated(MAGIC_DEFLATED, plain, encrypted, FieldEncryption.requireKeyring());
-            DurableFiles.restrictToOwner(encrypted);
-            Files.delete(plain);
-            String localSha = SecureTokens.sha256Hex(encrypted);
-            long size = Files.size(encrypted);
+                + dump.get(DatabaseDumpModel.ID) + extension;
+            String localSha = SecureTokens.sha256Hex(sealed);
+            long size = Files.size(sealed);
             requireTargetRoom(target, name, size);
             dump.set(DatabaseDumpModel.REMOTE_KEY, key);
             dumps.saveWritten(dump);
-            BackupStorages.store(target, key, encrypted);
+            BackupStorages.store(target, key, sealed);
             String storedSha = BackupStorages.storedSha256(target, key);
             if (!storedSha.equals(localSha)) {
                 throw new IOException("Stored dump does not match what was uploaded (local sha256 " + localSha
@@ -348,26 +363,28 @@ public final class DatabaseBackups {
      *
      * AIDEV-NOTE: on Robbedoes (2026-10-30) a 5 GB mongo dump filled the disk every night and finally took the shared
      * engine down with it; a refusal here costs one night's dump of one database, in words, and nothing else. Asked
-     * twice: before the dump, with twice the previous artifact as its estimate (a database never dumped is judged by the
-     * reserve alone), and before the encryption, with the plain dump's real size (the compressed copy is never larger,
-     * but for zlib's few bytes of framing). The target's own room is {@link #requireTargetRoom}'s.
+     * before the dump with the previous artifact as its estimate (a database never dumped is judged by the reserve
+     * alone); the dump's write keeps the reserve as it goes ({@link ReservedDiskOutput}). The target's own room is
+     * {@link #requireTargetRoom}'s.
      *
-     * @throws DumpOverCap naming what is free and what was needed
+     * @throws DumpOverCap naming the staging folder, what is free and what was needed
      */
     private static void requireRoom(@NonNull Path staging, @NonNull String name, long bytes) throws IOException {
-        judgeRoom(name, Files.getFileStore(staging).getUsableSpace(), bytes);
+        judgeRoom(name, staging.toString(), Files.getFileStore(staging).getUsableSpace(), bytes);
     }
 
     /**
      * The DECISION half of {@link #requireRoom}, reachable without a disk to measure.
      *
-     * @param bytes what the step writes, before the reserve
-     * @throws DumpOverCap naming what is free and what was needed
+     * @param folder the staging folder whose disk was measured
+     * @param bytes  what the step writes, before the reserve
+     * @throws DumpOverCap naming the folder, what is free and what was needed
      */
-    public static void judgeRoom(@NonNull String name, long freeBytes, long bytes) throws IOException {
-        long needed = Math.addExact(bytes, DUMP_FREE_RESERVE_BYTES);
-        if (freeBytes < needed) {
-            throw DumpOverCap.noRoom(name, freeBytes, needed);
+    public static void judgeRoom(@NonNull String name, @NonNull String folder, long freeBytes, long bytes)
+            throws IOException {
+        long needed = neededWhenShort(freeBytes, bytes);
+        if (needed > 0) {
+            throw DumpOverCap.noRoom(name, folder, freeBytes, needed);
         }
     }
 
@@ -393,10 +410,16 @@ public final class DatabaseBackups {
      * @throws DumpOverCap naming what is free and what was needed
      */
     public static void judgeTargetRoom(@NonNull String name, long freeBytes, long bytes) throws IOException {
-        long needed = Math.addExact(bytes, DUMP_FREE_RESERVE_BYTES);
-        if (freeBytes < needed) {
+        long needed = neededWhenShort(freeBytes, bytes);
+        if (needed > 0) {
             throw DumpOverCap.noTargetRoom(name, freeBytes, needed);
         }
+    }
+
+    /** @return what a disk needs free for {@code bytes} and the reserve when it has less, else zero */
+    private static long neededWhenShort(long freeBytes, long bytes) {
+        long needed = Math.addExact(bytes, DUMP_FREE_RESERVE_BYTES);
+        return freeBytes < needed ? needed : 0;
     }
 
     /**
@@ -514,7 +537,8 @@ public final class DatabaseBackups {
 
     /**
      * Downloads a complete dump into {@code workDir}, re-hashes it against its row, decrypts it and inflates it (a dump
-     * written before compression is only decrypted: its magic says which).
+     * written before compression is only decrypted: its magic says which). A dump written in one pass and one compressed
+     * from a plain file before are the same {@code HDB2} artifact.
      *
      * @return the verified plaintext dump; the caller deletes {@code workDir}
      * @throws IOException naming why the dump cannot be used: not complete, missing on its target, its checksum,
@@ -579,14 +603,17 @@ public final class DatabaseBackups {
     }
 
     /**
-     * Removes every staging entry a previous process wrote: a controller killed between a dump's or a restore's
-     * staging and its finally block leaves a PLAINTEXT dump there.
+     * Removes every staging entry a previous process wrote, on the configured staging root and every storage area's.
      *
      * AIDEV-NOTE: an entry this process wrote is skipped ({@link BootSettle}): the sweep runs off the boot thread, so
-     * a dump started right after boot may already stage, and no work of an earlier process can still own one.
+     * a dump started right after boot may already stage, and no work of an earlier process can still own one. An area
+     * given up later is swept then ({@link #areaGivenUp}); areas that cannot be read are named in a warning.
      */
     static void sweepStaging() {
         sweepLeftovers(stagingRoot(), "");
+        for (Path root : areaStagingRoots("swept at boot").values()) {
+            sweepLeftovers(root, "");
+        }
     }
 
     /**
@@ -629,24 +656,166 @@ public final class DatabaseBackups {
         return Path.of(Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.BACKUP_PATH));
     }
 
-    /** @return where dumps are staged before upload; never a resting place */
+    /** @return the configured staging root dumps are staged under when no storage area of this machine has more room */
     public static @NonNull Path stagingRoot() {
         return backupRoot().resolve(STAGING_SUBDIRECTORY);
     }
 
     /**
-     * Creates a fresh directory under the staging root, both owner-only: a plaintext dump passes through it.
+     * One disk a dump may be staged on.
      *
-     * @return the new directory; the caller deletes it
-     * @throws IOException   when the root or the directory cannot be made
+     * @param root      the staging root on it: the configured one, or a storage area's own staging folder
+     * @param area      the storage area's mount point, null for the configured root
+     * @param freeBytes what the disk has free for this process
+     */
+    public record StagingDisk(@NonNull Path root, @Nullable Path area, long freeBytes) {
+    }
+
+    /**
+     * The order a dump tries its staging disks in: the most free space first, the configured root first of equals.
+     *
+     * @param measured the disks, the configured root first
+     */
+    public static @NonNull List<StagingDisk> ranked(@NonNull List<StagingDisk> measured) {
+        List<StagingDisk> ranked = new ArrayList<>(measured);
+        // A stable sort: of two disks with as much room, the one listed first (the configured root) is taken.
+        ranked.sort(Comparator.comparingLong(StagingDisk::freeBytes).reversed());
+        return List.copyOf(ranked);
+    }
+
+    /**
+     * The staging disks of this machine as they are now: the configured root's, then each storage area's of this
+     * machine on a disk none listed before it is on, measured.
+     */
+    static @NonNull List<StagingDisk> measuredStagingDisks() throws IOException {
+        Path configured = stagingRoot();
+        Files.createDirectories(configured);
+        FileStore configuredDisk = Files.getFileStore(configured);
+        List<StagingDisk> disks = new ArrayList<>();
+        disks.add(new StagingDisk(configured, null, configuredDisk.getUsableSpace()));
+        Set<FileStore> seen = new HashSet<>(List.of(configuredDisk));
+        for (Map.Entry<Path, Path> area : areaStagingRoots("a candidate for this dump").entrySet()) {
+            try {
+                if (!Files.isDirectory(area.getKey())) {
+                    continue;
+                }
+                FileStore disk = Files.getFileStore(area.getKey());
+                if (seen.add(disk)) {
+                    disks.add(new StagingDisk(area.getValue(), area.getKey(), disk.getUsableSpace()));
+                }
+            } catch (IOException | RuntimeException unreadable) {
+                Blast.log("STAGING: could not measure the storage area", area.getKey(), ":",
+                    unreadable.getMessage());
+            }
+        }
+        return disks;
+    }
+
+    /**
+     * The staging root of each storage area of this machine, by the area's mount point, in the areas' order.
+     *
+     * @param missed what an area left out misses, for the warning when the areas cannot be read
+     */
+    private static @NonNull Map<Path, Path> areaStagingRoots(@NonNull String missed) {
+        Map<Path, Path> roots = new LinkedHashMap<>();
+        try {
+            for (StorageAreas.Area area : StorageAreas.of(HostModel.localHostRow())) {
+                Path root = Path.of(area.root());
+                roots.put(root, areaStagingRoot(root));
+            }
+        } catch (RuntimeException unreadable) {
+            Blast.log("WARNING: STAGING: this machine's storage areas could not be read, so none of their staging"
+                + " folders is " + missed + ":", HohenheimViolations.reasonOf(unreadable));
+        }
+        return roots;
+    }
+
+    /** @return the dump staging root on a storage area: its staging folder's {@link #STAGING_SUBDIRECTORY} */
+    static @NonNull Path areaStagingRoot(@NonNull Path area) {
+        return area.resolve(PrivilegedHelper.STAGING_FOLDER).resolve(STAGING_SUBDIRECTORY);
+    }
+
+    /**
+     * Forgets what was decided of a storage area of this machine given up, and sweeps what earlier processes left in
+     * its staging root, which no boot sweep reaches once the area is gone.
+     */
+    public static void areaGivenUp(@NonNull Path area) {
+        AREA_FOLDERS.remove(area);
+        sweepLeftovers(areaStagingRoot(area), "");
+    }
+
+    /**
+     * Whether each storage area's staging folder is this process's own, decided once per area: a sudo call per dump
+     * would ask the same question every time.
+     *
+     * AIDEV-NOTE: forgotten when the area is given up ({@link #areaGivenUp}) or its staging fails; an area found not
+     * this process's own (an older helper) stays passed over until then or a restart, which a helper install brings.
+     */
+    private static final Map<Path, Boolean> AREA_FOLDERS = new ConcurrentHashMap<>();
+
+    /** Creates a fresh owner-only directory under the staging root of the disk with the most free space. */
+    public static @NonNull Path stagingDirectory(@NonNull String prefix) throws IOException {
+        for (StagingDisk disk : ranked(measuredStagingDisks())) {
+            Path area = disk.area();
+            if (area == null) {
+                return stagingDirectoryIn(disk.root(), prefix);
+            }
+            if (AREA_FOLDERS.computeIfAbsent(area, DatabaseBackups::ownStagingFolder)) {
+                try {
+                    return stagingDirectoryIn(disk.root(), prefix);
+                } catch (IOException | RuntimeException failed) {
+                    AREA_FOLDERS.remove(area);
+                    Blast.log("STAGING: could not stage on the storage area", area, "; staging elsewhere:",
+                        HohenheimViolations.reasonOf(failed));
+                }
+            }
+        }
+        return stagingDirectoryIn(stagingRoot(), prefix);
+    }
+
+    /**
+     * {@link #stagingDirectory} on one staging root, both owner-only.
+     *
      * @throws DomainRefusal {@code database_staging_unsafe} naming the directory and why when it is not a directory of
      *                       its own or cannot be narrowed to its owner; nothing is staged in it
      */
-    public static @NonNull Path stagingDirectory(@NonNull String prefix) throws IOException {
-        Path root = stagingRoot();
+    private static @NonNull Path stagingDirectoryIn(@NonNull Path root, @NonNull String prefix) throws IOException {
         Files.createDirectories(root);
         restrictToOwner(root);
         return ownerOnlyDirectory(root, prefix);
+    }
+
+    /**
+     * Makes a storage area's staging folder this process's own, owner-only: made here where the process may, else
+     * by the privileged helper ({@code staging-own}), which gives it to the caller sudo names.
+     *
+     * @return whether it is this process's own now; why not is logged
+     */
+    private static boolean ownStagingFolder(@NonNull Path area) {
+        Path folder = area.resolve(PrivilegedHelper.STAGING_FOLDER);
+        try {
+            if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) {
+                Files.createDirectory(folder);
+            }
+            if (DurableFiles.restrictDirectoryToOwner(folder) && Files.isWritable(folder)) {
+                return true;
+            }
+        } catch (IOException | UncheckedIOException | SecurityException notOwn) {
+            // Root's area, or a folder another account made: the helper gives it to this process.
+        }
+        HostShell local = HostShell.local();
+        HostShell.Result given = local.run(PrivilegedHelper.throughHelper(local, PrivilegedHelper.Verb.STAGING_OWN,
+            area.toString()));
+        try {
+            if (given.ok() && DurableFiles.restrictDirectoryToOwner(folder) && Files.isWritable(folder)) {
+                return true;
+            }
+        } catch (UncheckedIOException | SecurityException notOwn) {
+            // Said below.
+        }
+        Blast.log("STAGING: the storage area", area, "has the most room but its staging folder", folder,
+            "is not this process's own; staging elsewhere:", given.text().trim());
+        return false;
     }
 
     /**

@@ -23,6 +23,7 @@ import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.DatabaseService;
+import be.elevenways.hohenheim.server.database.DumpForm;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
@@ -367,14 +368,15 @@ class AlertsTest {
             DatabaseService service = new DatabaseService() {
                 @Override
                 public Path backupToFile(String name, Path directory, String baseName,
-                                         InstanceOperationLock.@NonNull Contention contention) throws IOException {
+                                         InstanceOperationLock.@NonNull Contention contention,
+                                         @NonNull DumpForm form) throws IOException {
                     IOException refused = refusal.getAndSet(null);
                     if (refused != null) {
                         throw refused;
                     }
-                    Path dump = directory.resolve(baseName + ".sql");
+                    Path dump = directory.resolve(baseName + ".sql" + form.suffix());
                     new ManagedDatabase(docker).backupToFile("db-" + name, ManagedDatabase.Engine.POSTGRES, "user",
-                        "secret", name, dump, ManagedDatabase.DumpBound.ROOM);
+                        "secret", name, dump, ManagedDatabase.DumpBound.ROOM, form);
                     return dump;
                 }
             };

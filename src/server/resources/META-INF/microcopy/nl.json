@@ -15477,7 +15477,7 @@
     "scope": "alert"
   },
   "dump_no_room": {
-    "text": "de schijf waarop de dump wordt klaargezet heeft {$free :bytes} vrij, en de dump heeft daar {$needed :bytes} nodig zodat de schijf niet volloopt. Er is niets geschreven; maak ruimte vrij of verplaats oude back-ups van deze host.",
+    "text": "de schijf waarop de dump wordt klaargezet ({$folder}) heeft {$free :bytes} vrij, en de dump heeft daar {$needed :bytes} nodig zodat de schijf niet volloopt. Er is niets geschreven; maak ruimte vrij of verplaats oude back-ups van deze host.",
     "scope": "alert"
   },
   "dump_target_no_room": {
@@ -15486,6 +15486,10 @@
   },
   "dump_cut_off": {
     "text": "de dump werd groter dan de {$cap :bytes} die de instelling Max. dumpgrootte toestaat en is afgebroken; het gedeeltelijke bestand is verwijderd.",
+    "scope": "alert"
+  },
+  "dump_ran_short": {
+    "text": "de schijf waarop de dump werd klaargezet ({$folder}) kreeg te weinig vrije ruimte terwijl hij werd geschreven: ze had {$free :bytes} vrij, en de dump heeft daar {$needed :bytes} nodig zodat de schijf niet volloopt. De dump is gestopt en het gedeeltelijke bestand is verwijderd; maak ruimte vrij of verplaats oude back-ups van deze host, dan kunt u het opnieuw proberen.",
     "scope": "alert"
   },
   "isolation_contained_subject": {

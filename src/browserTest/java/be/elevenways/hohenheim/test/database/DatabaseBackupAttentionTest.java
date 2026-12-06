@@ -8,12 +8,14 @@ import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.DumpOverCap;
 import be.elevenways.hohenheim.server.database.ReservedDiskOutput;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.server.microcopy.ShippedCatalogs;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.zenit.test.support.ServedApp;
 import org.junit.jupiter.api.BeforeAll;
@@ -21,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.io.ByteArrayOutputStream;
+import java.nio.file.Path;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
@@ -30,7 +33,8 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * A database dump that fails, or a database whose backups have gone quiet, reads as attention on the panel, not only
- * as an alert a mail transport may never deliver; and a dump its disk has no room for is refused before it starts.
+ * as an alert a mail transport may never deliver; a dump is staged on the disk with the most room, and one its disk
+ * has no room for is refused before it starts or stopped while it is written, naming that disk's folder.
  *
  * AIDEV-NOTE: the incident (Robbedoes, 2026-09-09 to 2026-10-30): invulassistent's dump failed nightly for "no space
  * left on device" with no mail transport configured, unseen until the full disk took the shared Mongo engine down.
@@ -111,40 +115,76 @@ class DatabaseBackupAttentionTest {
     }
 
     @Test
-    void aDumpItsDiskHasNoRoomForIsRefusedBeforeItStarts() throws Exception {
-        // 1. A step must leave the 2 GiB reserve free: a dump estimated at 10 GiB (twice a 5 GiB previous one) needs
-        //    12 GiB, so 11 is refused with the operator's words naming both sizes.
-        Throwable refused = catchThrowable(() -> DatabaseBackups.judgeRoom("invulassistent", 11 * GIB, 10 * GIB));
-        assertThat(refused).as("step 1: refused").isInstanceOf(DumpOverCap.class);
+    void aDumpItsDiskHasNoRoomForIsRefusedBeforeItStartsAndStagedOnTheDiskWithMostRoom() throws Exception {
+        String staging = "/srv/fast/.hohenheim-staging/database-staging/dump-1";
+        ShippedCatalogs catalogs = new ShippedCatalogs();
+
+        // 1. A step must leave the 2 GiB reserve free: a dump estimated at 10 GiB needs 12 GiB, so 11 is refused with
+        //    the operator's words naming the staging folder whose disk was measured and both sizes.
+        Throwable refused = catchThrowable(() -> DatabaseBackups.judgeRoom("invulassistent", staging, 11 * GIB,
+            10 * GIB));
+        assertThat(refused).as("step 1: refused").isInstanceOf(DumpOverCap.class)
+            .hasMessageContaining("(" + staging + ")").hasMessageContaining("nothing was written");
         assertThat(DumpOverCap.wordsOf(refused)).as("step 1: in words").isNotNull()
             .satisfies(words -> {
                 assertThat(words.key()).isEqualTo("dump_no_room");
+                assertThat(words.args().get("folder")).isEqualTo(staging);
                 assertThat(words.args().get("free")).isEqualTo(11 * GIB);
                 assertThat(words.args().get("needed")).isEqualTo(12 * GIB);
+                assertThat(words.resolve(LocaleChain.ofTags("en"), catalogs))
+                    .startsWith("the disk the dump is staged on (" + staging + ") has ")
+                    .contains("Nothing was written");
             });
 
         // 2. With room, nothing is refused; a database never dumped needs only the reserve.
-        DatabaseBackups.judgeRoom("invulassistent", 12 * GIB, 10 * GIB);
-        DatabaseBackups.judgeRoom("new-database", 2 * GIB, 0);
-        assertThat(catchThrowable(() -> DatabaseBackups.judgeRoom("new-database", GIB, 0)))
+        DatabaseBackups.judgeRoom("invulassistent", staging, 12 * GIB, 10 * GIB);
+        DatabaseBackups.judgeRoom("new-database", staging, 2 * GIB, 0);
+        assertThat(catchThrowable(() -> DatabaseBackups.judgeRoom("new-database", staging, GIB, 0)))
             .as("step 2: below the reserve even an empty database is refused").isInstanceOf(DumpOverCap.class);
 
         // 3. THE EXACT HALF: a database that grew since its last dump is stopped WHILE it streams, before the disk
-        //    drops under the reserve: here the disk shrinks by what is written, and the write stops in time.
+        //    drops under the reserve: here the disk shrinks by what is written, and the write stops in time. It had
+        //    written, so it says the partial file was deleted, which its writer does.
         long chunk = ReservedDiskOutput.CHECK_EVERY_BYTES;
         long[] free = {2 * GIB + 3 * chunk};
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
         byte[] block = new byte[(int) chunk];
         Throwable stopped = catchThrowable(() -> {
-            try (ReservedDiskOutput out = new ReservedDiskOutput(sink, () -> free[0], "growing", 2 * GIB)) {
+            try (ReservedDiskOutput out = new ReservedDiskOutput(sink, () -> free[0], "growing", staging, 2 * GIB)) {
                 for (int i = 0; i < 10; i++) {
                     out.write(block, 0, block.length);
                     free[0] -= block.length;
                 }
             }
         });
-        assertThat(stopped).as("step 3: the write is stopped by name").isInstanceOf(DumpOverCap.class);
+        assertThat(stopped).as("step 3: the write is stopped by name").isInstanceOf(DumpOverCap.class)
+            .hasMessageContaining("ran short").hasMessageContaining("the partial file was deleted");
+        assertThat(DumpOverCap.wordsOf(stopped)).as("step 3: in its own words, naming the folder").isNotNull()
+            .satisfies(words -> {
+                assertThat(words.key()).isEqualTo("dump_ran_short");
+                assertThat(words.args().get("folder")).isEqualTo(staging);
+                assertThat(words.resolve(LocaleChain.ofTags("nl"), catalogs)).contains("(" + staging + ")")
+                    .contains("gedeeltelijke bestand is verwijderd").contains(" u ");
+            });
         assertThat(free[0]).as("step 3: and the reserve was never touched").isGreaterThanOrEqualTo(2 * GIB);
+
+        // 3a. A disk under the reserve before the first byte refuses as step 1 does: nothing was written.
+        Throwable before = catchThrowable(() -> new ReservedDiskOutput(sink, () -> GIB, "growing", staging, 2 * GIB));
+        assertThat(DumpOverCap.wordsOf(before)).as("step 3a: nothing was written").isNotNull()
+            .satisfies(words -> assertThat(words.key()).isEqualTo("dump_no_room"));
+
+        // 3b. One write larger than the window a read covers is judged on its own length before it lands: with room
+        //     for the reserve and one window only, a write of a window and a byte never reaches the disk.
+        ByteArrayOutputStream untouched = new ByteArrayOutputStream();
+        Throwable large = catchThrowable(() -> {
+            try (ReservedDiskOutput out = new ReservedDiskOutput(untouched, () -> 2 * GIB + chunk, "growing", staging,
+                    2 * GIB)) {
+                out.write(new byte[(int) chunk + 1], 0, (int) chunk + 1);
+            }
+        });
+        assertThat(DumpOverCap.wordsOf(large)).as("step 3b: the large write is refused").isNotNull()
+            .satisfies(words -> assertThat(words.args().get("needed")).isEqualTo(2 * GIB + chunk + 1));
+        assertThat(untouched.size()).as("step 3b: and nothing of it was written").isZero();
 
         // 4. The target has a reserve of its own: a dump of 3 GiB on a target with 4 GiB free would leave less than
         //    the reserve, so it is refused before it is stored, in words naming both sizes; 5 GiB free takes it.
@@ -156,6 +196,25 @@ class DatabaseBackupAttentionTest {
                 assertThat(words.args().get("needed")).isEqualTo(5 * GIB);
             });
         DatabaseBackups.judgeTargetRoom("invulassistent", 5 * GIB, 3 * GIB);
+
+        // 5. THE CHOICE (Feeny 2026-12-06: the configured root on a 29 GB root filesystem beside areas with 98 and
+        //    158 GB): a dump is staged on the disk with the most free space, the configured root first of equals.
+        Path configured = Path.of("/var/lib/hohenheim/data/backups/database-staging");
+        Path fast = Path.of("/srv/fast/.hohenheim-staging/database-staging");
+        Path bulk = Path.of("/srv/bulk/.hohenheim-staging/database-staging");
+        DatabaseBackups.StagingDisk root = new DatabaseBackups.StagingDisk(configured, null, 29 * GIB);
+        DatabaseBackups.StagingDisk fastArea = new DatabaseBackups.StagingDisk(fast, Path.of("/srv/fast"), 98 * GIB);
+        DatabaseBackups.StagingDisk bulkArea = new DatabaseBackups.StagingDisk(bulk, Path.of("/srv/bulk"), 158 * GIB);
+        assertThat(DatabaseBackups.ranked(List.of(root, fastArea, bulkArea)))
+            .as("step 5: THE ASSERTION, the area with the most room first, the root filesystem last")
+            .extracting(DatabaseBackups.StagingDisk::root).containsExactly(bulk, fast, configured);
+        DatabaseBackups.StagingDisk tied = new DatabaseBackups.StagingDisk(fast, Path.of("/srv/fast"), 29 * GIB);
+        assertThat(DatabaseBackups.ranked(List.of(root, tied)))
+            .as("step 5: of two disks with as much room, the configured root")
+            .extracting(DatabaseBackups.StagingDisk::root).containsExactly(configured, fast);
+        assertThat(DatabaseBackups.ranked(List.of(root)))
+            .as("step 5: a machine without areas stages in the configured root")
+            .extracting(DatabaseBackups.StagingDisk::root).containsExactly(configured);
     }
 
     /** A database whose dedicated engine instance reads {@code engineStatus}. */

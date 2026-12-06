@@ -28,6 +28,7 @@ import be.elevenways.hohenheim.server.database.DumpOverCap;
 import be.elevenways.hohenheim.server.database.DatabaseRestores;
 import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.hohenheim.test.TenantConduits;
@@ -68,6 +69,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -87,6 +89,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
+import java.util.zip.DeflaterInputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -115,7 +118,7 @@ class DatabaseDumpTargetTest {
     @Test
     void aDumpLandsEncryptedOnTheTargetIsListedPrunedAndRefusedOnceTampered() throws Exception {
         AtomicInteger counter = new AtomicInteger();
-        DatabaseService service = DumpTargetFixture.scriptedDumps(counter);
+        DumpTargetFixture.Scripted service = DumpTargetFixture.scriptedDumps(counter);
         Row shop = DumpTargetFixture.databaseRow("dumpshop", DatabaseModel.ENGINE_POSTGRES);
         Row broken = DumpTargetFixture.databaseRow("brokendump", DatabaseModel.ENGINE_POSTGRES);
         Row bulky = DumpTargetFixture.databaseRow("bulkyshop", DatabaseModel.ENGINE_POSTGRES);
@@ -152,6 +155,16 @@ class DatabaseDumpTargetTest {
                 assertThat((String) dump.get(DatabaseDumpModel.DB_NAME)).isEqualTo("appdb");
                 int dumpId = dump.get(DatabaseDumpModel.ID);
 
+                // 2a. ONE pass into ONE file (Feeny 2026-12-06: a plain dump staged beside its compressed copy never
+                //     fit): the engine's bytes were written compressed and encrypted, the only file in their staging
+                //     directory, and that directory is gone once the dump is stored.
+                DumpTargetFixture.Staged written = service.staged().getLast();
+                assertThat(written.files()).as("step 2a: THE ASSERTION, one sealed file, no plain dump beside it")
+                    .singleElement().asString().endsWith(".sql.hdb");
+                assertThat(new String(Files.readAllBytes(artifact), 0, 4, StandardCharsets.US_ASCII))
+                    .as("step 2a: in the format a restore reads").isEqualTo("HDB2");
+                assertThat(Files.exists(written.directory())).as("step 2a: its staging directory is gone").isFalse();
+
                 // 3. It is listed for a restore, and its download decrypts to the very dump.
                 assertThat(DatabaseBackups.stored(shopId)).extracting(DatabaseBackups.Stored::id)
                     .as("step 3: listed").containsExactly((Integer) dump.get(DatabaseDumpModel.ID));
@@ -174,8 +187,9 @@ class DatabaseDumpTargetTest {
                 assertThat(((RegistryMemberField) GitProviderModel.KIND).memberFor("hohenheim:ssh"))
                     .as("step 3a: hohenheim:ssh is still the git connection kind").isNotNull();
 
-                // 3b. A dump the size of a real one is stored a fraction of its size, and one stored uncompressed
-                // before (HDB1, as every dump was until now) still downloads to the very dump.
+                // 3b. A dump the size of a real one is stored a fraction of its size, and the two forms stored before
+                // still download to the very dump: uncompressed (HDB1, as every dump was until 2026-12-03) and
+                // compressed from a plain file staged first (HDB2, as every dump was until 2026-12-06).
                 Row bulkyDump = DatabaseBackups.backUp(service, "bulkyshop");
                 Path bulkyPlain = DatabaseBackups.fetchVerified(bulkyDump, work);
                 String bulkyText = Files.readString(bulkyPlain);
@@ -198,6 +212,19 @@ class DatabaseDumpTargetTest {
                 Row oldForm = Models.get(DatabaseDumpModel.class).findById(bulkyDump.get(DatabaseDumpModel.ID));
                 assertThat(Files.readString(DatabaseBackups.fetchVerified(oldForm, work)))
                     .as("step 3b: an uncompressed dump stays restorable").isEqualTo(bulkyText);
+                Path compressed = work.resolve("compressed-before");
+                try (InputStream deflated = new DeflaterInputStream(Files.newInputStream(bulkyPlain))) {
+                    Files.copy(deflated, compressed);
+                }
+                BackupCipher.encrypt(new byte[] {'H', 'D', 'B', '2'}, compressed, bulkyArtifact,
+                    FieldEncryption.requireKeyring());
+                Models.get(DatabaseDumpModel.class).find()
+                    .where(DatabaseDumpModel.ID.eq(bulkyDump.get(DatabaseDumpModel.ID)))
+                    .assign(DatabaseDumpModel.SHA256, SecureTokens.sha256Hex(bulkyArtifact))
+                    .assign(DatabaseDumpModel.SIZE_BYTES, Files.size(bulkyArtifact)).updateAll();
+                Row twoPass = Models.get(DatabaseDumpModel.class).findById(bulkyDump.get(DatabaseDumpModel.ID));
+                assertThat(Files.readString(DatabaseBackups.fetchVerified(twoPass, work)))
+                    .as("step 3b: a dump compressed from a staged plain file stays restorable").isEqualTo(bulkyText);
 
                 // 3c. A dump the target has no room for (estimated from the previous one) is refused before the
                 // engine dumps a byte, in the operator's words, and its FAILED row is what the attention item reads.
@@ -779,6 +806,17 @@ class DatabaseDumpTargetTest {
             assertThat(stale).as("step 1: the dead dump's plaintext is gone").doesNotExist();
             assertThat(live).as("step 1: this process's staging stays").exists();
             Files.delete(live);
+
+            // 1a. A storage area given up takes its staging with it: what an earlier process left in its staging root,
+            //     which no boot sweep reaches once the area is gone, is swept then; this process's own stays.
+            Path areaStaging = Files.createDirectories(scratch.resolve("area").resolve(PrivilegedHelper.STAGING_FOLDER)
+                .resolve(DatabaseBackups.STAGING_SUBDIRECTORY));
+            Path areaStale = Files.createDirectories(areaStaging.resolve("dump-killed"));
+            Files.setLastModifiedTime(areaStale, FileTime.from(Instant.EPOCH));
+            Path areaLive = Files.createDirectories(areaStaging.resolve("dump-live"));
+            DatabaseBackups.areaGivenUp(scratch.resolve("area"));
+            assertThat(areaStale).as("step 1a: the given-up area's leftover is gone").doesNotExist();
+            assertThat(areaLive).as("step 1a: this process's staging stays").exists();
 
             // 2. A staging area that cannot be made fails the dump with its row FAILED, never left uploading.
             Path blocker = Files.writeString(scratch.resolve("not-a-directory"), "x");

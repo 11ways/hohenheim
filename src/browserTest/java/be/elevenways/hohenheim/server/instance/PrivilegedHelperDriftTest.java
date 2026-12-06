@@ -97,7 +97,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("17 d161859c83203b6b02f788c6a11cb87f88ae4450ef7cb78c514aea0455870c69");
+            .isEqualTo("18 8625f5808be3eee5c8640ee46f6545ca2673d9f7a65f10f79b41ef8a3f6cd48b");
 
         // 7. The SMART read is one text: the helper's smart-health arm runs exactly the lines a root controller runs
         //    itself, so the two cannot drift apart (one waking sleeping drives, one dropping smartctl's status).
@@ -207,5 +207,20 @@ class PrivilegedHelperDriftTest {
             .contains("'Environment=WLR_BACKENDS=drm'").contains("'Environment=WLR_LIBINPUT_NO_DEVICES=1'")
             .as("step 13: the key that restarts the machine is switched off while the unit runs")
             .contains("systemctl mask --runtime --quiet ctrl-alt-del.target");
+
+        // 14. (D2) A dump staged on a storage area: the helper of 18 makes the area's staging folder, named as the
+        //     controller names it, and gives it to the service, asked only when an area has the most room, so no
+        //     server is told to bring its helper level for it.
+        PrivilegedHelper.Verb own = PrivilegedHelper.Verb.STAGING_OWN;
+        assertThat(own.since()).as("step 14: staging-own is since 18").isEqualTo(18);
+        assertThat(own.optional()).as("step 14: and optional").isTrue();
+        assertThat(own.heartbeat()).as("step 14: and calls no helper older").isFalse();
+        assertThat(PrivilegedHelper.needed()).as("step 14: no server is asked for helper 18").isLessThan(18);
+        assertThat(body).as("step 14: the folder is the one the controller stages in")
+            .contains("\nSTAGING_FOLDER=" + PrivilegedHelper.STAGING_FOLDER + "\n")
+            .as("step 14: entered with the per-component checks, then given to the caller sudo names as \".\" alone")
+            .contains("        enter \"$staging_root\" \"$STAGING_FOLDER\"\n"
+                + "        chown -h \"$SUDO_UID:$SUDO_GID\" .\n"
+                + "        chmod 0700 .\n");
     }
 }

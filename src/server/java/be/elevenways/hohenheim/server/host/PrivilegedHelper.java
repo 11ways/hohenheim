@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 17;
+    public static final int VERSION = 18;
 
     /**
      * The list of cards a server leaves alone from its first moment, one {@code <address> <vendor>:<device>} per line,
@@ -70,6 +70,13 @@ public final class PrivilegedHelper {
 
     /** The kernel setting {@link Verb#DEVICE_START} writes: an Intel processor's kernel keeps cards apart with it. */
     public static final String DEVICES_START_PARAMETER = "intel_iommu=on";
+
+    /**
+     * The folder Hohenheim stages backups and dumps in on each storage area of its own machine, below the area's mount
+     * point, made and given to the service by {@link Verb#STAGING_OWN}: a dot name, so no folder glob of the helper
+     * ever takes it for an app's folder.
+     */
+    public static final String STAGING_FOLDER = ".hohenheim-staging";
 
     /**
      * The lowest helper version that keeps folders on more than one storage area: it confines each verb's path to the
@@ -312,7 +319,15 @@ public final class PrivilegedHelper {
          * written, enabled and started or stopped, read back. Asked only by an operator's choice of what the screen
          * shows, so an older helper refuses that in words (since 17).
          */
-        SCREEN_SHOW("screen-show", 17, false, true);
+        SCREEN_SHOW("screen-show", 17, false, true),
+
+        /**
+         * {@code <area root>}: the area's {@link #STAGING_FOLDER}, made when missing and given to the account sudo
+         * names as its caller, mode 0700; a root that is none of the helper's areas or mounted pools is refused. Asked
+         * only when an area has the most room for a dump, so an older helper leaves the dump staged elsewhere and
+         * lacks nothing else (since 18).
+         */
+        STAGING_OWN("staging-own", 18, false, true);
 
         private final String token;
         private final int since;
