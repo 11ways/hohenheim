@@ -86,21 +86,24 @@ final class ArchiveUnpack {
     private final boolean keepsLinks;
     private final @NonNull Predicate<String> takesName;
     private final @NonNull Set<String> managed;
+    private final @NonNull List<String> managedFolders;
 
     /**
      * @param folder    the absolute folder the archive is unpacked into, already contained
      * @param takesName whether the tree holds a file or folder of that name
      * @param managed   the absolute paths of the app's managed configuration files
+     * @param managedFolders the absolute folders the app mounts that Hohenheim alone writes: no entry lands in one
      */
     ArchiveUnpack(@NonNull ArchiveFormat format, BoundedZip.@NonNull Limits limits,
                   @NonNull String folder, boolean keepsLinks, @NonNull Predicate<String> takesName,
-                  @NonNull Set<String> managed) {
+                  @NonNull Set<String> managed, @NonNull List<String> managedFolders) {
         this.format = format;
         this.limits = limits;
         this.folder = folder;
         this.keepsLinks = keepsLinks;
         this.takesName = takesName;
         this.managed = managed;
+        this.managedFolders = managedFolders;
     }
 
     /** @return the archive's entries read once more, under the limits the unpack judges them by */
@@ -352,10 +355,17 @@ final class ArchiveUnpack {
                 throw refused("files_archive_name_refused", path);
             }
         }
+        String absolute = this.absolute(path);
+        // Every entry, a folder too: one written at a folder Hohenheim alone writes, or below it, changes that folder.
+        for (String held : this.managedFolders) {
+            if (absolute.equals(held) || absolute.startsWith(held + "/")) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_archive_managed_folder")
+                    .withArg("entry", path).withArg("folder", held));
+            }
+        }
         if (directory) {
             return;
         }
-        String absolute = this.absolute(path);
         for (String held : this.managed) {
             if (held.startsWith(absolute + "/")) {
                 throw refused("files_archive_managed", path);

@@ -134,7 +134,17 @@ public final class RuntimeImageSeeder implements Seeder {
         new Builtin("node-24-chrome",
             "Node.js 24 on Ubuntu 22.04 with Chrome and Ghostscript, for an app that prints its own PDFs.",
             "code", "hohenheim/node-24-chrome:2", "images/node-24-chrome",
-            "npm start", 3000, "npm ci && npm run build --if-present", 4096));
+            "npm start", 3000, "npm ci && npm run build --if-present", 4096),
+
+        // AIDEV-NOTE: kerberos-kdc is the image of the "Kerberos KDC" starter template's container app (KerberosKdc),
+        // a built-in so every server builds it from its packaged context as a workspace's runtime is built
+        // (DockerContainerKind builds a container app's image when it names a built-in's). A workspace may run on it
+        // too: it is a Debian userland with MIT Kerberos. Its tag is a hash of its context, so an edit of the image is a
+        // new tag every server builds; the starter's seeder moves its template and apps onto it.
+        new Builtin(KerberosKdc.RUNTIME_IMAGE,
+            "MIT Kerberos (krb5kdc and kadmind) on Debian, the image of the Kerberos KDC app.",
+            "key", KerberosKdc.reference(), KerberosKdc.BUILD_CONTEXT,
+            null, null, null, null));
 
     public RuntimeImageSeeder() {
     }

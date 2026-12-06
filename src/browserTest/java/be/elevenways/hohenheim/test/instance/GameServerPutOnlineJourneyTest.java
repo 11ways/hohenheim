@@ -739,8 +739,18 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             // 2c. (R14 U2, U1) An unmoved app whose container is gone could only start made anew: a start is refused
             //     in words naming the move before anything is touched, its automatic restart the same, which its
             //     record then says as the cause it is down and the inbox carries. Moved in that error, it keeps the
-            //     error and its cause, never left capturing. Red on fee07841a: a move of an app in error failed.
+            //     error and its cause, never left capturing, and its folder is Hohenheim's alone as the template it was
+            //     made from declares it. Red on fee07841a: a move of an app in error failed.
             int gone = namedVolumeApp(PREFIX + "kept-gone");
+            Row goneTemplate = Models.get(InstanceTemplateModel.class).createEmptyRow();
+            goneTemplate.set(InstanceTemplateModel.NAME, PREFIX + "kept-gone-template");
+            goneTemplate.set(InstanceTemplateModel.KIND, "hohenheim:docker_container");
+            goneTemplate.set(InstanceTemplateModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "itzg/minecraft-server")));
+            Models.get(InstanceTemplateModel.class).save(goneTemplate);
+            InstanceTemplates.declareVolume(goneTemplate.get(InstanceTemplateModel.ID),
+                new InstanceTemplates.VolumeDeclaration("data", "/data", null, false, false, true));
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(gone))
+                .assign(InstanceModel.TEMPLATE_ID, goneTemplate.get(InstanceTemplateModel.ID)).updateAll();
             String goneHandle = daemon.seedRunning(gone);
             running(gone, InstanceModel.STATUS_RUNNING);
             daemon.filesOf(goneHandle).directory("/data", "1000:1000").file("/data/kept.txt", "kept\n");
@@ -780,10 +790,13 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             Row moved2 = Models.get(InstanceModel.class).findById(gone);
             assertThat(List.of(statusOf(gone), String.valueOf((Object) moved2.get(InstanceModel.STOPPAGE_CAUSE)),
                     daemon.exists(goneHandle), daemon.isRunning(goneHandle), daemon.hasVolume(goneHandle + "-vol-data"),
-                    String.valueOf(daemon.filesOf(goneHandle).text("/data/kept.txt"))))
+                    String.valueOf(daemon.filesOf(goneHandle).text("/data/kept.txt")),
+                    InstanceVolumes.declaredFor(gone).stream()
+                        .map(folder -> Boolean.TRUE.equals(folder.get(InstanceVolumeModel.MANAGED))).toList()))
                 .as("step 2c: THE ASSERTION (U1), in error as it was with its cause, its container made and not"
-                    + " started, its files on its folder")
-                .containsExactly(InstanceModel.STATUS_ERROR, String.valueOf(cause), true, false, false, "kept\n");
+                    + " started, its files on its folder, which is Hohenheim's alone")
+                .containsExactly(InstanceModel.STATUS_ERROR, String.valueOf(cause), true, false, false, "kept\n",
+                    List.of(true));
 
             // 3. The move, as its row action and volume_move run it: its one volume carried, every entry checked,
             //    though its world is larger than the archive size setting allows a backup's archive.

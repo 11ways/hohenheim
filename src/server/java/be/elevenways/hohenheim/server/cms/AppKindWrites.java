@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.hohenheim.server.api.ApiConduits;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.cms.KindSettingsWrites.Kind;
+import be.elevenways.hohenheim.server.instance.AppReach;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
@@ -248,8 +249,12 @@ public final class AppKindWrites {
         KindSettingsWrites.speaking(LINKS.columns(), () -> ResourceWrites.update(panel, instances(panel),
             Objects.requireNonNull(app.get(InstanceModel.ID)), app, raw, caller));
         String names = String.join(", ", written);
-        return settingsSent ? names + "\n" + caller.text(HohenheimMicrocopy.INSTANCE_VARIABLE.of("reaches_at_deploy"))
-            : names;
+        String said = settingsSent
+            ? names + "\n" + caller.text(HohenheimMicrocopy.INSTANCE_VARIABLE.of("reaches_at_deploy")) : names;
+        // What the app's kind warns of who may reach it as it now stands (a KDC open beyond the local network).
+        Row stored = Models.get(InstanceModel.class).findById(app.get(InstanceModel.ID));
+        Microcopy caution = stored == null ? null : AppReach.caution(stored);
+        return caution == null ? said : said + "\n" + caller.text(caution);
     }
 
     /** @return the panel's instance resource, the one whose form the panel posts */

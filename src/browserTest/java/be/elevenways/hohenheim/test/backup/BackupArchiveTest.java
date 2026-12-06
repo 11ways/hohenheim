@@ -506,7 +506,8 @@ class BackupArchiveTest {
             Map.of("name", "java-25", "docker_image", "hohenheim/java-25"),
             new BackupManifest.PayloadEntry("app.jar", BackupArchive.sha256Of(source), Files.size(source)),
             new BackupManifest.PayloadEntry("data.tar", BackupArchive.sha256Of(image), Files.size(image)),
-            List.of(new BackupManifest.VolumeDeclaration("data", "/data", 1048576L, true)));
+            List.of(new BackupManifest.VolumeDeclaration("data", "/data", 1048576L, true),
+                new BackupManifest.VolumeDeclaration("keys", "/keys", null, false, false, true)));
         BackupManifest manifest = new BackupManifest(BackupManifest.FORMAT_VERSION,
             base.created(), base.controllerVersion(), "uploaded-app", "hohenheim:application",
             base.payload(), Map.of(), base.imageReference(), "sha256:" + "a".repeat(64), base.installMedia(),
@@ -528,7 +529,15 @@ class BackupArchiveTest {
         assertThat(Files.readString(BackupArchive.extractVolumes(opened,
             tmp.resolve("data-out")).get("data"))).isEqualTo("sqlite-data-with-wal");
         assertThat(opened.manifest().application().declarations()).containsExactly(
-            new BackupManifest.VolumeDeclaration("data", "/data", 1048576L, true));
+            new BackupManifest.VolumeDeclaration("data", "/data", 1048576L, true),
+            new BackupManifest.VolumeDeclaration("keys", "/keys", null, false, false, true));
+        // A manifest written before a folder could be Hohenheim's alone reads every folder as anyone's.
+        Map<String, Object> older = opened.manifest().toMap();
+        for (Object declared : (List<?>) ((Map<?, ?>) older.get("application")).get("declarations")) {
+            ((Map<?, ?>) declared).remove("managed");
+        }
+        assertThat(BackupManifest.fromMap(older).application().declarations())
+            .extracting(BackupManifest.VolumeDeclaration::managed).containsExactly(false, false);
         assertThat(opened.manifest().profile().variables()).contains(
             new BackupManifest.VariableEntry("FORWARDING_SECRET", "secret", "f0rward"));
         assertThat(opened.manifest().toSummary().toString()).doesNotContain("f0rward");

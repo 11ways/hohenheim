@@ -484,6 +484,17 @@ public final class InstanceVolumes {
             .where(InstanceVolumeModel.NAME.eq(name))
             .first();
     }
+    /**
+     * Marks the declared folder one Hohenheim alone writes, or not, as the declaration it was made from carries it (a
+     * template, a backup, a copy's source); read in the file manager and over SFTP, never changed there.
+     */
+    public static void markManaged(@NonNull Row volume, boolean managed) {
+        if (Boolean.TRUE.equals(volume.get(InstanceVolumeModel.MANAGED)) != managed) {
+            volume.set(InstanceVolumeModel.MANAGED, managed);
+            Models.get(InstanceVolumeModel.class).save(volume);
+        }
+    }
+
 
     /**
      * @param asked the mark a declaration asks, null to keep the stored one
@@ -901,10 +912,11 @@ public final class InstanceVolumes {
      * One declared volume's contents, captured for a backup or a move.
      *
      * @param inPlace whether its files are overwritten in place, which its folder is made with again
+     * @param managed whether Hohenheim alone writes it ({@link #markManaged})
      * @param file    the tar of its contents, numeric owners kept
      */
     public record Archived(@NonNull String name, @NonNull String containerPath, @Nullable Long quotaBytes,
-                           boolean exclusive, boolean inPlace, @NonNull Path file, long size) {}
+                           boolean exclusive, boolean inPlace, boolean managed, @NonNull Path file, long size) {}
 
     /**
      * Capture every declared volume of an owner on its host into {@code directory}, files named by position so no
@@ -991,7 +1003,8 @@ public final class InstanceVolumes {
                 archived.add(new Archived(volume.get(InstanceVolumeModel.NAME),
                     volume.get(InstanceVolumeModel.CONTAINER_PATH), volume.get(InstanceVolumeModel.QUOTA_BYTES),
                     Boolean.TRUE.equals(volume.get(InstanceVolumeModel.EXCLUSIVE)),
-                    Boolean.TRUE.equals(volume.get(InstanceVolumeModel.IN_PLACE)), file, size));
+                    Boolean.TRUE.equals(volume.get(InstanceVolumeModel.IN_PLACE)),
+                    Boolean.TRUE.equals(volume.get(InstanceVolumeModel.MANAGED)), file, size));
             }
             return archived;
         }

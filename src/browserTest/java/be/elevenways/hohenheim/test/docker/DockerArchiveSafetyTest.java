@@ -4,12 +4,14 @@ import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.ProcessDockerTransport;
 import be.elevenways.hohenheim.server.util.Http11;
 import be.elevenways.hohenheim.server.util.Tar;
+import be.elevenways.protoblast.common.time.Now;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -243,6 +245,24 @@ class DockerArchiveSafetyTest {
         Throwable timedOut = catchThrowable(() -> slow.roundTrip(request, 700));
         assertThat(timedOut).as("step 2: a killed exchange is a timeout, not a short answer")
             .isInstanceOf(IOException.class).hasMessageContaining("timed out");
+
+        // 3. An archive pushed into a container through the ssh lane's own transport, whose daemon takes the whole
+        //    body and never answers (Daystrom's, starved of disk, under a KDC load's restart): the client's own bound
+        //    ends the wait as a named timeout, never the 10-minute LONG_OP one.
+        //    The shell keeps the answer pipe open, as dial-stdio does, while cat swallows the body.
+        long bound = 700;
+        DockerClient mute = new DockerClient(
+            new ProcessDockerTransport(List.of("sh", "-c", "cat >/dev/null; sleep 30")), bound);
+        byte[] secret = "c2VjcmV0".getBytes(StandardCharsets.UTF_8);
+        long started = Now.millis();
+        Throwable unanswered = catchThrowable(() -> mute.putArchiveEntries(HANDLE, "/", null, writer ->
+            writer.addFile("run/secrets/KDC_STASH", secret.length, 0400, 0, new ByteArrayInputStream(secret))));
+        long took = Now.millis() - started;
+        assertThat(unanswered).as("step 3: a mute daemon is a named timeout")
+            .isInstanceOf(SocketTimeoutException.class)
+            .hasMessageContaining("timed out: the daemon gave no answer within " + bound + "ms of its whole body");
+        assertThat(took).as("step 3: ended at the client's own bound (took %sms)", took)
+            .isBetween(bound - 100, bound + 3_000);
     }
 
     @Test

@@ -227,14 +227,15 @@ public record BackupManifest(int version,
      * One volume as its owner declared it.
      *
      * @param inPlace whether its files are overwritten in place, absent (false) in a manifest written before the mark
+     * @param managed whether Hohenheim alone writes it, absent (false) in a manifest written before the mark
      */
     public record VolumeDeclaration(@NonNull String name, @NonNull String containerPath,
-                                    @Nullable Long quotaBytes, boolean exclusive, boolean inPlace) {
+                                    @Nullable Long quotaBytes, boolean exclusive, boolean inPlace, boolean managed) {
 
         /** A declaration whose files are copied on write. */
         public VolumeDeclaration(@NonNull String name, @NonNull String containerPath, @Nullable Long quotaBytes,
                                  boolean exclusive) {
-            this(name, containerPath, quotaBytes, exclusive, false);
+            this(name, containerPath, quotaBytes, exclusive, false, false);
         }
     }
 
@@ -248,9 +249,19 @@ public record BackupManifest(int version,
      */
     public record TemplateRef(int id, @NonNull String name, int version) {}
 
-    /** One captured {@code instance_variables} row ({@code kind} = plain or secret). */
+    /**
+     * One captured {@code instance_variables} row ({@code kind} = plain or secret).
+     *
+     * @param delivery how it reaches the app (VariableDelivery's token), null for its environment
+     */
     public record VariableEntry(@NonNull String key, @NonNull String kind,
-                                @NonNull String value) {}
+                                @NonNull String value, @Nullable String delivery) {
+
+        /** A row its app's environment takes. */
+        public VariableEntry(@NonNull String key, @NonNull String kind, @NonNull String value) {
+            this(key, kind, value, null);
+        }
+    }
 
     /**
      * One captured {@code instance_files} row.
@@ -439,6 +450,9 @@ public record BackupManifest(int version,
                 entry.put("key", variable.key());
                 entry.put("kind", variable.kind());
                 entry.put("value", variable.value());
+                if (variable.delivery() != null) {
+                    entry.put("delivery", variable.delivery());
+                }
                 variableList.add(entry);
             }
             root.put("variables", variableList);
@@ -631,6 +645,7 @@ public record BackupManifest(int version,
         entry.put("quota_bytes", volume.quotaBytes());
         entry.put("exclusive", volume.exclusive());
         entry.put("in_place", volume.inPlace());
+        entry.put("managed", volume.managed());
         return entry;
     }
 
@@ -643,7 +658,7 @@ public record BackupManifest(int version,
         requireSegment(name, what + " name");
         return new VolumeDeclaration(name, requireText(volume.get("path"), what + " path"),
             volume.get("quota_bytes") instanceof Number quota ? quota.longValue() : null, exclusive,
-            Boolean.TRUE.equals(volume.get("in_place")));
+            Boolean.TRUE.equals(volume.get("in_place")), Boolean.TRUE.equals(volume.get("managed")));
     }
 
     /**
@@ -787,7 +802,8 @@ public record BackupManifest(int version,
                 String key = requireText(entry.get("key"), "variables[].key");
                 String kind = requireText(entry.get("kind"), "variables[].kind");
                 String value = entry.get("value") instanceof String text ? text : "";
-                variables.add(new VariableEntry(key, kind, value));
+                String delivery = entry.get("delivery") instanceof String text ? text : null;
+                variables.add(new VariableEntry(key, kind, value, delivery));
             }
         }
 

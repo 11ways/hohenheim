@@ -284,6 +284,15 @@ public final class AppReach {
     private AppReach() {
     }
 
+    /**
+     * @return what the app's kind warns of who may reach it as its settings stand (a Kerberos KDC whose ports are open
+     *         beyond the local network), null when nothing; said on the Network tab and in a settings change's answer,
+     *         never a refusal
+     */
+    public static @Nullable Microcopy caution(@NonNull Row app) {
+        return KerberosKdc.reachCaution(app);
+    }
+
     /** Forces the class to load before boot verifies every operation has its handler. */
     public static void init() {
         // The static block attaches the handlers.

@@ -61,10 +61,11 @@ class InstanceTemplateVolumePortabilityTest extends HohenheimHttpTestBase {
     @Test
     void volumesRideTheDocumentAndAnUnhonourableDeclarationIsRefusedByName() {
 
-        // 1. A template declaring two volumes: one quota'd, exclusive and overwritten in place, one plain.
+        // 1. A template declaring two volumes: one quota'd, exclusive, overwritten in place and written by Hohenheim
+        //    alone, one plain.
         int templateId = template(PREFIX + "source");
         InstanceTemplates.declareVolume(templateId, new InstanceTemplates.VolumeDeclaration("data", "/var/lib/app",
-            256L * 1024L * 1024L, true, true));
+            256L * 1024L * 1024L, true, true, true));
         volume(templateId, "cache", "/var/cache/app", null, false);
         TemplatePortability portability = new TemplatePortability();
 
@@ -77,7 +78,7 @@ class InstanceTemplateVolumePortabilityTest extends HohenheimHttpTestBase {
 
         // 3. The import re-creates both, with every fact that decides what an instance
         //    created from the imported template will mount: the container path, the quota,
-        //    the exclusivity and whether its folder is overwritten in place.
+        //    the exclusivity, whether its folder is overwritten in place and whether Hohenheim alone writes it.
         int importedId = portability.importDocument(
             resigned(document, body -> body.put("name", PREFIX + "imported")), "test");
         List<Row> imported = Models.get(InstanceTemplateVolumeModel.class)
@@ -92,6 +93,9 @@ class InstanceTemplateVolumePortabilityTest extends HohenheimHttpTestBase {
             .as("step 3: the exclusivity round-trips").isTrue();
         assertThat((Boolean) data.get(InstanceTemplateVolumeModel.IN_PLACE))
             .as("step 3: THE ASSERTION, overwritten in place round-trips").isTrue();
+        assertThat(List.of(Boolean.TRUE.equals(data.get(InstanceTemplateVolumeModel.MANAGED)),
+                Boolean.TRUE.equals(byName(imported, "cache").get(InstanceTemplateVolumeModel.MANAGED))))
+            .as("step 3: written by Hohenheim alone round-trips, and anyone's stays so").containsExactly(true, false);
         Row cache = byName(imported, "cache");
         assertThat((Long) cache.get(InstanceTemplateVolumeModel.QUOTA_BYTES))
             .as("step 3: an unquota'd declaration stays unquota'd").isNull();

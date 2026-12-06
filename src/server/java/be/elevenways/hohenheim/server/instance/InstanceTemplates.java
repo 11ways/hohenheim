@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.instance.InstanceTemplateOperations;
+import be.elevenways.hohenheim.instance.StarterTemplate;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -250,6 +251,62 @@ public final class InstanceTemplates {
     }
 
     /**
+     * Saves a starter template under its family name, unless one of that name exists (an operator's edit or deletion
+     * of a starter sticks).
+     *
+     * @return the new template's id, null when one of its name was already there
+     */
+    public static @Nullable Integer seedStarter(@NonNull StarterTemplate starter,
+                                                @NonNull String description, @NonNull String kind,
+                                                @NonNull Map<String, Object> settings) {
+        var model = Models.get(InstanceTemplateModel.class);
+        String name = starter.familyName();
+        if (model.find().where(InstanceTemplateModel.NAME.eq(name)).first() != null) {
+            return null;
+        }
+        Row row = model.createEmptyRow();
+        row.set(InstanceTemplateModel.NAME, name);
+        row.set(InstanceTemplateModel.DESCRIPTION, description);
+        row.set(InstanceTemplateModel.KIND, kind);
+        row.set(InstanceTemplateModel.SETTINGS, settings);
+        row.set(InstanceTemplateModel.SOURCE, InstanceTemplateModel.SOURCE_STARTER);
+        model.save(row);
+        return row.get(InstanceTemplateModel.ID);
+    }
+
+    /** @return the saved row of one more question on a template */
+    public static @NonNull Row declareVariable(int templateId, @NonNull String key, @NonNull String label,
+                                               @NonNull String description, @NonNull String type,
+                                               @NonNull Map<String, Object> settings, boolean required,
+                                               @Nullable Integer position) {
+        Row variable = Models.get(InstanceTemplateVariableModel.class).createEmptyRow();
+        variable.set(InstanceTemplateVariableModel.TEMPLATE_ID, templateId);
+        variable.set(InstanceTemplateVariableModel.KEY, key);
+        variable.set(InstanceTemplateVariableModel.LABEL, label);
+        variable.set(InstanceTemplateVariableModel.DESCRIPTION, description);
+        variable.set(InstanceTemplateVariableModel.TYPE, type);
+        variable.set(InstanceTemplateVariableModel.SETTINGS, settings);
+        variable.set(InstanceTemplateVariableModel.REQUIRED, required);
+        if (position != null) {
+            variable.set(InstanceTemplateVariableModel.POSITION, position);
+        }
+        Models.get(InstanceTemplateVariableModel.class).save(variable);
+        return variable;
+    }
+
+    /** @return the saved row of one more file a template writes into each app made from it */
+    public static @NonNull Row declareFile(int templateId, @NonNull String containerPath, @NonNull String content,
+                                           @NonNull String mode) {
+        Row file = Models.get(InstanceTemplateFileModel.class).createEmptyRow();
+        file.set(InstanceTemplateFileModel.TEMPLATE_ID, templateId);
+        file.set(InstanceTemplateFileModel.CONTAINER_PATH, containerPath);
+        file.set(InstanceTemplateFileModel.CONTENT, content);
+        file.set(InstanceTemplateFileModel.MODE, mode);
+        Models.get(InstanceTemplateFileModel.class).save(file);
+        return file;
+    }
+
+    /**
      * Declares one volume on a template: a folder of its own in each app made from it.
      *
      * @param quotaBytes the size limit each app's folder gets, null for none
@@ -270,6 +327,7 @@ public final class InstanceTemplates {
         row.set(InstanceTemplateVolumeModel.QUOTA_BYTES, declared.quotaBytes());
         row.set(InstanceTemplateVolumeModel.EXCLUSIVE, declared.exclusive());
         row.set(InstanceTemplateVolumeModel.IN_PLACE, declared.inPlace());
+        row.set(InstanceTemplateVolumeModel.MANAGED, declared.managed());
         model.save(row);
         return row;
     }
@@ -530,14 +588,21 @@ public final class InstanceTemplates {
      * speaks: a stored row, a submitted admin form, an imported document.
      *
      * @param inPlace whether each app's folder of it is overwritten in place, no copy-on-write
+     * @param managed whether Hohenheim alone writes each app's folder of it ({@code InstanceVolumeModel.MANAGED})
      */
     public record VolumeDeclaration(@NonNull String name, @Nullable String containerPath,
-                                    @Nullable Long quotaBytes, boolean exclusive, boolean inPlace) {
+                                    @Nullable Long quotaBytes, boolean exclusive, boolean inPlace, boolean managed) {
 
         /** A declaration whose folders are copied on write. */
         public VolumeDeclaration(@NonNull String name, @Nullable String containerPath, @Nullable Long quotaBytes,
                                  boolean exclusive) {
             this(name, containerPath, quotaBytes, exclusive, false);
+        }
+
+        /** A declaration whose folders anyone with the files right writes. */
+        public VolumeDeclaration(@NonNull String name, @Nullable String containerPath, @Nullable Long quotaBytes,
+                                 boolean exclusive, boolean inPlace) {
+            this(name, containerPath, quotaBytes, exclusive, inPlace, false);
         }
 
         /** @return the declaration a stored {@code instance_template_volumes} row carries */
@@ -547,7 +612,8 @@ public final class InstanceTemplates {
                 volume.get(InstanceTemplateVolumeModel.CONTAINER_PATH),
                 volume.get(InstanceTemplateVolumeModel.QUOTA_BYTES),
                 Boolean.TRUE.equals(volume.get(InstanceTemplateVolumeModel.EXCLUSIVE)),
-                Boolean.TRUE.equals(volume.get(InstanceTemplateVolumeModel.IN_PLACE)));
+                Boolean.TRUE.equals(volume.get(InstanceTemplateVolumeModel.IN_PLACE)),
+                Boolean.TRUE.equals(volume.get(InstanceTemplateVolumeModel.MANAGED)));
         }
 
         public static @NonNull List<VolumeDeclaration> ofRows(@NonNull List<Row> volumes) {
@@ -640,13 +706,31 @@ public final class InstanceTemplates {
      */
     private static void copyVolumes(int instanceId, @NonNull List<Row> declared) {
         for (Row volume : declared) {
-            InstanceVolumes.declareOnHost(instanceId,
+            Row made = InstanceVolumes.declareOnHost(instanceId,
                 volume.get(InstanceTemplateVolumeModel.NAME),
                 volume.get(InstanceTemplateVolumeModel.CONTAINER_PATH),
                 volume.get(InstanceTemplateVolumeModel.QUOTA_BYTES),
                 Boolean.TRUE.equals(volume.get(InstanceTemplateVolumeModel.EXCLUSIVE)),
                 Boolean.TRUE.equals(volume.get(InstanceTemplateVolumeModel.IN_PLACE)));
+            InstanceVolumes.markManaged(made, Boolean.TRUE.equals(volume.get(InstanceTemplateVolumeModel.MANAGED)));
         }
+    }
+
+    /**
+     * @return whether the template declares the folder at {@code containerPath} one Hohenheim alone writes: what a
+     *         folder its app's older deploy kept elsewhere (a named volume) is, once it lands in a folder of its own
+     */
+    static boolean declaresManaged(@Nullable Integer templateId, @NonNull String containerPath) {
+        if (templateId == null) {
+            return false;
+        }
+        for (Row volume : Models.get(InstanceTemplateVolumeModel.class).findByTemplateId(templateId)) {
+            if (containerPath.equals(volume.get(InstanceTemplateVolumeModel.CONTAINER_PATH))
+                    && Boolean.TRUE.equals(volume.get(InstanceTemplateVolumeModel.MANAGED))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

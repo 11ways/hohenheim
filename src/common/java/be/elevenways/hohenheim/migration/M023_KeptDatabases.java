@@ -131,6 +131,10 @@ import java.util.List;
  * A shared folder's machine by name at an address (lane hh-sfcc, wave SFCc, 2026-12-06): shared_folders.remote_ip,
  * the address an NFS machine given by name is reached at, null on every stored row; down() drops it before every other
  * block.
+ * How a variable reaches its app, and a folder Hohenheim alone writes (lane hh-kdc1, wave KDC1b, 2026-12-06):
+ * instance_variables.delivery (null: the app's environment, as every stored variable), instance_volumes.managed and
+ * instance_template_volumes.managed (null: a folder anyone with the files right writes); down() drops all three
+ * before every other block.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -515,10 +519,21 @@ public final class M023_KeptDatabases extends HohenheimMigration {
         // A shared folder's machine by name at an address (lane hh-sfcc, wave SFCc, 2026-12-06).
         builder.alterTable("shared_folders", table -> table.addColumn("remote_ip", ColumnType.STRING,
             column -> column.nullable(true).maxLength(45)));
+        // How a variable reaches its app, and a folder Hohenheim alone writes (lane hh-kdc1, wave KDC1b, 2026-12-06).
+        builder.alterTable("instance_variables", table -> table.addColumn("delivery", ColumnType.STRING,
+            column -> column.nullable(true).maxLength(16)));
+        builder.alterTable("instance_volumes", table -> table.addColumn("managed", ColumnType.BOOLEAN,
+            column -> column.nullable(true)));
+        builder.alterTable("instance_template_volumes", table -> table.addColumn("managed", ColumnType.BOOLEAN,
+            column -> column.nullable(true)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // How a variable reaches its app, and a folder Hohenheim alone writes (lane hh-kdc1, wave KDC1b, 2026-12-06).
+        builder.alterTable("instance_template_volumes", table -> table.dropColumn("managed"));
+        builder.alterTable("instance_volumes", table -> table.dropColumn("managed"));
+        builder.alterTable("instance_variables", table -> table.dropColumn("delivery"));
         // A shared folder's machine by name at an address (lane hh-sfcc, wave SFCc, 2026-12-06).
         builder.alterTable("shared_folders", table -> table.dropColumn("remote_ip"));
         // A database on a network of its own (lane hh-dbn1, wave DBN1b, 2026-12-06).

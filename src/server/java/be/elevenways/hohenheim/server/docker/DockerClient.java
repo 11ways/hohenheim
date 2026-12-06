@@ -1523,10 +1523,15 @@ public class DockerClient {
         putArchiveAt(archivePath(containerId, targetDir), ownerships, owner, content);
     }
 
-    /** One archive PUT to the daemon's archive URL, its tar produced straight onto the wire. */
+    /**
+     * One archive PUT to the daemon's archive URL, its tar produced straight onto the wire.
+     *
+     * AIDEV-NOTE: bounded by a STALL of the client's own timeout, never LONG_OP: the daemon extracts as it reads, so
+     * an archive of any size keeps bytes moving, and one that stops answering is a stuck daemon to refuse in time.
+     */
     private void putArchiveAt(String archiveUrl, Tar.Ownerships ownerships, Tar.@Nullable Owner owner,
                               ArchiveContent content) throws IOException {
-        DockerWire.upload(streamTransport(), timeoutMillis, LONG_OP_TIMEOUT_MS, "PUT", archiveUrl,
+        DockerWire.upload(streamTransport(), timeoutMillis, timeoutMillis, "PUT", archiveUrl,
             "application/x-tar", out -> {
                 Tar.Writer writer = new Tar.Writer(out, ownerships, owner);
                 content.writeTo(writer);
@@ -1606,14 +1611,14 @@ public class DockerClient {
      * live contents. The tar STREAMS from disk.
      */
     public void putArchiveTar(String containerId, String targetDir, Path tarFile) throws IOException {
-        DockerWire.upload(streamTransport(), timeoutMillis, LONG_OP_TIMEOUT_MS, "PUT",
+        DockerWire.upload(streamTransport(), timeoutMillis, timeoutMillis, "PUT",
             archivePath(containerId, targetDir), "application/x-tar",
             out -> Files.copy(tarFile, out), DockerWire.MAX_ERROR_BODY);
     }
 
     /** {@link #putArchiveTar} of a tar read off {@code tar} as it arrives (another container's archive), never spooled. */
     public void putArchiveStream(String containerId, String targetDir, InputStream tar) throws IOException {
-        DockerWire.upload(streamTransport(), timeoutMillis, LONG_OP_TIMEOUT_MS, "PUT",
+        DockerWire.upload(streamTransport(), timeoutMillis, timeoutMillis, "PUT",
             archivePath(containerId, targetDir), "application/x-tar",
             tar::transferTo, DockerWire.MAX_ERROR_BODY);
     }

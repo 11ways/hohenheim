@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server;
 import be.elevenways.hohenheim.server.instance.AppLinkOperationHandlers;
 import be.elevenways.hohenheim.server.instance.AppReach;
 import be.elevenways.hohenheim.server.instance.CertificateHandOverOperationHandlers;
+import be.elevenways.hohenheim.server.instance.KerberosKdcOperationHandlers;
 import be.elevenways.hohenheim.server.instance.ConsoleEpisodes;
 import be.elevenways.hohenheim.server.instance.InstanceAttachmentOperationHandlers;
 import be.elevenways.hohenheim.HohenheimEndpoints;
@@ -105,6 +106,7 @@ public final class HohenheimHandlers {
         InstanceAttachmentOperationHandlers.init();
         AppLinkOperationHandlers.init();
         CertificateHandOverOperationHandlers.init();
+        KerberosKdcOperationHandlers.init();
         AppReach.init();
         EnvironmentParts.init();
         InstanceScheduleOperationHandlers.init();

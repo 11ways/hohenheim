@@ -18,6 +18,7 @@ import be.elevenways.hohenheim.server.application.ApplicationDeploys;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ApplicationUpstreams;
 import be.elevenways.hohenheim.HohenheimCapabilities;
+import be.elevenways.hohenheim.instance.VariableDelivery;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.orm.GeneratedRows;
@@ -779,6 +780,7 @@ public final class InstanceService {
         // silently without them.
         new InstanceDevices(this).reconcile(resolved, instanceId);
         stageConfigFiles(resolved, instanceId, false);
+        stageSecretFiles(resolved, instanceId);
         // Recreating the container drops every non-primary network: the owning tiers re-establish their link networks
         // here, BEFORE start, with their policy enforced -- a workload must never serve without its links. Every
         // registered hook, in declared weight order; each gates itself.
@@ -1395,6 +1397,28 @@ public final class InstanceService {
         staging.stageFiles(resolved.spec().handle(),
             OwnedFileParts.carried(resolved.row(), resolved.runtime(), resolved.spec().handle(), staged, withdrawing),
             resolved.spec().ownerLabels());
+    }
+
+    /**
+     * Stage the app's file-delivered secrets ({@link VariableDelivery#FILE}) into the CREATED workload, before it
+     * starts: the one way such a value reaches it, never its environment or its config files' substitutions.
+     *
+     * AIDEV-NOTE: at create only, never on a restage of a running workload: the app's program reads such a file at its
+     * start and removes it (the KDC's launcher does), so a later push would leave a key lying in a running app. The
+     * staging lane writes through the daemon's archive copy and logs nothing it carries.
+     */
+    private static void stageSecretFiles(@NonNull Resolved resolved, int instanceId) throws IOException {
+        Map<String, String> files = new InstanceVariables().filesFor(instanceId);
+        if (files.isEmpty()) {
+            return;
+        }
+        if (!(resolved.runtime() instanceof FileStagingSupport staging) || !staging.stagesFiles()) {
+            throw HohenheimViolations.instanceRefusal("files_unsupported", resolved.row(), null);
+        }
+        List<FileStagingSupport.StagedFile> staged = new ArrayList<>();
+        files.forEach((key, value) -> staged.add(new FileStagingSupport.StagedFile(VariableDelivery.filePath(key),
+            value, "0400")));
+        staging.stageFiles(resolved.spec().handle(), staged, resolved.spec().ownerLabels());
     }
 
     /**

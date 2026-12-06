@@ -93,6 +93,9 @@ public class InstanceTemplateVolumeModel extends Model {
     /** Whether each app's folder of it is overwritten in place ({@link InstanceVolumeModel#inPlaceField}). */
     public static final BooleanField IN_PLACE = SCHEMA.addField(InstanceVolumeModel.inPlaceField());
 
+    /** Whether Hohenheim alone writes each app's folder of it ({@link InstanceVolumeModel#MANAGED}). */
+    public static final BooleanField MANAGED = SCHEMA.addField(InstanceVolumeModel.managedField());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(
         DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(

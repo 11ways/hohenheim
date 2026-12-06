@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.instance.GuestMacAddress;
 import be.elevenways.hohenheim.instance.GuestStoragePool;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
+import be.elevenways.hohenheim.instance.VariableDelivery;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimViolations;
@@ -1398,8 +1399,8 @@ public final class InstanceBackups {
         restoreFiles(newId, profile, notRestored);
         for (BackupManifest.HostVolumeEntry volume : manifest.hostVolumes()) {
             BackupManifest.VolumeDeclaration declared = volume.declaration();
-            InstanceVolumes.declare(newId, declared.name(), declared.containerPath(), declared.quotaBytes(),
-                declared.exclusive(), declared.inPlace(), null);
+            InstanceVolumes.markManaged(InstanceVolumes.declare(newId, declared.name(), declared.containerPath(),
+                declared.quotaBytes(), declared.exclusive(), declared.inPlace(), null), declared.managed());
         }
         // A container backed up while its volumes were named volumes lands on host folders: its daemon tars are
         // unpacked into them through the container (restorePayload), as the named volumes once were.
@@ -1408,8 +1409,8 @@ public final class InstanceBackups {
             try {
                 requireRematerialized(profile, newId);
                 for (BackupManifest.VolumeDeclaration volume : manifest.application().declarations()) {
-                    InstanceVolumes.declare(newId, volume.name(), volume.containerPath(),
-                        volume.quotaBytes(), volume.exclusive(), volume.inPlace(), null);
+                    InstanceVolumes.markManaged(InstanceVolumes.declare(newId, volume.name(), volume.containerPath(),
+                        volume.quotaBytes(), volume.exclusive(), volume.inPlace(), null), volume.managed());
                 }
                 Map<String, Path> applicationFiles = BackupArchive.extractApplication(opened,
                     staging.resolve("application"));
@@ -2025,7 +2026,8 @@ public final class InstanceBackups {
                 volume.get(InstanceVolumeModel.NAME), volume.get(InstanceVolumeModel.CONTAINER_PATH),
                 volume.get(InstanceVolumeModel.QUOTA_BYTES),
                 Boolean.TRUE.equals(volume.get(InstanceVolumeModel.EXCLUSIVE)),
-                Boolean.TRUE.equals(volume.get(InstanceVolumeModel.IN_PLACE))));
+                Boolean.TRUE.equals(volume.get(InstanceVolumeModel.IN_PLACE)),
+                Boolean.TRUE.equals(volume.get(InstanceVolumeModel.MANAGED))));
         }
         return new BackupManifest.ApplicationEntry(runtimeIdentity(RuntimeImages.requireFor(owner)),
             new BackupManifest.PayloadEntry("artifact.jar", digest, Files.size(artifact)),
@@ -2128,7 +2130,7 @@ public final class InstanceBackups {
         for (InstanceVolumes.Archived volume : archivedHostVolumes) {
             hostVolumes.add(new BackupManifest.HostVolumeEntry(
                 new BackupManifest.VolumeDeclaration(volume.name(), volume.containerPath(), volume.quotaBytes(),
-                    volume.exclusive(), volume.inPlace()),
+                    volume.exclusive(), volume.inPlace(), volume.managed()),
                 new BackupManifest.PayloadEntry(volume.file().getFileName().toString(),
                     BackupArchive.sha256Of(volume.file()), volume.size())));
         }
@@ -2187,7 +2189,8 @@ public final class InstanceBackups {
             String value = kind.isSecret()
                 ? variable.get(InstanceVariableModel.SECRET_VALUE)
                 : variable.get(InstanceVariableModel.PLAIN_VALUE);
-            variables.add(new VariableEntry(key, kind.token(), value == null ? "" : value));
+            variables.add(new VariableEntry(key, kind.token(), value == null ? "" : value,
+                variable.get(InstanceVariableModel.DELIVERY)));
         }
 
         List<FileEntry> files = new ArrayList<>();
@@ -2308,8 +2311,11 @@ public final class InstanceBackups {
         }
         InstanceVariables variables = new InstanceVariables();
         for (VariableEntry variable : profile.variables()) {
+            // A restored value reaches the app as it did (a file-delivered key stays out of its environment); a token
+            // this Hohenheim does not know is kept, never put in the environment (VariableDelivery.of).
             variables.storeValue(instanceId, null, variable.key(), variable.kind(),
-                variable.value());
+                variable.value(), variable.delivery() == null ? VariableDelivery.ENVIRONMENT
+                    : VariableDelivery.of(variable.delivery()));
         }
     }
 

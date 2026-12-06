@@ -288,7 +288,9 @@ public final class ContainerVolumeMoves {
         if (id == null || !unmoved(record)) {
             return;
         }
-        logicalOf(record).forEach((name, path) -> InstanceVolumes.declare(id, name, path, null, false));
+        logicalOf(record).forEach((name, path) -> InstanceVolumes.markManaged(
+            InstanceVolumes.declare(id, name, path, null, false),
+            InstanceTemplates.declaresManaged(record.get(InstanceModel.TEMPLATE_ID), path)));
         // Their folders take the backup's files, never the image's under them.
         InstanceVolumes.markFilled(id, logicalOf(record).keySet());
         dropNamed(id);
@@ -430,7 +432,8 @@ public final class ContainerVolumeMoves {
                     () -> {
                         worked[0] = true;
                         logical.forEach((name, path) -> {
-                            InstanceVolumes.declare(instanceId, name, path, null, false);
+                            InstanceVolumes.markManaged(InstanceVolumes.declare(instanceId, name, path, null, false),
+                                InstanceTemplates.declaresManaged(stored.get(InstanceModel.TEMPLATE_ID), path));
                             declaredHere.add(name);
                         });
                         madeHere.addAll(InstanceVolumes.materializeAll(instanceId, serverName, null).made().keySet());

@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.instance.InstanceVariableOperations;
 import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.instance.VariableDelivery;
 import be.elevenways.hohenheim.instance.VariableKind;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateVariableModel;
@@ -33,6 +34,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 
 /**
  * Reads and writes the table-backed variable VALUES of an instance. Secret values ride
@@ -69,7 +71,7 @@ public final class InstanceVariables {
                     && SecretVariableType.generates(settings)) {
                 value = SecureTokens.randomToken(SecretVariableType.generateBytes(settings));
             }
-            writeAnswer(model, instanceId, key, handler, value);
+            writeAnswer(model, instanceId, key, handler, value, deliveryOf(declared));
         }
     }
 
@@ -96,16 +98,24 @@ public final class InstanceVariables {
             if (handler.isSecretValue() && (value == null || value.isEmpty())) {
                 continue;
             }
-            writeAnswer(model, instanceId, key, handler, value);
+            writeAnswer(model, instanceId, key, handler, value, deliveryOf(declared));
             recordSet(instanceId, key);
             written.add(key);
         }
         return written;
     }
 
+    /** @return how a template question's answer reaches the app: a secret's declared delivery, else its environment */
+    private static @NonNull VariableDelivery deliveryOf(@NonNull Row declared) {
+        return handlerOf(declared).isSecretValue()
+            ? SecretVariableType.deliveryOf(RawValues.map(declared.get(InstanceTemplateVariableModel.SETTINGS)))
+            : VariableDelivery.ENVIRONMENT;
+    }
+
     /** Makes {@code value} the one row answering for one declared variable of the app; an empty secret stores none. */
     private static void writeAnswer(@NonNull InstanceVariableModel model, int instanceId, @NonNull String key,
-                                    @NonNull VariableTypeHandler handler, @Nullable String value) {
+                                    @NonNull VariableTypeHandler handler, @Nullable String value,
+                                    @NonNull VariableDelivery delivery) {
         for (Row existing : model.find()
                 .where(InstanceVariableModel.INSTANCE_ID.eq(instanceId))
                 .where(InstanceVariableModel.KEY.eq(key)).all()) {
@@ -120,6 +130,7 @@ public final class InstanceVariables {
         Row row = model.createEmptyRow();
         row.set(InstanceVariableModel.INSTANCE_ID, instanceId);
         row.set(InstanceVariableModel.KEY, key);
+        row.set(InstanceVariableModel.DELIVERY, delivery == VariableDelivery.ENVIRONMENT ? null : delivery.token());
         if (handler.isSecretValue()) {
             row.set(InstanceVariableModel.KIND, InstanceVariableModel.KIND_SECRET);
             row.set(InstanceVariableModel.SECRET_VALUE, value);
@@ -142,7 +153,18 @@ public final class InstanceVariables {
      */
     public void setValue(@Nullable Integer instanceId, @Nullable Integer environmentId,
                          @NonNull String key, @NonNull String kind, @NonNull String value) {
-        this.write(instanceId, environmentId, key, kind, value, true);
+        this.write(instanceId, environmentId, key, kind, value, true, null);
+    }
+
+    /**
+     * Sets one SECRET of an app that reaches it as {@code delivery} says, whatever its key held before: Hohenheim's own
+     * write of a value it made (a KDC's stash, an exported keytab).
+     *
+     * @throws Violations as {@link #setValue}
+     */
+    public void setSecret(int instanceId, @NonNull String key, @NonNull String value,
+                          @NonNull VariableDelivery delivery) {
+        this.write(instanceId, null, key, VariableKind.SECRET.token(), value, true, delivery);
     }
 
     /**
@@ -151,11 +173,19 @@ public final class InstanceVariables {
      */
     void storeValue(@Nullable Integer instanceId, @Nullable Integer environmentId,
                     @NonNull String key, @NonNull String kind, @NonNull String value) {
-        this.write(instanceId, environmentId, key, kind, value, false);
+        this.write(instanceId, environmentId, key, kind, value, false, null);
     }
 
+    /** {@link #storeValue} reaching the app as {@code delivery} says (a restored row's own). */
+    void storeValue(@Nullable Integer instanceId, @Nullable Integer environmentId, @NonNull String key,
+                    @NonNull String kind, @NonNull String value, @NonNull VariableDelivery delivery) {
+        this.write(instanceId, environmentId, key, kind, value, false, delivery);
+    }
+
+    /** @param delivery how the value reaches the app; null keeps what its key held, else its environment */
     private void write(@Nullable Integer instanceId, @Nullable Integer environmentId,
-                       @NonNull String key, @NonNull String kind, @NonNull String value, boolean authored) {
+                       @NonNull String key, @NonNull String kind, @NonNull String value, boolean authored,
+                       @Nullable VariableDelivery delivery) {
         requireVariableAuthority(instanceId);
         if (key.isBlank()) {
             throw Violations.ofField("key", key,
@@ -176,7 +206,13 @@ public final class InstanceVariables {
             InstanceVariableModel.requireRedactableSecret(value);
         }
         InstanceVariableModel model = Models.get(InstanceVariableModel.class);
+        // A value's delivery stays with its key: a secret that never reaches the app's environment is not put there by
+        // a later set of its value.
+        String delivered = delivery == null || delivery == VariableDelivery.ENVIRONMENT ? null : delivery.token();
         for (Row existing : rowsForKey(model, instanceId, environmentId, key)) {
+            if (delivery == null) {
+                delivered = existing.get(InstanceVariableModel.DELIVERY);
+            }
             model.delete(existing.get(InstanceVariableModel.ID));
         }
         Row row = model.createEmptyRow();
@@ -184,6 +220,7 @@ public final class InstanceVariables {
         row.set(InstanceVariableModel.ENVIRONMENT_ID, environmentId);
         row.set(InstanceVariableModel.KEY, key);
         row.set(InstanceVariableModel.KIND, parsed.token());
+        row.set(InstanceVariableModel.DELIVERY, delivered);
         if (secret) {
             row.set(InstanceVariableModel.SECRET_VALUE, value);
             if (instanceId != null) {
@@ -334,10 +371,10 @@ public final class InstanceVariables {
     }
 
     /**
-     * Every variable value of one instance, secrets decrypted (the ORM read path owns
+     * Every variable value of one instance that reaches its environment, secrets decrypted (the ORM read path owns
      * that): what env injection and file rendering consume. The instance's ENVIRONMENT
      * contributes its values as the baseline and the instance's own row for the same
-     * key wins. Null values are omitted.
+     * key wins. Null values are omitted, and so is a value delivered as a file or kept ({@link VariableDelivery}).
      */
     public @NonNull Map<String, String> valuesFor(int instanceId) {
         Map<String, String> values = new LinkedHashMap<>();
@@ -347,10 +384,47 @@ public final class InstanceVariables {
             : instance.get(InstanceModel.ENVIRONMENT_ID);
         if (environmentId != null) {
             collect(values, Models.get(InstanceVariableModel.class)
-                .findByEnvironmentId(environmentId));
+                .findByEnvironmentId(environmentId), VariableDelivery::inEnvironment);
         }
         values.putAll(ownValuesFor(instanceId));
         return values;
+    }
+
+    /** The values of one instance staged into it as files before it starts ({@link VariableDelivery#FILE}), by key. */
+    public @NonNull Map<String, String> filesFor(int instanceId) {
+        Map<String, String> values = new LinkedHashMap<>();
+        collect(values, Models.get(InstanceVariableModel.class).findByInstanceId(instanceId),
+            VariableDelivery::asFile);
+        return values;
+    }
+
+    /** @return the value one of the instance's own rows holds under {@code key}, however it is delivered; null for none */
+    public @Nullable String heldValue(int instanceId, @NonNull String key) {
+        Map<String, String> values = new LinkedHashMap<>();
+        collect(values, rowsForKey(Models.get(InstanceVariableModel.class), instanceId, null, key), delivery -> true);
+        return values.get(key);
+    }
+
+    /**
+     * Moves the instance's own row of {@code key} onto {@code delivery}, its value untouched: Hohenheim's follow of a
+     * key whose delivery its code owns (a KDC's master key), asked of no caller.
+     *
+     * @return whether a row moved
+     */
+    public static boolean deliver(int instanceId, @NonNull String key, @NonNull VariableDelivery delivery) {
+        InstanceVariableModel model = Models.get(InstanceVariableModel.class);
+        boolean moved = false;
+        for (Row row : rowsForKey(model, instanceId, null, key)) {
+            if (VariableDelivery.of(row.get(InstanceVariableModel.DELIVERY)) != delivery) {
+                // The value's columns are not written: a secret stays as it is encrypted.
+                model.find().where(InstanceVariableModel.ID.eq(row.get(InstanceVariableModel.ID)))
+                    .assign(InstanceVariableModel.DELIVERY,
+                        delivery == VariableDelivery.ENVIRONMENT ? null : delivery.token())
+                    .updateAll();
+                moved = true;
+            }
+        }
+        return moved;
     }
 
     /**
@@ -359,7 +433,8 @@ public final class InstanceVariables {
      */
     public @NonNull Map<String, String> ownValuesFor(int instanceId) {
         Map<String, String> values = new LinkedHashMap<>();
-        collect(values, Models.get(InstanceVariableModel.class).findByInstanceId(instanceId));
+        collect(values, Models.get(InstanceVariableModel.class).findByInstanceId(instanceId),
+            VariableDelivery::inEnvironment);
         return values;
     }
 
@@ -367,12 +442,16 @@ public final class InstanceVariables {
     public @NonNull Map<String, String> valuesForEnvironment(int environmentId) {
         Map<String, String> values = new LinkedHashMap<>();
         collect(values, Models.get(InstanceVariableModel.class)
-            .findByEnvironmentId(environmentId));
+            .findByEnvironmentId(environmentId), VariableDelivery::inEnvironment);
         return values;
     }
 
-    private static void collect(@NonNull Map<String, String> into, @NonNull Iterable<Row> rows) {
+    private static void collect(@NonNull Map<String, String> into, @NonNull Iterable<Row> rows,
+                                @NonNull Predicate<VariableDelivery> delivered) {
         for (Row row : rows) {
+            if (!delivered.test(VariableDelivery.of(row.get(InstanceVariableModel.DELIVERY)))) {
+                continue;
+            }
             String key = row.get(InstanceVariableModel.KEY);
             // Fail closed: a kind nobody recognizes reads the ENCRYPTED carrier, never a
             // plaintext column that a drifted row might have filled.

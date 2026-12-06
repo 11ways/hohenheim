@@ -267,7 +267,7 @@ public final class InstanceNetworkPage implements RecordTab.Rendered<Row> {
             listed ? new AppConnectionsView.ListSwitch(onlyListed, CmsSupport.tabAction(request, ONLY_LISTED,
                 HohenheimSlugs.INSTANCES, app, HohenheimSlugs.Tab.NETWORK, String.valueOf(!onlyListed), pageUrl))
                 : null,
-            runs, !linked && !listed && !reaching.isEmpty());
+            runs, !linked && !listed && !reaching.isEmpty(), AppReach.caution(app));
     }
 
     /** @return the workload's first address on the local network, read from its server now; null when none is read */

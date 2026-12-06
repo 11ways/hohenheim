@@ -1,13 +1,8 @@
 package be.elevenways.hohenheim.server.spamservice;
 
 import be.elevenways.hohenheim.instance.StarterTemplate;
-import be.elevenways.hohenheim.model.InstanceTemplateFileModel;
-import be.elevenways.hohenheim.model.InstanceTemplateModel;
-import be.elevenways.hohenheim.model.InstanceTemplateVariableModel;
 import be.elevenways.hohenheim.server.instance.InstanceTemplates;
 import be.elevenways.hohenheim.server.instance.variable.SecretVariableType;
-import be.elevenways.zenit.common.orm.datasource.Row;
-import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.server.orm.seed.SeedContext;
 import be.elevenways.zenit.server.orm.seed.Seeder;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -35,40 +30,18 @@ public final class SpamserviceTemplateSeeder implements Seeder {
     }
 
     private static void seedTemplate() {
-        var model = Models.get(InstanceTemplateModel.class);
-        String name = StarterTemplate.SPAM_SERVICE.familyName();
-        if (model.find().where(InstanceTemplateModel.NAME.eq(name)).first() != null) {
+        Integer templateId = InstanceTemplates.seedStarter(StarterTemplate.SPAM_SERVICE,
+            "The spam service of this Hohenheim, as an app: it scores mail"
+            + " and forms, keeps the reputation of addresses and takes the events Hohenheim reports. Hohenheim"
+            + " puts it online from Settings, Abuse protection, and connects itself to it.",
+            "hohenheim:docker_container", SpamserviceApp.settings());
+        if (templateId == null) {
             return;
         }
-        Row row = model.createEmptyRow();
-        row.set(InstanceTemplateModel.NAME, name);
-        row.set(InstanceTemplateModel.DESCRIPTION, "The spam service of this Hohenheim, as an app: it scores mail"
-            + " and forms, keeps the reputation of addresses and takes the events Hohenheim reports. Hohenheim"
-            + " puts it online from Settings, Abuse protection, and connects itself to it.");
-        row.set(InstanceTemplateModel.KIND, "hohenheim:docker_container");
-        row.set(InstanceTemplateModel.SETTINGS, SpamserviceApp.settings());
-        row.set(InstanceTemplateModel.SOURCE, InstanceTemplateModel.SOURCE_STARTER);
-        model.save(row);
-        int templateId = row.get(InstanceTemplateModel.ID);
-
-        Row key = Models.get(InstanceTemplateVariableModel.class).createEmptyRow();
-        key.set(InstanceTemplateVariableModel.TEMPLATE_ID, templateId);
-        key.set(InstanceTemplateVariableModel.KEY, SpamserviceApp.KEY_VARIABLE);
-        key.set(InstanceTemplateVariableModel.LABEL, "Key");
-        key.set(InstanceTemplateVariableModel.DESCRIPTION,
-            "The key Hohenheim speaks to its spam service with; made when the app is, never shown.");
-        key.set(InstanceTemplateVariableModel.TYPE, SecretVariableType.ID.toString());
-        key.set(InstanceTemplateVariableModel.SETTINGS, Map.of("generate", true, "generate_bytes", 32));
-        key.set(InstanceTemplateVariableModel.REQUIRED, false);
-        Models.get(InstanceTemplateVariableModel.class).save(key);
-
-        Row launcher = Models.get(InstanceTemplateFileModel.class).createEmptyRow();
-        launcher.set(InstanceTemplateFileModel.TEMPLATE_ID, templateId);
-        launcher.set(InstanceTemplateFileModel.CONTAINER_PATH, SpamserviceApp.LAUNCHER_PATH);
-        launcher.set(InstanceTemplateFileModel.CONTENT, SpamserviceApp.LAUNCHER);
-        launcher.set(InstanceTemplateFileModel.MODE, "0755");
-        Models.get(InstanceTemplateFileModel.class).save(launcher);
-
+        InstanceTemplates.declareVariable(templateId, SpamserviceApp.KEY_VARIABLE, "Key",
+            "The key Hohenheim speaks to its spam service with; made when the app is, never shown.",
+            SecretVariableType.ID.toString(), Map.of("generate", true, "generate_bytes", 32), false, null);
+        InstanceTemplates.declareFile(templateId, SpamserviceApp.LAUNCHER_PATH, SpamserviceApp.LAUNCHER, "0755");
         InstanceTemplates.declareVolume(templateId, SpamserviceApp.DATA_VOLUME, SpamserviceApp.DATA_PATH, null, false);
     }
 }

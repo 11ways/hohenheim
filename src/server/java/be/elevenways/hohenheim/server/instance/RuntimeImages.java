@@ -121,6 +121,19 @@ public final class RuntimeImages {
     }
 
     /**
+     * The enabled built-in runtime image whose Docker variant {@code reference} names, which this Hohenheim builds on a
+     * server from its packaged context; null for any other reference, an image a registry serves.
+     */
+    public static @Nullable Row builtinFor(@NonNull String reference) {
+
+        return Models.get(RuntimeImageModel.class).find()
+            .where(RuntimeImageModel.DOCKER_IMAGE.eq(reference.trim()))
+            .where(RuntimeImageModel.BUILTIN.eq(true))
+            .where(RuntimeImageModel.ENABLED.eq(true))
+            .first();
+    }
+
+    /**
      * Make this runtime image present on a host, building it there if it is not.
      *
      * Idempotent and cheap on the common path: an image the host already has costs one
@@ -368,9 +381,19 @@ public final class RuntimeImages {
 
     /** Packaged runtime changes must invalidate an otherwise unchanged artifact release. */
     public static @NonNull String contextFingerprint(@NonNull Row image) {
-        String declared = image.get(RuntimeImageModel.BUILD_CONTEXT);
+        return contextFingerprint(image.get(RuntimeImageModel.BUILD_CONTEXT),
+            String.valueOf((Object) image.get(RuntimeImageModel.NAME)));
+    }
+
+    /**
+     * The fingerprint of one packaged build context ({@code images/NAME}): what a built-in tagged by its content
+     * (KerberosKdc.reference) is built as, so an edit of its context is a new image.
+     *
+     * @param name the image's name, for a refusal's words
+     */
+    public static @NonNull String contextFingerprint(@Nullable String declared, @NonNull String name) {
         return CONTEXT_IDENTITIES.computeIfAbsent(declared == null ? "" : declared, ignored -> {
-            Path context = materializeContext(image);
+            Path context = materializeContext(declared, name);
             try (var walk = Files.walk(context)) {
                 MessageDigest digest = SecureTokens.sha256();
                 for (Path path : walk.filter(Files::isRegularFile).sorted().toList()) {
@@ -434,11 +457,15 @@ public final class RuntimeImages {
      *         context nothing packaged
      */
     static @NonNull Path materializeContext(@NonNull Row image) {
+        return materializeContext(image.get(RuntimeImageModel.BUILD_CONTEXT),
+            String.valueOf((Object) image.get(RuntimeImageModel.NAME)));
+    }
 
-        String context = image.get(RuntimeImageModel.BUILD_CONTEXT);
+    /** {@link #materializeContext(Row)} of a declared context, refused in words naming the image {@code name}. */
+    private static @NonNull Path materializeContext(@Nullable String context, @NonNull String name) {
 
         if (context == null || context.isBlank()) {
-            throw Violations.ofForm(contextMissing(image, "no build context declared"));
+            throw Violations.ofForm(contextMissing(name, "no build context declared"));
         }
 
         String prefix = context.trim();
@@ -465,7 +492,7 @@ public final class RuntimeImages {
         }
 
         if (entries.isEmpty()) {
-            throw Violations.ofForm(contextMissing(image, "no packaged files under " + prefix));
+            throw Violations.ofForm(contextMissing(name, "no packaged files under " + prefix));
         }
 
         Path directory = null;
@@ -483,7 +510,7 @@ public final class RuntimeImages {
             if (directory != null) {
                 deleteTree(directory);
             }
-            throw Violations.ofForm(contextMissing(image, String.valueOf(failed.getMessage())));
+            throw Violations.ofForm(contextMissing(name, String.valueOf(failed.getMessage())));
         }
 
         return directory;
@@ -534,8 +561,12 @@ public final class RuntimeImages {
 
     private static @NonNull Microcopy contextMissing(@NonNull Row image,
                                                      @NonNull String reason) {
+        return contextMissing(String.valueOf((Object) image.get(RuntimeImageModel.NAME)), reason);
+    }
+
+    private static @NonNull Microcopy contextMissing(@NonNull String name, @NonNull String reason) {
         return HohenheimMicrocopy.VIOLATIONS.of("runtime_image_context_missing")
-            .withArg("name", String.valueOf((Object) image.get(RuntimeImageModel.NAME)))
+            .withArg("name", name)
             .withArg("reason", reason);
     }
 

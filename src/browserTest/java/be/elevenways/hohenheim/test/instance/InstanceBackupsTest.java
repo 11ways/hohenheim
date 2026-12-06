@@ -1045,7 +1045,9 @@ class InstanceBackupsTest {
                 String hostName = HostModel.nameOf(hostId);
                 // Its folders live on the host's first area, a btrfs one: an instant snapshot holds them (step 5).
                 HostFixtures.setVolumeRootKind(hostId, HostFixtures.btrfs());
-                InstanceVolumes.declare(instanceId, "home", "/home/dev", 512L * 1024 * 1024, true);
+                // Its folder is one Hohenheim alone writes: the backup, its restore and a copy carry that fact.
+                InstanceVolumes.markManaged(InstanceVolumes.declare(instanceId, "home", "/home/dev", 512L * 1024 * 1024,
+                    true), true);
                 InstanceVolumes.mountsFor(instanceId, hostName, null);
                 Path sourceHome = storage.directoryOf(hostName, InstanceVolumes.hostPathFor(instanceId, "home"));
                 int spareId = HostFixtures.admittedIncusHost("backup-volume-spare");
@@ -1074,7 +1076,8 @@ class InstanceBackupsTest {
                     assertThat(Models.get(InstanceModel.class).find().count())
                         .as("step 2: no instance record was created").isEqualTo(instancesBefore);
 
-                    // 3. Restored elsewhere, the new record declares the volume and its host holds the contents. The
+                    // 3. Restored elsewhere, the new record declares the volume, still one Hohenheim alone writes, and
+                    //    its host holds the contents. The
                     //    target's room is judged on the area its first folder is placed on, never its first area
                     //    alone: with the first area still full, a second area offering the snapshots the kind asks
                     //    takes it.
@@ -1085,8 +1088,9 @@ class InstanceBackupsTest {
                     restored.add(newId);
                     List<Row> declared = InstanceVolumes.declaredFor(newId);
                     assertThat(declared).as("step 3: the restored record declares the host volume").hasSize(1);
-                    assertThat((String) declared.get(0).get(InstanceVolumeModel.CONTAINER_PATH))
-                        .as("step 3: at its captured path").isEqualTo("/home/dev");
+                    assertThat(List.of(String.valueOf((Object) declared.get(0).get(InstanceVolumeModel.CONTAINER_PATH)),
+                            Boolean.TRUE.equals(declared.get(0).get(InstanceVolumeModel.MANAGED))))
+                        .as("step 3: at its captured path, written by Hohenheim alone").containsExactly("/home/dev", true);
                     assertThat((Object) declared.get(0).get(InstanceVolumeModel.AREA_ID))
                         .as("step 3: on the area with room that offers what its kind asks").isEqualTo(spareAreaId);
                     FakeHostVolumes.availableBytes = Long.MAX_VALUE / 4;
@@ -1096,6 +1100,15 @@ class InstanceBackupsTest {
                         .hasContent("kept in home");
                     assertThat(sourceHome.resolve("notes.txt"))
                         .as("step 3: the source keeps its own copy").hasContent("kept in home");
+
+                    // 3b. A copy of the running instance beside it carries the same fact on its own folder.
+                    int copiedId = new InstanceCopies().copy(instanceId, "hv-copied").instanceId();
+                    restored.add(copiedId);
+                    assertThat(InstanceVolumes.declaredFor(copiedId)).as("step 3b: its folder, written by Hohenheim"
+                            + " alone").singleElement().satisfies(folder -> assertThat(List.of(
+                                String.valueOf((Object) folder.get(InstanceVolumeModel.NAME)),
+                                Boolean.TRUE.equals(folder.get(InstanceVolumeModel.MANAGED))))
+                            .containsExactly("home", true));
 
                     // 4. An instance whose data is its host volumes alone, saying nothing of how it is held still, is
                     //    stopped for its folders' snapshot instant alone: the snapshot is taken while it stands

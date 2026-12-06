@@ -3,7 +3,9 @@ package be.elevenways.hohenheim.server.instance.variable;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.hohenheim.instance.VariableDelivery;
 import be.elevenways.zenit.common.orm.field.BooleanField;
+import be.elevenways.zenit.common.orm.field.EnumField;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.field.StringField;
@@ -42,6 +44,13 @@ public final class SecretVariableType implements VariableTypeHandler {
             .help(HohenheimMicrocopy.HELP.of("variable_secret_bytes"))
             .build());
 
+    /** How the answer reaches the app: its environment (the default) or a file staged into it (VariableDelivery). */
+    public static final EnumField DELIVERY = SETTINGS_SCHEMA.addField(
+        VariableDelivery.declarableBuilder("delivery")
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("variable_delivery"))
+            .help(HohenheimMicrocopy.HELP.of("variable_delivery"))
+            .build());
+
     @Override
     public @NonNull Identifier typeId() { return ID; }
 
@@ -77,6 +86,13 @@ public final class SecretVariableType implements VariableTypeHandler {
         Object generate = settings.get("generate");
         // The declared default is ON; only an explicit false turns it off.
         return !Boolean.FALSE.equals(generate) && !"false".equals(generate);
+    }
+
+    /** @return how the declared secret reaches the app; an unknown delivery is a file nobody reads, never the env */
+    public static @NonNull VariableDelivery deliveryOf(@NonNull Map<String, Object> settings) {
+        Object declared = settings.get(DELIVERY.getName());
+        VariableDelivery delivery = declared == null ? VariableDelivery.ENVIRONMENT : VariableDelivery.of(declared);
+        return delivery == VariableDelivery.KEPT ? VariableDelivery.FILE : delivery;
     }
 
     /** The declared token entropy in bytes (default 32). */

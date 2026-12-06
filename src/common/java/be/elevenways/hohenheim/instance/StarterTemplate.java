@@ -20,7 +20,8 @@ public enum StarterTemplate {
     MINECRAFT_SERVER("Minecraft server", "gamepad"),
     MINECRAFT_BACKEND("Minecraft backend", "server"),
     VELOCITY_PROXY("Velocity proxy", "diagram-project"),
-    SPAM_SERVICE("Spam service", "robot");
+    SPAM_SERVICE("Spam service", "robot"),
+    KERBEROS_KDC("Kerberos KDC", "key");
 
     /** The icon of every template that is no starter: the templates entry's own. */
     public static final String TEMPLATE_ICON = "clone";

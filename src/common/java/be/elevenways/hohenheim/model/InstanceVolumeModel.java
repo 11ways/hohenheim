@@ -106,6 +106,20 @@ public class InstanceVolumeModel extends Model {
     public static final BooleanField IN_PLACE = SCHEMA.addField(inPlaceField());
 
     /**
+     * Whether Hohenheim alone writes the folder (a KDC's database): its files are read in the file manager and over
+     * SFTP but never changed there, only by the app and the acts that own it.
+     */
+    public static final BooleanField MANAGED = SCHEMA.addField(managedField());
+
+    /** THE declaration of the written-by-Hohenheim-alone fact, a volume's and a template volume's field alike. */
+    public static @NonNull BooleanField managedField() {
+        return BooleanField.builder("managed").defaultValue(false)
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("volume_managed"))
+            .help(HohenheimMicrocopy.HELP.of("volume_managed"))
+            .build();
+    }
+
+    /**
      * THE declaration of the overwritten-in-place fact, a volume's and a template volume's field alike.
      *
      * AIDEV-NOTE: fixed once the folder is made: the filesystem applies it to files made after it, so a folder that

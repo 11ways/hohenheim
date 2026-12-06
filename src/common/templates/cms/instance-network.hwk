@@ -56,6 +56,9 @@
             {% /if %}
         </pl-card-header>
         <pl-card-content>
+            {% if connections.caution != null %}
+            <pl-alert variant="warning" data-hh-app-reach-caution><pl-alert-description>{{ connections.caution }}</pl-alert-description></pl-alert>
+            {% /if %}
             <form id="hh-app-reaching-form" method="post">
                 {% csrf() %}
             </form>

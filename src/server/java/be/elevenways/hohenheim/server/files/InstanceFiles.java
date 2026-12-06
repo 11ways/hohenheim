@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
@@ -594,6 +595,9 @@ public final class InstanceFiles {
         Opened opened = open(root, WRITE);
         InstanceFilePath archive = opened.parse(archivePath);
         InstanceFilePath folder = opened.parse(folderPath);
+        // The folder rule here, every entry's below (ArchiveUnpack): an unpack into a folder above one Hohenheim alone
+        // writes never reaches into it.
+        requireNotInManagedFolder(root, folder);
         long cap = maxArchiveBytes();
         InstanceFileSupport.Entry leaf = opened.walk(archive);
         requireReadableFile(leaf, cap);
@@ -623,7 +627,7 @@ public final class InstanceFiles {
                     throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_archive_unknown"));
                 }
                 ArchiveUnpack unpack = new ArchiveUnpack(told, archiveLimits(), folder.absolute(),
-                    files.keepsLinks(), files::takesName, managedPaths(root));
+                    files.keepsLinks(), files::takesName, managedPaths(root), managedFolders(root));
                 if (!told.readsFromFileOnly()) {
                     return new Judged(unpack, told, unpack.check(limits -> told.read(kept(in), limits), probe));
                 }
@@ -898,6 +902,8 @@ public final class InstanceFiles {
     private @NonNull FileTarget fileTarget(@NonNull Opened opened, @NonNull FileRoot root,
                                            @NonNull String requestedPath, boolean replace) {
         InstanceFilePath target = opened.parse(requestedPath);
+        // A folder Hohenheim alone writes takes no write, a file it owns a part of included.
+        requireNotInManagedFolder(root, target);
         Row owner = ownerOfPart(root, target);
         if (owner == null) {
             requireNotManaged(root, target);
@@ -1114,6 +1120,36 @@ public final class InstanceFiles {
         return paths;
     }
 
+    /** Refuse a change at or below a folder Hohenheim alone writes ({@link #managedFolders}). */
+    private static void requireNotInManagedFolder(@NonNull FileRoot root, @NonNull InstanceFilePath target) {
+        for (String folder : managedFolders(root)) {
+            if (target.absolute().equals(folder) || target.absolute().startsWith(folder + "/")) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_managed_volume")
+                    .withArg("folder", folder));
+            }
+        }
+    }
+
+    /**
+     * @return where the app mounts the folders Hohenheim alone writes ({@code InstanceVolumeModel.MANAGED}): read in
+     *         the file manager and over SFTP, never changed there
+     */
+    private static @NonNull List<String> managedFolders(@NonNull FileRoot root) {
+        List<String> folders = new ArrayList<>();
+        if (root instanceof FileRoot.App app) {
+            for (Row volume : Models.get(InstanceVolumeModel.class).find()
+                    .where(InstanceVolumeModel.INSTANCE_ID.eq(app.instanceId()))
+                    .where(InstanceVolumeModel.MANAGED.eq(true)).all()) {
+                String path = volume.get(InstanceVolumeModel.CONTAINER_PATH);
+                if (path != null && !path.isBlank()) {
+                    folders.add(path.endsWith("/") && path.length() > 1 ? path.substring(0, path.length() - 1)
+                        : path);
+                }
+            }
+        }
+        return folders;
+    }
+
     /**
      * Refuse a mutation that would touch a managed path: the path itself, or a DIRECTORY
      * above one (renaming or deleting {@code /data} takes {@code /data/app.conf} with it).
@@ -1123,12 +1159,19 @@ public final class InstanceFiles {
      * {@code /} keeps {@code /data/app} from claiming {@code /data/app.conf}.
      */
     private static void requireNotManaged(@NonNull FileRoot root, @NonNull InstanceFilePath target) {
+        requireNotInManagedFolder(root, target);
+        // The trailing "/" keeps /data/app from claiming /data/app.conf.
+        String prefix = target.absolute().endsWith("/") ? target.absolute() : target.absolute() + "/";
+        for (String folder : managedFolders(root)) {
+            if (folder.startsWith(prefix)) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_managed_volume_inside")
+                    .withArg("folder", folder));
+            }
+        }
         Set<String> managed = managedPaths(root);
         if (managed.contains(target.absolute())) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_managed_config"));
         }
-        String prefix = target.absolute().endsWith("/")
-            ? target.absolute() : target.absolute() + "/";
         for (String path : managed) {
             if (path.startsWith(prefix)) {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_managed_ancestor"));

@@ -9,6 +9,7 @@ import be.elevenways.zenit.common.orm.code.RecordModels;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
+import be.elevenways.hohenheim.instance.VariableDelivery;
 import be.elevenways.hohenheim.instance.VariableKind;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -107,6 +108,12 @@ public class InstanceVariableModel extends Model {
         .secret()
         .encrypted()
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("variable_secret_value"))
+        .build());
+
+    /** How the value reaches the app (VariableDelivery); null is its environment, as every older row's. */
+    public static final EnumField DELIVERY = SCHEMA.addField(VariableDelivery.fieldBuilder("delivery")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("variable_delivery"))
+        .help(HohenheimMicrocopy.HELP.of("variable_delivery"))
         .build());
 
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());

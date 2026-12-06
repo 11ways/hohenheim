@@ -9,10 +9,10 @@ import be.elevenways.protoblast.server.io.BulkInputStream;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.io.ByteArrayOutputStream;
-import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -80,23 +80,8 @@ final class DockerWire {
      */
     static <T> T read(@NonNull DockerStreamTransport transport, long connectTimeoutMs, long idleMs,
                       @NonNull String path, long maxBytes, @NonNull StreamRead<T> reader) throws IOException {
-        Watchdog.Deadline[] armed = new Watchdog.Deadline[1];
-        return download(transport, connectTimeoutMs, path, maxBytes, connection -> {
-            armed[0] = Watchdog.idle(connection::close, idleMs);
-            return armed[0];
-        }, idleMs, body -> reader.read(new FilterInputStream(body) {
-            @Override
-            public int read() throws IOException {
-                armed[0].touch();
-                return super.read();
-            }
-
-            @Override
-            public int read(byte @NonNull [] buffer, int offset, int length) throws IOException {
-                armed[0].touch();
-                return super.read(buffer, offset, length);
-            }
-        }));
+        return download(transport, connectTimeoutMs, path, maxBytes,
+            connection -> Watchdog.idle(connection::close, idleMs), idleMs, reader);
     }
 
     /** Arms the bound of one download on its connection. */
@@ -109,8 +94,9 @@ final class DockerWire {
                                   @NonNull String path, long maxBytes, @NonNull Bound bound, long boundMs,
                                   @NonNull StreamRead<T> reader) throws IOException {
         byte[] request = Http11.request("GET", path, "docker", null, null, null);
-        DockerStreamConnection connection = transport.openStream(request, connectTimeoutMs);
-        Watchdog.Deadline watchdog = bound.arm(connection);
+        DockerStreamConnection opened = transport.openStream(request, connectTimeoutMs);
+        Watchdog.Deadline watchdog = bound.arm(opened);
+        DockerStreamConnection connection = new Moving(opened, watchdog);
         try (InputStream in = new ConnectionInputStream(connection)) {
             Http11.Head head = Http11.readHead(in, PEER);
             if ((head.status() < 200 || head.status() >= 300) && head.status() != 304) {
@@ -131,7 +117,8 @@ final class DockerWire {
 
     /**
      * One request whose body is PRODUCED onto the wire (chunked), with the daemon's answer
-     * read CONCURRENTLY on its own thread.
+     * read CONCURRENTLY on its own thread, the whole exchange ended by a STALL of {@code stallMs}
+     * with neither a byte sent nor one answered.
      *
      * AIDEV-NOTE: the concurrent read is load-bearing twice. A daemon that REFUSES the
      * request (a 404 for an archive target that does not exist) answers and stops reading
@@ -142,16 +129,24 @@ final class DockerWire {
      * itself (a local file vanished mid-archive) closes the connection with the chunked body
      * unterminated, so the daemon discards it rather than acting on a truncated payload.
      *
+     * AIDEV-NOTE: the bound is a stall, never a total, and it is the caller's: an archive of many gigabytes moves for
+     * longer than any fixed deadline, while a daemon that took a one-file archive and never answered held a KDC load's
+     * restart for the whole 10-minute LONG_OP bound (Daystrom, 2026-12-07, its daemon starved of disk). The wait for
+     * the answer after the body is part of the exchange, so silence there ends it too, as a named timeout.
+     *
+     * @param stallMs how long nothing may move, either way, before the exchange is ended
      * @return the answer body (small; capped at {@code maxAnswerBytes})
      * @throws DockerClient.ApiException for a non-2xx answer (304 counts as success)
+     * @throws SocketTimeoutException when nothing moved for {@code stallMs}, naming whether the body was all sent
      */
     static @NonNull String upload(@NonNull DockerStreamTransport transport, long connectTimeoutMs,
-                                  long deadlineMs, @NonNull String method, @NonNull String path,
+                                  long stallMs, @NonNull String method, @NonNull String path,
                                   @NonNull String contentType, @NonNull BodyProducer producer,
                                   long maxAnswerBytes) throws IOException {
         byte[] head = Http11.chunkedRequestHead(method, path, "docker", contentType, null);
-        DockerStreamConnection connection = transport.openStream(head, connectTimeoutMs);
-        Watchdog.Deadline watchdog = Watchdog.schedule(connection::close, deadlineMs);
+        DockerStreamConnection opened = transport.openStream(head, connectTimeoutMs);
+        Watchdog.Deadline watchdog = Watchdog.idle(opened::close, stallMs);
+        DockerStreamConnection connection = new Moving(opened, watchdog);
         ConnectionOutputStream wire = new ConnectionOutputStream(connection);
         InputStream in = new ConnectionInputStream(connection);
         CompletableFuture<Answer> answer = new CompletableFuture<>();
@@ -162,12 +157,14 @@ final class DockerWire {
                 answer.completeExceptionally(failure);
             }
         });
+        boolean sent = false;
         try {
             IOException sendFailure = null;
             Http11.ChunkedOutputStream chunked = new Http11.ChunkedOutputStream(wire);
             try {
                 producer.writeTo(chunked);
                 chunked.finish();
+                sent = true;
             } catch (IOException failed) {
                 if (!wire.failed()) {
                     // The PRODUCER failed: never complete the body, and never wait for an
@@ -196,8 +193,11 @@ final class DockerWire {
             return result.body();
         } catch (IOException e) {
             if (watchdog.expired()) {
-                throw new IOException("Docker upload " + method + " timed out after "
-                    + deadlineMs + "ms", e);
+                SocketTimeoutException stalled = new SocketTimeoutException("Docker upload " + method + " " + path
+                    + (sent ? " timed out: the daemon gave no answer within " + stallMs + "ms of its whole body"
+                        : " timed out: nothing moved for " + stallMs + "ms while its body was sent"));
+                stalled.initCause(e);
+                throw stalled;
             }
             throw e;
         } finally {
@@ -208,6 +208,41 @@ final class DockerWire {
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
             }
+        }
+    }
+
+    /** A connection whose every byte moved, either way, touches its deadline: what an idle bound measures. */
+    private record Moving(@NonNull DockerStreamConnection inner, Watchdog.@NonNull Deadline deadline)
+            implements DockerStreamConnection {
+
+        @Override
+        public int read(byte @NonNull [] buffer, int offset, int length) throws IOException {
+            int n = this.inner.read(buffer, offset, length);
+            if (n > 0) {
+                this.deadline.touch();
+            }
+            return n;
+        }
+
+        @Override
+        public void write(byte @NonNull [] data) throws IOException {
+            this.inner.write(data);
+            this.deadline.touch();
+        }
+
+        @Override
+        public void close() {
+            this.inner.close();
+        }
+
+        @Override
+        public boolean isReleased() {
+            return this.inner.isReleased();
+        }
+
+        @Override
+        public @NonNull String diagnostics() {
+            return this.inner.diagnostics();
         }
     }
 

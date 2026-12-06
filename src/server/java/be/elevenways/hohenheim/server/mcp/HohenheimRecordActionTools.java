@@ -1,14 +1,18 @@
 package be.elevenways.hohenheim.server.mcp;
 
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.instance.AppLinkOperations;
 import be.elevenways.hohenheim.instance.CertificateHandOverOperations;
+import be.elevenways.hohenheim.instance.KerberosKdcOperations;
 import be.elevenways.hohenheim.instance.InstanceLogOperations;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.site.SiteOperations;
+import be.elevenways.hohenheim.server.instance.KerberosKdc;
 import be.elevenways.zenit.ai.server.mcp.host.McpCodeTool;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostTool;
 import be.elevenways.zenit.ai.server.mcp.host.McpResponse;
 import be.elevenways.zenit.ai.server.mcp.host.McpToolContext;
+import be.elevenways.zenit.common.security.AccessContext;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -18,7 +22,7 @@ import java.util.List;
  * Hohenheim's tools over the acts of one app or site that no create-or-change tool takes: a site's addresses taken out
  * of the route table and back, a machine's install ISO put in and taken out, an app's push webhook registered, an
  * app's link to another app made and removed, a certificate handed to an app and taken back, and an app's deploys
- * and builds listed.
+ * and builds listed, and a KDC app's database loaded from a dump and a principal's keytab kept as its secret.
  *
  * AIDEV-NOTE: each was a tool per panel button (site_pause, site_resume, app_attach_media, app_detach_media,
  * app_connect_webhook, app_list_deploys); the variants of one act are now one tool's argument. They stay tools of
@@ -32,6 +36,9 @@ final class HohenheimRecordActionTools {
 
     private static final String PAUSED = "paused";
     private static final String REMOVE = "remove";
+    private static final String ACT = "act";
+    private static final String LOAD = "load";
+    private static final String KEYTAB = "keytab";
 
     private HohenheimRecordActionTools() {
     }
@@ -80,7 +87,48 @@ final class HohenheimRecordActionTools {
             .route(CertificateHandOverOperations.HAND_OVER, HohenheimAppNetworkTools::handedOver, REMOVE, "false")
             .route(CertificateHandOverOperations.TAKE_BACK, HohenheimAppNetworkTools::takenBack, REMOVE, "true")
             .build();
-        return List.of(pause, media, webhook, link, deploys, certificate);
+        // A KDC app's two acts: a realm's database loaded from its dump, and a principal's keytab kept as its secret.
+        McpHostTool kerberos = McpCodeTool.builder("app_kerberos", HohenheimTools.words("mcp_tool_app_kerberos"),
+                HohenheimTools.destroys())
+            .code(HohenheimTools.words("mcp_code_app_kerberos"))
+            .choice(ACT, HohenheimTools.words("mcp_app_kerberos_act"), List.of(LOAD, KEYTAB), null)
+            .route(KerberosKdcOperations.LOAD_DUMP, HohenheimRecordActionTools::loaded, ACT, LOAD)
+            .route(KerberosKdcOperations.EXPORT_KEYTAB, HohenheimRecordActionTools::keytabKept, ACT, KEYTAB)
+            .build();
+        return List.of(pause, media, webhook, link, deploys, certificate, kerberos);
+    }
+
+    /** @return the principals the loaded database holds, and whether the app took the dumped KDC's master key */
+    private static @NonNull McpResponse loaded(@NonNull McpToolContext context,
+                                               KerberosKdcOperations.@Nullable Loaded loaded) {
+        AccessContext access = context.access();
+        if (loaded == null) {
+            return McpResponse.create().line(access.text(HohenheimMicrocopy.HOHENHEIM.of("kdc_loaded_nothing")));
+        }
+        McpResponse response = McpResponse.create()
+            .line(access.text(HohenheimMicrocopy.HOHENHEIM.of("kdc_loaded")
+                .withArg("count", loaded.principals().size())))
+            .line(access.text(loaded.masterKey()
+                ? HohenheimMicrocopy.HOHENHEIM.of("kdc_loaded_master_key").withArg("secret", KerberosKdc.STASH_VARIABLE)
+                : HohenheimMicrocopy.HOHENHEIM.of("kdc_loaded_own_key")));
+        if (loaded.before() != null) {
+            response.line(access.text(HohenheimMicrocopy.HOHENHEIM.of("kdc_loaded_before")
+                .withArg("dump", loaded.before())));
+        }
+        return response.line(access.text(HohenheimMicrocopy.HOHENHEIM.of("kdc_loaded_principals")
+            .withArg("names", String.join(", ", loaded.principals()))));
+    }
+
+    /** @return where the keytab is kept; never the keytab */
+    private static @NonNull McpResponse keytabKept(@NonNull McpToolContext context,
+                                                   KerberosKdcOperations.@Nullable KeytabKept kept) {
+        AccessContext access = context.access();
+        if (kept == null) {
+            return McpResponse.create().line(access.text(HohenheimMicrocopy.HOHENHEIM.of("kdc_keytab_nothing")));
+        }
+        return McpResponse.create().line(access.text(HohenheimMicrocopy.HOHENHEIM.of("kdc_keytab_kept")
+            .withArg("principal", kept.principal()).withArg("secret", kept.secret()).withArg("keys", kept.keys())
+            .withArg("kvno", kept.kvno())));
     }
 
     /** @return whether the webhook was made at the provider or brought up to date there */

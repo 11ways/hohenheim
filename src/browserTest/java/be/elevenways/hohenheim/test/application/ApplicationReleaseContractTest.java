@@ -373,13 +373,15 @@ class ApplicationReleaseContractTest {
                     .as("step 4: and its container is gone at the daemon").isFalse();
                 assertThat(PortLedger.claimsOf(InstanceModel.MODEL_ID, candidateId))
                     .as("step 4: a refused candidate holds no port claim").isEmpty();
+                // A removal stops its container first (a courtesy grace, DockerInstanceRuntime.removeWorkload), so the
+                // stop that matters is the one NOT followed by the destroy: a retained release ends stopped, a refused
+                // candidate ends destroyed straight after that courtesy stop.
                 assertThat(daemon.callsFor(candidateHandle))
-                    .as("step 4: the candidate's WHOLE life at the daemon was create, start,"
-                        + " destroy -- it was never stopped-and-kept the way a RETAINED"
-                        + " release is, which is how a refused candidate differs from a"
-                        + " superseded one")
+                    .as("step 4: the candidate's WHOLE life at the daemon was create, start, then its removal"
+                        + " (a courtesy stop and the destroy) -- it was never stopped-and-kept the way a RETAINED"
+                        + " release is, which is how a refused candidate differs from a superseded one")
                     .containsExactly("create:" + candidateHandle, "start:" + candidateHandle,
-                        "destroy:" + candidateHandle);
+                        "stop:" + candidateHandle, "destroy:" + candidateHandle);
 
                 // 5. The serving release is untouched: same row, same digest, still
                 //    running, and still the ONLY release the application has.

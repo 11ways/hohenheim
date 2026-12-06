@@ -8,12 +8,14 @@ import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.files.FileFailure;
 import be.elevenways.hohenheim.server.files.FileRoot;
 import be.elevenways.hohenheim.server.files.InstanceFiles;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.test.docker.FakeContainerFiles;
 import be.elevenways.hohenheim.test.docker.TestTars;
 import be.elevenways.protoblast.common.async.ProgressSink;
@@ -37,6 +39,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Stream;
 import java.util.zip.GZIPOutputStream;
 import java.util.zip.ZipEntry;
@@ -192,6 +195,31 @@ class InstanceFilesContainmentTest {
                 .isEqualTo("other");
             assertThat(daemon.text("/data/conf/app.conf")).as("step 5b: the managed file as it was")
                 .isEqualTo("managed");
+
+            // 5c. A folder Hohenheim alone writes (a KDC's database), nested below a folder anyone writes: read, never
+            //     changed there or through its parent: no write or delete in it, no delete of a folder above it, and no
+            //     archive unpacked into the parent lands an entry at or below it, refused whole before a byte.
+            daemon.directory("/data/sub/keys").file("/data/sub/keys/principal", "realm");
+            TestWorkloads.declareVolumes(id, Map.of("keys", "/data/sub/keys"));
+            InstanceVolumes.markManaged(Objects.requireNonNull(Models.get(InstanceVolumeModel.class).find()
+                .where(InstanceVolumeModel.INSTANCE_ID.eq(id)).where(InstanceVolumeModel.NAME.eq("keys")).first()), true);
+            daemon.file("/data/keys.tar", new TestTars().directory("sub").directory("sub/keys")
+                .file("sub/keys/extra", "forged".getBytes(StandardCharsets.UTF_8)).build());
+            assertThat(files.readText(FileRoot.app(id), "/data/sub/keys/principal")).as("step 5c: read")
+                .isEqualTo("realm");
+            assertThat(List.of(
+                    keyOf(catchThrowable(() -> files.write(FileRoot.app(id), "/data/sub/keys/principal",
+                        "edit".getBytes(StandardCharsets.UTF_8)))),
+                    keyOf(catchThrowable(() -> files.delete(FileRoot.app(id), "/data/sub/keys/principal"))),
+                    keyOf(catchThrowable(() -> files.delete(FileRoot.app(id), "/data/sub"))),
+                    keyOf(catchThrowable(() -> files.extract(FileRoot.app(id), "/data/keys.tar", "/data",
+                        new SpoolWatch())))))
+                .as("step 5c: THE ASSERTION, a write, a delete, a delete above it and an unpack above it refused")
+                .containsExactly("files_managed_volume", "files_managed_volume", "files_managed_volume_inside",
+                    "files_archive_managed_folder");
+            assertThat(List.of(String.valueOf(daemon.text("/data/sub/keys/principal")),
+                    daemon.exists("/data/sub/keys/extra")))
+                .as("step 5c: its file as it was, nothing of the archive in it").containsExactly("realm", false);
 
             // 6. A dash-leading name is a file like any other, owned like its directory by the daemon's extraction
             //    itself: no chown follows the write that could reach what the entry points at (515867d2a).
