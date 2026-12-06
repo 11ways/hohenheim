@@ -150,10 +150,12 @@
     }
 
     // In a list row a usage cell stays a box (the state line goes inline there), so its width floor holds and its
-    // bar sits over the whole "1.2 GB of 1.2 GB booked" instead of an ellipsis.
+    // bar sits over the whole "1.2 GB of 1.2 GB booked" instead of an ellipsis. Its figure breaks between its words,
+    // never inside "236 GB" as the cell's one-line clamp breaks a word (zenit-cms).
     .cms-resource-list-table .hh-state-line.hh-usage {
         display: inline-block;
         vertical-align: middle;
+        word-break: normal;
     }
 
     // A tenant's usage card: the budget and its amount on one line, the bar under them, a gap between budgets.
@@ -669,6 +671,24 @@
         .hh-host-state-quarantined {
             color: var(--pl-color-destructive-strong);
         }
+    }
+
+    // In a list row a host's state under its name is words beside a dot, inline: an inline-flex box is ONE line to the
+    // second line's two-line clamp (zenit-cms), so its words wrapped inside it to as many lines as the column is narrow.
+    .cms-resource-list-table [data-cms-second-line] .hh-host-state {
+        display: inline;
+
+        > pl-status-dot {
+            display: inline-flex;
+            vertical-align: middle;
+            margin-inline-end: var(--pl-space-xs);
+        }
+    }
+
+    // A host's name keeps room for its state line ("Docker, seen 2 minutes ago" on two lines): a one-word title gives
+    // way first (zenit-cms), which left the line cut after its first word beside three meters.
+    .cms-resource-list-table .cms-title-body:has(.hh-host-state) {
+        min-width: 10rem;
     }
 
     pl-table-row.hh-site-disabled {

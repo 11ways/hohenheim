@@ -84,21 +84,40 @@ public final class HostDisk {
 
     /**
      * Moves the disk's latch to its {@link DiskFill} now: passing into a fuller one with a severity alerts, and so does
-     * being roomy again after one ({@link HostAlerts}).
+     * being roomy again after one ({@link HostAlerts}). A disk the minute reading of now judges itself
+     * ({@link #judgedByReading}) is not judged here; without that reading the heartbeat judges it.
      *
      * AIDEV-NOTE: on the transition only: a disk sitting at 90% raises one alert when it crosses the threshold, not one
      * per sweep; crossing into critical is a second, worse state and alerts again.
      */
     public static void alertFill(HostAlerts.@NonNull Latches latches, @NonNull Row server, @NonNull DiskSpace after) {
+        if (judgedByReading(server)) {
+            return;
+        }
         String name = String.valueOf((Object) server.get(HostModel.NAME));
         latches.judge(HostAlerts.DISK, after.fill(), DiskFill::ofToken,
             Alerts.about(HostModel.MODEL_ID, server.get(HostModel.ID)),
             () -> new HostAlerts.Alarm(NotificationEvents.DISK_FULL, HohenheimMicrocopy.ALERT.of("disk_full_subject")
                 .withArg("host", name).withArg("percent", after.percentUsed()), after.fillWords()),
-            () -> new HostAlerts.Alarm(NotificationEvents.DISK_ROOM, HohenheimMicrocopy.ALERT.of("disk_room_subject")
-                .withArg("host", name).withArg("percent", after.percentUsed()),
-                HohenheimMicrocopy.ALERT.of("disk_room_body").withArg("percent", after.percentUsed())
-                    .withArg("free", after.freeBytes()).withArg("total", after.totalBytes())));
+            () -> roomAlarm(server, after));
+    }
+
+    /** @return the alert of the server's instance-data disk having room again at {@code after} */
+    public static HostAlerts.@NonNull Alarm roomAlarm(@NonNull Row server, @NonNull DiskSpace after) {
+        return new HostAlerts.Alarm(NotificationEvents.DISK_ROOM, HohenheimMicrocopy.ALERT.of("disk_room_subject")
+            .withArg("host", String.valueOf((Object) server.get(HostModel.NAME))).withArg("percent", after.percentUsed()),
+            HohenheimMicrocopy.ALERT.of("disk_room_body").withArg("percent", after.percentUsed())
+                .withArg("free", after.freeBytes()).withArg("total", after.totalBytes()));
+    }
+
+    /**
+     * @return whether the minute reading judges this server's instance-data filesystem itself: a server it measures
+     *         ({@link HostReadings#measurable}) whose instance data is its volume root, read lately (a reading that
+     *         missed its disks keeps their judgement); an Incus server's pool is measured by its daemon alone
+     */
+    public static boolean judgedByReading(@NonNull Row server) {
+        return HostReadings.measurable(server) && !HostModel.isIncus(server)
+            && HostReadings.freshUsageOf(server) != null;
     }
 
     /** The space of the pool the default profile's root disk lives on ({@link IncusDefinitions#managedPoolName}). */

@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.hohenheim.server.host.DiskFill;
 import be.elevenways.hohenheim.server.host.HostDrives;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.pool.DiskPools;
@@ -31,6 +32,7 @@ import be.elevenways.hohenheim.server.host.DiskSpace;
 import be.elevenways.hohenheim.server.host.HostDevices;
 import be.elevenways.hohenheim.server.host.HostDisk;
 import be.elevenways.hohenheim.server.host.HostProbe;
+import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.IncusPools;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.ServerProgramCheck;
@@ -39,10 +41,12 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.zenit.common.edit.OptionMeter;
 import be.elevenways.protoblast.common.typed.CoreTypes;
+import be.elevenways.protoblast.common.value.Percent;
 import be.elevenways.zenit.cms.common.action.PanelAction;
 import be.elevenways.zenit.cms.common.panel.NavGroup;
 import be.elevenways.hohenheim.server.incus.IncusTrust;
 import be.elevenways.hohenheim.server.task.ServerHeartbeats;
+import be.elevenways.hohenheim.server.traffic.UsageTrouble;
 import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
 import be.elevenways.zenit.cms.common.resource.DeleteConfirmation;
 import be.elevenways.zenit.cms.common.resource.ListChrome;
@@ -101,11 +105,15 @@ import java.util.function.BinaryOperator;
  */
 public final class HostParts {
     private static final String STATE_COLUMN = "state";
+    private static final String PROCESSOR_COLUMN = "processor";
     private static final String MEMORY_COLUMN = "memory";
     private static final String DISK_COLUMN = "disk";
     private static final String RUNS_COLUMN = "runs";
     /** Request memo of every host's app and database counts: three queries per rendered list. */
     private static final IdentifierKey<Map<Integer, int[]>> RUNS_COUNTS = IdentifierKey.of("hohenheim", "host_runs");
+    /** Request memo of every server's storage areas, which name its fullest disk: one query per rendered list. */
+    private static final IdentifierKey<Map<Integer, List<StorageAreas.Area>>> AREAS =
+        IdentifierKey.of("hohenheim", "host_areas");
     /** Form-only, never stored; secret, so it renders masked and a refused submit never echoes it back. */
     static final StringField INCUS_TRUST_TOKEN = StringField.builder("incus_trust_token").secret()
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("incus_trust_token"))
@@ -323,9 +331,10 @@ public final class HostParts {
     }
 
     /**
-     * What each machine takes, what it holds and what it runs, with the fix for one that cannot run
-     * apps yet in the band above. The public address, runtime, ssh target and the raw admission token stay searchable
-     * or filterable behind the picker.
+     * What each machine takes, what it is doing now (processor, memory in use, its fullest disk: board FO158 screen 5,
+     * from the reading stored on its record) and what it runs, with the fix for one that cannot run apps yet in the
+     * band above. What it reserved is said on its page and in the host pick, where placement is decided. The public
+     * address, runtime, ssh target and the raw admission token stay searchable or filterable behind the picker.
      */
     static TableSpec<Row> tableSpec() {
         return TableSpec.<Row>builder()
@@ -336,9 +345,11 @@ public final class HostParts {
                 .renderer(HohenheimTemplateIds.CELL_STATE_LINE).build())
             .column(ColumnSpec.virtual("host_status", HohenheimMicrocopy.SERVER.of("host_status"))
                 .renderer(HohenheimTemplateIds.CELL_HOST_STATUS).hidden().build())
+            .column(ColumnSpec.virtual(PROCESSOR_COLUMN, HohenheimMicrocopy.HOST_LIST.of("processor_column"))
+                .renderer(HohenheimTemplateIds.CELL_USAGE).build())
             .column(ColumnSpec.virtual(MEMORY_COLUMN, HohenheimMicrocopy.HOST_LIST.of("memory_column"))
                 .renderer(HohenheimTemplateIds.CELL_USAGE).build())
-            .column(ColumnSpec.virtual(DISK_COLUMN, HohenheimMicrocopy.HOST_LIST.of("disk_column"))
+            .column(ColumnSpec.virtual(DISK_COLUMN, HohenheimMicrocopy.HOST_LIST.of("fullest_disk_column"))
                 .renderer(HohenheimTemplateIds.CELL_USAGE).build())
             // What it runs sits under who may run here, as a card ends; a sixth column pushed the table
             // under the pinned row actions at 1440px.
@@ -363,8 +374,10 @@ public final class HostParts {
             .search(HostModel.NAME, HostModel.SSH_TARGET, HostModel.PUBLIC_IPV4, HostModel.PUBLIC_IPV6)
             .widgets(scope -> AttentionCollector.band(AttentionCollector.hosts()))
             .computed(Objects.requireNonNull(table.column(STATE_COLUMN)), (row, request) -> stateCellOf(row))
-            .computed(Objects.requireNonNull(table.column(MEMORY_COLUMN)), (row, request) -> memoryCellOf(row))
-            .computed(Objects.requireNonNull(table.column(DISK_COLUMN)), (row, request) -> diskCellOf(row))
+            .computed(Objects.requireNonNull(table.column(PROCESSOR_COLUMN)), (row, request) -> processorCellOf(row))
+            .computed(Objects.requireNonNull(table.column(MEMORY_COLUMN)), (row, request) -> memoryInUseCellOf(row))
+            .computed(Objects.requireNonNull(table.column(DISK_COLUMN)), (row, request) -> fullestDiskCellOf(row,
+                request.conduit().memo(AREAS, StorageAreas::ofAll)))
             .computed(Objects.requireNonNull(table.column(RUNS_COLUMN)), HostParts::runsCellOf)
             .build();
     }
@@ -386,18 +399,65 @@ public final class HostParts {
     }
 
     /**
-     * The host's disk, the filesystem holding its instance data ({@link HostDisk}): used against its size. A host
-     * never measured, or measured too long ago, draws no bar, only the words saying so.
+     * Its processor now, as the minute reading stored it: the share of every core busy, its meter retinting where a
+     * disk's does. A server not read lately says it has no reading, never an old figure as now.
      */
-    static @NonNull UsageCell diskCellOf(@NonNull Row server) {
-        HostDisk.Reading reading = HostDisk.storedOf(server);
-        if (reading == null || !reading.fresh()) {
-            return new UsageCell(false, 0,
-                HohenheimMicrocopy.HOST_LIST.of(reading == null ? "reading_unmeasured" : "reading_stale"));
+    static @NonNull UsageCell processorCellOf(@NonNull Row server) {
+        HostReadings.Usage usage = HostReadings.freshUsageOf(server);
+        Long share = usage == null || usage.cores() <= 0 ? null : HostReadings.shareOf(usage.processorCores(),
+            usage.cores());
+        if (share == null) {
+            return noReading();
+        }
+        return metered((int) Math.min(100, share), HohenheimMicrocopy.HOST_LIST.of("processor_share")
+            .withArg("share", Percent.of(share)).withArg("cores", usage.cores()));
+    }
+
+    /** Its memory in use now against its total, as the minute reading stored it; no reading for one not read lately. */
+    static @NonNull UsageCell memoryInUseCellOf(@NonNull Row server) {
+        HostReadings.Usage usage = HostReadings.freshUsageOf(server);
+        if (usage == null || usage.totalBytes() <= 0) {
+            return noReading();
+        }
+        return metered(UsageData.percentOf(usage.usedBytes(), usage.totalBytes()),
+            HohenheimMicrocopy.HOST_LIST.of("memory_in_use").withArg("used", usage.usedBytes())
+                .withArg("total", usage.totalBytes()));
+    }
+
+    /**
+     * Its fullest filesystem that matters, named, as the minute reading stored it; a server that reading never covers
+     * ({@link HostReadings#measurable}) shows its heartbeat's disk while it answers. No reading otherwise.
+     */
+    static @NonNull UsageCell fullestDiskCellOf(@NonNull Row server,
+                                                @NonNull Map<Integer, List<StorageAreas.Area>> areas) {
+        HostReadings.Usage usage = HostReadings.freshUsageOf(server);
+        HostReadings.Filesystem fullest = usage == null ? null : usage.fullest();
+        if (fullest != null) {
+            return metered(DiskFill.meterPercent(fullest.usedBytes(), fullest.sizeBytes()),
+                HohenheimMicrocopy.HOST_LIST.of("fullest_disk")
+                    .withArg("disk", UsageTrouble.diskName(UsageTrouble.diskNames(areas.getOrDefault(
+                        (Integer) server.get(HostModel.ID), List.of())), fullest.mount()))
+                    .withArg("used", fullest.usedBytes()).withArg("size", fullest.sizeBytes()));
+        }
+        HostDisk.Reading reading = HostReadings.measurable(server) ? null : HostDisk.storedOf(server);
+        if (reading == null || !reading.fresh() || statusCellOf(server).state().unanswering()) {
+            return noReading();
         }
         DiskSpace space = reading.space();
-        int percent = UsageData.percentOf(space.usedBytes(), space.totalBytes());
-        return new UsageCell(true, percent, diskUsedText(space));
+        return metered(DiskFill.meterPercent(space.usedBytes(), space.totalBytes()),
+            HohenheimMicrocopy.HOST_LIST.of("fullest_disk")
+                .withArg("disk", HohenheimMicrocopy.SERVER_OVERVIEW.of("disk_capacity"))
+                .withArg("used", space.usedBytes()).withArg("size", space.totalBytes()));
+    }
+
+    /** @return the cell of a figure without a reading of now: words, no meter */
+    private static @NonNull UsageCell noReading() {
+        return new UsageCell(false, 0, HohenheimMicrocopy.USAGE.of("no_reading"));
+    }
+
+    /** @return a measured cell whose meter retints where a disk's fill does (DiskFill: 85 and 95) */
+    private static @NonNull UsageCell metered(int percent, @NonNull Microcopy text) {
+        return new UsageCell(true, percent, text, DiskFill.HIGH.fromPercent(), DiskFill.CRITICAL.fromPercent());
     }
 
     /** @return a disk's used bytes against its size in words, the one way the list and the host pick say it */

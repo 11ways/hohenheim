@@ -1,0 +1,851 @@
+package be.elevenways.hohenheim.server.traffic;
+
+import be.elevenways.hohenheim.AttentionSeverity;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.host.DiskFill;
+import be.elevenways.hohenheim.server.host.DiskSpace;
+import be.elevenways.hohenheim.server.host.HostAlerts;
+import be.elevenways.hohenheim.server.host.HostDisk;
+import be.elevenways.hohenheim.server.host.HostPreflight;
+import be.elevenways.hohenheim.server.host.HostReadings;
+import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.server.notification.Alerts;
+import be.elevenways.hohenheim.server.notification.NotificationEvents;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.value.Percent;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.traffic.common.TrafficGranularity;
+import be.elevenways.zenit.traffic.server.LevelTotals;
+import be.elevenways.zenit.traffic.server.TrafficQuery;
+import be.elevenways.zenit.traffic.server.TrafficStore;
+import be.elevenways.zenit.traffic.server.TrafficTotals;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.NavigableMap;
+import java.util.Objects;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
+
+/**
+ * THE four rules of a server in trouble (board FO158, section D), judged at each minute's reading, stored beside it and
+ * alerted once on entering and once on leaving through the server's latches ({@link HostAlerts}).
+ *
+ * AIDEV-NOTE: a sustained rule ENTERS on the kept minute levels (UsageCounting), never on one reading: each of the
+ * window's minutes up to the reading's own must hold a level over the line, so a missed sweep is a gap that starts the
+ * window again. It STAYS while the readings follow each other without a gap and the reading is not under its leaving
+ * line, which lies a margin under the entering one so a value hovering at a line does not alert at every crossing.
+ * Between the two lines with nothing to continue (after a gap, or before a window filled), the rule is undecided: its
+ * latch is left as it is, so an answer after a silence neither leaves nor enters again. A part of the reading that is
+ * missing (df timed out, no sensor, no processor delta yet) keeps its rule's finding and latches as they are.
+ *
+ * AIDEV-NOTE: the app a sentence names is the one on the server the store kept using most in the minute before the
+ * reading's; the sweep reads hosts first, so this minute's app readings come after.
+ *
+ * AIDEV-NOTE: the stored judgement is shown only while the reading it came with is one of now
+ * (HostReadings.freshUsageOf): a server that stopped answering shows no old trouble as now.
+ *
+ * @author Jelle De Loecker
+ * @since  0.1.0
+ */
+public final class UsageTrouble {
+
+    /** The capabilities key the findings are stored under, beside the reading ({@link HostReadings#USAGE_KEY}). */
+    public static final String KEY = "trouble";
+
+    /** How long memory must stay short before it is said. */
+    public static final Duration MEMORY_WINDOW = Duration.ofMinutes(15);
+
+    /** Points of free memory (and of swap's fill) over its line memory must reach again to leave: 15% free. */
+    static final int MEMORY_MARGIN = 5;
+
+    /** How long the processor must stay busy before it is said. */
+    public static final Duration PROCESSOR_WINDOW = Duration.ofMinutes(30);
+
+    /** The share of every core busy above which the processor counts as busy. */
+    public static final int PROCESSOR_PERCENT = 90;
+
+    /** The share of every core busy below which a busy processor is calm again. */
+    public static final int PROCESSOR_CALM_PERCENT = 80;
+
+    /** How long a sensor must stay at its own limit before it is said; its critical limit is said at once. */
+    public static final Duration HEAT_WINDOW = Duration.ofMinutes(10);
+
+    /** Degrees under the limit it was said at a sensor must fall to have cooled down. */
+    static final double HEAT_MARGIN = 5;
+
+    /** What a disk's growth is measured over. */
+    static final Duration GROWTH_SPAN = Duration.ofDays(7);
+
+    /** How far a disk's full date may lie at its growth's pace to be said; further is no date. */
+    static final Duration FULL_HORIZON = Duration.ofDays(365);
+
+    /** The judged state of a rule other than a disk's ({@link DiskFill}): a severity, or none. */
+    public enum Strain implements HostAlerts.Judged {
+
+        CLEAR(null),
+        WARNING(AttentionSeverity.WARNING),
+        ERROR(AttentionSeverity.ERROR);
+
+        private final @Nullable AttentionSeverity severity;
+
+        Strain(@Nullable AttentionSeverity severity) {
+            this.severity = severity;
+        }
+
+        @Override
+        public @NonNull String token() {
+            return this.name().toLowerCase(Locale.ROOT);
+        }
+
+        @Override
+        public @Nullable AttentionSeverity severity() {
+            return this.severity;
+        }
+
+        /** @return the member a stored token names; one this build does not know fails closed as an error */
+        public static @NonNull Strain ofToken(@NonNull String token) {
+            for (Strain strain : values()) {
+                if (strain.token().equals(token)) {
+                    return strain;
+                }
+            }
+            return ERROR;
+        }
+    }
+
+    /**
+     * What one reading was judged in.
+     *
+     * @param found what the server is in trouble by now
+     * @param kept  the rules whose latches stay as they are: undecided, or their part of the reading missing
+     */
+    public record Judgement(@NonNull List<Finding> found, @NonNull Set<Rule> kept) {
+
+        public Judgement {
+            found = List.copyOf(found);
+            kept = Set.copyOf(kept);
+        }
+    }
+    /** The four rules, each with its latch subject, its glyph and the events it alerts by. */
+    public enum Rule {
+
+        DISK(HostAlerts.DISK, "hard-drive", NotificationEvents.DISK_FULL, NotificationEvents.DISK_ROOM),
+        MEMORY("memory", "memory", NotificationEvents.MEMORY_SHORT, NotificationEvents.MEMORY_ROOM),
+        PROCESSOR("processor", "microchip", NotificationEvents.PROCESSOR_BUSY, NotificationEvents.PROCESSOR_CALM),
+        TEMPERATURE("temperature", "gauge-high", NotificationEvents.TOO_HOT, NotificationEvents.COOLED);
+
+        private final @NonNull String token;
+        private final @NonNull String icon;
+        private final @NonNull NotificationEvents entered;
+        private final @NonNull NotificationEvents cleared;
+
+        Rule(@NonNull String token, @NonNull String icon, @NonNull NotificationEvents entered,
+             @NonNull NotificationEvents cleared) {
+            this.token = token;
+            this.icon = icon;
+            this.entered = entered;
+            this.cleared = cleared;
+        }
+
+        /** @return the stored token */
+        public @NonNull String token() {
+            return this.token;
+        }
+
+        /** @return the glyph its attention line wears */
+        public @NonNull String icon() {
+            return this.icon;
+        }
+
+        /** @return the latch subject: a disk's is {@code disk:<mount>}, every other the rule's token */
+        public @NonNull String subject(@NonNull String mount) {
+            return this == DISK ? this.token + ":" + mount : this.token;
+        }
+
+        /** @return the state a stored token names under this rule */
+        public HostAlerts.@NonNull Judged state(@NonNull String token) {
+            return this == DISK ? DiskFill.ofToken(token) : Strain.ofToken(token);
+        }
+
+        /** @return the rule a stored token names, null for one this build does not know */
+        static @Nullable Rule ofToken(@Nullable Object token) {
+            for (Rule rule : values()) {
+                if (rule.token.equals(token)) {
+                    return rule;
+                }
+            }
+            return null;
+        }
+    }
+
+    /**
+     * One rule a server is in trouble by.
+     *
+     * @param mount   the filesystem's mount for a disk, empty for every other rule
+     * @param state   the stored token of its state ({@link Rule#state})
+     * @param since   when it started: the first minute of its window, or the reading that crossed a line at once
+     * @param figures what its sentence says, as stored
+     */
+    public record Finding(@NonNull Rule rule, @NonNull String mount, @NonNull String state, @NonNull Instant since,
+                          @NonNull Map<String, Object> figures) {
+
+        public Finding {
+            figures = Map.copyOf(figures);
+        }
+
+        /** @return how loud it is */
+        public @NonNull AttentionSeverity severity() {
+            return Objects.requireNonNullElse(this.rule.state(this.state).severity(), AttentionSeverity.WARNING);
+        }
+
+        /** @return its latch subject */
+        public @NonNull String subject() {
+            return this.rule.subject(this.mount);
+        }
+
+        @NonNull Map<String, Object> toMap() {
+            Map<String, Object> map = new LinkedHashMap<>();
+            map.put("rule", this.rule.token());
+            map.put("mount", this.mount);
+            map.put("state", this.state);
+            map.put("since", this.since.toString());
+            map.put("figures", this.figures);
+            return map;
+        }
+
+        static @Nullable Finding fromMap(@NonNull Map<?, ?> map) {
+            Rule rule = Rule.ofToken(map.get("rule"));
+            Instant since = instant(map.get("since"));
+            if (rule == null || since == null || !(map.get("state") instanceof String state)) {
+                return null;
+            }
+            Map<String, Object> figures = new HashMap<>();
+            if (map.get("figures") instanceof Map<?, ?> stored) {
+                stored.forEach((key, value) -> {
+                    if (value != null) {
+                        figures.put(String.valueOf(key), value);
+                    }
+                });
+            }
+            return new Finding(rule, Objects.toString(map.get("mount"), ""), state, since, figures);
+        }
+
+        long whole(@NonNull String key) {
+            return this.figures.get(key) instanceof Number number ? number.longValue() : 0;
+        }
+
+        double decimal(@NonNull String key) {
+            return this.figures.get(key) instanceof Number number ? number.doubleValue() : 0;
+        }
+
+        @Nullable Long wholeOrNull(@NonNull String key) {
+            return this.figures.get(key) instanceof Number number ? number.longValue() : null;
+        }
+
+        @Nullable String text(@NonNull String key) {
+            return this.figures.get(key) instanceof String text ? text : null;
+        }
+    }
+
+    private UsageTrouble() {
+    }
+
+    /**
+     * Keeps the server's minute reading (UsageCounting), records it on the server as stored now, judges it, records the
+     * judgement, saves the row and moves its latches, alerting once each way.
+     *
+     * AIDEV-NOTE: the row is read again here, after the reading's shell call, because its capabilities column is
+     * written whole: a row loaded before the read would write back what a heartbeat or a check stored meanwhile.
+     *
+     * @return the reading as kept, null when the server went meanwhile
+     */
+    public static HostReadings.@Nullable Usage settle(int serverId, HostReadings.@NonNull Reading reading,
+                                                      @NonNull Instant at) {
+        HostReadings.Usage usage = UsageCounting.observe(serverId, reading, at);
+        HostModel hosts = Models.get(HostModel.class);
+        Row server = hosts.find().noCache().where(HostModel.ID.eq(serverId)).first();
+        if (server == null) {
+            return null;
+        }
+        Judgement judgement = judge(server, usage);
+        HostReadings.record(server, reading.memory(), at);
+        HostReadings.record(server, usage);
+        record(server, judgement.found(), at);
+        hosts.save(server);
+        alert(server, judgement, usage);
+        return usage;
+    }
+
+    /** @return what the server is in trouble by now, judged from its reading, its kept levels and its last judgement */
+    public static @NonNull Judgement judge(@NonNull Row server, HostReadings.@NonNull Usage usage) {
+        Instant at = usage.measuredAt();
+        Instant minute = at.truncatedTo(ChronoUnit.MINUTES);
+        int serverId = server.get(HostModel.ID);
+        // A reading continues the one before it when that one was of this minute or the one before: a minute without
+        // a reading is a gap, as it is in the kept levels a window is judged on.
+        HostReadings.Usage previous = HostReadings.usageOf(server);
+        boolean continuing = previous != null && previous.measuredAt().isBefore(at)
+            && !previous.measuredAt().truncatedTo(ChronoUnit.MINUTES).isBefore(minute.minus(Duration.ofMinutes(1)));
+        Map<String, Finding> stored = new LinkedHashMap<>();
+        for (Finding finding : storedOf(server)) {
+            stored.put(finding.subject(), finding);
+        }
+        Map<String, Finding> before = continuing ? stored : Map.of();
+        List<Finding> found = new ArrayList<>();
+        Set<Rule> kept = EnumSet.noneOf(Rule.class);
+        Map<Boolean, NavigableMap<Instant, TrafficTotals>> read = new HashMap<>(1);
+        Supplier<NavigableMap<Instant, TrafficTotals>> minutes =
+            () -> read.computeIfAbsent(true, ignored -> minutes(serverId, at));
+
+        if (usage.filesystems().isEmpty()) {
+            keep(Rule.DISK, stored, found, kept);
+        }
+        for (HostReadings.Filesystem filesystem : usage.filesystems()) {
+            String subject = Rule.DISK.subject(filesystem.mount());
+            Finding was = stored.get(subject);
+            DiskFill fill = DiskFill.of(filesystem.usedBytes(), filesystem.sizeBytes(),
+                was == null ? null : DiskFill.ofToken(was.state()));
+            if (fill.severity() == null) {
+                continue;
+            }
+            Map<String, Object> figures = new HashMap<>();
+            figures.put("used", filesystem.usedBytes());
+            figures.put("size", filesystem.sizeBytes());
+            growth(figures, serverId, filesystem, at);
+            found.add(new Finding(Rule.DISK, filesystem.mount(), fill.token(), since(before, subject, at), figures));
+        }
+
+        long total = usage.totalBytes();
+        if (total <= 0) {
+            keep(Rule.MEMORY, stored, found, kept);
+        } else {
+            int low = HohenheimSettings.positiveOrDefault(HohenheimSettings.Capacity.HOST_MEMORY_LOW_PERCENT);
+            int swapShare = HohenheimSettings.positiveOrDefault(HohenheimSettings.Capacity.HOST_SWAP_FULL_PERCENT);
+            long swapTotal = usage.swapTotalBytes();
+            Predicate<Double> availableShort = used -> (total - used) * 100 < (double) total * low;
+            Predicate<Double> swapFull = used -> swapTotal > 0 && used * 100 >= (double) swapTotal * swapShare;
+            boolean availableNow = availableShort.test((double) usage.usedBytes());
+            boolean swapNow = swapFull.test((double) usage.swapUsedBytes());
+            boolean availableNear = (total - usage.usedBytes()) * 100 < (double) total * (low + MEMORY_MARGIN);
+            boolean swapNear = swapTotal > 0
+                && usage.swapUsedBytes() * 100 >= (double) swapTotal * (swapShare - MEMORY_MARGIN);
+            Finding was = before.get(Rule.MEMORY.subject(""));
+            boolean availableSaid = false;
+            boolean swapSaid = false;
+            Instant since = null;
+            if (was != null && (availableNear || swapNear)) {
+                since = was.since();
+                availableSaid = availableNear;
+                swapSaid = swapNear;
+            } else if (availableNow || swapNow) {
+                availableSaid = availableNow
+                    && sustained(minutes.get(), at, MEMORY_WINDOW, UsageLevel.MEMORY_USED, availableShort);
+                swapSaid = swapNow && sustained(minutes.get(), at, MEMORY_WINDOW, UsageLevel.SWAP_USED, swapFull);
+                since = availableSaid || swapSaid ? minute.minus(MEMORY_WINDOW) : null;
+            }
+            if (since != null) {
+                Map<String, Object> figures = new HashMap<>();
+                figures.put("available_short", availableSaid);
+                figures.put("low", availableNow ? low : low + MEMORY_MARGIN);
+                figures.put("available", usage.availableBytes());
+                figures.put("total", total);
+                figures.put("swap_used", usage.swapUsedBytes());
+                figures.put("swap_total", swapTotal);
+                figures.put("swap_full", swapSaid);
+                figures.put("swap_share", swapNow ? swapShare : swapShare - MEMORY_MARGIN);
+                busiest(figures, serverId, at, false);
+                found.add(new Finding(Rule.MEMORY, "", Strain.WARNING.token(), since, figures));
+            } else if (availableNear || swapNear) {
+                kept.add(Rule.MEMORY);
+            }
+        }
+
+        Double cores = usage.processorCores();
+        if (cores == null || usage.cores() <= 0) {
+            keep(Rule.PROCESSOR, stored, found, kept);
+        } else {
+            Predicate<Double> busy = busyCores -> busyCores * 100 > (double) usage.cores() * PROCESSOR_PERCENT;
+            Instant since = course(Rule.PROCESSOR, before.get(Rule.PROCESSOR.subject("")), busy.test(cores),
+                cores * 100 < (double) usage.cores() * PROCESSOR_CALM_PERCENT,
+                () -> sustained(minutes.get(), at, PROCESSOR_WINDOW, UsageLevel.PROCESSOR, busy),
+                minute.minus(PROCESSOR_WINDOW), kept);
+            if (since != null) {
+                Map<String, Object> figures = new HashMap<>();
+                figures.put("busy", cores);
+                figures.put("cores", usage.cores());
+                busiest(figures, serverId, at, true);
+                found.add(new Finding(Rule.PROCESSOR, "", Strain.WARNING.token(), since, figures));
+            }
+        }
+
+        Double celsius = usage.temperature();
+        Double highest = usage.temperatureHighest();
+        Double critical = usage.temperatureCritical();
+        if (celsius == null || highest == null && critical == null) {
+            keep(Rule.TEMPERATURE, stored, found, kept);
+        } else {
+            Finding was = before.get(Rule.TEMPERATURE.subject(""));
+            boolean criticalNow = critical != null && celsius >= critical;
+            boolean errorStays = was != null && Strain.ofToken(was.state()) == Strain.ERROR && critical != null
+                && celsius >= critical - HEAT_MARGIN;
+            Double line = highest != null ? highest : critical;
+            Instant since = criticalNow ? (was != null ? was.since() : at)
+                : course(Rule.TEMPERATURE, was, highest != null && celsius >= highest, celsius < line - HEAT_MARGIN,
+                    () -> sustained(minutes.get(), at, HEAT_WINDOW, UsageLevel.TEMPERATURE, level -> level >= line),
+                    minute.minus(HEAT_WINDOW), kept);
+            if (since != null) {
+                boolean error = criticalNow || errorStays;
+                found.add(new Finding(Rule.TEMPERATURE, "", (error ? Strain.ERROR : Strain.WARNING).token(), since,
+                    Map.of("celsius", celsius, "limit", error ? critical : line)));
+            }
+        }
+        return new Judgement(found, kept);
+    }
+
+    /** Records the findings on the row, stamped {@code at}, without saving it. */
+    public static void record(@NonNull Row server, @NonNull List<Finding> found, @NonNull Instant at) {
+        List<Map<String, Object>> stored = new ArrayList<>();
+        for (Finding finding : found) {
+            stored.add(finding.toMap());
+        }
+        HostPreflight.recordKeyed(server, Map.of(KEY, stored), at);
+    }
+
+    /** @return what the server is in trouble by now: its stored findings while its reading is one of now */
+    public static @NonNull List<Finding> of(@NonNull Row server) {
+        return HostReadings.freshUsageOf(server) == null ? List.of() : storedOf(server);
+    }
+
+    /** @return the server's findings of one rule now */
+    public static @NonNull List<Finding> of(@NonNull Row server, @NonNull Rule rule) {
+        List<Finding> found = new ArrayList<>();
+        for (Finding finding : of(server)) {
+            if (finding.rule() == rule) {
+                found.add(finding);
+            }
+        }
+        return found;
+    }
+
+    /**
+     * Moves the server's latches to what it was judged in: one subject per filesystem read, memory, processor and
+     * temperature; a rule the judgement kept stays as it is, and a filesystem no longer read is forgotten without a
+     * word.
+     */
+    public static void alert(@NonNull Row server, @NonNull Judgement judgement, HostReadings.@NonNull Usage usage) {
+        HostAlerts.Latches latches = HostAlerts.of(server);
+        String about = Alerts.about(HostModel.MODEL_ID, server.get(HostModel.ID));
+        Map<String, Finding> bySubject = new HashMap<>();
+        for (Finding finding : judgement.found()) {
+            bySubject.put(finding.subject(), finding);
+        }
+        Instant at = usage.measuredAt();
+        if (!judgement.kept().contains(Rule.DISK)) {
+            carryInstanceDisk(latches, server, usage, about);
+            Map<Boolean, Map<String, Microcopy>> read = new HashMap<>(1);
+            Supplier<Map<String, Microcopy>> names = () -> read.computeIfAbsent(true, ignored -> diskNames(server));
+            Set<String> judged = new HashSet<>();
+            for (HostReadings.Filesystem filesystem : usage.filesystems()) {
+                String subject = Rule.DISK.subject(filesystem.mount());
+                judged.add(subject);
+                Finding finding = bySubject.get(subject);
+                DiskFill fill = finding == null ? DiskFill.ROOMY : DiskFill.ofToken(finding.state());
+                latches.judge(subject, fill, DiskFill::ofToken, about,
+                    finding == null ? null : () -> alarm(finding, server, names.get(), at),
+                    () -> new HostAlerts.Alarm(Rule.DISK.cleared, HohenheimMicrocopy.ALERT.of("server_disk_room_subject")
+                        .withArg("disk", diskWords(names.get(), filesystem.mount())).withArg("name", nameOf(server))
+                        .withArg("percent", DiskFill.percentUsed(filesystem.usedBytes(), filesystem.sizeBytes())),
+                        null));
+            }
+            for (String subject : latches.subjects(Rule.DISK.subject(""))) {
+                if (!judged.contains(subject)) {
+                    latches.forget(subject, about, null);
+                }
+            }
+        }
+        for (Rule rule : List.of(Rule.MEMORY, Rule.PROCESSOR, Rule.TEMPERATURE)) {
+            if (judgement.kept().contains(rule)) {
+                continue;
+            }
+            Finding finding = bySubject.get(rule.subject(""));
+            Strain strain = finding == null ? Strain.CLEAR : Strain.ofToken(finding.state());
+            latches.judge(rule.subject(""), strain, Strain::ofToken, about,
+                finding == null ? null : () -> alarm(finding, server, Map.of(), at),
+                () -> new HostAlerts.Alarm(rule.cleared, cleared(rule, server), null));
+        }
+    }
+
+    /**
+     * Carries the latch HostDisk keeps of the instance-data disk ({@link HostAlerts#DISK}) to the fullest filesystem
+     * the reading judges, once the reading judges it ({@link HostDisk#judgedByReading}): its state moves without a
+     * word, so the judgement after it alerts only a real move. Where that filesystem is latched already the old latch
+     * goes, saying its leave when it held trouble the filesystem's latch does not.
+     */
+    private static void carryInstanceDisk(HostAlerts.@NonNull Latches latches, @NonNull Row server,
+                                          HostReadings.@NonNull Usage usage, @NonNull String about) {
+        String carried = latches.judged(HostAlerts.DISK);
+        if (carried == null || !HostDisk.judgedByReading(server)) {
+            return;
+        }
+        HostReadings.Filesystem fullest = usage.fullest();
+        if (fullest == null) {
+            return;
+        }
+        String subject = Rule.DISK.subject(fullest.mount());
+        String there = latches.judged(subject);
+        if (there == null) {
+            latches.rename(HostAlerts.DISK, subject);
+            return;
+        }
+        DiskSpace space = new DiskSpace(fullest.sizeBytes(), Math.max(0, fullest.sizeBytes() - fullest.usedBytes()));
+        boolean leaves = DiskFill.ofToken(carried).severity() != null && DiskFill.ofToken(there).severity() == null;
+        latches.forget(HostAlerts.DISK, about, leaves ? () -> HostDisk.roomAlarm(server, space) : null);
+    }
+
+    /** Keeps a rule whose part of the reading is missing: its latches as they are, its stored findings with them. */
+    private static void keep(@NonNull Rule rule, @NonNull Map<String, Finding> stored, @NonNull List<Finding> found,
+                             @NonNull Set<Rule> kept) {
+        kept.add(rule);
+        for (Finding finding : stored.values()) {
+            if (finding.rule() == rule) {
+                found.add(finding);
+            }
+        }
+    }
+
+    /**
+     * @return when a sustained rule's trouble started if it holds now, null when it does not: a continuing finding
+     *         stays until the reading is under its leaving line, a new one enters once its window held over the line;
+     *         between the lines with nothing to continue the rule is undecided and kept
+     */
+    private static @Nullable Instant course(@NonNull Rule rule, @Nullable Finding was, boolean over, boolean under,
+                                            @NonNull BooleanSupplier held, @NonNull Instant from,
+                                            @NonNull Set<Rule> kept) {
+        if (was != null && !under) {
+            return was.since();
+        }
+        if (over && held.getAsBoolean()) {
+            return from;
+        }
+        if (!under) {
+            kept.add(rule);
+        }
+        return null;
+    }
+
+    /**
+     * @return the title of a finding: the server's name, and for a disk its name in a sentence
+     * @param names the server's disk names ({@link #diskNamesFor}), read once for all its findings
+     */
+    public static @NonNull Microcopy title(@NonNull Finding finding, @NonNull Row server,
+                                           @NonNull Map<String, Microcopy> names, @NonNull Instant now) {
+        String name = nameOf(server);
+        return switch (finding.rule()) {
+            case DISK -> HohenheimMicrocopy.ATTENTION_TITLE.of("server_disk_full")
+                .withArg("disk", diskWords(names, finding.mount())).withArg("name", name)
+                .withArg("percent", DiskFill.percentUsed(finding.whole("used"), finding.whole("size")));
+            case MEMORY -> HohenheimMicrocopy.ATTENTION_TITLE.of("host_memory_low").withArg("name", name);
+            case PROCESSOR -> HohenheimMicrocopy.ATTENTION_TITLE.of("server_processor_busy").withArg("name", name)
+                .withArg("percent", Percent.of(PROCESSOR_PERCENT)).withArg("for", lasting(finding, now));
+            case TEMPERATURE -> HohenheimMicrocopy.ATTENTION_TITLE.of("server_too_hot").withArg("name", name);
+        };
+    }
+
+    /** @return what a finding means, with its figures and the app that holds or uses the most where there is one */
+    public static @NonNull Microcopy detail(@NonNull Finding finding, @NonNull Instant now) {
+        return switch (finding.rule()) {
+            case DISK -> {
+                long used = finding.whole("used");
+                long size = finding.whole("size");
+                Long added = finding.wholeOrNull("added");
+                Instant full = instant(finding.figures().get("full"));
+                Microcopy growth = added == null ? Microcopy.literal("")
+                    : added <= 0 ? HohenheimMicrocopy.ATTENTION_DETAIL.of("server_disk_did_not_grow")
+                    : full != null ? HohenheimMicrocopy.ATTENTION_DETAIL.of("server_disk_grew_until")
+                        .withArg("added", added).withArg("full", full)
+                    : HohenheimMicrocopy.ATTENTION_DETAIL.of("server_disk_grew").withArg("added", added);
+                yield HohenheimMicrocopy.ATTENTION_DETAIL.of("server_disk_left")
+                    .withArg("free", Math.max(0, size - used)).withArg("total", size).withArg("growth", growth);
+            }
+            case MEMORY -> {
+                Microcopy app = memoryApp(finding);
+                long swapUsed = finding.whole("swap_used");
+                long swapTotal = finding.whole("swap_total");
+                if (Boolean.TRUE.equals(finding.figures().get("available_short"))) {
+                    Microcopy swap = Boolean.TRUE.equals(finding.figures().get("swap_full"))
+                        ? HohenheimMicrocopy.ATTENTION_DETAIL.of("server_memory_swap_also")
+                            .withArg("percent", Percent.share(swapUsed, swapTotal, 0))
+                        : Microcopy.literal("");
+                    yield HohenheimMicrocopy.ATTENTION_DETAIL.of("server_memory_short")
+                        .withArg("percent", Percent.of(finding.whole("low"))).withArg("for", lasting(finding, now))
+                        .withArg("available", finding.whole("available")).withArg("total", finding.whole("total"))
+                        .withArg("swap", swap).withArg("app", app);
+                }
+                yield HohenheimMicrocopy.ATTENTION_DETAIL.of("server_memory_swap_full")
+                    .withArg("percent", Percent.of(finding.whole("swap_share"))).withArg("for", lasting(finding, now))
+                    .withArg("used", swapUsed).withArg("total", swapTotal).withArg("app", app);
+            }
+            case PROCESSOR -> {
+                String app = finding.text("app");
+                int cores = (int) finding.whole("cores");
+                Microcopy said = app == null ? HohenheimMicrocopy.ATTENTION_DETAIL.of("server_processor_itself")
+                    : HohenheimMicrocopy.ATTENTION_DETAIL.of("server_processor_app").withArg("app", app);
+                yield said.withArg("share", Percent.of(Objects.requireNonNull(HostReadings.shareOf(
+                    finding.decimal(app == null ? "busy" : "app_cores"), cores)))).withArg("cores", cores);
+            }
+            case TEMPERATURE -> HohenheimMicrocopy.ATTENTION_DETAIL.of(
+                    Strain.ofToken(finding.state()) == Strain.ERROR ? "server_too_hot_critical" : "server_too_hot_limit")
+                .withArg("celsius", Math.round(finding.decimal("celsius")))
+                .withArg("limit", Math.round(finding.decimal("limit"))).withArg("for", lasting(finding, now));
+        };
+    }
+
+    /**
+     * @return each filesystem's name as a card or a list cell says it: the system disk's, a storage area's by its
+     *         root; a mount absent here is said by itself
+     */
+    public static @NonNull Map<String, Microcopy> diskNames(@NonNull Row server) {
+        return diskNames(StorageAreas.of(server));
+    }
+
+    /** @return {@link #diskNames(Row)} when one of the findings is a disk's, else none: the areas are read only then */
+    public static @NonNull Map<String, Microcopy> diskNamesFor(@NonNull Row server, @NonNull List<Finding> findings) {
+        for (Finding finding : findings) {
+            if (finding.rule() == Rule.DISK) {
+                return diskNames(server);
+            }
+        }
+        return Map.of();
+    }
+
+    /** @return {@link #diskNames(Row)} of a server whose areas were read already ({@link StorageAreas#ofAll}) */
+    public static @NonNull Map<String, Microcopy> diskNames(@NonNull List<StorageAreas.Area> areas) {
+        Map<String, Microcopy> names = new HashMap<>();
+        for (StorageAreas.Area area : areas) {
+            names.putIfAbsent(area.root(), area.name());
+        }
+        names.put("/", HohenheimMicrocopy.USAGE.of("disk_system"));
+        return names;
+    }
+
+    /** @return a filesystem named as a card or a list cell says it */
+    public static @NonNull Microcopy diskName(@NonNull Map<String, Microcopy> names, @NonNull String mount) {
+        return names.getOrDefault(mount, Microcopy.literal(mount));
+    }
+
+    /** @return a filesystem named as a sentence about it starts: the system disk, else its name as a card says it */
+    static @NonNull Microcopy diskWords(@NonNull Map<String, Microcopy> names, @NonNull String mount) {
+        return "/".equals(mount) ? HohenheimMicrocopy.ATTENTION_TITLE.of("server_system_disk")
+            : diskName(names, mount);
+    }
+
+    /** @return the server's findings as stored, whatever their age */
+    static @NonNull List<Finding> storedOf(@NonNull Row server) {
+        List<Finding> found = new ArrayList<>();
+        if (server.get(HostModel.CAPABILITIES) instanceof Map<?, ?> capabilities
+                && capabilities.get(KEY) instanceof List<?> stored) {
+            for (Object each : stored) {
+                Finding finding = each instanceof Map<?, ?> map ? Finding.fromMap(map) : null;
+                if (finding != null) {
+                    found.add(finding);
+                }
+            }
+        }
+        return found;
+    }
+
+    private static HostAlerts.@NonNull Alarm alarm(@NonNull Finding finding, @NonNull Row server,
+                                                   @NonNull Map<String, Microcopy> names, @NonNull Instant at) {
+        return new HostAlerts.Alarm(finding.rule().entered, title(finding, server, names, at), detail(finding, at));
+    }
+
+    private static @NonNull Microcopy cleared(@NonNull Rule rule, @NonNull Row server) {
+        String name = nameOf(server);
+        return switch (rule) {
+            case DISK -> throw new IllegalArgumentException("a disk clears with its own name and fill");
+            case MEMORY -> HohenheimMicrocopy.ALERT.of("server_memory_room_subject").withArg("name", name);
+            case PROCESSOR -> HohenheimMicrocopy.ALERT.of("server_processor_calm_subject").withArg("name", name)
+                .withArg("percent", Percent.of(PROCESSOR_CALM_PERCENT));
+            case TEMPERATURE -> HohenheimMicrocopy.ALERT.of("server_cooled_subject").withArg("name", name);
+        };
+    }
+
+    private static @NonNull Microcopy memoryApp(@NonNull Finding finding) {
+        String app = finding.text("app");
+        if (app == null) {
+            return Microcopy.literal("");
+        }
+        Long more = finding.wholeOrNull("more");
+        return more != null && more > 0
+            ? HohenheimMicrocopy.ATTENTION_DETAIL.of("server_memory_app_grew").withArg("app", app)
+                .withArg("held", finding.whole("held")).withArg("more", more)
+            : HohenheimMicrocopy.ATTENTION_DETAIL.of("server_memory_app").withArg("app", app)
+                .withArg("held", finding.whole("held"));
+    }
+
+    /** @return how long a finding has lasted at {@code now}, never below a minute's nothing */
+    private static @NonNull Duration lasting(@NonNull Finding finding, @NonNull Instant now) {
+        Duration lasted = Duration.between(finding.since(), now).truncatedTo(ChronoUnit.MINUTES);
+        return lasted.isNegative() ? Duration.ZERO : lasted;
+    }
+
+    /** @return when a finding of {@code subject} started: the stored one's start while it lasts, else {@code from} */
+    private static @NonNull Instant since(@NonNull Map<String, Finding> before, @NonNull String subject,
+                                          @NonNull Instant from) {
+        Finding was = before.get(subject);
+        return was != null ? was.since() : from;
+    }
+
+    /** @return the server's kept minutes from the longest window before {@code at} up to its own minute */
+    private static @NonNull NavigableMap<Instant, TrafficTotals> minutes(int serverId, @NonNull Instant at) {
+        TrafficStore store = HohenheimTraffic.store(HohenheimTraffic.Counted.SERVERS);
+        if (store == null) {
+            return new TreeMap<>();
+        }
+        Instant minute = at.truncatedTo(ChronoUnit.MINUTES);
+        String source = HohenheimTraffic.serverSource(serverId);
+        NavigableMap<Instant, TrafficTotals> kept = store.reader().collected(TrafficQuery.of(source,
+            minute.minus(PROCESSOR_WINDOW), minute.plus(Duration.ofMinutes(1)), TrafficGranularity.MINUTE), false)
+            .periodsBySource().get(source);
+        return kept == null ? new TreeMap<>() : kept;
+    }
+
+    /** @return whether each of the window's minutes up to the reading's own kept the level, each one over the line */
+    private static boolean sustained(@NonNull NavigableMap<Instant, TrafficTotals> minutes, @NonNull Instant at,
+                                     @NonNull Duration window, @NonNull UsageLevel level,
+                                     @NonNull Predicate<Double> over) {
+        Instant minute = at.truncatedTo(ChronoUnit.MINUTES);
+        for (long back = 0; back < window.toMinutes(); back++) {
+            TrafficTotals step = minutes.get(minute.minus(Duration.ofMinutes(back)));
+            LevelTotals kept = step == null ? null : step.level(level.storageKey());
+            if (kept == null || !over.test(kept.average())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** @return what a filesystem's use grew by from its first kept step to its last, null for fewer than two */
+    public static @Nullable Long added(@Nullable NavigableMap<Instant, TrafficTotals> steps) {
+        if (steps == null || steps.size() < 2) {
+            return null;
+        }
+        LevelTotals first = steps.firstEntry().getValue().level(UsageLevel.DISK_USED.storageKey());
+        LevelTotals last = steps.lastEntry().getValue().level(UsageLevel.DISK_USED.storageKey());
+        return first == null || last == null ? null : Math.round(last.average() - first.average());
+    }
+
+    /**
+     * Adds what the filesystem's use grew by over the kept week, and when it is full at that pace, to its figures.
+     */
+    private static void growth(@NonNull Map<String, Object> figures, int serverId,
+                               HostReadings.@NonNull Filesystem filesystem, @NonNull Instant at) {
+        TrafficStore store = HohenheimTraffic.store(HohenheimTraffic.Counted.SERVERS);
+        if (store == null) {
+            return;
+        }
+        String source = HohenheimTraffic.diskSource(serverId, filesystem.mount());
+        NavigableMap<Instant, TrafficTotals> hours = store.reader().collected(TrafficQuery.of(source,
+            at.minus(GROWTH_SPAN), at.plusSeconds(1), TrafficGranularity.HOUR), false).periodsBySource().get(source);
+        Long added = added(hours);
+        if (added == null) {
+            return;
+        }
+        figures.put("added", added);
+        long seconds = Duration.between(hours.firstKey(), hours.lastKey()).toSeconds();
+        long free = filesystem.sizeBytes() - filesystem.usedBytes();
+        // A disk that grows slowly is full past any date worth saying (and past what an Instant holds): no date.
+        double untilFull = added > 0 && seconds > 0 ? (double) free / added * seconds : Double.POSITIVE_INFINITY;
+        if (untilFull <= FULL_HORIZON.toSeconds()) {
+            figures.put("full", at.plusSeconds(Math.round(untilFull)).toString());
+        }
+    }
+
+    /**
+     * Adds the app on the server that used the most processor (or held the most memory) in its latest kept minute
+     * before the reading's to the figures, and for memory how much more it holds than a day ago.
+     *
+     * AIDEV-NOTE: the minute sampler reads the servers before the apps, so the apps' minute of this reading is not
+     * kept yet when it is judged: the minute before is the apps' latest.
+     */
+    private static void busiest(@NonNull Map<String, Object> figures, int serverId, @NonNull Instant at,
+                                boolean processor) {
+        TrafficStore store = HohenheimTraffic.store(HohenheimTraffic.Counted.APPS);
+        Map<Integer, String> apps = appsOn(serverId);
+        if (store == null || apps.isEmpty()) {
+            return;
+        }
+        Map<String, Integer> bySource = new HashMap<>();
+        for (Integer appId : apps.keySet()) {
+            bySource.put(HohenheimTraffic.appSource(appId), appId);
+        }
+        Instant minute = at.truncatedTo(ChronoUnit.MINUTES);
+        UsageLevel level = processor ? UsageLevel.PROCESSOR : UsageLevel.MEMORY_USED;
+        Integer most = null;
+        double highest = 0;
+        for (Map.Entry<String, NavigableMap<Instant, TrafficTotals>> kept : store.reader().collected(
+                new TrafficQuery(bySource.keySet(), minute.minus(Duration.ofMinutes(1)), minute,
+                    TrafficGranularity.MINUTE), false).periodsBySource().entrySet()) {
+            LevelTotals latest = kept.getValue().isEmpty() ? null
+                : kept.getValue().lastEntry().getValue().level(level.storageKey());
+            if (latest != null && latest.average() > highest) {
+                highest = latest.average();
+                most = bySource.get(kept.getKey());
+            }
+        }
+        if (most == null) {
+            return;
+        }
+        figures.put("app", apps.get(most));
+        if (processor) {
+            figures.put("app_cores", highest);
+            return;
+        }
+        long held = Math.round(highest);
+        figures.put("held", held);
+        Instant hour = at.minus(Duration.ofDays(1)).truncatedTo(ChronoUnit.HOURS);
+        LevelTotals dayAgo = store.reader().totals(TrafficQuery.of(HohenheimTraffic.appSource(most), hour,
+            hour.plus(Duration.ofHours(1)), TrafficGranularity.HOUR)).level(UsageLevel.MEMORY_USED.storageKey());
+        if (dayAgo != null) {
+            figures.put("more", held - Math.round(dayAgo.average()));
+        }
+    }
+
+    /** @return the apps running on the server by id, each workload counted under its owner app, with its name */
+    private static @NonNull Map<Integer, String> appsOn(int serverId) {
+        return UsageApps.namesOf(UsageApps.ownersOn(List.of(serverId)).getOrDefault(serverId, Set.of()));
+    }
+
+    private static @NonNull String nameOf(@NonNull Row server) {
+        return String.valueOf((Object) server.get(HostModel.NAME));
+    }
+
+    private static @Nullable Instant instant(@Nullable Object stored) {
+        if (stored == null) {
+            return null;
+        }
+        try {
+            return Instant.parse(String.valueOf(stored));
+        } catch (RuntimeException unreadable) {
+            return null;
+        }
+    }
+}

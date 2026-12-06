@@ -83,6 +83,14 @@ public enum HostState {
         return HohenheimMicrocopy.SERVER.of(this.wordingKey);
     }
 
+    /** @return whether a host in this state does not answer: its last probe failed, or its last contact is too old */
+    public boolean unanswering() {
+        return switch (this) {
+            case ERROR, SILENT -> true;
+            case QUARANTINED, NEVER_PROBED, OK -> false;
+        };
+    }
+
     static {
         BlastDrySerializers.registerNameEnum(HostState.class);
     }

@@ -10966,14 +10966,6 @@
     "text": "{$name} is short of memory",
     "scope": "attention_title"
   },
-  "host_memory_available_low": {
-    "text": "Only {$available :bytes} of its {$total :bytes} is still available. Move or shrink an app before the kernel starts killing them.",
-    "scope": "attention_detail"
-  },
-  "host_swap_filling": {
-    "text": "{$used :bytes} of its {$total :bytes} swap is in use, which slows every app on it. Move or shrink an app.",
-    "scope": "attention_detail"
-  },
   "controller_disk": {
     "text": "The disk holding {$path} is almost full",
     "scope": "attention_title"
@@ -17888,7 +17880,6 @@
   "listed_on_shared": {"text": "On {$engine}", "scope": "database_overview"},
   "listed_on_dedicated": {"text": "On a server of its own", "scope": "database_overview"},
   "memory_column": {"text": "Memory", "scope": "host_list"},
-  "disk_column": {"text": "Disk", "scope": "host_list"},
   "disk_used": {"text": "{$used :bytes} of {$total :bytes} used", "scope": "host_list"},
   "runs_column": {"text": "Runs", "scope": "host_list"},
   "cordoned_detail": {"text": "Apps already here keep running", "scope": "host_list"},
@@ -24601,5 +24592,40 @@
   "vpn_network_resource_delete": {"text": "{$actor} deleted from the VPN: network resource", "scope": "hohenheim", "target": "happened"},
   "vpn_network_router_delete": {"text": "{$actor} deleted from the VPN: network router", "scope": "hohenheim", "target": "happened"},
   "vpn_setup_key_delete": {"text": "{$actor} deleted from the VPN: setup key", "scope": "hohenheim", "target": "happened"},
-  "vpn_nameserver_group_delete": {"text": "{$actor} deleted from the VPN: nameserver group", "scope": "hohenheim", "target": "happened"}
+  "vpn_nameserver_group_delete": {"text": "{$actor} deleted from the VPN: nameserver group", "scope": "hohenheim", "target": "happened"},
+  "server_disk_full": {"text": "{$disk} of {$name} is {$percent :percent} full", "scope": "attention_title"},
+  "server_system_disk": {"text": "The system disk", "scope": "attention_title"},
+  "server_processor_busy": {"text": "The processor of {$name} has been above {$percent :percent} for {$for :duration style=hours}", "scope": "attention_title"},
+  "server_too_hot": {"text": "{$name} is too hot", "scope": "attention_title"},
+  "server_disk_left": {"text": "{$free :bytes} of {$total :bytes} is left.{$growth}", "scope": "attention_detail"},
+  "server_disk_grew": {"text": " It grew by {$added :bytes} this week.", "scope": "attention_detail"},
+  "server_disk_grew_until": {"text": " It grew by {$added :bytes} this week: at that pace it is full on {$full :datetime}.", "scope": "attention_detail"},
+  "server_disk_did_not_grow": {"text": " It did not grow this week.", "scope": "attention_detail"},
+  "server_memory_short": {"text": "Less than {$percent :percent} has been free for {$for :duration style=hours}: {$available :bytes} of {$total :bytes} now{$swap}.{$app}", "scope": "attention_detail"},
+  "server_memory_swap_also": {"text": ", and swap is {$percent :percent} full", "scope": "attention_detail"},
+  "server_memory_swap_full": {"text": "Swap has been over {$percent :percent} full for {$for :duration style=hours}: {$used :bytes} of {$total :bytes} now.{$app}", "scope": "attention_detail"},
+  "server_memory_app": {"text": " {$app} holds the most, {$held :bytes}.", "scope": "attention_detail"},
+  "server_memory_app_grew": {"text": " {$app} holds the most, {$held :bytes}: {$more :bytes} more than yesterday at this hour.", "scope": "attention_detail"},
+  "server_processor_app": {"text": "{$app} uses most of it: {$share :percent} of its {$cores :integer} cores.", "scope": "attention_detail"},
+  "server_processor_itself": {"text": "No app stands out: {$share :percent} of its {$cores :integer} cores are busy.", "scope": "attention_detail"},
+  "server_too_hot_limit": {"text": "Its processor has been at or above its own limit of {$limit :integer} degrees for {$for :duration style=hours}: {$celsius :integer} degrees now.", "scope": "attention_detail"},
+  "server_too_hot_critical": {"text": "Its processor is at {$celsius :integer} degrees, past its critical limit of {$limit :integer} degrees. It may switch itself off.", "scope": "attention_detail"},
+  "server_disk_room_subject": {"text": "{$disk} of {$name} has room again: {$percent :percent} full", "scope": "alert"},
+  "server_memory_room_subject": {"text": "{$name} has memory to spare again", "scope": "alert"},
+  "server_processor_calm_subject": {"text": "The processor of {$name} is below {$percent :percent} again", "scope": "alert"},
+  "server_cooled_subject": {"text": "{$name} has cooled down again", "scope": "alert"},
+  "processor_column": {"text": "Processor", "scope": "host_list"},
+  "fullest_disk_column": {"text": "Fullest disk", "scope": "host_list"},
+  "processor_share": {"text": ".match {$cores :integer}\none {{{$share :percent} of 1 core}}\n* {{{$share :percent} of {$cores :integer} cores}}", "scope": "host_list"},
+  "memory_in_use": {"text": "{$used :bytes} of {$total :bytes}", "scope": "host_list"},
+  "fullest_disk": {"text": "{$disk}, {$used :bytes} of {$size :bytes}", "scope": "host_list"},
+  "stat_servers_busy": {"text": ".match {$count :integer}\none {{1 busy}}\n* {{{$count :integer} busy}}", "scope": "dashboard"},
+  "stat_servers_full": {"text": ".match {$count :integer}\none {{1 nearly full}}\n* {{{$count :integer} nearly full}}", "scope": "dashboard"},
+  "stat_servers_silent": {"text": ".match {$count :integer}\none {{1 does not answer}}\n* {{{$count :integer} do not answer}}", "scope": "dashboard"},
+  "memory_short": {"text": "Server short of memory", "scope": "notification_event"},
+  "memory_room": {"text": "Server memory to spare again", "scope": "notification_event"},
+  "processor_busy": {"text": "Server processor busy", "scope": "notification_event"},
+  "processor_calm": {"text": "Server processor calm again", "scope": "notification_event"},
+  "too_hot": {"text": "Server too hot", "scope": "notification_event"},
+  "cooled": {"text": "Server cooled down again", "scope": "notification_event"}
 }

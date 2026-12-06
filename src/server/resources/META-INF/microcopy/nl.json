@@ -10966,14 +10966,6 @@
     "text": "{$name} komt geheugen tekort",
     "scope": "attention_title"
   },
-  "host_memory_available_low": {
-    "text": "Nog maar {$available :bytes} van de {$total :bytes} is beschikbaar. Verplaats of verklein een app voordat de kernel apps begint te stoppen.",
-    "scope": "attention_detail"
-  },
-  "host_swap_filling": {
-    "text": "{$used :bytes} van de {$total :bytes} swap is in gebruik, wat elke app erop vertraagt. Verplaats of verklein een app.",
-    "scope": "attention_detail"
-  },
   "controller_disk": {
     "text": "De schijf met {$path} is bijna vol",
     "scope": "attention_title"
@@ -17888,7 +17880,6 @@
   "listed_on_shared": {"text": "Op {$engine}", "scope": "database_overview"},
   "listed_on_dedicated": {"text": "Op een eigen server", "scope": "database_overview"},
   "memory_column": {"text": "Geheugen", "scope": "host_list"},
-  "disk_column": {"text": "Schijf", "scope": "host_list"},
   "disk_used": {"text": "{$used :bytes} van {$total :bytes} gebruikt", "scope": "host_list"},
   "runs_column": {"text": "Draait", "scope": "host_list"},
   "cordoned_detail": {"text": "Apps die hier al draaien, blijven draaien", "scope": "host_list"},
@@ -24601,5 +24592,40 @@
   "vpn_network_resource_delete": {"text": "{$actor} verwijderde uit het VPN: netwerkbron", "scope": "hohenheim", "target": "happened"},
   "vpn_network_router_delete": {"text": "{$actor} verwijderde uit het VPN: netwerkrouter", "scope": "hohenheim", "target": "happened"},
   "vpn_setup_key_delete": {"text": "{$actor} verwijderde uit het VPN: installatiesleutel", "scope": "hohenheim", "target": "happened"},
-  "vpn_nameserver_group_delete": {"text": "{$actor} verwijderde uit het VPN: naamservergroep", "scope": "hohenheim", "target": "happened"}
+  "vpn_nameserver_group_delete": {"text": "{$actor} verwijderde uit het VPN: naamservergroep", "scope": "hohenheim", "target": "happened"},
+  "server_disk_full": {"text": "{$disk} van {$name} is voor {$percent :percent} vol", "scope": "attention_title"},
+  "server_system_disk": {"text": "De systeemschijf", "scope": "attention_title"},
+  "server_processor_busy": {"text": "De processor van {$name} zit al {$for :duration style=hours} boven {$percent :percent}", "scope": "attention_title"},
+  "server_too_hot": {"text": "{$name} is te warm", "scope": "attention_title"},
+  "server_disk_left": {"text": "{$free :bytes} van {$total :bytes} is nog vrij.{$growth}", "scope": "attention_detail"},
+  "server_disk_grew": {"text": " Deze week kwam er {$added :bytes} bij.", "scope": "attention_detail"},
+  "server_disk_grew_until": {"text": " Deze week kwam er {$added :bytes} bij: in dat tempo is ze vol op {$full :datetime}.", "scope": "attention_detail"},
+  "server_disk_did_not_grow": {"text": " Deze week kwam er niets bij.", "scope": "attention_detail"},
+  "server_memory_short": {"text": "Al {$for :duration style=hours} is minder dan {$percent :percent} vrij: nu {$available :bytes} van {$total :bytes}{$swap}.{$app}", "scope": "attention_detail"},
+  "server_memory_swap_also": {"text": ", en de swap is voor {$percent :percent} vol", "scope": "attention_detail"},
+  "server_memory_swap_full": {"text": "De swap is al {$for :duration style=hours} voor meer dan {$percent :percent} vol: nu {$used :bytes} van {$total :bytes}.{$app}", "scope": "attention_detail"},
+  "server_memory_app": {"text": " {$app} neemt het meeste in, {$held :bytes}.", "scope": "attention_detail"},
+  "server_memory_app_grew": {"text": " {$app} neemt het meeste in, {$held :bytes}: {$more :bytes} meer dan gisteren op dit uur.", "scope": "attention_detail"},
+  "server_processor_app": {"text": "{$app} gebruikt er het meeste van: {$share :percent} van de {$cores :integer} kernen.", "scope": "attention_detail"},
+  "server_processor_itself": {"text": "Geen app springt eruit: {$share :percent} van de {$cores :integer} kernen is bezig.", "scope": "attention_detail"},
+  "server_too_hot_limit": {"text": "De processor zit al {$for :duration style=hours} op of boven de eigen grens van {$limit :integer} graden: nu {$celsius :integer} graden.", "scope": "attention_detail"},
+  "server_too_hot_critical": {"text": "De processor is {$celsius :integer} graden, boven de kritieke grens van {$limit :integer} graden. Hij kan zichzelf uitschakelen.", "scope": "attention_detail"},
+  "server_disk_room_subject": {"text": "{$disk} van {$name} heeft weer ruimte: voor {$percent :percent} vol", "scope": "alert"},
+  "server_memory_room_subject": {"text": "{$name} heeft weer geheugen over", "scope": "alert"},
+  "server_processor_calm_subject": {"text": "De processor van {$name} zit weer onder {$percent :percent}", "scope": "alert"},
+  "server_cooled_subject": {"text": "{$name} is weer afgekoeld", "scope": "alert"},
+  "processor_column": {"text": "Processor", "scope": "host_list"},
+  "fullest_disk_column": {"text": "Volste schijf", "scope": "host_list"},
+  "processor_share": {"text": ".match {$cores :integer}\none {{{$share :percent} van 1 kern}}\n* {{{$share :percent} van {$cores :integer} kernen}}", "scope": "host_list"},
+  "memory_in_use": {"text": "{$used :bytes} van {$total :bytes}", "scope": "host_list"},
+  "fullest_disk": {"text": "{$disk}, {$used :bytes} van {$size :bytes}", "scope": "host_list"},
+  "stat_servers_busy": {"text": ".match {$count :integer}\none {{1 druk}}\n* {{{$count :integer} druk}}", "scope": "dashboard"},
+  "stat_servers_full": {"text": ".match {$count :integer}\none {{1 bijna vol}}\n* {{{$count :integer} bijna vol}}", "scope": "dashboard"},
+  "stat_servers_silent": {"text": ".match {$count :integer}\none {{1 antwoordt niet}}\n* {{{$count :integer} antwoorden niet}}", "scope": "dashboard"},
+  "memory_short": {"text": "Server komt geheugen tekort", "scope": "notification_event"},
+  "memory_room": {"text": "Server heeft weer geheugen over", "scope": "notification_event"},
+  "processor_busy": {"text": "Serverprocessor druk", "scope": "notification_event"},
+  "processor_calm": {"text": "Serverprocessor weer rustig", "scope": "notification_event"},
+  "too_hot": {"text": "Server te warm", "scope": "notification_event"},
+  "cooled": {"text": "Server weer afgekoeld", "scope": "notification_event"}
 }

@@ -82,6 +82,12 @@ public final class HostAlerts {
             return subjects;
         }
 
+        /** @return the stored token of one subject's state, null for a subject never judged */
+        public @Nullable String judged(@NonNull String subject) {
+            Row stored = this.rows.get(subject);
+            return stored == null ? null : stored.get(HostAlertLatchModel.JUDGED);
+        }
+
         /**
          * Moves one subject to the state it is judged in now; the writer whose conditional write won sends
          * {@code entered} when its severity rose, or {@code cleared} when it has none any more.

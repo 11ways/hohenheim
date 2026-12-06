@@ -9,12 +9,12 @@ import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.host.DiskFill;
 import be.elevenways.hohenheim.server.host.HostDisk;
 import be.elevenways.hohenheim.server.host.HostReadings;
-import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.instance.InstanceResize;
 import be.elevenways.hohenheim.server.instance.InstanceStats;
 import be.elevenways.hohenheim.server.instance.VmKind;
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
 import be.elevenways.hohenheim.server.traffic.UsageLevel;
+import be.elevenways.hohenheim.server.traffic.UsageTrouble;
 import be.elevenways.hohenheim.traffic.UsageView;
 import be.elevenways.plumage.chart.ChartPoint;
 import be.elevenways.plumage.chart.ChartSeries;
@@ -88,12 +88,12 @@ final class UsageScreens {
                                      @NonNull BoundEndpoint<?> base, TrafficScreens.@NonNull Asked asked) {
         UsageReads.Read read = invoke(UsageReads.READ_SERVER, viewer, server,
             new UsageReads.ReadInput(asked.window().storageKey(), asked.until(), UsageReads.TOP_APPS));
-        HostReadings.Usage usage = freshUsageOf(server);
+        HostReadings.Usage usage = HostReadings.freshUsageOf(server);
         int cores = usage != null ? usage.cores() : read.cores();
         double base100 = Math.max(1, cores);
         String name = String.valueOf((Object) server.get(HostModel.NAME));
         UsageView.Now now = usage == null ? UsageView.Now.NONE : new UsageView.Now(
-            shareOf(usage.processorCores(), cores), false, usage.usedBytes(), usage.totalBytes(),
+            HostReadings.shareOf(usage.processorCores(), cores), false, usage.usedBytes(), usage.totalBytes(),
             usage.receivedPerSecond(), usage.sentPerSecond());
         Long total = usage != null ? Long.valueOf(usage.totalBytes()) : null;
         Map<String, String> opens = opens(base, asked, read);
@@ -203,25 +203,14 @@ final class UsageScreens {
             null, List.of(), DiskFill.HIGH.fromPercent(), DiskFill.CRITICAL.fromPercent());
     }
 
-    /** @return the server's stored reading while it is one of now (younger than UsageReads.LAST_READ), else null */
-    static HostReadings.@Nullable Usage freshUsageOf(@NonNull Row server) {
-        HostReadings.Usage usage = HostReadings.usageOf(server);
-        return usage != null && usage.measuredAt().isAfter(Now.instant().minus(UsageReads.LAST_READ)) ? usage : null;
-    }
-
     /** @return the running since words of a server read lately, null for one not read lately or never booted-read */
     static @Nullable Microcopy runningSince(@NonNull Row server) {
-        HostReadings.Usage usage = freshUsageOf(server);
+        HostReadings.Usage usage = HostReadings.freshUsageOf(server);
         if (usage == null || usage.upSince() == null) {
             return null;
         }
         return HohenheimMicrocopy.USAGE.of("running_since").withArg("since", usage.upSince())
             .withArg("days", Duration.between(usage.upSince(), Now.instant()).toDays());
-    }
-
-    /** @return cores busy as a whole percent of the server's cores, null without a reading */
-    static @Nullable Long shareOf(@Nullable Double busyCores, int serverCores) {
-        return busyCores == null ? null : Math.round(busyCores / Math.max(1, serverCores) * 100);
     }
 
     private static boolean isRunning(@NonNull Row runtime) {
@@ -456,10 +445,7 @@ final class UsageScreens {
             }
             return disks;
         }
-        Map<String, Microcopy> names = new HashMap<>();
-        for (StorageAreas.Area area : StorageAreas.of(server)) {
-            names.putIfAbsent(area.root(), area.name());
-        }
+        Map<String, Microcopy> names = UsageTrouble.diskNames(server);
         Map<String, Long> added = new HashMap<>();
         for (UsageReads.Disk kept : read.disks()) {
             if (kept.added() != null) {
@@ -467,8 +453,7 @@ final class UsageScreens {
             }
         }
         for (HostReadings.Filesystem filesystem : usage.filesystems()) {
-            Microcopy name = "/".equals(filesystem.mount()) ? HohenheimMicrocopy.USAGE.of("disk_system")
-                : names.getOrDefault(filesystem.mount(), Microcopy.literal(filesystem.mount()));
+            Microcopy name = UsageTrouble.diskName(names, filesystem.mount());
             disks.add(disk(filesystem.mount(), name, filesystem.usedBytes(), filesystem.sizeBytes(),
                 added.get(filesystem.mount())));
         }

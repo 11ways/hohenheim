@@ -278,8 +278,10 @@ class DashboardAttentionJourneyTest extends HohenheimTestBase {
                 .contains("href=\"/admin/domains\"").contains("Addresses");
             assertThat(tile(dashboard, "databases")).as("step 8: the databases")
                 .contains("href=\"/admin/databases\"").contains("Databases");
-            assertThat(tile(dashboard, "servers")).as("step 8: the servers, saying only what takes no new apps")
-                .contains("href=\"/admin/hosts\"").contains(">1<").contains("Servers").contains("1 takes no new apps");
+            assertThat(tile(dashboard, "servers")).as("step 8: the one server, saying only what takes no new apps,"
+                    + " opens that server")
+                .contains("href=\"/admin/hosts/" + local + "/open\"").contains(">1<").contains("Servers")
+                .contains("1 takes no new apps");
             assertThat(dashboard).as("step 8: the Certificates tile is gone")
                 .doesNotContain("data-hh-stat=\"certificates\"").doesNotContain("data-hh-stat=\"hosts\"");
             assertThat(dashboard.indexOf("data-hh-stat=\"apps\""))

@@ -96,7 +96,19 @@ public enum NotificationEvents {
     /** HostStorage raises this ONCE when a ZFS, btrfs or md source answers without a pool, array or filesystem it had. */
     STORAGE_VANISHED("storage_vanished"),
     /** HostStorage raises this ONCE when the disk listing answers without a drive it had. */
-    DRIVE_VANISHED("drive_vanished");
+    DRIVE_VANISHED("drive_vanished"),
+    /** UsageTrouble raises this ONCE when a server has been short of memory for its whole window. */
+    MEMORY_SHORT("memory_short"),
+    /** UsageTrouble raises this when a server it alerted about has memory to spare again. */
+    MEMORY_ROOM("memory_room"),
+    /** UsageTrouble raises this ONCE when a server's processor has been busy for its whole window. */
+    PROCESSOR_BUSY("processor_busy"),
+    /** UsageTrouble raises this when a processor it alerted about is below the line again. */
+    PROCESSOR_CALM("processor_calm"),
+    /** UsageTrouble raises this ONCE when a server's processor reaches its sensor's own limit, again at its critical. */
+    TOO_HOT("too_hot"),
+    /** UsageTrouble raises this when a server it alerted about is below its sensor's limit again. */
+    COOLED("cooled");
 
     /** Every declared event token, in declaration order; DERIVED, never hand-listed. */
     public static final List<String> ALL =

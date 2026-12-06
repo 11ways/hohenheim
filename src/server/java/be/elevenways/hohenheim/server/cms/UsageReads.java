@@ -15,15 +15,15 @@ import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
 import be.elevenways.hohenheim.server.traffic.UsageLevel;
+import be.elevenways.hohenheim.server.traffic.UsageTrouble;
 import be.elevenways.protoblast.common.time.Now;
-import be.elevenways.protoblast.common.util.BlastCollection;
 import be.elevenways.zenit.common.data.DataBuckets;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationFact;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.operation.SubjectType;
-import be.elevenways.zenit.common.orm.OrmConstants;
+import be.elevenways.hohenheim.server.traffic.UsageApps;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.EnumField;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -233,7 +233,7 @@ public final class UsageReads {
             LevelTotals used = kept == null ? null : kept.level(UsageLevel.DISK_USED.storageKey());
             if (used != null) {
                 disks.add(new Disk(disk.getValue(), used, kept.level(UsageLevel.DISK_SIZE.storageKey()),
-                    added(periods.get(disk.getKey()))));
+                    UsageTrouble.added(periods.get(disk.getKey()))));
             }
         }
         disks.sort(Comparator.comparing(Disk::mount));
@@ -277,16 +277,6 @@ public final class UsageReads {
             span.stepBounds(), moved(span, caller), Map.of());
     }
 
-    /** @return what a filesystem's use grew by from its first kept step of the span to its last, null for one step */
-    private static @Nullable Long added(@Nullable NavigableMap<Instant, TrafficTotals> steps) {
-        if (steps == null || steps.size() < 2) {
-            return null;
-        }
-        LevelTotals first = steps.firstEntry().getValue().level(UsageLevel.DISK_USED.storageKey());
-        LevelTotals last = steps.lastEntry().getValue().level(UsageLevel.DISK_USED.storageKey());
-        return first == null || last == null ? null : Math.round(last.average() - first.average());
-    }
-
     /** @return the bytes received and sent per step, its labels in the caller's words */
     private static @NonNull DataBuckets moved(TrafficReader.@NonNull Collected span, @Nullable AccessContext caller) {
         return span.series(TrafficMeasure.BYTES, caller != null ? caller.locales() : null,
@@ -299,11 +289,11 @@ public final class UsageReads {
      */
     private static @NonNull List<AppUse> apps(int serverId, @NonNull TrafficQuery span, @Nullable AccessContext caller,
                                               @NonNull Map<UsageLevel, DataBuckets> steps) {
-        Set<Integer> appIds = appsOn(List.of(serverId)).getOrDefault(serverId, Set.of());
+        Set<Integer> appIds = UsageApps.ownersOn(List.of(serverId)).getOrDefault(serverId, Set.of());
         if (appIds.isEmpty()) {
             return new ArrayList<>();
         }
-        Map<Integer, String> names = namesOf(appIds);
+        Map<Integer, String> names = UsageApps.namesOf(appIds);
         Map<String, String> bySourceName = new HashMap<>();
         for (Integer appId : appIds) {
             bySourceName.put(HohenheimTraffic.appSource(appId), names.getOrDefault(appId, ""));
@@ -329,21 +319,6 @@ public final class UsageReads {
         return apps;
     }
 
-    /**
-     * @return per server, the apps whose workloads run on it: each workload counted under its owner, as the minute
-     *     sampler keeps an app's levels (ApplicationReleases.linkOwnerOf)
-     */
-    private static @NonNull Map<Integer, Set<Integer>> appsOn(@NonNull Collection<Integer> serverIds) {
-        Map<Integer, Set<Integer>> apps = new HashMap<>();
-        for (List<Integer> chunk : BlastCollection.batches(List.copyOf(serverIds), OrmConstants.KEY_CHUNK)) {
-            for (Row instance : Models.get(InstanceModel.class).find().where(InstanceModel.HOST_ID.in(chunk)).all()) {
-                apps.computeIfAbsent(instance.get(InstanceModel.HOST_ID), unused -> new LinkedHashSet<>())
-                    .add(ApplicationReleases.linkOwnerOf(instance));
-            }
-        }
-        return apps;
-    }
-
     private static @NonNull Set<String> sourcesOf(@NonNull Collection<Integer> appIds) {
         Set<String> sources = new LinkedHashSet<>();
         for (Integer appId : appIds) {
@@ -351,18 +326,6 @@ public final class UsageReads {
         }
         return sources;
     }
-
-    /** @return each app's name, a person's words */
-    private static @NonNull Map<Integer, String> namesOf(@NonNull Collection<Integer> appIds) {
-        Map<Integer, String> names = new HashMap<>();
-        for (List<Integer> chunk : BlastCollection.batches(List.copyOf(appIds), OrmConstants.KEY_CHUNK)) {
-            for (Row app : Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(chunk)).all()) {
-                names.put(app.get(InstanceModel.ID), Objects.requireNonNullElse(app.get(InstanceModel.NAME), ""));
-            }
-        }
-        return names;
-    }
-
     /** @return each of the levels the totals hold, in the given order */
     private static @NonNull Map<UsageLevel, LevelTotals> levels(@Nullable TrafficTotals totals,
                                                                 @NonNull List<UsageLevel> order) {
@@ -387,11 +350,8 @@ public final class UsageReads {
         return steps;
     }
 
-    /**
-     * The span the read lines take the apps' last readings from: the sweep's minute and the one before. A server's
-     * stored reading older than this is no reading now: its page shows none rather than an old figure as now.
-     */
-    static final Duration LAST_READ = Duration.ofMinutes(3);
+    /** The span the read lines take the apps' last readings from: a server's reading's span of now. */
+    static final Duration LAST_READ = HostReadings.LAST_READ;
 
     /**
      * What an app used in its last kept minute.
@@ -458,11 +418,11 @@ public final class UsageReads {
         if (usages.isEmpty()) {
             return lines;
         }
-        Map<Integer, Set<Integer>> appsByServer = appsOn(usages.keySet());
+        Map<Integer, Set<Integer>> appsByServer = UsageApps.ownersOn(usages.keySet());
         Set<Integer> appIds = new LinkedHashSet<>();
         appsByServer.values().forEach(appIds::addAll);
         Map<Integer, AppNow> lastMinutes = lastMinute(appIds);
-        Map<Integer, String> names = appIds.isEmpty() ? Map.of() : namesOf(appIds);
+        Map<Integer, String> names = appIds.isEmpty() ? Map.of() : UsageApps.namesOf(appIds);
         for (Map.Entry<Integer, HostReadings.Usage> entry : usages.entrySet()) {
             HostReadings.Usage usage = entry.getValue();
             List<RecordReadLines.Line> said = new ArrayList<>();

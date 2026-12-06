@@ -18,6 +18,7 @@ import be.elevenways.hohenheim.server.runtime.StatsReading;
 import be.elevenways.hohenheim.server.runtime.StatsStreamSupport;
 import be.elevenways.hohenheim.server.traffic.AppCounters;
 import be.elevenways.hohenheim.server.traffic.UsageCounting;
+import be.elevenways.hohenheim.server.traffic.UsageTrouble;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -32,15 +33,15 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
 /**
  * The minute sampler: one reading of every measurable server's own kernel onto its record and into its kept levels
- * ({@link HostReadings}, {@link UsageCounting}), and one reading of every running app: its processor and memory into
- * its kept levels, its memory into {@link MemoryHistory} when it holds a reservation, and its network counters into its
+ * ({@link HostReadings}, {@link UsageCounting}), judged by the four rules of trouble ({@link UsageTrouble}), and one
+ * reading of every running app: its processor and memory into its kept levels, its memory into {@link MemoryHistory}
+ * when it holds a reservation, and its network counters into its
  * traffic totals ({@link AppCounters}), so every running app is read, a reservation or not.
  *
  * AIDEV-NOTE: an app is read through the driver's own stats lane ({@link StatsStreamSupport}), one reading and closed,
@@ -106,12 +107,15 @@ public class ObserveInstanceMemory extends ScheduledTask {
             }
             Reading reading = HostReadings.read(server, HostShell.forHost(server));
             if (reading != null) {
-                Instant at = Now.instant();
                 int serverId = server.get(HostModel.ID);
                 read.add(serverId);
-                HostReadings.record(server, reading.memory(), at);
-                HostReadings.record(server, UsageCounting.observe(serverId, reading, at));
-                hosts.save(server);
+                // Kept, recorded on the row as stored now and judged by the four rules; a move into or out of trouble
+                // alerts. One server that cannot be settled never stops the others' readings.
+                try {
+                    UsageTrouble.settle(serverId, reading, Now.instant());
+                } catch (RuntimeException unsettled) {
+                    Blast.log("HOST READINGS: could not settle", server.get(HostModel.NAME), "-", unsettled);
+                }
             }
         }
         Duration keep = MemoryHealth.Thresholds.current().longest();

@@ -4,10 +4,12 @@ import be.elevenways.hohenheim.model.HostMode;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.DataDirectory;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -42,6 +44,12 @@ public final class HostReadings {
 
     /** The capabilities key the worked-out figures are stored under; its stamp is the facts' own. */
     public static final String USAGE_KEY = "usage";
+
+    /**
+     * The span a stored reading is one of now: the sweep's minute and the one before. An older one is no reading now,
+     * so nothing shows it as now.
+     */
+    public static final Duration LAST_READ = Duration.ofMinutes(3);
 
     /** What starts each part of the read's output, followed by its name. */
     static final String MARK = "@@hh ";
@@ -96,6 +104,11 @@ public final class HostReadings {
 
     /** One filesystem that matters, by where it is mounted. */
     public record Filesystem(@NonNull String mount, long sizeBytes, long usedBytes) {
+
+        /** @return the share of its size in use, 0 for one of no known size */
+        public double shareUsed() {
+            return this.sizeBytes <= 0 ? 0 : (double) this.usedBytes / this.sizeBytes;
+        }
     }
 
     /**
@@ -158,17 +171,31 @@ public final class HostReadings {
      * @param receivedPerSecond bytes its real cards received per second over the minute, null after a first reading
      * @param upSince        when it started, null when not read
      * @param temperature    the processor's temperature, null without a sensor
+     * @param temperatureHighest the limit that sensor itself reports ({@code temp*_max}), null without one
+     * @param temperatureCritical its critical limit ({@code temp*_crit}), null without one
      * @param measuredAt     when it was read
      */
     public record Usage(@Nullable Double processorCores, int cores, @Nullable Double load,
                         @Nullable Double waitingDisk, @Nullable Double waitingMemory, long totalBytes,
                         long usedBytes, long availableBytes, long cacheBytes, long swapTotalBytes, long swapUsedBytes,
                         @Nullable Long receivedPerSecond, @Nullable Long sentPerSecond, @Nullable Instant upSince,
-                        @Nullable Double temperature, @NonNull List<Filesystem> filesystems,
+                        @Nullable Double temperature, @Nullable Double temperatureHighest,
+                        @Nullable Double temperatureCritical, @NonNull List<Filesystem> filesystems,
                         @NonNull Instant measuredAt) {
 
         public Usage {
             filesystems = List.copyOf(filesystems);
+        }
+
+        /** @return the filesystem with the largest share of its size in use, null when none was read */
+        public @Nullable Filesystem fullest() {
+            Filesystem fullest = null;
+            for (Filesystem filesystem : this.filesystems) {
+                if (fullest == null || filesystem.shareUsed() > fullest.shareUsed()) {
+                    fullest = filesystem;
+                }
+            }
+            return fullest;
         }
 
         @NonNull Map<String, Object> toMap() {
@@ -188,6 +215,8 @@ public final class HostReadings {
             put(map, "sent_per_second", this.sentPerSecond);
             put(map, "up_since", this.upSince == null ? null : this.upSince.toString());
             put(map, "temperature", this.temperature);
+            put(map, "temperature_highest", this.temperatureHighest);
+            put(map, "temperature_critical", this.temperatureCritical);
             List<Map<String, Object>> disks = new ArrayList<>();
             for (Filesystem filesystem : this.filesystems) {
                 disks.add(Map.of("mount", filesystem.mount(), "size", filesystem.sizeBytes(),
@@ -217,7 +246,8 @@ public final class HostReadings {
                 decimal(map.get("load")), decimal(map.get("waiting_disk")), decimal(map.get("waiting_memory")),
                 whole(map.get("total")), whole(map.get("used")), whole(map.get("available")),
                 whole(map.get("cache")), whole(map.get("swap_total")), whole(map.get("swap_used")), received, sent,
-                instant(map.get("up_since")), decimal(map.get("temperature")), filesystems, at);
+                instant(map.get("up_since")), decimal(map.get("temperature")),
+                decimal(map.get("temperature_highest")), decimal(map.get("temperature_critical")), filesystems, at);
         }
     }
 
@@ -425,6 +455,17 @@ public final class HostReadings {
     public static @Nullable Usage usageOf(@NonNull Row server) {
         return server.get(HostModel.CAPABILITIES) instanceof Map<?, ?> capabilities
             && capabilities.get(USAGE_KEY) instanceof Map<?, ?> stored ? Usage.fromMap(stored) : null;
+    }
+
+    /** @return the server's stored reading while it is one of now (younger than {@link #LAST_READ}), else null */
+    public static @Nullable Usage freshUsageOf(@NonNull Row server) {
+        Usage usage = usageOf(server);
+        return usage != null && usage.measuredAt().isAfter(Now.instant().minus(LAST_READ)) ? usage : null;
+    }
+
+    /** @return cores busy as a whole percent of the server's cores, null without a reading */
+    public static @Nullable Long shareOf(@Nullable Double busyCores, int serverCores) {
+        return busyCores == null ? null : Math.round(busyCores / Math.max(1, serverCores) * 100);
     }
 
     /** @return the host's stored reading against its stored memory total, null when it was never measured */

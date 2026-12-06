@@ -12,7 +12,9 @@ import be.elevenways.hohenheim.server.host.DiskSpace;
 import be.elevenways.hohenheim.server.host.HostDisk;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostProbe;
+import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.PreflightFinding;
+import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.incus.EchoIncusDaemon;
 import be.elevenways.hohenheim.server.instance.InstancePlacement;
 import be.elevenways.hohenheim.server.task.ReapIncusControllers;
@@ -26,8 +28,10 @@ import be.elevenways.protoblast.common.i18n.wording.Wording;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.ui.BadgeVariant;
+import be.elevenways.zenit.test.support.DatasourceProbe;
 import org.junit.jupiter.api.Test;
 
 import java.net.http.HttpResponse;
@@ -37,6 +41,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -45,8 +50,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * The Hosts list says what each machine takes in the admission's own words, why a waiting one waits
- * (its failed required checks, also named by the list's attention band and the dashboard), the memory it has booked
- * and how many apps and databases it runs.
+ * (its failed required checks, also named by the list's attention band and the dashboard), what it is doing now
+ * (processor, memory in use, its fullest disk, read flat as servers grow) and how many apps and databases it runs.
  *
  * @author Jelle De Loecker
  * @since  0.9.0
@@ -114,21 +119,69 @@ class HostsPageJourneyTest extends HohenheimHttpTestBase {
             assertThat(blind.measured()).as("step 4: no memory fact, no bar").isFalse();
             assertThat(say(blind.text())).as("step 4: and says so").isEqualTo("Not measured yet");
 
-            // 4b. Disk reads the heartbeat's stored reading of the instance-data filesystem: used against its size, and
-            //     a host never measured has no bar, only the words, never an empty 0. 90.6% used is 90% everywhere.
+            // 4b. What each server is doing now, from the minute reading stored on it: its processor, memory in use
+            //     and its fullest filesystem by name, meters turning at the disk's 85 and 95; a server the reading never
+            //     covers shows its heartbeat's disk; without a reading of now each of the three says so, never a bar.
             long gib = 1024L * 1024 * 1024;
             long used = 906 * gib / 10;
             Row measuredDisk = server(admitted);
             HostDisk.record(measuredDisk, new DiskSpace(100 * gib, 100 * gib - used), Now.instant());
             Models.get(HostModel.class).save(measuredDisk);
-            UsageCell disk = HostParts.diskCellOf(server(admitted));
-            assertThat(disk.measured()).as("step 4b: a fresh reading draws a bar").isTrue();
-            assertThat(disk.percent()).as("step 4b: 90.6 of 100 GiB used, rounded down").isEqualTo(90);
+            UsageCell disk = Objects.requireNonNull(HostParts.fullestDiskCellOf(server(admitted), Map.of()));
+            assertThat(List.of(disk.measured(), disk.percent(), disk.warningAt(), disk.dangerAt()))
+                .as("step 4b: the heartbeat's 90.6 of 100 GiB, rounded down, retinting at 85 and 95")
+                .containsExactly(true, 90, 85, 95);
             assertThat(say(disk.text())).as("step 4b: in words")
-                .isEqualTo(size(used) + " of " + size(100 * gib) + " used");
-            UsageCell noDisk = HostParts.diskCellOf(server(waiting));
-            assertThat(noDisk.measured()).as("step 4b: never measured, no bar").isFalse();
-            assertThat(say(noDisk.text())).as("step 4b: and says so").isEqualTo("Not measured yet");
+                .isEqualTo("Disk, " + size(used) + " of " + size(100 * gib));
+            Row reading = server(cordoned);
+            HostReadings.record(reading, new HostReadings.Usage(0.92, 4, null, null, null, 16 * gib, 8 * gib, 8 * gib,
+                0, 0, 0, null, null, null, null, null, null, List.of(new HostReadings.Filesystem("/", 100 * gib,
+                    30 * gib), new HostReadings.Filesystem("/srv/data", 200 * gib, 180 * gib)), Now.instant()));
+            Models.get(HostModel.class).save(reading);
+            UsageCell processor = HostParts.processorCellOf(server(cordoned));
+            assertThat(List.of(processor.measured(), processor.percent())).as("step 4b: 0.92 of 4 cores busy")
+                .containsExactly(true, 23);
+            assertThat(say(processor.text())).as("step 4b: in words").isEqualTo("23% of 4 cores");
+            UsageCell memory = Objects.requireNonNull(HostParts.memoryInUseCellOf(server(cordoned)));
+            assertThat(List.of(memory.percent(), say(memory.text()))).as("step 4b: memory in use of its total")
+                .containsExactly(50, size(8 * gib) + " of " + size(16 * gib));
+            UsageCell fullest = Objects.requireNonNull(HostParts.fullestDiskCellOf(server(cordoned), Map.of()));
+            assertThat(List.of(fullest.percent(), say(fullest.text()))).as("step 4b: the fullest named by mount")
+                .containsExactly(90, "/srv/data, " + size(180 * gib) + " of " + size(200 * gib));
+            Row unread = server(waiting);
+            assertThat(List.of(HostParts.processorCellOf(unread), HostParts.memoryInUseCellOf(unread),
+                    HostParts.fullestDiskCellOf(unread, Map.of())))
+                .as("step 4b: no reading, in words in all three, and no bar")
+                .allSatisfy(cell -> assertThat(List.of(cell.measured(), say(cell.text())))
+                    .containsExactly(false, "No reading"));
+            // The three cells read flat as servers grow: the storage areas naming the disks in one read for the list.
+            DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Models.get(HostModel.class)
+                .getResolvedDatasource());
+            List<DatasourceProbe.Statements> reads = new ArrayList<>();
+            for (int round = 0; round < 2; round++) {
+                for (int more = 0; round == 1 && more < 3; more++) {
+                    int added = HostFixtures.admittedIncusHost(PREFIX + "more-" + more);
+                    cleanup.add(() -> deleteHost(added));
+                    Row copy = server(added);
+                    HostReadings.record(copy, Objects.requireNonNull(HostReadings.usageOf(server(cordoned))));
+                    Models.get(HostModel.class).save(copy);
+                }
+                List<Row> listed = Models.get(HostModel.class).find().all();
+                Runnable cells = () -> {
+                    Map<Integer, List<StorageAreas.Area>> areas = StorageAreas.ofAll();
+                    for (Row each : listed) {
+                        HostParts.processorCellOf(each);
+                        HostParts.memoryInUseCellOf(each);
+                        HostParts.fullestDiskCellOf(each, areas);
+                    }
+                };
+                cells.run();
+                try (DatasourceProbe.Armed ignored = probe.measuringOnlyThisThread()) {
+                    reads.add(probe.statementsOf(cells));
+                }
+            }
+            reads.get(0).requireFlat(reads.get(1), "step 4b: THE ASSERTION, the list's figures read flat as servers"
+                + " grow");
             String hostPage = adminGet("/admin/" + HohenheimSlugs.HOSTS + "/" + admitted + "/page/overview").body();
             assertThat(texts(hostPage, "<pl-usage-bar[^>]*value=\"([0-9]+)\""))
                 .as("step 4b: the host page's Disks card reads the list's own percentage, its one bar")
@@ -159,7 +212,9 @@ class HostsPageJourneyTest extends HohenheimHttpTestBase {
                 .as("step 5: never a check's code").doesNotContain("failed: nftables")
                 .as("step 5: what each host runs").contains("1 app, 0 databases").contains("Nothing yet")
                 .as("step 5: the attention band above the list").contains(PREFIX + "waiting cannot run apps yet")
-                .as("step 5: the memory and disk bars").contains("hh-usage").contains("Disk");
+                .as("step 5: the figures' columns and bars").contains("Processor", "Fullest disk", "hh-usage")
+                .as("step 5: what each server is doing in words").contains("23% of 4 cores", "No reading",
+                    "/srv/data, " + size(180 * 1024L * 1024 * 1024) + " of " + size(200 * 1024L * 1024 * 1024));
 
             // 6. A host the last probe could not reach says why in words, and when it last answered; the host page
             //    names its checks and their verdicts in words too.

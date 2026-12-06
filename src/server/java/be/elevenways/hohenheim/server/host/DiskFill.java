@@ -31,6 +31,9 @@ public enum DiskFill implements HostAlerts.Judged {
     /** From this fraction it is critical. */
     static final double CRITICAL_FRACTION = 0.95;
 
+    /** How far under its line a fill it was judged in must fall to leave it: 80% leaves high, 90% leaves critical. */
+    static final double LEAVE_MARGIN = 0.05;
+
     /** @return the fill of {@code usedBytes} out of {@code totalBytes}; a disk of no known size is roomy */
     public static @NonNull DiskFill of(long usedBytes, long totalBytes) {
         if (!sized(totalBytes)) {
@@ -38,6 +41,34 @@ public enum DiskFill implements HostAlerts.Judged {
         }
         double fraction = (double) usedBytes / totalBytes;
         return fraction >= CRITICAL_FRACTION ? CRITICAL : fraction >= HIGH_FRACTION ? HIGH : ROOMY;
+    }
+
+    /**
+     * @return {@link #of(long, long)} judged against the fill it was in: a fuller one is kept until the fill falls
+     *         {@link #LEAVE_MARGIN} under that fill's line
+     */
+    public static @NonNull DiskFill of(long usedBytes, long totalBytes, @Nullable DiskFill was) {
+        DiskFill now = of(usedBytes, totalBytes);
+        if (was == null || was.ordinal() <= now.ordinal()) {
+            return now;
+        }
+        double fraction = (double) usedBytes / totalBytes;
+        for (int level = was.ordinal(); level > now.ordinal(); level--) {
+            DiskFill held = values()[level];
+            if (fraction >= held.fraction() - LEAVE_MARGIN) {
+                return held;
+            }
+        }
+        return now;
+    }
+
+    /** @return the fraction in use this fill starts at */
+    private double fraction() {
+        return switch (this) {
+            case ROOMY -> 0;
+            case HIGH -> HIGH_FRACTION;
+            case CRITICAL -> CRITICAL_FRACTION;
+        };
     }
 
     /** @return the whole percentage a disk's meter draws (UsageData's one share); a disk of no known size draws empty */
@@ -83,10 +114,6 @@ public enum DiskFill implements HostAlerts.Judged {
 
     /** @return the whole percentage in use this fill starts at, the meter's tone change: 0, 85 or 95 */
     public int fromPercent() {
-        return switch (this) {
-            case ROOMY -> 0;
-            case HIGH -> (int) Math.round(HIGH_FRACTION * 100);
-            case CRITICAL -> (int) Math.round(CRITICAL_FRACTION * 100);
-        };
+        return (int) Math.round(this.fraction() * 100);
     }
 }

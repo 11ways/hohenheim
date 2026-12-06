@@ -23,6 +23,7 @@ import be.elevenways.hohenheim.server.task.BackupControlPlane;
 import be.elevenways.hohenheim.server.task.VerifyWorkloadIsolation;
 import be.elevenways.hohenheim.server.traffic.AppDestinations;
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
+import be.elevenways.hohenheim.server.traffic.UsageTrouble;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.typed.CoreTypes;
@@ -269,6 +270,8 @@ public final class AttentionCollector {
             HostAttention.networksRunningOut(items);
             HostAttention.stuckReleasingPorts(items, Now.instant().minus(HostAttention.RELEASING_STUCK_AFTER));
             MemoryAttention.hostsShortOfMemory(items);
+            HostAttention.usageTrouble(items, UsageTrouble.Rule.PROCESSOR);
+            HostAttention.usageTrouble(items, UsageTrouble.Rule.TEMPERATURE);
         }
         HostAttention.disksFillingUp(items, HohenheimRoles.hostWorkloadsEnabled());
         HostAttention.storageInTrouble(items);

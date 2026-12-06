@@ -394,6 +394,22 @@ public final class HostFixtures {
     /** @return a minute's output as the reading's script prints it on a 4-core machine with ZFS (HostReadings.parse) */
     public static String minuteOutput(long user, long system, long idle, long iowait, long availableKb, long received,
                                       long sent, String uptime) {
+        return minuteOutput(user, system, idle, iowait, availableKb, 512000, 3000000000L, received, sent, uptime,
+            "k10temp 45250 - -\nnvme 38850 84850 89850\n",
+            "100000000000 40000000000 /\n200000000000 50000000000 /srv/my data\n"
+                + "200000000000 50000000000 /srv/my data\n");
+    }
+
+    /**
+     * One minute's output of the kernel reading of a 4-core machine with 16384000 kB of memory and 1024000 kB of swap.
+     *
+     * @param arcBytes the ZFS cache's size; its least is 1000000000, so above that it counts as cache
+     * @param sensors  the temp section's lines: chip, then milli-degrees now, at its limit and critical, or -
+     * @param disks    the disk section's lines: bytes, bytes used, mount
+     */
+    public static String minuteOutput(long user, long system, long idle, long iowait, long availableKb,
+                                      long swapFreeKb, long arcBytes, long received, long sent, String uptime,
+                                      String sensors, String disks) {
         String cpu = "cpu  " + user + " 0 " + system + " " + idle + " " + iowait + " 0 0 0 0 0\n";
         return "@@hh stat\n" + cpu + "cpu0 1 0 1 1 0 0 0 0 0 0\ncpu1 1 0 1 1 0 0 0 0 0 0\n"
             + "cpu2 1 0 1 1 0 0 0 0 0 0\ncpu3 1 0 1 1 0 0 0 0 0 0\n"
@@ -403,14 +419,14 @@ public final class HostFixtures {
             + "@@hh pressure_memory\nsome avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
             + "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
             + "@@hh meminfo\nMemTotal:       16384000 kB\nMemFree:         2048000 kB\n"
-            + "MemAvailable:    " + availableKb + " kB\nSwapTotal:       1024000 kB\nSwapFree:         512000 kB\n"
-            + "@@hh arc\nsize                            4    3000000000\n"
+            + "MemAvailable:    " + availableKb + " kB\nSwapTotal:       1024000 kB\nSwapFree:         " + swapFreeKb
+            + " kB\n"
+            + "@@hh arc\nsize                            4    " + arcBytes + "\n"
             + "c_min                           4    1000000000\n"
             + "@@hh net\nenp1s0 " + received + " " + sent + "\n"
             + "@@hh uptime\n" + uptime + " 300000.00\n"
-            + "@@hh temp\nk10temp 45250 - -\nnvme 38850 84850 89850\n"
-            + "@@hh disk\n   1B-blocks        Used Mounted on\n100000000000 40000000000 /\n"
-            + "200000000000 50000000000 /srv/my data\n200000000000 50000000000 /srv/my data\n"
+            + "@@hh temp\n" + sensors
+            + "@@hh disk\n   1B-blocks        Used Mounted on\n" + disks
             + "@@hh end\n";
     }
 }

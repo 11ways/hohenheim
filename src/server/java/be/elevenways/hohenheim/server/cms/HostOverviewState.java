@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
+import be.elevenways.hohenheim.AttentionSeverity;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HostTrustLane;
@@ -42,11 +43,13 @@ import be.elevenways.hohenheim.server.incus.IncusEndpoint;
 import be.elevenways.hohenheim.server.incus.IncusKernelIsolation;
 import be.elevenways.hohenheim.server.incus.IncusTrust;
 import be.elevenways.hohenheim.server.instance.InstanceCapacity;
+import be.elevenways.hohenheim.server.traffic.UsageTrouble;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.MessageResolver;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.Reader;
 import be.elevenways.protoblast.common.i18n.wording.Wording;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.value.Percent;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.render.table.EnumBadgeState;
@@ -198,6 +201,17 @@ public final class HostOverviewState {
                 HohenheimMicrocopy.SERVER_OVERVIEW.of("volume_backend_no_snapshot_title").resolve(locales, resolver),
                 HohenheimMicrocopy.SERVER_OVERVIEW.of("volume_backend_no_snapshot_body").resolve(locales, resolver))));
         }
+        // The four rules of trouble its last minute reading was judged by (UsageTrouble), in the words its attention
+        // line and alert use.
+        Instant judgedAt = Now.instant();
+        List<UsageTrouble.Finding> findings = UsageTrouble.of(server);
+        Map<String, Microcopy> diskNames = UsageTrouble.diskNamesFor(server, findings);
+        for (UsageTrouble.Finding finding : findings) {
+            trouble.add(alert(finding.severity() == AttentionSeverity.ERROR ? AlertVariant.DESTRUCTIVE
+                : AlertVariant.WARNING, NoticeData.of(
+                UsageTrouble.title(finding, server, diskNames, judgedAt).resolve(locales, resolver),
+                UsageTrouble.detail(finding, judgedAt).resolve(locales, resolver))));
+        }
 
         PostureAcknowledgementView acknowledgement = acknowledgementViewOf(server);
         if (acknowledgement.needed()) {
@@ -228,7 +242,7 @@ public final class HostOverviewState {
         // What runs on it, what each uses now beside what it reserved, and what they reserved together beside the
         // heading: the reserved bar of before, said once (board FO158 screen 1).
         HostCapacityView capacity = capacityOf(server, serverId);
-        HostReadings.Usage usage = UsageScreens.freshUsageOf(server);
+        HostReadings.Usage usage = HostReadings.freshUsageOf(server);
         List<WorkloadView> workloads = workloadsOf(panelSlug, serverId, usage != null ? usage.cores() : 0);
         bands.add(band(new WidgetTree(List.of(new WidgetInstance(HohenheimWidgets.HOST_WORKLOADS.id(), Map.of())
             .withData(new HostAppsView(reservedLine(capacity, workloads, locales, resolver), workloads))))));
@@ -690,7 +704,7 @@ public final class HostOverviewState {
 
     /** @return an app's processor in its last kept minute as a share of the server's cores, null without one */
     private static @Nullable Microcopy processorOf(UsageReads.@Nullable AppNow last, int cores) {
-        Long share = cores > 0 && last != null ? UsageScreens.shareOf(last.cores(), cores) : null;
+        Long share = cores > 0 && last != null ? HostReadings.shareOf(last.cores(), cores) : null;
         return share == null ? null : HohenheimMicrocopy.USAGE.of("percent").withArg("share", Percent.of(share));
     }
 

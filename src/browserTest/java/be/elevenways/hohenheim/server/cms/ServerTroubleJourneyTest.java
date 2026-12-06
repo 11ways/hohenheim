@@ -1,0 +1,387 @@
+package be.elevenways.hohenheim.server.cms;
+
+import be.elevenways.hohenheim.AttentionItem;
+import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.app.DashboardStat;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.NotificationChannelModel;
+import be.elevenways.hohenheim.server.host.HostProbe;
+import be.elevenways.hohenheim.server.host.HostReadings;
+import be.elevenways.hohenheim.server.traffic.UsageCounting;
+import be.elevenways.hohenheim.server.traffic.UsageTrouble;
+import be.elevenways.hohenheim.test.HardDeletes;
+import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
+import be.elevenways.hohenheim.test.McpCalls;
+import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.hohenheim.test.TrafficFixtures;
+import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.protoblast.common.i18n.LocaleChain;
+import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.cms.common.panel.Panel;
+import be.elevenways.zenit.cms.common.panel.PanelRegistry;
+import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.delivery.DeliveryChannel;
+import be.elevenways.zenit.delivery.envelope.MailEnvelope;
+import be.elevenways.zenit.delivery.server.transport.DsnOrigin;
+import be.elevenways.zenit.delivery.server.transport.OutgoingMessage;
+import be.elevenways.zenit.delivery.server.transport.TransportTypes;
+import be.elevenways.zenit.delivery.test.support.FakeTransport;
+import be.elevenways.zenit.notifications.server.NotificationDispatcher;
+import be.elevenways.zenit.notifications.server.Notifications;
+import org.junit.jupiter.api.Test;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import static be.elevenways.hohenheim.test.FixtureRows.application;
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * A server read once a minute through the four rules of trouble (board FO158, section D): its processor busy for half
+ * an hour, its memory short for a quarter, its processor too hot at its sensor's own limits and its system disk nearly
+ * full, each entering with one mail naming what it holds, staying without a second while it is over its leaving line,
+ * and leaving with one more; a gap in the readings, or a reading without its disks, moves no latch. The dashboard's
+ * attention lines and its Servers tile say the same while it lasts.
+ *
+ * AIDEV-NOTE: the minutes are stamped two days ahead, an hour boundary at minute 60: the stores' periods only move
+ * forward, so readings in the future are never folded into a period the stores' own ticks opened meanwhile.
+ *
+ * @author Jelle De Loecker
+ * @since  0.1.0
+ */
+class ServerTroubleJourneyTest extends HohenheimHttpTestBase {
+
+    private static final long GIB = 1024L * 1024 * 1024;
+
+    private static final String ADDRESS = "ops@server-trouble.example.test";
+
+    private static final String CALM_SENSOR = "k10temp 50000 85000 95000\n";
+
+    private static final long ROOMY_KB = 8_192_000;
+
+    /** 800 MB available of 15.6 GB: 5%. */
+    private static final long SHORT_KB = 819_200;
+
+    /** 12% available: over the 10% line, under the 15% it leaves at. */
+    private static final long NEAR_KB = 1_966_080;
+
+    /** A 1000 TB store, 90% full, growing by 1 GB an hour from minute 60: full past any date worth saying. */
+    private static final long BIG = 1_000L * 1024 * GIB;
+
+    @Test
+    void eachRuleEntersOnceStaysQuietAndLeavesOnce() throws Exception {
+        String tag = McpCalls.letters();
+        Deque<Runnable> cleanUp = new ArrayDeque<>();
+        FakeTransport.install();
+        FakeTransport.reset();
+        Notifications.install(new NotificationDispatcher(Map.of(DeliveryChannel.MAIL,
+            List.of(TransportTypes.create("fake://ok", DsnOrigin.OPERATOR))), 1, true));
+        cleanUp.push(() -> {
+            Notifications.install(null);
+            FakeTransport.reset();
+        });
+        try {
+            TrafficFixtures.countUnder(cleanUp, "trouble-" + tag);
+            Row channel = Models.get(NotificationChannelModel.class).createEmptyRow();
+            channel.set(NotificationChannelModel.NAME, "trouble-" + tag);
+            channel.set(NotificationChannelModel.KIND, NotificationChannelModel.KIND_MAIL);
+            channel.set(NotificationChannelModel.ADDRESS, ADDRESS);
+            channel.set(NotificationChannelModel.LOCALE, "en");
+            Models.get(NotificationChannelModel.class).save(channel);
+            cleanUp.push(() -> HardDeletes.row(Models.get(NotificationChannelModel.class), channel));
+            String name = "trouble-" + tag;
+            int server = HostFixtures.admittedDockerHost(name, 16_384);
+            cleanUp.push(() -> HostFixtures.remove(server));
+            cleanUp.push(() -> UsageCounting.retain(Set.of(), Set.of()));
+            // An ssh server without its target: the minute sampler of this test server never reads it itself.
+            Row row = Models.get(HostModel.class).findById(server);
+            row.set(HostModel.MODE, HostModel.MODE_SSH);
+            Models.get(HostModel.class).save(row);
+            int build = onServer(application(cleanUp, "trouble-build-" + tag), server);
+            int photos = onServer(application(cleanUp, "trouble-photos-" + tag), server);
+            String open = " -> /admin/" + HohenheimSlugs.HOSTS + "/" + server + "/open";
+            Readings minutes = new Readings(server, build, photos,
+                Now.instant().truncatedTo(ChronoUnit.HOURS).plus(Duration.ofDays(2)));
+            int[] tileBefore = tile();
+
+            // 0. Photos held 1 GB a day before the journey's hour; the first reading is only the counters' baseline,
+            //    but a disk is judged at once: the big store at 90% mails, with no growth known yet.
+            UsageCounting.AppSweep dayAgo = new UsageCounting.AppSweep();
+            dayAgo.workload(photos, null, GIB);
+            dayAgo.count(minutes.at(0).minus(Duration.ofDays(1)));
+            minutes.read(0, 100, ROOMY_KB, CALM_SENSOR, 40);
+            assertThat(mails()).as("step 0: one mail, the big store entering").singleElement().asString()
+                .startsWith(ADDRESS + " | /srv/big of " + name + " is 90% full | ").doesNotContain("grew");
+            assertThat(tile()[1] - tileBefore[1]).as("step 0: the tile counts it nearly full").isEqualTo(1);
+
+            // 1. The processor above 90% from minute 1, and from minute 17 only 5% of memory available: neither says
+            //    anything before its window is whole (30 and 15 minutes), the first reading has no processor at all.
+            for (int k = 1; k <= 29; k++) {
+                minutes.read(k, 950, k >= 17 ? SHORT_KB : ROOMY_KB, CALM_SENSOR, 40);
+            }
+            assertThat(mails()).as("step 1: busy and short, neither yet for its whole window").isEmpty();
+            assertThat(UsageTrouble.of(server(server), UsageTrouble.Rule.PROCESSOR)).as("step 1: none stored").isEmpty();
+
+            // 2. The 30th busy minute fills its window: one mail naming the app using the most in the minute before,
+            //    the attention line and the tile's busy count. Memory is short for 14 of its 15 minutes: nothing.
+            minutes.read(30, 950, SHORT_KB, CALM_SENSOR, 40);
+            assertThat(mails()).as("step 2: one mail, entering").containsExactly(ADDRESS
+                + " | The processor of " + name + " has been above 90% for 30m | trouble-build-" + tag
+                + " uses most of it: 71% of its 4 cores.");
+            assertThat(lines(UsageTrouble.Rule.PROCESSOR, server)).as("step 2: its attention line")
+                .singleElement().satisfies(line -> assertThat(line)
+                    .startsWith("warning The processor of " + name + " has been above 90% for ")
+                    .endsWith(" | trouble-build-" + tag + " uses most of it: 71% of its 4 cores." + open));
+            assertThat(tile()[0] - tileBefore[0]).as("step 2: the tile counts it busy").isEqualTo(1);
+
+            // 3. Memory's window is whole at minute 31: one mail naming the app holding the most and how much more
+            //    than a day ago; the processor staying busy adds none.
+            minutes.read(31, 950, SHORT_KB, CALM_SENSOR, 40);
+            assertThat(mails()).as("step 3: one mail, memory entering, none for the busy processor")
+                .containsExactly(ADDRESS + " | " + name + " is short of memory | Less than 10% has been free for"
+                    + " 15m: 800 MB of 15.6 GB now. trouble-photos-" + tag + " holds the most, 5 GB: 4 GB more"
+                    + " than yesterday at this hour.");
+            assertThat(lines(UsageTrouble.Rule.MEMORY, server)).as("step 3: its attention line").singleElement()
+                .satisfies(line -> assertThat(line).startsWith("warning " + name + " is short of memory | Less than"
+                    + " 10% has been free for ").endsWith(": 800 MB of 15.6 GB now. trouble-photos-" + tag
+                    + " holds the most, 5 GB: 4 GB more than yesterday at this hour." + open));
+
+            // 4. Between a line and its leaving line both stay without a word: the processor at 85% (it leaves under
+            //    80%), 12% of memory free (it leaves at 15%). Then each leaves with one mail.
+            minutes.read(32, 850, NEAR_KB, CALM_SENSOR, 40);
+            assertThat(mails()).as("step 4: hovering under a line is quiet").isEmpty();
+            assertThat(lines(UsageTrouble.Rule.PROCESSOR, server)).as("step 4: still said").hasSize(1);
+            minutes.read(33, 100, NEAR_KB, CALM_SENSOR, 40);
+            assertThat(subjects()).as("step 4: one mail, the processor leaving")
+                .containsExactly("The processor of " + name + " is below 80% again");
+            assertThat(lines(UsageTrouble.Rule.PROCESSOR, server)).as("step 4: its line is gone").isEmpty();
+            assertThat(tile()[0] - tileBefore[0]).as("step 4: and the tile's count").isZero();
+            minutes.read(34, 100, ROOMY_KB, CALM_SENSOR, 40);
+            assertThat(subjects()).as("step 4: one mail, memory leaving")
+                .containsExactly(name + " has memory to spare again");
+            for (int k = 35; k <= 39; k++) {
+                minutes.read(k, 100, ROOMY_KB, CALM_SENSOR, 40);
+            }
+
+            // 5. At its sensor's own limit from minute 40: a warning after 10 minutes, an error at once at its
+            //    critical limit, one mail each. Then two minutes unread: still hot after the gap is undecided, no
+            //    mail and no line, until it is 5 degrees under its limit: one mail, cooled.
+            for (int k = 40; k <= 48; k++) {
+                minutes.read(k, 100, ROOMY_KB, "k10temp 86000 85000 95000\n", 40);
+            }
+            assertThat(mails()).as("step 5: hot, not yet for its window").isEmpty();
+            minutes.read(49, 100, ROOMY_KB, "k10temp 86000 85000 95000\n", 40);
+            assertThat(mails()).as("step 5: one mail, entering").containsExactly(ADDRESS + " | " + name
+                + " is too hot | Its processor has been at or above its own limit of 85 degrees for 10m: 86 degrees"
+                + " now.");
+            minutes.read(50, 100, ROOMY_KB, "k10temp 86000 85000 95000\n", 40);
+            assertThat(mails()).as("step 5: staying is quiet").isEmpty();
+            minutes.read(51, 100, ROOMY_KB, "k10temp 96000 85000 95000\n", 40);
+            assertThat(mails()).as("step 5: its critical limit, one more mail").containsExactly(ADDRESS + " | "
+                + name + " is too hot | Its processor is at 96 degrees, past its critical limit of 95 degrees. It may"
+                + " switch itself off.");
+            assertThat(lines(UsageTrouble.Rule.TEMPERATURE, server)).as("step 5: an error line").singleElement()
+                .satisfies(line -> assertThat(line).startsWith("error " + name + " is too hot | "));
+            for (int k = 54; k <= 57; k++) {
+                minutes.read(k, 100, ROOMY_KB, "k10temp 92000 85000 95000\n", 40);
+            }
+            assertThat(mails()).as("step 5: after the gap, still hot: neither leaving nor entering").isEmpty();
+            assertThat(lines(UsageTrouble.Rule.TEMPERATURE, server)).as("step 5: undecided, no line").isEmpty();
+            minutes.read(58, 100, ROOMY_KB, "k10temp 79000 85000 95000\n", 40);
+            assertThat(subjects()).as("step 5: one mail, leaving").containsExactly(name + " has cooled down again");
+            minutes.read(59, 100, ROOMY_KB, CALM_SENSOR, 40);
+
+            // 6. The system disk at 88% from minute 60, an hour after it was kept at 40%: one mail saying what the week
+            //    added and when it is full at that pace. The big store grew 1 GB: too slow for a date.
+            minutes.read(60, 100, ROOMY_KB, CALM_SENSOR, 88);
+            assertThat(mails()).as("step 6: one mail, entering").singleElement().asString()
+                .startsWith(ADDRESS + " | The system disk of " + name + " is 88% full | 12 GB of 100 GB is left. It"
+                    + " grew by 48 GB this week: at that pace it is full on ");
+            assertThat(disk(server, "/")).as("step 6: full in 15 minutes")
+                .satisfies(finding -> assertThat(finding.figures().get("full"))
+                    .isEqualTo(minutes.at(60).plusSeconds(900).toString()));
+            assertThat(disk(server, "/srv/big")).as("step 6: the big store grew, past any date")
+                .satisfies(finding -> {
+                    assertThat(((Number) finding.figures().get("added")).longValue()).isEqualTo(GIB);
+                    assertThat(finding.figures()).doesNotContainKey("full");
+                });
+
+            // 7. A reading without its disks (df timed out) keeps every disk as it was: no mail, the line stays;
+            //    then a minute unread: still 88% after it, quiet, its start the reading after the gap.
+            minutes.readWithoutDisks(61);
+            assertThat(mails()).as("step 7: no disks read, nothing moves").isEmpty();
+            assertThat(lines(UsageTrouble.Rule.DISK, server)).as("step 7: the system disk is still said")
+                .anySatisfy(line -> assertThat(line).startsWith("warning The system disk of " + name + " is 88%"));
+            minutes.read(62, 100, ROOMY_KB, CALM_SENSOR, 88);
+            minutes.read(64, 100, ROOMY_KB, CALM_SENSOR, 88);
+            assertThat(mails()).as("step 7: staying is quiet, across the gap too").isEmpty();
+            assertThat(disk(server, "/").since()).as("step 7: the gap started it again").isEqualTo(minutes.at(64));
+
+            // 8. 96% is critical, one more mail; 92% and 82% stay over its leaving lines (90%, 80%) quietly; roomy
+            //    again, one more.
+            minutes.read(65, 100, ROOMY_KB, CALM_SENSOR, 96);
+            assertThat(mails()).as("step 8: critical, one more mail").singleElement().asString()
+                .startsWith(ADDRESS + " | The system disk of " + name + " is 96% full | 4 GB of 100 GB is left.");
+            minutes.read(66, 100, ROOMY_KB, CALM_SENSOR, 92);
+            assertThat(lines(UsageTrouble.Rule.DISK, server)).as("step 8: still an error at 92%")
+                .anySatisfy(line -> assertThat(line).startsWith("error The system disk of " + name + " is 92% full"));
+            minutes.read(67, 100, ROOMY_KB, CALM_SENSOR, 82);
+            assertThat(mails()).as("step 8: easing within its lines is quiet").isEmpty();
+            minutes.read(68, 100, ROOMY_KB, CALM_SENSOR, 40);
+            assertThat(subjects()).as("step 8: one mail, leaving")
+                .containsExactly("The system disk of " + name + " has room again: 40% full");
+            assertThat(UsageTrouble.of(server(server))).as("step 8: only the big store is still stored")
+                .singleElement().satisfies(finding -> assertThat(finding.mount()).isEqualTo("/srv/big"));
+
+            // 9. A server whose last probe failed counts as not answering on the tile.
+            Row failed = server(server);
+            failed.set(HostModel.LAST_ERROR_KIND, HostProbe.FailureKind.DOCKER_ABSENT.token);
+            Models.get(HostModel.class).save(failed);
+            assertThat(tile()[2] - tileBefore[2]).as("step 9: the tile counts it").isEqualTo(1);
+        } finally {
+            while (!cleanUp.isEmpty()) cleanUp.pop().run();
+        }
+    }
+
+    /** @return the server's stored finding of one filesystem */
+    private static UsageTrouble.Finding disk(int server, String mount) {
+        return UsageTrouble.of(server(server), UsageTrouble.Rule.DISK).stream()
+            .filter(finding -> finding.mount().equals(mount)).findFirst().orElseThrow();
+    }
+
+    /** The journey's server read once a minute, its processor counters running on, its apps swept after it. */
+    private static final class Readings {
+
+        private final int server;
+        private final int build;
+        private final int photos;
+        private final Instant base;
+        private long busy = 1_000;
+        private long idle = 8_000;
+
+        Readings(int server, int build, int photos, Instant base) {
+            this.server = server;
+            this.build = build;
+            this.photos = photos;
+            this.base = base;
+        }
+
+        Instant at(int minute) {
+            return this.base.plus(Duration.ofMinutes(minute)).plusSeconds(10);
+        }
+
+        /**
+         * Reads minute {@code k} as the sampler does: the server judged, then its apps swept.
+         *
+         * @param busyPerMil the processor's busy ticks of 1000
+         * @param rootGib    the system disk's GB used of 100
+         */
+        void read(int k, int busyPerMil, long availableKb, String sensors, long rootGib) {
+            long big = BIG / 10 * 9 + (k >= 60 ? GIB : 0);
+            this.read(k, busyPerMil, availableKb, sensors,
+                100 * GIB + " " + rootGib * GIB + " /\n" + BIG + " " + big + " /srv/big\n");
+        }
+
+        /** Reads minute {@code k}, calm, without its disks part. */
+        void readWithoutDisks(int k) {
+            this.read(k, 100, ROOMY_KB, CALM_SENSOR, "");
+        }
+
+        private void read(int k, int busyPerMil, long availableKb, String sensors, String disks) {
+            this.busy += busyPerMil;
+            this.idle += 1_000 - busyPerMil;
+            Instant at = this.at(k);
+            HostReadings.Reading reading = Objects.requireNonNull(HostReadings.parse(HostFixtures.minuteOutput(
+                this.busy, 0, this.idle, 0, availableKb, 1_024_000, 1_000_000_000L, 0, 0, "86400.55", sensors,
+                disks)));
+            UsageTrouble.settle(this.server, reading, at);
+            UsageCounting.AppSweep sweep = new UsageCounting.AppSweep();
+            sweep.workload(this.build, busyPerMil >= 900 ? 2.84 : 0.2, GIB);
+            sweep.workload(this.photos, 0.1, 5 * GIB);
+            sweep.count(at);
+        }
+    }
+
+    private static Row server(int id) {
+        return Models.get(HostModel.class).findById(id);
+    }
+
+    private static int onServer(int app, int server) {
+        Row row = Models.get(InstanceModel.class).findById(app);
+        row.set(InstanceModel.HOST_ID, server);
+        Models.get(InstanceModel.class).save(row);
+        return app;
+    }
+
+    /** @return the mails sent since the last call, as "address | subject | text" */
+    private static List<String> mails() {
+        List<String> mails = new ArrayList<>();
+        for (OutgoingMessage sent : FakeTransport.sent()) {
+            MailEnvelope mail = sent.messageAs(MailEnvelope.class);
+            String text = mail.getTextBody() == null ? "" : mail.getTextBody().strip();
+            mails.add(sent.route() + " | " + mail.getSubject() + (text.isEmpty() ? "" : " | " + text));
+        }
+        FakeTransport.reset();
+        return mails;
+    }
+
+    /** @return the subjects of the mails sent since the last call */
+    private static List<String> subjects() {
+        List<String> subjects = new ArrayList<>();
+        for (OutgoingMessage sent : FakeTransport.sent()) {
+            subjects.add(sent.messageAs(MailEnvelope.class).getSubject());
+        }
+        FakeTransport.reset();
+        return subjects;
+    }
+
+    /** @return the dashboard's attention lines of one rule about the server, as "severity title | detail -> target" */
+    private static List<String> lines(UsageTrouble.Rule rule, int server) {
+        List<AttentionItem> items = new ArrayList<>();
+        if (rule == UsageTrouble.Rule.DISK) {
+            HostAttention.disksFillingUp(items, true, store -> null);
+        } else {
+            HostAttention.usageTrouble(items, rule);
+        }
+        LocaleChain reader = LocaleChain.ofTags("en");
+        List<String> lines = new ArrayList<>();
+        for (AttentionItem item : items) {
+            String target = item.target() == null ? "" : item.target().toUrl();
+            if (target.equals("/admin/" + HohenheimSlugs.HOSTS + "/" + server + "/open")) {
+                lines.add(item.severity().key() + " " + item.title().resolve(reader, Zenit.getMessageResolver())
+                    + " | " + Objects.requireNonNull(item.detail()).resolve(reader, Zenit.getMessageResolver())
+                    + " -> " + target);
+            }
+        }
+        return lines;
+    }
+
+    /** @return the Servers tile's counts of busy, nearly full and not answering servers */
+    private static int[] tile() {
+        Panel admin = Objects.requireNonNull(PanelRegistry.getBySlug(HohenheimSlugs.ADMIN), "the admin panel");
+        AccessContext operator = TenantConduits.operator();
+        DashboardStat servers = DashboardStats.read(admin, AppDirectory.read(admin, operator), operator).stream()
+            .filter(stat -> stat.key().equals("servers")).findFirst().orElseThrow();
+        String detail = Objects.requireNonNullElse(servers.detail(), "");
+        return new int[] {count(detail, "busy"), count(detail, "nearly full"), count(detail, "do(?:es)? not answer")};
+    }
+
+    private static int count(String detail, String words) {
+        Matcher matcher = Pattern.compile("(\\d+) " + words).matcher(detail);
+        return matcher.find() ? Integer.parseInt(matcher.group(1)) : 0;
+    }
+}

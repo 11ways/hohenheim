@@ -32,6 +32,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -120,6 +121,18 @@ public final class StorageAreas {
         }
         if (areas.isEmpty() || !areas.getFirst().first()) {
             first(server);
+        }
+        return areas;
+    }
+
+    /** @return every server's areas by server id, read in one query: the first, then the registered ones in order */
+    public static @NonNull Map<Integer, List<Area>> ofAll() {
+        Map<Integer, List<Area>> areas = new LinkedHashMap<>();
+        for (Row row : Models.get(StorageAreaModel.class).find().all()) {
+            areas.computeIfAbsent(row.get(StorageAreaModel.HOST_ID), id -> new ArrayList<>()).add(areaOf(row));
+        }
+        for (List<Area> each : areas.values()) {
+            each.sort(Comparator.comparing((Area area) -> !area.first()).thenComparingInt(Area::id));
         }
         return areas;
     }

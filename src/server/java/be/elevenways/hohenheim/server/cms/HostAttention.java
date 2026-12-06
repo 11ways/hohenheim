@@ -21,6 +21,7 @@ import be.elevenways.hohenheim.server.host.DiskSpace;
 import be.elevenways.hohenheim.server.host.HostDisk;
 import be.elevenways.hohenheim.server.host.HostFact;
 import be.elevenways.hohenheim.server.host.HostPreflight;
+import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.HostStorage;
 import be.elevenways.hohenheim.server.host.StorageDevice;
 import be.elevenways.hohenheim.server.host.StorageHealthSources;
@@ -35,7 +36,9 @@ import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.protoblast.common.platform.PlatformSeam;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.hohenheim.server.task.VerifyWorkloadIsolation;
+import be.elevenways.hohenheim.server.traffic.UsageTrouble;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.server.page.SettingsPage;
 import be.elevenways.zenit.cms.common.resource.HeldRecords.Holder;
@@ -278,8 +281,25 @@ public final class HostAttention {
         }
         Path volumeRoot = pathOf(VolumeBackends::volumeRoot);
         FileStore localVolumes = volumeRoot == null ? null : DiskSpace.storeOf(volumeRoot);
+        Instant now = Now.instant();
         for (Row server : Models.get(HostModel.class).find().all()) {
-            if (HostMode.LOCAL.declaredBy(server) && localVolumes != null && measured.contains(localVolumes)) {
+            boolean local = HostMode.LOCAL.declaredBy(server);
+            if (readsFilesystems(server)) {
+                // The minute reading judged every filesystem that matters (UsageTrouble); a controller's store said
+                // above is not said twice.
+                List<UsageTrouble.Finding> findings = UsageTrouble.of(server, UsageTrouble.Rule.DISK);
+                Map<String, Microcopy> names = UsageTrouble.diskNamesFor(server, findings);
+                for (UsageTrouble.Finding finding : findings) {
+                    FileStore store = local ? DiskSpace.storeOf(Path.of(finding.mount())) : null;
+                    if (store == null || !measured.contains(store)) {
+                        items.add(troubleItem(server, finding, names, now));
+                    }
+                }
+                if (HostDisk.judgedByReading(server)) {
+                    continue;
+                }
+            }
+            if (local && localVolumes != null && measured.contains(localVolumes)) {
                 continue;
             }
             HostDisk.Reading reading = HostDisk.storedOf(server);
@@ -294,6 +314,50 @@ public final class HostAttention {
                 CmsRoutes.open(ADMIN, HohenheimSlugs.HOSTS, id),
                 HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_host")));
         }
+    }
+
+    /**
+     * Every host in trouble by one rule of its stored judgement ({@link UsageTrouble}): memory short, the processor
+     * busy or too hot, one item per host, said while the reading it came with is one of now.
+     */
+    public static void usageTrouble(@NonNull List<AttentionItem> items, UsageTrouble.@NonNull Rule rule) {
+        Instant now = Now.instant();
+        for (Row server : Models.get(HostModel.class).find().all()) {
+            for (UsageTrouble.Finding finding : UsageTrouble.of(server, rule)) {
+                items.add(troubleItem(server, finding, Map.of(), now));
+            }
+        }
+    }
+
+    /** @return whether a server's disks need room: a filesystem the minute reading judged, or its heartbeat's disk */
+    static boolean nearlyFull(@NonNull Row server) {
+        if (readsFilesystems(server)) {
+            if (!UsageTrouble.of(server, UsageTrouble.Rule.DISK).isEmpty()) {
+                return true;
+            }
+            if (HostDisk.judgedByReading(server)) {
+                return false;
+            }
+        }
+        HostDisk.Reading reading = HostDisk.storedOf(server);
+        return reading != null && reading.fresh() && reading.space().fill().severity() != null;
+    }
+
+    /**
+     * @return one finding of a server as an attention line that opens the server, in the words its alert uses
+     * @param names the server's disk names ({@link UsageTrouble#diskNamesFor})
+     */
+    static @NonNull AttentionItem troubleItem(@NonNull Row server, UsageTrouble.@NonNull Finding finding,
+                                              @NonNull Map<String, Microcopy> names, @NonNull Instant now) {
+        return item(finding.severity(), finding.rule().icon(), UsageTrouble.title(finding, server, names, now),
+            UsageTrouble.detail(finding, now),
+            CmsRoutes.open(ADMIN, HohenheimSlugs.HOSTS, (int) server.get(HostModel.ID)),
+            HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_host"));
+    }
+
+    /** @return whether the server has a reading of now: its filesystems' judgement, kept when it missed its disks */
+    private static boolean readsFilesystems(@NonNull Row server) {
+        return HostReadings.freshUsageOf(server) != null;
     }
 
     /**

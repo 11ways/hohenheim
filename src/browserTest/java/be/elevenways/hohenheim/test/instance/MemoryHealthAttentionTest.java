@@ -33,9 +33,9 @@ import java.util.Objects;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The memory health checks, each driven by injected samples and stored readings and said on the dashboard in English
- * and Dutch: use that stays above the reservation (and a short peak that must not warn), use far below it over the
- * whole window, use near the maximum, a kill for memory, and a host short of memory.
+ * The memory health checks of apps, each driven by injected samples and said on the dashboard in English and Dutch:
+ * use that stays above the reservation (and a short peak that must not warn), use far below it over the whole window,
+ * use near the maximum and a kill for memory; a server short of memory is ServerTroubleJourneyTest's.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -143,40 +143,21 @@ class MemoryHealthAttentionTest {
                 assertThat(said(AttentionCollector.collect(), "en")).as("step 5: the dashboard collects it")
                     .anySatisfy(line -> assertThat(line).startsWith("error " + PREFIX + "killed was killed"));
 
-                // 6. A host short of memory: little available, or swap filling; a roomy host and a stale reading
-                //    say nothing.
-                long gib = 1024 * MIB;
-                int tight = measuredHost(hosts, "tight", 8 * gib, 512 * MIB, 0, 0, now);
-                int swapping = measuredHost(hosts, "swapping", 8 * gib, 4 * gib, 2 * gib, gib, now);
-                measuredHost(hosts, "roomy", 8 * gib, 6 * gib, 2 * gib, 2 * gib, now);
-                measuredHost(hosts, "stale", 8 * gib, 100 * MIB, 0, 0, now.minus(Duration.ofHours(2)));
-                assertThat(hostItems("en")).as("step 6: the tight and the swapping host warn, nothing else")
-                    .containsExactlyInAnyOrder(
-                        "warning " + PREFIX + "tight is short of memory | Only 512 MB of its 8 GB is still available. "
-                            + "Move or shrink an app before the kernel starts killing them. -> /admin/hosts/" + tight
-                            + "/open",
-                        "warning " + PREFIX + "swapping is short of memory | 1 GB of its 2 GB swap is in use, which "
-                            + "slows every app on it. Move or shrink an app. -> /admin/hosts/" + swapping + "/open");
-                assertThat(hostItems("nl")).as("step 6: in Dutch")
-                    .contains("warning " + PREFIX + "tight komt geheugen tekort | Nog maar 512 MB van de 8 GB is "
-                        + "beschikbaar. Verplaats of verklein een app voordat de kernel apps begint te stoppen. -> "
-                        + "/admin/hosts/" + tight + "/open");
-
-                // 7. The readings themselves: the kernel's meminfo, and Docker's working set without page cache.
+                // 6. The readings themselves: the kernel's meminfo, and Docker's working set without page cache.
                 assertThat(Objects.requireNonNull(HostReadings.parse("@@hh meminfo\nMemTotal:       16384 kB\n"
                         + "MemAvailable:    4096 kB\nSwapTotal:        2048 kB\nSwapFree:          512 kB\n")).memory())
-                    .as("step 7: meminfo in kB read as bytes")
+                    .as("step 6: meminfo in kB read as bytes")
                     .isEqualTo(new Memory(16384 * 1024L, 4096 * 1024L, 2048 * 1024L, 512 * 1024L, null));
                 assertThat(HostReadings.parse("@@hh meminfo\nMemTotal: 16384 kB\n"))
-                    .as("step 7: a missing line reads nothing").isNull();
+                    .as("step 6: a missing line reads nothing").isNull();
                 assertThat(DockerStatsFeed.workingSetOf(Map.of("usage", 300 * MIB,
                         "stats", Map.of("inactive_file", 100 * MIB))))
-                    .as("step 7: cgroup v2 usage less its inactive file cache").isEqualTo(200 * MIB);
+                    .as("step 6: cgroup v2 usage less its inactive file cache").isEqualTo(200 * MIB);
                 assertThat(DockerStatsFeed.workingSetOf(Map.of("usage", 300 * MIB,
                         "stats", Map.of("total_inactive_file", 50 * MIB, "inactive_file", 10 * MIB))))
-                    .as("step 7: cgroup v1 names the cache total_inactive_file").isEqualTo(250 * MIB);
+                    .as("step 6: cgroup v1 names the cache total_inactive_file").isEqualTo(250 * MIB);
                 assertThat(DockerStatsFeed.workingSetOf(Map.of("usage", 300 * MIB)))
-                    .as("step 7: no cache figure leaves the usage").isEqualTo(300 * MIB);
+                    .as("step 6: no cache figure leaves the usage").isEqualTo(300 * MIB);
             } finally {
                 MemoryHistory.clear();
                 for (int id : apps) {
@@ -224,32 +205,10 @@ class MemoryHealthAttentionTest {
         return id;
     }
 
-    /** A host whose shell reaches no machine (no sampler sweep re-measures it), carrying a stored memory reading. */
-    private static int measuredHost(List<Integer> made, String name, long total, long available, long swapTotal,
-                                    long swapFree, Instant at) {
-        HostModel servers = Models.get(HostModel.class);
-        Row row = servers.createEmptyRow();
-        row.set(HostModel.NAME, PREFIX + name);
-        row.set(HostModel.MODE, HostModel.MODE_SSH);
-        row.set(HostModel.CAPABILITIES, Map.of("mem_total", total));
-        HostReadings.record(row, new Memory(total, available, swapTotal, swapFree, null), at);
-        servers.save(row);
-        int id = row.get(HostModel.ID);
-        made.add(id);
-        return id;
-    }
-
     private static List<String> appItems(Instant now, String language) {
         List<AttentionItem> items = new ArrayList<>();
         MemoryAttention.appMemory(items, THRESHOLDS, now);
         return said(items, language);
-    }
-
-    private static List<String> hostItems(String language) {
-        List<AttentionItem> items = new ArrayList<>();
-        MemoryAttention.hostsShortOfMemory(items);
-        return said(items, language).stream()
-            .filter(line -> line.contains(PREFIX) && !line.contains(PREFIX + "apps")).toList();
     }
 
     /** Each item as "severity title | detail -> target" in {@code language}. */

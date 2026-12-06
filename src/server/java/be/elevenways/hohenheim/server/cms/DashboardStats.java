@@ -7,10 +7,12 @@ import be.elevenways.hohenheim.StateLineCell;
 import be.elevenways.hohenheim.app.DashboardStat;
 import be.elevenways.hohenheim.host.HostStanding;
 import be.elevenways.hohenheim.model.DatabaseModel;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
+import be.elevenways.hohenheim.server.traffic.UsageTrouble;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.Reader;
 import be.elevenways.protoblast.common.i18n.wording.Wording;
@@ -134,21 +136,36 @@ final class DashboardStats {
     }
 
     /**
-     * Every server, and how many stand otherwise than taking new apps, tallied by its verdict's standing (the Hosts
-     * list's state cell), the verdicts read for all at once: board FO137 names only what takes no new apps.
+     * Every server, then what is wrong with them (board FO158 screen 6): how many are busy, nearly full or do not
+     * answer, from the judgement stored on each (UsageTrouble) and its heartbeat, then how many stand otherwise than
+     * taking new apps by their verdict's standing; nothing when all is well. With one server the tile opens it.
      */
     private static @NonNull DashboardStat servers(@NonNull Panel panel, @NonNull AccessContext access,
                                                   AppDirectory.@NonNull Wording words) {
         List<Row> servers = AppDirectory.listed(panel, HohenheimSlugs.HOSTS, access);
+        int busy = 0;
+        int full = 0;
+        int silent = 0;
+        for (Row server : servers) {
+            busy += UsageTrouble.of(server, UsageTrouble.Rule.PROCESSOR).isEmpty() ? 0 : 1;
+            full += HostAttention.nearlyFull(server) ? 1 : 0;
+            silent += HostParts.statusCellOf(server).state().unanswering() ? 1 : 0;
+        }
         Map<HostStanding, Integer> tally = new EnumMap<>(HostStanding.class);
         for (HostVerdict verdict : HostVerdict.ofAll(servers).values()) {
             tally.merge(verdict.standing(), 1, Integer::sum);
         }
         tally.remove(HostStanding.TAKING);
-        List<Microcopy> parts = new ArrayList<>(tally.size());
+        List<Microcopy> parts = new ArrayList<>(tally.size() + 3);
+        part(parts, "stat_servers_busy", busy);
+        part(parts, "stat_servers_full", full);
+        part(parts, "stat_servers_silent", silent);
         tally.forEach((standing, count) -> parts.add(standing.tally(count)));
-        return tile("servers", words.say(HohenheimMicrocopy.DASHBOARD.of("stat_servers")),
-            String.valueOf(servers.size()), words.join(parts), "server", panel, HohenheimSlugs.HOSTS);
+        String opens = servers.size() == 1
+            ? CmsRoutes.open(panel.slug(), HohenheimSlugs.HOSTS, (int) servers.getFirst().get(HostModel.ID)).toUrl()
+            : CmsRoutes.list(panel.slug(), HohenheimSlugs.HOSTS).toUrl();
+        return new DashboardStat("servers", words.say(HohenheimMicrocopy.DASHBOARD.of("stat_servers")),
+            String.valueOf(servers.size()), words.join(parts), "server", opens);
     }
 
     /** Adds the count in its words to a tile's line, nothing for none. */

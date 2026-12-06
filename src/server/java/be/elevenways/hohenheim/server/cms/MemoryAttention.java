@@ -4,26 +4,20 @@ import be.elevenways.hohenheim.AttentionItem;
 import be.elevenways.hohenheim.AttentionSeverity;
 import be.elevenways.hohenheim.AttentionSubject;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
-import be.elevenways.hohenheim.HohenheimSettings;
-import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.DatabaseModel;
-import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
-import be.elevenways.hohenheim.server.host.HostReadings;
+import be.elevenways.hohenheim.server.traffic.UsageTrouble;
 import be.elevenways.protoblast.common.value.Percent;
-import be.elevenways.hohenheim.server.host.HostReadings.Memory;
 import be.elevenways.hohenheim.server.instance.InstanceCapacity;
 import be.elevenways.hohenheim.server.instance.MemoryHealth;
 import be.elevenways.hohenheim.server.instance.MemoryHistory;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.protoblast.common.time.Now;
-import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import org.checkerframework.checker.nullness.qual.NonNull;
-import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Instant;
 import java.util.HashMap;
@@ -40,7 +34,7 @@ import static be.elevenways.hohenheim.server.cms.AttentionItems.item;
  * app the kernel killed for memory, and a host itself short of memory.
  *
  * Every projection reads remembered or stored facts (the sampler's {@link MemoryHistory}, the status reconciler's
- * {@code workload_killed_at}, the host's stored {@link HostReadings} reading), never a daemon, by the attention
+ * {@code workload_killed_at}, the host's stored judgement ({@link UsageTrouble})), never a daemon, by the attention
  * surface's no-per-render-probe rule.
  *
  * AIDEV-NOTE: a release's memory is its application's: an item names and opens the application, where the amounts
@@ -119,42 +113,11 @@ public final class MemoryAttention {
     }
 
     /**
-     * Every host whose fresh stored reading says it is short of memory: what is still available fell under its share,
-     * or its swap filled past its share. One item per host; available memory is named first, being the nearer harm.
+     * Every host short of memory by its stored judgement ({@link UsageTrouble.Rule#MEMORY}): what is available under
+     * its share, or its swap past its share, during the whole window, never one reading. One item per host.
      */
     public static void hostsShortOfMemory(@NonNull List<AttentionItem> items) {
-        int lowPercent = HohenheimSettings.positiveOrDefault(HohenheimSettings.Capacity.HOST_MEMORY_LOW_PERCENT);
-        int swapPercent = HohenheimSettings.positiveOrDefault(HohenheimSettings.Capacity.HOST_SWAP_FULL_PERCENT);
-        Instant freshAfter = Now.instant().minus(MemoryHistory.MAX_GAP);
-        for (Row server : Models.get(HostModel.class).find().all()) {
-            Memory reading = HostReadings.memoryOf(server);
-            if (reading == null || reading.measuredAt() == null || reading.measuredAt().isBefore(freshAfter)) {
-                continue;
-            }
-            Microcopy detail = shortOfMemory(reading, lowPercent, swapPercent);
-            if (detail == null) {
-                continue;
-            }
-            items.add(item(AttentionSeverity.WARNING, "memory",
-                HohenheimMicrocopy.ATTENTION_TITLE.of("host_memory_low").withArg("name", server.get(HostModel.NAME)),
-                detail,
-                CmsRoutes.open(ADMIN, HohenheimSlugs.HOSTS, server.get(HostModel.ID)),
-                HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_host")));
-        }
-    }
-
-    /** @return what says the host is short of memory, null when it is not */
-    private static @Nullable Microcopy shortOfMemory(Memory reading, int lowPercent,
-                                                     int swapPercent) {
-        if (reading.availableBytes() * 100 < reading.totalBytes() * lowPercent) {
-            return HohenheimMicrocopy.ATTENTION_DETAIL.of("host_memory_available_low")
-                .withArg("available", reading.availableBytes()).withArg("total", reading.totalBytes());
-        }
-        if (reading.swapTotalBytes() > 0 && reading.swapUsedBytes() * 100 >= reading.swapTotalBytes() * swapPercent) {
-            return HohenheimMicrocopy.ATTENTION_DETAIL.of("host_swap_filling")
-                .withArg("used", reading.swapUsedBytes()).withArg("total", reading.swapTotalBytes());
-        }
-        return null;
+        HostAttention.usageTrouble(items, UsageTrouble.Rule.MEMORY);
     }
 
     /** @return an item about one app, titled {@code key} with its name, that opens the app */
