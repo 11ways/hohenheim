@@ -8365,7 +8365,7 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "De interface van de host waarmee een virtuele machine op het lokale netwerk komt: een bestaande bridge (de machine en deze host bereiken elkaar) of de fysieke uplink, zoals ens18 (macvlan: de machine kan deze host niet bereiken, en deze host haar niet). Hohenheim maakt of wijzigt nooit een bridge. Laat leeg om geen lokaal netwerk aan te bieden.",
+      "text": "De interface van de host waarmee een virtuele machine op het lokale netwerk komt: een bestaande bridge (de machine en deze host bereiken elkaar) of de fysieke uplink, zoals ens18 (macvlan: de machine kan deze host niet bereiken, en deze host haar niet). Hohenheim maakt of wijzigt nooit een bridge terwijl het draait; zijn installatieprogramma maakt er een wanneer de server geinstalleerd wordt (install-host.sh --lan-bridge). Laat leeg om geen lokaal netwerk aan te bieden.",
       "scope": "help"
     }
   ],
@@ -18510,6 +18510,10 @@
   },
   "finding_lan_parent_unreadable": {
     "text": "{$parent} kon niet worden gecontroleerd: {$error}",
+    "scope": "host_check"
+  },
+  "finding_lan_parent_bridge_port": {
+    "text": "{$parent} is een poort van de bridge {$bridge}: geef de bridge {$bridge} op, niet haar poort",
     "scope": "host_check"
   },
   "fact_docker_version": {

@@ -119,7 +119,8 @@ public final class IncusPreflight {
         HostPreflight.Report report;
         try {
             IncusClient client = IncusClients.forHost(server);
-            report = withLanParentCheck(server, withContainerKernelChecks(server, run(client), client), client);
+            report = withLanParentCheck(server.get(HostModel.LAN_PARENT),
+                withContainerKernelChecks(server, run(client), client), client);
         } catch (HostKeys.HostTrustException refusal) {
             // Same stance as the ssh lane: an unpinned host cannot be probed at all,
             // and that refusal IS the stored verdict.
@@ -134,13 +135,20 @@ public final class IncusPreflight {
     }
 
     /**
-     * Admit the host's declared {@code lan_parent} ({@link IncusLanParent#admit}, the rule placement and the driver
-     * ask), as an ADVISORY check: a host whose parent cannot be joined still runs every hidden workload, it only offers
-     * no machine on the local network.
+     * The battery against {@code client} with {@code lanParent} admitted as a server row declaring it would have it
+     * admitted: the installer's check of a bridge it made, before any row names it.
+     */
+    public static HostPreflight.@NonNull Report run(@NonNull IncusClient client, @Nullable String lanParent) {
+        return withLanParentCheck(lanParent, run(client), client);
+    }
+
+    /**
+     * Admit a declared {@code lan_parent} ({@link IncusLanParent#admit}, the rule placement and the driver ask), as an
+     * ADVISORY check: a host whose parent cannot be joined still runs every hidden workload, it only offers no machine
+     * on the local network.
      */
     private static HostPreflight.@NonNull Report withLanParentCheck(
-            @NonNull Row server, HostPreflight.@NonNull Report report, @NonNull IncusClient client) {
-        String parent = server.get(HostModel.LAN_PARENT);
+            @Nullable String parent, HostPreflight.@NonNull Report report, @NonNull IncusClient client) {
         if (parent == null || parent.isBlank()) {
             return report;
         }

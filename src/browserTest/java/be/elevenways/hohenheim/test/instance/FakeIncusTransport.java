@@ -40,6 +40,8 @@ public final class FakeIncusTransport implements IncusTransport {
     public final Map<String, Object> networkStore = new LinkedHashMap<>();
     /** Each host interface's live {@code state} (up or down), as {@code GET /1.0/networks/<name>/state} reports it. */
     public final Map<String, String> networkStates = new LinkedHashMap<>();
+    /** Each bridge's ports, as its {@code GET /1.0/networks/<name>/state} reports them ({@code bridge.upper_devices}). */
+    public final Map<String, List<String>> bridgePorts = new LinkedHashMap<>();
     public final Map<String, String> imageAliases = new LinkedHashMap<>();
     public final Map<String, Map<String, Object>> instances = new LinkedHashMap<>();
 
@@ -259,7 +261,12 @@ public final class FakeIncusTransport implements IncusTransport {
         if ("GET".equals(method) && path.startsWith("/1.0/networks/") && path.endsWith("/state")) {
             String name = path.substring("/1.0/networks/".length(), path.length() - "/state".length());
             String state = this.networkStates.get(name);
-            return state == null ? notFound("Network not found") : sync(Map.of("state", state));
+            if (state == null) {
+                return notFound("Network not found");
+            }
+            List<String> ports = this.bridgePorts.get(name);
+            return ports == null ? sync(Map.of("state", state))
+                : sync(Map.of("state", state, "bridge", Map.of("upper_devices", ports)));
         }
         if ("GET".equals(method) && path.startsWith("/1.0/networks/")) {
             String name = path.substring("/1.0/networks/".length());

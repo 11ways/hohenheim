@@ -51,6 +51,65 @@ and says so: for trying Hohenheim out. On btrfs the installer switches the root'
 enable`), without which a size limit cannot be judged against what a folder holds; the server's page says when it is
 off. `--sftp` switches SFTP for app files on in a freshly seeded `local.dry`; it is host-only power and off otherwise.
 
+### The server's LAN on a bridge (`--lan-bridge`) and Incus's images volume (`--incus-images-volume`)
+
+A guest "on the local network" (`network_mode` local_network) joins the Incus server's `lan_parent`. On a bridge it is
+`bridged`: the guest and the server reach each other, the Proxmox `vmbr0` shape that the proxy, a VPN routing peer
+and any guest-to-host traffic need. On the physical NIC it is `macvlan`, where the server cannot reach its own guests.
+The running server never makes or edits a host bridge (moving its own address from afar can cut it off), so the
+installer does it, on the machine, at install time:
+
+    bash install-host.sh ... --lan-bridge enp5s0            # a bridge hhlan0 holding enp5s0
+    bash install-host.sh ... --lan-bridge vmbr0=enp5s0      # a bridge name of your own
+
+It changes Debian's ifupdown configuration only: `/etc/network/interfaces` and every file it `source`s that names the
+NIC.
+
+- Every `iface <nic>` header becomes the bridge's and keeps all its options as written (addresses, gateway, routes,
+  `dns-*`; IPv4 and IPv6, static or DHCP); only the header is renamed, never a command in an `up` line. The NIC leaves
+  its `auto` and `allow-hotplug` lines in every file, and the bridge is `auto`. The bridge's `pre-up` lines make it
+  with iproute2 (no bridge-utils) carrying the NIC's own MAC address, so the router's ARP cache and a DHCP
+  reservation keep working and a guest's port can never change the server's MAC. `--dry-run` prints the change to
+  each file as a unified diff and changes nothing.
+- Refused in words before anything changes: a NIC NetworkManager or systemd-networkd configures (a cloud image's
+  netplan included), a NIC that is a bridge or a bridge's port already, a bridge name in use, a file naming the
+  bridge while no such bridge is up (a run stopped halfway), any stanza that depends on the NIC (a VLAN, a bond, a
+  mapping) or an option or command naming it (write `$IFACE` in a command instead), and `dns-*` options on a machine
+  without resolvconf (they would apply nothing; install resolvconf, or remove the lines when `/etc/resolv.conf` holds
+  the name servers). The resolver must answer for `--lan-bridge-dns-name` (default: the host of the first apt source)
+  before anything changes.
+- Each file as it was is kept in `/etc/network/hohenheim-lan-bridge/` (`_etc_network_interfaces.before`). The run
+  arms `hohenheim-lan-bridge-revert.timer` (120 s) and starts `hohenheim-lan-bridge-switch.service` (at most 75 s),
+  which takes the NIC down, writes the new files, brings the bridge up and CONFIRMS by itself: the bridge holds the
+  NIC and every global address it held (IPv4, and IPv6 but for temporary ones), each default gateway's neighbour
+  entry resolves through it (ARP, NDP; a ping only wakes that, ICMP is not needed), and the system resolver answers.
+  Only then does it stop the timer, verify the timer is gone and drop the `armed` mark. The unit, not the run, does
+  all this, so a dropped SSH session changes nothing about the outcome.
+- Unconfirmed, the switch starts the revert at once (the timer is the fallback): it puts every file back, takes the
+  bridge down and brings the NIC up again, and only then says `reverted`; otherwise `revert failed` with the reason,
+  and the `armed` mark stays. The switch and the revert hold one lock and never run at once. A restart inside the
+  window puts the files back at boot, before networking starts (`hohenheim-lan-bridge-revert-at-boot.service`).
+  `/etc/network/hohenheim-lan-bridge/log` keeps every outcome.
+- A re-run with the bridge up, holding the NIC, defined in a file and no revert armed changes nothing. A re-run that
+  finds a revert armed confirms the bridge (and disarms) or ends non-zero saying the revert is pending and when.
+- `incus-docker-forward.sh` (below) is installed from the jar with the bridge named in
+  `/etc/default/incus-docker-forward`: with Docker's FORWARD policy DROP and br_netfilter loaded, a guest on the
+  bridge and the LAN otherwise cannot reach each other.
+- With `--incus-pool`, `--check-local-incus --lan-parent <bridge>` admits the bridge by Hohenheim's own rule
+  (`IncusLanParent`: unmanaged, a bridge, up, so `bridged`), and the next steps' `server_set` names
+  `lan_parent=<bridge>` for the Incus server row.
+
+To undo it by hand: `ifdown <bridge>`, copy the `.before` files back, `ifup <nic>` (or `bash
+/etc/network/hohenheim-lan-bridge/lan-bridge.sh revert` while a revert is armed). Name the bridge, never its port, as
+the `lan_parent`: Hohenheim refuses a bridge's port, naming its bridge.
+
+`--incus-images-volume [<pool>=]<GB>` (with `--incus-pool`; the pool defaults to the first) makes the custom volumes
+`hohenheim-images` and `hohenheim-backups` on that pool, each limited to `<GB>` gigabytes, and points Incus's
+`storage.images_volume` and `storage.backups_volume` at them. Without it Incus keeps every image it imports or
+publishes and every backup it writes or receives (an exported guest, a guest imported from a file) under
+`/var/lib/incus` on the root filesystem, where one large import fills the root disk. A volume setting Incus already
+has is kept whatever it names (Incus moves the files when it changes); every run reads both settings back.
+
 ### Supported disk layouts
 
 In production the volume root is its own mounted btrfs (or ZFS) filesystem or subvolume; its parents (`<prefix>`,
@@ -91,6 +150,8 @@ What each step does, in order:
    `xfs_quota` gets
    `xfsprogs` in the same step, and a server given `--pool-drive` or `--pool-controller` gets a disk pool's tools
    (`mdadm gdisk lvm2 btrfs-progs udev`) while one of them is missing.
+   With `--lan-bridge`, the NIC's configuration then moves onto the bridge under the revert timer (see "The server's
+   LAN on a bridge" above), before anything else is installed.
 3. **Java 25** -- the build targets Java 25. An existing java >= 25 is used as
    is (Debian 13 ships openjdk 25, so trixie needs nothing); otherwise
    `temurin-25-jre` comes from Adoptium's apt repo (the repo's own codename when
@@ -334,7 +395,10 @@ kuifje and every server after it follow this list:
    the group, and ends non-zero when one is not so. A run that changed Incus
    or the jar also runs `--check-local-incus` as the service user (its kernel
    checks run at admission); its last lines say the Incus server row that is
-   left to add (step 3 of the first-run ceremony).
+   left to add (step 3 of the first-run ceremony). `--lan-bridge <nic>` puts
+   the LAN on a bridge for guests on the local network, and
+   `--incus-images-volume <GB>` keeps Incus's imports off the root disk (see
+   "The server's LAN on a bridge" above).
 6. Complete `/setup` over an ssh tunnel and create the administrator.
 7. Open the provider's firewall: 53 udp+tcp, 80, 443. Keep the panel port
    closed to the internet and reach it through the proxy on a real hostname.
@@ -679,8 +743,12 @@ Both Incus hosts run `/usr/local/sbin/incus-docker-forward.sh` from a oneshot
 systemd unit (`incus-docker-forward.service`) because Docker sets the IPv4
 FORWARD policy to DROP, which silently blackholes forwarded IPv4 for Incus
 bridges while IPv6 keeps working -- the classic half-masked failure. The
-canonical script lives in this repo at `docs/host-scripts/incus-docker-forward.sh`.
+canonical script lives in this repo at `docs/host-scripts/incus-docker-forward.sh`
+and rides the jar as `hohenheim-host/incus-docker-forward.sh`, from where
+`install-host.sh --lan-bridge` installs it with its unit and names the LAN bridge in
+`/etc/default/incus-docker-forward` (`LAN_BRIDGES="hhlan0"`).
 It matches bridges by iptables interface WILDCARD (`incusbr+`, `hhx-+`,
 `hohenheim-extra`), never by a hand list: `hhx-<token>` bridges are created and
 deleted at runtime, so any boot-time enumeration goes stale the moment a new
-controller deploys an extra NIC.
+controller deploys an extra NIC. The LAN bridges are the one named list: one per
+host, made at install time.

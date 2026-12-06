@@ -264,9 +264,14 @@ tasks.named('processServerResources') {
     from('images') { into 'hohenheim-images' }
     from(runtimeImageManifest) { into 'hohenheim-images' }
     // The host installer rides the jar too, so a server's privileged helper is brought level from the deployed jar
-    // (HostInstallerCommand, --host-installer) and install-host.sh stays the one home of the helper's text.
+    // (HostInstallerCommand, --host-installer) and install-host.sh stays the one home of the helper's text; the
+    // Docker forwarding exception it installs for a LAN bridge rides beside it from its one home in docs/host-scripts.
     from('tools') {
         include 'install-host.sh'
+        into 'hohenheim-host'
+    }
+    from('docs/host-scripts') {
+        include 'incus-docker-forward.sh'
         into 'hohenheim-host'
     }
 }

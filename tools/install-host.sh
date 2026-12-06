@@ -41,6 +41,13 @@ WITH_DOCKER="no"
 DRY_RUN="no"
 HELPER_ONLY="no"
 INCUS_POOLS=()
+LAN_BRIDGE_RAW=""
+LAN_BRIDGE_DNS_NAME=""
+INCUS_IMAGES_RAW=""
+# How long a new LAN bridge may go unconfirmed before the timer puts the old network configuration back, and the switch
+# unit's own limit, well below it: the switch (with its confirmation) has always ended before the revert can start.
+LAN_BRIDGE_REVERT_SECONDS="120"
+LAN_BRIDGE_SWITCH_SECONDS="75"
 
 ROLE_NAMES="proxy dns firewall stacks databases instances"
 role_proxy="false"; role_dns="false"; role_firewall="false"
@@ -194,6 +201,27 @@ Options:
                             btrfs filesystem (a subvolume is made there) or a plain directory; it
                             must be empty. A pool that exists already is never changed or re-made,
                             so a re-run touches no pool that holds guests
+  --lan-bridge [<bridge>=]<nic>
+                            put this server's LAN on a Linux bridge (named hhlan0 unless named here) that
+                            holds <nic>: the NIC's addresses, routes, IPv6 and DNS settings move onto the
+                            bridge in Debian's own network configuration (/etc/network/interfaces), applied
+                            with a revert timer: unless the bridge holds the NIC's addresses, each gateway
+                            resolves through it and the resolver answers within 75 s, the configuration
+                            from before is put back (at 120 s, or at boot after a restart in between).
+                            Guests "on the local network" then join the bridge (bridged: they and this
+                            server reach each other); the next steps name it as the Incus server's
+                            lan_parent. Only ifupdown is changed: a NIC NetworkManager or systemd-networkd
+                            manages is refused in words, and so is any stanza depending on the NIC (VLAN,
+                            bond). A re-run with the bridge there changes nothing; a re-run while a revert
+                            is armed confirms it or says it is pending; --dry-run prints the change
+  --incus-images-volume [<pool>=]<GB>
+                            keep Incus's images and backups on custom volumes of this pool (default: the
+                            first --incus-pool), each limited to <GB> gigabytes, instead of the root
+                            filesystem (storage.images_volume, storage.backups_volume): an imported guest
+                            or image is copied there. A volume setting Incus already has is kept
+  --lan-bridge-dns-name <name>
+                            the name the system resolver must answer for before a new --lan-bridge
+                            counts as working (default: the host of this machine's first apt source)
   --sftp                    switch SFTP for app files on (hohenheim.sftp.enabled in a
                             freshly seeded local.dry); otherwise it is off
   --swap <size>             create a swapfile of this size (e.g. 2G) with vm.swappiness=10
@@ -235,6 +263,9 @@ while [ $# -gt 0 ]; do
         --pool-controller) POOL_CONTROLLER_ADDRS+=("${2:-}"); shift 2 ;;
         --pool-fast) POOL_FAST_VG="${2:-}"; shift 2 ;;
         --incus-pool) INCUS_POOLS+=("${2:-}"); shift 2 ;;
+        --lan-bridge) LAN_BRIDGE_RAW="${2:-}"; shift 2 ;;
+        --lan-bridge-dns-name) LAN_BRIDGE_DNS_NAME="${2:-}"; shift 2 ;;
+        --incus-images-volume) INCUS_IMAGES_RAW="${2:-}"; shift 2 ;;
         --sftp) SFTP_ON="yes"; shift ;;
         --swap) SWAP_SIZE="${2:-}"; shift 2 ;;
         --panel-port) PANEL_PORT="${2:-}"; shift 2 ;;
@@ -328,6 +359,50 @@ done
 if [ "${#INCUS_POOL_NAMES[@]}" -gt 0 ] && [ "$role_instances" != "true" ]; then
     role_instances="true"
     WITH_DOCKER="yes"
+fi
+
+# --incus-images-volume [<pool>=]<GB>, split once: the pool is one this run makes or keeps, so it is judged with them.
+INCUS_IMAGES_POOL=""
+INCUS_IMAGES_GB=""
+if [ -n "$INCUS_IMAGES_RAW" ]; then
+    [ "${#INCUS_POOL_NAMES[@]}" -gt 0 ] \
+        || fail "--incus-images-volume needs an --incus-pool: its volumes are made on a pool this run makes or keeps"
+    case "$INCUS_IMAGES_RAW" in
+        *=*) INCUS_IMAGES_POOL="${INCUS_IMAGES_RAW%%=*}"; INCUS_IMAGES_GB="${INCUS_IMAGES_RAW#*=}" ;;
+        *) INCUS_IMAGES_POOL="${INCUS_POOL_NAMES[0]}"; INCUS_IMAGES_GB="$INCUS_IMAGES_RAW" ;;
+    esac
+    case "$INCUS_IMAGES_GB" in
+        ''|0*|*[!0-9]*) fail "--incus-images-volume takes whole gigabytes, got '$INCUS_IMAGES_GB'" ;;
+    esac
+    images_pool_known="no"
+    for known in "${INCUS_POOL_NAMES[@]}"; do
+        [ "$known" != "$INCUS_IMAGES_POOL" ] || images_pool_known="yes"
+    done
+    [ "$images_pool_known" = "yes" ] \
+        || fail "--incus-images-volume $INCUS_IMAGES_RAW: '$INCUS_IMAGES_POOL' is no --incus-pool of this run (${INCUS_POOL_NAMES[*]})"
+fi
+
+# --lan-bridge [<bridge>=]<nic>, split once. Both names are written into the network configuration and into root's
+# revert script, so only a plain interface name passes: Hohenheim's lan_parent rule without the colon, which ifupdown
+# reads as an alias.
+LAN_BRIDGE_NIC=""
+LAN_BRIDGE_NAME=""
+if [ -n "$LAN_BRIDGE_RAW" ]; then
+    case "$LAN_BRIDGE_RAW" in
+        *=*) LAN_BRIDGE_NAME="${LAN_BRIDGE_RAW%%=*}"; LAN_BRIDGE_NIC="${LAN_BRIDGE_RAW#*=}" ;;
+        *) LAN_BRIDGE_NAME="hhlan0"; LAN_BRIDGE_NIC="$LAN_BRIDGE_RAW" ;;
+    esac
+    for if_name in "$LAN_BRIDGE_NAME" "$LAN_BRIDGE_NIC"; do
+        [[ "$if_name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$ ]] \
+            || fail "--lan-bridge $LAN_BRIDGE_RAW: '$if_name' is not a network interface name (at most 15 of A-Z a-z 0-9 _ . -, the first a letter or digit)"
+    done
+    [ "$LAN_BRIDGE_NAME" != "$LAN_BRIDGE_NIC" ] \
+        || fail "--lan-bridge $LAN_BRIDGE_RAW: the bridge needs a name of its own, not its NIC's"
+fi
+if [ -n "$LAN_BRIDGE_DNS_NAME" ]; then
+    [ -n "$LAN_BRIDGE_RAW" ] || fail "--lan-bridge-dns-name is used only with --lan-bridge"
+    [[ "$LAN_BRIDGE_DNS_NAME" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,252})$ ]] \
+        || fail "--lan-bridge-dns-name '$LAN_BRIDGE_DNS_NAME' is not a host name (A-Z a-z 0-9 . -)"
 fi
 
 if [ "$VOLUME_ROOT_GB" != "" ]; then
@@ -720,6 +795,241 @@ key_fingerprint() {
     gpg --batch --show-keys --with-colons "$1" 2>/dev/null | awk -F: '$1 == "fpr" {print $10; exit}'
 }
 
+# AIDEV-NOTE: the LAN bridge is judged here, before anything changes, and made in section 2b ON THIS MACHINE at install
+# time: the running server never makes or edits a host bridge (IncusLanParent), because moving a server's own address
+# from afar can cut it off. Only Debian's ifupdown configuration is rewritten, every file ifupdown reads that names the
+# NIC (its iface stanzas, its auto and allow- lines), and only the stanza headers are renamed: a stanza depending on
+# the NIC (VLAN, bond, a mapping) or an option or command naming it is refused in words, since moving it would change
+# what it does and leaving it would point it at a bridge port. A NIC another network manager configures is refused in
+# words. INSTALL_HOST_DRY_RUN_NETWORK_DIR and INSTALL_HOST_DRY_RUN_SYS_NET stand in for /etc/network and
+# /sys/class/net in a dry run only, for install-host.test.sh.
+NETWORK_DIR="/etc/network"
+SYS_NET="/sys/class/net"
+if [ "$DRY_RUN" = "yes" ]; then
+    NETWORK_DIR="${INSTALL_HOST_DRY_RUN_NETWORK_DIR:-$NETWORK_DIR}"
+    SYS_NET="${INSTALL_HOST_DRY_RUN_SYS_NET:-$SYS_NET}"
+fi
+LAN_BRIDGE_DIR="$NETWORK_DIR/hohenheim-lan-bridge"
+LAN_BRIDGE_STATE="none"
+LAN_BRIDGE_FILE=""
+LAN_BRIDGE_FILES=()
+LAN_BRIDGE_ADDRESSES=()
+LAN_BRIDGE_GATEWAYS=()
+
+# A path an ifupdown file names, in this run's network folder: relative ones are read from /etc/network.
+ifupdown_path() {
+    case "$1" in
+        /etc/network/*) printf '%s' "$NETWORK_DIR/${1#/etc/network/}" ;;
+        /*) printf '%s' "$1" ;;
+        *) printf '%s' "$NETWORK_DIR/$1" ;;
+    esac
+}
+
+# Every file ifupdown reads from $1 on, following source and source-directory, each once, one per line; call it in a
+# subshell with IFUPDOWN_SEEN=" ".
+ifupdown_walk() {
+    local file="$1" kind pattern path
+    [ -f "$file" ] || return 0
+    case "$IFUPDOWN_SEEN" in *" $file "*) return 0 ;; esac
+    IFUPDOWN_SEEN="$IFUPDOWN_SEEN$file "
+    printf '%s\n' "$file"
+    while read -r kind pattern _; do
+        case "$kind" in
+            source)
+                for path in $(ifupdown_path "$pattern"); do
+                    ifupdown_walk "$path"
+                done ;;
+            source-directory)
+                for path in "$(ifupdown_path "$pattern")"/*; do
+                    # run-parts names only: what ifupdown itself reads from a source-directory.
+                    case "${path##*/}" in *[!A-Za-z0-9_-]*) continue ;; esac
+                    ifupdown_walk "$path"
+                done ;;
+        esac
+    done < "$file"
+}
+
+# Of the files named after $1, those with a line whose first word matches the awk pattern $2 and whose second word (an
+# iface) or any later word (auto, allow-) is the interface $1; one per line.
+ifupdown_files_naming() {
+    local name="$1" pattern="$2" file
+    shift 2
+    for file in "$@"; do
+        if awk -v name="$name" -v pattern="$pattern" '
+                $1 ~ pattern && $1 == "iface" && $2 == name {found = 1}
+                $1 ~ pattern && $1 != "iface" {for (i = 2; i <= NF; i++) if ($i == name) found = 1}
+                END {exit !found}' "$file"; then
+            printf '%s\n' "$file"
+        fi
+    done
+}
+
+# The first line of the files named after $1 that depends on NIC $1 beyond its own iface headers and its auto and
+# allow- lines (a VLAN, bond or bridge stanza, a mapping, or an option or command naming it), as file:line: text.
+lan_bridge_dependent() {
+    local nic="$1"
+    shift
+    awk -v nic="$nic" '
+        function opens(word) {
+            return word == "iface" || word == "auto" || word ~ /^allow-/ || word == "mapping" || word == "source" \
+                || word == "source-directory" || word == "rename"
+        }
+        function names(line,    words, count, i) {
+            count = split(line, words, /[^A-Za-z0-9_.:@-]+/)
+            for (i = 1; i <= count; i++) {
+                if (words[i] == nic || index(words[i], nic ".") == 1 || index(words[i], nic ":") == 1 \
+                        || index(words[i], nic "@") == 1) return 1
+            }
+            return 0
+        }
+        $1 ~ /^#/ || NF == 0 { next }
+        $1 == "iface" && $2 == nic { next }
+        $1 == "auto" || $1 ~ /^allow-/ {
+            rest = ""
+            for (i = 2; i <= NF; i++) if ($i != nic) rest = rest " " $i
+            if (names(rest)) { print FILENAME ":" FNR ": " $0; exit }
+            next
+        }
+        names($0) { print FILENAME ":" FNR ": " $0; exit }
+    ' "$@"
+}
+
+# The ifupdown file on stdin with NIC $1's stanzas moved onto bridge $2 that holds it and keeps MAC $3: each iface
+# header of the NIC becomes the bridge's and keeps every option as written (addresses, gateway, routes, dns-*); the NIC
+# leaves its auto and allow- lines, and the bridge is auto. Everything else stays as it was written.
+lan_bridge_config() {
+    awk -v nic="$1" -v br="$2" -v mac="$3" '
+        $1 == "auto" || $1 ~ /^allow-/ {
+            dropped = 0
+            kept = $1
+            for (i = 2; i <= NF; i++) {
+                if ($i == nic) dropped = 1; else kept = kept " " $i
+            }
+            if (!dropped) print; else if (kept != $1) print kept
+            next
+        }
+        $1 == "iface" && $2 == nic {
+            if (!made) print "auto " br
+            match($0, /^[ \t]*/)
+            line = substr($0, 1, RLENGTH) "iface " br
+            for (i = 3; i <= NF; i++) line = line " " $i
+            print line
+            if (!made) {
+                print "    # install-host.sh --lan-bridge: this bridge holds " nic " and keeps its MAC address"
+                print "    pre-up ip link show dev " br " >/dev/null 2>&1 || ip link add name " br " address " mac " type bridge"
+                print "    pre-up ip link set dev " nic " master " br " up"
+                print "    post-down ip link del dev " br " 2>/dev/null || true"
+                made = 1
+            }
+            next
+        }
+        { print }
+    '
+}
+
+# The host of this machine's first apt source (deb.debian.org when none is found): the name the resolver must answer for.
+apt_source_host() {
+    local host
+    host="$(cat /etc/apt/sources.list.d/*.sources 2>/dev/null \
+        | awk 'tolower($1) == "uris:" {for (i = 2; i <= NF; i++) if ($i ~ /^https?:\/\//) {print $i; exit}}')"
+    [ -n "$host" ] || host="$(awk '$1 == "deb" {for (i = 2; i <= NF; i++) if ($i ~ /^https?:\/\//) {print $i; exit}}' \
+        /etc/apt/sources.list 2>/dev/null)"
+    host="${host#*://}"
+    host="${host%%/*}"
+    host="${host%%:*}"
+    [[ "$host" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || host="deb.debian.org"
+    printf '%s' "$host"
+}
+
+if [ -n "$LAN_BRIDGE_NIC" ]; then
+    lan_nic="$LAN_BRIDGE_NIC"
+    lan_br="$LAN_BRIDGE_NAME"
+    mapfile -t lan_files < <(IFUPDOWN_SEEN=" "; ifupdown_walk "$NETWORK_DIR/interfaces")
+    bridge_files="$(ifupdown_files_naming "$lan_br" '^iface$' ${lan_files[@]+"${lan_files[@]}"})"
+    if [ -e "$LAN_BRIDGE_DIR/armed" ]; then
+        # An earlier run armed a revert that is neither confirmed nor put back: 2b confirms it or says it is pending.
+        LAN_BRIDGE_STATE="pending"
+    elif [ -d "$SYS_NET/$lan_br/bridge" ] && [ -e "$SYS_NET/$lan_br/brif/$lan_nic" ] && [ -n "$bridge_files" ]; then
+        LAN_BRIDGE_STATE="there"
+        LAN_BRIDGE_FILE="${bridge_files%%$'\n'*}"
+    else
+        if [ -e "$SYS_NET/$lan_br" ]; then
+            if [ ! -d "$SYS_NET/$lan_br/bridge" ]; then
+                fail "--lan-bridge: this machine has an interface named $lan_br already, which is no bridge; nothing was changed. Name another bridge: --lan-bridge <bridge>=$lan_nic"
+            elif [ -e "$SYS_NET/$lan_br/brif/$lan_nic" ]; then
+                fail "--lan-bridge: bridge $lan_br holds $lan_nic already, but no ifupdown file defines $lan_br (it was made by hand or by another tool, and does not come back after a restart); nothing was changed. Take it down (ip link del dev $lan_br) and run this again, or name another bridge: --lan-bridge <bridge>=$lan_nic"
+            else
+                fail "--lan-bridge: this machine has a bridge named $lan_br already, which does not hold $lan_nic; nothing was changed. Name another bridge: --lan-bridge <bridge>=$lan_nic"
+            fi
+        fi
+        [ -z "$bridge_files" ] \
+            || fail "--lan-bridge: ${bridge_files//$'\n'/ } defines $lan_br, but no bridge $lan_br holding $lan_nic is up; nothing was changed. A run stopped halfway keeps each file it changed, as it was, in $LAN_BRIDGE_DIR: put them back (or bring the bridge up: ifup $lan_br), then run this again."
+        [ -e "$SYS_NET/$lan_nic" ] \
+            || fail "--lan-bridge: this machine has no network interface $lan_nic; nothing was changed. ip -br link lists the ones it has."
+        [ ! -d "$SYS_NET/$lan_nic/bridge" ] \
+            || fail "--lan-bridge: $lan_nic is a bridge itself; nothing was changed. Guests join it as it is: name $lan_nic as the Incus server's lan_parent."
+        if [ -e "$SYS_NET/$lan_nic/master" ]; then
+            fail "--lan-bridge: $lan_nic is a port of $(basename "$(readlink -f "$SYS_NET/$lan_nic/master")") already; nothing was changed. Name that bridge as the Incus server's lan_parent instead."
+        fi
+        if systemctl is-active --quiet NetworkManager 2>/dev/null; then
+            nm_state="$(nmcli -t -f DEVICE,STATE device status 2>/dev/null | awk -F: -v n="$lan_nic" '$1 == n {print $2}')"
+            if [ -n "$nm_state" ] && [ "$nm_state" != "unmanaged" ]; then
+                fail "--lan-bridge: NetworkManager configures $lan_nic (state $nm_state), and this installer changes only Debian's ifupdown configuration; nothing was changed. Make the bridge in NetworkManager (nmcli connection add type bridge ifname $lan_br, then $lan_nic as its port) and name it as the Incus server's lan_parent, or hand $lan_nic to ifupdown and run this again."
+            fi
+        fi
+        if systemctl is-active --quiet systemd-networkd 2>/dev/null; then
+            networkd_setup="$(networkctl list --no-legend --no-pager "$lan_nic" 2>/dev/null | awk '{print $5; exit}')"
+            if [ -n "$networkd_setup" ] && [ "$networkd_setup" != "unmanaged" ]; then
+                fail "--lan-bridge: systemd-networkd configures $lan_nic (setup $networkd_setup; networkctl status $lan_nic), and this installer changes only Debian's ifupdown configuration; nothing was changed. Make the bridge with systemd-networkd (a .netdev of Kind=bridge, $lan_nic's .network naming Bridge=$lan_br, its addresses in the bridge's .network) and name it as the Incus server's lan_parent, or hand $lan_nic to ifupdown and run this again."
+            fi
+        fi
+        command -v ifup >/dev/null 2>&1 && command -v ifdown >/dev/null 2>&1 \
+            || fail "--lan-bridge: this machine has no ifupdown (ifup, ifdown), the network configuration this installer changes; nothing was changed."
+        nic_files="$(ifupdown_files_naming "$lan_nic" '^iface$' ${lan_files[@]+"${lan_files[@]}"})"
+        [ -n "$nic_files" ] \
+            || fail "--lan-bridge: no ifupdown stanza configures $lan_nic (iface $lan_nic ... in $NETWORK_DIR/interfaces or a file it sources); nothing was changed. This installer moves a NIC's configuration as ifupdown holds it."
+        [ "$(printf '%s\n' "$nic_files" | wc -l)" -eq 1 ] \
+            || fail "--lan-bridge: more than one file configures $lan_nic (${nic_files//$'\n'/ }); nothing was changed. Keep its stanzas in one file and run this again."
+        LAN_BRIDGE_FILE="$nic_files"
+        dependent="$(lan_bridge_dependent "$lan_nic" "${lan_files[@]}")"
+        [ -z "$dependent" ] \
+            || fail "--lan-bridge: $dependent depends on $lan_nic itself; nothing was changed. A VLAN, bond or other stanza on $lan_nic, or an option or command naming it, would be left on a port of the bridge: move it onto the bridge by hand (or name \$IFACE in a command), then run this again."
+        # dns-* options take effect only through resolvconf: without it the bridge would carry settings nothing applies.
+        if awk -v nic="$lan_nic" '$1 == "iface" {inside = ($2 == nic)} inside && $1 ~ /^dns-/ {found = 1} END {exit !found}' \
+                "$LAN_BRIDGE_FILE" && ! command -v resolvconf >/dev/null 2>&1; then
+            fail "--lan-bridge: $LAN_BRIDGE_FILE gives $lan_nic dns-* options, which take effect only through resolvconf, and this machine has no resolvconf; nothing was changed. Install resolvconf (apt-get install resolvconf), or remove the dns-* lines when /etc/resolv.conf holds the name servers, then run this again."
+        fi
+        mapfile -t LAN_BRIDGE_FILES < <({ printf '%s\n' "$LAN_BRIDGE_FILE"
+            ifupdown_files_naming "$lan_nic" '^(auto|allow-)' "${lan_files[@]}"; } | awk '!seen[$0]++')
+        for lan_file in "${LAN_BRIDGE_FILES[@]}"; do
+            case "$lan_file" in
+                *[!A-Za-z0-9._/-]*) fail "--lan-bridge: $lan_file is no plain file name ([A-Za-z0-9._/-]); nothing was changed." ;;
+            esac
+        done
+        # What confirms the bridge: every global address the NIC holds now (IPv4, and IPv6 but for temporary ones), each
+        # of its default gateways resolving through it, and the resolver answering.
+        read -r -a LAN_BRIDGE_ADDRESSES <<< "$(ip -o addr show dev "$lan_nic" scope global 2>/dev/null \
+            | awk '$0 !~ / temporary/ {printf "%s ", $4}')"
+        for family in -4 -6; do
+            gateway="$(ip "$family" route show default dev "$lan_nic" 2>/dev/null \
+                | awk '{for (i = 1; i < NF; i++) if ($i == "via") {print $(i + 1); exit}}')"
+            [ -z "$gateway" ] || LAN_BRIDGE_GATEWAYS+=("$gateway")
+        done
+        [ "${#LAN_BRIDGE_ADDRESSES[@]}" -gt 0 ] || [ "${#LAN_BRIDGE_GATEWAYS[@]}" -gt 0 ] \
+            || fail "--lan-bridge: $lan_nic holds no global address and has no default route, so nothing could confirm the bridge works; nothing was changed. Bring $lan_nic up with its address first."
+        for lan_value in ${LAN_BRIDGE_ADDRESSES[@]+"${LAN_BRIDGE_ADDRESSES[@]}"} \
+                ${LAN_BRIDGE_GATEWAYS[@]+"${LAN_BRIDGE_GATEWAYS[@]}"}; do
+            [[ "$lan_value" =~ ^[0-9A-Fa-f.:/%a-z]+$ ]] \
+                || fail "--lan-bridge: $lan_nic's address or gateway '$lan_value' is not one this installer reads; nothing was changed."
+        done
+        [ -n "$LAN_BRIDGE_DNS_NAME" ] || LAN_BRIDGE_DNS_NAME="$(apt_source_host)"
+        if [ "$DRY_RUN" != "yes" ] && ! getent ahosts "$LAN_BRIDGE_DNS_NAME" >/dev/null 2>&1; then
+            fail "--lan-bridge: the system resolver does not answer for $LAN_BRIDGE_DNS_NAME now, so it could not confirm the bridge either; nothing was changed. Name a host it answers for: --lan-bridge-dns-name <name>."
+        fi
+        LAN_BRIDGE_STATE="make"
+    fi
+fi
+
 # --- 2. base packages -------------------------------------------------------
 
 step "Base packages"
@@ -740,6 +1050,373 @@ if [ "$POOL_MISSING" = "yes" ]; then
     [ -n "$BASE_MISSING" ] || [ "$XFS_MISSING" = "yes" ] || run apt-get update -qq
     run apt-get install -y -qq $(step_packages pool)
 fi
+
+# --- 2b. LAN bridge ---------------------------------------------------------
+
+# AIDEV-NOTE: the switch, its confirmation and the disarm run in hohenheim-lan-bridge-switch.service, never in this
+# run, so an SSH session that drops while the address moves changes nothing about the outcome: this run only arms the
+# revert, starts the switch and reads what it came to. The switch unit's limit (75 s) ends well before the revert timer
+# (120 s), and the switch and the revert both hold /run/hohenheim-lan-bridge.lock, so they never run at once. The armed
+# mark in /etc/network/hohenheim-lan-bridge is the one truth: the revert does nothing without it, the confirmation
+# drops it only after the timer is verifiably stopped, and a restart inside the window finds it and puts the files back
+# before networking starts (hohenheim-lan-bridge-revert-at-boot.service: wanted by multi-user.target and ordered before
+# network-pre.target, which networking.service and ifup@.service start after; network-pre.target is passive, so a unit
+# only WantedBy it never runs, seen on Debian 13). The units are real files, so a re-run after a
+# revert starts them again. A confirmation needs no ICMP: each gateway counts once its neighbour entry resolves through
+# the bridge (ARP, NDP); the ping beside it only wakes that resolution. The bridge takes the NIC's MAC address: a
+# Linux bridge otherwise takes the lowest MAC of its ports, and a guest's port with a lower one would change the
+# server's own MAC under the router's ARP cache and its DHCP reservation.
+step "LAN bridge"
+LAN_BRIDGE_CHANGED="no"
+LAN_BRIDGE_SCRIPT="$(cat <<'LANBRIDGE'
+#!/bin/bash
+# Written by install-host.sh --lan-bridge: moves this machine's LAN onto bridge $BRIDGE and confirms it, or puts the
+# network configuration from before back. Its settings are beside it; the hohenheim-lan-bridge-* units run it.
+#   switch          take the NIC down, write the bridged files, bring the bridge up, confirm, disarm the revert
+#   confirm         confirm a switch whose revert is still armed, and disarm it (exit 2: not confirmed, 3: busy)
+#   revert          put the files from before back and bring the NIC up again (the revert timer's service)
+#   revert-at-boot  put the files from before back before networking starts (a restart inside the window)
+set -u
+DIR="$(cd "$(dirname "$0")" && pwd)"
+. "$DIR/settings"
+LOCK="/run/hohenheim-lan-bridge.lock"
+TIMER="hohenheim-lan-bridge-revert.timer"
+
+# Records what the switch, a confirmation or a revert came to, durably, as the outcome and a line of the log.
+outcome() {
+    printf '%s\n' "$*" > "$DIR/outcome.next" && mv -f "$DIR/outcome.next" "$DIR/outcome"
+    printf '%s\n' "$*" >> "$DIR/log"
+    sync
+    printf '%s\n' "$*"
+}
+
+# Where the copy of kind $2 (before, bridged) of the changed file $1 is kept.
+kept() {
+    printf '%s/%s.%s' "$DIR" "$(printf '%s' "$1" | tr / _)" "$2"
+}
+
+# Puts every changed file from its copy of kind $1, each by a rename; FAILED says which could not be.
+put_files() {
+    local file
+    for file in $FILES; do
+        if ! { cp -p "$(kept "$file" "$1")" "$DIR/writing" && mv -f "$DIR/writing" "$file"; }; then
+            FAILED="$file could not be written"
+            return 1
+        fi
+    done
+    sync
+}
+
+# Whether the bridge works; MISSING says what is not so when it does not.
+confirmed() {
+    local address gateway state
+    if [ ! -e "/sys/class/net/$BRIDGE/brif/$NIC" ]; then
+        MISSING="$NIC is no port of a bridge $BRIDGE"
+        return 1
+    fi
+    for address in $ADDRESSES; do
+        if ! ip -o addr show dev "$BRIDGE" scope global | awk -v a="$address" '$4 == a {f = 1} END {exit !f}'; then
+            MISSING="$BRIDGE does not hold $address"
+            return 1
+        fi
+    done
+    for gateway in $GATEWAYS; do
+        # The ping makes the kernel resolve the neighbour; its answer is not needed (a gateway may drop ICMP).
+        ping -n -q -c 1 -W 1 -I "$BRIDGE" "$gateway" >/dev/null 2>&1
+        state="$(ip neigh show to "$gateway" dev "$BRIDGE" 2>/dev/null | awk 'NF {print $NF; exit}')"
+        case "$state" in
+            REACHABLE|STALE|DELAY|PROBE|PERMANENT) ;;
+            *)
+                MISSING="the gateway $gateway does not resolve through $BRIDGE (neighbour entry: ${state:-none})"
+                return 1 ;;
+        esac
+    done
+    if ! getent ahosts "$DNS_NAME" >/dev/null 2>&1; then
+        MISSING="the system resolver does not answer for $DNS_NAME"
+        return 1
+    fi
+}
+
+# Stops the revert timer and drops the armed mark; FAILED says why when either cannot be done or verified.
+disarm() {
+    if ! systemctl stop "$TIMER"; then
+        FAILED="systemctl stop $TIMER failed; the timer stays armed and puts the configuration from before back"
+        return 1
+    fi
+    local state
+    state="$(systemctl show -p ActiveState --value "$TIMER")"
+    if [ "$state" != "inactive" ]; then
+        FAILED="$TIMER is still $state after it was stopped; it puts the configuration from before back"
+        return 1
+    fi
+    if ! { rm -f "$DIR/armed" && sync && [ ! -e "$DIR/armed" ]; }; then
+        # The mark is the truth the revert reads: with it kept, the timer is armed again rather than left half-disarmed.
+        systemctl start "$TIMER"
+        FAILED="$DIR/armed could not be removed, so $TIMER is armed again and puts the configuration from before back"
+        return 1
+    fi
+}
+
+# Confirms within $1 seconds and disarms: 0 confirmed, 1 confirmed but not disarmed, 2 not confirmed (MISSING says why).
+confirm_within() {
+    local deadline=$((SECONDS + $1))
+    MISSING="it was not checked"
+    while :; do
+        if confirmed; then
+            if disarm; then
+                outcome "confirmed $(date -Is): $BRIDGE holds $NIC${ADDRESSES:+ and $ADDRESSES}${GATEWAYS:+, gateway $GATEWAYS resolves through it}, the resolver answers for $DNS_NAME; the revert timer is disarmed"
+                return 0
+            fi
+            outcome "disarm failed $(date -Is): $FAILED"
+            return 1
+        fi
+        [ "$SECONDS" -lt "$deadline" ] || return 2
+        sleep 2
+    done
+}
+
+switch() {
+    exec 9>"$LOCK"
+    if ! flock -n 9; then
+        outcome "unconfirmed $(date -Is): $LOCK is held by another switch or revert, so nothing was switched"
+        return 1
+    fi
+    if [ ! -e "$DIR/armed" ]; then
+        outcome "unconfirmed $(date -Is): no revert is armed, so nothing was switched"
+        return 1
+    fi
+    local said="" status
+    ifdown --force "$NIC" >/dev/null 2>&1 || said="ifdown $NIC failed; "
+    ip addr flush dev "$NIC" scope global
+    FAILED=""
+    if put_files bridged; then
+        timeout "$((SWITCH_SECONDS - 20))" ifup "$BRIDGE" \
+            || said="${said}ifup $BRIDGE failed or took over $((SWITCH_SECONDS - 20)) s; "
+        confirm_within "$((SWITCH_SECONDS - 5 - SECONDS))"
+        status=$?
+        [ "$status" -ne 0 ] || return 0
+        [ "$status" -ne 1 ] || return 1
+        outcome "unconfirmed $(date -Is): $said$MISSING; the configuration from before is put back now"
+    else
+        outcome "unconfirmed $(date -Is): $FAILED; the configuration from before is put back now"
+    fi
+    # The revert unit is ordered after this one and takes the lock this run lets go of here.
+    flock -u 9
+    exec 9>&-
+    systemctl start --no-block hohenheim-lan-bridge-revert.service
+    return 1
+}
+
+revert() {
+    local boot="$1"
+    exec 9>"$LOCK"
+    if ! flock -w 300 9; then
+        outcome "revert failed $(date -Is): $LOCK stayed held for 300 s"
+        return 1
+    fi
+    if [ ! -e "$DIR/armed" ]; then
+        printf 'nothing is armed: the bridge was confirmed, or the configuration from before is back already\n'
+        return 0
+    fi
+    FAILED=""
+    if [ "$boot" = "no" ]; then
+        systemctl stop "$TIMER" >/dev/null 2>&1
+        ifdown --force "$BRIDGE" >/dev/null 2>&1
+        ip link del dev "$BRIDGE" >/dev/null 2>&1
+    fi
+    if ! put_files before; then
+        outcome "revert failed $(date -Is): $FAILED; $DIR/armed stays, so the next start tries again"
+        return 1
+    fi
+    if [ "$boot" = "no" ] && ! timeout 60 ifup "$NIC"; then
+        outcome "revert failed $(date -Is): $FILES are back as they were, but ifup $NIC failed (journalctl -u hohenheim-lan-bridge-revert); $DIR/armed stays"
+        return 1
+    fi
+    if [ "$boot" = "yes" ]; then
+        # udev may have judged the NIC under the bridged files already (no allow-hotplug line for it there), and
+        # networking.service raises only auto interfaces: a fresh add event lets ifupdown's hotplug rule see it again,
+        # and its ifup@ unit runs after network-pre.target, so after this one.
+        udevadm trigger --action=add --subsystem-match=net --sysname-match="$NIC" \
+            || { outcome "revert failed $(date -Is) at boot: $FILES are back as they were, but udevadm could not raise $NIC again; $DIR/armed stays"; return 1; }
+    fi
+    rm -f "$DIR/armed"
+    sync
+    if [ "$boot" = "yes" ]; then
+        outcome "reverted $(date -Is) at boot: the configuration from before the bridge is back in $FILES before networking started, and ifupdown raises $NIC from it"
+    else
+        outcome "reverted $(date -Is): the configuration from before the bridge is back in $FILES, and $NIC is up again"
+    fi
+}
+
+case "${1:-}" in
+    switch) switch ;;
+    confirm)
+        exec 9>"$LOCK"
+        flock -n 9 || { printf 'the switch or the revert is running now\n'; exit 3; }
+        [ -e "$DIR/armed" ] || { printf 'nothing is armed\n'; exit 0; }
+        confirm_within 20
+        status=$?
+        [ "$status" -ne 2 ] || printf 'not confirmed: %s\n' "$MISSING"
+        exit "$status" ;;
+    revert) revert no ;;
+    revert-at-boot) revert yes ;;
+    *) printf 'usage: %s switch|confirm|revert|revert-at-boot\n' "$0" >&2; exit 64 ;;
+esac
+LANBRIDGE
+)
+"
+LAN_BRIDGE_UNIT_DIR="/etc/systemd/system"
+LAN_BRIDGE_TIMER="hohenheim-lan-bridge-revert.timer"
+
+# The revert timer's state in words, for a run that finds a revert armed.
+lan_bridge_timer_words() {
+    if systemctl is-active --quiet "$LAN_BRIDGE_TIMER"; then
+        printf '%s puts the configuration from before back at %s' "$LAN_BRIDGE_TIMER" \
+            "$(systemctl show -p NextElapseUSecRealtime --value "$LAN_BRIDGE_TIMER" 2>/dev/null)"
+    else
+        printf 'no revert timer runs (the last outcome: %s); put it back with bash %s/lan-bridge.sh revert' \
+            "$(cat "$LAN_BRIDGE_DIR/outcome" 2>/dev/null || printf 'none')" "$LAN_BRIDGE_DIR"
+    fi
+}
+
+case "$LAN_BRIDGE_STATE" in
+    none) skip "no --lan-bridge given: guests on the local network can join only a bridge made by hand, or the NIC itself (macvlan, where they and this server cannot reach each other)" ;;
+    there) skip "bridge $LAN_BRIDGE_NAME holds $LAN_BRIDGE_NIC and $LAN_BRIDGE_FILE defines it, and no revert is armed: kept as it is" ;;
+    pending)
+        if [ "$DRY_RUN" = "yes" ]; then
+            printf '   PLAN: confirm the switch an earlier run armed a revert for (bash %s/lan-bridge.sh confirm), or say it is pending\n' "$LAN_BRIDGE_DIR"
+        else
+            info "an earlier run armed a revert for bridge $LAN_BRIDGE_NAME that is neither confirmed nor put back: confirming it now"
+            lan_status=0
+            lan_said="$(bash "$LAN_BRIDGE_DIR/lan-bridge.sh" confirm 2>&1)" || lan_status=$?
+            case "$lan_status" in
+                0)
+                    info "$lan_said"
+                    LAN_BRIDGE_STATE="there"
+                    LAN_BRIDGE_CHANGED="yes" ;;
+                3) fail "--lan-bridge: the switch or the revert of bridge $LAN_BRIDGE_NAME is running now; nothing was changed. Run this again once it has ended (journalctl -u hohenheim-lan-bridge-switch -u hohenheim-lan-bridge-revert)." ;;
+                *) fail "--lan-bridge: a revert is armed and bridge $LAN_BRIDGE_NAME is not confirmed (${lan_said//$'\n'/; }); nothing was changed. $(lan_bridge_timer_words). Run this again after it." ;;
+            esac
+        fi
+        ;;
+    make)
+        lan_confirms="${LAN_BRIDGE_ADDRESSES[*]-}${LAN_BRIDGE_ADDRESSES[*]:+ held, }gateway ${LAN_BRIDGE_GATEWAYS[*]:-none} resolving through it, the resolver answering for $LAN_BRIDGE_DNS_NAME"
+        info "moving $LAN_BRIDGE_NIC's addresses, routes, IPv6 and DNS settings onto a new bridge $LAN_BRIDGE_NAME that holds it; the change to ${LAN_BRIDGE_FILES[*]}:"
+        for lan_file in "${LAN_BRIDGE_FILES[@]}"; do
+            diff -u --label "$lan_file" --label "$lan_file (with $LAN_BRIDGE_NAME)" "$lan_file" \
+                <(lan_bridge_config "$LAN_BRIDGE_NIC" "$LAN_BRIDGE_NAME" "$(cat "$SYS_NET/$LAN_BRIDGE_NIC/address")" \
+                    < "$lan_file") | sed 's/^/         /' || true
+        done
+        if [ "$DRY_RUN" = "yes" ]; then
+            printf '   PLAN: keep each of %s as it is now in %s\n' "${LAN_BRIDGE_FILES[*]}" "$LAN_BRIDGE_DIR"
+            printf '   PLAN: arm %s: in %s s it puts %s back and brings %s up again (at boot, before networking, after a restart in between), unless the switch confirms the bridge\n' \
+                "$LAN_BRIDGE_TIMER" "$LAN_BRIDGE_REVERT_SECONDS" "${LAN_BRIDGE_FILES[*]}" "$LAN_BRIDGE_NIC"
+            printf '   PLAN: switch in hohenheim-lan-bridge-switch.service (at most %s s): ifdown %s, write the change above, ifup %s\n' \
+                "$LAN_BRIDGE_SWITCH_SECONDS" "$LAN_BRIDGE_NIC" "$LAN_BRIDGE_NAME"
+            printf '   PLAN: the switch confirms (%s holds %s, %s), then disarms the timer itself\n' \
+                "$LAN_BRIDGE_NAME" "$LAN_BRIDGE_NIC" "$lan_confirms"
+        else
+            install -d -m 0700 "$LAN_BRIDGE_DIR"
+            lan_mac="$(cat "$SYS_NET/$LAN_BRIDGE_NIC/address")"
+            for lan_file in "${LAN_BRIDGE_FILES[@]}"; do
+                lan_kept="$LAN_BRIDGE_DIR/$(printf '%s' "$lan_file" | tr / _)"
+                cp -p "$lan_file" "$lan_kept.before"
+                lan_bridge_config "$LAN_BRIDGE_NIC" "$LAN_BRIDGE_NAME" "$lan_mac" < "$lan_file" > "$lan_kept.bridged"
+                chmod --reference="$lan_file" "$lan_kept.bridged"
+                chown --reference="$lan_file" "$lan_kept.bridged"
+            done
+            write_file "$LAN_BRIDGE_DIR/settings" 0600 root:root "# Written by install-host.sh --lan-bridge for lan-bridge.sh.
+NIC='$LAN_BRIDGE_NIC'
+BRIDGE='$LAN_BRIDGE_NAME'
+FILES='${LAN_BRIDGE_FILES[*]}'
+ADDRESSES='${LAN_BRIDGE_ADDRESSES[*]-}'
+GATEWAYS='${LAN_BRIDGE_GATEWAYS[*]-}'
+DNS_NAME='$LAN_BRIDGE_DNS_NAME'
+SWITCH_SECONDS='$LAN_BRIDGE_SWITCH_SECONDS'
+"
+            write_file "$LAN_BRIDGE_DIR/lan-bridge.sh" 0700 root:root "$LAN_BRIDGE_SCRIPT"
+            write_file "$LAN_BRIDGE_UNIT_DIR/hohenheim-lan-bridge-switch.service" 0644 root:root "[Unit]
+Description=Move this machine's LAN onto bridge $LAN_BRIDGE_NAME and confirm it (install-host.sh --lan-bridge)
+
+[Service]
+Type=oneshot
+TimeoutStartSec=$LAN_BRIDGE_SWITCH_SECONDS
+ExecStart=/bin/bash $LAN_BRIDGE_DIR/lan-bridge.sh switch
+"
+            write_file "$LAN_BRIDGE_UNIT_DIR/hohenheim-lan-bridge-revert.service" 0644 root:root "[Unit]
+Description=Put the network configuration from before bridge $LAN_BRIDGE_NAME back (install-host.sh --lan-bridge)
+After=hohenheim-lan-bridge-switch.service
+ConditionPathExists=$LAN_BRIDGE_DIR/armed
+
+[Service]
+Type=oneshot
+TimeoutStartSec=420
+ExecStart=/bin/bash $LAN_BRIDGE_DIR/lan-bridge.sh revert
+"
+            write_file "$LAN_BRIDGE_UNIT_DIR/$LAN_BRIDGE_TIMER" 0644 root:root "[Unit]
+Description=Put the network configuration from before bridge $LAN_BRIDGE_NAME back unless it is confirmed
+
+[Timer]
+OnActiveSec=$LAN_BRIDGE_REVERT_SECONDS
+AccuracySec=1s
+RemainAfterElapse=no
+Unit=hohenheim-lan-bridge-revert.service
+"
+            write_file "$LAN_BRIDGE_UNIT_DIR/hohenheim-lan-bridge-revert-at-boot.service" 0644 root:root "[Unit]
+Description=Put the network configuration from before bridge $LAN_BRIDGE_NAME back after a restart left it unconfirmed
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target networking.service
+Wants=network-pre.target
+ConditionPathExists=$LAN_BRIDGE_DIR/armed
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash $LAN_BRIDGE_DIR/lan-bridge.sh revert-at-boot
+
+[Install]
+WantedBy=multi-user.target
+"
+            systemctl daemon-reload || fail "--lan-bridge: systemctl daemon-reload failed; nothing in the network configuration was changed."
+            systemctl reenable --quiet hohenheim-lan-bridge-revert-at-boot.service \
+                || fail "--lan-bridge: the revert at boot could not be enabled; nothing in the network configuration was changed."
+            # A unit that failed or reverted in an earlier run starts afresh.
+            systemctl reset-failed hohenheim-lan-bridge-switch.service hohenheim-lan-bridge-revert.service \
+                "$LAN_BRIDGE_TIMER" >/dev/null 2>&1 || true
+            rm -f "$LAN_BRIDGE_DIR/outcome" "$LAN_BRIDGE_DIR/log"
+            # The timer is started before the mark that makes it act: a run stopped in between leaves it doing nothing.
+            systemctl start "$LAN_BRIDGE_TIMER" && systemctl is-active --quiet "$LAN_BRIDGE_TIMER" \
+                || fail "--lan-bridge: the revert timer could not be armed ($LAN_BRIDGE_TIMER); nothing in the network configuration was changed."
+            date -Is > "$LAN_BRIDGE_DIR/armed"
+            sync
+            info "armed $LAN_BRIDGE_TIMER: in $LAN_BRIDGE_REVERT_SECONDS s it puts ${LAN_BRIDGE_FILES[*]} back and brings $LAN_BRIDGE_NIC up again (after a restart in between: at boot), unless the switch confirms the bridge"
+            info "switching in hohenheim-lan-bridge-switch.service (at most $LAN_BRIDGE_SWITCH_SECONDS s); it confirms ($lan_confirms) and disarms the timer itself, whether this session stays or not"
+            systemctl start hohenheim-lan-bridge-switch.service || true
+            lan_outcome="$(cat "$LAN_BRIDGE_DIR/outcome" 2>/dev/null || printf 'none')"
+            case "$lan_outcome" in
+                confirmed*)
+                    LAN_BRIDGE_CHANGED="yes"
+                    LAN_BRIDGE_STATE="there"
+                    info "$lan_outcome. The files as they were are kept in $LAN_BRIDGE_DIR" ;;
+                *)
+                    info "the switch ended: $lan_outcome"
+                    lan_deadline=$((SECONDS + LAN_BRIDGE_REVERT_SECONDS + 60))
+                    while [ "$SECONDS" -lt "$lan_deadline" ]; do
+                        case "$(cat "$LAN_BRIDGE_DIR/outcome" 2>/dev/null)" in
+                            reverted*|"revert failed"*) break ;;
+                        esac
+                        sleep 2
+                    done
+                    lan_reverted="$(cat "$LAN_BRIDGE_DIR/outcome" 2>/dev/null || printf 'none')"
+                    case "$lan_reverted" in
+                        reverted*) fail "--lan-bridge: the bridge was not confirmed ($lan_outcome); $lan_reverted. Nothing else was changed; the change it tried is kept in $LAN_BRIDGE_DIR (*.bridged)." ;;
+                        "revert failed"*) fail "--lan-bridge: the bridge was not confirmed ($lan_outcome), and the revert FAILED: $lan_reverted. Put the files back by hand from $LAN_BRIDGE_DIR (*.before) or run bash $LAN_BRIDGE_DIR/lan-bridge.sh revert; journalctl -u hohenheim-lan-bridge-revert says more." ;;
+                        *) fail "--lan-bridge: the bridge was not confirmed ($lan_outcome), and no revert has said it put the configuration back yet ($(lan_bridge_timer_words)); journalctl -u hohenheim-lan-bridge-switch -u hohenheim-lan-bridge-revert says more." ;;
+                    esac ;;
+            esac
+        fi
+        ;;
+esac
 
 # --- 3. Java runtime --------------------------------------------------------
 
@@ -784,6 +1461,81 @@ else
     run apt-get update -qq
     run apt-get install -y -qq $(step_packages docker) containerd.io docker-buildx-plugin docker-compose-plugin
     run systemctl enable --now docker
+fi
+
+# --- 4b. Docker forwarding for the LAN bridge -------------------------------
+
+# AIDEV-NOTE: Docker sets the FORWARD policy to DROP, and with br_netfilter loaded (Docker loads it) traffic BETWEEN two
+# ports of the LAN bridge, a guest's and the uplink, passes iptables FORWARD too: without an exception a guest on the
+# LAN bridge and the LAN cannot reach each other. The exception is the existing incus-docker-forward.sh
+# (docs/host-scripts, in the jar as hohenheim-host/incus-docker-forward.sh), told the bridge in
+# /etc/default/incus-docker-forward; it is installed whether or not Docker is here yet, and acts when Docker starts.
+step "Docker forwarding for the LAN bridge"
+if [ "$LAN_BRIDGE_STATE" = "none" ]; then
+    skip "no --lan-bridge given"
+else
+    FORWARD_SCRIPT="/usr/local/sbin/incus-docker-forward.sh"
+    FORWARD_DEFAULTS="/etc/default/incus-docker-forward"
+    FORWARD_UNIT="/etc/systemd/system/incus-docker-forward.service"
+    FORWARD_CHANGED="no"
+    if [ "$DRY_RUN" = "yes" ]; then
+        printf '   PLAN: install %s from the jar (hohenheim-host/incus-docker-forward.sh)\n' "$FORWARD_SCRIPT"
+    else
+        forward_body="$(unzip -p "$JAR_PATH" hohenheim-host/incus-docker-forward.sh 2>/dev/null || true)"
+        [ -n "$forward_body" ] \
+            || fail "the jar carries no hohenheim-host/incus-docker-forward.sh: bridge $LAN_BRIDGE_NAME is made, but Docker's forwarding exception for it is not installed"
+        if [ "$(cat "$FORWARD_SCRIPT" 2>/dev/null || true)" = "$forward_body" ]; then
+            skip "$FORWARD_SCRIPT is this build's already"
+        else
+            write_file "$FORWARD_SCRIPT" 0755 root:root "$forward_body
+"
+            FORWARD_CHANGED="yes"
+        fi
+    fi
+    forward_bridges="$([ -r "$FORWARD_DEFAULTS" ] && . "$FORWARD_DEFAULTS"; printf '%s' "${LAN_BRIDGES:-}")"
+    case " $forward_bridges " in
+        *" $LAN_BRIDGE_NAME "*) skip "$FORWARD_DEFAULTS names $LAN_BRIDGE_NAME already" ;;
+        *)
+            write_file "$FORWARD_DEFAULTS" 0644 root:root "# Written by install-host.sh --lan-bridge: the bridges incus-docker-forward.sh accepts in Docker's DOCKER-USER
+# chain, in and out, besides the Incus ones: a guest on such a bridge and the LAN reach each other through it.
+LAN_BRIDGES=\"${forward_bridges:+$forward_bridges }$LAN_BRIDGE_NAME\"
+"
+            FORWARD_CHANGED="yes" ;;
+    esac
+    forward_unit_body="[Unit]
+Description=Accept the Incus bridges and the LAN bridges in Docker's DOCKER-USER chain
+After=docker.service incus.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=$FORWARD_SCRIPT
+
+[Install]
+WantedBy=multi-user.target docker.service"
+    if [ "$(cat "$FORWARD_UNIT" 2>/dev/null || true)" = "$forward_unit_body" ]; then
+        skip "$FORWARD_UNIT is this build's already"
+    else
+        write_file "$FORWARD_UNIT" 0644 root:root "$forward_unit_body
+"
+        FORWARD_CHANGED="yes"
+    fi
+    if [ "$FORWARD_CHANGED" = "yes" ]; then
+        run systemctl daemon-reload
+    fi
+    run systemctl enable --quiet incus-docker-forward.service
+    if systemctl is-active --quiet docker 2>/dev/null; then
+        run systemctl restart incus-docker-forward.service
+        if [ "$DRY_RUN" != "yes" ]; then
+            iptables -C DOCKER-USER -i "$LAN_BRIDGE_NAME" -j ACCEPT 2>/dev/null \
+                && iptables -C DOCKER-USER -o "$LAN_BRIDGE_NAME" -j ACCEPT 2>/dev/null \
+                || fail "incus-docker-forward.service ran, but Docker's DOCKER-USER chain does not accept $LAN_BRIDGE_NAME (iptables -S DOCKER-USER); a guest on it and the LAN cannot reach each other"
+            info "Docker's DOCKER-USER chain accepts $LAN_BRIDGE_NAME in and out"
+        fi
+    else
+        info "Docker does not run here: incus-docker-forward.service accepts $LAN_BRIDGE_NAME when it starts"
+    fi
 fi
 
 # --- 5. service user --------------------------------------------------------
@@ -942,12 +1694,18 @@ Signed-By: /etc/apt/keyrings/zabbly.asc
     # a MANAGED bridge (preflight managed_network). One the operator made is kept, even one Hohenheim cannot use.
     profile_devices=""
     if [ "$INCUS_MISSING" = "no" ] && [ "$INCUS_UNJUDGED" = "no" ]; then
-        profile_devices="$(incus profile device list default 2>/dev/null)" \
+        incus profile device list default >/dev/null 2>&1 \
             || fail "the default profile's devices could not be read (incus profile device list default); Incus was left as it is now. Run this again once the daemon answers."
+        # Asked per device: the list's own output is bare names on some Incus releases and a table on others (7.7).
+        for profile_device in eth0 root; do
+            if incus profile device get default "$profile_device" type >/dev/null 2>&1; then
+                profile_devices="$profile_devices $profile_device"
+            fi
+        done
     fi
     if [ "$INCUS_UNJUDGED" = "yes" ]; then
         info "the default profile's eth0 and root disk: judged once the daemon answers (a real run starts it first)"
-    elif printf '%s\n' "$profile_devices" | grep -qx eth0; then
+    elif printf '%s\n' $profile_devices | grep -qx eth0; then
         profile_network="$(incus profile device get default eth0 network 2>/dev/null || true)"
         skip "the default profile has its eth0 (network ${profile_network:-none named}): kept as it is"
     else
@@ -961,7 +1719,7 @@ Signed-By: /etc/apt/keyrings/zabbly.asc
     fi
     if [ "$INCUS_UNJUDGED" = "yes" ]; then
         :
-    elif printf '%s\n' "$profile_devices" | grep -qx root; then
+    elif printf '%s\n' $profile_devices | grep -qx root; then
         profile_pool="$(incus profile device get default root pool 2>/dev/null || true)"
         skip "the default profile has its root disk (pool ${profile_pool:-none named}): kept as it is"
     else
@@ -1013,6 +1771,64 @@ Signed-By: /etc/apt/keyrings/zabbly.asc
                 printf 'ERROR: Incus: %s\n' "$problem" >&2
             done
         fi
+    fi
+fi
+
+# --- 5c. Incus images and backups volumes -----------------------------------
+
+# AIDEV-NOTE: Incus keeps the images it imports or copies and the backups it writes or receives (a guest exported, a
+# guest imported from a file) under /var/lib/incus on the root filesystem unless storage.images_volume and
+# storage.backups_volume name a custom volume; one 74 GB import would fill a server's root disk that way. Each kind gets
+# a volume of its own, made only when missing and named only while Incus names none: a setting Incus already has is
+# kept whatever it names, because Incus moves the files when the setting changes.
+step "Incus images and backups volumes"
+if [ -z "$INCUS_IMAGES_GB" ]; then
+    if [ "${#INCUS_POOL_NAMES[@]}" -gt 0 ]; then
+        skip "no --incus-images-volume given: Incus keeps the images and backups it imports on the root filesystem (/var/lib/incus)"
+    else
+        skip "no --incus-pool given"
+    fi
+else
+    images_asked="no"
+    for images_kind in images backups; do
+        images_key="storage.${images_kind}_volume"
+        images_volume="hohenheim-$images_kind"
+        images_named=""
+        if [ "$INCUS_MISSING" = "no" ] && [ "$INCUS_UNJUDGED" = "no" ]; then
+            images_named="$(incus config get "$images_key" 2>/dev/null)" \
+                || fail "Incus did not say its $images_key (incus config get $images_key); Incus was left as it is now. Run this again once the daemon answers."
+        fi
+        if [ "$images_named" = "$INCUS_IMAGES_POOL/$images_volume" ]; then
+            skip "$images_key is $images_named, as asked"
+            continue
+        fi
+        if [ -n "$images_named" ]; then
+            skip "$images_key names $images_named already: kept as it is"
+            continue
+        fi
+        if [ "$INCUS_MISSING" = "no" ] && [ "$INCUS_UNJUDGED" = "no" ] \
+                && incus storage volume show "$INCUS_IMAGES_POOL" "$images_volume" >/dev/null 2>&1; then
+            skip "volume $images_volume exists on pool $INCUS_IMAGES_POOL: kept as it is"
+        else
+            info "making volume $images_volume on pool $INCUS_IMAGES_POOL, at most $INCUS_IMAGES_GB GB, for Incus's $images_kind"
+            run incus storage volume create "$INCUS_IMAGES_POOL" "$images_volume" "size=${INCUS_IMAGES_GB}GiB"
+        fi
+        run incus config set "$images_key=$INCUS_IMAGES_POOL/$images_volume"
+        images_asked="yes"
+        INCUS_CHANGED="yes"
+    done
+    if [ "$DRY_RUN" = "yes" ] && [ "$images_asked" = "yes" ]; then
+        info "after these changes a real run reads storage.images_volume and storage.backups_volume back from Incus"
+    else
+        for images_kind in images backups; do
+            images_named="$(incus config get "storage.${images_kind}_volume" 2>/dev/null)" || images_named=""
+            if [ -z "$images_named" ]; then
+                INCUS_PROBLEMS+=("storage.${images_kind}_volume names no volume: Incus keeps its $images_kind on the root filesystem")
+                printf 'ERROR: Incus: storage.%s_volume names no volume\n' "$images_kind" >&2
+            else
+                info "checked with the incus client: storage.${images_kind}_volume is $images_named"
+            fi
+        done
     fi
 fi
 
@@ -4328,17 +5144,27 @@ esac
 # row. A refusal names the failed checks and the install goes on. It stores nothing: no row exists yet.
 # AIDEV-NOTE: a re-run that changed nothing about Incus or the jar skips it, as the local host admission does: the
 # check is a second JVM beside the running service, which a 1 GB machine cannot hold (seen on Daystrom 2026-12-04).
+# A bridge this run made or kept is the Incus server's lan_parent: the check admits it as Hohenheim will, and the row
+# the next steps add names it.
+LOCAL_INCUS_LAN=""
+INCUS_LAN_FIELD=""
+INCUS_LAN_TOOL=""
+if [ "$LAN_BRIDGE_STATE" != "none" ]; then
+    LOCAL_INCUS_LAN=" --lan-parent $LAN_BRIDGE_NAME"
+    INCUS_LAN_FIELD=", Local network interface $LAN_BRIDGE_NAME"
+    INCUS_LAN_TOOL=" lan_parent=$LAN_BRIDGE_NAME"
+fi
 step "Local Incus check"
 LOCAL_INCUS="not-checked"
 if [ "${#INCUS_POOL_NAMES[@]}" -eq 0 ]; then
     skip "no --incus-pool given"
-elif [ "$INCUS_CHANGED" != "yes" ] && [ "$MIGRATED" != "yes" ]; then
+elif [ "$INCUS_CHANGED" != "yes" ] && [ "$MIGRATED" != "yes" ] && [ "$LAN_BRIDGE_CHANGED" != "yes" ]; then
     skip "nothing about Incus or the jar changed: the check of the run that set it up stands"
     LOCAL_INCUS="kept"
 elif [ "$DRY_RUN" = "yes" ]; then
-    run bash -c "cd '$PREFIX' && sudo -u '$SERVICE_USER' '$JAVA_BIN' -jar '$JAR_TARGET' --check-local-incus"
+    run bash -c "cd '$PREFIX' && sudo -u '$SERVICE_USER' '$JAVA_BIN' -jar '$JAR_TARGET' --check-local-incus$LOCAL_INCUS_LAN"
     LOCAL_INCUS="planned"
-elif run bash -c "cd '$PREFIX' && sudo -u '$SERVICE_USER' '$JAVA_BIN' -jar '$JAR_TARGET' --check-local-incus"; then
+elif run bash -c "cd '$PREFIX' && sudo -u '$SERVICE_USER' '$JAVA_BIN' -jar '$JAR_TARGET' --check-local-incus$LOCAL_INCUS_LAN"; then
     LOCAL_INCUS="passed"
 else
     LOCAL_INCUS="refused"
@@ -4359,8 +5185,8 @@ if [ "${#INCUS_POOL_NAMES[@]}" -gt 0 ]; then
       default profile. $INCUS_VERDICT
       Hohenheim reaches it as a SECOND server row: a server row runs ONE runtime, and the local
       row is Docker's. Left to click, once:
-        a. Servers > Add: runtime Incus, Incus address unix://
-           (tool: server_set name=<a name> runtime=incus incus_url=unix://)
+        a. Servers > Add: runtime Incus, Incus address unix://$INCUS_LAN_FIELD
+           (tool: server_set name=<a name> runtime=incus incus_url=unix://$INCUS_LAN_TOOL)
         b. on that server: Check and admit (tool: server_admission_set state=admitted)
       Its read then lists the pools with their free room; a guest's Storage pool field picks one."
 fi

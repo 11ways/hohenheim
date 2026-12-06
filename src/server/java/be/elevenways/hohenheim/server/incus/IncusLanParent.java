@@ -19,6 +19,9 @@ import java.util.Map;
  * other, the Proxmox shape); a physical, bond or VLAN interface gives {@code macvlan}, which needs no host change but
  * keeps the guest and its own host apart. An interface the daemon manages (incusbr0, an hhx- bridge) is refused: a
  * guest there is on a NAT bridge, not on the local network.
+ * The one exception is the installer, on the machine itself at install time: {@code install-host.sh --lan-bridge}
+ * moves the uplink onto a bridge under a timer that puts the old configuration back unless it confirms the gateway
+ * still answers.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -134,8 +137,13 @@ public final class IncusLanParent {
     }
 
     /**
-     * Admit {@code parent} on this daemon: it exists, the daemon does not manage it, its type can be joined and it is
-     * up.
+     * Admit {@code parent} on this daemon: it exists, the daemon does not manage it, its type can be joined, it is no
+     * port of a bridge and it is up.
+     *
+     * AIDEV-NOTE: a NIC that is a bridge's port is reported as {@code physical} (the daemon reads its type, not its
+     * master), and a macvlan beside a bridge port reaches nothing the bridge does not hand it; the daemon says a
+     * port only through its bridge's state ({@code bridge.upper_devices}), so every bridge is asked, and the
+     * refusal names the bridge to declare instead. This runs against a remote daemon, so no {@code /sys} is read.
      *
      * @throws Unusable naming the first of those that does not hold
      * @throws IOException when the daemon cannot be asked
@@ -153,12 +161,33 @@ public final class IncusLanParent {
             throw new Unusable(PreflightFinding.LAN_PARENT_UNSUPPORTED.with("parent", parent,
                 "type", String.valueOf(network.get("type"))));
         }
+        if (nicType == NicType.MACVLAN) {
+            String bridge = bridgeHolding(incus, parent);
+            if (bridge != null) {
+                throw new Unusable(PreflightFinding.LAN_PARENT_BRIDGE_PORT.with("parent", parent, "bridge", bridge));
+            }
+        }
         Map<String, Object> state = incus.networkState(parent);
         Object up = state == null ? null : state.get("state");
         if (!"up".equals(up)) {
             throw new Unusable(PreflightFinding.LAN_PARENT_DOWN.with("parent", parent, "state", String.valueOf(up)));
         }
         return new Lan(parent, nicType);
+    }
+
+    /** @return the bridge on this daemon whose ports include {@code port}, or null */
+    private static @Nullable String bridgeHolding(@NonNull IncusClient incus, @NonNull String port) throws IOException {
+        for (Map<String, Object> network : incus.networks()) {
+            if (!"bridge".equals(network.get("type")) || !(network.get("name") instanceof String bridge)) {
+                continue;
+            }
+            Map<String, Object> state = incus.networkState(bridge);
+            if (state != null && state.get("bridge") instanceof Map<?, ?> details
+                    && details.get("upper_devices") instanceof List<?> ports && ports.contains(port)) {
+                return bridge;
+            }
+        }
+        return null;
     }
 
     /**

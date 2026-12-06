@@ -8365,7 +8365,7 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "The host interface a virtual machine joins when it is put on the local network: an existing bridge (the machine and this host reach each other) or the physical uplink, such as ens18 (macvlan: the machine cannot reach this host, and this host cannot reach it). Hohenheim never creates or changes a bridge. Leave blank to offer no local network.",
+      "text": "The host interface a virtual machine joins when it is put on the local network: an existing bridge (the machine and this host reach each other) or the physical uplink, such as ens18 (macvlan: the machine cannot reach this host, and this host cannot reach it). Hohenheim never creates or changes a bridge while it runs; its installer makes one when the server is installed (install-host.sh --lan-bridge). Leave blank to offer no local network.",
       "scope": "help"
     }
   ],
@@ -18510,6 +18510,10 @@
   },
   "finding_lan_parent_unreadable": {
     "text": "{$parent} could not be checked: {$error}",
+    "scope": "host_check"
+  },
+  "finding_lan_parent_bridge_port": {
+    "text": "{$parent} is a port of the bridge {$bridge}: name the bridge {$bridge}, not its port",
     "scope": "host_check"
   },
   "fact_docker_version": {

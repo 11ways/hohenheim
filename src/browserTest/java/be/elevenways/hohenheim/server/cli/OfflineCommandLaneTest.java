@@ -18,6 +18,7 @@ import be.elevenways.hohenheim.server.util.Http11;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.migration.InstallsAt;
+import be.elevenways.hohenheim.test.instance.FakeIncusTransport;
 import be.elevenways.zenit.auth.server.PasswordService;
 import be.elevenways.zenit.auth.server.SetPasswordOfflineCommand;
 import be.elevenways.zenit.common.Zenit;
@@ -560,6 +561,58 @@ class OfflineCommandLaneTest {
         assertThat(out).as("step 2: every check is printed").isNotEmpty();
         assertThat(out.get(0)).as("step 2: the daemon check was not answered").contains(": not answered; ");
         assertThat(String.join("\n", out)).as("step 2: nothing says passed").doesNotContain("passed every check");
+    }
+
+    /**
+     * The installer's {@code --check-local-incus --lan-parent <bridge>}: the bridge its {@code --lan-bridge} made is
+     * admitted as {@code bridged} by the rule a server row declaring it gets, beside an unchanged battery, and a network
+     * Incus manages is refused as no local network.
+     */
+    @Test
+    void theLocalIncusCheckAdmitsTheBridgeTheInstallerMadeAsTheLanParent() {
+        liveDatasource();
+        FakeIncusTransport daemon = new FakeIncusTransport();
+        daemon.networkStore.put("hhlan0", Map.of("name", "hhlan0", "type", "bridge", "managed", false));
+        daemon.networkStates.put("hhlan0", "up");
+        daemon.networkStore.put("incusbr0", Map.of("name", "incusbr0", "type", "bridge", "managed", true));
+        daemon.networkStates.put("incusbr0", "up");
+        IncusClient incus = new IncusClient(daemon);
+        String lanLine = "Local network interface:";
+
+        // 1. Without the option the battery runs as it always did, and prints no local network line.
+        List<String> plain = new ArrayList<>();
+        String plainVerdict = localIncusVerdict(new String[0], incus, plain);
+        assertThat(plain).as("step 1: no lan parent, no local network line")
+            .noneMatch(line -> line.startsWith(lanLine));
+
+        // 2. With the bridge: the bridge admitted as bridged, every other line and the verdict as in step 1.
+        List<String> bridged = new ArrayList<>();
+        String bridgedVerdict = localIncusVerdict(new String[] {CheckLocalIncusCommand.LAN_PARENT, "hhlan0"}, incus,
+            bridged);
+        assertThat(bridged).as("step 2: the bridge is admitted as bridged").contains(lanLine
+            + " Passed; hhlan0 can be joined; machines on the local network get a bridged interface");
+        assertThat(bridged.stream().filter(line -> !line.startsWith(lanLine)).toList())
+            .as("step 2: every other line is the battery's as before").isEqualTo(plain);
+        assertThat(bridgedVerdict).as("step 2: with the same verdict").isEqualTo(plainVerdict);
+
+        // 3. A network Incus manages is no local network: said as advice, and the run is refused naming the check.
+        List<String> managed = new ArrayList<>();
+        String managedVerdict = localIncusVerdict(new String[] {CheckLocalIncusCommand.LAN_PARENT, "incusbr0"}, incus,
+            managed);
+        assertThat(managed).as("step 3: incusbr0 is no local network").contains(lanLine
+            + " Advice; incusbr0 is a network Incus manages, not the local network");
+        assertThat(managedVerdict).as("step 3: the run is refused naming the check")
+            .contains("did not pass every check it ran").contains("Local network interface");
+    }
+
+    /** @return the refusal of {@code --check-local-incus} with {@code args} against {@code incus}, or "passed" */
+    private static String localIncusVerdict(String[] args, IncusClient incus, List<String> out) {
+        try {
+            CheckLocalIncusCommand.check(OfflineCommandContext.parse(args, out::add), incus);
+            return "passed";
+        } catch (OfflineCommandException refused) {
+            return refused.getMessage();
+        }
     }
 
     /**

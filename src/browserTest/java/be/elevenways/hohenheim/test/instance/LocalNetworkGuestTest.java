@@ -423,6 +423,20 @@ class LocalNetworkGuestTest extends HohenheimTestBase {
         assertThat(refusalOf(daemon, "ens20")).as("step 3: a parent that is down")
             .isEqualTo(PreflightFinding.LAN_PARENT_DOWN);
 
+        // 3b. A NIC that is a bridge's port (the daemon calls it physical) is refused, naming the bridge to declare.
+        daemon.networkStore.put("enp5s0", Map.of("name", "enp5s0", "type", "physical", "managed", false));
+        daemon.networkStates.put("enp5s0", "up");
+        daemon.networkStore.put("hhlan0", Map.of("name", "hhlan0", "type", "bridge", "managed", false));
+        daemon.networkStates.put("hhlan0", "up");
+        daemon.bridgePorts.put("hhlan0", List.of("enp5s0"));
+        Throwable port = catchThrowable(() -> IncusLanParent.admit(new IncusClient(daemon), "enp5s0"));
+        assertThat(((IncusLanParent.Unusable) port).found().finding()).as("step 3b: a bridge port")
+            .isEqualTo(PreflightFinding.LAN_PARENT_BRIDGE_PORT);
+        assertThat(port).as("step 3b: in words naming the bridge")
+            .hasMessage("enp5s0 is a port of the bridge hhlan0: name the bridge hhlan0, not its port");
+        assertThat(IncusLanParent.admit(new IncusClient(daemon), "hhlan0")).as("step 3b: and the bridge is bridged")
+            .isEqualTo(new IncusLanParent.Lan("hhlan0", IncusLanParent.NicType.BRIDGED));
+
         // 4. The driver asks the same rule: a LAN guest on a down parent, or on a host declaring none, is never
         //    created at all.
         assertThat(catchThrowable(() -> runtime(daemon, "ens20").create(lanSpec(PREFIX + "down", null))))

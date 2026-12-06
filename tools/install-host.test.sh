@@ -261,9 +261,12 @@ case "$*" in
     "storage list --format csv --columns nD")
         for entry in ${FAKE_INCUS_POOLS:-}; do printf '%s,%s\n' "${entry%%:*}" "$(printf '%s' "$entry" | cut -d: -f2)"; done ;;
     "profile device list default") printf '%s\n' ${FAKE_INCUS_PROFILE_DEVICES:-} ;;
+    "profile device get default "*" type") case " ${FAKE_INCUS_PROFILE_DEVICES:-} " in *" $5 "*) echo device ;; *) exit 1 ;; esac ;;
     "profile device get default root pool") printf '%s\n' "${FAKE_INCUS_PROFILE_POOL:-}" ;;
     "profile device get default eth0 network") printf '%s\n' "${FAKE_INCUS_PROFILE_NETWORK:-}" ;;
     "network show "*) case " ${FAKE_INCUS_NETWORKS:-} " in *" $3 "*) exit 0 ;; *) exit 1 ;; esac ;;
+    "config get storage.images_volume") printf '%s\n' "${FAKE_INCUS_IMAGES_VOLUME:-}" ;;
+    "config get storage.backups_volume") printf '%s\n' "${FAKE_INCUS_BACKUPS_VOLUME:-}" ;;
     *) exit 1 ;;
 esac
 FAKE
@@ -359,6 +362,37 @@ if OUT="$(FAKE_INCUS_POOLS="default:dir:$WORK/pool-ok" FAKE_INCUS_PROFILE_NETWOR
     no "a NIC on a missing network is refused"
 else
     expect "a NIC on a missing network is said" "$OUT" "ERROR: Incus: the default profile's eth0 names network lost, which this Incus does not hold"
+fi
+
+# Incus's images and backups get a volume each on the asked pool, made and named only while Incus names none; a
+# volume setting Incus has already is kept whatever it names.
+PLAN="$(FAKE_INCUS_POOLS="default:dir:$WORK/pool-ok" with_incus --incus-pool "$WORK/pool-ok" --incus-images-volume 200)"
+expect "an images volume is made on the first pool" "$PLAN" "PLAN: incus storage volume create default hohenheim-images size=200GiB"
+expect "and named as Incus's images volume" "$PLAN" "PLAN: incus config set storage.images_volume=default/hohenheim-images"
+expect "a backups volume beside it" "$PLAN" "PLAN: incus storage volume create default hohenheim-backups size=200GiB"
+expect "named as Incus's backups volume" "$PLAN" "PLAN: incus config set storage.backups_volume=default/hohenheim-backups"
+expect "and a real run reads both back" "$PLAN" "a real run reads storage.images_volume and storage.backups_volume back from Incus"
+PLAN="$(FAKE_INCUS_POOLS="default:dir:$WORK/pool-ok" FAKE_INCUS_IMAGES_VOLUME="tank/theirs" \
+    FAKE_INCUS_BACKUPS_VOLUME="default/hohenheim-backups" with_incus --incus-pool "$WORK/pool-ok" --incus-images-volume 200)"
+expect "a images volume Incus names already is kept" "$PLAN" "skip: storage.images_volume names tank/theirs already: kept as it is"
+expect "and never replaced" "$PLAN" "config set storage.images_volume" no
+expect "the asked backups volume is said as asked" "$PLAN" "skip: storage.backups_volume is default/hohenheim-backups, as asked"
+expect "a run that changes neither checks both with the incus client" "$PLAN" "checked with the incus client: storage.images_volume is tank/theirs"
+if OUT="$(FAKE_INCUS_POOLS="default:dir:$WORK/pool-ok" with_incus --incus-pool "$WORK/pool-ok" \
+        --incus-images-volume ssd=50)"; then
+    no "a volume on a pool this run does not name is refused"
+else
+    expect "a volume on a pool this run does not name is refused in words" "$OUT" "'ssd' is no --incus-pool of this run (default)"
+fi
+if OUT="$(plan_of --roles proxy --incus-images-volume 50)"; then
+    no "an images volume without a pool is refused"
+else
+    expect "an images volume without a pool is refused in words" "$OUT" "--incus-images-volume needs an --incus-pool"
+fi
+if OUT="$(plan_of --roles proxy --incus-pool "$WORK/pool-ok" --incus-images-volume 1T)"; then
+    no "an images volume size that is no whole gigabytes is refused"
+else
+    expect "an images volume size that is no whole gigabytes is named" "$OUT" "--incus-images-volume takes whole gigabytes, got '1T'"
 fi
 unset FAKE_INCUS_PROFILE_DEVICES FAKE_INCUS_PROFILE_POOL FAKE_INCUS_PROFILE_NETWORK FAKE_INCUS_NETWORKS FAKE_ID_GROUPS
 
@@ -470,7 +504,10 @@ else
 status 0"
     OUT="$(apart setpriv --bounding-set -all --inh-caps -all "$HELPER" helper-version)"
     expect "a helper that cannot leave its mount namespace refuses in words" "$OUT" "hohenheim-helper: refused:"
-    expect "before any work, which it names" "$OUT" "cannot enter the machine's own; nothing was done"
+    # A helper with no capabilities left cannot even read PID 1's namespace (the kernel's ptrace rule), so it refuses
+    # at that first read; either refusal names the mount namespace before any work.
+    expect "before any work, which it names" "$OUT" "mount namespace"
+    expect "and says nothing was done" "$OUT" "; nothing was done"
     expect "with the helper's refusal status" "$OUT" "status 77"
     expect "and answers no verb" "$OUT" "$HELPER_SAYS
 status" no
@@ -533,6 +570,188 @@ status" no
     expect "with the helper's refusal status" "$OUT" "status 77"
     expect "and the symlink's target is untouched" "$(stat -c '%a %u:%g' "$PLANTED")" "$BEFORE"
 fi
+
+# 2k. --lan-bridge: the NIC's ifupdown stanzas move onto a bridge holding it, under a revert timer, shown as the change
+#     to each file that names it. Stand-ins answer for ip, ifupdown, resolvconf and the network managers; the network
+#     folder and /sys/class/net are this test's own (the dry run's hooks).
+NETBIN="$WORK/netbin"
+NETDIR="$WORK/network"
+SYSNET="$WORK/sysnet"
+mkdir -p "$NETBIN" "$NETDIR/interfaces.d" "$SYSNET/eth9" "$SYSNET/eth8"
+printf '52:54:00:12:34:56\n' > "$SYSNET/eth9/address"
+printf '52:54:00:12:34:57\n' > "$SYSNET/eth8/address"
+cat > "$NETDIR/interfaces" <<'NET'
+source /etc/network/interfaces.d/*
+
+auto lo
+iface lo inet loopback
+
+# The primary network interface
+allow-hotplug eth9
+iface eth9 inet static
+    address 10.47.0.2/16
+    gateway 10.47.0.1
+    dns-nameservers 10.47.0.1
+    up ip route add 10.10.0.0/16 via 10.47.0.9 dev $IFACE
+iface eth9 inet6 static
+    address 2a02:578:4419::2/64
+    gateway 2a02:578:4419::1
+NET
+printf 'auto eth9 eth8\n' > "$NETDIR/interfaces.d/50-auto"
+cp "$NETDIR/interfaces" "$WORK/interfaces.as-written"
+cat > "$NETBIN/ip" <<'FAKE'
+#!/usr/bin/env bash
+case "$*" in
+    "-o addr show dev eth9 scope global")
+        echo "2: eth9    inet 10.47.0.2/16 brd 10.47.255.255 scope global eth9"
+        echo "2: eth9    inet6 2a02:578:4419::2/64 scope global"
+        echo "2: eth9    inet6 2a02:578:4419::99/64 scope global temporary dynamic" ;;
+    "-4 route show default dev eth9") echo "default via 10.47.0.1 proto static" ;;
+    "-6 route show default dev eth9") echo "default via 2a02:578:4419::1 metric 1024 pref medium" ;;
+    *) exit 0 ;;
+esac
+FAKE
+cat > "$NETBIN/systemctl" <<'FAKE'
+#!/usr/bin/env bash
+case "$*" in
+    "is-active --quiet NetworkManager") [ "${FAKE_NM:-no}" = "yes" ] ;;
+    "is-active --quiet systemd-networkd") [ "${FAKE_NETWORKD:-no}" = "yes" ] ;;
+    *) exec systemctl.real "$@" ;;
+esac
+FAKE
+printf '#!/bin/sh\necho "eth9:connected"\n' > "$NETBIN/nmcli"
+printf '#!/bin/sh\necho "3 eth9 ether routable configured"\n' > "$NETBIN/networkctl"
+printf '#!/bin/sh\nexit 0\n' > "$NETBIN/ifup"
+printf '#!/bin/sh\nexit 0\n' > "$NETBIN/ifdown"
+printf '#!/bin/sh\nexit 0\n' > "$NETBIN/resolvconf"
+ln -s "$(command -v systemctl || printf /bin/false)" "$NETBIN/systemctl.real"
+chmod +x "$NETBIN"/ip "$NETBIN"/systemctl "$NETBIN"/nmcli "$NETBIN"/networkctl "$NETBIN"/ifup "$NETBIN"/ifdown \
+    "$NETBIN"/resolvconf
+with_net() {
+    PATH="$NETBIN:$PATH" INSTALL_HOST_DRY_RUN_NETWORK_DIR="$NETDIR" INSTALL_HOST_DRY_RUN_SYS_NET="$SYSNET" \
+        bash "$SCRIPT" --dry-run --jar "$JAR" --roles proxy "$@" 2>&1
+}
+PLAN="$(with_net --lan-bridge eth9 --lan-bridge-dns-name updates.example)"
+expect "the bridge is said, with what moves onto it" "$PLAN" "moving eth9's addresses, routes, IPv6 and DNS settings onto a new bridge hhlan0 that holds it; the change to $NETDIR/interfaces $NETDIR/interfaces.d/50-auto:"
+expect "the NIC leaves its hotplug line" "$PLAN" "-allow-hotplug eth9"
+expect "and its auto line in a sourced file, which keeps the other NIC's" "$PLAN" "-auto eth9 eth8"
+expect "the sourced file's line keeps the other NIC" "$PLAN" "+auto eth8"
+expect "the bridge is brought up at boot" "$PLAN" "+auto hhlan0"
+expect "its IPv4 stanza is the NIC's" "$PLAN" "+iface hhlan0 inet static"
+expect "the bridge is made holding the NIC's MAC address" "$PLAN" "+    pre-up ip link show dev hhlan0 >/dev/null 2>&1 || ip link add name hhlan0 address 52:54:00:12:34:56 type bridge"
+expect "and takes the NIC as its port" "$PLAN" "+    pre-up ip link set dev eth9 master hhlan0 up"
+expect "and goes when it is taken down" "$PLAN" "+    post-down ip link del dev hhlan0 2>/dev/null || true"
+expect "a command is kept as written" "$PLAN" "-    up ip route" no
+expect "its IPv6 stanza moves too" "$PLAN" "+iface hhlan0 inet6 static"
+expect "the addresses, gateway and DNS settings stay as written" "$PLAN" "-    dns-nameservers" no
+expect "the loopback is left alone" "$PLAN" "-iface lo inet loopback" no
+expect "the files are kept as they were" "$PLAN" "PLAN: keep each of $NETDIR/interfaces $NETDIR/interfaces.d/50-auto as it is now in $NETDIR/hohenheim-lan-bridge"
+expect "a revert timer is armed first, which a restart does not lose" "$PLAN" "PLAN: arm hohenheim-lan-bridge-revert.timer: in 120 s it puts $NETDIR/interfaces $NETDIR/interfaces.d/50-auto back and brings eth9 up again (at boot, before networking, after a restart in between), unless the switch confirms the bridge"
+expect "the switch runs in a unit of its own, with a limit below the revert's" "$PLAN" "PLAN: switch in hohenheim-lan-bridge-switch.service (at most 75 s): ifdown eth9, write the change above, ifup hhlan0"
+expect "and confirms by every global address, both gateways and the resolver" "$PLAN" "PLAN: the switch confirms (hhlan0 holds eth9, 10.47.0.2/16 2a02:578:4419::2/64 held, gateway 10.47.0.1 2a02:578:4419::1 resolving through it, the resolver answering for updates.example), then disarms the timer itself"
+expect "a temporary IPv6 address is not waited for" "$PLAN" "2a02:578:4419::99" no
+expect "Docker's forwarding exception comes from the jar" "$PLAN" "PLAN: install /usr/local/sbin/incus-docker-forward.sh from the jar (hohenheim-host/incus-docker-forward.sh)"
+expect "and is told the bridge" "$PLAN" "PLAN: write /etc/default/incus-docker-forward (mode 0644"
+expect "and runs with Docker" "$PLAN" "PLAN: systemctl enable --quiet incus-docker-forward.service"
+if cmp -s "$NETDIR/interfaces" "$WORK/interfaces.as-written" && [ ! -e "$NETDIR/hohenheim-lan-bridge" ]; then
+    ok "the dry run changed no network file"
+else
+    no "the dry run changed no network file"
+fi
+PLAN="$(with_net --lan-bridge vmbr0=eth9)"
+expect "an operator-given bridge name is used" "$PLAN" "+iface vmbr0 inet static"
+if OUT="$(FAKE_NM=yes with_net --lan-bridge eth9)"; then
+    no "a NIC NetworkManager configures is refused"
+else
+    expect "a NIC NetworkManager configures is refused in words" "$OUT" "NetworkManager configures eth9 (state connected), and this installer changes only Debian's ifupdown configuration; nothing was changed"
+fi
+if OUT="$(FAKE_NETWORKD=yes with_net --lan-bridge eth9)"; then
+    no "a NIC systemd-networkd configures is refused"
+else
+    expect "a NIC systemd-networkd configures is refused in words" "$OUT" "systemd-networkd configures eth9 (setup configured; networkctl status eth9)"
+fi
+if OUT="$(with_net --lan-bridge eth8)"; then
+    no "a NIC no ifupdown stanza configures is refused"
+else
+    expect "a NIC no ifupdown stanza configures is refused in words" "$OUT" "no ifupdown stanza configures eth8"
+fi
+if OUT="$(with_net --lan-bridge eth7)"; then
+    no "a NIC this machine lacks is refused"
+else
+    expect "a NIC this machine lacks is refused in words" "$OUT" "this machine has no network interface eth7; nothing was changed"
+fi
+if OUT="$(with_net --lan-bridge 'br:0=eth9')"; then
+    no "a bridge name ifupdown would read as an alias is refused"
+else
+    expect "a bridge name ifupdown would read as an alias is named" "$OUT" "'br:0' is not a network interface name"
+fi
+# A stanza depending on the NIC, and a command naming it, would be left on a bridge port: refused, naming the line.
+printf 'auto eth9.10\niface eth9.10 inet manual\n    vlan-raw-device eth9\n' > "$NETDIR/interfaces.d/vlan"
+if OUT="$(with_net --lan-bridge eth9)"; then
+    no "a VLAN on the NIC is refused"
+else
+    expect "a VLAN on the NIC is refused, naming its line" "$OUT" "--lan-bridge: $NETDIR/interfaces.d/vlan:1: auto eth9.10 depends on eth9 itself; nothing was changed"
+fi
+rm -f "$NETDIR/interfaces.d/vlan"
+sed -i 's/dev \$IFACE/dev eth9/' "$NETDIR/interfaces"
+if OUT="$(with_net --lan-bridge eth9)"; then
+    no "a command naming the NIC is refused"
+else
+    expect "a command naming the NIC is refused, naming its line" "$OUT" "$NETDIR/interfaces:12:     up ip route add 10.10.0.0/16 via 10.47.0.9 dev eth9 depends on eth9 itself"
+fi
+cp "$WORK/interfaces.as-written" "$NETDIR/interfaces"
+# dns-* options without resolvconf would be carried onto the bridge with nothing applying them: refused.
+NORESOLV="$WORK/noresolv"
+mkdir -p "$NORESOLV"
+for dir in "$NETBIN" ${PATH//:/ }; do
+    for program in "$dir"/*; do
+        [ "${program##*/}" != "resolvconf" ] || continue
+        [ -e "$NORESOLV/${program##*/}" ] || ln -s "$program" "$NORESOLV/${program##*/}" 2>/dev/null || true
+    done
+done
+if OUT="$(PATH="$NORESOLV" INSTALL_HOST_DRY_RUN_NETWORK_DIR="$NETDIR" INSTALL_HOST_DRY_RUN_SYS_NET="$SYSNET" \
+        bash "$SCRIPT" --dry-run --jar "$JAR" --roles proxy --lan-bridge eth9 2>&1)"; then
+    no "dns-* options without resolvconf are refused"
+else
+    expect "dns-* options without resolvconf are refused in words" "$OUT" "$NETDIR/interfaces gives eth9 dns-* options, which take effect only through resolvconf, and this machine has no resolvconf; nothing was changed"
+fi
+# A re-run finds the bridge holding the NIC and the file defining it, and changes nothing; a file that defines the
+# bridge while no such bridge is up (a run stopped halfway) is refused before anything changes.
+mkdir -p "$SYSNET/hhlan0/bridge" "$SYSNET/hhlan0/brif/eth9"
+printf 'auto hhlan0\niface hhlan0 inet static\n    address 10.47.0.2/16\n' > "$NETDIR/interfaces.d/bridge"
+PLAN="$(with_net --lan-bridge eth9)"
+expect "a re-run with the bridge there keeps it" "$PLAN" "skip: bridge hhlan0 holds eth9 and $NETDIR/interfaces.d/bridge defines it, and no revert is armed: kept as it is"
+expect "and plans no change" "$PLAN" "hohenheim-lan-bridge-revert" no
+# A re-run that finds a revert armed confirms it or says it is pending; it never says the bridge is kept.
+mkdir -p "$NETDIR/hohenheim-lan-bridge"
+printf '2026-12-06T21:00:00+01:00\n' > "$NETDIR/hohenheim-lan-bridge/armed"
+PLAN="$(with_net --lan-bridge eth9)"
+expect "a re-run with a revert armed confirms it" "$PLAN" "PLAN: confirm the switch an earlier run armed a revert for (bash $NETDIR/hohenheim-lan-bridge/lan-bridge.sh confirm), or say it is pending"
+expect "and does not say the bridge is kept" "$PLAN" "kept as it is" no
+rm -rf "$NETDIR/hohenheim-lan-bridge"
+# A bridge holding the NIC that no ifupdown file defines is said as such, not as one that does not hold it.
+rm -f "$NETDIR/interfaces.d/bridge"
+if OUT="$(with_net --lan-bridge eth9)"; then
+    no "a bridge made by hand is refused"
+else
+    expect "a bridge made by hand is refused for what it is" "$OUT" "bridge hhlan0 holds eth9 already, but no ifupdown file defines hhlan0"
+fi
+rm -rf "$SYSNET/hhlan0"
+printf 'auto hhlan0\niface hhlan0 inet static\n    address 10.47.0.2/16\n' > "$NETDIR/interfaces.d/bridge"
+if OUT="$(with_net --lan-bridge eth9)"; then
+    no "a file defining a bridge that is not up is refused"
+else
+    expect "a file defining a bridge that is not up is refused in words" "$OUT" "$NETDIR/interfaces.d/bridge defines hhlan0, but no bridge hhlan0 holding eth9 is up; nothing was changed"
+fi
+rm -f "$NETDIR/interfaces.d/bridge"
+# With Incus, the bridge is the lan_parent the local check admits and the server row the next steps add names.
+PLAN="$(with_net --lan-bridge eth9 --incus-pool "$WORK/pool-lan")"
+expect "the local Incus check admits the bridge as the lan_parent" "$PLAN" "--check-local-incus --lan-parent hhlan0"
+expect "the server row to add names it" "$PLAN" "server_set name=<a name> runtime=incus incus_url=unix:// lan_parent=hhlan0"
+expect "and the panel's field too" "$PLAN" "Incus address unix://, Local network interface hhlan0"
+PLAN="$(plan_of --roles proxy)"
+expect "no bridge without --lan-bridge" "$PLAN" "no --lan-bridge given"
+expect "and no forwarding exception for one" "$PLAN" "incus-docker-forward" no
 
 # 3. Refusals.
 if OUT="$(bash "$SCRIPT" --dry-run --jar "$JAR" --roles proxy,bogus 2>&1)"; then
