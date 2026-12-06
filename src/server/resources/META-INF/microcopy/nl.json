@@ -1257,7 +1257,19 @@
     "scope": "attention_detail"
   },
   "listener_address_failed": {
-    "text": "Er kon niets luisteren op {$address} poort {$port}: {$reason}. Controleer {$address_setting} en {$port_setting}.",
+    "text": "Er kon niets luisteren op {$address} poort {$port}; het serverlog zegt waarom. Controleer {$address_setting} en {$port_setting}.",
+    "scope": "attention_detail"
+  },
+  "listener_address_not_here": {
+    "text": "{$address} is geen adres van deze server, dus op poort {$port} luistert niets. Zet {$address_setting} op een van zijn adressen.",
+    "scope": "attention_detail"
+  },
+  "listener_fixed_in_use": {
+    "text": "Poort {$port} op {$address} is al bezet door {$holder}, dus daar luistert niets. Stop dat programma, of zet {$port_setting} op een vrije poort.",
+    "scope": "attention_detail"
+  },
+  "listener_fixed_failed": {
+    "text": "Er kon niets luisteren op {$address} poort {$port}; het serverlog zegt waarom. Controleer {$port_setting}.",
     "scope": "attention_detail"
   },
   "degraded": [
@@ -4181,6 +4193,14 @@
   },
   "dns_listener": {
     "text": "DNS-server kon niet starten",
+    "scope": "attention_title"
+  },
+  "dns_inside_listener": {
+    "text": "Naamserver voor de netwerken kon niet starten",
+    "scope": "attention_title"
+  },
+  "dns_vpn_listener": {
+    "text": "Naamserver op het VPN-adres kon niet starten",
     "scope": "attention_title"
   },
   "dns_zone_no_ns": [

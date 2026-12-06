@@ -14,7 +14,9 @@ import be.elevenways.zenit.common.setting.SettingDefinition;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.io.IOException;
 import java.net.BindException;
+import java.net.UnknownHostException;
 import java.time.Duration;
 
 /**
@@ -31,6 +33,7 @@ public final class ListenerBindFailures {
 
     private static final String PERMISSION_DENIED = "Permission denied";
     private static final String ADDRESS_IN_USE = "Address already in use";
+    private static final String NOT_HERE = "Cannot assign requested address";
 
     /** The bind refusals this explains, each the suffix of its sentence's key. */
     private static final String PRIVILEGED = "port_privileged";
@@ -106,29 +109,76 @@ public final class ListenerBindFailures {
     }
 
     /**
-     * A listener bound to one address the operator chose (its setting, {@code 0.0.0.0} for every address) that the
-     * kernel refused: the address and port, who holds them when the kernel says they are taken, and the settings that
-     * move it; a failure this does not know keeps its raw message.
+     * A listener bound to one address (the operator's setting, {@code 0.0.0.0} for every address, or one the server
+     * holds, as the VPN address) that would not start: the address and port, who holds them when the kernel says they
+     * are taken, an address that is not this server's, and the settings that move it. Any other failure is said
+     * without its own words, which are English and only the log's.
      *
      * AIDEV-NOTE: measured on daystrom 2026-12-06 with the binds DnsServer makes: systemd-resolved holds 53 on
      * 127.0.0.53 and 127.0.0.54 and Incus's dnsmasq on its bridge's address, so 0.0.0.0:53 (and [::]:53) is refused
-     * "Address already in use" over UDP and TCP, while the server's own LAN address binds beside them.
+     * "Address already in use" over UDP and TCP, while the server's own LAN address binds beside them. The holder is
+     * looked up in the tables of the transport whose bind was refused ({@link TransportBind}), unknown without one.
      *
-     * @param udp whether the listener binds UDP first, so a taken port is looked up in the UDP tables
+     * @param addressSetting the setting naming the address, null when the address is no setting of its own
      */
     public static @NonNull Microcopy explainAt(@NonNull Throwable failure, @NonNull String address, int port,
-                                               boolean udp, @NonNull SettingDefinition<String> addressSetting,
+                                               @Nullable SettingDefinition<String> addressSetting,
                                                @NonNull SettingDefinition<Integer> portSetting) {
         String refusal = refusalOf(failure);
         if (PRIVILEGED.equals(refusal)) {
             return explain(failure, port, portSetting);
         }
-        Microcopy words = HohenheimMicrocopy.ATTENTION_DETAIL.of("listener_address_"
-                + (IN_USE.equals(refusal) ? "in_use" : "failed"))
+        String what = IN_USE.equals(refusal) ? "in_use" : notHere(failure) && addressSetting != null ? "not_here"
+            : "failed";
+        Microcopy words = HohenheimMicrocopy.ATTENTION_DETAIL.of((addressSetting == null ? "listener_fixed_"
+                : "listener_address_") + what)
             .withArg("address", address).withArg("port", String.valueOf(port))
-            .withArg("address_setting", addressSetting.getPath()).withArg("port_setting", portSetting.getPath());
-        return IN_USE.equals(refusal) ? words.withArg("holder", holderOf(port, udp))
-            : words.withArg("reason", String.valueOf(failure.getMessage()));
+            .withArg("port_setting", portSetting.getPath());
+        if (addressSetting != null) {
+            words = words.withArg("address_setting", addressSetting.getPath());
+        }
+        return IN_USE.equals(refusal) ? words.withArg("holder", holderOfRefused(failure, port)) : words;
+    }
+
+    /**
+     * A bind the kernel refused on one transport of a listener that binds UDP and TCP on one port, so who holds the
+     * port is looked up in that transport's tables.
+     */
+    public static final class TransportBind extends IOException {
+
+        private final boolean udp;
+
+        /** @param refused the kernel's refusal, kept as the cause and its words */
+        public TransportBind(boolean udp, @NonNull IOException refused) {
+            super(refused.getMessage(), refused);
+            this.udp = udp;
+        }
+
+        /** @return whether the refused bind was the UDP one */
+        public boolean udp() {
+            return this.udp;
+        }
+    }
+
+    /** @return who holds the port by the tables of the transport refused, unknown when the failure names none */
+    private static @NonNull Microcopy holderOfRefused(@NonNull Throwable failure, int port) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof TransportBind refused) {
+                return holderOf(port, refused.udp());
+            }
+        }
+        return HohenheimMicrocopy.ATTENTION_DETAIL.of("stream_port_holder_unknown");
+    }
+
+    /** @return whether the failure says the address is none of this server's, or names no address at all */
+    private static boolean notHere(@NonNull Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof UnknownHostException || cause instanceof BindException bind
+                    && bind.getMessage() != null && bind.getMessage().contains(NOT_HERE)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** @return who holds a port this process could not bind: the account its socket runs as, when the kernel says */

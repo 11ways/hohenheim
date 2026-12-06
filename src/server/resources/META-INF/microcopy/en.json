@@ -1257,7 +1257,19 @@
     "scope": "attention_detail"
   },
   "listener_address_failed": {
-    "text": "Nothing could listen on {$address} port {$port}: {$reason}. Check {$address_setting} and {$port_setting}.",
+    "text": "Nothing could listen on {$address} port {$port}; the server log says why. Check {$address_setting} and {$port_setting}.",
+    "scope": "attention_detail"
+  },
+  "listener_address_not_here": {
+    "text": "{$address} is no address of this server, so nothing listens on port {$port}. Set {$address_setting} to one of its addresses.",
+    "scope": "attention_detail"
+  },
+  "listener_fixed_in_use": {
+    "text": "Port {$port} on {$address} is already held by {$holder}, so nothing listens there. Stop that program, or set {$port_setting} to a free port.",
+    "scope": "attention_detail"
+  },
+  "listener_fixed_failed": {
+    "text": "Nothing could listen on {$address} port {$port}; the server log says why. Check {$port_setting}.",
     "scope": "attention_detail"
   },
   "degraded": [
@@ -4181,6 +4193,14 @@
   },
   "dns_listener": {
     "text": "DNS server failed to start",
+    "scope": "attention_title"
+  },
+  "dns_inside_listener": {
+    "text": "Name server for the networks failed to start",
+    "scope": "attention_title"
+  },
+  "dns_vpn_listener": {
+    "text": "Name server on the VPN address failed to start",
     "scope": "attention_title"
   },
   "dns_zone_no_ns": [

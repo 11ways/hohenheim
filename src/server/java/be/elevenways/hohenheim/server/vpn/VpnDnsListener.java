@@ -3,10 +3,10 @@ package be.elevenways.hohenheim.server.vpn;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.server.dns.DnsServer;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.Zenit;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
-import java.io.IOException;
 import java.net.Inet4Address;
 import java.net.InterfaceAddress;
 import java.net.NetworkInterface;
@@ -31,6 +31,7 @@ public final class VpnDnsListener {
 
     private static @Nullable DnsServer running;
     private static @Nullable String boundTo;
+    private static @Nullable Microcopy failure;
 
     private VpnDnsListener() {
     }
@@ -59,7 +60,8 @@ public final class VpnDnsListener {
 
     /**
      * Binds the listener to the VPN address the interface holds now, moving it when the address changed; only while a
-     * VPN connection is stored, since without one no device's name is known and the VPN asks nobody here.
+     * VPN connection is stored, since without one no device's name is known and the VPN asks nobody here. A bind that
+     * fails is said in words ({@link #startupFailure}) and tried again at the next follow.
      *
      * @return the address it answers on, null when it answers nowhere (no connection, no device, no inside port, or
      *         the bind failed)
@@ -75,15 +77,19 @@ public final class VpnDnsListener {
             return null;
         }
         DnsServer listener = DnsServer.devices();
-        try {
-            listener.start(address, port);
+        if (listener.startAt("the listener on the VPN address", address, port, null,
+                HohenheimSettings.Networks.INSIDE_DNS_PORT)) {
             running = listener;
             boundTo = address;
-        } catch (IOException failed) {
-            Blast.log("DNS: the listener on the VPN address", address + ":" + port, "failed to bind:",
-                failed.getMessage());
+        } else {
+            failure = listener.getStartupFailure();
         }
         return boundTo;
+    }
+
+    /** @return why the last follow bound no listener on the VPN address, in the operator's words; null when none */
+    public static synchronized @Nullable Microcopy startupFailure() {
+        return failure;
     }
 
     /** @return the VPN address the listener answers on now, null when it answers nowhere */
@@ -102,11 +108,12 @@ public final class VpnDnsListener {
         return port == null ? 0 : port;
     }
 
-    /** Stops the listener; idempotent. */
+    /** Stops the listener and forgets why it failed; idempotent. */
     public static synchronized void stop() {
         DnsServer listener = running;
         running = null;
         boundTo = null;
+        failure = null;
         if (listener != null) {
             listener.stop();
         }

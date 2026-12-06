@@ -12,8 +12,10 @@ import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.DnsZonePeerModel;
 import be.elevenways.hohenheim.server.ServerMain;
 import be.elevenways.hohenheim.server.dns.DnsSecondaryFreshness;
+import be.elevenways.hohenheim.server.dns.DnsServer;
 import be.elevenways.hohenheim.server.dns.DnsZoneSnapshot;
 import be.elevenways.hohenheim.server.dns.DnsZoneStore;
+import be.elevenways.hohenheim.server.vpn.VpnDnsListener;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.server.page.SettingsPage;
@@ -21,6 +23,7 @@ import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 import org.xbill.DNS.Type;
 
 import java.util.ArrayList;
@@ -62,22 +65,34 @@ public final class DnsAttention {
     }
 
     /**
-     * The public listeners switched on but not listening, in the words of why and what to change: the dashboard's item
-     * and the band of the DNS zones list alike.
+     * The name server listeners that should listen but do not, each in the words of why and what to change: the
+     * public ones switched on, the inside one the networks' forwarders ask, and the one on the server's VPN address.
+     * The dashboard's items and the band of the DNS zones list alike.
      *
-     * @return one item, or none while they listen or are switched off
+     * @return one item per listener down; none while they listen or are not asked for
      */
     public static @NonNull List<AttentionItem> listener() {
+        List<AttentionItem> items = new ArrayList<>();
         Boolean enabled = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Dns.ENABLED);
-        var dnsServer = ServerMain.getDnsServer();
-        if (!Boolean.TRUE.equals(enabled) || (dnsServer != null && dnsServer.isRunning())) {
-            return List.of();
+        DnsServer dnsServer = ServerMain.getDnsServer();
+        if (Boolean.TRUE.equals(enabled) && (dnsServer == null || !dnsServer.isRunning())) {
+            items.add(listenerDown("dns_listener", dnsServer != null ? dnsServer.getStartupFailure() : null));
         }
-        return List.of(item(AttentionSeverity.ERROR, "sitemap",
-            HohenheimMicrocopy.ATTENTION_TITLE.of("dns_listener"),
-            dnsServer != null ? dnsServer.getStartupFailure() : null,
+        DnsServer inside = ServerMain.getInsideDnsServer();
+        if (inside != null && !inside.isRunning() && inside.getStartupFailure() != null) {
+            items.add(listenerDown("dns_inside_listener", inside.getStartupFailure()));
+        }
+        Microcopy vpn = VpnDnsListener.startupFailure();
+        if (vpn != null) {
+            items.add(listenerDown("dns_vpn_listener", vpn));
+        }
+        return items;
+    }
+
+    private static @NonNull AttentionItem listenerDown(@NonNull String title, @Nullable Microcopy why) {
+        return item(AttentionSeverity.ERROR, "sitemap", HohenheimMicrocopy.ATTENTION_TITLE.of(title), why,
             CmsRoutes.list(ADMIN, SettingsPage.DEFAULT_SLUG),
-            HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_settings")));
+            HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_settings"));
     }
 
     /**

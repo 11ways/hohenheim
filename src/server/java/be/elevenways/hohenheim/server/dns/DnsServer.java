@@ -9,6 +9,7 @@ import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.util.Closeables;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.setting.SettingDefinition;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -117,16 +118,28 @@ public final class DnsServer {
         String setAddress = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Dns.BIND_ADDRESS);
         String bindAddress = setAddress == null || setAddress.isBlank() ? "0.0.0.0" : setAddress.trim();
         Integer setPort = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Dns.PORT);
-        int port = setPort != null ? setPort : 53;
+        return this.startAt("the public listeners", bindAddress, setPort != null ? setPort : 53,
+            HohenheimSettings.Dns.BIND_ADDRESS, HohenheimSettings.Dns.PORT);
+    }
 
+    /**
+     * Starts the listeners at the address and port, keeping why when they could not: any failure replaces the words of
+     * the previous one, a start clears them ({@link #getStartupFailure}); the failure's own text goes to the log only.
+     *
+     * @param which          the listeners' name in the log
+     * @param addressSetting the setting naming the address, null when the address is no setting (the VPN address)
+     * @return whether they listen
+     */
+    public boolean startAt(@NonNull String which, @NonNull String bindAddress, int port,
+                           @Nullable SettingDefinition<String> addressSetting,
+                           @NonNull SettingDefinition<Integer> portSetting) {
         try {
             this.start(bindAddress, port);
             return true;
-        }
-        catch (IOException e) {
-            this.startupFailure = ListenerBindFailures.explainAt(e, bindAddress, port, true,
-                HohenheimSettings.Dns.BIND_ADDRESS, HohenheimSettings.Dns.PORT);
-            Blast.log("DNS: failed to bind listeners on", bindAddress + ":" + port, "-", e.getMessage());
+        } catch (IOException | RuntimeException failed) {
+            this.startupFailure = ListenerBindFailures.explainAt(failed, bindAddress, port, addressSetting,
+                portSetting);
+            Blast.log("DNS:", which, "failed to bind on", bindAddress + ":" + port, "-", failed.getMessage());
             return false;
         }
     }
@@ -135,7 +148,8 @@ public final class DnsServer {
      * The inside listener: a server answering the inside-only zones alone (the names on networks of one's own), on the
      * address and port the networks' forwarders ask.
      *
-     * @return the running listener, or null when no port is configured or it could not bind (logged)
+     * @return the listener, not running when it could not bind (its {@link #getStartupFailure} says why), or null when
+     *         no port is configured
      */
     public static @Nullable DnsServer startInsideIfConfigured() {
         Integer port = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Networks.INSIDE_DNS_PORT);
@@ -144,13 +158,9 @@ public final class DnsServer {
             return null;
         }
         DnsServer inside = inside();
-        try {
-            inside.start(bind.trim(), port);
-            return inside;
-        } catch (IOException e) {
-            Blast.log("DNS: the inside listener failed to bind:", e.getMessage());
-            return null;
-        }
+        inside.startAt("the inside listener", bind.trim(), port, HohenheimSettings.Networks.INSIDE_DNS_BIND,
+            HohenheimSettings.Networks.INSIDE_DNS_PORT);
+        return inside;
     }
 
     /**
@@ -183,13 +193,18 @@ public final class DnsServer {
         ServerSocket tcp = null;
         IOException lastFailure = null;
         for (int attempt = 0; attempt < 5 && tcp == null; attempt++) {
-            udp = new DatagramSocket(new InetSocketAddress(address, port));
+            try {
+                udp = new DatagramSocket(new InetSocketAddress(address, port));
+            } catch (IOException refused) {
+                throw new ListenerBindFailures.TransportBind(true, refused);
+            }
             try {
                 tcp = new ServerSocket();
                 tcp.bind(new InetSocketAddress(address, udp.getLocalPort()));
             }
             catch (IOException e) {
-                lastFailure = e;
+                lastFailure = new ListenerBindFailures.TransportBind(false, e);
+                Closeables.closeQuietly(tcp);
                 udp.close();
                 udp = null;
                 tcp = null;

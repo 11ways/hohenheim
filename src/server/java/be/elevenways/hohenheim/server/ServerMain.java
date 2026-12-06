@@ -459,4 +459,14 @@ public class ServerMain {
     public static DnsServer getDnsServer() {
         return dnsServer;
     }
+
+    /** @return the inside listener this server started at boot, running or not; null when none is configured */
+    public static DnsServer getInsideDnsServer() {
+        return insideDnsServer;
+    }
+
+    /** Test/embedding seam: adopt an externally constructed inside listener (null detaches). */
+    public static void adoptInsideDnsServer(DnsServer server) {
+        insideDnsServer = server;
+    }
 }
