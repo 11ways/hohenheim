@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.incus.IncusKernelIsolation;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -153,6 +154,13 @@ public class VerifyIncusIsolation extends ScheduledTask {
                 Blast.log(SWEEP, "stopped judging at", HostModel.nameOf(entry.getKey()),
                     "- this server is stopping; what it did before is said");
                 break;
+            }
+        }
+        // Networks of one's own carry the rules of their ONE state on their machine's kernel, which a restart forgets.
+        if (!cut.happened()) {
+            for (OwnNetworks.Swept network : OwnNetworks.sweep(id -> new InstanceService().stop(id))) {
+                outcomes.add(new HostOutcome("network " + network.network(), network.verifiable(), network.enforced(),
+                    network.repaired(), network.stopped(), network.errors()));
             }
         }
         return List.copyOf(outcomes);

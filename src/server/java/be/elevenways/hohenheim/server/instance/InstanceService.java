@@ -27,6 +27,7 @@ import be.elevenways.hohenheim.server.database.DatabaseEnvInjection;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.game.GameDomains;
+import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.host.HostAdmission;
 import be.elevenways.hohenheim.server.host.HostLeases;
 import be.elevenways.hohenheim.server.quota.ChargedModel;
@@ -745,7 +746,10 @@ public final class InstanceService {
             throws IOException {
         // Where the server's apps come back in order, the daemon is told in the create itself to leave their start to
         // Hohenheim, so no write after it can fail and leave a made guest with the daemon's own start (ServerStarts).
-        InstanceSpec spec = declared.withControllerStarts(ServerStarts.ordersStarts(resolved.serverId()));
+        // Its cards on networks of one's own are read from its member rows at every create, each network written to
+        // its machine first, so a change of them takes at the next start (OwnNetworks).
+        InstanceSpec spec = declared.withControllerStarts(ServerStarts.ordersStarts(resolved.serverId()))
+            .withNetworkCards(OwnNetworks.cardsFor(instanceId));
         // The run this create replaces keeps its last output where the Console tab and a log read of a missing
         // container find it: a crashed run's log is never lost to its redeploy (F52). Best effort: a write that fails
         // is logged there and never fails this deploy, whose run has no step to say it in from here (S2).
@@ -1026,6 +1030,7 @@ public final class InstanceService {
             ApplicationReleases.destroyFor(instanceId, policy);
             // App links die with either of their apps, their networks with them (soft delete fires no hook).
             AppLinks.deleteForInstance(instanceId);
+            OwnNetworks.deleteForInstance(instanceId);
             GitCheckout.discard(InstanceModel.MODEL_ID, instanceId);
             InstanceExposure.disableForDestroyedInstance(instanceId);
             Row application = liveRow(instanceId);
@@ -1087,6 +1092,8 @@ public final class InstanceService {
         InstanceDatabaseLinks.deleteForInstance(instanceId);
         // App links die with either of their apps for the same reason, their link networks with them.
         AppLinks.deleteForInstance(instanceId);
+        // Its places on networks of one's own go with it for the same reason, their names with them.
+        OwnNetworks.deleteForInstance(instanceId);
         // A site that exposed this workload has no backend any more, and nothing else
         // consults sites.instance_id on a teardown -- so it would keep its hostnames,
         // its DNS records and its certificate while answering 503 forever. It is

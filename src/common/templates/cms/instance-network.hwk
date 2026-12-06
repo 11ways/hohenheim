@@ -1,14 +1,15 @@
-{#- Network tab on an app (InstanceNetworkPage): the span choices, what the app received and sent over the span and
-    what its sites answered visitors, received and sent per step, where the app sends data, then the app's sites with
-    the requests each brought. Every figure is a read of the counted totals, so the page is the same at every load.
-    The app's links to other apps are one read-only line (AppLinks.networkLine), drawn only when it has any.
+{#- Network tab on an app (InstanceNetworkPage): what the app is connected to and how it leaves, who may reach it,
+    every kind of link and every network of one's own read through one seam (WorkloadLinks.seenFrom); then the span
+    choices, what the app received and sent over the span and what its sites answered visitors, received and sent per
+    step, where the app sends data, then the app's sites with the requests each brought. Every figure is a read of the
+    counted totals, so the page is the same at every load.
     For an administrator, the certificates handed to the app (board FO154 screen 7): one line each with its Take back,
     and the Hand it a certificate dialog in the heading (CertificateHandOvers). -#}
 {% declare title: String %}
 {% declare head: RecordHeadState = null %}
 {% declare view: AppNetworkView %}
 {% declare destinations: AppDestinationsView %}
-{% declare links: String = null %}
+{% declare connections: AppConnectionsView %}
 {% declare handOver: InvokeActionState = null %}
 {% declare certificates: List<HandedCertificateView> %}
 {% extend "zenitcms:shell" var:title=title %}
@@ -17,13 +18,64 @@
 <section class="cms-resource-list-page cms-record-tab-page" data-hh-app-network>
     {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
 
+    {#- The connections (board FO154 screen 4): each line with the press ending it (Leave a network, Remove a link)
+        where its kind names the row ending it, then how the app leaves, then who may reach it as a table: who, which
+        of its ports, and what they connect to. -#}
+    <pl-card data-hh-app-connections>
+        <pl-card-header>
+            <pl-card-title>{{ t("net_connected_to", scope: "own_network") }}</pl-card-title>
+        </pl-card-header>
+        <pl-card-content>
+            {% if connections.connected %}
+            <form id="hh-app-connections-form" method="post">
+                {% csrf() %}
+            </form>
+            <ul class="hh-connection-lines" data-hh-app-connected>
+                {% each connections.connected as line key line.key %}
+                <li attr:data-hh-app-connected-line={% line.key %}>{% if line.href != "" %}<a href={% line.href %}>{{ line.text }}</a>{% else %}{{ line.text }}{% /if %}{% if line.remove != null %} {% render "zenitcms:action/invoke-button" var:action=line.remove var:size="sm" var:variant=ButtonVariant.GHOST var:formId="hh-app-connections-form" %}{% /if %}</li>
+                {% /each %}
+            </ul>
+            {% else %}
+            <p class="text-muted" data-hh-app-connected-none>{{ t("net_connected_to_none", scope: "own_network") }}</p>
+            {% /if %}
+            <p data-hh-app-way-out>{{ connections.wayOut }}</p>
+        </pl-card-content>
+    </pl-card>
+
+    <pl-card data-hh-app-reaching>
+        <pl-card-header>
+            <pl-card-title>{{ t("net_who_may_reach", scope: "own_network") }}</pl-card-title>
+        </pl-card-header>
+        <pl-card-content>
+            {% if connections.reaching %}
+            <pl-table textSize="small" density="snug" data-hh-app-reaching-lines>
+                <pl-table-header><pl-table-row>
+                    <pl-table-head columnWidth="fill">{{ t("net_column_who", scope: "own_network") }}</pl-table-head>
+                    <pl-table-head columnWidth="fit">{{ t("net_column_its_port", scope: "own_network") }}</pl-table-head>
+                    <pl-table-head columnWidth="fit">{{ t("net_column_connect_to", scope: "own_network") }}</pl-table-head>
+                </pl-table-row></pl-table-header>
+                <pl-table-body>
+                    {% each connections.reaching as line key line.key %}
+                    <pl-table-row attr:data-hh-app-reaching-line={% line.key %}>
+                        <pl-table-cell>{% if line.href != "" %}<a href={% line.href %}>{{ line.text }}</a>{% else %}{{ line.text }}{% /if %}</pl-table-cell>
+                        <pl-table-cell nowrap={% true %}>{% if line.port != null %}{{ line.port }}{% /if %}</pl-table-cell>
+                        <pl-table-cell nowrap={% true %}>{% if line.reachedAt != null %}<span class="font-mono">{{ line.reachedAt }}</span>{% /if %}</pl-table-cell>
+                    </pl-table-row>
+                    {% /each %}
+                </pl-table-body>
+            </pl-table>
+            {% else %}
+            <p class="text-muted" data-hh-app-reaching-none>{{ t("net_who_may_reach_none", scope: "own_network") }}</p>
+            {% /if %}
+        </pl-card-content>
+    </pl-card>
+
     <pl-nav orientation="horizontal" variant="segmented" label={% t("app_network_spans", scope: "app_network") %}>
         {% each view.spans as span key span.key %}
         <pl-nav-item attr:data-hh-app-network-span={% span.key %} href={% span.href %} active={% span.current %}>{{ span.label }}</pl-nav-item>
         {% /each %}
     </pl-nav>
     <p class="text-muted" data-hh-app-network-range>{{ view.range }}</p>
-    {% if links != null %}<p class="text-muted" data-hh-app-network-links>{{ links }}</p>{% /if %}
 
     <pl-grid size="sm" balanced>
         <pl-stat-card variant="figure" label={% t("app_network_received", scope: "app_network") %} value={% view.received %}

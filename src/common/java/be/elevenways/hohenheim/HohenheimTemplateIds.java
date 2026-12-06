@@ -120,6 +120,8 @@ public final class HohenheimTemplateIds {
     public static final Identifier CELL_GAME_PLAYER_FACT = Identifier.of("hohenheim", "cms/cell/game-player-fact");
     public static final Identifier CELL_OUTSIDE = Identifier.of("hohenheim", "cms/cell/outside");
     public static final Identifier CELL_STATE_WORDS = Identifier.of("hohenheim", "cms/cell/state-words");
+    /** A network of one's own's one page (NetworkPage). */
+    public static final Identifier NETWORK_PAGE = Identifier.of("hohenheim", "cms/network-page");
 
     private HohenheimTemplateIds() {
     }

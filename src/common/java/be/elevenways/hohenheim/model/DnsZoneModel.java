@@ -194,6 +194,18 @@ public class DnsZoneModel extends Model {
     public static final IntegerField DNSSEC_KEY_TAG = SCHEMA.addField(
         IntegerField.builder().name("dnssec_key_tag").build());
 
+    /**
+     * Whether the zone is answered only on the inside listener (the ending of the networks of one's own): never on a
+     * public address, never transferred, signed, mirrored, notified or delegation-checked.
+     *
+     * AIDEV-NOTE: {@link #findEnabled} leaves these out, so every public-side reader (the store's serving view, the
+     * mirrors, the delegation check, the attention list) never sees one; {@link #findEnabledInside} is the inside
+     * listener's. DnsZoneCascades refuses a secondary role or DNSSEC on one.
+     */
+    public static final BooleanField INSIDE_ONLY = SCHEMA.addField(BooleanField.builder("inside_only")
+        .defaultValue(false).label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("zone_inside_only"))
+        .help(HohenheimMicrocopy.HELP.of("zone_inside_only")).build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 
@@ -205,8 +217,14 @@ public class DnsZoneModel extends Model {
             .remoteKey(DnsPeerModel.ID)
             .build());
 
+    /** @return the enabled zones answered on public addresses: every zone but the inside-only ones */
     public List<Row> findEnabled() {
-        return findAll(ENABLED, true);
+        return find().where(ENABLED.eq(true)).and(INSIDE_ONLY.eq(false)).all();
+    }
+
+    /** @return the enabled zones answered only on the inside listener */
+    public List<Row> findEnabledInside() {
+        return find().where(ENABLED.eq(true)).and(INSIDE_ONLY.eq(true)).all();
     }
 
     /** @return the zone's role, defaulting to primary for rows predating federation */

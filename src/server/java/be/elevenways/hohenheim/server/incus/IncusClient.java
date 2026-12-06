@@ -1115,6 +1115,11 @@ public class IncusClient {
         syncPayload("DELETE", "/1.0/networks/" + name, null, DEFAULT_TIMEOUT_MS);
     }
 
+    /** Replace a managed network's description and config (sync PUT); the daemon applies a changed one at once. */
+    public void updateNetwork(@NonNull String name, @NonNull Map<String, Object> definition) throws IOException {
+        syncPayload("PUT", "/1.0/networks/" + name, Json.stringify(definition), DEFAULT_TIMEOUT_MS);
+    }
+
     // -- custom storage volumes -----------------------------------------------
 
     /**

@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.docker.*;
+import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.hohenheim.server.util.ArchiveTree;
@@ -160,7 +161,23 @@ public final class DockerInstanceRuntime
      */
     public static final Set<SpecFeature> FEATURES = Collections.unmodifiableSet(EnumSet.of(
         SpecFeature.PSEUDO_TERMINAL, SpecFeature.TMPFS_MOUNTS, SpecFeature.HEALTH_CHECK,
-        SpecFeature.WORKDIR, SpecFeature.RUN_USER));
+        SpecFeature.WORKDIR, SpecFeature.RUN_USER, SpecFeature.OWN_NETWORK));
+
+    /**
+     * @return whether a container's first network is the network of one's own its app's member row makes its
+     *         connection, whose rules are its network's (OwnNetworks), so a start verifies no network of its own;
+     *         decided by the row, never by the network's name alone
+     */
+    private boolean onOwnNetwork(@NonNull String handle) throws IOException {
+        Map<String, Object> container = this.docker.inspectContainer(handle);
+        if (!(container.get("HostConfig") instanceof Map<?, ?> host) || !(host.get("NetworkMode") instanceof String mode)
+                || !NetworkCard.isOwnDockerNetwork(mode)) {
+            return false;
+        }
+        OwnerLabels.Owner owner = OwnerLabels.parse(container.get("Config") instanceof Map<?, ?> config
+            && config.get("Labels") instanceof Map<?, ?> labels ? labels : null);
+        return OwnNetworks.connectionOn(OwnerLabels.instanceIdOf(owner), mode) != null;
+    }
 
     @Override
     public @NonNull String create(@NonNull InstanceSpec spec) throws IOException {
@@ -177,8 +194,14 @@ public final class DockerInstanceRuntime
         }
         // Network AND verified kernel policy first: an unenforceable host must not reach
         // the point where an image is pulled, let alone a container created. A
-        // SHARED_BRIDGE kind declared no such network, so there is nothing to verify.
-        String network = this.posture == NetworkPosture.PRIVATE
+        // SHARED_BRIDGE kind declared no such network, so there is nothing to verify; nor does an app whose
+        // connection is a network of one's own, whose rules its network wrote (OwnNetworks) before this create.
+        NetworkCard main = NetworkCard.mainOf(spec.networkCards());
+        if (main != null && !spec.publications().isEmpty()) {
+            throw new IOException("REFUSED to publish ports of '" + spec.handle() + "': its connection is a network"
+                + " of one's own, which nothing outside it reaches; it is reached on its address there.");
+        }
+        String network = this.posture == NetworkPosture.PRIVATE && main == null
             ? WorkloadNetworks.ensure(this.docker, this.policy, spec.handle(), spec.ownerLabels(),
                 this.egress)
             : null;
@@ -196,6 +219,12 @@ public final class DockerInstanceRuntime
             }
         }
         this.docker.createContainer(spec.handle(), buildSpec(spec, network), spec.hardening());
+        // An extra card joins after the create and before the first start, never as its default route.
+        for (NetworkCard card : spec.networkCards()) {
+            if (!card.takesWayOut()) {
+                this.docker.connectContainerAt(card.dockerNetwork(), spec.handle(), card.address());
+            }
+        }
         if (freshVolume) {
             // A new volume over an empty image directory is root-owned: its root goes to the workload's own user
             // before the first start, through the files sibling (adoptEmptyVolumeRoots), which then goes. An image
@@ -217,7 +246,7 @@ public final class DockerInstanceRuntime
     public void start(@NonNull String handle) throws IOException {
         // Docker networks survive a host reboot; nftables rules do not. Re-verifying here
         // is what stops a reboot from turning every stopped instance into an unisolated one.
-        if (this.posture == NetworkPosture.PRIVATE) {
+        if (this.posture == NetworkPosture.PRIVATE && !onOwnNetwork(handle)) {
             WorkloadNetworks.ensureForStart(this.docker, this.policy, handle, this.egress);
         }
         // A files sibling a stopped app's file verbs started would sleep on beside the app for up to an hour, on the
@@ -2061,7 +2090,13 @@ public final class DockerInstanceRuntime
         // tenant's container. Post-hoc connect is only acceptable for adding a SECOND
         // network to an already-isolated container. A null network is the SHARED_BRIDGE
         // posture: the default bridge IS the declaration, so nothing is attached here.
-        if (network != null) {
+        NetworkCard main = NetworkCard.mainOf(spec.networkCards());
+        if (main != null) {
+            // Its connection is a network of one's own: that network is its first, at its fixed address, and its
+            // names are asked of the network's own address (Docker's resolver would ask the machine's).
+            containerSpec.put("NetworkingConfig", Map.of("EndpointsConfig", Map.of(main.dockerNetwork(),
+                Map.of("IPAMConfig", Map.of("IPv4Address", main.address())))));
+        } else if (network != null) {
             containerSpec.put("NetworkingConfig",
                 Map.of("EndpointsConfig", Map.of(network, Map.of())));
         }
@@ -2089,7 +2124,10 @@ public final class DockerInstanceRuntime
         }
 
         Map<String, Object> hostConfig = new LinkedHashMap<>();
-        if (network != null) {
+        if (main != null) {
+            hostConfig.put("NetworkMode", main.dockerNetwork());
+            hostConfig.put("Dns", List.of(main.gateway()));
+        } else if (network != null) {
             hostConfig.put("NetworkMode", network);
         }
         Map<String, Object> exposed = new LinkedHashMap<>();
@@ -2174,5 +2212,31 @@ public final class DockerInstanceRuntime
         spec.limits().applyTo(hostConfig);
         containerSpec.put("HostConfig", hostConfig);
         return containerSpec;
+    }
+
+    /**
+     * Takes a card on a network of one's own off the container at once; a card that stays has nothing to rewrite, as
+     * a container holds no raw socket and no address of its own choosing (ContainerHardening keeps NET_RAW and
+     * NET_ADMIN off a member), so it sends as its own address alone.
+     */
+    @Override
+    public void changeCard(@NonNull String handle, @NonNull NetworkCard was, @Nullable NetworkCard now)
+            throws IOException {
+        if (now != null) {
+            return;
+        }
+        Map<String, Object> container;
+        try {
+            container = this.docker.inspectContainer(handle);
+        } catch (DockerClient.ApiException refused) {
+            if (refused.isNotFound()) {
+                return;
+            }
+            throw refused;
+        }
+        if (container.get("NetworkSettings") instanceof Map<?, ?> settings
+                && settings.get("Networks") instanceof Map<?, ?> networks && networks.containsKey(was.dockerNetwork())) {
+            this.docker.disconnectContainerFromNetwork(was.dockerNetwork(), handle, true);
+        }
     }
 }

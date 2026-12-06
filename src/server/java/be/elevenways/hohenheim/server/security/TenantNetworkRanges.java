@@ -74,6 +74,13 @@ public final class TenantNetworkRanges {
         && scope != AddressScope.DOCUMENTATION), 4);
 
     /**
+     * Every IPv4 range that is not the internet: each non-public scope of AddressScope, the shared 100.64/10 space
+     * (tailnets, carrier NAT) and the documentation ranges included; what a network of one's own leaving through its
+     * server may never reach.
+     */
+    public static final List<String> NOT_INTERNET_V4 = texts(derive(scope -> !scope.isPublic()), 4);
+
+    /**
      * Whether a literal address falls inside the denied vocabulary, so a consumer that must
      * decide "is THIS address one a tenant would be cut off from" (the process tier's
      * resolver carve-out) asks the vocabulary instead of re-listing the ranges.

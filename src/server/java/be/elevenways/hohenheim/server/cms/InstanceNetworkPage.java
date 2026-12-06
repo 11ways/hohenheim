@@ -5,14 +5,16 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimTemplateIds;
+import be.elevenways.hohenheim.instance.AppConnectionsView;
 import be.elevenways.hohenheim.instance.AppNetworkView;
 import be.elevenways.hohenheim.instance.CertificateHandOverOperations;
 import be.elevenways.hohenheim.instance.HandedCertificateView;
 import be.elevenways.hohenheim.model.CertificateHandOverModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
-import be.elevenways.hohenheim.server.instance.AppLinks;
 import be.elevenways.hohenheim.server.instance.CertificateHandOvers;
+import be.elevenways.hohenheim.server.instance.WorkloadLinks;
+import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.plumage.chart.ChartPoint;
 import be.elevenways.plumage.chart.ChartSeries;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -24,6 +26,7 @@ import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
 import be.elevenways.zenit.cms.common.action.PanelAction;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.panel.PanelRequest;
+import be.elevenways.zenit.cms.common.render.action.InvokeActionState;
 import be.elevenways.zenit.cms.common.resource.RecordTab;
 import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.data.DataBucket;
@@ -46,9 +49,11 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Function;
 
 /**
  * An app's Network tab: what it received and sent over a span per step, and what its sites answered visitors, read
@@ -123,7 +128,7 @@ public final class InstanceNetworkPage implements RecordTab.Rendered<Row> {
         vars.put("head", recordHead(conduit));
         vars.put("view", view(conduit, read, window));
         vars.put("destinations", AppDestinationsCard.view(read.destinations()));
-        vars.put("links", AppLinks.networkLine(app, access));
+        vars.put("connections", connections(request, app));
         String pageUrl = CmsRoutes.subpage(request.panelSlug(), HohenheimSlugs.INSTANCES, app.get(InstanceModel.ID),
             this.slug()).toUrl();
         vars.put("handOver", CmsSupport.tabAction(request, HAND_OVER, HohenheimSlugs.INSTANCES, app, this.slug(),
@@ -154,6 +159,43 @@ public final class InstanceNetworkPage implements RecordTab.Rendered<Row> {
                 CmsSupport.tabAction(request, TAKE_BACK, HohenheimSlugs.INSTANCES, app, this.slug(), folder, pageUrl)));
         }
         return lines;
+    }
+
+    /**
+     * The tab's "Connected to" and "Who may reach it": every kind of link and every network of one's own, read through
+     * the one seam (WorkloadLinks.seenFrom), with how the app leaves between them; a connection whose kind names the
+     * row ending it offers that row's own delete, worded as the board says it (Leave, Remove).
+     */
+    static @NonNull AppConnectionsView connections(@NonNull PanelRequest request, @NonNull Row app) {
+        List<WorkloadLinks.Seen> seen = WorkloadLinks.seenFrom(app.get(InstanceModel.ID));
+        String pageUrl = CmsRoutes.subpage(request.panelSlug(), HohenheimSlugs.INSTANCES,
+            app.get(InstanceModel.ID), HohenheimSlugs.Tab.NETWORK).toUrl();
+        Map<String, List<Row>> removable = new LinkedHashMap<>();
+        for (WorkloadLinks.Seen each : seen) {
+            WorkloadLinks.Removal removal = each.removal();
+            if (removal != null) {
+                removable.computeIfAbsent(removal.resourceSlug(), slug -> new ArrayList<>()).add(removal.row());
+            }
+        }
+        Map<String, Function<Row, @Nullable InvokeActionState>> offers = new HashMap<>();
+        removable.forEach((slug, rows) -> offers.put(slug, CmsSupport.deleteOffers(request, slug, rows, pageUrl)));
+        List<AppConnectionsView.Line> connected = new ArrayList<>();
+        List<AppConnectionsView.Line> reaching = new ArrayList<>();
+        for (WorkloadLinks.Seen each : seen) {
+            String href = each.model() == null || each.recordId() == null ? null
+                : AdminRecordLinks.detailUrl(each.model(), String.valueOf(each.recordId()));
+            WorkloadLinks.Removal removal = each.removal();
+            InvokeActionState offered = removal == null ? null
+                : offers.get(removal.resourceSlug()).apply(removal.row());
+            InvokeActionState remove = offered == null ? null : CmsSupport.relabelled(offered, removal.label());
+            AppConnectionsView.Line line = new AppConnectionsView.Line(each.key(), each.text(),
+                href == null ? "" : href, each.port(), each.reachedAt(), remove);
+            switch (each.direction()) {
+                case CONNECTED_TO -> connected.add(line);
+                case REACHES_IT -> reaching.add(line);
+            }
+        }
+        return new AppConnectionsView(connected, OwnNetworks.wayOutOf(app), reaching);
     }
 
     private static @NonNull AppNetworkView view(@NonNull Conduit conduit, AppNetworkReads.@NonNull Read read,

@@ -1,0 +1,294 @@
+package be.elevenways.hohenheim.server.network;
+
+import be.elevenways.hohenheim.model.AccessRuleModel;
+import be.elevenways.hohenheim.model.NetworkMemberModel;
+import be.elevenways.hohenheim.model.NetworkModel;
+import be.elevenways.hohenheim.network.NetworkWayOut;
+import be.elevenways.hohenheim.server.runtime.NetworkCard;
+import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
+import be.elevenways.hohenheim.server.security.IpLiterals;
+import be.elevenways.hohenheim.server.security.TenantNetworkRanges;
+import be.elevenways.zenit.common.net.IpRanges;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * THE one computed state of a network of one's own, which every applier writes from: the bridge's address and the
+ * corners each engine hands out itself, the Incus network's config, the host's forward and input rules, the route a
+ * way out through an app takes, the names its zone holds and the card each member gets.
+ *
+ * AIDEV-NOTE: a member's card carries no Incus ACL (GuestNetworkMode.NETWORK carries none): inside, members reach each
+ * other freely, and everything else crosses the server, where the host's chains of this ONE state hold for an Incus
+ * guest and a Docker app alike (with br_netfilter, bridged frames meet the same forward hook as {@code iifname} of the
+ * bridge). So there is one enforcement for both engines, never an ACL per engine that could disagree with the chains.
+ *
+ * AIDEV-NOTE: the block is cut as .1 the bridge (gateway and name server), .2 the way in (kept for the VPN wave), .10
+ * up to three quarters the members, then an eighth for Incus's own DHCP hand-outs and the last eighth Docker's
+ * ip-range: neither engine ever hands out an address a member row holds.
+ *
+ * @param members  every member, oldest first
+ * @param forwarder where the network's forwarder sends its part of the ending ({@code address#port}), null for nowhere
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+public record OwnNetworkState(int networkId, @NonNull String name, @NonNull String label,
+                              IpRanges.@NonNull Range block, @NonNull NetworkWayOut wayOut,
+                              @Nullable Integer gatewayInstanceId, @NonNull List<Member> members,
+                              @NonNull String ending, @Nullable String forwarder) {
+
+    /** The bridge's offset in its block: the gateway and name server of its members. */
+    public static final int GATEWAY_OFFSET = 1;
+
+    /** The way in's offset, kept for the VPN's routing app. */
+    public static final int WAY_IN_OFFSET = 2;
+
+    /** The first member's offset. */
+    public static final int FIRST_MEMBER_OFFSET = 10;
+
+    /** The largest block a network may get is a /16; the smallest a /26, which leaves the members 38 addresses. */
+    public static final int SMALLEST_PREFIX = 26;
+
+    /** The route tables a way out through an app uses: this plus the network's id. */
+    public static final int ROUTE_TABLE_BASE = 20000;
+
+    /**
+     * One app on the network.
+     *
+     * @param takesWayOut whether the network is its connection
+     */
+    public record Member(int instanceId, @NonNull String address, @NonNull String label, boolean takesWayOut) {
+    }
+
+    /** @return the state a network's row and its members' rows declare */
+    public static @NonNull OwnNetworkState of(@NonNull Row network, @NonNull List<Row> memberRows,
+                                              @NonNull String ending, @Nullable String forwarder) {
+        IpRanges.Range block = AccessRuleModel.parseNetwork(network.get(NetworkModel.SUBNET));
+        if (block == null) {
+            throw new IllegalStateException("network " + network.get(NetworkModel.ID) + " holds no block");
+        }
+        List<Member> members = new ArrayList<>();
+        for (Row row : memberRows) {
+            members.add(new Member(row.get(NetworkMemberModel.INSTANCE_ID), row.get(NetworkMemberModel.ADDRESS),
+                row.get(NetworkMemberModel.LABEL), Boolean.TRUE.equals(row.get(NetworkMemberModel.TAKES_WAY_OUT))));
+        }
+        return new OwnNetworkState(network.get(NetworkModel.ID), network.get(NetworkModel.NAME),
+            network.get(NetworkModel.LABEL), block, NetworkModel.wayOutOf(network),
+            network.get(NetworkModel.GATEWAY_INSTANCE_ID), List.copyOf(members), ending, forwarder);
+    }
+
+    // -- the block ------------------------------------------------------------
+
+    /** @return the block as {@code address/prefix} */
+    public @NonNull String subnet() {
+        return IpLiterals.cidr(this.block);
+    }
+
+    /** @return the bridge's own address: the members' gateway and name server */
+    public @NonNull String gateway() {
+        return NetworkSubnets.addressAt(this.block, GATEWAY_OFFSET);
+    }
+
+    private int size() {
+        return 1 << (32 - this.block.prefixLength());
+    }
+
+    /** @return the last offset a member's address may take: the corners of both engines lie past it */
+    public static int lastMemberOffset(int prefix) {
+        return (1 << (32 - prefix)) * 3 / 4 - 1;
+    }
+
+    /** @return the range Incus's DHCP hands out itself, {@code first-last} */
+    public @NonNull String incusRange() {
+        return NetworkSubnets.addressAt(this.block, this.size() * 3 / 4) + "-"
+            + NetworkSubnets.addressAt(this.block, this.size() * 7 / 8 - 1);
+    }
+
+    /** @return the block Docker hands out itself, its last eighth */
+    public @NonNull String dockerRange() {
+        return NetworkSubnets.addressAt(this.block, this.size() * 7 / 8) + "/" + (this.block.prefixLength() + 3);
+    }
+
+    // -- names ----------------------------------------------------------------
+
+    /** @return the network's Linux bridge */
+    public @NonNull String bridge() {
+        return bridgeOf(this.networkId);
+    }
+
+    /** @return the bridge of the network with that id on this controller */
+    public static @NonNull String bridgeOf(int networkId) {
+        return NetworkCard.bridgeOf(networkId);
+    }
+
+    /** @return the Docker network laid over the bridge */
+    public @NonNull String dockerNetwork() {
+        return dockerNetworkOf(this.networkId);
+    }
+
+    /** @return the Docker network laid over the bridge of the network with that id on this controller */
+    public static @NonNull String dockerNetworkOf(int networkId) {
+        return NetworkCard.dockerNetworkOf(networkId);
+    }
+
+    /** @return the route table its way out through an app uses */
+    public int routeTable() {
+        return ROUTE_TABLE_BASE + this.networkId;
+    }
+
+    /** @return the network's part of the ending: {@code lab.internal} */
+    public @NonNull String domain() {
+        return this.label + "." + this.ending;
+    }
+
+    /** @return a member's whole name: {@code pc-1.lab.internal} */
+    public @NonNull String nameOf(@NonNull Member member) {
+        return member.label() + "." + this.domain();
+    }
+
+    /** @return each member's name relative to the ending's zone ({@code pc-1.lab}) with its address */
+    public @NonNull Map<String, String> zoneRecords() {
+        Map<String, String> records = new LinkedHashMap<>();
+        for (Member member : this.members) {
+            records.put(member.label() + "." + this.label, member.address());
+        }
+        return records;
+    }
+
+    /** @return the member the way out leads through, or null when there is none or it is not on the network */
+    public @Nullable Member gatewayMember() {
+        if (!this.wayOut.needsGateway() || this.gatewayInstanceId == null) {
+            return null;
+        }
+        for (Member member : this.members) {
+            if (member.instanceId() == this.gatewayInstanceId) {
+                return member;
+            }
+        }
+        return null;
+    }
+
+    /** @return the member that app is, or null when it is not on the network */
+    public @Nullable Member memberOf(int instanceId) {
+        for (Member member : this.members) {
+            if (member.instanceId() == instanceId) {
+                return member;
+            }
+        }
+        return null;
+    }
+
+    /** @return the card one member gets; the gateway's forwards the others' packets */
+    public @NonNull NetworkCard cardOf(@NonNull Member member) {
+        return new NetworkCard(this.bridge(), this.dockerNetwork(), member.address(), this.gateway(),
+            member.takesWayOut(), member.equals(this.gatewayMember()));
+    }
+
+    // -- what the engines are told ----------------------------------------------
+
+    /**
+     * The Incus network's config: the bridge's address, NAT only for a way out through the server, no IPv6, Incus's
+     * own corner for DHCP, no names of its own, and the forwarder line passing the network's part of the ending to
+     * the inside listener; internet names go the network's way out, so with none they are not answered.
+     */
+    public @NonNull Map<String, String> incusConfig() {
+        Map<String, String> config = new LinkedHashMap<>();
+        config.put("ipv4.address", this.gateway() + "/" + this.block.prefixLength());
+        config.put("ipv4.nat", String.valueOf(this.wayOut.masquerades()));
+        config.put("ipv6.address", "none");
+        config.put("ipv4.dhcp.ranges", this.incusRange());
+        config.put("dns.mode", "none");
+        config.put("raw.dnsmasq", String.join("\n", this.dnsmasqLines()));
+        return config;
+    }
+
+    /** @return the lines of the network's name forwarder */
+    public @NonNull List<String> dnsmasqLines() {
+        List<String> lines = new ArrayList<>();
+        if (this.forwarder != null) {
+            lines.add("server=/" + this.domain() + "/" + this.forwarder);
+        }
+        Member gateway = this.gatewayMember();
+        switch (this.wayOut) {
+            case NONE -> lines.add("no-resolv");
+            case SERVER -> { }
+            case APP -> {
+                lines.add("no-resolv");
+                if (gateway != null) {
+                    lines.add("server=" + gateway.address());
+                }
+            }
+        }
+        return lines;
+    }
+
+    // -- the host's chains ------------------------------------------------------
+
+    /**
+     * The forward-hook rules: inside the bridge everything passes; nothing new enters it from elsewhere; what leaves
+     * it is dropped for None, sent to the gateway app for Through an app (the route returns it into the bridge), and
+     * for Through the server let out to the internet but never to a range that is not the internet (the local
+     * network, tailnets and carrier NAT included) or over IPv6. The server's own addresses are its input hook's.
+     */
+    public @NonNull List<String> forwardRules() {
+        String in = "iifname \"" + this.bridge() + "\"";
+        List<String> rules = new ArrayList<>();
+        rules.add("ct state established,related accept");
+        rules.add(in + " oifname \"" + this.bridge() + "\" accept");
+        rules.add("oifname \"" + this.bridge() + "\" drop");
+        switch (this.wayOut) {
+            case NONE, APP -> rules.add(in + " drop");
+            case SERVER -> {
+                for (String denied : TenantNetworkRanges.NOT_INTERNET_V4) {
+                    rules.add(in + " ip daddr " + denied + " drop");
+                }
+                rules.add(in + " meta nfproto ipv6 drop");
+            }
+        }
+        return List.copyOf(rules);
+    }
+
+    /** The input-hook rules: from the bridge, the server answers names and addresses and nothing else. */
+    public @NonNull List<String> inputRules() {
+        String in = "iifname \"" + this.bridge() + "\"";
+        return List.of("ct state established,related accept", in + " udp dport 53 accept",
+            in + " tcp dport 53 accept", in + " udp dport 67 accept", in + " drop");
+    }
+
+    /**
+     * The route a way out through an app takes: a default through the gateway member in a table of the network's own,
+     * an unreachable default behind it, and the rule sending what arrives on the bridge there; null when everything
+     * leaving is not routed to an app.
+     */
+    public @Nullable String routeGateway() {
+        Member gateway = this.gatewayMember();
+        return this.wayOut.needsGateway() && gateway != null ? gateway.address() : null;
+    }
+
+    /**
+     * The route table's commands, as run where the shell is root and as the helper's {@code network-route} arm runs
+     * them: the routes are replaced in place before the rule is added once, so the bridge never falls to the main
+     * table while a gateway changes; with no gateway the rule goes first, then the table. A second run leaves the same.
+     */
+    public static @NonNull String routeScript(@NonNull String bridge, int table, @Nullable String gateway) {
+        if (gateway == null) {
+            return "while ip rule del iif " + bridge + " lookup " + table + " 2>/dev/null; do :; done; ip route flush"
+                + " table " + table + " 2>/dev/null; true";
+        }
+        return "ip route replace default via " + gateway + " dev " + bridge + " table " + table
+            + " && ip route replace unreachable default metric 4000 table " + table
+            + " && { ip rule show | grep -qE 'iif " + bridge + " lookup " + table + "( |$)' || ip rule add iif "
+            + bridge + " lookup " + table + "; }";
+    }
+
+    /** @return the subnet's block, as a text an IPv4 member address is checked against */
+    public static IpRanges.@Nullable Range blockOf(@Nullable String subnet) {
+        IpRanges.Range block = AccessRuleModel.parseNetwork(subnet);
+        return block != null && block.network().length == 4 ? block : null;
+    }
+}

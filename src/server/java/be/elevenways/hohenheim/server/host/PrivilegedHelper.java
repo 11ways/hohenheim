@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 18;
+    public static final int VERSION = 19;
 
     /**
      * The list of cards a server leaves alone from its first moment, one {@code <address> <vendor>:<device>} per line,
@@ -327,7 +327,13 @@ public final class PrivilegedHelper {
          * only when an area has the most room for a dump, so an older helper leaves the dump staged elsewhere and
          * lacks nothing else (since 18).
          */
-        STAGING_OWN("staging-own", 18, false, true);
+        STAGING_OWN("staging-own", 18, false, true),
+
+        /**
+         * {@code <bridge> <table> <gateway>|none}: the route table and rule a network of one's own leaves through one
+         * of its apps by, written again from nothing, or taken away; only a network's bridge (since 19).
+         */
+        NETWORK_ROUTE("network-route", 19, false, true);
 
         private final String token;
         private final int since;

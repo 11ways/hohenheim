@@ -386,6 +386,10 @@ public final class DockerReconciler {
             if (InstanceLinkModel.MODEL_ID.equals(model)) {
                 return Models.get(InstanceLinkModel.class).find().where(InstanceLinkModel.ID.eq(key)).first() != null;
             }
+            if (NetworkModel.MODEL_ID.equals(model)) {
+                // The Docker network laid over a network of one's own lives while its network's row does.
+                return Models.get(NetworkModel.class).findById(key) != null;
+            }
             return false;   // a model we cannot resolve is an alarm, not an assumption
         }
 

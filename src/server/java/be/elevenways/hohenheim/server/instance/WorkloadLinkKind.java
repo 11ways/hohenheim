@@ -37,4 +37,10 @@ public interface WorkloadLinkKind {
      */
     @NonNull List<WorkloadLinks.Membership> membershipsOf(InstanceService.@NonNull Resolved resolved, int instanceId)
         throws IOException;
+
+    /**
+     * What this kind's rows connect one app to, and what they let reach it, as its Network tab lists them; empty when
+     * the app is none of this kind's business.
+     */
+    @NonNull List<WorkloadLinks.Seen> seenFrom(int appId);
 }

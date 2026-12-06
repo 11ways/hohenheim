@@ -9,6 +9,8 @@ import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.server.runtime.LinkNetworkSupport;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.registry.Registry;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -92,6 +94,61 @@ public final class WorkloadLinks {
             }
         }
         return live;
+    }
+
+    /** Which way one connection of an app runs, as its Network tab lists it. */
+    public enum Direction {
+
+        /** The app reaches it: its "Connected to" list. */
+        CONNECTED_TO,
+
+        /** It may reach the app: its "Who may reach it" list. */
+        REACHES_IT
+    }
+
+    /**
+     * One connection an app has, as its Network tab says it.
+     *
+     * @param key      unique among the app's connections
+     * @param text     what it is, in the reader's words; of one reaching it, who
+     * @param model    the record it names, which the line links to; null for none
+     * @param recordId that record's id
+     * @param port     of one reaching it, which of the app's ports; null where the kind does not say
+     * @param reachedAt of one reaching it, what they connect to; null where the kind does not say
+     * @param removal  the row whose removal ends the connection, as its resource offers it; null for none
+     */
+    public record Seen(@NonNull Direction direction, @NonNull String key, @NonNull Microcopy text,
+                       @Nullable Identifier model, @Nullable Integer recordId, @Nullable Microcopy port,
+                       @Nullable Microcopy reachedAt, @Nullable Removal removal) {
+
+        /** A connection saying no port, no target and no removal. */
+        public Seen(@NonNull Direction direction, @NonNull String key, @NonNull Microcopy text,
+                    @Nullable Identifier model, @Nullable Integer recordId) {
+            this(direction, key, text, model, recordId, null, null, null);
+        }
+    }
+
+    /**
+     * The row a connection is ended by removing, through its own resource's confirmed delete.
+     *
+     * @param resourceSlug the admin resource holding the row
+     * @param label        what the press says: "Leave", "Remove"
+     */
+    public record Removal(@NonNull String resourceSlug, @NonNull Row row, @NonNull Microcopy label) {
+    }
+
+    /**
+     * THE one read of what an app is connected to and what may reach it: every kind's rows, both ways; the app's
+     * Network tab lists nothing else.
+     */
+    public static @NonNull List<Seen> seenFrom(int appId) {
+        List<Seen> seen = new ArrayList<>();
+        for (WorkloadLinkKind kind : kinds()) {
+            if (HohenheimRoles.enabled(kind.role())) {
+                seen.addAll(kind.seenFrom(appId));
+            }
+        }
+        return List.copyOf(seen);
     }
 
     /**

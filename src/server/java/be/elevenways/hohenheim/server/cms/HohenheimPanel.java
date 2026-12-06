@@ -154,6 +154,8 @@ public final class HohenheimPanel extends Panel {
         addIf(peers, InstanceScheduleRunParts.admin(), Role.INSTANCES);
         addIf(peers, GameDomainResource.admin(), Role.INSTANCES);
         addIf(peers, GameProxyBackendParts.admin(), Role.INSTANCES);
+        addIf(peers, NetworkParts.admin(), Role.INSTANCES);
+        addIf(peers, NetworkMemberParts.admin(), Role.INSTANCES);
         addIf(peers, BackupTargetParts.admin(), Role.INSTANCES);
         addIf(peers, StorageListParts.admin(), Role.INSTANCES);
         // Build history serves the two tiers that produce images today (Docker sites

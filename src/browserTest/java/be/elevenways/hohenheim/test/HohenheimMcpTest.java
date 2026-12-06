@@ -125,11 +125,11 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
         "hohenheim:build_hook_create", "hohenheim:build_hook_regenerate", "hohenheim:change_database_password",
         "hohenheim:confirm_host_key", "hohenheim:confirm_incus_cert", "hohenheim:create_game_domain",
         "hohenheim:create_site", "hohenheim:declare_volume", "hohenheim:delete_dns_record",
-        "hohenheim:delete_schedule_step", "hohenheim:dyndns_revoke",
+        "hohenheim:delete_network_app", "hohenheim:delete_schedule_step", "hohenheim:dyndns_revoke",
         "hohenheim:dyndns_token", "hohenheim:edit_remote_dns_record",
         "hohenheim:instance_device_add", "hohenheim:lift_ban",
         "hohenheim:linked_server_add", "hohenheim:linked_server_check", "hohenheim:linked_server_offer_join",
-        "hohenheim:linked_server_remove", "hohenheim:manage_update_site",
+        "hohenheim:linked_server_remove", "hohenheim:manage_update_site", "hohenheim:network_app_add",
         "hohenheim:open_framebuffer", "hohenheim:open_shell",
         "hohenheim:project_address_remove", "hohenheim:project_invitation_accept",
         "hohenheim:project_invitation_decline",
@@ -194,7 +194,8 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
         "source hohenheim:manage_protected_path@manage_picker", "source hohenheim:manage_site@manage",
         "source hohenheim:manage_site@manage_picker", "source hohenheim:manage_site_domain@manage",
         "source hohenheim:manage_site_domain@manage_picker", "source hohenheim:manage_site_redirect@manage",
-        "source hohenheim:manage_site_redirect@manage_picker", "source hohenheim:notification_channel@admin",
+        "source hohenheim:manage_site_redirect@manage_picker", "source hohenheim:network@admin",
+        "source hohenheim:network_member@admin", "source hohenheim:notification_channel@admin",
         "source hohenheim:preview_deployment@admin", "source hohenheim:preview_deployment@admin_picker",
         "source hohenheim:project@admin", "source hohenheim:project@admin_picker",
         "source hohenheim:protected_path@admin", "source hohenheim:protected_path@admin_picker",
@@ -345,11 +346,12 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
                 names.add(tool.name());
             }
         }
-        // The generic verbs name no kind: delete, test and power (a server restarts by power action=restart).
+        // The generic verbs name no kind: delete, test and power (a server restarts by power action=restart), and
+        // usage_read, which reads a server or an app.
         assertThat(names).as("step 2: every tool acting on a server is named after the server").containsExactlyInAnyOrder(
             "server_set", "server_admission_set", "server_trust", "server_client_key_reset", "server_leftover_cleanup",
             "server_area_set", "server_pool_set", "server_media_set", "server_programs_install", "delete",
-            "test", "power");
+            "test", "power", "usage_read");
         assertThat(HostParts.DELETE.id().toString()).as("step 3: the stored operation id keeps its old spelling")
             .isEqualTo("hohenheim:delete_server");
     }

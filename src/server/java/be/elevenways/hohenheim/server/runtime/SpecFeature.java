@@ -111,9 +111,15 @@ public enum SpecFeature {
 
     /** A guest on its host's local network instead of hidden behind its host's isolating bridge. */
     LOCAL_NETWORK(
-        spec -> spec.networkMode() != GuestNetworkMode.HIDDEN,
+        spec -> spec.networkMode() == GuestNetworkMode.LOCAL_NETWORK,
         spec -> "a guest on its host's local network",
         "joining the host's local network through its lan_parent is an incus capability"),
+
+    /** Cards on networks of one's own (NetworkMemberModel), on its machine's bridge at their fixed addresses. */
+    OWN_NETWORK(
+        spec -> !spec.networkCards().isEmpty(),
+        spec -> "cards on " + spec.networkCards().size() + " network(s) of one's own",
+        "a driver that cannot put a card on a machine's bridge would start the app off the networks it joined"),
 
     /** A fixed hardware address on the guest's main NIC, what a LAN router's address reservation keys on. */
     FIXED_MAC(

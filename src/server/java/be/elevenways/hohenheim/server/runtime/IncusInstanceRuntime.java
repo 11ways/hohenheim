@@ -193,7 +193,7 @@ public final class IncusInstanceRuntime
         SpecFeature.CLOUD_INIT, SpecFeature.ROOT_DISK_SIZE, SpecFeature.BANDWIDTH_LIMIT,
         SpecFeature.PREPARED_IMAGE, SpecFeature.INSTALL_MEDIA, SpecFeature.RUN_USER, SpecFeature.LOCAL_NETWORK,
         SpecFeature.FIXED_MAC, SpecFeature.NESTING, SpecFeature.IMPORTED_MACHINE,
-        SpecFeature.STORAGE_POOL, SpecFeature.TPM, SpecFeature.STANDARD_HARDWARE));
+        SpecFeature.STORAGE_POOL, SpecFeature.TPM, SpecFeature.STANDARD_HARDWARE, SpecFeature.OWN_NETWORK));
 
     @Override
     public @NonNull String create(@NonNull InstanceSpec spec) throws IOException {
@@ -600,6 +600,24 @@ public final class IncusInstanceRuntime
     void applyNetworkDevices(@NonNull InstanceSpec spec, @NonNull Map<String, Object> config,
                              @NonNull Map<String, Object> devices) throws IOException {
         String held = IncusDefinitions.heldMacAddress(config, devices);
+        // Cards on networks of one's own are the member rows' (spec.networkCards): every extra one is written again
+        // beside eth0 and one no longer declared goes; they carry no ACL, the network's host rules isolate them.
+        devices.entrySet().removeIf(entry -> !IncusNetworkPolicy.NIC.equals(entry.getKey())
+            && NetworkCard.isOwnCard(entry.getValue()));
+        for (NetworkCard card : spec.networkCards()) {
+            if (!card.takesWayOut()) {
+                devices.put(card.bridge(), limited(card.incusDevice(), spec.networkLimitMbit()));
+            }
+        }
+        NetworkCard main = NetworkCard.mainOf(spec.networkCards());
+        if (main != null) {
+            requireNothingPublished(spec);
+            Map<String, Object> nic = limited(main.incusDevice(), spec.networkLimitMbit());
+            IncusDefinitions.applyMacAddress(spec, nic, held);
+            devices.put(IncusNetworkPolicy.NIC, nic);
+            IncusPublishedPorts.apply(spec, null, devices);
+            return;
+        }
         if (!spec.networkMode().carriesIsolationAcl()) {
             requireNothingPublished(spec);
             Map<String, Object> nic = lan(spec).device(spec.networkLimitMbit());
@@ -620,6 +638,15 @@ public final class IncusInstanceRuntime
         IncusPublishedPorts.apply(spec, guest, devices);
     }
 
+    /** @return the card carrying the workload's bandwidth ceiling, as every other NIC of it does */
+    private static @NonNull Map<String, Object> limited(@NonNull Map<String, Object> device, @Nullable Integer limitMbit) {
+        if (limitMbit != null && limitMbit > 0) {
+            device.put("limits.ingress", IncusNetworkPolicy.rate(limitMbit));
+            device.put("limits.egress", IncusNetworkPolicy.rate(limitMbit));
+        }
+        return device;
+    }
+
     /**
      * The eth0 keys an import of {@code spec} overrides on this daemon, symmetric per mode: the export names the
      * SOURCE's NIC shape, and the daemon validates eth0 against THIS host as it lands. A guest on the local network
@@ -632,7 +659,13 @@ public final class IncusInstanceRuntime
         // An empty value unsets the key (measured for ipv4.address).
         Map<String, String> nic = new LinkedHashMap<>();
         Map<String, Object> device;
-        if (!spec.networkMode().carriesIsolationAcl()) {
+        NetworkCard main = NetworkCard.mainOf(spec.networkCards());
+        if (main != null) {
+            requireNothingPublished(spec);
+            IncusNetworkPolicy.ISOLATION_KEYS.forEach(key -> nic.put(key, ""));
+            IncusLanParent.LAN_KEYS.forEach(key -> nic.put(key, ""));
+            device = limited(main.incusDevice(), spec.networkLimitMbit());
+        } else if (!spec.networkMode().carriesIsolationAcl()) {
             requireNothingPublished(spec);
             IncusNetworkPolicy.ISOLATION_KEYS.forEach(key -> nic.put(key, ""));
             nic.put(IncusPublishedPorts.ADDRESS_KEY, "");
@@ -1479,5 +1512,35 @@ public final class IncusInstanceRuntime
     @Override
     public boolean stagesFiles() {
         return this.type == IncusWorkloadType.CONTAINER;
+    }
+
+    /**
+     * Takes a card on a network of one's own off the guest, or rewrites it keeping what the daemon added to it (its
+     * hardware address, its ceilings), through the one read-modify-write of a definition; Incus hot-plugs the change
+     * into a running guest.
+     */
+    @Override
+    public void changeCard(@NonNull String handle, @NonNull NetworkCard was, @Nullable NetworkCard now)
+            throws IOException {
+        String key = was.takesWayOut() ? IncusNetworkPolicy.NIC : was.bridge();
+        try {
+            this.incus.editInstance(handle, (config, devices) -> {
+                if (!(devices.get(key) instanceof Map<?, ?> held) || !was.bridge().equals(held.get("network"))) {
+                    return;
+                }
+                if (now == null) {
+                    devices.remove(key);
+                    return;
+                }
+                Map<String, Object> next = new LinkedHashMap<>();
+                held.forEach((name, value) -> next.put(String.valueOf(name), value));
+                next.putAll(now.incusDevice());
+                devices.put(key, next);
+            });
+        } catch (IncusClient.ApiException refused) {
+            if (!refused.isNotFound()) {
+                throw refused;
+            }
+        }
     }
 }

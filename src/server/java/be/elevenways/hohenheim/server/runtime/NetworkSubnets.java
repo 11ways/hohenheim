@@ -1,10 +1,13 @@
 package be.elevenways.hohenheim.server.runtime;
 
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.AccessRuleModel;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.security.IpLiterals;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.net.IpRanges;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -115,8 +118,10 @@ public final class NetworkSubnets {
      *                     host's routes cannot be read
      */
     public static @NonNull Room roomOn(@NonNull DockerClient docker, @NonNull HostShell host) throws IOException {
-        List<IpRanges.Range> taken = new ArrayList<>(subnetsOf(docker.listNetworks()));
-        taken.addAll(routesOf(host));
+        List<IpRanges.Range> taken = new ArrayList<>();
+        for (Used used : usedOn(docker, null, host)) {
+            taken.add(used.range());
+        }
         String text = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Networks.ADDRESS_RANGE);
         int prefix = HohenheimSettings.positiveOrDefault(HohenheimSettings.Networks.PREFIX_LENGTH);
         String problem = HohenheimSettings.Networks.problemWith(text, prefix);
@@ -127,6 +132,56 @@ public final class NetworkSubnets {
         return roomIn(range, prefix, taken);
     }
 
+    /**
+     * One block in use on a host, and what uses it.
+     *
+     * @param what the user of the block, in the reader's words
+     */
+    public record Used(IpRanges.@NonNull Range range, @NonNull Microcopy what) {
+    }
+
+    /**
+     * THE read of the blocks a host uses, which a new network of either kind never overlaps: its Docker networks
+     * (when it runs Docker), its Incus networks (when it runs Incus, a stopped bridge's included) and its routes, the
+     * local network's and a VPN's among them, the default route left out.
+     *
+     * @throws IOException when the daemon cannot list its networks or the host's routes cannot be read: a block chosen
+     *                     blind could cut the host off a network
+     */
+    public static @NonNull List<Used> usedOn(@Nullable DockerClient docker, @Nullable IncusClient incus,
+                                             @NonNull HostShell host) throws IOException {
+        List<Used> used = new ArrayList<>();
+        if (docker != null) {
+            for (Object network : docker.listNetworks()) {
+                String name = network instanceof Map<?, ?> map ? String.valueOf(map.get("Name")) : "";
+                for (IpRanges.Range subnet : subnetsOf(List.of(network))) {
+                    used.add(new Used(subnet, HohenheimMicrocopy.VIOLATIONS.of("block_used_by_docker")
+                        .withArg("name", name)));
+                }
+            }
+        }
+        if (incus != null) {
+            for (Map<String, Object> network : incus.networks()) {
+                IpRanges.Range block = network.get("config") instanceof Map<?, ?> config
+                    && config.get("ipv4.address") instanceof String address ? AccessRuleModel.parseNetwork(address) : null;
+                if (block != null && block.network().length == 4) {
+                    used.add(new Used(block, HohenheimMicrocopy.VIOLATIONS.of("block_used_by_incus")
+                        .withArg("name", String.valueOf(network.get("name")))));
+                }
+            }
+        }
+        HostShell.Result read = host.run(ROUTE_TABLE);
+        if (!read.ok()) {
+            throw new IOException("REFUSED to choose a network block: the host's routes could not be read ("
+                + read.text().trim() + ")");
+        }
+        for (Route route : parseRoutes(read.text())) {
+            used.add(new Used(route.range(), HohenheimMicrocopy.VIOLATIONS.of("block_used_by_route")
+                .withArg("device", route.device())));
+        }
+        return used;
+    }
+
     /** @return whether fewer networks than {@code hohenheim.networks.free_warning} are free; 0 never warns */
     public static boolean runningOut(int free) {
         Integer warning = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Networks.FREE_WARNING);
@@ -134,7 +189,7 @@ public final class NetworkSubnets {
     }
 
     /** @return how {@code range} divides into blocks of {@code prefix} once every taken block is skipped */
-    static @NonNull Room roomIn(IpRanges.@NonNull Range range, int prefix, @NonNull List<IpRanges.Range> taken) {
+    public static @NonNull Room roomIn(IpRanges.@NonNull Range range, int prefix, @NonNull List<IpRanges.Range> taken) {
         int total = 1 << (prefix - range.prefixLength());
         int base = toInt(range.network()) & mask(range.prefixLength());
         int step = 1 << (32 - prefix);
@@ -153,7 +208,7 @@ public final class NetworkSubnets {
     }
 
     /** @return every IPv4 subnet the listed Docker networks use */
-    static @NonNull List<IpRanges.Range> subnetsOf(@NonNull List<Object> networks) {
+    public static @NonNull List<IpRanges.Range> subnetsOf(@NonNull List<Object> networks) {
         List<IpRanges.Range> subnets = new ArrayList<>();
         for (Object network : networks) {
             Object ipam = network instanceof Map<?, ?> map ? map.get("IPAM") : null;
@@ -172,23 +227,13 @@ public final class NetworkSubnets {
         return subnets;
     }
 
-    /**
-     * The host's IPv4 routes, its default route left out.
-     *
-     * @throws IOException when the route table cannot be read: a block chosen blind could cut the host off a network
-     */
-    static @NonNull List<IpRanges.Range> routesOf(@NonNull HostShell host) throws IOException {
-        HostShell.Result read = host.run(ROUTE_TABLE);
-        if (!read.ok()) {
-            throw new IOException("REFUSED to choose a network block: the host's routes could not be read ("
-                + read.text().trim() + ")");
-        }
-        return parseRoutes(read.text());
+    /** One route of a host: where it leads, and the device it leaves by. */
+    record Route(IpRanges.@NonNull Range range, @NonNull String device) {
     }
 
     /** @return the routes of a {@code /proc/net/route} listing, whose addresses are little-endian hex */
-    static @NonNull List<IpRanges.Range> parseRoutes(@NonNull String table) {
-        List<IpRanges.Range> routes = new ArrayList<>();
+    static @NonNull List<Route> parseRoutes(@NonNull String table) {
+        List<Route> routes = new ArrayList<>();
         for (String line : table.split("\n")) {
             String[] fields = line.trim().split("\\s+");
             if (fields.length < 8 || fields[0].toLowerCase(Locale.ROOT).equals("iface")) {
@@ -204,7 +249,7 @@ public final class NetworkSubnets {
             }
             int prefix = Integer.bitCount(netmask);
             if (prefix > 0) {
-                routes.add(new IpRanges.Range(toBytes(destination & netmask), prefix));
+                routes.add(new Route(new IpRanges.Range(toBytes(destination & netmask), prefix), fields[0]));
             }
         }
         return routes;
@@ -222,7 +267,21 @@ public final class NetworkSubnets {
 
     /** @return the block's first host address, which Docker gives the bridge */
     private static @NonNull String gatewayOf(IpRanges.@NonNull Range block) {
-        return IpRanges.format(toBytes(toInt(block.network()) + 1));
+        return addressAt(block, 1);
+    }
+
+    /** @return the address {@code offset} past the block's network address */
+    public static @NonNull String addressAt(IpRanges.@NonNull Range block, int offset) {
+        return IpRanges.format(toBytes(toInt(block.network()) + offset));
+    }
+
+    /** @return how far an IPv4 address lies past the block's network address, or -1 when it lies outside the block */
+    public static int offsetIn(IpRanges.@NonNull Range block, @NonNull String address) {
+        byte[] parsed = IpRanges.parseLiteral(address);
+        if (parsed == null || parsed.length != 4 || !block.matches(parsed)) {
+            return -1;
+        }
+        return toInt(parsed) - toInt(block.network());
     }
 
     private static int mask(int prefix) {

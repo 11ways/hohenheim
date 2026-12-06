@@ -1,0 +1,1100 @@
+package be.elevenways.hohenheim.server.network;
+
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.instance.GuestNetworkMode;
+import be.elevenways.hohenheim.model.AccessRuleModel;
+import be.elevenways.hohenheim.model.DnsRecordModel;
+import be.elevenways.hohenheim.model.DnsZoneModel;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.NetworkMemberModel;
+import be.elevenways.hohenheim.model.NetworkModel;
+import be.elevenways.hohenheim.model.StoredRows;
+import be.elevenways.hohenheim.network.NetworkWayOut;
+import be.elevenways.hohenheim.server.dns.DnsNames;
+import be.elevenways.hohenheim.server.dns.DnsZoneStore;
+import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
+import be.elevenways.hohenheim.server.docker.DockerClient;
+import be.elevenways.hohenheim.server.docker.HostService;
+import be.elevenways.hohenheim.server.docker.OwnerLabels;
+import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.incus.IncusClient;
+import be.elevenways.hohenheim.server.incus.IncusClients;
+import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.WorkloadLinks;
+import be.elevenways.hohenheim.server.runtime.NetworkCard;
+import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
+import be.elevenways.hohenheim.server.security.IpLiterals;
+import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.text.SlugText;
+import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.net.IpRanges;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.datasource.context.RemoveFromDatasource;
+import be.elevenways.zenit.common.orm.datasource.context.SaveToDatasource;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.RecordCodes;
+import be.elevenways.zenit.server.operation.RecordReadLines;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.IntConsumer;
+import java.util.regex.Pattern;
+
+/**
+ * The rules of networks of one's own ({@link NetworkModel}) and the apps on them ({@link NetworkMemberModel}),
+ * installed on both schemas so the panel, the tools and the teardown of an app all answer to them, and what follows a
+ * change: the names the inside zone holds, and the network on its machine written from its ONE computed state
+ * ({@link OwnNetworkState}).
+ *
+ * AIDEV-NOTE: a network lives on an Incus server, which makes its bridge; every app on the same machine may join it,
+ * a Docker app through the Docker network laid over that bridge. A member's card is given at its next start (a
+ * deploy reads {@link #cardsFor}); the network itself is written to its machine whenever it changes while it has
+ * apps, and at every start of one of them, so a stopped or rebooted machine is brought level by the next start.
+ *
+ * AIDEV-NOTE: the names live in ONE inside-only zone per ending ({@code inside_only}), never answered on the public
+ * listener: the inside listener (DnsServer.inside) answers it to the networks' forwarders.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+public final class OwnNetworks {
+
+    /** What a network's state is written to: its machine's daemons and kernel, and its apps' cards there. */
+    public interface Applier {
+
+        /** Writes the network to its machine, idempotently, and reads its rules back. */
+        void apply(@NonNull OwnNetworkState state, @NonNull OwnNetworkMachine machine) throws IOException;
+
+        /** Takes the network off its machine; a part already gone is no failure. */
+        void remove(int networkId, @NonNull OwnNetworkMachine machine) throws IOException;
+
+        /** @return every block the machine uses already, with what uses it */
+        @NonNull List<NetworkSubnets.Used> used(@NonNull OwnNetworkMachine machine) throws IOException;
+
+        /**
+         * Changes one app's card on its workload at once: null takes it off; see InstanceRuntime.changeCard.
+         *
+         * @param was the card as the member rows gave it
+         */
+        void changeCard(int instanceId, @NonNull NetworkCard was, @Nullable NetworkCard now) throws IOException;
+    }
+
+    private static final String DOOMED = "hohenheim.network.doomed";
+    private static final String MEMBERS_DOOMED = "hohenheim.network.members-doomed";
+    private static final String RELABELLED = "hohenheim.network.relabelled";
+    private static final String GATEWAY_WAS = "hohenheim.network.gateway-was";
+
+    private static final Pattern LABEL = Pattern.compile("^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$");
+
+    /** The longest label a network or an app on it is given. */
+    private static final int LABEL_LENGTH = 40;
+
+    /** Set while an app's teardown removes its member rows: its gateway place goes with it instead of refusing. */
+    private static final ThreadLocal<Boolean> SWEEPING = ThreadLocal.withInitial(() -> false);
+
+    private static final Applier MACHINE = new MachineApplier();
+
+    private static volatile @Nullable Applier override;
+
+    private static volatile boolean installed;
+
+    private OwnNetworks() {
+    }
+
+    /** @param applier the applier networks are written through, or null for their machines */
+    public static void overrideForTest(@Nullable Applier applier) {
+        override = applier;
+    }
+
+    private static @NonNull Applier applier() {
+        Applier installedOne = override;
+        return installedOne != null ? installedOne : MACHINE;
+    }
+
+    /** Installs the rules on both schemas; idempotent. */
+    public static synchronized void install() {
+        if (installed) {
+            return;
+        }
+        installed = true;
+        NetworkModel.SCHEMA.addBeforeValidateHook(OwnNetworks::beforeNetworkWrite);
+        NetworkModel.SCHEMA.addAfterSaveHook(OwnNetworks::afterNetworkSave);
+        NetworkModel.SCHEMA.addBeforeRemoveHook(OwnNetworks::beforeNetworkRemove);
+        NetworkModel.SCHEMA.addAfterRemoveHook(OwnNetworks::afterNetworkRemove);
+        NetworkMemberModel.SCHEMA.addBeforeValidateHook(OwnNetworks::beforeMemberWrite);
+        NetworkMemberModel.SCHEMA.addAfterSaveHook(OwnNetworks::afterMemberSave);
+        NetworkMemberModel.SCHEMA.addBeforeRemoveHook(OwnNetworks::beforeMemberRemove);
+        NetworkMemberModel.SCHEMA.addAfterRemoveHook(OwnNetworks::afterMemberRemove);
+        // A read of ONE network says its apps by name and address and how it is left; a list reads no members per row.
+        RecordReadLines.register(NetworkModel.MODEL_ID, OwnNetworks.class, (keys, access) -> {
+            if (keys.size() != 1) {
+                return Map.of();
+            }
+            String key = keys.iterator().next();
+            Row network = Models.get(NetworkModel.class).findById(Integer.valueOf(key));
+            if (network == null) {
+                return Map.of();
+            }
+            OwnNetworkState state = stateOf(network);
+            List<RecordReadLines.Line> lines = new ArrayList<>();
+            lines.add(new RecordReadLines.Line("way out", access.text(state.wayOut().description())));
+            lines.add(new RecordReadLines.Line("names under", state.domain()));
+            for (OwnNetworkState.Member member : state.members()) {
+                String code = RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(member.instanceId()));
+                lines.add(new RecordReadLines.Line(code == null ? "app" : code, access.text(nameLine(state, member))
+                    + (member.takesWayOut() ? "" : " " + access.text(HohenheimMicrocopy.OWN_NETWORK.of(
+                    "net_keeps_own_way_out")))));
+            }
+            return Map.of(key, lines);
+        });
+    }
+
+    // -- what a deploy reads ------------------------------------------------------
+
+    /**
+     * The cards an app has on networks of one's own, each network written to its machine first, so a started app
+     * finds its network as its rows declare it.
+     *
+     * @throws IOException when a network cannot be written: the app does not start on a network that is not there
+     */
+    public static @NonNull List<NetworkCard> cardsFor(int instanceId) throws IOException {
+        List<NetworkCard> cards = new ArrayList<>();
+        for (Row member : Models.get(NetworkMemberModel.class).findOfApps(List.of(instanceId))) {
+            Row network = Models.get(NetworkModel.class).findById(member.get(NetworkMemberModel.NETWORK_ID));
+            if (network == null) {
+                continue;
+            }
+            OwnNetworkState state = stateOf(network);
+            applyTo(state, network);
+            for (OwnNetworkState.Member each : state.members()) {
+                if (each.instanceId() == instanceId) {
+                    cards.add(state.cardOf(each));
+                }
+            }
+        }
+        return List.copyOf(cards);
+    }
+
+    /** Removes every member row of an app, as its teardown does; its place as a gateway goes with it. */
+    public static void deleteForInstance(int instanceId) {
+        NetworkMemberModel model = Models.get(NetworkMemberModel.class);
+        SWEEPING.set(true);
+        try {
+            for (Row member : model.findOfApps(List.of(instanceId))) {
+                model.delete(member);
+            }
+        } finally {
+            SWEEPING.remove();
+        }
+    }
+
+    /** @return the name of a network an app is on, null when it is on none */
+    public static @Nullable String networkOf(int instanceId) {
+        for (Row member : Models.get(NetworkMemberModel.class).findOfApps(List.of(instanceId))) {
+            Row network = Models.get(NetworkModel.class).findById(member.get(NetworkMemberModel.NETWORK_ID));
+            if (network != null) {
+                return network.get(NetworkModel.NAME);
+            }
+        }
+        return null;
+    }
+
+    /** @return the network's computed state from its rows and the installation's ending */
+    public static @NonNull OwnNetworkState stateOf(@NonNull Row network) {
+        Row server = Models.get(HostModel.class).findById(network.get(NetworkModel.SERVER_ID));
+        String forwarder = server == null ? null : forwarderFor(OwnNetworkMachine.keyOf(server));
+        return OwnNetworkState.of(network, Models.get(NetworkMemberModel.class).findOf(network.get(NetworkModel.ID)),
+            ending(), forwarder);
+    }
+
+    /** @return the installation's ending, {@code internal} by default */
+    public static @NonNull String ending() {
+        String ending = DnsNames.bareDomain(Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Networks.NAME_ENDING));
+        return ending.isEmpty() ? "internal" : ending;
+    }
+
+    /** @return a block's addresses as the screens write them, "10.10.10.1 to 10.10.10.254"; null for no block */
+    public static @Nullable Microcopy spanOf(@Nullable String subnet) {
+        IpRanges.Range block = OwnNetworkState.blockOf(subnet);
+        if (block == null) {
+            return null;
+        }
+        int size = 1 << (32 - block.prefixLength());
+        return HohenheimMicrocopy.OWN_NETWORK.of("net_block_span")
+            .withArg("first", NetworkSubnets.addressAt(block, 1))
+            .withArg("last", NetworkSubnets.addressAt(block, size - 2));
+    }
+
+    /**
+     * @param gatewayName the app everything leaves through, for {@link NetworkWayOut#APP}
+     * @return a network's way out as its screens say it: "None", "Through Kumulus", "Through the app Gateway"
+     */
+    public static @NonNull Microcopy wayOutWords(@NonNull NetworkWayOut way, @NonNull String serverName,
+                                                @Nullable String gatewayName) {
+        return switch (way) {
+            case NONE, SERVER -> way.labelOn(serverName);
+            case APP -> HohenheimMicrocopy.OWN_NETWORK.of("net_way_out_through_app")
+                .withArg("app", gatewayName == null ? "" : gatewayName);
+        };
+    }
+
+    /** @return the address the next app added to the network takes, null when it is full */
+    public static @Nullable String nextAddress(@NonNull Row network) {
+        IpRanges.Range block = OwnNetworkState.blockOf(network.get(NetworkModel.SUBNET));
+        if (block == null) {
+            return null;
+        }
+        try {
+            return addressFor(block, null, Models.get(NetworkMemberModel.class).findOf(network.get(NetworkModel.ID)));
+        } catch (Violations full) {
+            return null;
+        }
+    }
+
+    /**
+     * Where a network's forwarder on that machine sends its names: the inside listener on the loopback for the
+     * controller's own machine; for another machine its bind address, when that is one a machine can reach.
+     *
+     * @return {@code address#port}, or null when the machine cannot reach the inside listener
+     */
+    static @Nullable String forwarderFor(@NonNull String machineKey) {
+        Integer port = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Networks.INSIDE_DNS_PORT);
+        String bind = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Networks.INSIDE_DNS_BIND);
+        if (port == null || port <= 0 || bind == null || bind.isBlank()) {
+            return null;
+        }
+        bind = bind.trim();
+        byte[] address = IpRanges.parseLiteral(bind);
+        boolean anywhere = address != null && IpRanges.matchesAny(IpRanges.UNSPECIFIED, address);
+        boolean loopback = address != null && IpRanges.matchesAny(IpRanges.LOOPBACK, address);
+        if (OwnNetworkMachine.LOCAL.equals(machineKey)) {
+            return (anywhere || loopback ? "127.0.0.1" : bind) + "#" + port;
+        }
+        return anywhere || loopback || address == null ? null : bind + "#" + port;
+    }
+
+    // -- the network's rules ------------------------------------------------------
+
+    private static void beforeNetworkWrite(@NonNull SaveToDatasource context) {
+        Row row = context.getRow();
+        if (row == null) {
+            return;
+        }
+        NetworkModel model = Models.get(NetworkModel.class);
+        Row stored = StoredRows.of(model, row);
+        Integer serverId = row.afterWrite(NetworkModel.SERVER_ID, stored);
+        if (stored != null && (row.changes(NetworkModel.SERVER_ID, stored) || row.changes(NetworkModel.SUBNET, stored))) {
+            throw Violations.ofField(row.changes(NetworkModel.SERVER_ID, stored) ? NetworkModel.SERVER_ID.getName()
+                : NetworkModel.SUBNET.getName(), null, HohenheimMicrocopy.VIOLATIONS.of("network_fixed"));
+        }
+        Row server = serverId == null ? null : Models.get(HostModel.class).findById(serverId);
+        if (server == null || !HostModel.isIncus(server)) {
+            throw Violations.ofField(NetworkModel.SERVER_ID.getName(), serverId,
+                HohenheimMicrocopy.VIOLATIONS.of("network_needs_incus"));
+        }
+        Object id = row.get(NetworkModel.ID);
+        String name = row.afterWrite(NetworkModel.NAME, stored);
+        String label = labelOf(name);
+        if (label == null) {
+            throw Violations.ofField(NetworkModel.NAME.getName(), name,
+                HohenheimMicrocopy.VIOLATIONS.of("network_name_invalid"));
+        }
+        for (Row other : model.find().where(NetworkModel.LABEL.eq(label)).all()) {
+            if (!Objects.equals(other.get(NetworkModel.ID), id)) {
+                throw Violations.ofField(NetworkModel.NAME.getName(), name,
+                    HohenheimMicrocopy.VIOLATIONS.of("network_name_taken").withArg("name", label));
+            }
+        }
+        row.set(NetworkModel.NAME, name.trim());
+        if (stored != null && !label.equals(stored.get(NetworkModel.LABEL))) {
+            context.setAttribute(RELABELLED, true);
+        }
+        row.set(NetworkModel.LABEL, label);
+        if (stored == null) {
+            row.set(NetworkModel.SUBNET, blockFor(server, row.get(NetworkModel.SUBNET)));
+        } else if (stored.get(NetworkModel.GATEWAY_INSTANCE_ID) instanceof Integer was) {
+            context.setAttribute(GATEWAY_WAS, was);
+        }
+        NetworkWayOut wayOut = NetworkWayOut.fromToken(row.afterWrite(NetworkModel.WAY_OUT, stored));
+        Integer gateway = row.afterWrite(NetworkModel.GATEWAY_INSTANCE_ID, stored);
+        if (!wayOut.needsGateway()) {
+            row.set(NetworkModel.GATEWAY_INSTANCE_ID, null);
+        } else if (gateway != null) {
+            Row member = id == null ? null
+                : Models.get(NetworkMemberModel.class).findPair((Integer) id, gateway);
+            if (member == null || Boolean.TRUE.equals(member.get(NetworkMemberModel.TAKES_WAY_OUT))) {
+                throw Violations.ofField(NetworkModel.GATEWAY_INSTANCE_ID.getName(), gateway,
+                    HohenheimMicrocopy.VIOLATIONS.of("network_gateway_not_member"));
+            }
+        }
+    }
+
+    /**
+     * The block a new network on a server takes: the one given, judged, or the first free one of the installation's
+     * range; never one overlapping another network of one's own or anything the server's machine uses (its Docker and
+     * Incus networks, its routes, the local network's among them).
+     *
+     * @return the block as {@code address/prefix}
+     * @throws Violations on the addresses field, naming what a given block overlaps
+     */
+    public static @NonNull String blockFor(@NonNull Row server, @Nullable String given) {
+        List<NetworkSubnets.Used> used = new ArrayList<>();
+        for (Row other : Models.get(NetworkModel.class).find().all()) {
+            IpRanges.Range block = OwnNetworkState.blockOf(other.get(NetworkModel.SUBNET));
+            if (block != null) {
+                used.add(new NetworkSubnets.Used(block, HohenheimMicrocopy.VIOLATIONS.of("block_used_by_network")
+                    .withArg("name", String.valueOf((Object) other.get(NetworkModel.NAME)))));
+            }
+        }
+        try {
+            used.addAll(applier().used(OwnNetworkMachine.of(server)));
+        } catch (IOException | RuntimeException unread) {
+            throw Violations.ofField(NetworkModel.SUBNET.getName(), given,
+                HohenheimMicrocopy.VIOLATIONS.of("network_machine_unread")
+                    .withArg("server", String.valueOf((Object) server.get(HostModel.NAME)))
+                    .withArg("reason", String.valueOf(unread.getMessage())));
+        }
+        if (given != null && !given.isBlank()) {
+            IpRanges.Range block = OwnNetworkState.blockOf(given.trim());
+            if (block == null || block.prefixLength() > OwnNetworkState.SMALLEST_PREFIX || block.prefixLength() < 16
+                    || !IpLiterals.cidr(block).equals(given.trim())) {
+                throw Violations.ofField(NetworkModel.SUBNET.getName(), given,
+                    HohenheimMicrocopy.VIOLATIONS.of("network_subnet_invalid"));
+            }
+            for (NetworkSubnets.Used other : used) {
+                if (overlaps(block, other.range())) {
+                    throw Violations.ofField(NetworkModel.SUBNET.getName(), given,
+                        HohenheimMicrocopy.VIOLATIONS.of("network_subnet_taken").withArg("subnet", IpLiterals.cidr(block))
+                            .withArg("what", other.what()).withArg("used", IpLiterals.cidr(other.range())));
+                }
+            }
+            return IpLiterals.cidr(block);
+        }
+        IpRanges.Range range = AccessRuleModel.parseNetwork(
+            Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Networks.OWN_RANGE));
+        Integer prefix = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Networks.OWN_PREFIX_LENGTH);
+        int size = prefix == null ? 24 : Math.min(OwnNetworkState.SMALLEST_PREFIX, Math.max(16, prefix));
+        if (range == null || range.network().length != 4 || range.prefixLength() > size) {
+            throw Violations.ofField(NetworkModel.SUBNET.getName(), null,
+                HohenheimMicrocopy.VIOLATIONS.of("network_range_unset"));
+        }
+        NetworkSubnets.Room room = NetworkSubnets.roomIn(range, size, used.stream().map(NetworkSubnets.Used::range)
+            .toList());
+        if (room.first() == null) {
+            throw Violations.ofField(NetworkModel.SUBNET.getName(), null,
+                HohenheimMicrocopy.VIOLATIONS.of("network_range_full").withArg("range", IpLiterals.cidr(range)));
+        }
+        return IpLiterals.cidr(room.first());
+    }
+
+    private static boolean overlaps(IpRanges.@NonNull Range one, IpRanges.@NonNull Range other) {
+        return one.matches(other.network()) || other.matches(one.network());
+    }
+
+    private static void afterNetworkSave(@NonNull SaveToDatasource context) {
+        Row row = context.getRow();
+        if (row == null) {
+            return;
+        }
+        Integer id = row.get(NetworkModel.ID);
+        Row network = Models.get(NetworkModel.class).findById(id);
+        if (network == null) {
+            return;
+        }
+        if (Boolean.TRUE.equals(context.getAttribute(RELABELLED))) {
+            publishNames(network);
+        }
+        if (!Models.get(NetworkMemberModel.class).findOf(id).isEmpty()) {
+            applyRefusing(network);
+            followGateway(network, context.getAttribute(GATEWAY_WAS) instanceof Integer was ? was : null);
+        }
+    }
+
+    /**
+     * Rewrites the cards of the app that stopped being the network's way out and of the one that became it, so only
+     * the way out passes others' packets, at once and not at their next start.
+     */
+    private static void followGateway(@NonNull Row network, @Nullable Integer was) {
+        Integer now = network.get(NetworkModel.GATEWAY_INSTANCE_ID);
+        if (Objects.equals(was, now)) {
+            return;
+        }
+        OwnNetworkState state = stateOf(network);
+        for (OwnNetworkState.Member member : state.members()) {
+            if (!Objects.equals(member.instanceId(), was) && !Objects.equals(member.instanceId(), now)) {
+                continue;
+            }
+            NetworkCard card = state.cardOf(member);
+            try {
+                applier().changeCard(member.instanceId(), card, card);
+            } catch (IOException | RuntimeException failed) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("network_card_change_failed")
+                    .withArg("app", appName(member.instanceId())).withArg("network", state.name())
+                    .withArg("reason", String.valueOf(failed.getMessage())));
+            }
+        }
+    }
+
+    /** @return an app's name, its id when it is gone */
+    private static @NonNull String appName(int instanceId) {
+        Row app = Models.get(InstanceModel.class).findById(instanceId);
+        return app == null ? String.valueOf(instanceId) : InstanceModel.nameOf(app);
+    }
+
+    /**
+     * Takes a removed member's card off its workload at once, so it reaches nothing on the network from the moment it
+     * leaves; a card that cannot be taken off refuses the removal, so the rows never say less than the machine holds.
+     */
+    private static void detach(@NonNull Row network, @Nullable Integer instanceId) {
+        OwnNetworkState state = stateOf(network);
+        OwnNetworkState.Member member = instanceId == null ? null : state.memberOf(instanceId);
+        if (member == null) {
+            return;
+        }
+        try {
+            applier().changeCard(instanceId, state.cardOf(member), null);
+        } catch (IOException | RuntimeException failed) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("network_member_detach_failed")
+                .withArg("app", appName(instanceId)).withArg("network", state.name())
+                .withArg("reason", String.valueOf(failed.getMessage())));
+        }
+    }
+
+    /**
+     * @return the card an app has as its connection on the network a Docker network of this controller is laid over,
+     *         read from its member row; null when it is no member there taking that network's way out
+     */
+    public static @Nullable NetworkCard connectionOn(@Nullable Integer instanceId, @Nullable String dockerNetwork) {
+        if (instanceId == null || dockerNetwork == null) {
+            return null;
+        }
+        for (Row row : Models.get(NetworkMemberModel.class).findOfApps(List.of(instanceId))) {
+            Integer networkId = row.get(NetworkMemberModel.NETWORK_ID);
+            Row network = networkId == null || !OwnNetworkState.dockerNetworkOf(networkId).equals(dockerNetwork) ? null
+                : Models.get(NetworkModel.class).findById(networkId);
+            OwnNetworkState state = network == null ? null : stateOf(network);
+            OwnNetworkState.Member member = state == null ? null : state.memberOf(instanceId);
+            if (member != null && member.takesWayOut()) {
+                return state.cardOf(member);
+            }
+        }
+        return null;
+    }
+
+    private static void beforeNetworkRemove(@NonNull RemoveFromDatasource context) {
+        List<Gone> doomed = new ArrayList<>();
+        context.eachDoomedRow(row -> {
+            Integer id = row.get(NetworkModel.ID);
+            if (id == null) {
+                return;
+            }
+            int apps = Models.get(NetworkMemberModel.class).findOf(id).size();
+            if (apps > 0) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("network_has_apps")
+                    .withArg("name", String.valueOf((Object) row.get(NetworkModel.NAME))).withArg("count", apps));
+            }
+            doomed.add(new Gone(id, row.get(NetworkModel.SERVER_ID)));
+        });
+        context.setAttribute(DOOMED, List.copyOf(doomed));
+    }
+
+    /** One network a removal takes, kept from before its statement to after it. */
+    private record Gone(int networkId, @Nullable Integer serverId) {
+    }
+
+    private static void afterNetworkRemove(@NonNull RemoveFromDatasource context) {
+        if (!(context.getAttribute(DOOMED) instanceof List<?> doomed)) {
+            return;
+        }
+        for (Object each : doomed) {
+            if (!(each instanceof Gone gone)) {
+                continue;
+            }
+            removeNames(gone.networkId());
+            Row server = gone.serverId() == null ? null : Models.get(HostModel.class).findById(gone.serverId());
+            if (server == null) {
+                continue;
+            }
+            try {
+                applier().remove(gone.networkId(), OwnNetworkMachine.of(server));
+            } catch (IOException | RuntimeException failed) {
+                // A removal never waits on its machine: what is left there is named in the log, as a deleted app's is.
+                Blast.log("OWN NETWORK: network", gone.networkId(), "left parts on", server.get(HostModel.NAME), "-",
+                    failed.getMessage());
+            }
+        }
+    }
+
+    // -- the members' rules -------------------------------------------------------
+
+    private static void beforeMemberWrite(@NonNull SaveToDatasource context) {
+        Row row = context.getRow();
+        if (row == null) {
+            return;
+        }
+        NetworkMemberModel model = Models.get(NetworkMemberModel.class);
+        Row stored = StoredRows.of(model, row);
+        if (stored != null && (row.changes(NetworkMemberModel.NETWORK_ID, stored)
+                || row.changes(NetworkMemberModel.INSTANCE_ID, stored))) {
+            throw Violations.ofField(NetworkMemberModel.INSTANCE_ID.getName(), null,
+                HohenheimMicrocopy.VIOLATIONS.of("network_member_fixed"));
+        }
+        Integer networkId = row.afterWrite(NetworkMemberModel.NETWORK_ID, stored);
+        Integer instanceId = row.afterWrite(NetworkMemberModel.INSTANCE_ID, stored);
+        Row network = networkId == null ? null : Models.get(NetworkModel.class).findById(networkId);
+        Row app = instanceId == null ? null : Models.get(InstanceModel.class).findById(instanceId);
+        if (network == null || app == null) {
+            throw Violations.ofField(network == null ? NetworkMemberModel.NETWORK_ID.getName()
+                : NetworkMemberModel.INSTANCE_ID.getName(), network == null ? networkId : instanceId,
+                HohenheimMicrocopy.VIOLATIONS.of("network_member_missing"));
+        }
+        Object id = row.get(NetworkMemberModel.ID);
+        if (stored == null) {
+            if (model.findPair(networkId, instanceId) != null) {
+                throw Violations.ofField(NetworkMemberModel.INSTANCE_ID.getName(), instanceId,
+                    HohenheimMicrocopy.VIOLATIONS.of("network_member_taken")
+                        .withArg("app", String.valueOf((Object) app.get(InstanceModel.NAME)))
+                        .withArg("network", String.valueOf((Object) network.get(NetworkModel.NAME))));
+            }
+            Row server = Models.get(HostModel.class).findById(network.get(NetworkModel.SERVER_ID));
+            Row appServer = Models.get(HostModel.class).findById(
+                HostModel.canonicalHostId(app.get(InstanceModel.HOST_ID)));
+            if (server == null || appServer == null || !OwnNetworkMachine.sameMachine(server, appServer)) {
+                throw Violations.ofField(NetworkMemberModel.INSTANCE_ID.getName(), instanceId,
+                    HohenheimMicrocopy.VIOLATIONS.of("network_member_other_machine")
+                        .withArg("app", String.valueOf((Object) app.get(InstanceModel.NAME)))
+                        .withArg("server", server == null ? "" : String.valueOf((Object) server.get(HostModel.NAME))));
+            }
+        }
+        List<Row> others = new ArrayList<>();
+        for (Row other : model.findOf(networkId)) {
+            if (!Objects.equals(other.get(NetworkMemberModel.ID), id)) {
+                others.add(other);
+            }
+        }
+        IpRanges.Range block = Objects.requireNonNull(OwnNetworkState.blockOf(network.get(NetworkModel.SUBNET)));
+        row.set(NetworkMemberModel.ADDRESS, addressFor(block, row.afterWrite(NetworkMemberModel.ADDRESS, stored),
+            others));
+        row.set(NetworkMemberModel.LABEL, memberLabelFor(row.afterWrite(NetworkMemberModel.LABEL, stored),
+            app.get(InstanceModel.NAME), others));
+        if (Boolean.TRUE.equals(row.afterWrite(NetworkMemberModel.TAKES_WAY_OUT, stored))) {
+            if (Objects.equals(network.get(NetworkModel.GATEWAY_INSTANCE_ID), instanceId)) {
+                throw Violations.ofField(NetworkMemberModel.TAKES_WAY_OUT.getName(), true,
+                    HohenheimMicrocopy.VIOLATIONS.of("network_member_gateway_way_out"));
+            }
+            for (Row elsewhere : model.findOfApps(List.of(instanceId))) {
+                if (!Objects.equals(elsewhere.get(NetworkMemberModel.ID), id)
+                        && Boolean.TRUE.equals(elsewhere.get(NetworkMemberModel.TAKES_WAY_OUT))) {
+                    Row there = Models.get(NetworkModel.class).findById(elsewhere.get(NetworkMemberModel.NETWORK_ID));
+                    throw Violations.ofField(NetworkMemberModel.TAKES_WAY_OUT.getName(), true,
+                        HohenheimMicrocopy.VIOLATIONS.of("network_member_one_way_out").withArg("network",
+                            there == null ? "" : String.valueOf((Object) there.get(NetworkModel.NAME))));
+                }
+            }
+        }
+    }
+
+    /** @return the member's address: the one given, judged, or the lowest free one of the members' part */
+    private static @NonNull String addressFor(IpRanges.@NonNull Range block, @Nullable String given,
+                                              @NonNull List<Row> others) {
+        Set<Integer> taken = new HashSet<>();
+        for (Row other : others) {
+            taken.add(NetworkSubnets.offsetIn(block, other.get(NetworkMemberModel.ADDRESS)));
+        }
+        int last = OwnNetworkState.lastMemberOffset(block.prefixLength());
+        if (given != null && !given.isBlank()) {
+            int offset = NetworkSubnets.offsetIn(block, given.trim());
+            if (offset < OwnNetworkState.FIRST_MEMBER_OFFSET || offset > last) {
+                throw Violations.ofField(NetworkMemberModel.ADDRESS.getName(), given,
+                    HohenheimMicrocopy.VIOLATIONS.of("network_member_address_invalid")
+                        .withArg("first", NetworkSubnets.addressAt(block, OwnNetworkState.FIRST_MEMBER_OFFSET))
+                        .withArg("last", NetworkSubnets.addressAt(block, last)));
+            }
+            if (taken.contains(offset)) {
+                throw Violations.ofField(NetworkMemberModel.ADDRESS.getName(), given,
+                    HohenheimMicrocopy.VIOLATIONS.of("network_member_address_taken").withArg("address", given.trim()));
+            }
+            return NetworkSubnets.addressAt(block, offset);
+        }
+        for (int offset = OwnNetworkState.FIRST_MEMBER_OFFSET; offset <= last; offset++) {
+            if (!taken.contains(offset)) {
+                return NetworkSubnets.addressAt(block, offset);
+            }
+        }
+        throw Violations.ofField(NetworkMemberModel.ADDRESS.getName(), null,
+            HohenheimMicrocopy.VIOLATIONS.of("network_full"));
+    }
+
+    /** @return the member's name on the network: the one given, judged, or the app's own, numbered when taken */
+    private static @NonNull String memberLabelFor(@Nullable String given, @Nullable String appName,
+                                                  @NonNull List<Row> others) {
+        Set<String> taken = new HashSet<>();
+        for (Row other : others) {
+            taken.add(other.get(NetworkMemberModel.LABEL));
+        }
+        if (given != null && !given.isBlank()) {
+            String label = given.trim();
+            if (!LABEL.matcher(label).matches()) {
+                throw Violations.ofField(NetworkMemberModel.LABEL.getName(), given,
+                    HohenheimMicrocopy.VIOLATIONS.of("network_member_label_invalid"));
+            }
+            if (taken.contains(label)) {
+                throw Violations.ofField(NetworkMemberModel.LABEL.getName(), given,
+                    HohenheimMicrocopy.VIOLATIONS.of("network_member_label_taken").withArg("name", label));
+            }
+            return label;
+        }
+        String base = labelOf(appName);
+        if (base == null) {
+            base = "app";
+        }
+        String candidate = base;
+        for (int number = 2; taken.contains(candidate); number++) {
+            String suffix = "-" + number;
+            candidate = base.substring(0, Math.min(base.length(), LABEL_LENGTH - suffix.length())) + suffix;
+        }
+        return candidate;
+    }
+
+    /** @return a name folded to one DNS label of at most 40 characters, or null when nothing of it is left */
+    static @Nullable String labelOf(@Nullable String name) {
+        if (name == null) {
+            return null;
+        }
+        String label = SlugText.slugify(name.trim()).toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9-]", "");
+        label = label.replaceAll("^-+", "");
+        if (label.length() > LABEL_LENGTH) {
+            label = label.substring(0, LABEL_LENGTH);
+        }
+        label = label.replaceAll("-+$", "");
+        return LABEL.matcher(label).matches() ? label : null;
+    }
+
+    private static void afterMemberSave(@NonNull SaveToDatasource context) {
+        Row row = context.getRow();
+        if (row == null) {
+            return;
+        }
+        Row network = Models.get(NetworkModel.class).findById(row.get(NetworkMemberModel.NETWORK_ID));
+        if (network == null) {
+            return;
+        }
+        publishNames(network);
+        if (Objects.equals(network.get(NetworkModel.GATEWAY_INSTANCE_ID), row.get(NetworkMemberModel.INSTANCE_ID))) {
+            applyRefusing(network);
+        }
+    }
+
+    private static void beforeMemberRemove(@NonNull RemoveFromDatasource context) {
+        Set<Integer> networks = new LinkedHashSet<>();
+        context.eachDoomedRow(row -> {
+            Integer networkId = row.get(NetworkMemberModel.NETWORK_ID);
+            Row network = networkId == null ? null : Models.get(NetworkModel.class).findById(networkId);
+            if (network == null) {
+                return;
+            }
+            if (Objects.equals(network.get(NetworkModel.GATEWAY_INSTANCE_ID), row.get(NetworkMemberModel.INSTANCE_ID))
+                    && !SWEEPING.get()) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("network_member_is_gateway")
+                    .withArg("network", String.valueOf((Object) network.get(NetworkModel.NAME))));
+            }
+            if (!SWEEPING.get()) {
+                detach(network, row.get(NetworkMemberModel.INSTANCE_ID));
+            }
+            networks.add(networkId);
+        });
+        context.setAttribute(MEMBERS_DOOMED, List.copyOf(networks));
+    }
+
+    private static void afterMemberRemove(@NonNull RemoveFromDatasource context) {
+        if (!(context.getAttribute(MEMBERS_DOOMED) instanceof List<?> networks)) {
+            return;
+        }
+        NetworkModel model = Models.get(NetworkModel.class);
+        for (Object each : networks) {
+            Row network = each instanceof Integer id ? model.findById(id) : null;
+            if (network == null) {
+                continue;
+            }
+            Integer gateway = network.get(NetworkModel.GATEWAY_INSTANCE_ID);
+            if (gateway != null && Models.get(NetworkMemberModel.class).findPair(network.get(NetworkModel.ID),
+                    gateway) == null) {
+                // A removed app was the way out: nothing leaves now, and the record says so.
+                network.set(NetworkModel.GATEWAY_INSTANCE_ID, null);
+                model.save(network);
+            }
+            publishNames(network);
+        }
+    }
+
+    // -- the machine ------------------------------------------------------------
+
+    /** Writes a network to its machine, refusing the write that asked for it when the machine refuses. */
+    private static void applyRefusing(@NonNull Row network) {
+        try {
+            applyTo(stateOf(network), network);
+        } catch (IOException failed) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("network_apply_failed")
+                .withArg("name", String.valueOf((Object) network.get(NetworkModel.NAME)))
+                .withArg("reason", String.valueOf(failed.getMessage())));
+        }
+    }
+
+    private static void applyTo(@NonNull OwnNetworkState state, @NonNull Row network) throws IOException {
+        Row server = Models.get(HostModel.class).findById(network.get(NetworkModel.SERVER_ID));
+        if (server == null) {
+            throw new IOException("network " + state.name() + " has no server");
+        }
+        applier().apply(state, OwnNetworkMachine.of(server));
+    }
+
+    /** The network on its machine: the Incus network, the Docker network over it, the kernel's rules and route. */
+    private static final class MachineApplier implements Applier {
+
+        @Override
+        public void apply(@NonNull OwnNetworkState state, @NonNull OwnNetworkMachine machine) throws IOException {
+            Row incusRow = machine.incus();
+            if (incusRow == null) {
+                throw new IOException("no Incus server on " + machine.key() + " makes the bridge of " + state.name());
+            }
+            IncusClient incus = IncusClients.forHost(incusRow);
+            Map<String, Object> config = new LinkedHashMap<>(state.incusConfig());
+            String description = "Hohenheim network " + state.name();
+            if (incus.network(state.bridge()) == null) {
+                Map<String, Object> definition = new LinkedHashMap<>();
+                definition.put("name", state.bridge());
+                definition.put("type", "bridge");
+                definition.put("description", description);
+                definition.put("config", config);
+                incus.createNetwork(definition);
+            } else {
+                incus.updateNetwork(state.bridge(), Map.of("description", description, "config", config));
+            }
+            Row dockerRow = machine.docker();
+            if (dockerRow != null) {
+                DockerClient docker = new HostService().clientFor((String) dockerRow.get(HostModel.NAME));
+                if (docker.findNetworkByName(state.dockerNetwork()) == null) {
+                    docker.createNetworkOverBridge(state.dockerNetwork(),
+                        OwnerLabels.of(NetworkModel.MODEL_ID, state.networkId()), state.bridge(), state.subnet(),
+                        state.gateway(), state.dockerRange());
+                }
+            }
+            machine.policy().applyOwn(state.bridge(), state.forwardRules(), state.inputRules());
+            route(machine.shell(), state.bridge(), state.routeTable(), state.routeGateway());
+        }
+
+        @Override
+        public void remove(int networkId, @NonNull OwnNetworkMachine machine) throws IOException {
+            String bridge = OwnNetworkState.bridgeOf(networkId);
+            List<String> failures = new ArrayList<>();
+            try {
+                route(machine.shell(), bridge, OwnNetworkState.ROUTE_TABLE_BASE + networkId, null);
+            } catch (IOException failed) {
+                failures.add(failed.getMessage());
+            }
+            try {
+                machine.policy().remove(bridge);
+            } catch (IOException failed) {
+                failures.add(failed.getMessage());
+            }
+            Row dockerRow = machine.docker();
+            if (dockerRow != null) {
+                try {
+                    DockerClient docker = new HostService().clientFor((String) dockerRow.get(HostModel.NAME));
+                    String name = OwnNetworkState.dockerNetworkOf(networkId);
+                    if (docker.findNetworkByName(name) != null) {
+                        docker.removeNetwork(name);
+                    }
+                } catch (IOException failed) {
+                    failures.add(failed.getMessage());
+                }
+            }
+            Row incusRow = machine.incus();
+            if (incusRow != null) {
+                try {
+                    IncusClient incus = IncusClients.forHost(incusRow);
+                    if (incus.network(bridge) != null) {
+                        incus.deleteNetwork(bridge);
+                    }
+                } catch (IOException failed) {
+                    failures.add(failed.getMessage());
+                }
+            }
+            if (!failures.isEmpty()) {
+                throw new IOException(String.join("; ", failures));
+            }
+        }
+
+        /**
+         * Writes the route table a way out through an app takes, or takes it away: as root where the machine's shell
+         * is root, through the helper's {@code network-route} arm otherwise; a helper too old to have written one has
+         * none to take away.
+         */
+        private static void route(@NonNull HostShell shell, @NonNull String bridge, int table,
+                                  @Nullable String gateway) throws IOException {
+            HostShell.Result result = shell.elevated()
+                ? shell.run(OwnNetworkState.routeScript(bridge, table, gateway))
+                : shell.run(PrivilegedHelper.throughHelper(shell, PrivilegedHelper.Verb.NETWORK_ROUTE, bridge,
+                    String.valueOf(table), gateway == null ? "none" : gateway));
+            if (result.ok()) {
+                return;
+            }
+            if (gateway == null && (result.text().contains(PrivilegedHelper.TOO_OLD)
+                    || result.text().contains(PrivilegedHelper.MISSING))) {
+                return;
+            }
+            throw new IOException("the route of " + bridge + " could not be written: " + result.text().trim());
+        }
+
+        @Override
+        public @NonNull List<NetworkSubnets.Used> used(@NonNull OwnNetworkMachine machine) throws IOException {
+            Row dockerRow = machine.docker();
+            Row incusRow = machine.incus();
+            return NetworkSubnets.usedOn(
+                dockerRow == null ? null : new HostService().clientFor((String) dockerRow.get(HostModel.NAME)),
+                incusRow == null ? null : IncusClients.forHost(incusRow), machine.shell());
+        }
+
+        @Override
+        public void changeCard(int instanceId, @NonNull NetworkCard was, @Nullable NetworkCard now)
+                throws IOException {
+            InstanceService.Resolved resolved = new InstanceService().resolve(instanceId);
+            resolved.runtime().changeCard(resolved.spec().handle(), was, now);
+        }
+    }
+    // -- what an app's Network tab says -------------------------------------------
+
+    /**
+     * Each network an app is on: the name and address it has there with its Leave, and the other apps on it, by name,
+     * reaching it on every port at that name.
+     */
+    static @NonNull List<WorkloadLinks.Seen> seenFrom(int appId) {
+        Map<OwnNetworkState, Row> states = new LinkedHashMap<>();
+        for (Row member : Models.get(NetworkMemberModel.class).findOfApps(List.of(appId))) {
+            Row network = Models.get(NetworkModel.class).findById(member.get(NetworkMemberModel.NETWORK_ID));
+            if (network != null) {
+                states.put(stateOf(network), member);
+            }
+        }
+        List<WorkloadLinks.Seen> seen = new ArrayList<>();
+        states.forEach((state, memberRow) -> {
+            int id = state.networkId();
+            OwnNetworkState.Member own = state.members().stream().filter(each -> each.instanceId() == appId)
+                .findFirst().orElse(null);
+            if (own == null) {
+                return;
+            }
+            Microcopy name = Microcopy.literal(state.nameOf(own));
+            seen.add(new WorkloadLinks.Seen(WorkloadLinks.Direction.CONNECTED_TO, "network:" + id,
+                HohenheimMicrocopy.OWN_NETWORK.of("net_connected_as").withArg("network", state.name())
+                    .withArg("name", state.nameOf(own)).withArg("address", own.address()),
+                NetworkModel.MODEL_ID, id, null, null,
+                new WorkloadLinks.Removal(HohenheimSlugs.NETWORK_MEMBERS, memberRow,
+                    HohenheimMicrocopy.OWN_NETWORK.of("net_leave"))));
+            seen.add(new WorkloadLinks.Seen(WorkloadLinks.Direction.REACHES_IT, "network:" + id,
+                HohenheimMicrocopy.OWN_NETWORK.of(state.members().size() > 1 ? "net_reached_on"
+                        : "net_reached_on_alone")
+                    .withArg("network", state.name()), NetworkModel.MODEL_ID, id,
+                HohenheimMicrocopy.OWN_NETWORK.of("net_every_port"), name, null));
+        });
+        return seen;
+    }
+
+    /**
+     * @return how an app leaves: the way out of the network it takes, its own through its server, or the local
+     *         network's
+     */
+    public static @NonNull Microcopy wayOutOf(@NonNull Row app) {
+        Integer appId = app.get(InstanceModel.ID);
+        for (Row member : Models.get(NetworkMemberModel.class).findOfApps(List.of(appId))) {
+            if (!Boolean.TRUE.equals(member.get(NetworkMemberModel.TAKES_WAY_OUT))) {
+                continue;
+            }
+            Row network = Models.get(NetworkModel.class).findById(member.get(NetworkMemberModel.NETWORK_ID));
+            if (network != null) {
+                return HohenheimMicrocopy.OWN_NETWORK.of("net_app_way_out_network")
+                    .withArg("network", String.valueOf((Object) network.get(NetworkModel.NAME)))
+                    .withArg("way", NetworkModel.wayOutOf(network).description());
+            }
+        }
+        Row server = Models.get(HostModel.class).findById(HostModel.canonicalHostId(app.get(InstanceModel.HOST_ID)));
+        String serverName = server == null ? "" : String.valueOf((Object) server.get(HostModel.NAME));
+        boolean local = GuestNetworkMode.of(InstanceModel.settingsOf(app)) == GuestNetworkMode.LOCAL_NETWORK;
+        return HohenheimMicrocopy.OWN_NETWORK.of(local ? "net_app_way_out_local" : "net_app_way_out_own")
+            .withArg("server", serverName);
+    }
+
+
+    // -- the sweep --------------------------------------------------------------
+
+    /**
+     * One network's sweep: its rules read from its machine's kernel, written again when they diverge, and its apps
+     * stopped when they cannot be.
+     *
+     * @param verifiable whether its machine's kernel could be read at all
+     */
+    public record Swept(@NonNull String network, boolean verifiable, @NonNull List<String> enforced,
+                        @NonNull List<String> repaired, @NonNull List<String> stopped, @NonNull List<String> errors) {
+    }
+
+    /**
+     * Sweeps every network with apps on it, as the Incus isolation sweep sweeps its guests: a machine restarted
+     * forgets the kernel's rules while its Incus network and its guests come back, so a network is never trusted to
+     * still carry them.
+     *
+     * @param stop stops one app that cannot be isolated, by its id
+     */
+    public static @NonNull List<Swept> sweep(@NonNull IntConsumer stop) {
+        List<Swept> swept = new ArrayList<>();
+        for (Row network : Models.get(NetworkModel.class).find().all()) {
+            List<Row> members = Models.get(NetworkMemberModel.class).findOf(network.get(NetworkModel.ID));
+            Row server = Models.get(HostModel.class).findById(network.get(NetworkModel.SERVER_ID));
+            if (members.isEmpty() || server == null) {
+                continue;
+            }
+            OwnNetworkState state = stateOf(network);
+            String named = state.name() + " (" + state.bridge() + ")";
+            OwnNetworkMachine machine = OwnNetworkMachine.of(server);
+            boolean enforcedNow;
+            try {
+                enforcedNow = machine.policy().isEnforcedOwn(state.bridge(), state.forwardRules(), state.inputRules());
+            } catch (IOException unreadable) {
+                swept.add(new Swept(named, false, List.of(), List.of(), List.of(),
+                    List.of(named + ": " + unreadable.getMessage())));
+                continue;
+            }
+            if (enforcedNow) {
+                swept.add(new Swept(named, true, List.of(named), List.of(), List.of(), List.of()));
+                continue;
+            }
+            try {
+                applier().apply(state, machine);
+                swept.add(new Swept(named, true, List.of(), List.of(named), List.of(), List.of()));
+            } catch (IOException | RuntimeException unrepairable) {
+                List<String> errors = new ArrayList<>(List.of(named + ": " + unrepairable.getMessage()));
+                List<String> stopped = new ArrayList<>();
+                for (OwnNetworkState.Member member : state.members()) {
+                    try {
+                        stop.accept(member.instanceId());
+                        stopped.add(member.label() + " (" + member.instanceId() + ")");
+                    } catch (RuntimeException stopFailed) {
+                        errors.add(member.label() + ": could not stop an unisolated app: " + stopFailed.getMessage());
+                    }
+                }
+                swept.add(new Swept(named, true, List.of(), List.of(), List.copyOf(stopped), List.copyOf(errors)));
+            }
+        }
+        return List.copyOf(swept);
+    }
+
+    // -- the names --------------------------------------------------------------
+
+    /** Writes the network's names into the inside zone: one address row per app, nothing else. */
+    static void publishNames(@NonNull Row network) {
+        OwnNetworkState state = stateOf(network);
+        Row zone = insideZone(state.ending());
+        int zoneId = zone.get(DnsZoneModel.ID);
+        DnsRecordModel records = Models.get(DnsRecordModel.class);
+        Map<String, String> wanted = new LinkedHashMap<>(state.zoneRecords());
+        List<Row> gone = new ArrayList<>();
+        for (Row owned : ownedRows(state.networkId())) {
+            String name = owned.get(DnsRecordModel.NAME);
+            if (Objects.equals(owned.get(DnsRecordModel.ZONE_ID), zoneId) && name != null
+                    && Objects.equals(wanted.get(name), owned.get(DnsRecordModel.VALUE))) {
+                wanted.remove(name);
+            } else {
+                gone.add(owned);
+            }
+        }
+        if (wanted.isEmpty() && gone.isEmpty()) {
+            return;
+        }
+        try {
+            GeneratedDnsRecords.as(attributionOf(state.networkId()), () -> {
+                for (Row row : gone) {
+                    records.delete(row.get(DnsRecordModel.ID));
+                }
+                for (Map.Entry<String, String> want : wanted.entrySet()) {
+                    Row row = records.createEmptyRow();
+                    row.set(DnsRecordModel.ZONE_ID, zoneId);
+                    row.set(DnsRecordModel.NAME, want.getKey());
+                    row.set(DnsRecordModel.TYPE, DnsRecordModel.TYPE_A);
+                    row.set(DnsRecordModel.VALUE, want.getValue());
+                    row.set(DnsRecordModel.ENABLED, true);
+                    records.save(row);
+                }
+            });
+        } catch (RuntimeException failed) {
+            throw failed;
+        } catch (Exception failed) {
+            throw new IllegalStateException("the names of network " + state.name() + " could not be written", failed);
+        }
+        DnsZoneStore.INSTANCE.bumpSerialAndReload(zoneId);
+    }
+
+    /** Takes a removed network's names out of the inside zone. */
+    private static void removeNames(int networkId) {
+        GeneratedDnsRecords.removeAll(ownedRows(networkId));
+    }
+
+    private static @NonNull List<Row> ownedRows(int networkId) {
+        return Models.get(DnsRecordModel.class).find()
+            .where(DnsRecordModel.GENERATED_BY.eq(GeneratedDnsRecords.SOURCE_OWN_NETWORK))
+            .where(DnsRecordModel.GENERATED_FOR_MODEL.eq(NetworkModel.MODEL_ID.toString()))
+            .where(DnsRecordModel.GENERATED_FOR_ID.eq(networkId))
+            .all();
+    }
+
+    private static GeneratedDnsRecords.@NonNull Attribution attributionOf(int networkId) {
+        return new GeneratedDnsRecords.Attribution(GeneratedDnsRecords.SOURCE_OWN_NETWORK,
+            NetworkModel.MODEL_ID.toString(), networkId);
+    }
+
+    /**
+     * @return the inside-only zone of the ending, made at the first name it holds
+     * @throws Violations {@code network_ending_public} when a public zone already holds the ending
+     */
+    public static synchronized @NonNull Row insideZone(@NonNull String ending) {
+        DnsZoneModel zones = Models.get(DnsZoneModel.class);
+        Row zone = zones.findByOrigin(ending);
+        if (zone != null) {
+            if (!Boolean.TRUE.equals(zone.get(DnsZoneModel.INSIDE_ONLY))) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("network_ending_public")
+                    .withArg("ending", ending));
+            }
+            return zone;
+        }
+        zone = zones.createEmptyRow();
+        zone.set(DnsZoneModel.ORIGIN, ending);
+        zone.set(DnsZoneModel.SOA_PRIMARY_NS, "ns");
+        zone.set(DnsZoneModel.SOA_CONTACT, "hostmaster");
+        zone.set(DnsZoneModel.DEFAULT_TTL, 60);
+        zone.set(DnsZoneModel.NEGATIVE_TTL, 30);
+        zone.set(DnsZoneModel.INSIDE_ONLY, true);
+        zone.set(DnsZoneModel.ENABLED, true);
+        zones.save(zone);
+        return Objects.requireNonNull(zones.findByOrigin(ending));
+    }
+
+    /** @return a line saying where an app's name answers, for the words a tool or page gives */
+    public static @NonNull Microcopy nameLine(@NonNull OwnNetworkState state, OwnNetworkState.@NonNull Member member) {
+        return HohenheimMicrocopy.OWN_NETWORK.of("net_member_name").withArg("name", state.nameOf(member))
+            .withArg("address", member.address());
+    }
+}

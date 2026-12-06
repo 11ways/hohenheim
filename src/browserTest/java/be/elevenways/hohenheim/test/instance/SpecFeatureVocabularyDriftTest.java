@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.instance.GuestNetworkMode;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
+import be.elevenways.hohenheim.server.runtime.NetworkCard;
 import be.elevenways.hohenheim.server.runtime.SpecFeature;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.hohenheim.server.util.Http11;
@@ -24,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -73,6 +75,8 @@ class SpecFeatureVocabularyDriftTest {
             case STORAGE_POOL -> base().storagePool("ssd");
             case TPM -> base().tpm(true);
             case STANDARD_HARDWARE -> base().guestDrivers(GuestDrivers.STANDARD);
+            case OWN_NETWORK -> base().networkCards(List.of(new NetworkCard("h000009drifttes", "drifttest-ownnet-9",
+                "10.10.9.10", "10.10.9.1", false, false)));
         }).build();
     }
 

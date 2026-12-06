@@ -291,7 +291,7 @@ public final class HostParts {
             .tabs(ResourceTabs.<Row>of(List.of(RecordOverview.<Row>fields(RecordOverview.SLUG,
                 HohenheimMicrocopy.SERVER.of("overview"))
                     .withoutFields().widgets(HostOverviewState::widgets), new HostMediaTab(),
-                new ServerScreenActions.Tab()))
+                new ServerScreenActions.Tab(), NetworkParts.tab()))
                 .withHistory().historyInStrip().withContributions())
             .relatedPages(RelatedPage.toPeer(HohenheimSlugs.RECONCILE_FINDINGS)).build();
     }

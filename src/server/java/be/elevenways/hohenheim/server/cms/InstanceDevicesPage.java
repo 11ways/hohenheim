@@ -217,10 +217,7 @@ public final class InstanceDevicesPage implements RecordTab.Rendered<Row> {
             InvokeActionState takeBack = null;
             for (RowOffer offer : offers.apply(device)) {
                 if (offer.invoke() != null && takesBack(offer)) {
-                    InvokeActionState delete = offer.invoke();
-                    takeBack = new InvokeActionState(delete.id(), HohenheimMicrocopy.INSTANCE_DEVICE.of("take_back"),
-                        delete.icon(), delete.style(), delete.target(), delete.confirmation(), delete.description(),
-                        delete.disabledReason(), delete.menuGroup());
+                    takeBack = CmsSupport.relabelled(offer.invoke(), HohenheimMicrocopy.INSTANCE_DEVICE.of("take_back"));
                 }
             }
             devices.add(new DeviceRowView(kind, null, null, "", (listed == null ? Microcopy.literal(identity)

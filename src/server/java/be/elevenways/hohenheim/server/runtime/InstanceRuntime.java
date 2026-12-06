@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.runtime;
 import be.elevenways.protoblast.common.async.ProgressSink;
 import java.io.IOException;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
  * THE driver seam of the instance tier: five single-shot operations, typed outcomes,
@@ -94,5 +95,18 @@ public interface InstanceRuntime {
      * @throws IOException when the daemon refuses
      */
     default void applyServerStartPolicy(boolean controllerStarts) throws IOException {
+    }
+
+    /**
+     * Change a card on a network of one's own on the workload at once, running or stopped: {@code now} null takes it
+     * off, so a member removed from a network reaches nothing on it from this moment; otherwise the card is written
+     * as {@code now} says (a gateway's card follows its place). A workload never made, or a card it does not hold
+     * yet, has nothing to change; a driver whose workloads carry no card (no {@link SpecFeature#OWN_NETWORK}) has none.
+     *
+     * @param was the card as the member rows gave it, which names the device
+     * @throws IOException when the daemon refuses
+     */
+    default void changeCard(@NonNull String handle, @NonNull NetworkCard was, @Nullable NetworkCard now)
+            throws IOException {
     }
 }

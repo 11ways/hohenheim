@@ -137,8 +137,8 @@ class AppLinksJourneyTest extends HohenheimHttpTestBase {
                 .as("step 3: the list").contains("reached by").contains(mailCode);
             HttpResponse<String> tab = httpGet(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.INSTANCES, mail,
                 HohenheimSlugs.Tab.NETWORK).toUrl(), sessionToken);
-            assertThat(tab.body()).as("step 3: the Network tab's line").contains("data-hh-app-network-links")
-                .contains(resolverCode);
+            assertThat(tab.body()).as("step 3: the Network tab's Connected to, through the one seam")
+                .contains("data-hh-app-connected-line=\"app_link:").contains(name);
 
             // 3b. A list reads the links once per page, however many apps it lists and however many links they have.
             DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Models.get(InstanceLinkModel.class)

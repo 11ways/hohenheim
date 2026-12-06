@@ -51,12 +51,15 @@ public final class DnsZoneStore {
     private volatile Map<String, DnsZoneSnapshot> primaryByOrigin = Map.of();
     private final Map<String, DnsZoneSnapshot> secondaryByOrigin = new ConcurrentHashMap<>();
     private volatile Map<String, DnsZoneSnapshot> serving = Map.of();
+    /** The inside-only zones, answered by the inside listener alone and never part of {@link #serving}. */
+    private volatile Map<String, DnsZoneSnapshot> insideByOrigin = Map.of();
     private volatile @Nullable ZonePublishListener onZoneChanged;
 
     /** Whether this store's view is derived from the resolved datasource (the serving singleton) or injected. */
     private final boolean followsDatasource;
 
-    private record View(Map<String, DnsZoneSnapshot> primary, Map<String, DnsZoneSnapshot> serving) {}
+    private record View(Map<String, DnsZoneSnapshot> primary, Map<String, DnsZoneSnapshot> serving,
+                        Map<String, DnsZoneSnapshot> inside) {}
 
     private final DatasourceDerived<View> views = new DatasourceDerived<>(this);
 
@@ -158,8 +161,20 @@ public final class DnsZoneStore {
                 Blast.log("DNS: skipping zone", zone.get(DnsZoneModel.ORIGIN), "-", e.getMessage());
             }
         }
+        // The inside-only zones are built the same way into a map of their own, which no public lookup reads.
+        Map<String, DnsZoneSnapshot> inside = new HashMap<>();
+        for (Row zone : zoneModel.findEnabledInside()) {
+            try {
+                DnsZoneSnapshot snapshot = buildSnapshot(zone, recordModel);
+                inside.put(snapshot.getOriginString(), snapshot);
+            }
+            catch (Exception e) {
+                Blast.log("DNS: skipping inside zone", zone.get(DnsZoneModel.ORIGIN), "-", e.getMessage());
+            }
+        }
 
         this.primaryByOrigin = Map.copyOf(rebuilt);
+        this.insideByOrigin = Map.copyOf(inside);
         this.secondaryByOrigin.keySet().retainAll(activeSecondaryOrigins);
         rebuildServing(source);
     }
@@ -173,18 +188,18 @@ public final class DnsZoneStore {
      */
     private View currentView() {
         if (!this.followsDatasource) {
-            return new View(this.primaryByOrigin, this.serving);
+            return new View(this.primaryByOrigin, this.serving, this.insideByOrigin);
         }
         DnsZoneModel zoneModel = Models.get(DnsZoneModel.class);
         if (!zoneModel.resolvesDatasource()) {
-            return new View(this.primaryByOrigin, this.serving);
+            return new View(this.primaryByOrigin, this.serving, this.insideByOrigin);
         }
         return this.views.get(zoneModel.getResolvedDatasource(), source -> {
             Db.run(source, this::reloadNow);
             if (source.hasActiveTransaction()) {
                 source.afterTransaction(() -> Db.run(source, this::reloadNow));
             }
-            return new View(this.primaryByOrigin, this.serving);
+            return new View(this.primaryByOrigin, this.serving, this.insideByOrigin);
         });
     }
 
@@ -261,7 +276,7 @@ public final class DnsZoneStore {
         merged.putAll(this.secondaryByOrigin);
         this.serving = Map.copyOf(merged);
         if (this.followsDatasource && source != null) {
-            this.views.set(source, new View(this.primaryByOrigin, this.serving));
+            this.views.set(source, new View(this.primaryByOrigin, this.serving, this.insideByOrigin));
         }
     }
 
@@ -282,6 +297,18 @@ public final class DnsZoneStore {
                 continue;
             }
             if (best == null || zone.getOrigin().labels() > best.getOrigin().labels()) {
+                best = zone;
+            }
+        }
+        return best;
+    }
+
+    /** @return the most specific enabled inside-only zone containing the name, or null; the inside listener's lookup */
+    public @Nullable DnsZoneSnapshot findInsideZoneFor(@NonNull Name qname) {
+        DnsZoneSnapshot best = null;
+        for (DnsZoneSnapshot zone : this.currentView().inside().values()) {
+            if (qname.subdomain(zone.getOrigin())
+                    && (best == null || zone.getOrigin().labels() > best.getOrigin().labels())) {
                 best = zone;
             }
         }

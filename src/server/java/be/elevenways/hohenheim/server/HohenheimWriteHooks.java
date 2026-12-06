@@ -26,6 +26,7 @@ import be.elevenways.hohenheim.server.dns.DnsPeerMirrors;
 import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
 import be.elevenways.hohenheim.server.files.SiteStorageGuards;
 import be.elevenways.hohenheim.server.game.GameDomains;
+import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.instance.InstanceFigures;
 import be.elevenways.hohenheim.server.instance.ContainerFileRules;
@@ -115,6 +116,8 @@ public final class HohenheimWriteHooks implements ZenitModule {
         // A game-domains mapping dies with its domain row, and its generated output
         // (forced-hosts config, DNS rows) dies with it.
         GameDomains.install();
+        // A network of one's own and the apps on it answer to one set of rules, and its names follow its apps.
+        OwnNetworks.install();
         // A site's upstream kind and its instance link agree, and a TLS passthrough site
         // carries no HTTP gate -- AFTER TenantWrites so a tenant writing one of those frozen
         // operator columns is refused as frozen, not by the shape rule.

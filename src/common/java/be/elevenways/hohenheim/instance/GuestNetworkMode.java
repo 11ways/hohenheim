@@ -12,8 +12,10 @@ import java.util.Map;
  * How a machine's guest is attached to the network: the one vocabulary its {@code network_mode} setting, its driver's
  * main NIC, its isolation checks, its published ports and its Network and "Connect to" cards read.
  *
- * AIDEV-NOTE: every fact is an exhaustive switch on the member, so a third mode refuses to compile until it answers
+ * AIDEV-NOTE: every fact is an exhaustive switch on the member, so a fourth mode refuses to compile until it answers
  * each one. An unknown or missing token reads as HIDDEN ({@link #of}): the isolated mode is the closed failure.
+ * {@link #NETWORK} is never a stored setting: an app takes it from its membership row of a network of its own
+ * ({@code NetworkMemberModel}), so its settings field never offers it ({@link #offeredInSettings}).
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -27,7 +29,13 @@ public enum GuestNetworkMode {
      * Joined to its host's local network through the host's admitted {@code lan_parent} (bridged or macvlan, the
      * Proxmox shape): it takes an address from that network and anything on it reaches the guest directly.
      */
-    LOCAL_NETWORK("local_network");
+    LOCAL_NETWORK("local_network"),
+
+    /**
+     * Connected through a network of its own an operator made on its server, which is its only connection and whose
+     * way out it takes: a fixed address on that network's bridge, reached by the other apps on it.
+     */
+    NETWORK("network");
 
     /** The settings key a machine kind declares this vocabulary under. */
     public static final String SETTING = "network_mode";
@@ -47,15 +55,18 @@ public enum GuestNetworkMode {
     public boolean carriesIsolationAcl() {
         return switch (this) {
             case HIDDEN -> true;
-            case LOCAL_NETWORK -> false;
+            case LOCAL_NETWORK, NETWORK -> false;
         };
     }
 
-    /** @return whether the guest may publish ports through its host; a LAN guest is reached on its own address */
+    /**
+     * @return whether the guest may publish ports through its host; a LAN guest is reached on its own address, and a
+     *         guest on a network of its own is reached by what the network allows
+     */
     public boolean publishesPorts() {
         return switch (this) {
             case HIDDEN -> true;
-            case LOCAL_NETWORK -> false;
+            case LOCAL_NETWORK, NETWORK -> false;
         };
     }
 
@@ -63,7 +74,7 @@ public enum GuestNetworkMode {
     public boolean connectsAtGuestAddress() {
         return switch (this) {
             case HIDDEN -> false;
-            case LOCAL_NETWORK -> true;
+            case LOCAL_NETWORK, NETWORK -> true;
         };
     }
 
@@ -71,7 +82,15 @@ public enum GuestNetworkMode {
     public boolean operatorOnly() {
         return switch (this) {
             case HIDDEN -> false;
-            case LOCAL_NETWORK -> true;
+            case LOCAL_NETWORK, NETWORK -> true;
+        };
+    }
+
+    /** @return whether a machine's settings field offers this mode; a network's membership row sets it instead */
+    public boolean offeredInSettings() {
+        return switch (this) {
+            case HIDDEN, LOCAL_NETWORK -> true;
+            case NETWORK -> false;
         };
     }
 
@@ -80,6 +99,7 @@ public enum GuestNetworkMode {
         return switch (this) {
             case HIDDEN -> HohenheimMicrocopy.INSTANCE_OVERVIEW.of("network_mode_hidden");
             case LOCAL_NETWORK -> HohenheimMicrocopy.INSTANCE_OVERVIEW.of("network_mode_local_network");
+            case NETWORK -> HohenheimMicrocopy.INSTANCE_OVERVIEW.of("network_mode_network");
         };
     }
 
@@ -92,11 +112,22 @@ public enum GuestNetworkMode {
             case HIDDEN -> HohenheimMicrocopy.INSTANCE_OVERVIEW.of(publishesPorts
                 ? "network_mode_hidden_ports_detail" : "network_mode_hidden_detail");
             case LOCAL_NETWORK -> HohenheimMicrocopy.INSTANCE_OVERVIEW.of("network_mode_local_network_detail");
+            case NETWORK -> HohenheimMicrocopy.INSTANCE_OVERVIEW.of("network_mode_network_detail");
         };
     }
 
-    /** @return the member stored as {@code token}; HIDDEN for a missing or unknown one */
+    /** @return the member a settings map may store as {@code token}; HIDDEN for a missing, unknown or unoffered one */
     public static @NonNull GuestNetworkMode fromToken(@Nullable Object token) {
+        for (GuestNetworkMode mode : values()) {
+            if (mode.token.equals(token) && mode.offeredInSettings()) {
+                return mode;
+            }
+        }
+        return HIDDEN;
+    }
+
+    /** @return the member stamped on a guest as {@code token} by its driver, every member included; HIDDEN otherwise */
+    public static @NonNull GuestNetworkMode fromStamp(@Nullable Object token) {
         for (GuestNetworkMode mode : values()) {
             if (mode.token.equals(token)) {
                 return mode;
@@ -117,7 +148,9 @@ public enum GuestNetworkMode {
     public static @NonNull EnumField field() {
         EnumField.Builder builder = EnumField.builder(SETTING);
         for (GuestNetworkMode mode : values()) {
-            builder.value(mode.token, value -> value.label(mode.label()));
+            if (mode.offeredInSettings()) {
+                builder.value(mode.token, value -> value.label(mode.label()));
+            }
         }
         return builder.defaultValue(HIDDEN.token).keepsAValue()
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of(SETTING))

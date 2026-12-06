@@ -15,7 +15,6 @@ import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.cms.CertificateOperations;
 import be.elevenways.hohenheim.server.dns.DnsNames;
-import be.elevenways.hohenheim.server.dns.DnsZoneStore;
 import be.elevenways.hohenheim.server.cms.CertificateOperationHandlers;
 import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
 import be.elevenways.hohenheim.server.dns.InternalDnsTxtPublisher;
@@ -130,10 +129,8 @@ public final class DevNamespaces {
 
     /** @return the configured base domain, lower case, null while unset */
     public static @Nullable String baseDomain() {
-        String base = RawValues.trimmed(Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Dev.BASE_DOMAIN));
-        while (base.startsWith(".")) base = base.substring(1);
-        while (base.endsWith(".")) base = base.substring(0, base.length() - 1);
-        return base.isEmpty() ? null : base.toLowerCase(Locale.ROOT);
+        String base = DnsNames.bareDomain(Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Dev.BASE_DOMAIN));
+        return base.isEmpty() ? null : base;
     }
 
     /** @return how many names one person's namespace may serve at once */
@@ -589,7 +586,7 @@ public final class DevNamespaces {
             } catch (Exception failed) {
                 throw new IllegalStateException("the dev namespace's DNS rows could not be written", failed);
             }
-            bump(touched);
+            GeneratedDnsRecords.bumpZones(touched);
         }
         for (Microcopy line : plan.told()) {
             OperationTold.tell(line);
@@ -611,19 +608,7 @@ public final class DevNamespaces {
             if (siteId == null || !SoftDeleteBehaviour.isTrashing(context)) {
                 return;
             }
-            List<Row> owned = ownedAddressRows(siteId);
-            if (owned.isEmpty()) {
-                return;
-            }
-            DnsRecordModel records = Models.get(DnsRecordModel.class);
-            Set<Integer> touched = new LinkedHashSet<>();
-            GeneratedDnsRecords.sweeping(() -> {
-                for (Row gone : owned) {
-                    touched.add(gone.get(DnsRecordModel.ZONE_ID));
-                    records.delete(gone.get(DnsRecordModel.ID));
-                }
-            });
-            bump(touched);
+            GeneratedDnsRecords.removeAll(ownedAddressRows(siteId));
         });
     }
 
@@ -680,14 +665,6 @@ public final class DevNamespaces {
         declared.put(DnsRecordModel.TYPE_A, HostModel.PUBLIC_IPV4);
         declared.put(DnsRecordModel.TYPE_AAAA, HostModel.PUBLIC_IPV6);
         return Collections.unmodifiableMap(declared);
-    }
-
-    private static void bump(@NonNull Set<Integer> zones) {
-        for (Integer zoneId : zones) {
-            if (zoneId != null) {
-                DnsZoneStore.INSTANCE.bumpSerialAndReload(zoneId);
-            }
-        }
     }
 
     /**

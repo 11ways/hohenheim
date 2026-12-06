@@ -1580,7 +1580,7 @@ public final class GameDomains {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("game_materialize_failed")
                 .withArg("reason", HohenheimViolations.reasonOf(e)));
         }
-        bumpZones(touchedZones);
+        GeneratedDnsRecords.bumpZones(touchedZones);
     }
 
     /** Remove every DNS row carrying this mapping's attribution. */
@@ -1590,21 +1590,7 @@ public final class GameDomains {
 
     /** Remove every game DNS row carrying this owner's attribution. */
     public static void removeRecordsFor(@NonNull Identifier ownerModel, int ownerId) {
-        List<Row> owned = ownedDnsRows(ownerModel, ownerId);
-        if (owned.isEmpty()) {
-            return;
-        }
-        Model records = Models.get(DnsRecordModel.class);
-        GeneratedRows.sweeping(() -> {
-            for (Row row : owned) {
-                records.delete(row);
-            }
-        });
-        Set<Integer> zones = new LinkedHashSet<>();
-        for (Row row : owned) {
-            zones.add(row.get(DnsRecordModel.ZONE_ID));
-        }
-        bumpZones(zones);
+        GeneratedDnsRecords.removeAll(ownedDnsRows(ownerModel, ownerId));
     }
 
     // -- link networks --------------------------------------------------------
@@ -1831,25 +1817,5 @@ public final class GameDomains {
         }
         throw Violations.ofField(fieldName, value,
             HohenheimMicrocopy.VIOLATIONS.of("game_domain_field_required"));
-    }
-
-    /**
-     * Bump and reload every touched zone this controller is primary for.
-     *
-     * AIDEV-NOTE: a secondary is skipped even when a row was just swept out of it -- the
-     * rows an older version wrongly wrote into a replica come down on the next reconcile,
-     * and bumping the replica's serial for that would suppress its genuine transfers.
-     */
-    private static void bumpZones(@NonNull Set<Integer> zoneIds) {
-        DnsZoneModel zones = Models.get(DnsZoneModel.class);
-        for (Integer zoneId : zoneIds) {
-            if (zoneId == null) {
-                continue;
-            }
-            Row zone = zones.findById(zoneId);
-            if (zone != null && DnsZoneModel.ROLE_PRIMARY.equals(DnsZoneModel.roleOf(zone))) {
-                DnsZoneStore.INSTANCE.bumpSerialAndReload(zoneId);
-            }
-        }
     }
 }

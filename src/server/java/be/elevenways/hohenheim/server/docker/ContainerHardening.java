@@ -2,8 +2,10 @@ package be.elevenways.hohenheim.server.docker;
 
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.runtime.NetworkCard;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.protoblast.common.util.BlastCollection;
 import be.elevenways.protoblast.common.util.BlastString;
@@ -329,7 +331,10 @@ public final class ContainerHardening {
             + " pressure, and can never raise what the workload may use.",
         "NanoCpus", "the operator-configured cgroup cpu cap (ResourceLimits).",
         "MemorySwap", "the operator-configured swap beside that memory cap (ResourceLimits): memory plus swap, so it"
-            + " can only bound what the workload may page out, never raise its memory."));
+            + " can only bound what the workload may page out, never raise its memory.",
+        "Dns", "the name server of a network of one's own: only its own address, and only for a member whose"
+            + " connection that network is (checked against the member rows below); every packet it sends there still"
+            + " passes the network's own rules."));
 
     /** {@link #PERMITTED_KEYS} folded once, because Go matches HostConfig fields case-insensitively. */
     private static final Set<String> PERMITTED_FOLDED = PERMITTED_KEYS.keySet().stream()
@@ -453,9 +458,11 @@ public final class ContainerHardening {
             map.forEach((key, value) -> hostConfig.put(String.valueOf(key), value));
         }
 
-        refuseEscapes(hostConfig, OwnerLabels.parse(
-            takeFoldedView(containerSpec, "Labels") instanceof Map<?, ?> labels ? labels : null));
-        requireOwnNetworkEndpoint(containerSpec, hostConfig);
+        OwnerLabels.Owner owner = OwnerLabels.parse(
+            takeFoldedView(containerSpec, "Labels") instanceof Map<?, ?> labels ? labels : null);
+        refuseEscapes(hostConfig, owner);
+        NetworkCard connection = requireMembership(hostConfig, profile, owner);
+        requireOwnNetworkEndpoint(containerSpec, hostConfig, connection);
 
         hostConfig.put("CapDrop", List.of("ALL"));
         if (!profile.capabilities().isEmpty()) {
@@ -682,10 +689,13 @@ public final class ContainerHardening {
      * a create-body one. Nothing legitimate loses anything here today, and a later need
      * arrives as a reviewed widening rather than as an unread map.
      *
+     * @param connection the workload's card on the network of one's own its network mode names, from its member row;
+     *                   null when its network mode names none
      * @throws IllegalArgumentException naming what was attached and what was permitted
      */
     private static void requireOwnNetworkEndpoint(@NonNull Map<String, Object> containerSpec,
-                                                  @NonNull Map<String, Object> hostConfig) {
+                                                  @NonNull Map<String, Object> hostConfig,
+                                                  @Nullable NetworkCard connection) {
 
         Object raw = caseFolded(containerSpec).get(fold("NetworkingConfig"));
 
@@ -731,13 +741,68 @@ public final class ContainerHardening {
                 + " network, which is the one the namespace value check above vetted.");
         }
 
-        if (!(only.getValue() instanceof Map<?, ?> options) || !options.isEmpty()) {
+        if (!(only.getValue() instanceof Map<?, ?> options) || !(options.isEmpty() || ownNetworkAddress(connection,
+                options))) {
             throw new Refused("REFUSED to create container: the endpoint"
                 + " config for network '" + attached + "' is not empty. Endpoint options"
                 + " (IPAMConfig, Links, DriverOpts) are not reviewed here -- a workload"
                 + " choosing its own address inside a subnet-keyed policy is the policy"
-                + " deciding nothing. DNS aliases are a connect-time argument.");
+                + " deciding nothing. DNS aliases are a connect-time argument. The one exception is the"
+                + " member's own address on a network of one's own, as its member row gives it, as"
+                + " IPAMConfig.IPv4Address alone.");
         }
+    }
+
+    /**
+     * Whether an endpoint's options are only the member's own fixed address on its network of one's own, exactly as
+     * its member row gives it: that network's rules are keyed to its bridge, never to an address.
+     */
+    private static boolean ownNetworkAddress(@Nullable NetworkCard connection, @NonNull Map<?, ?> options) {
+        if (connection == null || options.size() != 1
+                || !(caseFolded(options).get(fold("IPAMConfig")) instanceof Map<?, ?> ipam) || ipam.size() != 1) {
+            return false;
+        }
+        return connection.address().equals(caseFolded(ipam).get(fold("IPv4Address")));
+    }
+
+    /**
+     * A network of one's own is joined by its members alone, read from the member rows and never from a name's shape:
+     * a network mode naming one must be the connection of the workload's own app there; {@code Dns} may only name
+     * that network's own address; and a member holds no raw socket ({@code NET_RAW}), with which it could send as
+     * another member's address or answer for the network's gateway (Incus guests are held to theirs by their card's
+     * filters instead).
+     *
+     * @return the workload's card when its network mode names a network of one's own, null when it names none
+     */
+    private static @Nullable NetworkCard requireMembership(@NonNull Map<String, Object> hostConfig,
+                                                           @NonNull Profile profile,
+                                                           OwnerLabels.@Nullable Owner owner) {
+        Map<String, Object> folded = caseFolded(hostConfig);
+        String networkMode = folded.get(fold("NetworkMode")) instanceof String mode ? mode : null;
+        Integer instanceId = OwnerLabels.instanceIdOf(owner);
+        NetworkCard connection = null;
+        if (NetworkCard.isOwnDockerNetwork(networkMode)) {
+            connection = OwnNetworks.connectionOn(instanceId, networkMode);
+            if (connection == null) {
+                throw new Refused("REFUSED to create container: its network mode names '" + networkMode + "', a"
+                    + " network of one's own, while its owner (" + instanceId + ") is no member of it taking its way"
+                    + " out. A network of one's own is joined through its member rows alone.");
+            }
+        }
+        Object dns = folded.get(fold("Dns"));
+        if (dns != null && (connection == null || !(dns instanceof List<?> servers) || servers.size() != 1
+                || !connection.gateway().equals(servers.getFirst()))) {
+            throw new Refused("REFUSED to create container: HostConfig.Dns " + dns + " is permitted only as the one"
+                + " address of the network of one's own that is the workload's connection"
+                + (connection == null ? ", and it has none." : " (" + connection.gateway() + ")."));
+        }
+        if (instanceId != null && profile.capabilities().stream().anyMatch(capability -> "NET_RAW".equals(
+                normalizeCapability(capability))) && OwnNetworks.networkOf(instanceId) != null) {
+            throw new Refused("REFUSED to create container: it declares NET_RAW while its app is on network "
+                + OwnNetworks.networkOf(instanceId) + ". A raw socket sends as any address and answers for any"
+                + " neighbour, which a network of one's own keeps its members from; take it off the network first.");
+        }
+        return connection;
     }
 
     /**

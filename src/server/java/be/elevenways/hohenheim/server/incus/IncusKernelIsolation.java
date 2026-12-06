@@ -3,6 +3,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.HostTrustSlot;
 import be.elevenways.hohenheim.instance.GuestNetworkMode;
 import be.elevenways.hohenheim.server.host.HostAdmission;
+import be.elevenways.hohenheim.server.runtime.NetworkCard;
 import be.elevenways.hohenheim.server.security.NftRunner;
 import be.elevenways.hohenheim.server.security.TenantNetworkRanges;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -222,8 +223,9 @@ public final class IncusKernelIsolation {
                 + " here would verify the wrong kernel.");
         }
         Map<String, Object> instance = this.incus.instance(handle);
-        if (isolatedNics(instance).isEmpty() && onLocalNetwork(instance)) {
-            // A guest whose only NIC is on the local network carries no tap the isolation rules belong on.
+        if (isolatedNics(instance).isEmpty() && mainNicOutsideAcl(instance)) {
+            // A guest whose main NIC is on the local network or a network of one's own carries no tap these rules
+            // belong on: the LAN is outside every managed network, and an own network's host rules isolate its cards.
             return new Divergence(handle, List.of(), List.of());
         }
         List<String> taps = liveTaps(instance);
@@ -338,7 +340,8 @@ public final class IncusKernelIsolation {
     /**
      * The NIC devices the isolation rules must be found for: every one, except the main NIC of a guest whose stamped
      * mode carries no ACL and which reads back as the LAN NIC the driver writes (both must hold, so a stamp alone
-     * never exempts a NIC still on the bridge).
+     * never exempts a NIC still on the bridge), and a card on a network of one's own, whose network's host rules
+     * isolate it.
      */
     static @NonNull List<String> isolatedNics(@NonNull Map<?, ?> instance) {
         List<String> names = new ArrayList<>();
@@ -348,20 +351,27 @@ public final class IncusKernelIsolation {
         for (Map.Entry<?, ?> entry : devices.entrySet()) {
             String name = String.valueOf(entry.getKey());
             if (entry.getValue() instanceof Map<?, ?> device && "nic".equals(String.valueOf(device.get("type")))
-                    && !(IncusNetworkPolicy.NIC.equals(name) && onLocalNetwork(instance))) {
+                    && !NetworkCard.isOwnCard(device)
+                    && !(IncusNetworkPolicy.NIC.equals(name) && mainNicOutsideAcl(instance))) {
                 names.add(name);
             }
         }
         return names;
     }
 
-    /** @return whether the stamped mode carries no ACL AND the main NIC reads back as the LAN NIC */
-    private static boolean onLocalNetwork(@NonNull Map<?, ?> instance) {
+    /**
+     * @return whether the stamped mode carries no ACL AND the main NIC reads back as what that mode writes: a card on
+     *         a network of one's own for {@link GuestNetworkMode#NETWORK}, the LAN NIC otherwise
+     */
+    private static boolean mainNicOutsideAcl(@NonNull Map<?, ?> instance) {
         Object stamped = instance.get("config") instanceof Map<?, ?> config
             ? config.get(IncusNetworkPolicy.MODE_KEY) : null;
-        return !GuestNetworkMode.fromToken(stamped).carriesIsolationAcl()
-            && instance.get("devices") instanceof Map<?, ?> devices
-            && IncusLanParent.isLanNic(devices.get(IncusNetworkPolicy.NIC));
+        GuestNetworkMode mode = GuestNetworkMode.fromStamp(stamped);
+        if (mode.carriesIsolationAcl() || !(instance.get("devices") instanceof Map<?, ?> devices)) {
+            return false;
+        }
+        Object main = devices.get(IncusNetworkPolicy.NIC);
+        return mode == GuestNetworkMode.NETWORK ? NetworkCard.isOwnCard(main) : IncusLanParent.isLanNic(main);
     }
 
     /** The host interface names the daemon currently has bound to this workload's isolated NICs. */

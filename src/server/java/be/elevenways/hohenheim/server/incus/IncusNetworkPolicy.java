@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.incus;
 import be.elevenways.hohenheim.instance.GuestNetworkMode;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.runtime.Egress;
+import be.elevenways.hohenheim.server.runtime.NetworkCard;
 import be.elevenways.hohenheim.server.security.TenantNetworkRanges;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -343,17 +344,25 @@ public final class IncusNetworkPolicy {
      * isolation ACL and the declared egress action -- an extra NIC must never be a
      * hole in the boundary the primary one enforces.
      *
-     * AIDEV-NOTE: the ONE exemption is the main NIC of a mode that carries no ACL ({@link
+     * AIDEV-NOTE: the exemptions are the main NIC of a mode that carries no ACL ({@link
      * GuestNetworkMode#carriesIsolationAcl}): a guest on the local network sits outside every managed network, where
-     * no ACL can apply. That NIC must then read back as exactly the LAN NIC the driver writes
-     * ({@link IncusLanParent#isLanNic}); every extra NIC is judged as before.
+     * no ACL can apply, so that NIC must read back as exactly the LAN NIC the driver writes
+     * ({@link IncusLanParent#isLanNic}); and every card on a network of one's own ({@link NetworkCard#isOwnCard}),
+     * which the network's own host rules isolate (OwnNetworkState), the main one required to be one in
+     * {@link GuestNetworkMode#NETWORK}. Every other extra NIC is judged as before.
      *
      * @param mode the guest's declared network mode
      * @throws IOException naming the first NIC that is not isolated
      */
     public void verifyAllNics(@NonNull String handle, @NonNull Map<String, Object> instance,
                               @NonNull Egress egress, @NonNull GuestNetworkMode mode) throws IOException {
-        if (mode.carriesIsolationAcl()) {
+        if (mode == GuestNetworkMode.NETWORK) {
+            if (!(instance.get("devices") instanceof Map<?, ?> declared) || !NetworkCard.isOwnCard(declared.get(NIC))) {
+                throw new IOException("REFUSED to run '" + handle + "': its connection is a network of one's own,"
+                    + " but its '" + NIC + "' device does not read back as a card on that network's bridge. The"
+                    + " daemon did not apply the device.");
+            }
+        } else if (mode.carriesIsolationAcl()) {
             verifyInstance(handle, instance, egress);
         } else if (!(instance.get("devices") instanceof Map<?, ?> declared)
                 || !IncusLanParent.isLanNic(declared.get(NIC))) {
@@ -368,6 +377,10 @@ public final class IncusNetworkPolicy {
             String name = String.valueOf(entry.getKey());
             if (NIC.equals(name) || !(entry.getValue() instanceof Map<?, ?> device)
                     || !"nic".equals(String.valueOf(device.get("type")))) {
+                continue;
+            }
+            if (NetworkCard.isOwnCard(device)) {
+                // A card on a network of one's own: the network's host rules isolate it, from the same state.
                 continue;
             }
             if (!aclName().equals(String.valueOf(device.get(ACLS_KEY)))) {

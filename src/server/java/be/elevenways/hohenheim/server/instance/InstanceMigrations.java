@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.server.database.DatabaseServerMoves;
 import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.hohenheim.server.game.GameDomains;
 import be.elevenways.hohenheim.server.instance.InstanceService.Resolved;
+import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.DeviceAttachSupport;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
@@ -218,8 +219,9 @@ public final class InstanceMigrations {
         if (GameDomains.isPaired(resolved.row().get(InstanceModel.ID))) {
             return HohenheimViolations.instanceRefusalText("migrate_game_paired", resolved.row(), null);
         }
-        if (AppLinks.isLinked(resolved.row().get(InstanceModel.ID))) {
-            return HohenheimViolations.instanceRefusalText("migrate_app_linked", resolved.row(), null);
+        Microcopy machineBound = machineBoundRefusal(resolved.row());
+        if (machineBound != null) {
+            return machineBound;
         }
         if (resolved.spec().publication() != null) {
             return HohenheimViolations.instanceRefusalText("migrate_publication_present", resolved.row(), null);
@@ -227,6 +229,20 @@ public final class InstanceMigrations {
         // The databases move with the app; a server with several shared database servers of a kind is no refusal
         // here, since the move's form names the one.
         return new DatabaseServerMoves(this.databaseService).refusal(resolved.row(), serverId, null, true);
+    }
+
+    /**
+     * @return why an app is bound to its machine by what it reaches over a network of that machine alone: an app link,
+     *         or a network of one's own, named; null when nothing binds it
+     */
+    public static @Nullable Microcopy machineBoundRefusal(@NonNull Row app) {
+        int appId = app.get(InstanceModel.ID);
+        if (AppLinks.isLinked(appId)) {
+            return HohenheimViolations.instanceRefusalText("migrate_app_linked", app, null);
+        }
+        String network = OwnNetworks.networkOf(appId);
+        return network == null ? null
+            : HohenheimViolations.instanceRefusalText("migrate_network_member", app, null).withArg("network", network);
     }
 
     /**
@@ -356,9 +372,11 @@ public final class InstanceMigrations {
         if (GameDomains.isPaired(instanceId)) {
             throw HohenheimViolations.instanceRefusal("migrate_game_paired", resolved.row(), null);
         }
-        // An app link rides a host-local link network too: refused by name until both apps can move together.
-        if (AppLinks.isLinked(instanceId)) {
-            throw HohenheimViolations.instanceRefusal("migrate_app_linked", resolved.row(), null);
+        // An app link and a network of one's own ride a network of one machine: refused by name until both apps can
+        // move together.
+        Microcopy machineBound = machineBoundRefusal(resolved.row());
+        if (machineBound != null) {
+            throw Violations.ofForm(machineBound);
         }
         // A port publication is a host-scoped reservation (DNS may point at it); moving
         // one silently would strand the claim -- refused by name until a consumer needs it.

@@ -103,7 +103,8 @@ public final class HohenheimMcpModule implements ZenitModule {
         StackFileModel.MODEL_ID,
         RecordScheduleModel.MODEL_ID, RecordScheduleRunModel.MODEL_ID, SiteAuthProviderModel.MODEL_ID,
         SystemTaskHistoryModel.MODEL_ID, DeliveryModel.MODEL_ID, NotificationInboxModel.MODEL_ID,
-        ShareLinkModel.MODEL_ID, WatchedThingModel.MODEL_ID, SiteOutageModel.MODEL_ID);
+        ShareLinkModel.MODEL_ID, WatchedThingModel.MODEL_ID, SiteOutageModel.MODEL_ID, NetworkModel.MODEL_ID,
+        NetworkMemberModel.MODEL_ID);
 
     @Override
     public @NonNull Set<String> initializesAfter() {
@@ -279,6 +280,13 @@ public final class HohenheimMcpModule implements ZenitModule {
             GameProxyBackendModel.NAME, GameProxyBackendModel.BACKEND_INSTANCE_ID, GameProxyBackendModel.PORT,
             GameProxyBackendModel.TRIED, GameProxyBackendModel.POSITION, GameProxyBackendModel.PROXY_INSTANCE_ID)
             .search(GameProxyBackendModel.NAME));
+        // The networks of one's own, and each one's apps, listed by their network (list kind=network_app of=NW1).
+        made.put(NetworkModel.MODEL_ID, RecordSource.of(NetworkModel.REF).project(NetworkModel.NAME,
+            NetworkModel.SUBNET, NetworkModel.WAY_OUT, NetworkModel.GATEWAY_INSTANCE_ID, NetworkModel.SERVER_ID)
+            .search(NetworkModel.NAME));
+        made.put(NetworkMemberModel.MODEL_ID, RecordSource.of(NetworkMemberModel.REF).project(
+            NetworkMemberModel.LABEL, NetworkMemberModel.INSTANCE_ID, NetworkMemberModel.ADDRESS,
+            NetworkMemberModel.TAKES_WAY_OUT, NetworkMemberModel.NETWORK_ID).search(NetworkMemberModel.LABEL));
         // A config file's content is encrypted and never projected: a list shows its path and mode, by its owner.
         made.put(InstanceFileModel.MODEL_ID, RecordSource.of(InstanceFileModel.REF).project(
             InstanceFileModel.CONTAINER_PATH, InstanceFileModel.MODE, InstanceFileModel.INSTANCE_ID)

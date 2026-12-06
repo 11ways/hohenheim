@@ -35,6 +35,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -88,8 +89,7 @@ public final class AppLinks {
 
     /** @return the name an app is reached by over each of its links: its code, lower case, then {@link #NAME_ENDING} */
     public static @NonNull String nameOf(int appId) {
-        String code = RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(appId));
-        return (code == null ? "app" + appId : code).toLowerCase(Locale.ROOT) + NAME_ENDING;
+        return nameOfCode(RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(appId)), appId);
     }
 
     // -- ports ------------------------------------------------------------------------------------------------------
@@ -551,22 +551,49 @@ public final class AppLinks {
     }
 
     /**
-     * The Network tab's one read-only line of an app's links, both ways, as a read says them.
-     *
-     * @return null when the app has no link
+     * What an app's links say on its Network tab: each app it reaches and each app reaching it, with the ports; the
+     * other apps' names and codes in one read each, whatever the number of links.
      */
-    public static @Nullable String networkLine(@NonNull Row app, @NonNull AccessContext access) {
-        String key = String.valueOf((Object) app.get(InstanceModel.ID));
-        List<RecordReadLines.Line> said = readLines(List.of(key), access).get(key);
-        if (said == null || said.isEmpty()) {
-            return null;
+    static @NonNull List<WorkloadLinks.Seen> seenFrom(int appId) {
+        List<Row> links = Models.get(InstanceLinkModel.class).findTouching(List.of(appId));
+        if (links.isEmpty()) {
+            return List.of();
         }
-        List<String> parts = new ArrayList<>();
-        for (RecordReadLines.Line line : said) {
-            parts.add(line.name() + " " + line.value());
+        Set<Integer> others = new LinkedHashSet<>();
+        for (Row link : links) {
+            others.add(link.get(InstanceLinkModel.INSTANCE_ID));
+            others.add(link.get(InstanceLinkModel.TARGET_INSTANCE_ID));
         }
-        return access.text(HohenheimMicrocopy.APP_NETWORK.of("app_network_links")
-            .withArg("links", String.join("; ", parts)));
+        Map<Integer, String> names = new HashMap<>();
+        for (Row app : Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(others)).all()) {
+            names.put(app.get(InstanceModel.ID), InstanceModel.nameOf(app));
+        }
+        Map<String, String> codes = RecordCodes.codesUnjudged(InstanceModel.MODEL_ID,
+            others.stream().map(String::valueOf).toList());
+        List<WorkloadLinks.Seen> seen = new ArrayList<>();
+        for (Row link : links) {
+            int from = link.get(InstanceLinkModel.INSTANCE_ID);
+            int to = link.get(InstanceLinkModel.TARGET_INSTANCE_ID);
+            String ports = String.valueOf((Object) link.get(InstanceLinkModel.PORTS));
+            if (from == appId) {
+                seen.add(new WorkloadLinks.Seen(WorkloadLinks.Direction.CONNECTED_TO, "app_link:" + to,
+                    HohenheimMicrocopy.APP_NETWORK.of("app_network_link_to")
+                        .withArg("app", names.getOrDefault(to, String.valueOf(to)))
+                        .withArg("name", nameOfCode(codes.get(String.valueOf(to)), to)).withArg("ports", ports),
+                    InstanceModel.MODEL_ID, to));
+            }
+            if (to == appId) {
+                seen.add(new WorkloadLinks.Seen(WorkloadLinks.Direction.REACHES_IT, "app_link:" + from,
+                    Microcopy.literal(names.getOrDefault(from, String.valueOf(from))), InstanceModel.MODEL_ID, from,
+                    Microcopy.literal(ports), HohenheimMicrocopy.APP_NETWORK.of("app_network_over_link"), null));
+            }
+        }
+        return seen;
+    }
+
+    /** @return an app's name on the links' network from its code, read or not yet read */
+    private static @NonNull String nameOfCode(@Nullable String code, int appId) {
+        return (code == null ? "app" + appId : code).toLowerCase(Locale.ROOT) + NAME_ENDING;
     }
 
     /** @return the code of an app as no reader judges it, its id when it has none */

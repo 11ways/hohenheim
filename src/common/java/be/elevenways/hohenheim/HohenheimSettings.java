@@ -22,6 +22,7 @@ import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.site.UnknownHostAnswer;
 import be.elevenways.zenit.common.edit.Select;
 import be.elevenways.zenit.common.validation.UrlPolicy;
+import be.elevenways.hohenheim.net.Hostnames;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.net.IpLiterals;
 import be.elevenways.hohenheim.net.LegacyIpSpellings;
@@ -1463,6 +1464,94 @@ public class HohenheimSettings {
             .check(proposed -> problemWith(proposed.get(ADDRESS_RANGE), proposed.get(PREFIX_LENGTH)))
             .says(BLOCK_WORDS.copy().withArg("smallest", SMALLEST_PREFIX).withArg("most", MOST_NETWORKS))
             .addTo(Zenit.SETTINGS_VALUES);
+
+        /**
+         * The range every network of one's own takes its block from; apart from the app networks' range, so an
+         * operator's network never shares the numbers a deploy hands out.
+         */
+        public static final SettingDefinition<String> OWN_RANGE = GROUP
+            .buildSetting("own_range", String.class)
+            .hostOnly()
+            .defaultValue("10.10.0.0/16")
+            .label("Range of networks of one's own")
+            .description("Private IPv4 block every network an operator makes on a server takes its own block from,"
+                + " past every block that server already uses. Networks that exist keep their addresses")
+            .build();
+
+        /** The size of a network of one's own's block. */
+        public static final SettingDefinition<Integer> OWN_PREFIX_LENGTH = GROUP
+            .buildSetting("own_prefix_length", Integer.class)
+            .hostOnly()
+            .defaultValue(24)
+            .label("Size of a network of one's own")
+            .description("Prefix length of each network of one's own: /24 holds 244 apps besides its gateway, its way"
+                + " in and the corners the engines hand out themselves")
+            .build();
+
+        /** The ending every name on a network of one's own ends in; its zone is answered only inside. */
+        public static final SettingDefinition<String> NAME_ENDING = GROUP
+            .buildSetting("name_ending", String.class)
+            .hostOnly()
+            .defaultValue("internal")
+            .label("Ending of names on networks")
+            .description("Names of apps on a network of one's own are <app>.<network>.<ending>; the ending's zone is"
+                + " answered only to the networks, never on a public address")
+            .build();
+
+        /** The longest ending: an app's and a network's 40-character labels and their dots still fit 253. */
+        public static final int LONGEST_NAME_ENDING = 253 - 2 * 41;
+
+        /**
+         * @return why an ending cannot be used (not DNS labels of letters, digits and hyphens joined by dots, or
+         *         longer than {@link #LONGEST_NAME_ENDING}), null when it can; blank is the default
+         */
+        public static @Nullable String nameEndingProblem(@Nullable String text) {
+            if (text == null || text.isBlank()) {
+                return null;
+            }
+            String ending = text.trim();
+            if (ending.startsWith(".") || ending.length() > LONGEST_NAME_ENDING
+                    || !Hostnames.isValidLabelSequence(ending)) {
+                return NAME_ENDING.getPath() + " '" + text + "' is not DNS labels joined by dots of at most "
+                    + LONGEST_NAME_ENDING + " characters";
+            }
+            return null;
+        }
+
+        private static final MicrocopyKey NAME_ENDING_WORDS = HohenheimMicrocopy.VIOLATIONS.copy()
+            .declareKey(Networks.class, "setting_network_name_ending");
+
+        /** The ending is DNS labels: letters, digits and hyphens, dots between them, short enough for every name. */
+        public static final SettingsRule NAME_ENDING_LABELS = SettingsRule.named("hohenheim_networks_name_ending")
+            .reads(NAME_ENDING)
+            .check(proposed -> nameEndingProblem(proposed.get(NAME_ENDING)))
+            .says(NAME_ENDING_WORDS.copy().withArg("longest", LONGEST_NAME_ENDING))
+            .addTo(Zenit.SETTINGS_VALUES);
+
+        /**
+         * Where the inside DNS listener binds: loopback, so only the server's own forwarders reach it.
+         *
+         * AIDEV-NOTE: a network's forwarder asks this address, so a server that is not the controller's own machine
+         * gets names only when this names an address it reaches (OwnNetworkState.forwarderTarget); loopback leaves
+         * such a server's networks without names, never with a public listener.
+         */
+        public static final SettingDefinition<String> INSIDE_DNS_BIND = GROUP
+            .buildSetting("inside_dns_bind", String.class)
+            .hostOnly()
+            .defaultValue("127.0.0.1")
+            .label("Inside name server address")
+            .description("Address the name server answering the names on networks listens on; only the networks'"
+                + " own forwarders ask it")
+            .build();
+
+        /** The inside DNS listener's port, 0 for none. */
+        public static final SettingDefinition<Integer> INSIDE_DNS_PORT = GROUP
+            .buildSetting("inside_dns_port", Integer.class)
+            .hostOnly()
+            .defaultValue(5354)
+            .label("Inside name server port")
+            .description("Port of the name server answering the names on networks, UDP and TCP; 0 answers no names")
+            .build();
     }
 
     // --- Incus daemons shared with other controllers ---

@@ -75,7 +75,12 @@ import java.util.List;
  * port_allocations.last_port, one nullable column (null: one port), so every stored claim stays the one port it held;
  * certificate_hand_overs, a new table (an app, a certificate of this server or none while it is ordered for it, the
  * name asked, the folder in the app, what a renewal does, when its files were last written, why and when its order or
- * last renewal failed), one per app and folder, gone with its app or its certificate. down() drops both first of all.
+ * last renewal failed), one per app and folder, gone with its app or its certificate. down() drops both right after
+ * the networks.
+ * A network of one's own (lane hh-net1, wave F4, 2026-12-06): networks (one server's, unique per server and name,
+ * gone with its server) and network_members (an app's fixed address and name on one, unique per network and app and
+ * per network and address, gone with its network), both shared kinds born here; dns_zones.inside_only marks the one
+ * zone answered only on the inside listener, a column false for every stored zone; down() undoes them first.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -286,10 +291,49 @@ public final class M023_KeptDatabases extends HohenheimMigration {
             table.timestamps();
             table.unique("certificate_hand_overs_folder", List.of("instance_id", "folder"));
         });
+        // A network of one's own and its apps, and the zone answered only inside (lane hh-net1, wave F4, 2026-12-06).
+        builder.createTable("networks", table -> {
+            table.id();
+            table.addColumn("server_id", ColumnType.INTEGER,
+                column -> column.nullable(false).references("servers", "id").onDelete(ForeignKeyAction.CASCADE));
+            table.addColumn("name", ColumnType.STRING, column -> column.nullable(false).maxLength(100));
+            table.addColumn("label", ColumnType.STRING, column -> column.nullable(false).maxLength(63));
+            table.addColumn("subnet", ColumnType.STRING, column -> column.nullable(false).maxLength(64));
+            table.addColumn("way_out", ColumnType.STRING, column -> column.nullable(false).maxLength(16)
+                .defaultValue("none"));
+            table.addColumn("gateway_instance_id", ColumnType.INTEGER, column -> column.nullable(true));
+            table.addColumn("vpn", ColumnType.BOOLEAN, column -> column.nullable(false).defaultValue(false));
+            table.timestamps();
+            table.unique("networks_name", List.of("server_id", "name"));
+        });
+        builder.createTable("network_members", table -> {
+            table.id();
+            table.addColumn("network_id", ColumnType.INTEGER,
+                column -> column.nullable(false).references("networks", "id").onDelete(ForeignKeyAction.CASCADE));
+            table.addColumn("instance_id", ColumnType.INTEGER, column -> column.nullable(false));
+            table.addColumn("address", ColumnType.STRING, column -> column.nullable(false).maxLength(64));
+            table.addColumn("label", ColumnType.STRING, column -> column.nullable(false).maxLength(63));
+            table.addColumn("takes_way_out", ColumnType.BOOLEAN,
+                column -> column.nullable(false).defaultValue(false));
+            table.timestamps();
+            table.unique("network_members_app", List.of("network_id", "instance_id"));
+            table.unique("network_members_address", List.of("network_id", "address"));
+            table.unique("network_members_label", List.of("network_id", "label"));
+        });
+        StoredGenerations.birthStep(builder, "hohenheim:network");
+        StoredGenerations.birthStep(builder, "hohenheim:network_member");
+        builder.alterTable("dns_zones", table -> table.addColumn("inside_only", ColumnType.BOOLEAN,
+            column -> column.nullable(false).defaultValue(false)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // A network of one's own and its apps, and the zone answered only inside (lane hh-net1, wave F4).
+        builder.alterTable("dns_zones", table -> table.dropColumn("inside_only"));
+        StoredGenerations.unbirthStep(builder, "hohenheim:network_member");
+        StoredGenerations.unbirthStep(builder, "hohenheim:network");
+        builder.dropTable("network_members");
+        builder.dropTable("networks");
         // A run of ports held as one claim, and a certificate handed to an app (lane hh-v1, wave V1, 2026-12-06).
         builder.dropTable("certificate_hand_overs");
         builder.alterTable("port_allocations", table -> table.dropColumn("last_port"));

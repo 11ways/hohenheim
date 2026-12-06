@@ -40,9 +40,20 @@ public final class DnsResponder {
     private static final int MAX_CNAME_DEPTH = 8;
 
     private final DnsZoneStore store;
+    /** Whether this responder answers the inside-only zones alone, as the inside listener does, instead of the public. */
+    private final boolean inside;
 
     public DnsResponder(@NonNull DnsZoneStore store) {
+        this(store, false);
+    }
+
+    /**
+     * @param inside whether it answers the inside-only zones alone; a responder answers one side only, so no question
+     *               on a public address reaches an inside record and the inside listener answers no public zone
+     */
+    public DnsResponder(@NonNull DnsZoneStore store, boolean inside) {
         this.store = store;
+        this.inside = inside;
     }
 
     /**
@@ -119,7 +130,7 @@ public final class DnsResponder {
         }
 
         Name qname = question.getName();
-        DnsZoneSnapshot zone = this.store.findZoneFor(qname);
+        DnsZoneSnapshot zone = this.inside ? this.store.findInsideZoneFor(qname) : this.store.findZoneFor(qname);
         if (zone == null) {
             return new Answer(errorResponse(query, Rcode.REFUSED), null);
         }

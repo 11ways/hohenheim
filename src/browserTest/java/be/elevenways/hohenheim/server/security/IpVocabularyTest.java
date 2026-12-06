@@ -52,6 +52,14 @@ class IpVocabularyTest {
             .as("step 3: shared space is not (yet) in the tenant vocabulary").isFalse();
         assertThat(TenantNetworkRanges.denies("scanner.example"))
             .as("step 3: a hostname is never resolved").isFalse();
+
+        // 4. What a network of one's own leaving through its server may never reach: every non-public v4 scope, the
+        //    shared space and the documentation ranges included.
+        assertThat(TenantNetworkRanges.NOT_INTERNET_V4)
+            .as("step 4: not the internet")
+            .contains("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10",
+                "127.0.0.0/8", "0.0.0.0/8", "224.0.0.0/4", "203.0.113.0/24")
+            .doesNotHaveDuplicates();
     }
 
     @Test

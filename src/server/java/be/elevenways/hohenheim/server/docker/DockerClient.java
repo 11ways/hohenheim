@@ -701,6 +701,53 @@ public class DockerClient {
         request("POST", DockerPaths.network(network) + "/disconnect", toJson(spec));
     }
 
+    /**
+     * Create a bridge network laid over a Linux bridge of that name (one an Incus network may own), with its own
+     * IPv4 block, gateway and the corner Docker hands out itself; masquerade off, so the bridge's way out is never
+     * Docker's to decide, and no IPv6.
+     *
+     * @param bridge  the Linux bridge's name ({@code com.docker.network.bridge.name})
+     * @param ipRange the block Docker itself hands addresses from, apart from every fixed one
+     * @return the new network's id
+     */
+    @SuppressWarnings("unchecked")
+    public String createNetworkOverBridge(String name, Map<String, String> labels, String bridge, String subnet,
+                                          String gateway, String ipRange) throws IOException {
+        Map<String, Object> spec = new LinkedHashMap<>();
+        spec.put("Name", name);
+        spec.put("Driver", "bridge");
+        spec.put("EnableIPv6", false);
+        if (labels != null && !labels.isEmpty()) {
+            spec.put("Labels", labels);
+        }
+        spec.put("Options", Map.of("com.docker.network.bridge.name", bridge,
+            "com.docker.network.bridge.enable_ip_masquerade", "false"));
+        Map<String, Object> config = new LinkedHashMap<>();
+        config.put("Subnet", subnet);
+        config.put("Gateway", gateway);
+        config.put("IPRange", ipRange);
+        spec.put("IPAM", Map.of("Driver", "default", "Config", List.of(config)));
+        Map<String, Object> result = (Map<String, Object>) parseJson(
+            request("POST", "/networks/create", toJson(spec)).body());
+        return (String) result.get("Id");
+    }
+
+    /**
+     * Connect a container to a network at a fixed IPv4 address, never becoming its default route.
+     *
+     * AIDEV-NOTE: {@code GwPriority} below every other endpoint's (API 1.48+, Docker 28): a container that keeps its
+     * own way out keeps its first network's gateway whatever order the daemon sorts its networks in.
+     */
+    public void connectContainerAt(String network, String containerId, String ipv4Address) throws IOException {
+        Map<String, Object> endpoint = new LinkedHashMap<>();
+        endpoint.put("IPAMConfig", Map.of("IPv4Address", ipv4Address));
+        endpoint.put("GwPriority", -1000);
+        Map<String, Object> spec = new LinkedHashMap<>();
+        spec.put("Container", containerId);
+        spec.put("EndpointConfig", endpoint);
+        request("POST", DockerPaths.network(network) + "/connect", toJson(spec));
+    }
+
     // -----------------------------------------------------------------------
     // Containers
     // -----------------------------------------------------------------------

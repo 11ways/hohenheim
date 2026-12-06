@@ -82,6 +82,16 @@ public final class DnsNames {
         return Hostnames.stripTrailingDots(fqdn.trim().toLowerCase(Locale.ROOT));
     }
 
+    /** @return a domain setting folded, without leading or trailing dots; empty for none */
+    public static @NonNull String bareDomain(@Nullable String setting) {
+        String name = setting == null ? "" : canonicalName(setting);
+        int start = 0;
+        while (start < name.length() && name.charAt(start) == '.') {
+            start++;
+        }
+        return name.substring(start);
+    }
+
     /**
      * Every suffix of a name that could be the origin of a zone containing it, itself
      * included, longest first -- one candidate per label, so an indexed origin lookup

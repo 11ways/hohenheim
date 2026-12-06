@@ -37,6 +37,7 @@ import be.elevenways.hohenheim.server.cms.GitConnectionWrites;
 import be.elevenways.hohenheim.server.cms.KindSettingsWrites;
 import be.elevenways.hohenheim.server.cms.HostParts;
 import be.elevenways.hohenheim.server.cms.InstanceTemplateParts;
+import be.elevenways.hohenheim.server.cms.NetworkParts;
 import be.elevenways.hohenheim.server.cms.NotificationChannelParts;
 import be.elevenways.hohenheim.server.cms.ProjectParts;
 import be.elevenways.hohenheim.server.cms.ProtectedPathParts;
@@ -176,7 +177,8 @@ public final class HohenheimTools extends McpToolCollection {
             .route(AuthProviderParts.DELETE, null)
             .route(InstanceTemplateParts.DELETE, null)
             .route(NotificationChannelParts.DELETE, null)
-            .route(WatchedThingParts.DELETE, null);
+            .route(WatchedThingParts.DELETE, null)
+            .route(NetworkParts.DELETE, null);
         // zenit-auth's people and roles are deleted here too, by their own operations, and the caller's own API keys
         // revoked.
         for (Operation<?, ?, ?> operation : AuthTools.DELETES) deletes.route(operation, null);

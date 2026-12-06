@@ -92,7 +92,10 @@ class ContainerEscapeKeyTest {
 
         // 3. THE OTHER HALF: an allow-list that refuses a legitimate caller is a broken
         //    product, so every permitted key -- carried together, as the instance runtime
-        //    actually carries them -- still gets through, and arrives unmangled.
+        //    actually carries them -- still gets through, and arrives unmangled. Dns is the one
+        //    permitted key a member of a network of one's own alone carries, as its network's own
+        //    address read from its member row: without one it is refused here, and its passing is
+        //    OwnNetworksJourneyTest's step 4, which has the rows.
         Map<String, Object> legitimate = spec();
         Map<String, Object> hostConfig = new LinkedHashMap<>();
         hostConfig.put("NetworkMode", "hohenheim-wl-1");
@@ -104,10 +107,20 @@ class ContainerEscapeKeyTest {
         hostConfig.put("MemoryReservation", 256L * 1024 * 1024);
         hostConfig.put("NanoCpus", 1_500_000_000L);
         hostConfig.put("MemorySwap", 640L * 1024 * 1024);
+        Map<String, Object> withDns = spec();
+        withDns.put("HostConfig", new LinkedHashMap<>(Map.of("NetworkMode", "hohenheim-wl-1",
+            "Dns", List.of("10.10.10.1"))));
+        transport.lastCreateBody = null;
+        assertThatThrownBy(() -> docker.createContainer("dns-no-member", withDns, DockerContainerKind.HARDENING))
+            .as("step 3: a Dns of no network of one's own is refused")
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("HostConfig.Dns");
+        assertThat(transport.lastCreateBody).as("step 3: STATE -- it never reached the daemon").isNull();
         legitimate.put("HostConfig", hostConfig);
         assertThat(hostConfig.keySet())
-            .as("step 3: and this spec really does exercise EVERY permitted key")
-            .containsExactlyInAnyOrderElementsOf(ContainerHardening.PERMITTED_KEYS.keySet());
+            .as("step 3: and this spec really does exercise EVERY permitted key but Dns")
+            .containsExactlyInAnyOrderElementsOf(ContainerHardening.PERMITTED_KEYS.keySet().stream()
+                .filter(key -> !"Dns".equals(key)).toList());
         transport.lastCreateBody = null;
         docker.createContainer("permitted-all", legitimate, DockerContainerKind.HARDENING);
         assertThat(transport.lastCreateBody)
@@ -118,6 +131,7 @@ class ContainerEscapeKeyTest {
             .contains("\"MemoryReservation\":268435456")
             .contains("\"NanoCpus\":1500000000")
             .contains("\"MemorySwap\":671088640")
+            .doesNotContain("\"Dns\"")
             .contains("8081");
 
         // 4. READ-ONLY ROOTFS, the recorded decision. The hardening rule offers it "where
@@ -177,7 +191,9 @@ class ContainerEscapeKeyTest {
                     .isNull();
             }
         }
-        for (String key : ContainerHardening.PERMITTED_KEYS.keySet()) {
+        // Dns alone is no fold case here: without a member row behind it, it is refused whatever its spelling (step 3).
+        for (String key : ContainerHardening.PERMITTED_KEYS.keySet().stream().filter(key -> !"Dns".equals(key))
+                .toList()) {
             Map<String, Object> folded = spec();
             folded.put("HostConfig", new LinkedHashMap<>(
                 Map.of(key.toLowerCase(Locale.ROOT), "none")));
@@ -400,6 +416,21 @@ class ContainerEscapeKeyTest {
             .hasMessageContaining("is not empty");
         assertThat(transport.lastCreateBody)
             .as("step 6: STATE -- no endpoint option reached the daemon").isNull();
+
+        //    The one reviewed option, a member's address on a network of one's own, comes from its member row: a
+        //    container naming such a network with no member row behind its owner is refused whatever the option
+        //    says (its passing is OwnNetworksJourneyTest's step 4, which has the rows).
+        String own = "hohenheim-f4own001-ownnet-7";
+        Map<String, Object> member = spec();
+        member.put("HostConfig", new LinkedHashMap<>(Map.of("NetworkMode", own)));
+        member.put("NetworkingConfig", Map.of("EndpointsConfig",
+            Map.of(own, Map.of("IPAMConfig", Map.of("IPv4Address", "10.10.7.10")))));
+        transport.lastCreateBody = null;
+        assertThatThrownBy(() -> docker.createContainer("body-own-network", member, DockerContainerKind.HARDENING))
+            .as("step 6: a network of one's own without a member row is refused")
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("joined through its member rows alone");
+        assertThat(transport.lastCreateBody).as("step 6: STATE -- it never reached the daemon").isNull();
 
         // 7. The fold again, on the structural rule this time: NetworkingConfig and
         //    EndpointsConfig are decoded case-insensitively like everything else.

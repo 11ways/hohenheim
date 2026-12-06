@@ -63,6 +63,7 @@ public class ServerMain {
 
     private static ProxyServer proxyServer;
     private static DnsServer dnsServer;
+    private static DnsServer insideDnsServer;
     private static SecondaryZoneService secondaryZoneService;
 
     /**
@@ -199,6 +200,9 @@ public class ServerMain {
             HostStep.always("dns listeners", () -> {
                 if (dnsServer != null) {
                     dnsServer.stop();
+                }
+                if (insideDnsServer != null) {
+                    insideDnsServer.stop();
                 }
             }),
             // What the stopped listeners counted is written before the files' process ends.
@@ -397,6 +401,8 @@ public class ServerMain {
         dnsServer = new DnsServer();
         dnsServer.setSecondaryService(secondaryZoneService);
         dnsServer.startIfEnabled();
+        // The names on networks of one's own, answered only on the inside listener their forwarders ask.
+        insideDnsServer = DnsServer.startInsideIfConfigured();
         secondaryZoneService.start();
     }
 

@@ -1144,7 +1144,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=18
+HELPER_VERSION=19
 
 refuse() {
     printf 'hohenheim-helper: refused: %s\n' "$*" >&2
@@ -1208,6 +1208,7 @@ usage() {
     printf '       hohenheim-helper screen-read\n' >&2
     printf '       hohenheim-helper screen-show console|page|nothing < page address\n' >&2
     printf '       hohenheim-helper staging-own <area root>\n' >&2
+    printf '       hohenheim-helper network-route <bridge> <table> <gateway>|none\n' >&2
     exit 64
 }
 
@@ -3293,6 +3294,32 @@ case "$verb" in
         enter "$staging_root" "$STAGING_FOLDER"
         chown -h "$SUDO_UID:$SUDO_GID" .
         chmod 0700 .
+        ;;
+    network-route)
+        # The way out of a network of one's own through one of its apps: a route table of the network's own, a default
+        # through the gateway app on the bridge, an unreachable default behind it so nothing falls through to the
+        # machine's own way out while that app is stopped, and the rule sending what arrives on the bridge there.
+        # The routes are replaced in place BEFORE the rule is touched, so the bridge never falls to the main table
+        # while a gateway changes. 'none' takes the rule away, then the table. Only a Hohenheim network's bridge that
+        # exists (h, six base-36 digits, the controller token) and a table of its range (20000 + the network id).
+        [ $# -eq 3 ] || usage
+        bridge="$1"; table="$2"; gateway="$3"
+        [[ "$bridge" =~ ^h[0-9a-z]{14}$ ]] || refuse "'$bridge' is not a Hohenheim network's bridge"
+        [[ "$table" =~ ^[0-9]{5,10}$ ]] && (( table > 20000 && table <= 2147503647 )) \
+            || refuse "'$table' is not a network's route table"
+        [ -d "/sys/class/net/$bridge" ] || refuse "there is no bridge '$bridge' on this machine"
+        if [ "$gateway" != none ]; then
+            [[ "$gateway" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || refuse "'$gateway' is not an IPv4 address"
+            ip route replace default via "$gateway" dev "$bridge" table "$table" \
+                && ip route replace unreachable default metric 4000 table "$table" \
+                || refuse "the route through $gateway could not be written"
+            if ! ip rule show | grep -qE "iif $bridge lookup $table( |\$)"; then
+                ip rule add iif "$bridge" lookup "$table" || refuse "the rule of $bridge could not be written"
+            fi
+        else
+            while ip rule del iif "$bridge" lookup "$table" 2>/dev/null; do :; done
+            ip route flush table "$table" 2>/dev/null || true
+        fi
         ;;
     *)
         usage

@@ -105,6 +105,10 @@ public final class HohenheimSlugs {
     public static final String TRAFFIC = "traffic";
     /** The server's Traffic page's Activity tab: the live picture of every site's requests. */
     public static final String TRAFFIC_ACTIVITY = "traffic-activity";
+    /** The networks of one's own: each under its server's Networks tab (NetworkModel). */
+    public static final String NETWORKS = "networks";
+    /** The apps on a network of one's own: under its network's Apps tab (NetworkMemberModel). */
+    public static final String NETWORK_MEMBERS = "network-members";
 
     private HohenheimSlugs() {
     }
@@ -173,6 +177,10 @@ public final class HohenheimSlugs {
         public static final String VARIABLES = "variables";
         public static final String VOLUMES = "volumes";
         public static final String ZONEFILE = "zonefile";
+        /** A server's networks of one's own. */
+        public static final String NETWORKS = "networks";
+        /** A network's own page: its facts, its apps and what goes in and out (board FO154 screen 3). */
+        public static final String SUMMARY = "summary";
 
         private Tab() {
         }

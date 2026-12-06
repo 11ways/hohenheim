@@ -36,4 +36,9 @@ public class AppLinkKind implements WorkloadLinkKind {
                                                                  int instanceId) throws IOException {
         return AppLinks.memberships(resolved);
     }
+
+    @Override
+    public @NonNull List<WorkloadLinks.Seen> seenFrom(int appId) {
+        return AppLinks.seenFrom(appId);
+    }
 }

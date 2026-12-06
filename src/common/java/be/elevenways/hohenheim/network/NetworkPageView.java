@@ -1,0 +1,42 @@
+package be.elevenways.hohenheim.network;
+
+import be.elevenways.hawkeye.common.annotation.HawkeyeClass;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.cms.common.render.action.InvokeActionState;
+import be.elevenways.zenit.cms.common.render.inline.SwitchState;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.util.List;
+
+/**
+ * A network's one page (board FO154 screen 3): its facts, the apps on it with their names and addresses there, and
+ * what goes in and out.
+ *
+ * @param onServer  "Network on Kumulus"
+ * @param wayOut    its way out, naming the server or the app it leaves through
+ * @param addresses its block, "10.10.10.1 to 10.10.10.254"
+ * @param namesEnd  what every name on it ends in, {@code .lab.internal}
+ * @param add       the Add an app dialog, null for a reader offered none
+ * @param vpn       its "Reachable over the VPN" switch, null for a reader who may not change it
+ * @param vpnWords  whether it is reachable over the VPN, for a reader drawn no switch
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+@HawkeyeClass
+public record NetworkPageView(@NonNull Microcopy onServer, @NonNull Microcopy wayOut, @NonNull Microcopy addresses,
+                              @NonNull String namesEnd, @NonNull List<App> apps, @Nullable InvokeActionState add,
+                              @Nullable SwitchState vpn, @NonNull Microcopy vpnWords) {
+
+    /**
+     * One app on the network.
+     *
+     * @param href   the app's page, empty for a reader who does not open it
+     * @param name   its whole name on the network
+     * @param remove its Remove, null for a reader offered none
+     */
+    @HawkeyeClass
+    public record App(@NonNull String key, @NonNull String app, @NonNull String href, @NonNull String name,
+                      @NonNull String address, @Nullable InvokeActionState remove) {
+    }
+}

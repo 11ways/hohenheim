@@ -73,6 +73,24 @@ class HohenheimSettingsRulesTest {
             }
             assertThat(Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Builds.NIXPACKS_VERSION))
                 .as("step 6: and the pin in force is unchanged").isEqualTo(version);
+
+            // 7. The ending of names on networks of one's own is DNS labels, short enough to leave room for a member's
+            //    and a network's label before it; anything else is refused by its rule, and the ending stays.
+            String ending = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Networks.NAME_ENDING);
+            String tooLong = "a".repeat(HohenheimSettings.Networks.LONGEST_NAME_ENDING + 1);
+            for (String invalid : List.of(".lab.example", "under_score.example", "spaced name", "-bad.example",
+                    "a..b", tooLong)) {
+                assertThatThrownBy(() -> Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Networks.NAME_ENDING,
+                        invalid))
+                    .as("step 7: name ending %s is refused by its rule", invalid)
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining(HohenheimSettings.Networks.NAME_ENDING_LABELS.getName());
+            }
+            assertThat(Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Networks.NAME_ENDING))
+                .as("step 7: and the ending in force is unchanged").isEqualTo(ending);
+            assertThatCode(() -> Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Networks.NAME_ENDING,
+                    "vpn.11ways.be")).as("step 7: DNS labels are an ending").doesNotThrowAnyException();
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Networks.NAME_ENDING, ending);
         } finally {
             // The group's keys live under "hohenheim" in the framework tree since 2026-09-26.
             Zenit.SETTINGS_VALUES.loadFromMap(Map.of("hohenheim", Map.of(

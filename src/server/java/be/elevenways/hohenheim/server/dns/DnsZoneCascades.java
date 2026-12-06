@@ -73,5 +73,37 @@ public final class DnsZoneCascades {
                     HohenheimMicrocopy.VIOLATIONS.of("record_secondary_zone"));
             }
         });
+
+        // The inside-only zone is answered on the inside listener alone: never a replica, never signed, never handed
+        // to a peer, and a zone never turns inside-only or back once made (the store keeps the two sides apart).
+        DnsZoneModel.SCHEMA.addBeforeValidateHook(context -> {
+            Row row = context.getRow();
+            if (row == null) {
+                return;
+            }
+            Row stored = StoredRows.of(Models.get(DnsZoneModel.class), row);
+            boolean inside = Boolean.TRUE.equals(row.afterWrite(DnsZoneModel.INSIDE_ONLY, stored));
+            if (stored != null && inside != Boolean.TRUE.equals(stored.get(DnsZoneModel.INSIDE_ONLY))) {
+                throw Violations.ofField(DnsZoneModel.INSIDE_ONLY.getName(), inside,
+                    HohenheimMicrocopy.VIOLATIONS.of("zone_inside_only_fixed"));
+            }
+            if (inside && (DnsZoneModel.ROLE_SECONDARY.equals(row.afterWrite(DnsZoneModel.ROLE, stored))
+                    || Boolean.TRUE.equals(row.afterWrite(DnsZoneModel.DNSSEC_ENABLED, stored)))) {
+                throw Violations.ofField(DnsZoneModel.INSIDE_ONLY.getName(), true,
+                    HohenheimMicrocopy.VIOLATIONS.of("zone_inside_only_public"));
+            }
+        });
+        DnsZonePeerModel.SCHEMA.addBeforeValidateHook(context -> {
+            Row row = context.getRow();
+            if (row == null) {
+                return;
+            }
+            Row stored = StoredRows.of(Models.get(DnsZonePeerModel.class), row);
+            Row zone = Models.get(DnsZoneModel.class).findById(row.afterWrite(DnsZonePeerModel.ZONE_ID, stored));
+            if (zone != null && Boolean.TRUE.equals(zone.get(DnsZoneModel.INSIDE_ONLY))) {
+                throw Violations.ofField(DnsZonePeerModel.ZONE_ID.getName(), zone.get(DnsZoneModel.ID),
+                    HohenheimMicrocopy.VIOLATIONS.of("zone_inside_only_public"));
+            }
+        });
     }
 }

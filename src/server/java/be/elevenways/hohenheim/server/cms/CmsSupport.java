@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
 import be.elevenways.zenit.cms.common.render.action.InvokeActionState;
+import be.elevenways.zenit.cms.common.render.table.SynthesizedRowActions;
 import be.elevenways.zenit.cms.server.panel.PanelActionOffers;
 import be.elevenways.zenit.cms.server.render.action.RowOffer;
 import be.elevenways.zenit.common.brand.Brands;
@@ -10,6 +11,7 @@ import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.protoblast.common.time.RelativeTimeWording;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import java.util.function.BiFunction;
+import java.util.function.Function;
 import java.util.Objects;
 import be.elevenways.protoblast.common.http.Uri;
 import be.elevenways.zenit.cms.common.action.ActionStyle;
@@ -21,6 +23,7 @@ import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.Reader;
+import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.cms.common.resource.RecordTab;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.cms.common.page.CmsEndpoints;
@@ -32,6 +35,7 @@ import be.elevenways.zenit.cms.common.panel.PanelRequest;
 import be.elevenways.zenit.cms.common.resource.ActivitySources;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.cms.common.resource.ListChrome;
+import be.elevenways.zenit.cms.common.resource.ResourceVerb;
 import be.elevenways.zenit.cms.server.panel.PanelGate;
 import be.elevenways.zenit.cms.server.panel.ChildCreates;
 import be.elevenways.zenit.cms.server.panel.PartsReads;
@@ -361,6 +365,41 @@ public final class CmsSupport {
      */
     public static boolean isDelegatedPanel(@NonNull Conduit conduit) {
         return HohenheimSlugs.MANAGE.equals(panelSlug(conduit));
+    }
+
+    /**
+     * Each row's own confirmed delete as its resource offers it on a list, returning to the page: the resource's delete
+     * operation where its delete is one, else the list's synthesized delete. A page words it with {@link #relabelled}.
+     *
+     * @param resourceSlug the slug of the resource the rows are of
+     * @return per row, its delete; null where the viewer is offered none or the panel holds no such resource
+     */
+    public static @NonNull Function<Row, @Nullable InvokeActionState> deleteOffers(
+            @NonNull PanelRequest request, @NonNull String resourceSlug, @NonNull List<Row> rows,
+            @NonNull String pageUrl) {
+        PanelResource<Row> resource = declaredRowEntry(request.panel(), resourceSlug);
+        if (resource == null || rows.isEmpty()) {
+            return row -> null;
+        }
+        Operation<?, ?, ?> operation = resource.operationOf(ResourceVerb.DELETE);
+        Identifier delete = operation != null ? operation.id() : SynthesizedRowActions.DELETE;
+        Function<Row, List<RowOffer>> offers = PanelActionOffers.rowsForRender(request, resource, null, rows,
+            request.access(), ReturnPath.of(pageUrl));
+        return row -> {
+            for (RowOffer offer : offers.apply(row)) {
+                InvokeActionState action = offer.invoke();
+                if (action != null && delete.equals(action.id())) {
+                    return action;
+                }
+            }
+            return null;
+        };
+    }
+
+    /** @return the same action under another name */
+    public static @NonNull InvokeActionState relabelled(@NonNull InvokeActionState action, @NonNull Microcopy label) {
+        return new InvokeActionState(action.id(), label, action.icon(), action.style(), action.target(),
+            action.confirmation(), action.description(), action.disabledReason(), action.menuGroup());
     }
 
     /**

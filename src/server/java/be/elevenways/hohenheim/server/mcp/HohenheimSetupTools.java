@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.model.BuildHookModel;
 import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceQuotaModel;
+import be.elevenways.hohenheim.model.NetworkModel;
 import be.elevenways.hohenheim.model.WatchedThingModel;
 import be.elevenways.hohenheim.server.cms.BuildHookParts;
 import be.elevenways.hohenheim.server.cms.GameProxyBackendParts;
@@ -13,6 +14,8 @@ import be.elevenways.hohenheim.server.cms.DnsOperations;
 import be.elevenways.hohenheim.server.cms.DnsPeerParts;
 import be.elevenways.hohenheim.server.cms.GameDomainResource;
 import be.elevenways.hohenheim.server.cms.InstanceQuotaParts;
+import be.elevenways.hohenheim.server.cms.NetworkMemberParts;
+import be.elevenways.hohenheim.server.cms.NetworkParts;
 import be.elevenways.hohenheim.server.cms.TemplateChildParts;
 import be.elevenways.hohenheim.server.cms.WatchedThingParts;
 import be.elevenways.zenit.ai.server.mcp.host.McpCodeTool;
@@ -49,6 +52,7 @@ final class HohenheimSetupTools {
     private static final String TEMPLATE = "template";
     private static final String PROXY_APP = "proxy_app";
     private static final String NEGOTIATE_KEY = "negotiate_key";
+    private static final String NETWORK = "network";
 
     private HohenheimSetupTools() {
     }
@@ -85,6 +89,20 @@ final class HohenheimSetupTools {
                 HohenheimTools.words("mcp_tool_proxy_backend_set"), HohenheimTools.writes())
             .subject(PROXY_APP, HohenheimTools.words("mcp_code_proxy_backend_set"))
             .route(GameProxyBackendParts.WRITES.set(), HohenheimMcpAnswers::changed)
+            .build();
+        // A network of one's own: made on its server, changed by its code; deleted by the delete tool.
+        McpHostTool networkSet = McpCodeTool.builder("network_set", HohenheimTools.words("mcp_tool_network_set"),
+                HohenheimTools.writes())
+            .code(HohenheimTools.words("mcp_code_network_set"))
+            .creates(NetworkParts.WRITES.create(), null, List.of("server", NetworkModel.NAME.getInputName()),
+                HohenheimTools.words("network_thing"))
+            .route(NetworkParts.WRITES.change(), HohenheimMcpAnswers::changed)
+            .build();
+        // An app on a network is named by the network's code and the name it has there.
+        McpHostTool networkAppSet = McpCodeTool.builder("network_app_set",
+                HohenheimTools.words("mcp_tool_network_app_set"), HohenheimTools.writes())
+            .subject(NETWORK, HohenheimTools.words("mcp_code_network_app_set"))
+            .route(NetworkMemberParts.WRITES.set(), HohenheimMcpAnswers::changed)
             .build();
         // A hook's URL is a credential: it waits on the app's Build hooks tab, never in the answer.
         McpHostTool buildHookSet = McpCodeTool.builder("build_hook_set",
@@ -143,7 +161,8 @@ final class HohenheimSetupTools {
             .route(WatchedThingParts.CHANGE, HohenheimMcpAnswers::changed)
             .build();
         return List.of(templateVariableSet, templateDatabaseSet, templateVolumeSet, gameAddressSet, proxyBackendSet,
-            buildHookSet, quotaSet, certificateSet, certificateSign, zoneImport, peerSet, watchSet);
+            networkSet, networkAppSet, buildHookSet, quotaSet, certificateSet, certificateSign, zoneImport, peerSet,
+            watchSet);
     }
 
     /** A hook made or given a new URL, by its code: the URL waits for the caller's account on its app's tab. */

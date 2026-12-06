@@ -1,9 +1,16 @@
 package be.elevenways.hohenheim.server.dns;
 
 import be.elevenways.hohenheim.model.DnsRecordModel;
+import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.server.orm.GeneratedRows;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
+import java.util.Collection;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
 
 /**
  * The system-write scope for DNS records nothing operator-facing authored, and the write
@@ -41,6 +48,9 @@ public final class GeneratedDnsRecords {
 
     /** {@code generated_by} token for a person's dev namespace's wildcard address rows. */
     public static final String SOURCE_DEV_NAMESPACE = "dev_namespace";
+
+    /** {@code generated_by} token for the address rows of the apps on a network of one's own. */
+    public static final String SOURCE_OWN_NETWORK = "own_network";
 
     private static volatile boolean installed;
 
@@ -88,6 +98,42 @@ public final class GeneratedDnsRecords {
     /** @return true when a system scope over generated rows is active on this thread */
     public static boolean inSystemScope() {
         return GeneratedRows.inSystemScope();
+    }
+
+    /** Removes generated rows whose declaring record is going away, then bumps the primary zones they sat in. */
+    public static void removeAll(@NonNull List<Row> owned) {
+        if (owned.isEmpty()) {
+            return;
+        }
+        DnsRecordModel records = Models.get(DnsRecordModel.class);
+        Set<Integer> zones = new LinkedHashSet<>();
+        sweeping(() -> {
+            for (Row row : owned) {
+                zones.add(row.get(DnsRecordModel.ZONE_ID));
+                records.delete(row);
+            }
+        });
+        bumpZones(zones);
+    }
+
+    /**
+     * Bumps and reloads every touched zone this controller is primary for.
+     *
+     * AIDEV-NOTE: a secondary is skipped even when a row was just swept out of it -- the
+     * rows an older version wrongly wrote into a replica come down on the next reconcile,
+     * and bumping the replica's serial for that would suppress its genuine transfers.
+     */
+    public static void bumpZones(@NonNull Collection<Integer> zoneIds) {
+        DnsZoneModel zones = Models.get(DnsZoneModel.class);
+        for (Integer zoneId : zoneIds) {
+            if (zoneId == null) {
+                continue;
+            }
+            Row zone = zones.findById(zoneId);
+            if (zone != null && DnsZoneModel.ROLE_PRIMARY.equals(DnsZoneModel.roleOf(zone))) {
+                DnsZoneStore.INSTANCE.bumpSerialAndReload(zoneId);
+            }
+        }
     }
 
     /**

@@ -132,6 +132,23 @@ public final class WorkloadNetworkPolicy {
             HostShell.forHost(server));
     }
 
+    /**
+     * The applier for the kernel of a machine reached through one server row: its ssh lane when it declares one, the
+     * controller's own sudo otherwise; the caller decides that the row's machine IS the controller's when it has no
+     * lane (an https Incus row without one has no kernel this can reach).
+     */
+    public static @NonNull WorkloadNetworkPolicy forMachineOf(@NonNull Row server) {
+        WorkloadNetworkPolicy installed = override;
+        if (installed != null) {
+            return installed;
+        }
+        if (!HostModel.hasSshLane(server)) {
+            return PRODUCTION;
+        }
+        return new WorkloadNetworkPolicy(NftRunner.forHost(server), ENABLED_SETTING, PublicPorts::web,
+            HostShell.forHost(server));
+    }
+
     /** @param policy the applier {@link #current()} returns, or null to restore production */
     public static void overrideForTest(@Nullable WorkloadNetworkPolicy policy) {
         override = policy;
@@ -252,11 +269,34 @@ public final class WorkloadNetworkPolicy {
     public void apply(@NonNull WorkloadNetwork network, @NonNull Egress egress)
             throws IOException {
         requireEnabled(network.name());
+        write(network.name(), chainKey(network.name()), forwardRules(network, egress), inputRules(network, egress));
+    }
 
-        String key = chainKey(network.name());
-        List<String> forward = forwardRules(network, egress);
-        List<String> input = inputRules(network, egress);
+    /**
+     * Apply (or re-apply, idempotently) the rules of one network of one's own, keyed on its bridge, and VERIFY they
+     * landed; the rules are written as the kernel lists them and given to nft without their quotes, which the
+     * helper's character set refuses and nft does not need around an interface name.
+     *
+     * @throws IOException when enforcement is off, nft refuses, or the chains read back without a rule
+     */
+    public void applyOwn(@NonNull String bridge, @NonNull List<String> forward, @NonNull List<String> input)
+            throws IOException {
+        requireEnabled(bridge);
+        write(bridge, chainKey(bridge), forward, input);
+    }
 
+    /** @return whether a network of one's own's chains carry exactly its rules, read from the kernel */
+    public boolean isEnforcedOwn(@NonNull String bridge, @NonNull List<String> forward, @NonNull List<String> input)
+            throws IOException {
+        requireEnabled(bridge);
+        String key = chainKey(bridge);
+        return this.chains.carriesExactly(forwardChain(key), "forward", forward)
+            && this.chains.carriesExactly(inputChain(key), "input", input);
+    }
+
+    /** Writes one key's two chains in one nft transaction and reads them back under the table lock. */
+    private void write(@NonNull String name, @NonNull String key, @NonNull List<String> forward,
+                       @NonNull List<String> input) throws IOException {
         StringBuilder ruleset = new StringBuilder();
         ruleset.append("add table inet ").append(table()).append('\n');
         ruleset.append("add chain inet ").append(table()).append(' ').append(forwardChain(key))
@@ -269,11 +309,11 @@ public final class WorkloadNetworkPolicy {
             .append('\n');
         for (String rule : forward) {
             ruleset.append("add rule inet ").append(table()).append(' ').append(forwardChain(key))
-                .append(' ').append(rule).append('\n');
+                .append(' ').append(rule.replace("\"", "")).append('\n');
         }
         for (String rule : input) {
             ruleset.append("add rule inet ").append(table()).append(' ').append(inputChain(key))
-                .append(' ').append(rule).append('\n');
+                .append(' ').append(rule.replace("\"", "")).append('\n');
         }
 
         // Apply and read-back under the table lock: a concurrent removeTableIfEmpty must
@@ -281,12 +321,12 @@ public final class WorkloadNetworkPolicy {
         this.chains.exclusively(() -> {
             NftRunner.Result applied = this.runner.run(List.of("-f", "-"), ruleset.toString());
             if (!applied.ok()) {
-                throw new IOException("REFUSED to deploy '" + network.name() + "': nft rejected"
+                throw new IOException("REFUSED to deploy '" + name + "': nft rejected"
                     + " the network policy (exit " + applied.exitCode() + "): "
                     + applied.failureText());
             }
 
-            String refusal = "REFUSED to deploy '" + network.name() + "'";
+            String refusal = "REFUSED to deploy '" + name + "'";
             this.chains.verify(refusal, forwardChain(key), "forward", forward);
             this.chains.verify(refusal, inputChain(key), "input", input);
             return null;

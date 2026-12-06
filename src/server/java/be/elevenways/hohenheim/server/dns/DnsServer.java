@@ -116,6 +116,33 @@ public final class DnsServer {
         }
     }
 
+    /**
+     * The inside listener: a server answering the inside-only zones alone (the names on networks of one's own), on the
+     * address and port the networks' forwarders ask.
+     *
+     * @return the running listener, or null when no port is configured or it could not bind (logged)
+     */
+    public static @Nullable DnsServer startInsideIfConfigured() {
+        Integer port = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Networks.INSIDE_DNS_PORT);
+        String bind = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Networks.INSIDE_DNS_BIND);
+        if (port == null || port <= 0 || bind == null || bind.isBlank()) {
+            return null;
+        }
+        DnsServer inside = inside();
+        try {
+            inside.start(bind.trim(), port);
+            return inside;
+        } catch (IOException e) {
+            Blast.log("DNS: the inside listener failed to bind:", e.getMessage());
+            return null;
+        }
+    }
+
+    /** @return a listener over the serving store's inside-only zones, not started */
+    public static @NonNull DnsServer inside() {
+        return new DnsServer(new DnsResponder(DnsZoneStore.INSTANCE, true), new AxfrResponder(DnsZoneStore.INSTANCE));
+    }
+
     public synchronized void start(@NonNull String bindAddress, int port) throws IOException {
         if (this.running) {
             return;
