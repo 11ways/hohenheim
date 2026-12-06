@@ -112,6 +112,12 @@ public final class FakeIncusTransport implements IncusTransport {
     /** Makes the next definition write of an instance lose its connection before the daemon took it. */
     public volatile boolean loseNextInstanceEdit;
 
+    /**
+     * Makes the next definition write of an instance fail its operation with this err and keep the definition, as
+     * Incus 7.3 refuses a write whose new proxy fails to start ("Failed to start device", measured on daystrom).
+     */
+    public volatile String refuseNextInstanceEdit;
+
     /** Makes the next instance create fail as Incus 7.3 fails an unpack that filled its pool (recorded on daystrom). */
     public volatile boolean fillPoolOnNextCreate;
 
@@ -456,6 +462,11 @@ public final class FakeIncusTransport implements IncusTransport {
                 }
                 this.restoresTaken.add(name + "@" + body.get("restore"));
                 return async();
+            }
+            if (this.refuseNextInstanceEdit != null) {
+                String refused = this.refuseNextInstanceEdit;
+                this.refuseNextInstanceEdit = null;
+                return failedAsync(refused);
             }
             Map<String, Object> before = this.instances.getOrDefault(name, Map.of());
             Map<String, Object> stored = new LinkedHashMap<>(before);

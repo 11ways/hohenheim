@@ -1870,8 +1870,8 @@ public final class InstanceService {
 
     /**
      * Bring a live workload's saved published ports, and its ceilings with them, to its daemon: in place where its
-     * runtime updates both so, its new ports claimed first and the daemon's publication verified after, nothing
-     * restarting; else by a deploy that makes it anew. Ports no longer declared have their claims parked.
+     * runtime updates both so ({@link PortPublications#updateInPlace}), nothing restarting, its claims settled to what
+     * the daemon publishes after; else by a deploy that makes it anew.
      *
      * AIDEV-NOTE: both facts are asked because the in-place lane writes the ceilings too: a runtime taking ports in
      * place but not ceilings would lose a ceiling saved beside a port.
@@ -1892,12 +1892,8 @@ public final class InstanceService {
                 return null;
             }
             HohenheimAccess.requireOperationCapability(instanceId, HohenheimCapabilities.POWER);
-            InstanceSpec spec = PortPublications.ensureClaimed(resolved, instanceId);
             try {
-                PortReach.apply(resolved, instanceId, spec);
-                resolved.runtime().updatePublications(spec);
-                resolved.runtime().updateCeilings(spec);
-                PortPublications.verifyPublished(resolved, spec, resolved.runtime().status(spec.handle()));
+                PortPublications.updateInPlace(resolved, instanceId);
             } catch (PortPublications.PublicationMismatch stopped) {
                 // The verification stopped the workload: settled as a failed deploy, its claims released.
                 throw failedDeploy(resolved, instanceId, stopped);

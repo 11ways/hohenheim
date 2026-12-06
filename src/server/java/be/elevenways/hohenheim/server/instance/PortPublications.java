@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.model.PortAllocationModel;
 import be.elevenways.hohenheim.model.HostMode;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.ports.PublishedPort;
+import be.elevenways.hohenheim.server.network.PortReach;
 import be.elevenways.hohenheim.server.ports.PortHolders;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.CreatedBindingSupport;
@@ -510,6 +511,47 @@ public final class PortPublications {
         PublicationMismatch(@NonNull String message) {
             super(message);
         }
+    }
+
+    /**
+     * Brings a live workload's saved published ports, and its ceilings with them, to its daemon in place: its new ports
+     * claimed and who may reach them written first, its daemon's publication verified after; then, refused or not, its
+     * claims on its host are settled to what the daemon publishes ({@link PortLedger#settleToPublished}).
+     *
+     * @throws PublicationMismatch when the verification stopped the workload (its claims are its failed deploy's)
+     * @throws IOException         the daemon's refusal, the workload running on with what it still publishes
+     */
+    static void updateInPlace(InstanceService.@NonNull Resolved resolved, int instanceId) throws IOException {
+        InstanceSpec spec = ensureClaimed(resolved, instanceId);
+        try {
+            PortReach.apply(resolved, instanceId, spec);
+            resolved.runtime().updatePublications(spec);
+            resolved.runtime().updateCeilings(spec);
+            verifyPublished(resolved, spec, resolved.runtime().status(spec.handle()));
+        } catch (PublicationMismatch stopped) {
+            throw stopped;
+        } catch (IOException refused) {
+            settleToPublished(resolved, instanceId, spec.handle());
+            throw refused;
+        }
+        settleToPublished(resolved, instanceId, spec.handle());
+    }
+
+    /**
+     * Settles the workload's claims on its host to the ports its daemon reports while it runs; a daemon that does not
+     * answer it running (stopped, unreachable) leaves them as they are.
+     */
+    private static void settleToPublished(InstanceService.@NonNull Resolved resolved, int instanceId,
+                                          @NonNull String handle) {
+        InstanceStatus status = resolved.runtime().status(handle);
+        if (!status.running()) {
+            return;
+        }
+        Set<String> published = new HashSet<>();
+        for (InstanceStatus.PublishedPort port : status.publishedPorts()) {
+            published.add(PortLedger.publishedPort(port.hostPort(), port.protocol()));
+        }
+        PortLedger.settleToPublished(InstanceModel.MODEL_ID, instanceId, resolved.serverId(), published);
     }
 
     /** @return what is wrong with one observed binding, null when it is the declared one */

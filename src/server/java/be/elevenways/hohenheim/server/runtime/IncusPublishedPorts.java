@@ -9,8 +9,10 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -95,6 +97,20 @@ final class IncusPublishedPorts {
                 + inside);
             devices.put(name, device);
         }
+    }
+
+    /**
+     * @return the names of the managed proxies the {@code held} devices declare that the {@code written} ones drop or
+     *         change
+     */
+    static @NonNull Set<String> droppedBy(@NonNull Map<String, Object> held, @NonNull Map<String, Object> written) {
+        Set<String> dropped = new LinkedHashSet<>();
+        held.forEach((name, device) -> {
+            if (name.startsWith(DEVICE_PREFIX) && !Objects.equals(device, written.get(name))) {
+                dropped.add(name);
+            }
+        });
+        return dropped;
     }
 
     /**
