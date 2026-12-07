@@ -538,12 +538,27 @@ public final class Sandboxes {
 
     /**
      * Whether the sandbox's memory limit killed a process since the last count: its own cgroup's {@code oom_kill}
-     * count against the one its row keeps.
+     * count against the one its row keeps while the container runs, else the stopped container's own state.
+     *
+     * AIDEV-NOTE: a memory kill may stop the container itself (seen on Daystrom 2026-12-07: the hog's command ended
+     * 137 and the daemon refused the events read with HTTP 409 "is not running"). Its cgroup is gone then, so the
+     * kill is read from {@code State.OOMKilled} before the destroy that follows removes the container; a 409 on the
+     * events read is never "no kill". The daemon sets that flag for any kill in the container's life, so a stopped
+     * container that lost a child to its limit earlier and then stopped for another reason reads as killed too.
      */
     private static boolean countMemoryKill(@NonNull DockerClient docker, @NonNull Row sandbox) {
+        String handle = handleOf(sandbox.get(SandboxModel.ID));
         try {
-            DockerClient.ExecResult events = docker.exec(handleOf(sandbox.get(SandboxModel.ID)), MEMORY_EVENTS,
-                List.of(), null, null, HOUSEKEEPING_MS);
+            DockerClient.ExecResult events;
+            try {
+                events = docker.exec(handle, MEMORY_EVENTS, List.of(), null, null, HOUSEKEEPING_MS);
+            } catch (DockerClient.ApiException refused) {
+                if (!notRunning(refused)) {
+                    throw refused;
+                }
+                return docker.inspectContainer(handle).get("State") instanceof Map<?, ?> state
+                    && !Boolean.TRUE.equals(state.get("Running")) && Boolean.TRUE.equals(state.get("OOMKilled"));
+            }
             int kills = 0;
             for (String line : events.stdout().split("\n")) {
                 String[] parts = line.trim().split("\\s+");
@@ -565,6 +580,11 @@ public final class Sandboxes {
                 HohenheimViolations.reasonOf(unread));
         }
         return false;
+    }
+
+    /** @return whether the daemon refused because the sandbox's container exists but does not run */
+    private static boolean notRunning(DockerClient.@NonNull ApiException refusedByDaemon) {
+        return refusedByDaemon.status() == 409 && String.valueOf(refusedByDaemon.getMessage()).contains("not running");
     }
 
     // -- files -----------------------------------------------------------------
@@ -966,8 +986,7 @@ public final class Sandboxes {
     /** A container the daemon no longer runs is a sandbox gone: it is destroyed and said so. */
     private static @NonNull DomainRefusal goneOrUnavailable(@NonNull Row sandbox, @NonNull String during,
                                                             DockerClient.@NonNull ApiException refusedByDaemon) {
-        String message = String.valueOf(refusedByDaemon.getMessage());
-        if (refusedByDaemon.status() == 404 || refusedByDaemon.status() == 409 && message.contains("not running")) {
+        if (refusedByDaemon.status() == 404 || notRunning(refusedByDaemon)) {
             destroy(sandbox);
             return refused(HohenheimRefusalReason.SANDBOX_GONE, "sandbox_gone", null);
         }

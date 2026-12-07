@@ -338,11 +338,18 @@ class SandboxLiveTest {
 
         // 8. A memory hog in a sandbox of its own is killed by its limit, and the answer says so. The kernel kills the
         //    pipe's largest process, tail or the shell; pipefail makes the command's own exit the kill's either way
-        //    (seen on Daystrom 2026-12-07: tail killed, the shell answering on with 0).
+        //    (seen on Daystrom 2026-12-07: tail killed, the shell answering on with 0). The kill may also stop the
+        //    container itself (seen on Daystrom 2026-12-07 in one run of two): the answer then still says the kill,
+        //    read from the stopped container, and the sandbox is gone, so the steps after it take a new one.
         int hog = create(16);
         Map<String, Object> hogged = shell(hog, "set -o pipefail; head -c 400000000 /dev/zero | tail > /dev/null");
-        System.out.println("=== step 8: " + hogged);
+        boolean stopped = Boolean.TRUE.equals(hogged.get("destroyed"));
+        System.out.println("=== step 8: " + hogged + "; the kill " + (stopped ? "STOPPED the container"
+            : "left the container running"));
         assertThat(hogged).as("step 8: killed by its memory limit").containsEntry("memory_killed", true);
+        if (stopped) {
+            hog = create(16);
+        }
 
         // 9. A fork bomb ends at the process limit: the command ends, the kill after it starts within its tries (on
         //    darkshire's Docker 29.8.1 at 64 pids, ten bombs out of ten: on the first try or the third), every process

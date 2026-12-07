@@ -432,6 +432,33 @@ class SandboxJourneyTest extends HohenheimHttpTestBase {
                 .isNull();
             assertThat(daemon.exists(Sandboxes.handleOf(keptId))).as("step 11b: its container").isFalse();
 
+            // 11c. A memory kill that stops the container itself: the command ends 137 and the daemon refuses the
+            //      events read as it refuses any exec in a stopped container (409, not running), so the kill is read
+            //      from the stopped container's own state (OOMKilled) before the destroy that follows removes it. A
+            //      container stopped for another reason is no kill.
+            for (boolean killedForMemory : List.of(true, false)) {
+                HttpResponse<String> made = create(keyA, "fake/sandbox:1", 16);
+                assertThat(made.statusCode()).as("step 11c: made (%s)", made.body()).isEqualTo(201);
+                int hog = ((Number) json(made).get("id")).intValue();
+                String hogHandle = Sandboxes.handleOf(hog);
+                daemon.answerCommand(hogHandle, List.of("python3", "hog.py"), 137, "", "Killed\n");
+                daemon.duringNextExec(() -> {
+                    daemon.stopOutside(hogHandle);
+                    if (killedForMemory) {
+                        daemon.reportWorkloadDead(hogHandle);
+                    }
+                });
+                assertThat(json(exec(keyA, hog, "{\"command\": [\"python3\", \"hog.py\"]}")))
+                    .as("step 11c: THE ASSERTION -- stopped %s, the answer says so and the sandbox is gone",
+                        killedForMemory ? "by its memory limit" : "otherwise")
+                    .containsEntry("exit_code", 137).containsEntry("memory_killed", killedForMemory)
+                    .containsEntry("destroyed", true);
+                assertThat(daemon.execsOn(hogHandle)).extracting(FakeDockerDaemon.Exec::command)
+                    .as("step 11c: the command alone ran, the events read and the kill refused as not running")
+                    .containsExactly(List.of("python3", "hog.py"));
+                assertThat(daemon.exists(hogHandle)).as("step 11c: its container").isFalse();
+            }
+
             // 12. A's key reaches only A's sandboxes: B's answers as one that does not exist, an account's key is
             //     refused here, every other API route asked with B's real ids refuses A's key at its door (401 or 403)
             //     or answers it as no key, /mcp, /admin and /manage answer it exactly as no key, and no live channel
