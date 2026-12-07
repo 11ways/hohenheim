@@ -52,6 +52,21 @@ public final class TestImages {
      */
     public static final String ALPINE = PinnedImages.ALPINE;
 
+    /**
+     * THE command of an {@link #ALPINE} container that idles until it is stopped and ends at the stop signal.
+     *
+     * AIDEV-NOTE: a bare {@code sleep} as the container's PID 1 has no default signal handlers, so it ignored the stop
+     * signal and every stop, remake and destroy waited its whole grace out before the kill (10.3 s for a 10 s grace,
+     * measured with docker stop on 2026-12-07; StackInstancesTest took about 250 s). The shell's trap ends it in 0.15 s.
+     */
+    public static final List<String> IDLE_UNTIL_STOPPED = List.of("sh", "-c", "trap 'exit 0' TERM; sleep 600 & wait");
+
+    /** {@link #IDLE_UNTIL_STOPPED}'s script alone, for an image that runs its command under {@code /bin/sh -c}. */
+    public static final String IDLE_UNTIL_STOPPED_SCRIPT = IDLE_UNTIL_STOPPED.get(2);
+
+    /** {@link #IDLE_UNTIL_STOPPED} as an app's command setting, a line split as a shell quotes it. */
+    public static final String IDLE_UNTIL_STOPPED_LINE = "sh -c \"" + IDLE_UNTIL_STOPPED_SCRIPT + "\"";
+
     private TestImages() {}
 
     /**

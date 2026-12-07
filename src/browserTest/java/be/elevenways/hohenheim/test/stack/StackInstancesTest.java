@@ -125,7 +125,7 @@ class StackInstancesTest {
         return id[0];
     }
 
-    /** One sleeping service; every optional shape is set by the caller afterwards. */
+    /** One idle service; every optional shape is set by the caller afterwards. */
     private int newService(int stackId, String name) {
         int[] id = new int[1];
         Db.run(datasource, () -> {
@@ -135,7 +135,7 @@ class StackInstancesTest {
             service.set(StackServiceModel.NAME, name);
             service.set(StackServiceModel.ENABLED, true);
             service.set(StackServiceModel.IMAGE, TEST_IMAGE);
-            service.set(StackServiceModel.COMMAND, List.of("sleep", "600"));
+            service.set(StackServiceModel.COMMAND, TestImages.IDLE_UNTIL_STOPPED);
             service.set(StackServiceModel.RESTART_POLICY, "no");
             model.save(service);
             id[0] = service.get(StackServiceModel.ID);

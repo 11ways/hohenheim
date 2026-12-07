@@ -447,7 +447,7 @@ class VerifyWorkloadIsolationTest {
         service.set(StackServiceModel.NAME, "app");
         service.set(StackServiceModel.ENABLED, true);
         service.set(StackServiceModel.IMAGE, TEST_IMAGE);
-        service.set(StackServiceModel.COMMAND, List.of("sleep", "600"));
+        service.set(StackServiceModel.COMMAND, TestImages.IDLE_UNTIL_STOPPED);
         service.set(StackServiceModel.RESTART_POLICY, "unless-stopped");
         services.save(service);
         return stack.get(StackModel.ID);

@@ -184,7 +184,7 @@ class ContainerHardeningTest {
         //    instanceTierRunsAChownThenDropPrivilegesImage for the workload proof).
         int instanceId = 999_101;
         InstanceSpec spec = new DockerContainerKind().specFor(instanceId, Map.of(
-            "image", TEST_IMAGE, "command", "sleep 600"));
+            "image", TEST_IMAGE, "command", TestImages.IDLE_UNTIL_STOPPED_LINE));
         PrivateNetns netns = new PrivateNetns();
         DockerInstanceRuntime runtime = new DockerInstanceRuntime(docker, netns.enforcingPolicy());
         String handle = runtime.create(spec);
@@ -297,7 +297,7 @@ class ContainerHardeningTest {
                 service.set(StackServiceModel.NAME, entry.getKey());
                 service.set(StackServiceModel.ENABLED, true);
                 service.set(StackServiceModel.IMAGE, TEST_IMAGE);
-                service.set(StackServiceModel.COMMAND, List.of("sleep", "600"));
+                service.set(StackServiceModel.COMMAND, TestImages.IDLE_UNTIL_STOPPED);
                 service.set(StackServiceModel.RESTART_POLICY, "no");
                 service.set(StackServiceModel.CAPABILITIES, entry.getValue());
                 serviceModel.save(service);
@@ -461,7 +461,7 @@ class ContainerHardeningTest {
             created = runtime.create(InstanceSpec.builder(handle, TEST_IMAGE,
                     ResourceLimits.none(), DockerContainerKind.HARDENING,
                     OwnerLabels.of(InstanceModel.MODEL_ID, instanceId))
-                .command(List.of("sleep", "600"))
+                .command(TestImages.IDLE_UNTIL_STOPPED)
                 .binds(Map.of(ourVolume, "/home/site"))
                 .build());
             runtime.start(created);
@@ -537,7 +537,7 @@ class ContainerHardeningTest {
             Map<String, Object> injected = new LinkedHashMap<>();
             injected.put("Image", TEST_IMAGE);
             injected.put("Labels", OwnerLabels.of(InstanceModel.MODEL_ID, instanceId));
-            injected.put("Cmd", List.of("sleep", "30"));
+            injected.put("Cmd", TestImages.IDLE_UNTIL_STOPPED);
             injected.put("HostConfig", Map.of("Mounts", List.of(
                 Map.of("Type", "bind", "Source", ourVolume, "Target", "/home/site"),
                 Map.of("Type", "bind", "Source", neighbourVolume, "Target", "/mnt/theirs"))));
@@ -654,7 +654,7 @@ class ContainerHardeningTest {
         // 5. A NON-host NetworkMode is untouched: stacks legitimately name their network.
         String allowed = "hh-escape-ok-" + System.nanoTime();
         String id = docker.createContainer(allowed, Map.of("Image", TEST_IMAGE,
-            "Cmd", List.of("sleep", "30"), "HostConfig", Map.of("NetworkMode", "bridge")),
+            "Cmd", TestImages.IDLE_UNTIL_STOPPED, "HostConfig", Map.of("NetworkMode", "bridge")),
             profile);
         try {
             assertThat(id).as("step 5: a named network is not an escape").isNotBlank();
@@ -783,7 +783,7 @@ class ContainerHardeningTest {
             + " deploy where its network policy cannot be enforced");
 
         String tag = "hohenheim-test-filecap:" + Long.toHexString(System.nanoTime());
-        TestImages.loadFileCapability(docker, tag, "exec sleep 300");
+        TestImages.loadFileCapability(docker, tag, TestImages.IDLE_UNTIL_STOPPED_SCRIPT);
         PrivateNetns netns = new PrivateNetns();
         DockerInstanceRuntime runtime = new DockerInstanceRuntime(docker, netns.enforcingPolicy());
         String undeclared = runtime.create(new DockerContainerKind().specFor(999_109, Map.of("image", tag)));
@@ -1048,7 +1048,7 @@ class ContainerHardeningTest {
                                       String prefix, Map<String, Object> hostConfig,
                                       String expected) throws IOException {
         String name = prefix + "-" + System.nanoTime();
-        Map<String, Object> spec = Map.of("Image", TEST_IMAGE, "Cmd", List.of("sleep", "30"),
+        Map<String, Object> spec = Map.of("Image", TEST_IMAGE, "Cmd", TestImages.IDLE_UNTIL_STOPPED,
             "HostConfig", hostConfig);
         // AIDEV-NOTE: the create is INSIDE the try, and that is the whole point of the
         // finally below. It used to sit outside it, so the one run that matters -- a

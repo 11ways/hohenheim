@@ -123,7 +123,7 @@ class StackNetworkIsolationTest {
                 service.set(StackServiceModel.NAME, name);
                 service.set(StackServiceModel.ENABLED, true);
                 service.set(StackServiceModel.IMAGE, TEST_IMAGE);
-                service.set(StackServiceModel.COMMAND, List.of("sleep", "600"));
+                service.set(StackServiceModel.COMMAND, TestImages.IDLE_UNTIL_STOPPED);
                 service.set(StackServiceModel.RESTART_POLICY, "no");
                 services.save(service);
                 ids[index++] = service.get(StackServiceModel.ID);
@@ -190,8 +190,8 @@ class StackNetworkIsolationTest {
                 long service = netns.nested();
                 long sibling = netns.nested();
                 long peer = netns.nested();
-                String serviceAddress = addressIn(subnet, 200);
-                String siblingAddress = addressIn(subnet, 201);
+                String serviceAddress = addressBelowTop(subnet, 1);
+                String siblingAddress = addressBelowTop(subnet, 2);
                 wire(netns, service, sibling, peer, gateway, serviceAddress, siblingAddress);
 
                 assertThat(netns.probe(service, METADATA, PEER_PORT))
@@ -320,14 +320,23 @@ class StackNetworkIsolationTest {
         throw new IllegalStateException("network has no IPv4 " + field + ": " + network);
     }
 
-    /** The host address {@code offset} above the subnet base, e.g. 172.18.0.0/16 + 200. */
-    private static String addressIn(String subnet, int offset) {
-        String[] parts = subnet.split("/")[0].split("\\.");
+    /**
+     * The host address {@code offset} below the subnet's broadcast address, e.g. 10.199.0.94 for 10.199.0.64/27 and 1.
+     *
+     * AIDEV-NOTE: counted from the TOP of the block, which the daemon hands its containers last. It used to count 200 up
+     * from the base, which since Hohenheim gives every network a /27 (NetworkSubnets, 2026-11-25) lies outside the
+     * subnet: the impersonated service then matched none of the subnet's rules and reached the metadata service.
+     */
+    private static String addressBelowTop(String subnet, int offset) {
+        String[] cidr = subnet.split("/");
+        String[] parts = cidr[0].split("\\.");
         long base = 0;
         for (String part : parts) {
             base = (base << 8) | Integer.parseInt(part);
         }
-        long address = base + offset;
+        long size = 1L << (32 - Integer.parseInt(cidr[1]));
+        assertThat(offset).as("an address inside %s", subnet).isBetween(1, (int) size - 3);
+        long address = base + size - 1 - offset;
         return ((address >> 24) & 0xff) + "." + ((address >> 16) & 0xff) + "."
             + ((address >> 8) & 0xff) + "." + (address & 0xff);
     }

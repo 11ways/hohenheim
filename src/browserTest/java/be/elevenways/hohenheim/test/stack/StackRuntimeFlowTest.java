@@ -132,7 +132,7 @@ class StackRuntimeFlowTest {
             service.set(StackServiceModel.NAME, "app");
             service.set(StackServiceModel.ENABLED, true);
             service.set(StackServiceModel.IMAGE, TEST_IMAGE);
-            service.set(StackServiceModel.COMMAND, List.of("sleep", "600"));
+            service.set(StackServiceModel.COMMAND, TestImages.IDLE_UNTIL_STOPPED);
             service.set(StackServiceModel.ENVIRONMENT, Map.of("ROLE", roleValue));
             service.set(StackServiceModel.RESTART_POLICY, "no");
             services.save(service);
