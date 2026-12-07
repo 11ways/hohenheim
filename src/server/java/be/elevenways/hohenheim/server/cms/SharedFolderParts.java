@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.HohenheimRoles.Role;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.instance.KerberosKdc;
 import be.elevenways.hohenheim.server.instance.RemoteFolders;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.shared.RemoteFolderKind;
@@ -38,9 +39,11 @@ import be.elevenways.zenit.common.edit.Plain;
 import be.elevenways.zenit.common.edit.RelationPick;
 import be.elevenways.zenit.common.edit.Select;
 import be.elevenways.zenit.common.operation.Operation;
+import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.Field;
+import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.ui.Icon;
@@ -51,6 +54,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * A server's shared folders (board FO153): the list on its server's overview, a folder's one page with the apps using
@@ -68,6 +72,11 @@ public final class SharedFolderParts {
     /** The subject of a shared folder's own operations: one folder. */
     public static final SubjectType<Row> FOLDER = SubjectType.record(SharedFolderModel.REF);
 
+    /** Where a KDC app keeps the folder's keytab, {@code <app code>:<secret>}, instead of the text (KerberosKdc). */
+    static final StringField KEYTAB_FROM = StringField.builder(SharedFolderModel.REMOTE_KEYTAB.getName() + "_from")
+        .label(HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_keytab_from"))
+        .help(HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_keytab_from_help")).build();
+
     /** A shared folder's make and change, through the form made under its server. */
     public static final PanelRecordWrites WRITES = PanelRecordWrites.of("shared_folder", SharedFolderModel.MODEL_ID,
             FOLDER, SharedFolderModel.ID, HohenheimSlugs.SHARED_FOLDERS)
@@ -79,6 +88,7 @@ public final class SharedFolderParts {
             SharedFolderModel.REMOTE_PRINCIPAL, SharedFolderModel.REMOTE_UID, SharedFolderModel.HOST_USER_TICKETS))
         .settings(List.of(SharedFolderModel.QUOTA_BYTES, SharedFolderModel.REMOTE_PASSWORD,
             SharedFolderModel.REMOTE_KEYTAB))
+        .fillsOnCreate(List.of(Plain.of(KEYTAB_FROM)), SharedFolderParts::keytabFrom)
         .build();
 
     /** A shared folder's removal, refused while an app uses it (SharedFolders). */
@@ -92,6 +102,19 @@ public final class SharedFolderParts {
     static final Role ROLE = Role.INSTANCES;
 
     private SharedFolderParts() {
+    }
+
+    /** @return the folder's keytab taken from where a KDC app keeps it, when the create named that; else nothing */
+    private static @NonNull Map<String, Object> keytabFrom(OperationInput.@NonNull Values input,
+                                                           @NonNull Set<String> sent, @Nullable Object serverKey,
+                                                           @NonNull AccessContext caller) {
+        Object reference = input.get(KEYTAB_FROM.getName());
+        if (!sent.contains(KEYTAB_FROM.getName()) || reference == null || String.valueOf(reference).isBlank()) {
+            return Map.of();
+        }
+        Object given = input.get(SharedFolderModel.REMOTE_KEYTAB.getInputName());
+        return Map.of(SharedFolderModel.REMOTE_KEYTAB.getName(), KerberosKdc.keytabFrom(KEYTAB_FROM.getName(),
+            String.valueOf(reference), given != null && !String.valueOf(given).isBlank(), caller));
     }
 
     /** @return the name of the server a folder lives on, "" for one that went */

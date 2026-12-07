@@ -405,6 +405,14 @@ public final class InstanceVariables {
         return values.get(key);
     }
 
+    /** @return the value one of the instance's own rows keeps under {@code key} and never delivers; null for none */
+    public @Nullable String keptValue(int instanceId, @NonNull String key) {
+        Map<String, String> values = new LinkedHashMap<>();
+        collect(values, rowsForKey(Models.get(InstanceVariableModel.class), instanceId, null, key),
+            delivery -> delivery == VariableDelivery.KEPT);
+        return values.get(key);
+    }
+
     /**
      * Moves the instance's own row of {@code key} onto {@code delivery}, its value untouched: Hohenheim's follow of a
      * key whose delivery its code owns (a KDC's master key), asked of no caller.

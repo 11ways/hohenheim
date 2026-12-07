@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.test.instance;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.StarterTemplate;
+import be.elevenways.hohenheim.instance.VariableDelivery;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -14,6 +15,8 @@ import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.PortAllocationModel;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
+import be.elevenways.hohenheim.model.SharedFolderModel;
+import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.instance.InstanceTemplates;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.instance.KerberosKdc;
@@ -40,6 +43,7 @@ import be.elevenways.zenit.common.validation.Violations;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -54,7 +58,8 @@ import static org.assertj.core.api.Assertions.catchThrowableOfType;
  * The Kerberos KDC starter on a server that answers nothing: the template as it is seeded (the built-in image it
  * names, its Kerberos ports published to the local network alone, its realm question, generated master password,
  * config files and data folder), an app made from it, the app_kerberos acts refused in words before anything
- * changes, and the template and app brought back onto what the code owns of them at every boot.
+ * changes, the template and app brought back onto what the code owns of them at every boot, and a keytab it keeps
+ * taken by its name for a server's Kerberos and a folder of it.
  *
  * AIDEV-NOTE: nothing runs here; the load, the keytab and a kinit through the app are KerberosKdcLiveTest's proof on
  * Daystrom.
@@ -312,6 +317,62 @@ class KerberosKdcJourneyTest extends HohenheimHttpTestBase {
                 .containsEntry("KDC_REALM", "EXAMPLE.TEST").doesNotContainKeys("KDC_MASTER_PASSWORD", "KDC_STASH");
             assertThat(variables.filesFor(kdc)).as("step 5: the keys are files again, their values unchanged")
                 .isEqualTo(Map.of("KDC_MASTER_PASSWORD", password, "KDC_STASH", "c3Rhc2ggb2YgYW4gb2xkZXIgYnVpbGQ="));
+
+            // 6. A keytab the app keeps is taken by naming it, never carried by hand: a server's Kerberos and a Kerberos
+            //    folder of it name the app's code and the secret; the bytes reach the server's helper and no answer.
+            //    Refused in words before anything reaches the server: no such shape, a keytab given beside it, a code
+            //    naming no app, an app that runs no KDC, a secret it does not keep; a person who manages the app but
+            //    may not administer the server is refused by the server's own gate.
+            FakeRemoteMounts.install();
+            String hostKeytab = "aG9zdC1rZXl0YWItZnJvbS1rZGM=";
+            String archiveKeytab = "YXJjaGl2ZS1rZXl0YWItZnJvbS1rZGM=";
+            variables.setSecret(kdc, "KEYTAB_HOST", hostKeytab, VariableDelivery.KEPT);
+            variables.setSecret(kdc, "KEYTAB_ARCHIVE", archiveKeytab, VariableDelivery.KEPT);
+            String serverCode = McpCalls.code(HostModel.MODEL_ID, serverId, operator);
+            String plainCode = McpCalls.code(InstanceModel.MODEL_ID, plain, operator);
+            Map<String, Object> realm = Map.of("code", serverCode, "realm", "EXAMPLE.TEST", "domain", "example.test",
+                "kdcs", "kdc.example.test");
+            for (List<String> refused : List.of(List.of("KEYTAB_HOST", "Name where the keytab is kept"),
+                    List.of(kdcCode + ":keytab host", "Name where the keytab is kept"),
+                    List.of("AP999999:KEYTAB_HOST", "No app you can read has the code AP999999"),
+                    List.of(plainCode + ":KEYTAB_HOST", "runs no Kerberos KDC"),
+                    List.of(kdcCode + ":KEYTAB_NONE", "keeps no keytab under KEYTAB_NONE"),
+                    // The realm's own secrets are held by the app too, delivered as files: never a keytab to take.
+                    List.of(kdcCode + ":KDC_MASTER_PASSWORD", "keeps no keytab under KDC_MASTER_PASSWORD"),
+                    List.of(kdcCode + ":KDC_STASH", "keeps no keytab under KDC_STASH"))) {
+                Map<String, Object> named = new LinkedHashMap<>(realm);
+                named.put("keytab_from", refused.get(0));
+                assertRefused(admin.call("server_kerberos_set", named), "step 6: " + refused.get(0), refused.get(1));
+            }
+            Map<String, Object> both = new LinkedHashMap<>(realm);
+            both.putAll(Map.of("keytab_from", kdcCode + ":KEYTAB_HOST", "keytab", "b3RoZXI="));
+            assertRefused(admin.call("server_kerberos_set", both), "step 6: both given", "not both");
+            Map<String, Object> fromKdc = new LinkedHashMap<>(realm);
+            fromKdc.put("keytab_from", kdcCode + ":KEYTAB_HOST");
+            assertThat(his.call("server_kerberos_set", fromKdc).error()).as("step 6: no administrator of the server")
+                .isTrue();
+            assertThat(FakeRemoteMounts.SEEN).as("step 6: nothing reached the server").isEmpty();
+            McpHttpSession.Answer set = admin.call("server_kerberos_set", fromKdc);
+            assertThat(set.error()).as("step 6: " + set.text()).isFalse();
+            assertThat(set.text()).as("step 6: said, the keytab in no answer").contains("signs in to EXAMPLE.TEST")
+                .doesNotContain(hostKeytab);
+            assertThat(FakeRemoteMounts.SERVER_KEYTABS).as("step 6: THE ASSERTION, the app's keytab reached the helper")
+                .containsEntry(PREFIX + tag, hostKeytab);
+            McpHttpSession.Answer folder = admin.call("shared_folder_set", Map.of("server", serverCode, "name",
+                "archive-" + tag, "remote_kind", "nfs", "remote_address", "nas.example.test", "remote_path",
+                "/volume1/archive", "remote_options", "sec=krb5p", "remote_principal", "archive@EXAMPLE.TEST",
+                "remote_uid", 1000, "remote_keytab_from", kdcCode + ":KEYTAB_ARCHIVE"));
+            assertThat(folder.error()).as("step 6: the folder, " + folder.text()).isFalse();
+            assertThat(folder.text()).as("step 6: its keytab in no answer").doesNotContain(archiveKeytab);
+            assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(10))).as("step 6: its mount settled")
+                .isTrue();
+            assertThat(FakeRemoteMounts.KEYTABS).as("step 6: its ticket fetched with the app's keytab")
+                .containsEntry(PREFIX + tag + " 1000 archive@EXAMPLE.TEST", archiveKeytab);
+            assertRefused(admin.call("shared_folder_set", Map.of("server", serverCode, "name", "other-" + tag,
+                "remote_kind", "nfs", "remote_address", "nas.example.test", "remote_path", "/volume1/other",
+                "remote_options", "sec=krb5p", "remote_principal", "archive@EXAMPLE.TEST", "remote_uid", 1000,
+                "remote_keytab_from", kdcCode + ":KEYTAB_OTHER")), "step 6: a folder's secret the app does not keep",
+                "keeps no keytab under KEYTAB_OTHER");
         } finally {
             // The server answers nothing, so its apps' rows go as rows (what names them first), a create it refused
             // halfway included.
@@ -329,6 +390,8 @@ class KerberosKdcJourneyTest extends HohenheimHttpTestBase {
             if (person != null) {
                 Models.get(UserModel.class).delete(person);
             }
+            HardDeletes.where(Models.get(SharedFolderModel.class), SharedFolderModel.SERVER_ID.eq(serverId));
+            FakeRemoteMounts.uninstall();
             FakeHostVolumes.uninstall();
             HostFixtures.remove(serverId);
         }

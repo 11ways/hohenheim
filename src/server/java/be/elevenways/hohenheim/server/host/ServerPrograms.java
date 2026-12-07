@@ -208,6 +208,12 @@ public final class ServerPrograms {
     /** The NFS client's Kerberos daemon, pointed at Hohenheim's own krb5.conf and keytab (remote-kerberos). */
     public static final ServerProgram RPC_GSSD = server("rpc.gssd", "nfs-common", InstallerStep.REMOTE);
 
+    /**
+     * A server's Kerberos for NFS folders, beside the NFS mount: a ticket's fetch and check, the owner names and
+     * rpc.gssd, which a Kerberos set and a Kerberos folder's mount install first where they are missing.
+     */
+    public static final List<ServerProgram> NFS_KERBEROS = List.of(MOUNT_NFS, KINIT, KLIST, NFSIDMAP, RPC_GSSD);
+
     static {
         // Debian's required packages: every Debian install has them, so no server is asked for them; declared for the
         // audit of what the helper and the heartbeat run (ServerProgramsDriftTest).

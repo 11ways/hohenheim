@@ -3,6 +3,9 @@ package be.elevenways.hohenheim.test.instance;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.host.RemoteMounts;
+import be.elevenways.hohenheim.server.host.ServerProgram;
+import be.elevenways.hohenheim.server.host.ServerProgramInstall;
+import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.validation.Violations;
@@ -10,8 +13,10 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -69,6 +74,15 @@ public final class FakeRemoteMounts implements RemoteMounts.Hosts {
     /** The keytab each ticket was fetched with, by {@code <server> <uid> <principal>}. */
     public static final Map<String, String> KEYTABS = new ConcurrentHashMap<>();
 
+    /** The keytab each Kerberos set handed its server, by server. */
+    public static final Map<String, String> SERVER_KEYTABS = new ConcurrentHashMap<>();
+
+    /** The programs each server lacks, by {@code <server> <command>}: an install brings one unless it is FAILING. */
+    public static final Set<String> MISSING = ConcurrentHashMap.newKeySet();
+
+    /** The programs whose package the package manager cannot install now, by command. */
+    public static final Set<String> FAILING = ConcurrentHashMap.newKeySet();
+
     /** What is mounted, by {@code <server> <name>}: the machine it came from. */
     private static final Map<String, String> MOUNTED = new ConcurrentHashMap<>();
 
@@ -90,6 +104,9 @@ public final class FakeRemoteMounts implements RemoteMounts.Hosts {
         LOGIN_UIDS.clear();
         FOREIGN_KERBEROS.clear();
         KEYTABS.clear();
+        SERVER_KEYTABS.clear();
+        MISSING.clear();
+        FAILING.clear();
         MOUNTED.clear();
         release = new CountDownLatch(1);
         releaser = null;
@@ -173,6 +190,9 @@ public final class FakeRemoteMounts implements RemoteMounts.Hosts {
                         .withArg("reason", "this machine's NFS Kerberos is not Hohenheim's: rpc.gssd runs with settings"
                             + " Hohenheim did not write; nothing was changed (take_over takes it over)"));
                 }
+                if (kerberos != null) {
+                    SERVER_KEYTABS.put(serverName, kerberos.keytab());
+                }
                 return kerberos != null && FOREIGN_KERBEROS.contains(serverName);
             }
 
@@ -195,6 +215,25 @@ public final class FakeRemoteMounts implements RemoteMounts.Hosts {
                 KEYTABS.put(serverName + " " + uid + " " + principal, keytab);
                 VALID_TICKET.add(principal);
                 return new Ticket(ends, null);
+            }
+
+            @Override
+            public ServerProgramInstall.@NonNull Done install(@NonNull List<String> commands) {
+                SEEN.add("programs " + serverName + " " + String.join(" ", commands));
+                List<ServerProgramInstall.Outcome> outcomes = new ArrayList<>();
+                for (String command : commands) {
+                    ServerProgram program = Objects.requireNonNull(ServerPrograms.byCommand(command), command);
+                    ServerProgramInstall.Said said = !MISSING.contains(serverName + " " + command)
+                        ? ServerProgramInstall.Said.PRESENT : FAILING.contains(command)
+                        ? ServerProgramInstall.Said.FAILED : ServerProgramInstall.Said.INSTALLED;
+                    if (said == ServerProgramInstall.Said.INSTALLED) {
+                        MISSING.remove(serverName + " " + command);
+                    }
+                    outcomes.add(new ServerProgramInstall.Outcome(program, said,
+                        said == ServerProgramInstall.Said.FAILED
+                            ? "E: Unable to locate package " + program.debianPackage() : ""));
+                }
+                return new ServerProgramInstall.Done(outcomes, null, false);
             }
 
             @Override

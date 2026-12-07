@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.ports.PortFrom;
 import be.elevenways.hohenheim.ports.PublishedPort;
+import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.docker.ContainerSettings;
 import be.elevenways.hohenheim.server.runtime.ExecSupport;
 import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
@@ -16,7 +17,10 @@ import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.security.SecureTokens;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -199,11 +203,75 @@ public final class KerberosKdc {
     /**
      * The keytab a keytab export kept in the KDC app's secret {@code secret}, for a server's Kerberos to take.
      *
-     * @return the keytab in base64, null when the app holds no such secret
+     * AIDEV-NOTE: only a KEPT secret under a name an export may write is a keytab; the realm's master password and
+     * stash are FILE-delivered secrets of the same app and must never come out this way.
+     *
+     * @return the keytab in base64, null when the app keeps no keytab under that name
      */
     public static @Nullable String keytabOf(int appId, @NonNull String secret) {
-        String kept = new InstanceVariables().heldValue(appId, secret);
+        if (!keytabSecretName(secret)) {
+            return null;
+        }
+        String kept = new InstanceVariables().keptValue(appId, secret);
         return kept == null || kept.isBlank() ? null : kept;
+    }
+
+    /** @return whether an export may keep a keytab under {@code secret}: a secret key the app's own three never are */
+    private static boolean keytabSecretName(@NonNull String secret) {
+        return SECRET_KEY.matcher(secret).matches() && !secret.equals(STASH_VARIABLE)
+            && !secret.equals(MASTER_PASSWORD_VARIABLE) && !secret.equals(REALM_VARIABLE);
+    }
+
+    /**
+     * The keytab a caller names where a KDC app keeps it, as {@code <app code>:<secret>}, for a server's Kerberos or a
+     * Kerberos folder of it: the bytes travel from the app's kept secret to the server's helper and are never answered,
+     * logged or named in a refusal.
+     *
+     * AIDEV-NOTE: who may administer the server is the caller's own gate (server_kerberos_set's operator gate, a
+     * folder's create under its server); this judges the app: a code the caller cannot read names no app, and one it
+     * reads but may not manage is refused, as an administrator alone keeps a keytab there (app_kerberos act=keytab).
+     *
+     * @param field     the argument it came in, which a refusal names
+     * @param reference {@code <app code>:<secret>}
+     * @param alsoGiven whether a keytab was given as text beside it, which is refused
+     * @return the keytab in base64
+     * @throws Violations naming the field: no such shape, both given, no app the caller reads, one it may not manage,
+     *                    one that runs no KDC, or no keytab kept under that secret
+     */
+    public static @NonNull String keytabFrom(@NonNull String field, @NonNull String reference, boolean alsoGiven,
+                                             @Nullable AccessContext caller) {
+        String given = reference.strip();
+        int colon = given.lastIndexOf(':');
+        String code = colon < 0 ? "" : given.substring(0, colon).strip();
+        String secret = colon < 0 ? "" : given.substring(colon + 1).strip();
+        if (code.isEmpty() || !SECRET_KEY.matcher(secret).matches()) {
+            throw Violations.ofField(field, reference, HohenheimMicrocopy.VIOLATIONS.of("keytab_from_shape"));
+        }
+        if (alsoGiven) {
+            throw Violations.ofField(field, reference, HohenheimMicrocopy.VIOLATIONS.of("keytab_from_beside_keytab"));
+        }
+        String key = caller == null ? null : RecordCodes.keyOfReadableCode(InstanceModel.MODEL_ID, code, caller);
+        Row app = key == null ? null : Models.get(InstanceModel.class).findById(Integer.valueOf(key));
+        if (caller == null || app == null) {
+            throw Violations.ofField(field, reference, HohenheimMicrocopy.VIOLATIONS.of("keytab_from_no_app")
+                .withArg("code", code));
+        }
+        int appId = app.get(InstanceModel.ID);
+        String name = InstanceModel.nameOf(app);
+        if (!HohenheimAccess.canManageInstance(caller, appId)) {
+            throw Violations.ofField(field, reference, HohenheimMicrocopy.VIOLATIONS.of("keytab_from_not_yours")
+                .withArg("app", name));
+        }
+        if (!isKdc(app)) {
+            throw Violations.ofField(field, reference, HohenheimMicrocopy.VIOLATIONS.of("kdc_not_a_kdc")
+                .withArg("name", name));
+        }
+        String keytab = keytabOf(appId, secret);
+        if (keytab == null) {
+            throw Violations.ofField(field, reference, HohenheimMicrocopy.VIOLATIONS.of("keytab_from_no_secret")
+                .withArg("app", name).withArg("secret", secret));
+        }
+        return keytab;
     }
 
     /**
@@ -375,8 +443,7 @@ public final class KerberosKdc {
         }
         String secret = input.secret() == null || input.secret().isBlank() ? secretFor(principal)
             : input.secret().strip();
-        if (!SECRET_KEY.matcher(secret).matches() || secret.equals(STASH_VARIABLE)
-                || secret.equals(MASTER_PASSWORD_VARIABLE) || secret.equals(REALM_VARIABLE)) {
+        if (!keytabSecretName(secret)) {
             throw Violations.ofField(KerberosKdcOperations.SECRET.getName(), input.secret(),
                 HohenheimMicrocopy.VIOLATIONS.of("kdc_keytab_secret_invalid"));
         }

@@ -377,8 +377,9 @@ with `--pool-drive` or `--pool-controller`, while one of the pool's tools is mis
 run, only by Install what is missing once a server's own screen was chosen to show a page or nothing; vpn never by
 the installer's run, only by the helper once a server was chosen to route its local network into the VPN (NetBird's
 own repository, its key trusted by fingerprint, the client at the version the helper pins); remote never by the
-installer's run, only by Install what is missing once a shared folder on another machine was made on the server
-(Debian's `nfs-common` brings `rpcbind`, which listens on port 111: keep it behind the firewall); with its storage
+installer's run, only by Install what is missing once a shared folder on another machine was made on the server, or
+by the helper before `server_kerberos_set` and a folder's mount on another machine run them (Debian's `nfs-common`
+brings `rpcbind`, which listens on port 111: keep it behind the firewall); with its storage
 never, as it comes with the ZFS pool made before the installer runs (a ZFS place without its tools is refused).
 
 ### A shared folder on another machine over NFS with Kerberos
@@ -390,6 +391,13 @@ call is refused naming what it found, unless it says `take_over: true`; that cho
 `/etc/hohenheim/kerberos/state`). Taking the settings away again (a blank realm) puts back what was changed:
 `idmapd.conf` as it was, Hohenheim's own `rpc.gssd` drop-ins gone, and `rpc.gssd` stopped only when Hohenheim started
 it, started again on the server's own settings when it ran before.
+
+The programs it runs (`kinit`, `klist`, `rpc.gssd`, `nfsidmap`, `mount.nfs`) are installed through the server's helper
+first where it lacks them, which the answer says; when one cannot be installed the call is refused in the install's
+words and nothing else is done. A folder's mount after its save installs the programs its kind runs the same way, an
+install refused being its mount's refusal. The host keytab may be named where Hohenheim's KDC app keeps it instead of
+given as text: `keytab_from: <app code>:<secret>` (`remote_keytab_from` for a folder), the secret an
+`app_kerberos act=keytab` kept, refused unless you may manage that app; the keytab never appears in an answer.
 
 A folder's ticket is kept in the server's `/tmp/krb5cc_<number>` of the folder's `remote_uid`, the number its apps
 write as (a privileged container's own numbers). When the server's passwd gives that number to a user who logs in

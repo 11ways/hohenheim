@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -21,7 +22,8 @@ import java.util.function.Predicate;
  * AIDEV-NOTE: the helper is sent program NAMES only, each a declared program of a step the installer installs; it
  * maps them to packages through the installer's own table written into it ({@code PROGRAM_PACKAGES}), so no package
  * name ever travels from here, and it refuses a name outside that table too. Hohenheim never installs by itself: only
- * an operator's Install what is missing calls this.
+ * an operator's act calls this, his Install what is missing, or work he started that runs the programs (a server's
+ * Kerberos set, a folder's mount on another machine, a route into the VPN).
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -126,6 +128,32 @@ public final class ServerProgramInstall {
         Done done = run(shell, commands);
         boolean installed = done.outcomes().stream().anyMatch(outcome -> outcome.said() != Said.FAILED);
         return installed ? new Done(done.outcomes(), done.refused(), askHeartbeat.test(server)) : done;
+    }
+
+    /**
+     * Judges an install run before work that runs its programs (a server's Kerberos, a folder's mount on another
+     * machine), asking the server's heartbeat for a fresh reading once it installed one.
+     *
+     * AIDEV-NOTE: the work asks the helper for ALL its programs every time, a present one answered without an install,
+     * because a fresh server's stored check may not be read yet: the realm that makes the page ask for them is stored
+     * only after the work succeeded (2026-12-07, a fresh Debian 13 install refusing "kinit is missing").
+     *
+     * @param askHeartbeat asks the heartbeat of a server to run now; whether a run of it is under way
+     * @return the words of the programs installed now; null when every one was there already
+     * @throws Violations {@code host_programs_not_installed} in the run's own words, per program, when the helper
+     *                    refused or one could not be installed
+     */
+    public static @Nullable Microcopy before(@NonNull Row server, @NonNull Done done,
+                                             @NonNull Predicate<Row> askHeartbeat) {
+        List<Outcome> installed = done.outcomes().stream().filter(outcome -> outcome.said() == Said.INSTALLED)
+            .toList();
+        boolean readingAgain = !installed.isEmpty() && askHeartbeat.test(server);
+        String name = ServerPrograms.nameOf(server);
+        if (!done.complete()) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("host_programs_not_installed")
+                .withArg("said", words(new Done(done.outcomes(), done.refused(), readingAgain), name)));
+        }
+        return installed.isEmpty() ? null : words(new Done(installed, null, readingAgain), name);
     }
 
     /**

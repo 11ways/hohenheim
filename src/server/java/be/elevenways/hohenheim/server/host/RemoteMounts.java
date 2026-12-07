@@ -179,6 +179,14 @@ public interface RemoteMounts {
     @NonNull Ticket ticket(@NonNull String name, int uid, @NonNull String principal, @NonNull String keytab,
                            boolean hostUser);
 
+    /**
+     * Installs those of the programs its mounts and Kerberos run that the server lacks, through its helper's
+     * programs-install arm ({@link ServerProgramInstall#run}); one there is left as it is.
+     *
+     * @param commands the programs' commands, each a declared program of a step the installer installs
+     */
+    ServerProgramInstall.@NonNull Done install(@NonNull List<String> commands);
+
     /** Who answers for one server's remote mounts; a test installs a fake one. */
     @FunctionalInterface
     interface Hosts {
@@ -293,6 +301,11 @@ public interface RemoteMounts {
                 throw refused(name, "");
             }
             return new Ticket(ends, renewal);
+        }
+
+        @Override
+        public ServerProgramInstall.@NonNull Done install(@NonNull List<String> commands) {
+            return ServerProgramInstall.run(this.shell, commands);
         }
 
         private @NonNull String call(@NonNull String name, @NonNull String verb, @NonNull List<String> arguments) {

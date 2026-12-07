@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.files.FileRoot;
 import be.elevenways.hohenheim.server.files.InstanceFiles;
 import be.elevenways.hohenheim.server.host.HostKeys;
 import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.instance.AppReach;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
@@ -22,7 +23,9 @@ import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceTemplates;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.instance.KerberosKdc;
+import be.elevenways.hohenheim.server.instance.RemoteFolders;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.host.LiveIncusHost;
@@ -35,6 +38,7 @@ import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.test.support.ServedApp;
+import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
@@ -61,10 +65,13 @@ import static org.assertj.core.api.Assertions.catchThrowableOfType;
  * the local network until its reach names it, a database dumped from a throwaway KDC loaded with that KDC's stash file
  * (a wrong stash and a foreign database without one refused with the former database kept), a user's kinit from
  * another guest, a host keytab kept as a secret that never reaches the app with its keys unchanged and a kinit -k with
- * it, the database dumped by a stop and the newest three replaced databases kept.
+ * it, that keytab taken by its name for a fresh server's Kerberos, whose missing programs are installed first, the
+ * database dumped by a stop and the newest three replaced databases kept.
  *
  * AIDEV-NOTE: the throwaway KDCs and the client are plain containers of the same image on the host's own daemon,
  * named kdc1-*; the client sits on Docker's default bridge, off the server's local network, which the reach step uses.
+ * The fresh server is the Debian 13 VM krb2-fresh (768 MiB), launched at the class's start so it boots meanwhile,
+ * reached by incus exec as root with the installer's helper of this tree, and deleted after.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -87,6 +94,10 @@ class KerberosKdcLiveTest {
     private static final String PROGRAM = KerberosKdc.PROGRAM;
     private static final String NFS = "nfs/client.kdc1.test";
 
+    /** A fresh Debian 13 server of this wave's own: a VM without krb5-user or nfs-common, reached by incus exec. */
+    private static final String FRESH = "krb2-fresh";
+    private static final String FRESH_SERVER = "kdc1-live-krb2-fresh";
+
     /** The btrfs filesystem the throwaway volume root is carved out of. */
     private static final String POOL = System.getProperty(
         "hohenheim.live.btrfs.path", "/var/lib/incus/storage-pools/default");
@@ -97,10 +108,15 @@ class KerberosKdcLiveTest {
     private static String savedVolumeRoot;
     private static String volumeRoot;
     private static Integer appId;
+    private static HostShell.Shells shellsBefore;
+    private static Integer freshId;
 
     @BeforeAll
     static void setUp() {
         remote = LiveIncusHost.requireSshLane();
+        // Launched first, so it boots while the app is made; given its helper and its shell at step 7b.
+        host("incus delete -f " + FRESH + " >/dev/null 2>&1; incus launch images:debian/13 " + FRESH
+            + " --vm -c limits.memory=768MiB -c limits.cpu=1 >/dev/null && echo launched");
         datasource = APP.database();
         savedNftables = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.NFTABLES_ENABLED);
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NFTABLES_ENABLED, true);
@@ -128,9 +144,21 @@ class KerberosKdcLiveTest {
                 }
             });
         }
+        if (datasource != null && freshId != null) {
+            Db.run(datasource, () -> HostFixtures.remove(freshId));
+        }
+        if (shellsBefore != null) {
+            HostShell.SHELLS.restoreInstalled(shellsBefore);
+        }
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NFTABLES_ENABLED, savedNftables);
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, savedVolumeRoot);
         if (remote != null) {
+            try {
+                System.out.println("=== cleanup: " + remote.hostCommand(120, "incus delete -f " + FRESH
+                    + " >/dev/null 2>&1; echo the fresh server gone"));
+            } catch (IOException failed) {
+                System.out.println("=== cleanup: the fresh server -> " + failed.getMessage());
+            }
             try {
                 String base = volumeRoot.substring(volumeRoot.lastIndexOf('/') + 1);
                 System.out.println("=== cleanup: " + remote.hostCommand(120, "docker rm -f " + SOURCE + " " + CLIENT
@@ -278,6 +306,33 @@ class KerberosKdcLiveTest {
             assertThat(keyed).as("step 7: kinit -k with the kept keytab")
                 .contains("Default principal: " + NFS + "@" + REALM);
 
+            // 7b. A fresh Debian 13 server, a VM without krb5-user or nfs-common, is given its NFS Kerberos with the
+            //     host keytab this app keeps, named by the app's code and the secret: the programs it runs are
+            //     installed through its own helper first, and said, then its Kerberos is set there; with the keytab and
+            //     the krb5.conf its helper wrote, it gets the host principal's ticket from this app.
+            Row fresh = freshServer();
+            assertThat(onFresh("for p in kinit klist rpc.gssd nfsidmap mount.nfs; do command -v $p; done; true"))
+                .as("step 7b: none of its programs there yet").isEmpty();
+            reachAlso(incusBlock());
+            String named = McpCalls.code(InstanceModel.MODEL_ID, appId, TenantConduits.operator()) + ":"
+                + kept.secret();
+            String fromApp = KerberosKdc.keytabFrom("keytab_from", named, false, TenantConduits.operator());
+            assertThat(fromApp).as("step 7b: the app's keytab, by its name").isEqualTo(keytab);
+            String said = TenantConduits.operator().text(RemoteFolders.setKerberos(fresh, REALM, "kdc1.test", address,
+                fromApp, false));
+            System.out.println("=== step 7b: " + said);
+            assertThat(said).as("step 7b: THE ASSERTION, its programs installed first and said, then set")
+                .contains("kinit is installed on " + FRESH_SERVER).contains("rpc.gssd is installed on " + FRESH_SERVER)
+                .contains("signs in to " + REALM).doesNotContain(fromApp);
+            assertThat(onFresh("for p in kinit klist rpc.gssd nfsidmap mount.nfs; do command -v $p >/dev/null"
+                    + " && echo $p; done; systemctl is-active rpc-gssd"))
+                .as("step 7b: its programs there, rpc.gssd running").isEqualTo("kinit\nklist\nrpc.gssd\nnfsidmap\nmount.nfs"
+                    + "\nactive");
+            Poll.until("step 7b: the host principal's ticket on the fresh server", Duration.ofSeconds(60),
+                Duration.ofSeconds(3), () -> onFresh("export KRB5_CONFIG=/etc/hohenheim/kerberos/krb5.conf; kinit -k"
+                    + " -t /etc/hohenheim/kerberos/krb5.keytab -c /tmp/krb2.cc " + NFS + "@" + REALM
+                    + " 2>&1 && klist -c /tmp/krb2.cc").contains("Default principal: " + NFS + "@" + REALM));
+
             // 8. A stop dumps the database into the data folder, which a backup carries; the app comes back on its
             //    kept stash with no key in its environment, and a later load keeps the newest three dumps of the
             //    databases loads replaced.
@@ -403,6 +458,75 @@ class KerberosKdcLiveTest {
         row.set(InstanceModel.SETTINGS, after);
         Models.get(InstanceModel.class).save(row);
         new InstanceService().applyReach(appId);
+    }
+
+    /**
+     * @return the fresh server's row once its VM answers: its shell is incus exec into the VM as root, its helper the
+     *         installer's text of this tree, written as the installer writes it
+     */
+    private static Row freshServer() {
+        Poll.until("the fresh server answers", Duration.ofSeconds(120), Duration.ofSeconds(2), () -> {
+            try {
+                return remote.hostCommandGiving("", 20, "incus", "exec", FRESH, "--", "true").ok();
+            } catch (IOException notYet) {
+                return false;
+            }
+        });
+        HostShell.Result written;
+        try {
+            written = remote.hostCommandGiving(HostFixtures.helperFor("/srv/krb2"), 60, "incus", "exec", FRESH, "--",
+                "sh", "-c", HostShell.quote("install -d -m 0755 /usr/local/libexec/hohenheim && cat > "
+                    + PrivilegedHelper.PATH + " && chmod 0755 " + PrivilegedHelper.PATH));
+        } catch (IOException failed) {
+            throw new IllegalStateException(failed);
+        }
+        assertThat(written.ok()).as("the fresh server's helper written: " + written.text()).isTrue();
+        freshId = HostFixtures.admittedDockerHost(FRESH_SERVER, 768);
+        shellsBefore = HostShell.SHELLS.installed();
+        HostShell.Shells real = HostShell.SHELLS.require();
+        HostShell vm = new HostShell() {
+            @Override
+            public @NonNull Result run(@NonNull String script, long timeoutSeconds) {
+                return this.runGiving(script, "", timeoutSeconds);
+            }
+
+            @Override
+            public @NonNull Result runGiving(@NonNull String script, @NonNull String input, long timeoutSeconds) {
+                try {
+                    return remote.hostCommandGiving(input, timeoutSeconds, "incus", "exec", FRESH, "--", "sh", "-c",
+                        HostShell.quote(script));
+                } catch (IOException failed) {
+                    return new Result(1, String.valueOf(failed.getMessage()));
+                }
+            }
+        };
+        HostShell.SHELLS.install(server -> server != null && Objects.equals(server.get(HostModel.ID), freshId) ? vm
+            : real.of(server));
+        return Models.get(HostModel.class).findById(freshId);
+    }
+
+    /** @return what a command printed as root on the fresh server, its errors beside it */
+    private static String onFresh(String command) {
+        try {
+            return remote.hostCommandGiving("", 120, "incus", "exec", FRESH, "--", "bash", "-c",
+                HostShell.quote(command)).text().trim();
+        } catch (IOException failed) {
+            throw new IllegalStateException(failed);
+        }
+    }
+
+    /** @return the block of Daystrom's Incus bridge, which the fresh server's address is in */
+    private static String incusBlock() {
+        String[] address = host("incus network get incusbr0 ipv4.address").split("/");
+        int prefix = Integer.parseInt(address[1]);
+        long bits = 0;
+        for (String octet : address[0].split("\\.")) {
+            bits = (bits << 8) | Integer.parseInt(octet);
+        }
+        long mask = prefix == 0 ? 0 : (0xFFFFFFFFL << (32 - prefix)) & 0xFFFFFFFFL;
+        long network = bits & mask;
+        return (network >> 24) + "." + ((network >> 16) & 255) + "." + ((network >> 8) & 255) + "." + (network & 255)
+            + "/" + prefix;
     }
 
     private static Row row() {

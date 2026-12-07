@@ -22,6 +22,7 @@ import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
+import be.elevenways.hohenheim.server.instance.RemoteFolders;
 import be.elevenways.hohenheim.server.vpn.VpnLanRoute;
 import be.elevenways.hohenheim.shared.RemoteFolderKind;
 import be.elevenways.hohenheim.shared.RemoteFolderKinds;
@@ -214,31 +215,25 @@ public final class ProgramUses {
     public static final ProgramUse REMOTE_FOLDERS = register(new Use("remote_folders", ProgramUses::remotePrograms,
         ProgramUses::remoteProgramsOn));
 
-    /** @return the program every kind of a folder on another machine is mounted with */
+    /** @return the program every kind of a folder on another machine is mounted with, and a server's NFS Kerberos */
     private static @NonNull List<ServerProgram> remotePrograms() {
-        List<ServerProgram> programs = new ArrayList<>();
+        Set<ServerProgram> programs = new LinkedHashSet<>();
         for (RemoteFolderKind kind : RemoteFolderKinds.all()) {
             programs.add(Objects.requireNonNull(ServerPrograms.byCommand(kind.mountProgram()), kind.mountProgram()));
         }
-        programs.addAll(List.of(ServerPrograms.KINIT, ServerPrograms.KLIST, ServerPrograms.NFSIDMAP,
-            ServerPrograms.RPC_GSSD));
-        return programs;
+        programs.addAll(ServerPrograms.NFS_KERBEROS);
+        return new ArrayList<>(programs);
     }
 
-    /** @return the programs the kinds of the server's folders on other machines are mounted with */
+    /** @return the programs the server's folders on other machines are mounted with, and its NFS Kerberos once set */
     private static @NonNull List<ServerProgram> remoteProgramsOn(@NonNull Row server) {
         Set<ServerProgram> programs = new LinkedHashSet<>();
         for (Row folder : Models.get(SharedFolderModel.class).find().where(SharedFolderModel.SERVER_ID.eq(
                 server.get(HostModel.ID))).and(SharedFolderModel.REMOTE_KIND.isNotNull()).all()) {
-            RemoteFolderKind kind = RemoteFolderKinds.forToken(folder.get(SharedFolderModel.REMOTE_KIND));
-            ServerProgram program = kind == null ? null : ServerPrograms.byCommand(kind.mountProgram());
-            if (program != null) {
-                programs.add(program);
-            }
+            programs.addAll(RemoteFolders.programsOf(folder));
         }
         if (server.get(HostModel.KERBEROS_REALM) != null) {
-            programs.addAll(List.of(ServerPrograms.MOUNT_NFS, ServerPrograms.KINIT, ServerPrograms.KLIST,
-                ServerPrograms.NFSIDMAP, ServerPrograms.RPC_GSSD));
+            programs.addAll(ServerPrograms.NFS_KERBEROS);
         }
         return new ArrayList<>(programs);
     }

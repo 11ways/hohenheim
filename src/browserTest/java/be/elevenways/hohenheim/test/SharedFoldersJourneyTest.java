@@ -669,14 +669,36 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 "step 5b: THE ASSERTION, another's Kerberos is not taken over silently", "is not Hohenheim's");
             assertThat((Object) Objects.requireNonNull(Models.get(HostModel.class).findById(incusId))
                 .get(HostModel.KERBEROS_REALM)).as("step 5b: nothing stored").isNull();
+            // 5b'. A server lacking the programs its Kerberos runs gets them first, asked once per set through the one
+            //      install path a folder's mount takes too: one that cannot be installed refuses the set in the
+            //      install's words before the helper is asked to set anything; the next set installs the rest and
+            //      says so.
             kerberosSettings.put("take_over", true);
+            for (String program : List.of("kinit", "klist", "rpc.gssd")) {
+                FakeRemoteMounts.MISSING.add(incusName + " " + program);
+            }
+            FakeRemoteMounts.FAILING.add("klist");
+            String programsLine = "programs " + incusName + " mount.nfs kinit klist nfsidmap rpc.gssd";
+            int beforeFailed = FakeRemoteMounts.SEEN.size();
+            assertRefused(admin.call("server_kerberos_set", kerberosSettings),
+                "step 5b: THE ASSERTION, an install that fails refuses the set in its words",
+                "klist could not be installed on " + incusName + " (package krb5-user): E: Unable to locate package");
+            assertThat(List.copyOf(FakeRemoteMounts.SEEN.subList(beforeFailed, FakeRemoteMounts.SEEN.size())))
+                .as("step 5b: the programs asked once, the helper's Kerberos never").containsExactly(programsLine);
+            assertThat((Object) Objects.requireNonNull(Models.get(HostModel.class).findById(incusId))
+                .get(HostModel.KERBEROS_REALM)).as("step 5b: nothing stored after a failed install").isNull();
+            FakeRemoteMounts.FAILING.clear();
+            int beforeSet = FakeRemoteMounts.SEEN.size();
             McpHttpSession.Answer kerberos = admin.call("server_kerberos_set", kerberosSettings);
             assertThat(kerberos.error()).as("step 5b: " + kerberos.text()).isFalse();
             assertThat(kerberos.text()).as("step 5b: taken over, in words, no keytab in the answer")
                 .contains("took over").doesNotContain("aG9zdC1rZXl0YWI=");
-            assertThat(FakeRemoteMounts.SEEN).as("step 5b: given to the server, taking over")
-                .contains("kerberos " + incusName + " KUMULUS.TEST kumulus.test kdc1.kumulus.test,kdc2.kumulus.test:88"
-                    + " take-over");
+            assertThat(kerberos.text()).as("step 5b: what was installed first is said")
+                .contains("klist is installed on " + incusName + " now (package krb5-user)");
+            assertThat(List.copyOf(FakeRemoteMounts.SEEN.subList(beforeSet, FakeRemoteMounts.SEEN.size())))
+                .as("step 5b: the programs once, then given to the server, taking over")
+                .containsExactly(programsLine, "kerberos " + incusName + " KUMULUS.TEST kumulus.test"
+                    + " kdc1.kumulus.test,kdc2.kumulus.test:88 take-over");
             assertThat((Object) Objects.requireNonNull(Models.get(HostModel.class).findById(incusId))
                 .get(HostModel.KERBEROS_TAKEN_OVER)).as("step 5b: recorded on the server").isEqualTo(true);
             assertThat(admin.call("read", Map.of("codes", List.of(incusCode))).text())
@@ -716,6 +738,8 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             assertThat(seen).as("step 5b: its ticket fetched, then mounted by name at its address")
                 .contains(ticketLine, mountLine);
             assertThat(seen.indexOf(ticketLine)).as("step 5b: the ticket first").isLessThan(seen.indexOf(mountLine));
+            assertThat(seen.lastIndexOf(programsLine)).as("step 5b: its mount's programs asked first, the same path")
+                .isGreaterThan(seen.indexOf(programsLine)).isLessThan(seen.indexOf(ticketLine));
             assertThat(FakeRemoteMounts.KEYTABS).as("step 5b: its keytab on stdin alone")
                 .containsEntry(incusName + " 1000 archive@KUMULUS.TEST", "a2V5dGFiLW9mLWFyY2hpdmU=");
             Map<String, Object> second = new LinkedHashMap<>(krb);

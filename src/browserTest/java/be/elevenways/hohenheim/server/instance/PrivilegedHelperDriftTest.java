@@ -138,9 +138,10 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.needed()).as("step 9: a server without a pool is not asked for it")
             .isLessThan(PrivilegedHelper.poolNeeded());
 
-        // 10. (C3) The programs-install arm is asked only by an operator's Install what is missing: optional, so no
-        //     server is told to bring its helper level for it, and every name it takes is checked against the table
-        //     the installer writes into it before anything is installed.
+        // 10. (C3) The programs-install arm is asked only by an operator's act (Install what is missing, a server's
+        //     Kerberos set, a folder's mount on another machine): optional, so no server is told to bring its helper
+        //     level for it, and every name it takes is checked against the table the installer writes into it before
+        //     anything is installed.
         assertThat(PrivilegedHelper.Verb.PROGRAMS_INSTALL.optional()).as("step 10: the install arm is optional")
             .isTrue();
         assertThat(PrivilegedHelper.needed()).as("step 10: no server is asked for the helper that installs")

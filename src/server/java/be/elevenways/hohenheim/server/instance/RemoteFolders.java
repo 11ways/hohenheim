@@ -11,8 +11,12 @@ import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.host.HostAlerts;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.RemoteMounts;
+import be.elevenways.hohenheim.server.host.ServerProgram;
+import be.elevenways.hohenheim.server.host.ServerProgramInstall;
+import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
+import be.elevenways.hohenheim.server.task.ServerHeartbeats;
 import be.elevenways.hohenheim.shared.RemoteFolderKind;
 import be.elevenways.hohenheim.shared.RemoteFolderKinds;
 import be.elevenways.protoblast.common.Blast;
@@ -32,6 +36,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -189,6 +194,39 @@ public final class RemoteFolders {
     public static boolean usesKerberos(@NonNull Row folder) {
         String security = securityOf(folder);
         return security != null && !security.equals("sys");
+    }
+
+    /**
+     * @return the programs the folder's mount runs on its server: its kind's mount program and, for one that signs in
+     *         with Kerberos, the server's NFS Kerberos
+     */
+    public static @NonNull List<ServerProgram> programsOf(@NonNull Row folder) {
+        Set<ServerProgram> programs = new LinkedHashSet<>();
+        RemoteFolderKind kind = kindOf(folder);
+        ServerProgram mount = kind == null ? null : ServerPrograms.byCommand(kind.mountProgram());
+        if (mount != null) {
+            programs.add(mount);
+        }
+        if (usesKerberos(folder)) {
+            programs.addAll(ServerPrograms.NFS_KERBEROS);
+        }
+        return List.copyOf(programs);
+    }
+
+    /**
+     * Installs those of the programs that the server lacks through its helper, before the work that runs them: a
+     * Kerberos set, a folder's mount after its save. THE one path both take.
+     *
+     * @return the words of what was installed; null when every one was there
+     * @throws Violations {@code host_programs_not_installed} in the install's own words; nothing else was done
+     */
+    static @Nullable Microcopy installFirst(@NonNull Row server, @NonNull List<ServerProgram> programs) {
+        List<String> commands = new ArrayList<>();
+        for (ServerProgram program : programs) {
+            commands.add(program.command());
+        }
+        return ServerProgramInstall.before(server, RemoteMounts.forHost(server).install(commands),
+            ServerHeartbeats::askNow);
     }
 
     /**
@@ -439,7 +477,10 @@ public final class RemoteFolders {
         });
     }
 
-    /** Mounts the folder now and stores what came of it. */
+    /**
+     * Mounts the folder now, the programs its mount runs installed first where the server lacks them, and stores what
+     * came of it: an install refused is the mount's refusal, in its words.
+     */
     private static void mountNow(int folderId) {
         Row folder = Models.get(SharedFolderModel.class).find().noCache().where(SharedFolderModel.ID.eq(folderId))
             .first();
@@ -448,6 +489,10 @@ public final class RemoteFolders {
             return;
         }
         try {
+            if (installFirst(server, programsOf(folder)) != null) {
+                Blast.log("SHARED FOLDER: the programs the mount of folder", folderId, "runs were installed on",
+                    server.get(HostModel.NAME), "first");
+            }
             store(folderId, mount(folder, server), null, null);
         } catch (RuntimeException refused) {
             store(folderId, null, HohenheimViolations.reasonOf(refused), null);
@@ -485,13 +530,14 @@ public final class RemoteFolders {
     // -- a server's Kerberos ---------------------------------------------------------------------
 
     /**
-     * Gives a server its Kerberos for NFS folders, or takes it away with a blank realm: written on the server by its
-     * helper first, then stored, so a refusal there stores nothing. A blank keytab keeps the one stored; taking it away
+     * Gives a server its Kerberos for NFS folders, or takes it away with a blank realm: the programs it runs installed
+     * first where the server lacks them, then written on the server by its helper, then stored, so a refusal there
+     * stores nothing. A blank keytab keeps the one stored; taking it away
      * is refused while a Kerberos folder of the server remains. Settings on the server that Hohenheim did not write are
      * refused in the helper's words unless {@code takeOver}; a take-over stays recorded on the server's row.
      *
-     * @return the words of what was done
-     * @throws Violations naming the field, or in the helper's words
+     * @return the words of what was done, what was installed first included
+     * @throws Violations naming the field, or in the helper's or the install's words
      */
     public static @NonNull Microcopy setKerberos(@NonNull Row server, @Nullable String realm, @Nullable String domain,
                                                  @Nullable String kdcs, @Nullable String keytab, boolean takeOver) {
@@ -530,13 +576,17 @@ public final class RemoteFolders {
         if (!missing.isEmpty()) {
             throw missing;
         }
+        // The programs it runs come first: a fresh server lacks them until the realm this stores asks for them.
+        Microcopy installed = installFirst(server, ServerPrograms.NFS_KERBEROS);
         RemoteMounts.Kerberos kerberos = new RemoteMounts.Kerberos(realm.trim(), Objects.requireNonNull(domain).trim(),
             Objects.requireNonNull(kdcs).replaceAll("\\s+", ""), Objects.requireNonNull(given));
         boolean takenOver = RemoteMounts.forHost(server).kerberos(kerberos,
             takeOver || Boolean.TRUE.equals(server.get(HostModel.KERBEROS_TAKEN_OVER)));
         storeKerberos(serverId, kerberos, takenOver);
-        return HohenheimMicrocopy.SERVER.of(takenOver ? "kerberos_taken_over" : "kerberos_set")
+        Microcopy set = HohenheimMicrocopy.SERVER.of(takenOver ? "kerberos_taken_over" : "kerberos_set")
             .withArg("server", serverName).withArg("realm", kerberos.realm()).withArg("domain", kerberos.domain());
+        return installed == null ? set : HohenheimMicrocopy.SERVER.of("kerberos_installed_first")
+            .withArg("installed", installed).withArg("then", set);
     }
 
     /** Stores a server's Kerberos through its row's save, so its keytab is encrypted as every secret is. */
