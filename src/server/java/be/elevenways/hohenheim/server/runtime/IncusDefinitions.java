@@ -545,4 +545,18 @@ public final class IncusDefinitions {
     static @NonNull String foreignOwner(OwnerLabels.@Nullable Owner actual) {
         return OwnerLabels.heldBy(actual);
     }
+
+    /**
+     * The uid an instance's workload runs as in the guest's own namespace: the run user its image's init drops to
+     * ({@link IncusInstanceRuntime#RUN_UID_VARIABLE}, which a workspace declares), else root, as a system container's
+     * init runs.
+     */
+    static int runUidOf(@NonNull Map<String, Object> object) {
+        if (object.get("config") instanceof Map<?, ?> config
+                && config.get("environment." + IncusInstanceRuntime.RUN_UID_VARIABLE) instanceof String uid
+                && !uid.isEmpty() && uid.chars().allMatch(Character::isDigit)) {
+            return Integer.parseInt(uid);
+        }
+        return 0;
+    }
 }

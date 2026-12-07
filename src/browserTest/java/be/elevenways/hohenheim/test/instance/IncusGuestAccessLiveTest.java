@@ -1,16 +1,24 @@
 package be.elevenways.hohenheim.test.instance;
 
+import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.instance.VariableDelivery;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.files.FileRoot;
 import be.elevenways.hohenheim.server.files.InstanceFiles;
+import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.instance.InstanceExec;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceShell;
+import be.elevenways.hohenheim.server.instance.InstanceVariables;
+import be.elevenways.hohenheim.server.instance.WorkspaceKind;
+import be.elevenways.hohenheim.server.instance.WorkspaceUids;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.ExecSupport;
@@ -21,8 +29,12 @@ import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.host.LiveBtrfsRoot;
 import be.elevenways.hohenheim.test.host.LiveIncusHost;
+import be.elevenways.hohenheim.test.live.LiveLane;
 import be.elevenways.protoblast.testsupport.time.Poll;
+import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
@@ -52,7 +64,8 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 /**
  * A terminal and the files of an Incus guest against the REAL daemon: a system container deployed through the product
  * is shelled into, browsed and changed through the same services the panel, the MCP tools and SFTP use, running and
- * stopped, and a virtual machine whose agent does not answer is refused in the one wording every lane shares.
+ * stopped, a workspace's secret delivered as a file is its own user's, and a virtual machine whose agent does not
+ * answer is refused in the one wording every lane shares.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -67,6 +80,9 @@ class IncusGuestAccessLiveTest {
     private static final String HOST = "live-incus-guest-access";
 
     private static final String IMAGE = "alpine/3.22";
+
+    /** The Incus image every Hohenheim server converts its debian-13 runtime image into. */
+    private static final String HOST_WORKSPACE_IMAGE = "hohenheim/debian-13";
 
     private static final Duration WAIT = Duration.ofSeconds(20);
     private static final Duration INTERVAL = Duration.ofMillis(100);
@@ -241,6 +257,66 @@ class IncusGuestAccessLiveTest {
         });
     }
 
+    /**
+     * A workspace given a secret delivered as a file: staged before its first start, the file is the user its init
+     * drops to, 0400, and that user reads it through the product's exec lane.
+     *
+     * AIDEV-NOTE: the workspace runs from the host's own hohenheim/debian-13 Incus image (the deployed Hohenheim's), so
+     * nothing is built; the journey refuses as a need when the host holds none, and never deletes that image.
+     */
+    @Test
+    void aWorkspacesFileSecretIsItsOwnUsersToRead() {
+        LiveBtrfsRoot volumes = LiveBtrfsRoot.carve(remote.shell(), remote.trustTarget());
+        String savedRoot = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Storage.VOLUME_ROOT);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, volumes.root());
+        Integer[] made = {null};
+        try {
+            Db.run(datasource, () -> {
+                VolumeBackends.Detection detection = VolumeBackends.runAndStore(HOST);
+                LiveLane.require(LiveLane.Need.INCUS_HOST, detection.backend() == HostFixtures.btrfs(),
+                    "the live volume root on " + HOST + " is not on btrfs: " + detection.detail());
+                LiveLane.require(LiveLane.Need.INCUS_HOST, remote.shell().run("incus image info "
+                    + HostShell.quote(HOST_WORKSPACE_IMAGE) + " >/dev/null").ok(),
+                    "the host holds no " + HOST_WORKSPACE_IMAGE + " Incus image to run a workspace from");
+                Map<String, Object> settings = new LinkedHashMap<>();
+                settings.put("memory_limit_mb", 256);
+                settings.put("home_quota_mb", 64);
+                int id = workspaceRecord(settings);
+                made[0] = id;
+                String secret = "ws-file-secret-" + UUID.randomUUID();
+                new InstanceVariables().setSecret(id, "WS_TOKEN", secret, VariableDelivery.FILE);
+
+                // 1. Deployed: the secret staged into the created guest before it started.
+                new InstanceService().deploy(id);
+
+                // 2. Inside, through the product's exec lane, which runs as the workspace's own user: that user, the
+                //    file its own at 0400, and its content read by it.
+                int uid = WorkspaceUids.forInstance(id);
+                String file = VariableDelivery.filePath("WS_TOKEN");
+                InstanceExec.Run seen = new InstanceExec().run(id,
+                    "/bin/sh -c 'id -u; stat -c \"%u %g %a\" " + file + "; cat " + file + "'");
+                System.out.println("=== workspace file secret: exit " + seen.exitCode() + ", "
+                    + seen.output().strip().split("\n").length + " lines");
+                assertThat(List.of(seen.output().strip().split("\n")))
+                    .as("step 2: THE ASSERTION, the workspace's user owns its file secret at 0400 and reads it (root's"
+                        + " 0400 before 2026-12-07, which that user could not read)")
+                    .containsExactly(String.valueOf(uid), uid + " " + uid + " 400", secret);
+            });
+        } finally {
+            Db.run(datasource, () -> {
+                if (made[0] != null) {
+                    try {
+                        new InstanceService().destroyWithData(made[0]);
+                    } catch (RuntimeException alreadyGone) {
+                        System.out.println("=== cleanup: workspace " + made[0] + " -> " + alreadyGone.getMessage());
+                    }
+                }
+            });
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, savedRoot);
+            volumes.close();
+        }
+    }
+
     // -- plumbing -------------------------------------------------------------
 
     private static int instanceRecord(String name, Map<String, Object> settings) {
@@ -250,6 +326,29 @@ class IncusGuestAccessLiveTest {
         row.set(InstanceModel.KIND, "hohenheim:system_container");
         row.set(InstanceModel.SETTINGS, settings);
         row.set(InstanceModel.HOST_ID, host.get(HostModel.ID));
+        Models.get(InstanceModel.class).save(row);
+        return row.get(InstanceModel.ID);
+    }
+
+    /** A workspace record on the host, running from {@link #HOST_WORKSPACE_IMAGE}. */
+    private static int workspaceRecord(Map<String, Object> settings) {
+        RuntimeImageModel images = Models.get(RuntimeImageModel.class);
+        Row image = images.find().where(RuntimeImageModel.NAME.eq("live-host-debian-13")).first();
+        if (image == null) {
+            image = images.createEmptyRow();
+            image.set(RuntimeImageModel.NAME, "live-host-debian-13");
+            image.set(RuntimeImageModel.DOCKER_IMAGE, "hohenheim/debian-13:1");
+            image.set(RuntimeImageModel.INCUS_IMAGE, HOST_WORKSPACE_IMAGE);
+            image.set(RuntimeImageModel.BUILD_CONTEXT, "images/debian-13");
+            image.set(RuntimeImageModel.ENABLED, true);
+            images.save(image);
+        }
+        Row row = Models.get(InstanceModel.class).createEmptyRow();
+        row.set(InstanceModel.NAME, "guest-access-workspace");
+        row.set(InstanceModel.KIND, WorkspaceKind.ID.toString());
+        row.set(InstanceModel.SETTINGS, settings);
+        row.set(InstanceModel.HOST_ID, Models.get(HostModel.class).findByName(HOST).get(HostModel.ID));
+        row.set(InstanceModel.RUNTIME_IMAGE_ID, image.get(RuntimeImageModel.ID));
         Models.get(InstanceModel.class).save(row);
         return row.get(InstanceModel.ID);
     }

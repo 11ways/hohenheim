@@ -683,6 +683,9 @@ public final class IncusInstanceRuntime
     /** PID 1 of a workspace container; shipped by every runtime image (images/README.md). */
     public static final String WORKSPACE_INIT = "/sbin/hohenheim-init";
 
+    /** The variable a workspace's init reads the uid it drops to from (images/hohenheim-init). */
+    public static final String RUN_UID_VARIABLE = "HOHENHEIM_RUN_UID";
+
     /**
      * Rewrite the managed config of an existing OWNED instance and its Hohenheim folders' devices; the rootfs is
      * untouched.

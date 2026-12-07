@@ -325,22 +325,27 @@ final class IncusFileLane {
 
     /**
      * Writes every staged file in one session, each missing folder on its way made first, owned as the folder it goes
-     * into, as the Docker lane stages them.
+     * into, as the Docker lane stages them; a file for the workload is the workload's user's.
      *
-     * AIDEV-TODO: a file for the workload (StagedFile.forWorkload, a delivered secret) lands as its folder's too: root's
-     * under /run, which a system container's init runs as, but which a workspace's own user (its runUser) cannot read
-     * at 0400. The Docker lane gives it to the user the container runs as (found 2026-12-07).
+     * AIDEV-NOTE: a file for the workload (StagedFile.forWorkload, a delivered secret) is owned by the uid the guest's
+     * workload runs as, read from the instance's own definition (IncusDefinitions.runUidOf): a workspace's run user,
+     * which its init drops to, else root, which a system container's init runs as. Owned as its folder it was root's
+     * 0400 under /run, which a workspace's own user could not read (found 2026-12-07); the uid is the guest
+     * namespace's, the one the daemon's sftp writes in.
      */
     void stage(@NonNull String handle, @NonNull List<FileStagingSupport.StagedFile> staged,
                @NonNull Map<String, String> ownerLabels) throws IOException {
-        this.requireOurs(handle, ownerLabels, "stage config files into");
+        Map<String, Object> instance = this.incus.instance(handle);
+        OwnerLabels.requireOwned(IncusDefinitions.ownerOf(instance), ownerLabels, handle, "stage config files into");
+        int runUid = IncusDefinitions.runUidOf(instance);
         this.session(handle, sftp -> {
             for (FileStagingSupport.StagedFile file : staged) {
                 String parent = PosixPaths.parentOf(file.containerPath());
                 makeFolders(sftp, parent);
+                int mode = parseMode(file.mode());
                 sftp.write(file.containerPath(), new ByteArrayInputStream(
                     file.content().getBytes(java.nio.charset.StandardCharsets.UTF_8)),
-                    ownedAs(sftp, parent, parseMode(file.mode())));
+                    file.forWorkload() ? IncusSftp.Change.owned(runUid, runUid, mode) : ownedAs(sftp, parent, mode));
             }
             return null;
         });

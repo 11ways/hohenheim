@@ -315,7 +315,7 @@ public final class WorkspaceKind implements InstanceKindHandler {
             // container environment for the image's hohenheim-init to read. The driver
             // turns runUser() into the raw.idmap and the init.cmd override.
             env.put("HOHENHEIM_START_COMMAND", startCommand);
-            env.put("HOHENHEIM_RUN_UID", String.valueOf(uid));
+            env.put(IncusInstanceRuntime.RUN_UID_VARIABLE, String.valueOf(uid));
             env.put("HOHENHEIM_WORKDIR", HOME_PATH);
         } else {
             // Docker starts the command itself, under the image's tini entrypoint.
