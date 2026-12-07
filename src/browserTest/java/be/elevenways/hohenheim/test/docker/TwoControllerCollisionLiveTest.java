@@ -144,7 +144,7 @@ class TwoControllerCollisionLiveTest {
         //    This is the exact call that used to force-remove a running foreign container.
         String refusal = Db.supply(controllerB, () -> {
             try {
-                OwnerLabels.removeIfOwnedBy(docker, handleA, InstanceModel.MODEL_ID, idB);
+                OwnerLabels.removeIfOwnedBy(docker, handleA, InstanceModel.MODEL_ID, idB, false);
                 return null;   // it removed a foreign controller's container
             } catch (IOException e) {
                 return e.getMessage();
@@ -179,7 +179,7 @@ class TwoControllerCollisionLiveTest {
         //    B removes B's, A's keeps running.
         boolean removed = Db.supply(controllerB, () -> {
             try {
-                return OwnerLabels.removeIfOwnedBy(docker, handleB, InstanceModel.MODEL_ID, idB);
+                return OwnerLabels.removeIfOwnedBy(docker, handleB, InstanceModel.MODEL_ID, idB, false);
             } catch (IOException e) {
                 throw new IllegalStateException(e);
             }

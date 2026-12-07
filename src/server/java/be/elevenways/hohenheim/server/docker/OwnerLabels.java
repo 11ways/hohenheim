@@ -145,29 +145,21 @@ public final class OwnerLabels {
      * same hazard from the other side. StackDeployer has its own equivalent refusal
      * (stack-name label + declared adoption); this covers the record-owned tiers.
      *
-     * @param recordId the record that must own the container; null (record-less callers:
-     *                 tests, previews) can attribute nothing and refuses ANY existing container
+     * @param recordId             the record that must own the container; null (record-less callers: tests,
+     *                             previews) can attribute nothing and refuses ANY existing container
+     * @param withAnonymousVolumes whether the anonymous volumes the daemon made for it go with it: true only for a
+     *                             scratch container that never holds an app's data (a build); an app's, an engine's or
+     *                             a stack service's container goes through DockerInstanceRuntime's removals instead,
+     *                             which keep them
      * @return true when a container was removed, false when none existed
      * @throws IOException when the container exists but is not attributably ours, or the
      *                     daemon cannot be asked
      */
     public static boolean removeIfOwnedBy(@NonNull DockerClient docker, @NonNull String containerName,
-                                          @NonNull Identifier model, @Nullable Object recordId)
-            throws IOException {
-        return removeIfOwnedBy(docker, containerName, model, recordId, true);
-    }
-
-    /**
-     * {@link #removeIfOwnedBy(DockerClient, String, Identifier, Object)}, its anonymous volumes going with it only when
-     * asked.
-     *
-     * @param withAnonymousVolumes false to keep every volume the container mounts (a remake's old container)
-     */
-    public static boolean removeIfOwnedBy(@NonNull DockerClient docker, @NonNull String containerName,
                                           @NonNull Identifier model, @Nullable Object recordId,
                                           boolean withAnonymousVolumes)
             throws IOException {
-        if (!presentAndOwned(docker, containerName, model, recordId)) {
+        if (inspectOwned(docker, containerName, model, recordId) == null) {
             return false;
         }
         if (withAnonymousVolumes) {
@@ -177,30 +169,31 @@ public final class OwnerLabels {
         }
         return true;
     }
-
     /**
-     * {@link #removeIfOwnedBy(DockerClient, String, Identifier, Object)} of a helper container
+     * {@link #removeIfOwnedBy(DockerClient, String, Identifier, Object, boolean)} of a helper container
      * ({@link DockerClient#removeHelperContainer}): every volume it was given stays, those the daemon made for it go.
      */
     public static boolean removeHelperIfOwnedBy(@NonNull DockerClient docker, @NonNull String containerName,
                                                 @NonNull Identifier model, @Nullable Object recordId)
             throws IOException {
-        return presentAndOwned(docker, containerName, model, recordId) && docker.removeHelperContainer(containerName);
+        return inspectOwned(docker, containerName, model, recordId) != null
+            && docker.removeHelperContainer(containerName);
     }
 
     /**
-     * @return false when no container holds the name
+     * @return the container as the daemon inspects it, null when no container holds the name
      * @throws NotOurs when one does that is not attributably the record's
      */
-    private static boolean presentAndOwned(@NonNull DockerClient docker, @NonNull String containerName,
-                                           @NonNull Identifier model, @Nullable Object recordId)
+    public static @Nullable Map<String, Object> inspectOwned(@NonNull DockerClient docker,
+                                                             @NonNull String containerName,
+                                                             @NonNull Identifier model, @Nullable Object recordId)
             throws IOException {
         Map<String, Object> inspect;
         try {
             inspect = docker.inspectContainer(containerName);
         } catch (DockerClient.ApiException e) {
             if (e.isNotFound()) {
-                return false;   // observed absent
+                return null;   // observed absent
             }
             throw e;
         }
@@ -220,7 +213,7 @@ public final class OwnerLabels {
                 + "). A same-named foreign container is a name collision, not a replace target;"
                 + " remove it explicitly if it is debris.");
         }
-        return true;
+        return inspect;
     }
 
     /**

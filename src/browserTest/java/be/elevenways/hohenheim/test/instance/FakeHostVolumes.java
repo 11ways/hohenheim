@@ -79,6 +79,9 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
     /** The storage area roots the fake hosts show as not mounted: a release under one is refused, as the helper does. */
     public static final Set<String> UNMOUNTED = ConcurrentHashMap.newKeySet();
 
+    /** The folder paths whose removal the fake host refuses, as a helper meeting a busy mount does. */
+    public static final Set<String> DESTROY_FAILS = ConcurrentHashMap.newKeySet();
+
     /** Consumed by the next snapshot, run before it is taken: a test noting what holds then, or failing it. */
     public static final AtomicReference<Runnable> DURING_SNAPSHOT = new AtomicReference<>();
 
@@ -115,6 +118,7 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         SHARED_GROUPS.clear();
         SHARE_FAILS.clear();
         UNMOUNTED.clear();
+        DESTROY_FAILS.clear();
         accounting = Accounting.ON;
         DURING_SNAPSHOT.set(null);
         return fake;
@@ -313,6 +317,9 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
 
         @Override
         public void destroy(@NonNull String hostPath) {
+            if (DESTROY_FAILS.contains(hostPath)) {
+                throw new IllegalStateException("rm: cannot remove '" + hostPath + "': Device or resource busy");
+            }
             IN_PLACE.remove(this.server + ":" + hostPath);
             Path directory = dir(hostPath);
             if (!Files.exists(directory)) {

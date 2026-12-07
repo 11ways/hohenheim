@@ -9,6 +9,7 @@ import be.elevenways.zenit.common.orm.behaviour.HistoryBehaviour;
 import be.elevenways.zenit.common.orm.field.DateTimeField;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.orm.field.TextField;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.ModelRef;
 import be.elevenways.zenit.common.orm.model.Schema;
@@ -49,6 +50,13 @@ public class SharedGroupReleaseModel extends Model {
     /** The number its row held. */
     public static final IntegerField GROUP_ID = SCHEMA.addField(IntegerField.builder().name("group_id").required()
         .build());
+
+    /**
+     * Why the removed folder's directory is still on its server, as its removal or the last settling met it; null once
+     * it is gone. The server's page says it while it is set, and the settling tries the removal again.
+     */
+    public static final TextField LEFT_REASON = SCHEMA.addField(TextField.builder().name("left_reason")
+        .nullable(true).build());
 
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());

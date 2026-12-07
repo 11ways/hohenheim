@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.test.docker;
 
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.DockerStreamConnection;
 import be.elevenways.hohenheim.server.docker.DockerStreamTransport;
@@ -11,6 +12,7 @@ import be.elevenways.hohenheim.server.docker.ProcessDockerTransport;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.host.HostKeys;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
+import be.elevenways.hohenheim.server.instance.KeptOldVolumes;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
@@ -51,7 +53,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * AIDEV-NOTE: the remake is the driver's own create over a container of the same record, the one every moved app's
  * restart, a shared folder's change and a remake on claims run (InstanceService.createPrepared). Measured on Daystrom
  * 2026-12-06 before kept volumes: a file in redis's /data was gone after that remake. Every Daystrom name this class
- * makes starts with {@code sf2e-}, its server row included.
+ * makes starts with {@code sf2e-}, {@code sf2g-} or {@code sf2h-}, its server row included.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -190,6 +192,12 @@ class KeptImageVolumesLiveTest {
             List<String> anonymous = new ArrayList<>();
             InstanceSpec moving = spec("sf2e-moving-999305", 999_305);
             InstanceSpec landed = spec("sf2e-landed-999306", 999_306);
+            InstanceSpec service = spec("sf2g-service-999308", 999_308);
+            String preLowered = "sf2g-stack-999307-web";
+            InstanceSpec stopped = spec("sf2h-service-999309", 999_309);
+            String rerun = "sf2h-stack-999310-web";
+            InstanceSpec beside = spec("sf2h-beside-999311", 999_311);
+            List<String> helpers = List.of("sf2h-seed-999311", "sf2h-read-999311");
             try {
                 // 1. Made as a Hohenheim before kept volumes made it (no mount at /data, a volume of its own at
                 //    /data/nested), started, and written to in both.
@@ -272,12 +280,114 @@ class KeptImageVolumesLiveTest {
                 runtime.start(landed.handle());
                 assertThat(docker.exec(landed.handle(), List.of("cat", "/data/sf2e-moved")).output().trim())
                     .as("step 4: THE ASSERTION, the moved app reads it in its own kept volume").isEqualTo("moved");
+
+                // 5. (SF2g) A stack service as an older Hohenheim's deployer ran it, before services were apps: named
+                //    for its stack, labelled with the stack's record, /data on an anonymous volume holding a file. The
+                //    stack deploy's retirement of it carries the file into the service app's kept volume before the
+                //    container goes, then removes the carried volume; the app made after it reads the file.
+                docker.createContainer(preLowered, new LinkedHashMap<>(Map.of("Image", IMAGE,
+                    "Labels", OwnerLabels.of(StackModel.MODEL_ID, 999_307))), DockerContainerKind.HARDENING);
+                docker.startContainer(preLowered);
+                String preLoweredAnonymous = mountsByPath(docker, preLowered).get("/data");
+                anonymous.add(preLoweredAnonymous);
+                assertThat(docker.exec(preLowered, List.of("sh", "-c", "echo served > /data/sf2g-service"))
+                    .exitCode()).as("step 5: written").isZero();
+                assertThat(DockerInstanceRuntime.retireOwned(docker, preLowered, StackModel.MODEL_ID, 999_307, service,
+                    DockerInstanceRuntime.roomOn(SERVER, docker), SERVER)).as("step 5: retired").isTrue();
+                String serviceKept = DockerInstanceRuntime.keptImageVolumeName(service.handle(), "/data");
+                assertThat(List.of(exists(docker, preLowered), volumeNames(docker).contains(preLoweredAnonymous),
+                        volumeNames(docker).contains(serviceKept)))
+                    .as("step 5: THE ASSERTION, the old container gone, its anonymous volume carried and removed")
+                    .containsExactly(false, false, true);
+                runtime.start(runtime.create(service));
+                assertThat(docker.exec(service.handle(), List.of("cat", "/data/sf2g-service")).output().trim())
+                    .as("step 5: THE ASSERTION, the service app reads it in its kept volume").isEqualTo("served");
+
+                // 6. (SF2h) Another such predecessor, RUNNING, whose copy of /data ends short: its retirement fails
+                //    naming the path, and the container it stopped for the copy runs again with its file; neither the
+                //    fresh nor the kept volume the carry made is left, and its note on the server's list is withdrawn.
+                //    Retired again, it goes and the file is in the kept volume.
+                docker.createContainer(rerun, new LinkedHashMap<>(Map.of("Image", IMAGE,
+                    "Labels", OwnerLabels.of(StackModel.MODEL_ID, 999_310))), DockerContainerKind.HARDENING);
+                docker.startContainer(rerun);
+                String rerunAnonymous = mountsByPath(docker, rerun).get("/data");
+                anonymous.add(rerunAnonymous);
+                assertThat(docker.exec(rerun, List.of("sh", "-c", "echo running > /data/sf2h-run")).exitCode())
+                    .as("step 6: written").isZero();
+                String stoppedKept = DockerInstanceRuntime.keptImageVolumeName(stopped.handle(), "/data");
+                transport.cutNextArchiveRead(1200);
+                Throwable cut = catchThrowable(() -> DockerInstanceRuntime.retireOwned(docker, rerun,
+                    StackModel.MODEL_ID, 999_310, stopped, DockerInstanceRuntime.roomOn(SERVER, docker), SERVER));
+                assertThat(cut).as("step 6: THE ASSERTION, refused naming the path")
+                    .isInstanceOf(DockerInstanceRuntime.CarryFailed.class).hasMessageContaining("/data");
+                Row server = Models.get(HostModel.class).findByName(SERVER);
+                assertThat(List.of(running(docker, rerun),
+                        docker.exec(rerun, List.of("cat", "/data/sf2h-run")).output().trim(),
+                        volumeNames(docker).contains(stoppedKept), volumeNames(docker).contains(stoppedKept + "-next"),
+                        exists(docker, stopped.handle() + "-carry"), KeptOldVolumes.onServer(server).stream()
+                            .anyMatch(note -> note.volume().equals(rerunAnonymous))))
+                    .as("step 6: THE ASSERTION, it runs again with its file; no kept, fresh or carrier left, no note")
+                    .containsExactly(true, "running", false, false, false, false);
+                assertThat(DockerInstanceRuntime.retireOwned(docker, rerun, StackModel.MODEL_ID, 999_310, stopped,
+                    DockerInstanceRuntime.roomOn(SERVER, docker), SERVER)).as("step 6: retired again").isTrue();
+                runtime.start(runtime.create(stopped));
+                assertThat(List.of(exists(docker, rerun), docker.exec(stopped.handle(), List.of("cat",
+                        "/data/sf2h-run")).output().trim(), volumeNames(docker).contains(stoppedKept + "-next")))
+                    .as("step 6: THE ASSERTION, gone, its file in the kept volume, no fresh one left")
+                    .containsExactly(false, "running", false);
+
+                // 7. (SF2h) An app's container with /data on an anonymous volume holding a file, while the app's kept
+                //    volume there is already on the daemon holding a file of its own: its remake copies nothing over
+                //    it, the new container mounts the kept volume as it was, and the old volume is kept with its file,
+                //    noted on the server's list (no app row names the record) rather than removed.
+                String besideKept = DockerInstanceRuntime.keptImageVolumeName(beside.handle(), "/data");
+                docker.createContainer(helpers.get(0), new LinkedHashMap<>(Map.of("Image", IMAGE,
+                    "Labels", beside.ownerLabels(), "HostConfig", Map.of("Mounts", List.of(Map.of("Type", "volume",
+                        "Source", besideKept, "Target", "/data", "VolumeOptions",
+                        Map.of("Labels", beside.ownerLabels())))))), DockerContainerKind.HARDENING);
+                docker.startContainer(helpers.get(0));
+                assertThat(docker.exec(helpers.get(0), List.of("sh", "-c", "echo kept > /data/sf2h-kept")).exitCode())
+                    .as("step 7: the kept volume written").isZero();
+                docker.removeContainer(helpers.get(0), true);
+                docker.createContainer(beside.handle(), new LinkedHashMap<>(Map.of("Image", IMAGE,
+                    "Labels", beside.ownerLabels())), DockerContainerKind.HARDENING);
+                docker.startContainer(beside.handle());
+                String besideAnonymous = mountsByPath(docker, beside.handle()).get("/data");
+                anonymous.add(besideAnonymous);
+                assertThat(docker.exec(beside.handle(), List.of("sh", "-c", "echo old > /data/sf2h-old")).exitCode())
+                    .as("step 7: the old volume written").isZero();
+                runtime.stop(beside.handle(), 5);
+                runtime.start(runtime.create(beside));
+                docker.createContainer(helpers.get(1), new LinkedHashMap<>(Map.of("Image", IMAGE,
+                    "HostConfig", Map.of("Mounts", List.of(Map.of("Type", "volume", "Source", besideAnonymous,
+                        "Target", "/old"))))), DockerContainerKind.HARDENING);
+                docker.startContainer(helpers.get(1));
+                assertThat(List.of(mountsByPath(docker, beside.handle()).get("/data"),
+                        docker.exec(beside.handle(), List.of("cat", "/data/sf2h-kept")).output().trim(),
+                        docker.exec(beside.handle(), List.of("test", "-e", "/data/sf2h-old")).exitCode() != 0,
+                        docker.exec(helpers.get(1), List.of("cat", "/old/sf2h-old")).output().trim(),
+                        KeptOldVolumes.onServer(Models.get(HostModel.class).findByName(SERVER)).stream()
+                            .anyMatch(note -> note.volume().equals(besideAnonymous))))
+                    .as("step 7: THE ASSERTION, on the kept volume as it was, nothing copied over it; the old volume"
+                        + " kept with its file and noted")
+                    .containsExactly(besideKept, "kept", true, "old", true);
             } finally {
+                for (String helper : helpers) {
+                    if (exists(docker, helper)) {
+                        docker.removeContainer(helper, true);
+                    }
+                }
+                if (exists(docker, rerun)) {
+                    docker.removeContainer(rerun, true);
+                }
                 runtime.destroy(handle);
                 runtime.removeImageVolumes(spec);
-                for (InstanceSpec each : List.of(moving, landed)) {
+                for (InstanceSpec each : List.of(moving, landed, service, stopped, beside)) {
                     runtime.destroy(each.handle());
                     runtime.removeImageVolumes(each);
+                }
+                if (exists(docker, preLowered)) {
+                    docker.removeContainer(preLowered, true);
                 }
                 for (String volume : anonymous) {
                     try {
@@ -361,6 +471,11 @@ class KeptImageVolumesLiveTest {
             }
             throw e;
         }
+    }
+
+    private static boolean running(DockerClient docker, String container) throws IOException {
+        return docker.inspectContainer(container).get("State") instanceof Map<?, ?> state
+            && Boolean.TRUE.equals(state.get("Running"));
     }
 
     /** The real daemon's transport, whose next archive read can be made to end after so many bytes. */

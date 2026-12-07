@@ -54,6 +54,9 @@ import java.util.List;
  * whether Hohenheim names and sets the card up inside the guest (false on every stored row: those cards are left as
  * they are), and network_members.guest_file_changed, the guest's own file it changed for the card, null on every
  * stored row; down() drops both.
+ * Every Docker container removal keeps an app's data (lane hh-sf2g, wave SF2g, 2026-12-07): servers.old_volumes, the
+ * old anonymous volumes a removal kept of a container no stored app's row names, and shared_group_releases.left_reason,
+ * why a removed shared folder's directory is still on its server; null on every stored row; down() drops both.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -157,10 +160,18 @@ public final class M024_RemoteFoldersAndRoutedLans extends HohenheimMigration {
             table.addColumn("manages_card", ColumnType.BOOLEAN, column -> column.nullable(false).defaultValue(false));
             table.addColumn("guest_file_changed", ColumnType.STRING, column -> column.nullable(true).maxLength(255));
         });
+        // Every Docker container removal keeps an app's data (lane hh-sf2g, wave SF2g, 2026-12-07).
+        builder.alterTable("servers", table -> table.addColumn("old_volumes", ColumnType.TEXT,
+            column -> column.nullable(true)));
+        builder.alterTable("shared_group_releases", table -> table.addColumn("left_reason", ColumnType.TEXT,
+            column -> column.nullable(true)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // Every Docker container removal keeps an app's data (lane hh-sf2g, wave SF2g, 2026-12-07).
+        builder.alterTable("shared_group_releases", table -> table.dropColumn("left_reason"));
+        builder.alterTable("servers", table -> table.dropColumn("old_volumes"));
         // Who sets an app's card up inside its guest (lane hh-dbn2, wave DBN2b, 2026-12-07).
         builder.alterTable("network_members", table -> {
             table.dropColumn("guest_file_changed");

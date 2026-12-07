@@ -56,6 +56,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 
@@ -514,7 +515,7 @@ class ApplicationReleaseTest {
                 String kept = DockerInstanceRuntime.keptImageVolumeName(handle, "/cache");
                 String old = String.format("%064x", 990_001);
                 daemon.seedVolume(old, Map.of("com.docker.volume.anonymous", ""));
-                KeptOldVolumes.keep(releaseId, null, Map.of(old, "/cache"));
+                KeptOldVolumes.keep(releaseId, null, handle, null, Map.of(old, "/cache"), Set.of());
                 assertThat(List.of(daemon.hasVolume(kept), daemon.hasVolume(old)))
                     .as("step 5 anchor: its release's kept volume and old volume").containsExactly(true, true);
                 new InstanceService().destroyWithData(applicationId);

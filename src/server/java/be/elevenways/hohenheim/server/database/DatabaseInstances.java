@@ -29,6 +29,7 @@ import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.instance.UnfinishedDestroys;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
+import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -577,7 +578,8 @@ public final class DatabaseInstances {
 
             DockerClient docker = new HostService().clientFor(serverName);
             if (!host.shared()) {
-                retireLegacyContainer(docker, host.name(), host.ownerId());
+                retireLegacyContainer(docker, serverName, host.name(), host.ownerId(),
+                    Models.get(InstanceModel.class).findById(instanceId));
             }
 
             InstanceStatus status = OwnedInstances.inScope(SOURCE, host.ownerModel(),
@@ -768,12 +770,13 @@ public final class DatabaseInstances {
         } else if (kept != null) {
             removeKeptContainer(kept);
         }
+        Row engine = instance != null ? instance : kept;
         if (!host.shared()) {
             // The pre-lowering container, if this database never re-deployed after the
             // lowering: removed only when the daemon still attributes it to this record.
-            retireLegacyContainer(new HostService().clientFor(serverName), host.name(), host.ownerId());
+            retireLegacyContainer(new HostService().clientFor(serverName), serverName, host.name(), host.ownerId(),
+                engine == null ? null : StoredRows.byId(Models.get(InstanceModel.class), engine.get(InstanceModel.ID)));
         }
-        Row engine = instance != null ? instance : kept;
         if (removeData && engine != null) {
             // Its data folder, and a named volume no move carried yet, once the engine is verifiably gone.
             Row stored = StoredRows.byId(Models.get(InstanceModel.class), engine.get(InstanceModel.ID));
@@ -805,16 +808,19 @@ public final class DatabaseInstances {
 
     /**
      * Removes the stopped container of a kept engine, which no instance funnel reaches as its row is in the trash: only
-     * when the daemon attributes it to that row, then its port claims, as a destroy releases them.
+     * when the daemon attributes it to that row, keeping every volume it mounts (what its image's volumes held is
+     * carried into its kept ones, any other anonymous one noted on its row), then its port claims, as a destroy
+     * releases them.
      *
      * @throws IOException when the container is not attributably that engine's or the daemon cannot be asked
      */
     private static void removeKeptContainer(@NonNull Row kept) throws IOException {
         int instanceId = kept.get(InstanceModel.ID);
-        DockerClient docker = new HostService().clientFor(HostModel.nameOf(
-            HostModel.canonicalHostId((Integer) kept.get(InstanceModel.HOST_ID))));
-        OwnerLabels.removeIfOwnedBy(docker, ControllerScope.handle(ControllerScope.KIND_INSTANCE, instanceId),
-            InstanceModel.MODEL_ID, instanceId);
+        String serverName = HostModel.nameOf(HostModel.canonicalHostId((Integer) kept.get(InstanceModel.HOST_ID)));
+        DockerClient docker = new HostService().clientFor(serverName);
+        DockerInstanceRuntime.retireOwned(docker, ControllerScope.handle(ControllerScope.KIND_INSTANCE, instanceId),
+            InstanceModel.MODEL_ID, instanceId, InstanceService.storedSpec(kept),
+            DockerInstanceRuntime.roomOn(serverName, docker), serverName);
         PortLedger.releaseOwnerFully(InstanceModel.MODEL_ID, instanceId);
         Blast.log("DB-RUNTIME: removed the kept engine container of instance", instanceId);
     }
@@ -988,21 +994,30 @@ public final class DatabaseInstances {
     /**
      * Retire the pre-lowering container exactly once: the name-keyed
      * {@code hohenheim-{token}-db-{name}} container is removed if the daemon still
-     * attributes it to this database record, and the record's own ledger claims are
+     * attributes it to this database record, keeping every volume it mounts, and the record's own ledger claims are
      * released -- observed when the removal was verified, parked otherwise.
      *
      * AIDEV-NOTE: the SiteInstances.retireLegacyContainer shape, including its refusal
      * discipline: a same-named container the daemon does NOT attribute to this record is
      * never force-removed, it surfaces through the reconciler as an explicit operator
      * decision. The DATA VOLUME is deliberately untouched -- it is exactly what the
-     * lowered instance re-mounts, which is what makes this migration non-destructive.
+     * lowered instance re-mounts, which is what makes this migration non-destructive. What it held on an anonymous
+     * volume where its image declares one is carried into the engine instance's kept volume (retireOwned), any other
+     * anonymous one noted on that instance, or on the server's own list when no engine instance follows it. Any other
+     * failure fails the deploy (review of 2026-12-07): the old container then runs again as it ran (retire), and an
+     * engine deployed beside it would run on the same data volume.
+     *
+     * @param engine the engine instance that takes its place, live or trashed; null for none
+     * @throws IOException when it could not be retired; it and its volumes stay, running again when it ran
      */
-    private static void retireLegacyContainer(@NonNull DockerClient docker,
-                                              @NonNull String name, int recordId) {
+    private static void retireLegacyContainer(@NonNull DockerClient docker, @NonNull String serverName,
+                                              @NonNull String name, int recordId, @Nullable Row engine)
+            throws IOException {
         try {
-            boolean removed = OwnerLabels.removeIfOwnedBy(docker,
-                ControllerScope.handle(ControllerScope.KIND_DB, name),
-                DatabaseModel.MODEL_ID, recordId);
+            boolean removed = DockerInstanceRuntime.retireOwned(docker,
+                ControllerScope.handle(ControllerScope.KIND_DB, name), DatabaseModel.MODEL_ID, recordId,
+                engine == null ? null : InstanceService.storedSpec(engine),
+                DockerInstanceRuntime.roomOn(serverName, docker), serverName);
             if (removed) {
                 PortLedger.releaseOwnerObserved(DatabaseModel.MODEL_ID, recordId);
                 Blast.log("DB-RUNTIME: retired the pre-lowering container of database", name);
@@ -1010,11 +1025,10 @@ public final class DatabaseInstances {
                 // Claims without a container: unverifiable, park them for the reconciler.
                 PortLedger.releaseOwner(DatabaseModel.MODEL_ID, recordId);
             }
-        } catch (IOException e) {
-            // A foreign same-named container or an unreachable daemon: the deploy that
-            // follows fails loudly on its own collision/daemon checks.
+        } catch (OwnerLabels.NotOurs foreign) {
+            // A foreign same-named container: the deploy that follows fails loudly on its own collision checks.
             Blast.log("DB-RUNTIME: could not retire the legacy container of database", name,
-                "-", e.getMessage());
+                "-", foreign.getMessage());
         }
     }
 

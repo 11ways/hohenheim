@@ -205,6 +205,9 @@ public final class HostParts {
     /** Restarts a server, its apps coming back in their start order; {@code power} with the server's code. */
     public static final Operation<Row, Void, Microcopy> RESTART_SERVER = ServerRestartActions.RESTART;
 
+    /** Removes the old volumes a server's own list keeps; {@code delete} with the server's code and old_volumes. */
+    public static final Operation<Row, Void, Integer> DROP_OLD_VOLUMES = ServerLeftovers.DROP_OLD_VOLUMES;
+
     static {
         OperationHandlers.attach(DELETE)
             .availability(Availability.batch((servers, access) -> DeleteImpact.hostsInUse(servers))).handle(call -> {
@@ -241,6 +244,8 @@ public final class HostParts {
             HostMediaTab.readLines(keys, access).forEach((key, media) -> lines.merge(key, media, both));
             // What it is doing as the minute sampler last read it, its filesystems and its apps' last minute.
             UsageReads.readLines(keys, access).forEach((key, usage) -> lines.merge(key, usage, both));
+            // What removals left there that no app's page names: old volumes, removed shared folders' directories.
+            ServerLeftovers.readLines(keys, access).forEach((key, left) -> lines.merge(key, left, both));
             return lines;
         });
     }
@@ -266,6 +271,7 @@ public final class HostParts {
         actions.addAll(HostLifecycleActions.placed());
         actions.add(ServerProgramActions.placed());
         actions.add(ServerRestartActions.placed());
+        actions.add(ServerLeftovers.placed());
         List<ResourceFieldBinding> bindings = new ArrayList<>();
         for (String identity : LOCAL_IMMUTABLE) bindings.add(ResourceFieldBinding.of(identity,
             FieldAccess.customRecordAware((access, record) -> local(record)

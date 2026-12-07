@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.model.StackServiceModel;
+import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.ControllerScope;
@@ -236,7 +237,7 @@ public final class StackInstances {
             // same row stays stoppable and deletable (see StackServiceKind).
             StackServiceKind.hardeningFor(service.name(), service.capabilities());
             syncConfigFiles(instanceId, serviceId, service);
-            retireLegacyContainer(spec, service.name(), serviceId);
+            retireLegacyContainer(spec, service.name(), serviceId, instanceId);
 
             return OwnedInstances.inScope(SOURCE, StackServiceModel.MODEL_ID, serviceId,
                 () -> new InstanceService().deploy(instanceId));
@@ -279,14 +280,32 @@ public final class StackInstances {
     /**
      * {@link #destroyFor(int)} under {@code policy}: the service's or its stack's requested Delete is the one way to
      * retry a workload whose destroy was left unfinished; a deploy's prune stays automatic.
+     *
+     * @return the instance destroyed, null when the service had none
      */
-    public static void destroyFor(int serviceId, UnfinishedDestroys.@NonNull Policy policy) throws IOException {
+    public static @Nullable Integer destroyFor(int serviceId, UnfinishedDestroys.@NonNull Policy policy)
+            throws IOException {
         Row instance = owned(serviceId);
         if (instance == null) {
-            return;
+            return null;
         }
         int instanceId = instance.get(InstanceModel.ID);
         run(serviceId, () -> new InstanceService().destroy(instanceId, policy));
+        return instanceId;
+    }
+
+    /**
+     * Removes what a service's destroyed instance kept beside its row, as the stack's delete with its volumes does:
+     * the kept volumes of its image and the old volumes its removals kept (InstanceService.removeData); its named
+     * volumes are the stack's own ({@link #removeOwnedVolumes}).
+     *
+     * @throws IOException when the daemon refused a removal; what is left stays named on the instance's row
+     */
+    static void removeDataOf(int serviceId, int instanceId) throws IOException {
+        Row stored = StoredRows.byId(Models.get(InstanceModel.class), instanceId);
+        if (stored != null) {
+            run(serviceId, () -> InstanceService.removeData(stored));
+        }
     }
 
     private interface Work {
@@ -383,21 +402,31 @@ public final class StackInstances {
 
     /**
      * Retire one service's pre-lowering container exactly once: removed if the daemon
-     * still attributes it to this service record, and the record's own ledger claims are
-     * released -- observed when the removal was verified, parked otherwise.
+     * still attributes it to this service record, keeping every volume it mounts, and the record's own ledger claims
+     * are released -- observed when the removal was verified, parked otherwise.
      *
      * AIDEV-NOTE: the SiteInstances/DatabaseInstances retirement shape, including its
      * refusal discipline -- a same-named container the daemon does NOT attribute to this
      * record is never force-removed, it surfaces through the reconciler as an explicit
      * operator decision. The pre-lowering deployer stamped the OWNER pair of the STACK
-     * (not the service), so that is the attribution asked for here.
+     * (not the service), so that is the attribution asked for here. What it held on an anonymous volume where its
+     * image declares one is carried into the service instance's kept volume (retireOwned), any other anonymous one
+     * noted on that instance: a stack deploy never loses what such a volume held. Any other failure fails the deploy
+     * (review of 2026-12-07): the old container then runs again as it ran (retire), beside which the service's own
+     * would run on its data.
+     *
+     * @param instanceId the service's instance, which takes the container's place
+     * @throws IOException when it could not be retired; it and its volumes stay, running again when it ran
      */
     private static void retireLegacyContainer(@NonNull StackSpec spec, @NonNull String service,
-                                              int serviceId) {
+                                              int serviceId, int instanceId) throws IOException {
         try {
             DockerClient docker = new HostService().clientFor(spec.serverName());
-            boolean removed = OwnerLabels.removeIfOwnedBy(docker,
-                legacyContainerName(spec.name(), service), StackModel.MODEL_ID, spec.stackId());
+            Row instance = Models.get(InstanceModel.class).findById(instanceId);
+            boolean removed = DockerInstanceRuntime.retireOwned(docker,
+                legacyContainerName(spec.name(), service), StackModel.MODEL_ID, spec.stackId(),
+                instance == null ? null : InstanceService.storedSpec(instance),
+                DockerInstanceRuntime.roomOn(spec.serverName(), docker), spec.serverName());
             if (removed) {
                 PortLedger.releaseOwnerObserved(StackServiceModel.MODEL_ID, serviceId);
                 Blast.log("STACK: retired the pre-lowering container of service", service);
@@ -405,11 +434,10 @@ public final class StackInstances {
                 // Claims without a container: unverifiable, park them for the reconciler.
                 PortLedger.releaseOwner(StackServiceModel.MODEL_ID, serviceId);
             }
-        } catch (IOException e) {
-            // A foreign same-named container or an unreachable daemon: the deploy that
-            // follows fails loudly on its own collision/daemon checks.
+        } catch (OwnerLabels.NotOurs foreign) {
+            // A foreign same-named container: the deploy that follows fails loudly on its own collision checks.
             Blast.log("STACK: could not retire the legacy container of service", service,
-                "-", e.getMessage());
+                "-", foreign.getMessage());
         }
     }
 

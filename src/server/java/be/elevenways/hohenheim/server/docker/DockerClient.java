@@ -870,10 +870,11 @@ public class DockerClient {
     /**
      * Remove a container and the anonymous volumes it created; {@code force} kills it first if running.
      *
-     * AIDEV-NOTE: every container Hohenheim removes is one it made, and an anonymous volume (an image's own VOLUME no
-     * mount covers, mongo's /data/configdb) belongs to its container alone: no later container mounts it, so kept it
-     * only piled up (R14 P6, ten after one move). The daemon's {@code v} never removes a NAMED volume, which is data
-     * until a move carries it.
+     * AIDEV-NOTE: only for a SCRATCH container that never holds an app's data (a build, a preflight probe, a test's
+     * own): an anonymous volume of an app's, a database engine's or a stack service's container holds what it wrote
+     * where its image declared a VOLUME, so those go through DockerInstanceRuntime's removals (remake, removeWorkload,
+     * retireOwned, removeKeepingVolumes), which keep them, and a helper through {@link #removeHelperContainer}. The
+     * daemon's {@code v} never removes a NAMED volume.
      */
     public void removeContainer(String id, boolean force) throws IOException {
         request("DELETE", DockerPaths.container(id) + "?v=true" + (force ? "&force=true" : ""), null);

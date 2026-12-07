@@ -49,6 +49,7 @@ import com.microsoft.playwright.Page;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayDeque;
@@ -217,6 +218,77 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             assertThat(List.of(FakeHostVolumes.SHARED_GROUPS.get(serverName).containsKey(fleetingPath),
                     releaseRecorded(fleetingPath)))
                 .as("step 2e: THE ASSERTION, mounted again, given back and forgotten").containsExactly(false, false);
+
+            // 2f. (SF2g, SF2h) A folder whose directory its server refuses to remove after its row went: the removal
+            //     stays named on the server, in its read, in words naming the kind of failure (never the server's own
+            //     text), until a settling removes it, which then gives its number back.
+            String stuck = "stuck-" + tag;
+            assertThat(admin.call("shared_folder_set", Map.of("server", serverCode, "name", stuck)).error())
+                .as("step 2f: made").isFalse();
+            Row stuckRow = Objects.requireNonNull(Models.get(SharedFolderModel.class).findNamed(serverId, stuck),
+                "step 2f: the folder");
+            String stuckPath = SharedFolders.hostPathOf(stuckRow);
+            Integer stuckGroup = stuckRow.get(SharedFolderModel.GROUP_ID);
+            FakeHostVolumes.DESTROY_FAILS.add(stuckPath);
+            McpHttpSession.Answer removedStuck = admin.call("delete", Map.of("code",
+                McpCalls.code(SharedFolderModel.MODEL_ID, stuckRow.get(SharedFolderModel.ID), operator)));
+            assertThat(removedStuck.error()).as("step 2f: " + removedStuck.text()).isFalse();
+            Row stuckServer = Objects.requireNonNull(Models.get(HostModel.class).findById(serverId));
+            Row stuckRelease = Models.get(SharedGroupReleaseModel.class).find().noCache()
+                .where(SharedGroupReleaseModel.HOST_PATH.eq(stuckPath)).first();
+            assertThat(List.of(SharedFolders.leftOn(stuckServer), String.valueOf((Object) Objects.requireNonNull(
+                    stuckRelease).get(SharedGroupReleaseModel.LEFT_REASON))))
+                .as("step 2f: THE ASSERTION, the server names the folder left by the kind of failure, never the"
+                    + " server's own text (its page and read say that kind's words, step 2g)")
+                .containsExactly(List.of(new SharedFolders.Left(stuckPath, SharedFolders.LeftReason.NOT_REMOVED)),
+                    "NOT_REMOVED");
+            SharedFolders.settleLedgers();
+            assertThat(List.of(SharedFolders.leftOn(stuckServer).size(), volumes.directoryOf(serverName, stuckPath)
+                    .toFile().isDirectory(), FakeHostVolumes.SHARED_GROUPS.get(serverName).get(stuckPath)))
+                .as("step 2f: still refused, still named, its directory and number still held")
+                .containsExactly(1, true, stuckGroup);
+            FakeHostVolumes.DESTROY_FAILS.clear();
+            SharedFolders.settleLedgers();
+            assertThat(List.of(SharedFolders.leftOn(stuckServer).isEmpty(), releaseRecorded(stuckPath),
+                    FakeHostVolumes.SHARED_GROUPS.get(serverName).containsKey(stuckPath)))
+                .as("step 2f: THE ASSERTION, removed by the settling, its number given back, nothing named")
+                .containsExactly(true, false, false);
+
+            // 2g. (SF2h) A folder left that way whose path a folder of the same name made since uses again: no settling
+            //     destroys that directory, which now holds the new folder and what the removed one left there; the
+            //     note is kept and says the path is in use again. Once the new folder is removed too, its directory
+            //     goes and nothing is named.
+            String reused = "reused-" + tag;
+            assertThat(admin.call("shared_folder_set", Map.of("server", serverCode, "name", reused)).error())
+                .as("step 2g: made").isFalse();
+            Row reusedRow = Objects.requireNonNull(Models.get(SharedFolderModel.class).findNamed(serverId, reused),
+                "step 2g: the folder");
+            String reusedPath = SharedFolders.hostPathOf(reusedRow);
+            Files.writeString(volumes.directoryOf(serverName, reusedPath).resolve("left-behind.txt"), "kept\n");
+            FakeHostVolumes.DESTROY_FAILS.add(reusedPath);
+            assertThat(admin.call("delete", Map.of("code", McpCalls.code(SharedFolderModel.MODEL_ID,
+                reusedRow.get(SharedFolderModel.ID), operator))).error()).as("step 2g: removed").isFalse();
+            FakeHostVolumes.DESTROY_FAILS.clear();
+            McpHttpSession.Answer remade = admin.call("shared_folder_set", Map.of("server", serverCode, "name",
+                reused));
+            assertThat(remade.error()).as("step 2g: made again " + remade.text()).isFalse();
+            Row remadeRow = Objects.requireNonNull(Models.get(SharedFolderModel.class).findNamed(serverId, reused),
+                "step 2g: the new folder");
+            SharedFolders.settleLedgers();
+            String reusedRead = admin.call("read", Map.of("codes", List.of(serverCode))).text();
+            assertThat(List.of(SharedFolders.leftOn(stuckServer), Files.readString(volumes.directoryOf(serverName,
+                    reusedPath).resolve("left-behind.txt")), reusedRead.contains(reusedPath
+                    + " (a shared folder made since uses this folder again, with what the removed one held)")))
+                .as("step 2g: THE ASSERTION, the directory kept with what was left in it, the note kept saying the"
+                    + " path is in use again: " + reusedRead)
+                .containsExactly(List.of(new SharedFolders.Left(reusedPath, SharedFolders.LeftReason.IN_USE_AGAIN)),
+                    "kept\n", true);
+            assertThat(admin.call("delete", Map.of("code", McpCalls.code(SharedFolderModel.MODEL_ID,
+                remadeRow.get(SharedFolderModel.ID), operator))).error()).as("step 2g: the new one removed").isFalse();
+            assertThat(List.of(SharedFolders.leftOn(stuckServer).isEmpty(), releaseRecorded(reusedPath),
+                    volumes.directoryOf(serverName, reusedPath).toFile().exists()))
+                .as("step 2g: THE ASSERTION, its directory gone with it, nothing named or recorded")
+                .containsExactly(true, false, false);
 
             // 3. One app writes in it at /media/films, another only reads it at /films; a place that is no full path
             //    and a second use by the same app are refused.

@@ -165,8 +165,9 @@ public final class BuildSandbox {
 
         this.docker.ensureImage(plan.builderImage(), null);
         // Idempotent resume: a leftover build container WE own is replaced; a same-named
-        // foreign container stays a refusal inside removeIfOwnedBy.
-        OwnerLabels.removeIfOwnedBy(this.docker, handle, BuildOperationModel.MODEL_ID, buildId);
+        // foreign container stays a refusal inside removeIfOwnedBy. Scratch only: a build container holds no app's
+        // data, so the anonymous volumes the daemon made for it go with it.
+        OwnerLabels.removeIfOwnedBy(this.docker, handle, BuildOperationModel.MODEL_ID, buildId, true);
 
         this.docker.createContainer(handle, containerSpec(plan, quota, network, ownerLabels),
             HARDENING, quota.effectivePidsLimit());
@@ -360,7 +361,8 @@ public final class BuildSandbox {
         }
 
         this.docker.ensureImage(phase.image(), null);
-        OwnerLabels.removeIfOwnedBy(this.docker, handle, BuildOperationModel.MODEL_ID, buildId);
+        // Scratch only, as above: a phase container holds no app's data.
+        OwnerLabels.removeIfOwnedBy(this.docker, handle, BuildOperationModel.MODEL_ID, buildId, true);
 
         Map<String, Object> spec = new LinkedHashMap<>();
         spec.put("Image", phase.image());

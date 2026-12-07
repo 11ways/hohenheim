@@ -476,6 +476,14 @@ public class HostModel extends Model {
     public static final BooleanField KERBEROS_TAKEN_OVER = SCHEMA.addField(
         BooleanField.builder("kerberos_taken_over").nullable(true).build());
 
+    /**
+     * The old anonymous volumes a removal of a container no stored app's row names kept rather than remove unread, one
+     * {@code <volume>\t<path>\t<container>\t<owner>} line each; null for none (KeptOldVolumes). Removed by the server's
+     * own removal of them.
+     */
+    public static final TextField OLD_VOLUMES = SCHEMA.addField(
+        TextField.builder().name("old_volumes").nullable(true).build());
+
     /** The controller version that last probed this host (compatibility-window bookkeeping). */
     public static final StringField CONTROLLER_VERSION = SCHEMA.addField(
         StringField.builder().name("controller_version").nullable(true).build());

@@ -204,6 +204,20 @@ public final class HostOverviewState {
                 HohenheimMicrocopy.SERVER_OVERVIEW.of("volume_backend_no_snapshot_title").resolve(locales, resolver),
                 HohenheimMicrocopy.SERVER_OVERVIEW.of("volume_backend_no_snapshot_body").resolve(locales, resolver))));
         }
+        // What removals left here that no app's page names: the old volumes of containers no app's row names (removed by
+        // the server's own action) and the directories of removed shared folders, until each is gone.
+        Microcopy oldVolumes = ServerLeftovers.oldVolumes(server);
+        if (oldVolumes != null) {
+            trouble.add(alert(AlertVariant.WARNING, NoticeData.of(
+                HohenheimMicrocopy.SERVER_OVERVIEW.of("server_old_volumes_title").resolve(locales, resolver),
+                oldVolumes.resolve(locales, resolver))));
+        }
+        Microcopy foldersLeft = ServerLeftovers.foldersLeft(server);
+        if (foldersLeft != null) {
+            trouble.add(alert(AlertVariant.WARNING, NoticeData.of(
+                HohenheimMicrocopy.SERVER_OVERVIEW.of("shared_folders_left_title").resolve(locales, resolver),
+                foldersLeft.resolve(locales, resolver))));
+        }
         // The four rules of trouble its last minute reading was judged by (UsageTrouble), in the words its attention
         // line and alert use.
         Instant judgedAt = Now.instant();

@@ -14,9 +14,12 @@ import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
+import be.elevenways.hohenheim.server.util.PosixPaths;
 import be.elevenways.hohenheim.shared.RemoteFolderKind;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.server.thread.KeyedLocks;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.context.RemoveFromDatasource;
 import be.elevenways.zenit.common.orm.datasource.context.SaveToDatasource;
@@ -36,6 +39,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -81,6 +85,15 @@ public final class SharedFolders {
     private static final String DOOMED = "hohenheim.shared-folder.doomed";
 
     private static final String CLAIMED = "hohenheim.shared-folder.claimed";
+
+    /**
+     * One lock per server and folder directory, which a folder's create of its directory and a removed folder's destroy
+     * of it both take, so a destroy never takes a directory a folder made since.
+     */
+    private static final KeyedLocks<String> DIRECTORY_LOCKS = new KeyedLocks<>();
+
+    /** The directories ({@link #directoryKey}) a folder's save made or claimed, until that save committed or not. */
+    private static final Set<String> BEING_MADE = ConcurrentHashMap.newKeySet();
 
     private static volatile boolean installed;
 
@@ -500,17 +513,61 @@ public final class SharedFolders {
         }
         // The machine's helper hands the number out from its ledger, whichever installation asks (VolumeOperations),
         // for a folder that is there, so the folder is made first; both are given back when this save does not
-        // commit: nothing is left holding a number for a folder that is not.
+        // commit: nothing is left holding a number for a folder that is not. Made under the directory's lock, and
+        // marked being made until the save's outcome, so no destroy of a removed folder's directory takes it.
         StorageAreas.Area area = areaOf(row, server);
-        Claimed claimed = new Claimed(StorageAreas.operations(server, area), pathOn(area, name), new AtomicBoolean());
+        Claimed claimed = new Claimed(server, StorageAreas.operations(server, area), pathOn(area, name),
+            new AtomicBoolean());
         context.setAttribute(CLAIMED, claimed);
-        model.getResolvedDatasource().afterTransactionOutcome(committed -> {
-            if (!committed) {
-                claimed.giveBack();
-            }
-        });
-        claimed.made().set(claimed.operations().create(claimed.path()));
+        String directory = directoryKey(serverId, claimed.path());
+        try (KeyedLocks.Held held = DIRECTORY_LOCKS.hold(directory)) {
+            BEING_MADE.add(directory);
+            model.getResolvedDatasource().afterTransactionOutcome(committed -> {
+                try {
+                    if (!committed) {
+                        claimed.giveBack();
+                    }
+                } finally {
+                    BEING_MADE.remove(directory);
+                }
+            });
+            claimed.made().set(claimed.operations().create(claimed.path()));
+        }
         row.set(SharedFolderModel.GROUP_ID, claimed.operations().claimGroup(claimed.path(), null));
+    }
+
+    /** @return the key of a folder directory on a server, for {@link #DIRECTORY_LOCKS} and {@link #BEING_MADE} */
+    private static @NonNull String directoryKey(int serverId, @NonNull String path) {
+        return serverId + "\t" + path;
+    }
+
+    /**
+     * Destroys a removed folder's directory, unless a folder holds it again: one stored, or one whose save is making it,
+     * looked at under the lock that save's create takes, right before the destroy.
+     *
+     * @return false when a folder holds the directory again, which then is left as it is
+     */
+    private static boolean destroyUnheld(@NonNull Row server, StorageAreas.@NonNull Area area, @NonNull String path) {
+        int serverId = server.get(HostModel.ID);
+        String directory = directoryKey(serverId, path);
+        try (KeyedLocks.Held held = DIRECTORY_LOCKS.hold(directory)) {
+            if (BEING_MADE.contains(directory) || heldByFolder(serverId, path)) {
+                return false;
+            }
+            StorageAreas.operations(server, area).destroy(path);
+            return true;
+        }
+    }
+
+    /** @return whether a stored folder of the server, not one on another machine, lives at that path */
+    private static boolean heldByFolder(int serverId, @NonNull String path) {
+        for (Row folder : Models.get(SharedFolderModel.class).find().noCache()
+                .where(SharedFolderModel.SERVER_ID.eq(serverId)).all()) {
+            if (!RemoteFolders.isRemote(folder) && path.equals(hostPathOf(folder))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -521,10 +578,11 @@ public final class SharedFolders {
      * directory goes only when this save made it, and the number only once the directory is gone, as the helper's
      * release refuses while it is there.
      */
-    private record Claimed(@NonNull VolumeOperations operations, @NonNull String path, @NonNull AtomicBoolean made) {
+    private record Claimed(@NonNull Row server, @NonNull VolumeOperations operations, @NonNull String path,
+                           @NonNull AtomicBoolean made) {
 
         void giveBack() {
-            try {
+            try (KeyedLocks.Held held = DIRECTORY_LOCKS.hold(directoryKey(this.server.get(HostModel.ID), this.path))) {
                 if (this.made.get()) {
                     this.operations.destroy(this.path);
                 }
@@ -611,6 +669,9 @@ public final class SharedFolders {
     /**
      * Gives back each number a removed folder of this installation held on the server, recorded at its removal:
      * each line on its own, a refusal (the folder there, its area not mounted) logged and kept for the next settling.
+     * A folder whose directory its removal could not destroy ({@link SharedGroupReleaseModel#LEFT_REASON}) is
+     * destroyed first; until it is gone it stays named on the server's page and its number stays held, also while a
+     * folder made since holds its path again (which its note then says).
      *
      * @param held the paths this installation's rows hold now, never released
      */
@@ -619,6 +680,38 @@ public final class SharedFolders {
         List<Row> recorded = releases.find().noCache()
             .where(SharedGroupReleaseModel.SERVER_ID.eq(server.get(HostModel.ID))).all();
         if (recorded.isEmpty()) {
+            return;
+        }
+        List<Row> destroyed = new ArrayList<>();
+        for (Row release : recorded) {
+            String path = release.get(SharedGroupReleaseModel.HOST_PATH);
+            if (release.get(SharedGroupReleaseModel.LEFT_REASON) == null) {
+                destroyed.add(release);
+                continue;
+            }
+            try {
+                StorageAreas.Area area = held.contains(path) ? null : areaHolding(server, path);
+                if (held.contains(path) || (area != null && !destroyUnheld(server, area, path))) {
+                    leftBecause(release, LeftReason.IN_USE_AGAIN);
+                    Blast.log("SHARED FOLDER:", path, "on", server.get(HostModel.NAME), "is left: a folder made since",
+                        "holds it again, with what its removed folder held");
+                } else if (area == null) {
+                    leftBecause(release, LeftReason.AREA_GONE);
+                    Blast.log("SHARED FOLDER:", path, "on", server.get(HostModel.NAME), "is left: no storage area of",
+                        "the server holds it any more");
+                } else {
+                    leftBecause(release, null);
+                    destroyed.add(release);
+                    Blast.log("SHARED FOLDER: removed", path, "on", server.get(HostModel.NAME),
+                        "- its folder's removal had left it");
+                }
+            } catch (RuntimeException still) {
+                leftBecause(release, LeftReason.NOT_REMOVED);
+                Blast.log("SHARED FOLDER:", path, "on", server.get(HostModel.NAME), "is still left -",
+                    still.getMessage());
+            }
+        }
+        if (destroyed.isEmpty()) {
             return;
         }
         Map<String, Integer> ledger;
@@ -631,7 +724,7 @@ public final class SharedFolders {
                 unread.getMessage());
             return;
         }
-        for (Row release : recorded) {
+        for (Row release : destroyed) {
             String path = release.get(SharedGroupReleaseModel.HOST_PATH);
             Integer group = release.get(SharedGroupReleaseModel.GROUP_ID);
             try {
@@ -649,6 +742,82 @@ public final class SharedFolders {
                     "was not given back yet -", kept.getMessage());
             }
         }
+    }
+
+    /**
+     * Why a removed folder's directory is still on its server, as its release row keeps it
+     * ({@link SharedGroupReleaseModel#LEFT_REASON}): each member names its words, the server's own text going to the
+     * log only. A stored value no member has reads as {@link #NOT_REMOVED}.
+     */
+    public enum LeftReason {
+
+        /** The server did not remove it, or could not be asked. */
+        NOT_REMOVED("shared_folder_left_not_removed"),
+
+        /** No storage area of the server holds its path any more. */
+        AREA_GONE("shared_folder_left_area_gone"),
+
+        /** A folder made since holds its path again, and with it what the removed folder held. */
+        IN_USE_AGAIN("shared_folder_left_in_use_again");
+
+        private final @NonNull String key;
+
+        LeftReason(@NonNull String key) {
+            this.key = key;
+        }
+
+        /** @return the reason in its reader's words */
+        public @NonNull Microcopy words() {
+            return HohenheimMicrocopy.SERVER_OVERVIEW.of(this.key);
+        }
+
+        /** @return the member a stored value names */
+        static @NonNull LeftReason of(@NonNull String stored) {
+            for (LeftReason reason : values()) {
+                if (reason.name().equals(stored)) {
+                    return reason;
+                }
+            }
+            return NOT_REMOVED;
+        }
+    }
+
+    /**
+     * A removed folder whose directory is still on its server.
+     *
+     * @param path   its directory there
+     * @param reason why it is still there, as its removal or the last settling met it
+     */
+    public record Left(@NonNull String path, @NonNull LeftReason reason) {
+    }
+
+    /** @return the removed folders whose directory is still on the server, oldest first */
+    public static @NonNull List<Left> leftOn(@NonNull Row server) {
+        List<Left> left = new ArrayList<>();
+        for (Row release : Models.get(SharedGroupReleaseModel.class).find().noCache()
+                .where(SharedGroupReleaseModel.SERVER_ID.eq(server.get(HostModel.ID)))
+                .where(SharedGroupReleaseModel.LEFT_REASON.isNotNull()).all()) {
+            left.add(new Left(release.get(SharedGroupReleaseModel.HOST_PATH),
+                LeftReason.of(release.get(SharedGroupReleaseModel.LEFT_REASON))));
+        }
+        return left;
+    }
+
+    /** Records why the release's folder directory is still there, null once it is gone. */
+    private static void leftBecause(@NonNull Row release, @Nullable LeftReason reason) {
+        Models.get(SharedGroupReleaseModel.class).find()
+            .where(SharedGroupReleaseModel.ID.eq(release.get(SharedGroupReleaseModel.ID)))
+            .assign(SharedGroupReleaseModel.LEFT_REASON, reason == null ? null : reason.name()).updateAll();
+    }
+
+    /** @return the server's storage area a shared folder of that path lives on, null when none holds it any more */
+    private static StorageAreas.@Nullable Area areaHolding(@NonNull Row server, @NonNull String path) {
+        for (StorageAreas.Area area : StorageAreas.of(server)) {
+            if (pathOn(area, PosixPaths.nameOf(path)).equals(path)) {
+                return area;
+            }
+        }
+        return null;
     }
 
     private static void beforeFolderRemove(@NonNull RemoveFromDatasource context) {
@@ -721,18 +890,33 @@ public final class SharedFolders {
                     // Forgotten: its mount goes, nothing on the other machine is touched.
                     RemoteFolders.forget(gone.server(), gone.path(), gone.id());
                 } else if (each instanceof Gone gone) {
+                    LeftReason left = null;
                     try {
-                        VolumeOperations operations = StorageAreas.operations(gone.server(), gone.area());
-                        operations.destroy(gone.path());
+                        if (!destroyUnheld(gone.server(), gone.area(), gone.path())) {
+                            left = LeftReason.IN_USE_AGAIN;
+                        }
+                    } catch (RuntimeException failed) {
+                        left = LeftReason.NOT_REMOVED;
+                        Blast.log("SHARED FOLDER: left", gone.path(), "on", gone.server().get(HostModel.NAME), "-",
+                            failed.getMessage());
+                    }
+                    if (left != null) {
+                        // A removal never waits on its machine: the release row says the folder is left, the server's
+                        // page names it, and the next settling (settleLedgers) removes it, then gives its number back.
+                        releases.find().where(SharedGroupReleaseModel.SERVER_ID.eq(gone.server().get(HostModel.ID)))
+                            .where(SharedGroupReleaseModel.HOST_PATH.eq(gone.path()))
+                            .assign(SharedGroupReleaseModel.LEFT_REASON, left.name()).updateAll();
+                        continue;
+                    }
+                    try {
                         // Given back only once the folder is gone: a number still on disk stays held on its machine.
-                        operations.releaseGroup(gone.path());
+                        StorageAreas.operations(gone.server(), gone.area()).releaseGroup(gone.path());
                         releases.find().where(SharedGroupReleaseModel.SERVER_ID.eq(gone.server().get(HostModel.ID)))
                             .where(SharedGroupReleaseModel.HOST_PATH.eq(gone.path())).delete();
                     } catch (RuntimeException failed) {
-                        // A removal never waits on its machine: what is left there is named in the log, and the
-                        // number recorded is given back by the next settling (settleLedgers).
-                        Blast.log("SHARED FOLDER: left", gone.path(), "on", gone.server().get(HostModel.NAME), "-",
-                            failed.getMessage());
+                        // The folder is gone; the number recorded is given back by the next settling (settleLedgers).
+                        Blast.log("SHARED FOLDER: the number of", gone.path(), "on",
+                            gone.server().get(HostModel.NAME), "was not given back yet -", failed.getMessage());
                     }
                 }
             }

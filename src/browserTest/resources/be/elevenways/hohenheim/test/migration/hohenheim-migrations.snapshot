@@ -495,7 +495,7 @@ table migration:be.elevenways.hohenheim@2026_12_04_000004
   op data:pin the MongoDB databases and engines that ran the default to mongo:7@1
   op drop_index:site_outages:site_outages_site_id_unique
 table migration:be.elevenways.hohenheim@2026_12_07_000001
-  checksum 58dd3e9014f5fb7c6f605e4da858a6fd3f94449703e1d770dfbb41c83879b0ab
+  checksum f35a3588ef8b206a574fc4bccc1e43339c8ffb71534ebc6cbafd2e3a449a7d29
   class be.elevenways.hohenheim.migration.M024_RemoteFoldersAndRoutedLans
   name remote_folders_and_routed_lans
   op add_column:instance_template_volumes:managed|boolean|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
@@ -512,6 +512,7 @@ table migration:be.elevenways.hohenheim@2026_12_07_000001
   op add_column:servers:kerberos_keytab|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:servers:kerberos_realm|string|null=true|uniq=false|pk=false|auto=false|def=none|len=253|prec=null,null
   op add_column:servers:kerberos_taken_over|boolean|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:servers:old_volumes|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:shared_folder_uses:taken_away_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:shared_folders:away_since|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:shared_folders:host_user_tickets|boolean|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
@@ -531,6 +532,7 @@ table migration:be.elevenways.hohenheim@2026_12_07_000001
   op add_column:shared_folders:remote_there_runs|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:shared_folders:remote_uid|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:shared_folders:remote_version|string|null=true|uniq=false|pk=false|auto=false|def=none|len=8|prec=null,null
+  op add_column:shared_group_releases:left_reason|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:vpn_connections:lan_failures|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:vpn_connections:lan_groups|string|null=true|uniq=false|pk=false|auto=false|def=none|len=500|prec=null,null
   op add_column:vpn_connections:lan_group|string|null=true|uniq=false|pk=false|auto=false|def=none|len=100|prec=null,null

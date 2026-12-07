@@ -690,14 +690,21 @@ final class AppHealth {
     }
 
     /**
-     * @return the running verdict, or the notice that a remake kept an old volume of the app rather than remove it
-     *         unread (KeptOldVolumes), fixed by the app's removal of them once nothing in them is wanted
+     * @return the running verdict, or the notice that a removal of its container kept an old volume of the app rather
+     *         than remove it unread (KeptOldVolumes), saying which it kept beside a kept volume that was there before,
+     *         fixed by the app's removal of them once nothing in them is wanted
      */
     private static @NonNull RecordHealth oldVolumesOr(@NonNull Row instance, @NonNull RecordHealth running) {
         List<String> paths = KeptOldVolumes.pathsOf(instance);
-        return paths.isEmpty() ? running : RecordHealth.attention(Headline.OLD_VOLUME_KEPT.copy())
-            .detail(HohenheimMicrocopy.APP_HEALTH.of("old_volume_kept_detail")
-                .withArg("count", paths.size()).withArg("paths", String.join(", ", paths)))
+        if (paths.isEmpty()) {
+            return running;
+        }
+        List<String> beside = KeptOldVolumes.besidePathsOf(instance);
+        return RecordHealth.attention(Headline.OLD_VOLUME_KEPT.copy())
+            .detail(beside.isEmpty() ? HohenheimMicrocopy.APP_HEALTH.of("old_volume_kept_detail")
+                .withArg("count", paths.size()).withArg("paths", String.join(", ", paths))
+                : HohenheimMicrocopy.APP_HEALTH.of("old_volume_kept_beside_detail").withArg("count", paths.size())
+                    .withArg("paths", String.join(", ", paths)).withArg("beside", String.join(", ", beside)))
             .fixedBy(InstanceOperations.DROP_OLD_VOLUMES.id());
     }
 

@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.stack;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.instance.ConsoleRedaction;
+import be.elevenways.hohenheim.server.instance.DeployFailure;
 import be.elevenways.hohenheim.server.instance.UnfinishedDestroys;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
@@ -696,8 +697,10 @@ public class StackRuntime {
             // Throwable, not Exception: an Error thrown on the worker would otherwise
             // vanish into the executor's unread future and leave the status stuck.
             // Redacted at the append, through the stack's secrets: the in-memory log, the stored row, this log line
-            // and the returned failure never hold the raw reason, which may quote a service's credential.
-            String safeFailure = scoped(() -> ConsoleRedaction.reasonOf(StackModel.MODEL_ID, stackId, e));
+            // and the returned failure never hold the raw reason, which may quote a service's credential. A failure
+            // DeployFailure recognises (a carry refused, a port taken) is stored in its words, never its own text.
+            String safeFailure = scoped(() -> ConsoleRedaction.redactedReason(StackModel.MODEL_ID, stackId,
+                DeployFailure.storedReason(e)));
             log.append("FAILED: ").append(safeFailure).append('\n');
             setStatus(stackId, StackModel.STATUS_FAILED);
             scoped(() -> StackDeploymentRecords.finished(stackId, recordId, false, safeFailure, log.toString(), null));
@@ -935,37 +938,41 @@ public class StackRuntime {
     /**
      * Verified teardown of the whole stack: every owned workload (services still declared
      * AND ones whose row was disabled since), then the shared network, then -- only when
-     * asked -- the volumes the stack's name scopes.
+     * asked -- the volumes the stack's name scopes, and what each destroyed workload kept beside its row (the kept
+     * volumes of its image, the old volumes its removals kept).
      */
     private void destroyServices(@NonNull StackSpec spec, boolean removeVolumes,
                                  UnfinishedDestroys.@NonNull Policy policy) throws IOException {
         List<StackSpec.ServiceSpec> reversed = new ArrayList<>(spec.services());
         java.util.Collections.reverse(reversed);
-        Set<Integer> destroyed = new LinkedHashSet<>();
+        Map<Integer, Integer> destroyed = new LinkedHashMap<>();
         for (StackSpec.ServiceSpec service : reversed) {
+            Integer[] instance = new Integer[1];
             IOException failure = scopedThrowing(() -> {
-                StackInstances.destroyFor(service.serviceId(), policy);
+                instance[0] = StackInstances.destroyFor(service.serviceId(), policy);
                 return null;
             });
             if (failure != null) {
                 throw failure;
             }
-            destroyed.add(service.serviceId());
+            destroyed.put(service.serviceId(), instance[0]);
         }
         // Services disabled or removed since the last deploy still own a workload; "destroy
         // the stack" must mean the whole stack, not just what the current spec declares.
         for (Map.Entry<Integer, Row> owned : scoped(() ->
                 StackInstances.ownedByStack(spec.stackId())).entrySet()) {
-            if (destroyed.contains(owned.getKey())) {
+            if (destroyed.containsKey(owned.getKey())) {
                 continue;
             }
+            Integer[] instance = new Integer[1];
             IOException failure = scopedThrowing(() -> {
-                StackInstances.destroyFor(owned.getKey(), policy);
+                instance[0] = StackInstances.destroyFor(owned.getKey(), policy);
                 return null;
             });
             if (failure != null) {
                 throw failure;
             }
+            destroyed.put(owned.getKey(), instance[0]);
         }
         StackInstances.removeNetwork(spec.serverName(), spec.name());
         if (removeVolumes) {
@@ -974,6 +981,18 @@ public class StackRuntime {
             StackSpec deployed = scoped(() -> latestSnapshot(spec.stackId()));
             StackInstances.removeOwnedVolumes(spec,
                 deployed != null ? List.of(deployed) : List.of());
+            for (Map.Entry<Integer, Integer> each : destroyed.entrySet()) {
+                if (each.getValue() == null) {
+                    continue;
+                }
+                IOException failure = scopedThrowing(() -> {
+                    StackInstances.removeDataOf(each.getKey(), each.getValue());
+                    return null;
+                });
+                if (failure != null) {
+                    throw failure;
+                }
+            }
         }
     }
 

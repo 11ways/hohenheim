@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.ReconcileFindingModel;
+import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
@@ -33,7 +34,8 @@ import java.util.Map;
  * remembered the wrapper.
  *
  * AIDEV-NOTE: volumes are REFUSED here permanently (the one unrecoverable resource,
- * the DockerReclaim rule); label ADOPTION is still not implemented because Docker
+ * the DockerReclaim rule), and a container goes keeping every volume it mounts, its anonymous ones noted on its
+ * server's own list (KeptOldVolumes); label ADOPTION is still not implemented because Docker
  * cannot relabel a container or volume in place -- adoption means recreate-under-
  * labels, which only the owning tier can do correctly.
  */
@@ -81,12 +83,9 @@ public final class OrphanActions {
 
         try {
             if (DockerReconciler.KIND_CONTAINER.equals(kind)) {
-                try {
-                    docker.stopContainer(name, 10);
-                } catch (IOException ignored) {
-                    // stop is a courtesy; the remove below is the authority
-                }
-                docker.removeContainer(name, true);
+                // Its volumes stay, its anonymous ones noted on the server's own list: a container whose record is
+                // gone may still hold what an app wrote where its image declared a volume.
+                DockerInstanceRuntime.removeKeepingVolumes(docker, name, serverName);
             } else if (DockerReconciler.KIND_NETWORK.equals(kind)) {
                 docker.removeNetwork(name);
             } else {

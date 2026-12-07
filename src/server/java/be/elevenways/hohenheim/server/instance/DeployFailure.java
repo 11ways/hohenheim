@@ -197,8 +197,8 @@ public enum DeployFailure {
     }
 
     /**
-     * Why a deploy failed as a record keeps it (a managed database's or its server's failure reason): the words of a
-     * refusal in its chain, else {@link #reasonOf}, else, for a failure nothing here recognises, its own text.
+     * Why a deploy failed as a record keeps it (a managed database's, its server's or a stack deployment's): the words
+     * of a refusal in its chain, else {@link #reasonOf}, else, for a failure nothing here recognises, its own text.
      *
      * AIDEV-NOTE: the last branch keeps what such a record always kept (a readiness timeout of an engine that runs, a
      * logical command's exit), since a stored reason has no run whose code the server log could be named under.

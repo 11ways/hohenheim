@@ -163,6 +163,22 @@ public final class InstanceOperationLock {
     }
 
     /**
+     * Runs {@code body} holding the stored record's claim: the one this thread's operation holds already, under
+     * whichever controller identity, else this process's production claim, queued.
+     *
+     * AIDEV-NOTE: for a write that may run inside an operation on the record or outside any (KeptOldVolumes): asking
+     * the production claim from inside a test controller's operation would wait for that very operation.
+     */
+    public static <T> T holdingStored(int instanceId, @NonNull Supplier<T> body) {
+        for (InstanceOperationLock lock : BY_CONTROLLER.values()) {
+            if (lock.rows.heldHere(instanceId) != null) {
+                return body.get();
+            }
+        }
+        return production().exclusiveStored(instanceId, Contention.QUEUE, body);
+    }
+
+    /**
      * Run {@code body} only when NO operation holds the record right now, this thread's own
      * included -- the reconciler's shape: a record somebody is working on is never "corrected".
      *

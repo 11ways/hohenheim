@@ -1827,15 +1827,7 @@ public final class InstanceService {
         if (!(runtime instanceof VolumeSnapshotSupport volumes)) {
             return List.of();
         }
-        int instanceId = row.get(InstanceModel.ID);
-        // The removal reads the handle and the volumes alone: the published ports, whose container part may name a
-        // variable the stored settings never substitute, are no part of it, so a delete never judges them (found
-        // 2026-11-30: a delete with data answered an unanswered-port error after the app was gone).
-        Map<String, Object> settings = new LinkedHashMap<>(InstanceModel.settingsOf(row));
-        settings.remove(PublishedPort.FIELD);
-        // A container app whose named volumes were never moved onto folders: its spec mounts them again, by the one
-        // derivation of their names (ContainerVolumeMoves), so the daemon removes them owner-verified.
-        InstanceSpec spec = ContainerVolumeMoves.namedVolumeSpec(row, handler.specFor(instanceId, settings));
+        InstanceSpec spec = Objects.requireNonNull(storedSpec(row));
         List<String> removed = new ArrayList<>();
         try {
             if (!logical.isEmpty()) {
@@ -1848,6 +1840,25 @@ public final class InstanceService {
             throw HohenheimViolations.instanceRefusal("instance_data_destroy_failed", row, e);
         }
         return removed;
+    }
+
+    /**
+     * The spec of a stored instance, trashed included, as its stored settings make it: its handle, image and volumes,
+     * what a removal of its daemon side reads; null for a record of no known kind.
+     *
+     * AIDEV-NOTE: never {@link #resolve}, which refuses a soft-deleted record; the published ports, whose container
+     * part may name a variable the stored settings never substitute, are no part of it (found 2026-11-30: a delete with
+     * data answered an unanswered-port error after the app was gone). A container app whose named volumes were never
+     * moved onto folders mounts them again, by the one derivation of their names (ContainerVolumeMoves).
+     */
+    public static @Nullable InstanceSpec storedSpec(@NonNull Row row) {
+        InstanceKindHandler handler = InstanceKinds.handlerOf(row);
+        if (handler == null) {
+            return null;
+        }
+        Map<String, Object> settings = new LinkedHashMap<>(InstanceModel.settingsOf(row));
+        settings.remove(PublishedPort.FIELD);
+        return ContainerVolumeMoves.namedVolumeSpec(row, handler.specFor(row.get(InstanceModel.ID), settings));
     }
 
     /**

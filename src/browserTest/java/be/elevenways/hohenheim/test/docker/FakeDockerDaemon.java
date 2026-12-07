@@ -65,6 +65,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
@@ -134,6 +135,8 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         /** The host port the spec asked for (a pre-allocated or remembered number), 0 for the kernel's pick. */
         int requestedPort;
         @Nullable HttpServer responder;
+        /** Whether it runs until it is stopped (a workload's own container), not a one-shot whose start runs it once. */
+        boolean longRunning;
 
         Workload(@NonNull String name, @NonNull Map<String, String> labels,
                  @NonNull String image, int containerPort) {
@@ -467,6 +470,21 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         this.workloads.put(name, new Workload(name, Map.copyOf(labels), "fake", 0));
     }
 
+    /**
+     * Place a stopped container of that image under this name with these owner labels, as an older Hohenheim's deployer
+     * left it: each path given gets that named volume, and each other path the image declares a volume at an anonymous
+     * one, which holds what is written there ({@link #filesOf}).
+     */
+    public synchronized void seedContainer(@NonNull String name, @NonNull Map<String, String> labels,
+                                           @NonNull String image, @NonNull Map<String, String> volumeByPath) {
+        this.workloads.put(name, new Workload(name, Map.copyOf(labels), image, 0));
+        volumeByPath.forEach((path, volume) -> {
+            this.volumes.putIfAbsent(volume, Map.of());
+            mountVolume(name, path, volume);
+        });
+        makeAnonymous(name, image, volumeByPath.keySet());
+    }
+
     /** Report this workload as RUNNING with a dead process inside (the OOM-kill shape). */
     public void reportWorkloadDead(@NonNull String handle) {
         this.workloadDead.add(handle);
@@ -713,6 +731,25 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         this.shortenNextArchiveRead = bytes;
     }
 
+    /** Whether the next copy a carrier lands holds one file's content altered, its size kept. */
+    private volatile boolean alterNextCarry;
+
+    /**
+     * The next archive upload into a carrier ({@code <handle>-carry}) lands with the first file that holds anything
+     * altered in one byte, its size, owner and mode as sent: a copy only a check of what the files hold tells from the
+     * original.
+     */
+    public void alterNextCarry() {
+        this.alterNextCarry = true;
+    }
+
+    /** The container under this handle runs, as its own life started it; a start of it runs it again. */
+    public synchronized void runs(@NonNull String handle) {
+        Workload workload = Objects.requireNonNull(this.workloads.get(handle), handle);
+        workload.running = true;
+        workload.longRunning = true;
+    }
+
     /** One file an image ships, by its path in the image. */
     private record Shipped(@NonNull String path, @NonNull String text, @NonNull String owner, int mode) {
     }
@@ -842,6 +879,7 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
     public void seedRunning(@NonNull String handle) {
         Workload workload = new Workload(handle, Map.of(), "fake", 0);
         workload.running = true;
+        workload.longRunning = true;
         this.workloads.put(handle, workload);
     }
 
@@ -867,6 +905,7 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         Map<String, String> labels = Map.copyOf(OwnerLabels.of(InstanceModel.MODEL_ID, instanceId));
         Workload workload = new Workload(handle, labels, "fake", containerPort);
         workload.running = true;
+        workload.longRunning = true;
         workload.hostPort = hostPort;
         workload.requestedPort = hostPort;
         this.workloads.put(handle, workload);
@@ -1125,6 +1164,7 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
                 ? 0 : spec.publications().get(0).containerPort();
             Workload created = new Workload(spec.handle(), Map.copyOf(spec.ownerLabels()), spec.image(),
                 containerPort);
+            created.longRunning = true;
             Integer requested = spec.publications().isEmpty() ? null : spec.publications().get(0).preallocatedPort();
             created.requestedPort = requested == null ? 0 : requested;
             created.env = Map.copyOf(spec.env());
@@ -1664,6 +1704,10 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         // A container's archive is its files' (FakeContainerFiles), the volumes it mounts included.
         if (target.startsWith("/containers/") && target.contains("/archive?")) {
             String handle = target.substring("/containers/".length(), target.indexOf("/archive?"));
+            if ("PUT".equals(parts[0]) && handle.endsWith("-carry") && this.alterNextCarry) {
+                this.alterNextCarry = false;
+                this.filesOf(handle).alterNextPut();
+            }
             if ("GET".equals(parts[0])) {
                 this.calls.add("archive-read:" + handle);
                 if (this.refuseNextArchiveRead) {
@@ -1993,6 +2037,12 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             Workload workload = this.workloads.get(name);
             if (workload == null) {
                 return json(404, Map.of("message", "No such container: " + name));
+            }
+            if (workload.longRunning) {
+                // A workload's own container started again runs until it is stopped, as the runtime face starts it.
+                workload.running = true;
+                this.calls.add("start:" + name);
+                return response(204, "", "application/json");
             }
             OneShotAnswer answer = this.nextOneShot != null ? this.nextOneShot : new OneShotAnswer(0, "", false);
             this.nextOneShot = null;

@@ -199,7 +199,9 @@ public final class VolumeHelper implements AutoCloseable {
                 continue;
             }
             try {
-                docker.removeContainer(name, false);
+                // Its mounts are the app's folders, bound by path: none of them is a volume, and one the daemon made
+                // for it alone goes with it (removeHelperContainer), as a closed helper's does.
+                docker.removeHelperContainer(name);
                 removed++;
             } catch (IOException | RuntimeException unremoved) {
                 Blast.log("FILES: could not remove exited volume helper", name, "-", unremoved.getMessage());

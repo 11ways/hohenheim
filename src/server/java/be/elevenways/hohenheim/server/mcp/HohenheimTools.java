@@ -170,7 +170,9 @@ public final class HohenheimTools extends McpToolCollection {
             .route(BackupTargetParts.DELETE, null)
             .route(StackOperations.DELETE_STACK, null)
             .route(StackOperations.DELETE_SERVICE, null)
-            .route(HostParts.DELETE, null)
+            .route(HostParts.DELETE, null, OLD_VOLUMES, "false")
+            // The old volumes a server's own list keeps (its page names them) go alone, the server staying.
+            .route(HostParts.DROP_OLD_VOLUMES, null, OLD_VOLUMES, "true")
             .route(RuntimeImageParts.DELETE, null)
             .route(ProjectParts.DELETE, null)
             .route(EnvironmentParts.DELETE, null)

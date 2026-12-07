@@ -5,6 +5,7 @@ import be.elevenways.protoblast.server.io.BulkInputStream;
 import be.elevenways.protoblast.common.util.BlastString;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
+import be.elevenways.protoblast.diagnostic.DigestAlgorithm;
 
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
@@ -18,6 +19,8 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFilePermission;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -852,9 +855,57 @@ public final class Tar {
         Map<String, Entry> entries = new LinkedHashMap<>();
         Reader reader = new Reader(archive);
         for (Entry entry = reader.next(); entry != null; entry = reader.next()) {
-            entries.put(entry.name().replaceAll("/+$", ""), entry);
+            entries.put(nameOf(entry), entry);
         }
         return entries;
+    }
+
+    /** @return the entry's name as a listing keys it: a directory's trailing slash dropped */
+    private static @NonNull String nameOf(@NonNull Entry entry) {
+        return entry.name().replaceAll("/+$", "");
+    }
+
+    /**
+     * A tar's entries and what each of its files holds: what a copy is proven against, as two files of one kind, size,
+     * owner and mode can still hold other bytes.
+     *
+     * @param entries  the entries by their names, a directory's trailing slash dropped
+     * @param contents the lowercase hex SHA-256 of each file entry's content, by the same names
+     */
+    public record Listing(@NonNull Map<String, Entry> entries, @NonNull Map<String, String> contents) {
+
+        /**
+         * Compares this listing with a copy's: entry by entry ({@link Tar#firstDifference}), then each file's content.
+         *
+         * @return the first entry that is missing, differs, holds other content or is extra, in words; null when they
+         *         are the same
+         */
+        public @Nullable String firstDifference(@NonNull Listing copy) {
+            String difference = Tar.firstDifference(this.entries, copy.entries);
+            if (difference != null) {
+                return difference;
+            }
+            for (Map.Entry<String, String> each : this.contents.entrySet()) {
+                if (!each.getValue().equals(copy.contents.get(each.getKey()))) {
+                    return "'" + this.entries.get(each.getKey()).name() + "' holds other content in the copy";
+                }
+            }
+            return null;
+        }
+    }
+
+    /** @return the listing of a tar as it streams, each file's content hashed as it passes */
+    public static @NonNull Listing listingOf(@NonNull InputStream archive) throws IOException {
+        Map<String, Entry> entries = new LinkedHashMap<>();
+        Map<String, String> contents = new LinkedHashMap<>();
+        Reader reader = new Reader(archive);
+        for (Entry entry = reader.next(); entry != null; entry = reader.next()) {
+            entries.put(nameOf(entry), entry);
+            if (entry.kind() == Kind.FILE) {
+                contents.put(nameOf(entry), DigestAlgorithm.SHA_256.hex(reader.body()));
+            }
+        }
+        return new Listing(entries, contents);
     }
 
     /**
@@ -899,8 +950,8 @@ public final class Tar {
     }
 
     /**
-     * An archive passed on byte for byte as it is read, its entries listed as they pass: what a copy streamed from one
-     * daemon call into another counts without holding a second copy.
+     * An archive passed on byte for byte as it is read, its entries listed and its files hashed as they pass: what a copy
+     * streamed from one daemon call into another counts and proves without holding a second copy.
      *
      * AIDEV-NOTE: it is read by the consumer (the upload) alone, which pulls each entry's header and body through a
      * strict {@link Reader}; an archive cut short fails that read, so the upload never ends as if it were whole, and
@@ -912,9 +963,12 @@ public final class Tar {
         private final Reader reader;
         private final ByteArrayOutputStream pending = new ByteArrayOutputStream();
         private final Map<String, Entry> entries = new LinkedHashMap<>();
+        private final Map<String, String> contents = new LinkedHashMap<>();
         private byte @NonNull [] buffered = new byte[0];
         private int position;
         private @Nullable InputStream body;
+        private @Nullable MessageDigest digest;
+        private @Nullable String hashing;
         private boolean ended;
 
         public Passing(@NonNull InputStream source) {
@@ -971,9 +1025,18 @@ public final class Tar {
         private void advance() throws IOException {
             if (this.body != null) {
                 byte[] chunk = new byte[64 * 1024];
-                if (this.body.read(chunk, 0, chunk.length) >= 0) {
+                int read = this.body.read(chunk, 0, chunk.length);
+                if (read >= 0) {
+                    if (this.digest != null) {
+                        this.digest.update(chunk, 0, read);
+                    }
                     return;
                 }
+                if (this.digest != null && this.hashing != null) {
+                    this.contents.put(this.hashing, HexFormat.of().formatHex(this.digest.digest()));
+                }
+                this.digest = null;
+                this.hashing = null;
                 this.body = null;
             }
             Entry entry = this.reader.next();
@@ -981,8 +1044,12 @@ public final class Tar {
                 this.ended = true;
                 return;
             }
-            this.entries.put(entry.name().replaceAll("/+$", ""), entry);
+            this.entries.put(nameOf(entry), entry);
             this.body = this.reader.body();
+            if (entry.kind() == Kind.FILE) {
+                this.digest = DigestAlgorithm.SHA_256.digest();
+                this.hashing = nameOf(entry);
+            }
         }
 
         /** @return whether the archive's end-of-archive marker passed: nothing of it was cut off */
@@ -993,6 +1060,11 @@ public final class Tar {
         /** @return the entries that passed so far, by their names, a directory's trailing slash dropped */
         public @NonNull Map<String, Entry> entries() {
             return this.entries;
+        }
+
+        /** @return the entries and file contents that passed so far ({@link Listing}) */
+        public @NonNull Listing listing() {
+            return new Listing(Map.copyOf(this.entries), Map.copyOf(this.contents));
         }
     }
 

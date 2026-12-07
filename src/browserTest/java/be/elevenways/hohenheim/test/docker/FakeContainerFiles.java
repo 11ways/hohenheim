@@ -76,6 +76,8 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
     /** Exited containers the daemon lists beside the one container, by name, with their labels. */
     private final Map<String, Map<String, String>> exited = new LinkedHashMap<>();
     private int execCounter;
+    /** Whether the next archive upload lands with its first file that holds anything altered ({@link #alterNextPut}). */
+    private boolean alterNextPut;
 
     public FakeContainerFiles(@NonNull String handle, @NonNull Map<String, String> labels) {
         this.handle = handle;
@@ -259,6 +261,14 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
     /** The entry names the last archive PUT carried. */
     public synchronized @NonNull List<String> lastPutEntries() {
         return List.copyOf(this.lastPutEntries);
+    }
+
+    /**
+     * The next archive upload lands with the first file that holds anything altered in its first byte, its size, owner
+     * and mode as sent, as a disk that wrote other bytes leaves it.
+     */
+    public synchronized void alterNextPut() {
+        this.alterNextPut = true;
     }
 
     // -- the buffered face ----------------------------------------------------
@@ -497,6 +507,10 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
                 folder.owner = entry.owner().uid() + ":" + entry.owner().gid();
             } else if (entry.kind() == Tar.Kind.FILE) {
                 byte[] content = reader.body().readAllBytes();
+                if (this.alterNextPut && content.length > 0) {
+                    this.alterNextPut = false;
+                    content[0] ^= 1;
+                }
                 ensureParents(full);
                 Node file = new Node(Kind.FILE, content, "", entry.mode());
                 // The daemon applies the header's numeric owner at extraction, as it does the mode.
