@@ -99,7 +99,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("25 4bd251ca418a165f69439db3148330a23e69f63768d39f6c541e5223828e7561");
+            .isEqualTo("26 cd8bee8ffca261aebbeb7af5b42e9e5f11f8ee1619fbc34887975b54dabb53ba");
 
         // 7. The SMART read is one text: the helper's smart-health arm runs exactly the lines a root controller runs
         //    itself, so the two cannot drift apart (one waking sleeping drives, one dropping smartctl's status).
@@ -344,6 +344,34 @@ class PrivilegedHelperDriftTest {
                     + "|test ! -L)\\b.*")) {
                 assertThat(code).as("step 19: a step on a mount is bounded: %s", code)
                     .containsAnyOf("remote_step ", "timeout -k ");
+            }
+        }
+
+        // 20. (W3b review 5) Every reason a Kerberos set leaves rpcbind open for is said in words, English and Dutch:
+        //     the helper's RPCBIND_KEPT_WHY is the one list, RemoteFolders.rpcbindWords says each by its name, and every
+        //     reason rpcbind_kept prints is one of that list.
+        Matcher kept = Pattern.compile("\nRPCBIND_KEPT_WHY=\"([a-z0-9 -]+)\"\n").matcher(body);
+        assertThat(kept.find()).as("step 20: the helper declares its reasons").isTrue();
+        List<String> reasons = List.of(kept.group(1).split(" "));
+        int judge = body.indexOf("\nrpcbind_kept() {\n");
+        String judgeText = body.substring(judge, body.indexOf("\n}\n", judge));
+        Set<String> printed = new TreeSet<>();
+        Matcher echoes = Pattern.compile("echo \"?([a-z0-9]+(?:-[a-z0-9]+)*)").matcher(judgeText);
+        while (echoes.find()) {
+            printed.add(echoes.group(1));
+        }
+        int close = body.indexOf("\nrpcbind_close() {\n");
+        Matcher closeEchoes = Pattern.compile("echo \"?([a-z0-9]+(?:-[a-z0-9]+)*)")
+            .matcher(body.substring(close, body.indexOf("\n}\n", close)));
+        while (closeEchoes.find()) {
+            printed.add(closeEchoes.group(1));
+        }
+        assertThat(reasons).as("step 20: every reason the judge or the close prints is declared").containsAll(printed);
+        for (String language : List.of("en", "nl")) {
+            String words = Files.readString(Path.of("src/server/resources/META-INF/microcopy/" + language + ".json"));
+            for (String reason : reasons) {
+                assertThat(words).as("step 20: %s says why rpcbind stays for %s", language, reason)
+                    .contains("\"kerberos_rpcbind_why_" + reason.replace('-', '_') + "\": {\"text\": ");
             }
         }
     }

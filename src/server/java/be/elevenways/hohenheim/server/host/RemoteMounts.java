@@ -146,15 +146,43 @@ public interface RemoteMounts {
     }
 
     /**
+     * What the helper says of a server's Kerberos once it set or cleared it.
+     *
+     * @param takenOver whether Hohenheim holds the server's NFS Kerberos as taken over from another
+     * @param rpcbind   what the set did with rpcbind (port 111): {@code closed} or {@code kept <why> [<detail>]}, as
+     *                  the helper's {@code rpcbind} line says it; null where it said none or {@code untouched}
+     */
+    record KerberosFacts(boolean takenOver, @Nullable String rpcbind) {
+
+        /** @return the facts of the helper's remote-kerberos lines; lines it does not know are skipped */
+        public static @NonNull KerberosFacts parse(@NonNull String text) {
+            boolean takenOver = false;
+            String rpcbind = null;
+            for (String line : text.split("\n")) {
+                String[] words = line.trim().split("\\s+", 2);
+                String value = words.length == 2 ? words[1].trim() : "";
+                switch (words[0]) {
+                    case "taken-over" -> takenOver = "yes".equals(value);
+                    case "rpcbind" -> rpcbind = value.isEmpty() || "untouched".equals(value) ? null : value;
+                    default -> {
+                        // another fact of the helper's (kerberos, gssd), or its refusal merged in: not one of these
+                    }
+                }
+            }
+            return new KerberosFacts(takenOver, rpcbind);
+        }
+    }
+
+    /**
      * Gives the server its Kerberos for NFS (rpc.gssd pointed at its own krb5.conf and keytab, idmapd's domain), or
      * takes it away with null, which is refused while a Kerberos folder is mounted and puts back what the first set
      * changed.
      *
      * @param takeOver whether settings Hohenheim did not write are taken over rather than refused
-     * @return whether Hohenheim holds the server's NFS Kerberos as taken over from another
+     * @return what the helper says of it now
      * @throws Violations {@code server_kerberos_refused} in the helper's words, naming what it found
      */
-    boolean kerberos(@Nullable Kerberos kerberos, boolean takeOver);
+    @NonNull KerberosFacts kerberos(@Nullable Kerberos kerberos, boolean takeOver);
 
     /**
      * A Kerberos folder's ticket as the helper left it.
@@ -251,7 +279,7 @@ public interface RemoteMounts {
         }
 
         @Override
-        public boolean kerberos(@Nullable Kerberos kerberos, boolean takeOver) {
+        public @NonNull KerberosFacts kerberos(@Nullable Kerberos kerberos, boolean takeOver) {
             HostShell.Result result;
             if (kerberos == null) {
                 result = this.shell.run(PrivilegedHelper.throughHelper(this.shell, PrivilegedHelper.Verb.REMOTE_KERBEROS,
@@ -270,7 +298,7 @@ public interface RemoteMounts {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("server_kerberos_refused")
                     .withArg("reason", said(result.text())));
             }
-            return result.text().lines().anyMatch(line -> line.trim().equals("taken-over yes"));
+            return KerberosFacts.parse(result.text());
         }
 
         @Override

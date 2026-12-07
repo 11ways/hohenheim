@@ -1989,7 +1989,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=25
+HELPER_VERSION=26
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -2088,6 +2088,16 @@ KERBEROS_KEYTAB_MAX=65536
 HOSTS_FILE=/etc/hosts
 HOSTS_BEGIN='# hohenheim: shared folders of other machines by name at an address (its helper writes this block)'
 HOSTS_END='# hohenheim: end of the shared folders of other machines'
+# One empty file per package programs-install installed itself, named after the package: what this helper may later
+# treat as its own (kerberos_set closes rpcbind only where it installed nfs-common, which brought rpcbind along).
+PROGRAMS_INSTALLED=/etc/hohenheim/programs-installed
+# Hohenheim's record that it masked rpcbind (kerberos_set): a file of its own, written atomically before the mask and
+# removed after the unmask, never a line of a file another step rewrites, so no set that fails between keeps a mask
+# without it. Only where it exists does clear or an NFS 3 mount unmask rpcbind: a mask without it is not Hohenheim's.
+RPCBIND_CLOSED=/etc/hohenheim/rpcbind-closed
+# Why a set left rpcbind open (rpcbind_kept), the first word of "rpcbind kept <why> [<detail>]": the one list the
+# controller says each of in words (PrivilegedHelperDriftTest binds them to its microcopy).
+RPCBIND_KEPT_WHY="not-installed masked-by-other unreadable not-ours nfs3-mount nfs3-listed autofs nis exports programs not-closed"
 
 # Sets REMOTE_POINT to the mount point of the shared folder of another machine named $1: sf, then its record's number.
 remote_point() {
@@ -2146,6 +2156,157 @@ kerberos_keytab_in() {
     KERBEROS_KEYTAB="$(head -c $((KERBEROS_KEYTAB_MAX + 2)))"
     [ "${#KERBEROS_KEYTAB}" -le "$KERBEROS_KEYTAB_MAX" ] \
         || refuse "the keytab is longer than $KERBEROS_KEYTAB_MAX characters of base64; $1"
+}
+
+# Prints how rpcbind's units stand, read from systemd's LoadState (a "systemctl cat" fails alike for a masked, a missing
+# and an unreadable unit): absent where neither is installed, masked where either is masked, loaded, or unreadable.
+rpcbind_units() {
+    local socket service
+    socket="$(systemctl show -p LoadState --value rpcbind.socket 2>/dev/null)" || { echo unreadable; return 0; }
+    service="$(systemctl show -p LoadState --value rpcbind.service 2>/dev/null)" || { echo unreadable; return 0; }
+    case "$socket $service" in
+        masked\ *|*\ masked) echo masked ;;
+        "not-found not-found") echo absent ;;
+        "loaded loaded"|"loaded not-found"|"not-found loaded") echo loaded ;;
+        *) echo unreadable ;;
+    esac
+}
+
+# Whether /etc/fstab or a mount unit of systemd's lists an NFS mount that is not NFS 4 (type nfs without vers=4 may fall
+# back to NFS 3), mounted or not: prints where, status 0; 1 for none; 2 where they cannot be read.
+# AIDEV-NOTE: the helper runs under set -f (no globbing) and pipefail, so the units are listed by find and awk alone
+# says which one: a head cutting awk off would kill it with SIGPIPE.
+rpcbind_nfs3_listed() {
+    local dir dirs=() listing units=() status=0 unit
+    if [ -e /etc/fstab ]; then
+        awk '$1 !~ /^#/ && $3 == "nfs" && $4 !~ /(^|,)(nfs)?vers=4/ { found = 1 } END { exit !found }' /etc/fstab \
+            || status=$?
+        case "$status" in
+            0) echo /etc/fstab; return 0 ;;
+            1) ;;
+            *) return 2 ;;
+        esac
+    fi
+    for dir in /etc/systemd/system /run/systemd/system /usr/local/lib/systemd/system /usr/lib/systemd/system; do
+        if [ -d "$dir" ]; then
+            dirs+=("$dir")
+        fi
+    done
+    [ "${#dirs[@]}" -gt 0 ] || return 1
+    listing="$(find "${dirs[@]}" -maxdepth 1 -name '*.mount' 2>/dev/null)" || return 2
+    [ -n "$listing" ] || return 1
+    mapfile -t units <<< "$listing"
+    status=0
+    unit="$(awk 'function judge() { if (type == "nfs" && options !~ /(^|,)(nfs)?vers=4/ && !found) { print name; found = 1 }
+                     type = ""; options = "" }
+                 FNR == 1 { judge(); name = FILENAME }
+                 /^[ \t]*Type[ \t]*=/ { type = $0; sub(/^[^=]*=[ \t]*/, "", type); sub(/[ \t]+$/, "", type) }
+                 /^[ \t]*Options[ \t]*=/ { options = $0; sub(/^[^=]*=[ \t]*/, "", options) }
+                 END { judge(); exit !found }' "${units[@]}")" || status=$?
+    case "$status" in
+        0) echo "$unit"; return 0 ;;
+        1) return 1 ;;
+        *) return 2 ;;
+    esac
+}
+# Prints why rpcbind (port 111) stays open beside this machine's Kerberos for NFS, one word of RPCBIND_KEPT_WHY and
+# what it names, nothing when it may be closed: only where this helper installed nfs-common, which brought rpcbind
+# along, and nothing here uses or may use rpcbind; whatever cannot be read keeps it open.
+# AIDEV-NOTE: NFS 4 with Kerberos needs no rpcbind, NFS 3 does (measured on daystrom 2026-12-07, Debian 13, nfs-utils
+# 2.8.3: with rpcbind.socket and rpcbind.service masked a sec=krb5p vers=4.2 mount mounted and read, a vers=3 mount
+# failed "rpc.statd is not running but is required for remote locking"). nfs-common Depends on rpcbind, whose socket
+# listens on 0.0.0.0:111 and [::]:111 from its install on.
+rpcbind_kept() {
+    local programs others listed status=0 state
+    case "$(rpcbind_units)" in
+        absent) echo not-installed; return 0 ;;
+        masked) echo masked-by-other; return 0 ;;
+        unreadable) echo "unreadable its units"; return 0 ;;
+    esac
+    [ -f "$PROGRAMS_INSTALLED/nfs-common" ] || { echo not-ours; return 0; }
+    if awk '{ for (i = 7; i <= NF; i++) if ($i == "-") break; if ($(i + 1) == "nfs") found = 1 }
+            END { exit !found }' /proc/self/mountinfo; then
+        echo nfs3-mount
+        return 0
+    fi
+    listed="$(rpcbind_nfs3_listed)" || status=$?
+    case "$status" in
+        0) echo "nfs3-listed $listed"; return 0 ;;
+        1) ;;
+        *) echo "unreadable the mounts listed"; return 0 ;;
+    esac
+    for state in autofs ypbind; do
+        case "$(systemctl show -p LoadState --value "$state.service" 2>/dev/null)" in
+            not-found) ;;
+            loaded|masked) [ "$state" = autofs ] && echo autofs || echo nis; return 0 ;;
+            *) echo "unreadable $state.service"; return 0 ;;
+        esac
+    done
+    if command -v automount >/dev/null 2>&1; then
+        echo autofs
+        return 0
+    fi
+    if [ -e /etc/yp.conf ]; then
+        echo nis
+        return 0
+    fi
+    if systemctl is-active --quiet nfs-server || grep -rqsE '^[[:space:]]*[^#[:space:]]' /etc/exports /etc/exports.d
+    then
+        echo exports
+        return 0
+    fi
+    programs="$(timeout 5 rpcinfo -p 127.0.0.1 2>/dev/null)" || { echo "unreadable rpcinfo"; return 0; }
+    others="$(printf '%s\n' "$programs" | awk 'NR > 1 && $1 != 100000 && !seen[$1]++ {
+        printf "%s%s", sep, ($5 != "" ? $5 : $1); sep = "," }')"
+    [ -z "$others" ] || echo "programs $others"
+}
+
+# Masks rpcbind where rpcbind_kept found nothing that needs it: the record first (RPCBIND_CLOSED, written atomically),
+# then the mask, so no failure between leaves a mask without it; a mask that fails is undone and the record taken away.
+# Prints why it stays open, nothing once closed.
+rpcbind_close() {
+    local fresh
+    fresh="$(mktemp -- "$RPCBIND_CLOSED.XXXXXX")" && printf 'closed\n' > "$fresh" && mv -fT -- "$fresh" "$RPCBIND_CLOSED" \
+        || { rm -f -- "${fresh:-}"; echo "unreadable its record"; return 0; }
+    if ! systemctl mask --now rpcbind.socket rpcbind.service >/dev/null 2>&1; then
+        systemctl unmask rpcbind.socket rpcbind.service >/dev/null 2>&1 \
+            && systemctl start rpcbind.socket >/dev/null 2>&1 && rm -f -- "$RPCBIND_CLOSED"
+        echo not-closed
+    fi
+}
+
+# Opens rpcbind again where Hohenheim's record says it closed it, the record removed only once it runs again; refuses
+# with $1 where it does not start. Nothing where there is no record: a mask without it is someone else's.
+rpcbind_open() {
+    [ -f "$RPCBIND_CLOSED" ] || return 0
+    systemctl unmask rpcbind.socket rpcbind.service >/dev/null 2>&1 \
+        && systemctl start rpcbind.socket rpcbind.service >/dev/null 2>&1 \
+        || refuse "$1"
+    rm -f -- "$RPCBIND_CLOSED"
+}
+
+# Sets key $1 of this machine's Kerberos state to $2, written whole beside it and moved over it; nothing without a state.
+kerberos_state_put() {
+    local state="$KERBEROS_DIR/state" fresh
+    [ -f "$state" ] || return 0
+    fresh="$(mktemp -- "$state.XXXXXX")" || refuse "this machine's Kerberos state cannot be written"
+    { grep -v -- "^$1=" "$state" || true; printf '%s=%s\n' "$1" "$2"; } > "$fresh" && mv -fT -- "$fresh" "$state" \
+        || { rm -f -- "$fresh"; refuse "this machine's Kerberos state cannot be written"; }
+}
+
+# Opens rpcbind again where kerberos_set closed it, for an NFS 3 mount, which needs it; the state then says an NFS 3
+# mount keeps it, which it does until the next set judges again: an unmount never closes it (one judge, the set's).
+# Under the Kerberos lock.
+rpcbind_reopen() {
+    [ -f "$RPCBIND_CLOSED" ] || return 0
+    rpcbind_open "rpcbind, which NFS 3 needs, did not start again; nothing was mounted"
+    kerberos_state_put rpcbind "kept nfs3-mount"
+}
+
+# Holds the Kerberos lock shared on descriptor 7, as a mount does, so this machine's Kerberos stays as it is meanwhile.
+kerberos_lock_shared() {
+    exec 7>"$REMOTE_LOCKS/kerberos.lock" || refuse "the lock of this machine's Kerberos cannot be opened"
+    flock -s -w 20 7 || refuse "another change of this machine's Kerberos works now; nothing was mounted"
 }
 
 # Whether $1 is an address a folder's machine may be reached at: an IPv4 dotted quad, or an IPv6 address of eight
@@ -2433,7 +2594,7 @@ remote_spec() {
 kerberos_set() {
     local realm='^[A-Z0-9]([A-Z0-9.-]{0,252})$' domain='^[a-z0-9]([a-z0-9-]{0,62})(\.[a-z0-9]([a-z0-9-]{0,62}))*$'
     local kdc='^[A-Za-z0-9]([A-Za-z0-9.-]{0,252})(:[1-9][0-9]{0,4})?$' one kdcs="" fresh listed found="" current
-    local state="$KERBEROS_DIR/state" ours=no wrote="" taken elsewhere gssd_was conf_dir dropin_dir
+    local state="$KERBEROS_DIR/state" ours=no wrote="" taken elsewhere gssd_was conf_dir dropin_dir kept
     [[ "$1" =~ $realm ]] || refuse "'$1' is not a Kerberos realm (capitals, digits, dots and dashes)"
     [[ "$2" =~ $domain ]] || refuse "'$2' is not a domain name"
     IFS=, read -r -a listed <<< "$3"
@@ -2509,14 +2670,31 @@ kerberos_set() {
     systemctl daemon-reload
     systemctl restart rpc-gssd || refuse "rpc.gssd did not start with these settings"
     nfsidmap -c >/dev/null 2>&1 || true
+    # Port 111 closes only where nothing here needs rpcbind (rpcbind_kept); once closed it stays closed until clear,
+    # or until an NFS 3 mount opens it again (rpcbind_reopen). A record whose mask is gone (a set that died between
+    # the two) is judged again.
+    if [ -f "$RPCBIND_CLOSED" ] && [ "$(rpcbind_units)" != masked ]; then
+        rm -f -- "$RPCBIND_CLOSED"
+    fi
+    kept=""
+    if [ ! -f "$RPCBIND_CLOSED" ]; then
+        kept="$(rpcbind_kept)"
+        [ -n "$kept" ] || kept="$(rpcbind_close)"
+    fi
+    if [ -z "$kept" ]; then
+        kerberos_state_put rpcbind closed
+    else
+        kerberos_state_put rpcbind "kept $kept"
+    fi
 }
 
 # Takes this machine's Kerberos for NFS away, refused while a Kerberos folder of Hohenheim's is mounted: exactly what
-# the first set changed is put back (idmapd.conf as it was, its own rpc.gssd settings and the folders it made gone),
-# and rpc.gssd is stopped only when Hohenheim started it, else started again on the machine's own settings.
+# the first set changed is put back (idmapd.conf as it was, its own rpc.gssd settings and the folders it made gone, and
+# rpcbind open again where a set closed it), and rpc.gssd is stopped only when Hohenheim started it, else started again
+# on the machine's own settings.
 kerberos_clear() {
     local gssd_was conf_dir dropin_dir
-    [ -f "$KERBEROS_DIR/state" ] || return 0
+    [ -f "$KERBEROS_DIR/state" ] || { rpcbind_open "rpcbind did not start again"; return 0; }
     [ -z "$(kerberos_mounts ours)" ] || refuse "a folder is mounted with Kerberos, so the settings stay"
     gssd_was="$(kerberos_state gssd_was_active)"
     conf_dir="$(kerberos_state nfs_conf_dir_made)"
@@ -2538,14 +2716,17 @@ kerberos_clear() {
         systemctl stop rpc-gssd 2>/dev/null || true
     fi
     nfsidmap -c >/dev/null 2>&1 || true
+    rpcbind_open "rpcbind did not start again"
     rm -f -- "$KERBEROS_DIR/krb5.keytab" "$KERBEROS_DIR/krb5.conf" "$KERBEROS_DIR/idmapd.conf.orig" \
         "$KERBEROS_DIR/state"
     rmdir -- "$KERBEROS_DIR" 2>/dev/null || true
 }
 
-# Prints this machine's Kerberos for NFS: its realm and domain, none where it has none, whether rpc.gssd runs and
-# whether Hohenheim took it over.
+# Prints this machine's Kerberos for NFS: its realm and domain, none where it has none, whether rpc.gssd runs, whether
+# Hohenheim took it over, and rpcbind: closed while Hohenheim's record says it closed it, else kept with why as the
+# last set or NFS 3 mount said, untouched without a set.
 kerberos_facts() {
+    local rpcbind
     if [ -s "$KERBEROS_DIR/krb5.keytab" ]; then
         printf 'kerberos %s %s\n' "$(awk '/default_realm/ {print $3; exit}' "$KERBEROS_DIR/krb5.conf")" \
             "$(idmapd_domain)"
@@ -2554,6 +2735,13 @@ kerberos_facts() {
     fi
     if systemctl is-active --quiet rpc-gssd; then printf 'gssd active\n'; else printf 'gssd inactive\n'; fi
     printf 'taken-over %s\n' "$( [ "$(kerberos_state taken_over)" = yes ] && echo yes || echo no)"
+    if [ -f "$RPCBIND_CLOSED" ]; then
+        rpcbind=closed
+    else
+        rpcbind="$(kerberos_state rpcbind)"
+        [ "$rpcbind" != closed ] || rpcbind=""
+    fi
+    printf 'rpcbind %s\n' "${rpcbind:-untouched}"
 }
 
 # Whether the ticket cache $1 holds a ticket of principal $2 that has not ended; sets TICKET_START and TICKET_END.
@@ -4745,6 +4933,8 @@ case "$verb" in
                     -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$PACKAGE$pin" </dev/null 2>&1)" \
                     && command -v "$program" >/dev/null 2>&1; then
                 brought="$brought$PACKAGE "
+                mkdir -p -m 0755 -- "$PROGRAMS_INSTALLED"
+                : > "$PROGRAMS_INSTALLED/$PACKAGE"
                 if [ "$PACKAGE_STEP" = vpn ]; then
                     mkdir -p "$VPN_ROUTE_DIR"
                     : > "$VPN_ROUTE_DIR/installed"
@@ -5321,10 +5511,14 @@ case "$verb" in
             fi
             if [ -n "$REMOTE_SECURITY" ] && [ "$REMOTE_SECURITY" != sys ]; then
                 # This machine's Kerberos stays as it is while a Kerberos folder is mounted (clear checks after it).
-                exec 7>"$REMOTE_LOCKS/kerberos.lock" || refuse "the lock of this machine's Kerberos cannot be opened"
-                flock -s -w 20 7 || refuse "another change of this machine's Kerberos works now; nothing was mounted"
+                kerberos_lock_shared
                 systemctl is-active --quiet rpc-gssd \
                     || refuse "rpc.gssd does not run, so a $REMOTE_SECURITY folder cannot be mounted; nothing was mounted"
+            fi
+            if [ "$REMOTE_TYPE" = nfs ] && [ "${REMOTE_OPTIONS#vers=3,}" != "$REMOTE_OPTIONS" ]; then
+                # NFS 3 needs rpcbind, which kerberos_set may have closed: opened again under the Kerberos lock.
+                [ -n "$REMOTE_SECURITY" ] && [ "$REMOTE_SECURITY" != sys ] || kerberos_lock_shared
+                rpcbind_reopen
             fi
             timeout -k "$REMOTE_KILL" 30 mount -t "$REMOTE_TYPE" \
                 -o "$REMOTE_OPTIONS${credentials:+,credentials=$credentials}" -- "$REMOTE_SOURCE" "$REMOTE_POINT" \

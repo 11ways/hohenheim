@@ -105,6 +105,9 @@ public final class RemoteFolders {
     /** The most base64 a keytab may be: the helper's {@code KERBEROS_KEYTAB_MAX}. */
     public static final int KEYTAB_MAX = 65536;
 
+    /** The most of the helper's rpcbind line a server's row keeps: its column's length. */
+    private static final int RPCBIND_FACT_MAX = 255;
+
     /**
      * How long the minute's watch waits for its looks; one still running then goes on and is skipped by the next
      * minute until it ends, each bounded by its own helper calls (RemoteMounts.Shell).
@@ -553,7 +556,7 @@ public final class RemoteFolders {
                 }
             }
             RemoteMounts.forHost(server).kerberos(null, false);
-            storeKerberos(serverId, null, false);
+            storeKerberos(serverId, null, null);
             return HohenheimMicrocopy.SERVER.of("kerberos_cleared").withArg("server", serverName);
         }
         String given = keytab == null || keytab.isBlank() ? server.get(HostModel.KERBEROS_KEYTAB) : keytab.trim();
@@ -580,23 +583,61 @@ public final class RemoteFolders {
         Microcopy installed = installFirst(server, ServerPrograms.NFS_KERBEROS);
         RemoteMounts.Kerberos kerberos = new RemoteMounts.Kerberos(realm.trim(), Objects.requireNonNull(domain).trim(),
             Objects.requireNonNull(kdcs).replaceAll("\\s+", ""), Objects.requireNonNull(given));
-        boolean takenOver = RemoteMounts.forHost(server).kerberos(kerberos,
+        RemoteMounts.KerberosFacts facts = RemoteMounts.forHost(server).kerberos(kerberos,
             takeOver || Boolean.TRUE.equals(server.get(HostModel.KERBEROS_TAKEN_OVER)));
-        storeKerberos(serverId, kerberos, takenOver);
-        Microcopy set = HohenheimMicrocopy.SERVER.of(takenOver ? "kerberos_taken_over" : "kerberos_set")
+        storeKerberos(serverId, kerberos, facts);
+        Microcopy set = HohenheimMicrocopy.SERVER.of(facts.takenOver() ? "kerberos_taken_over" : "kerberos_set")
             .withArg("server", serverName).withArg("realm", kerberos.realm()).withArg("domain", kerberos.domain());
+        Microcopy rpcbind = rpcbindWords(serverName, facts.rpcbind());
+        if (rpcbind != null) {
+            set = Microcopy.concat(List.of(set, Microcopy.literal(" "), rpcbind));
+        }
         return installed == null ? set : HohenheimMicrocopy.SERVER.of("kerberos_installed_first")
             .withArg("installed", installed).withArg("then", set);
     }
 
+    /**
+     * What the server's last Kerberos set did with rpcbind (port 111), in words beside its Kerberos lines; null where no
+     * set said it.
+     */
+    public static @Nullable Microcopy rpcbindWords(@NonNull Row server) {
+        return server.get(HostModel.KERBEROS_REALM) == null ? null
+            : rpcbindWords(String.valueOf((Object) server.get(HostModel.NAME)), server.get(HostModel.KERBEROS_RPCBIND));
+    }
+
+    /**
+     * AIDEV-NOTE: the reasons are the helper's RPCBIND_KEPT_WHY, each said by {@code kerberos_rpcbind_why_<reason>}
+     * (PrivilegedHelperDriftTest binds the two); a reason of another shape is said as unknown with the helper's text.
+     *
+     * @param fact the helper's {@code rpcbind} line after the word: {@code closed} or {@code kept <why> [<detail>]}
+     */
+    private static @Nullable Microcopy rpcbindWords(@NonNull String serverName, @Nullable String fact) {
+        if (fact == null || fact.isBlank()) {
+            return null;
+        }
+        if (fact.equals("closed")) {
+            return HohenheimMicrocopy.SERVER.of("kerberos_rpcbind_closed").withArg("server", serverName);
+        }
+        String[] words = fact.startsWith("kept ") ? fact.substring(5).trim().split("\\s+", 2) : new String[0];
+        Microcopy why = words.length > 0 && words[0].matches("[a-z0-9]+(-[a-z0-9]+)*")
+            ? HohenheimMicrocopy.SERVER.of("kerberos_rpcbind_why_" + words[0].replace('-', '_'))
+                .withArg("detail", words.length == 2 ? words[1] : "")
+            : HohenheimMicrocopy.SERVER.of("kerberos_rpcbind_why_unknown").withArg("detail", fact);
+        return HohenheimMicrocopy.SERVER.of("kerberos_rpcbind_kept").withArg("server", serverName).withArg("why", why);
+    }
+
     /** Stores a server's Kerberos through its row's save, so its keytab is encrypted as every secret is. */
-    private static void storeKerberos(int serverId, RemoteMounts.@Nullable Kerberos kerberos, boolean takenOver) {
+    private static void storeKerberos(int serverId, RemoteMounts.@Nullable Kerberos kerberos,
+                                      RemoteMounts.@Nullable KerberosFacts facts) {
         Row fresh = Objects.requireNonNull(Models.get(HostModel.class).findById(serverId), "the server");
         fresh.set(HostModel.KERBEROS_REALM, kerberos == null ? null : kerberos.realm());
         fresh.set(HostModel.KERBEROS_DOMAIN, kerberos == null ? null : kerberos.domain());
         fresh.set(HostModel.KERBEROS_KDCS, kerberos == null ? null : kerberos.kdcs());
         fresh.set(HostModel.KERBEROS_KEYTAB, kerberos == null ? null : kerberos.keytab());
-        fresh.set(HostModel.KERBEROS_TAKEN_OVER, kerberos == null ? null : takenOver);
+        fresh.set(HostModel.KERBEROS_TAKEN_OVER, kerberos == null || facts == null ? null : facts.takenOver());
+        String rpcbind = kerberos == null || facts == null ? null : facts.rpcbind();
+        fresh.set(HostModel.KERBEROS_RPCBIND, rpcbind == null || rpcbind.length() <= RPCBIND_FACT_MAX ? rpcbind
+            : rpcbind.substring(0, RPCBIND_FACT_MAX));
         Models.get(HostModel.class).save(fresh);
     }
 

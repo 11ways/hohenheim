@@ -77,6 +77,9 @@ public final class FakeRemoteMounts implements RemoteMounts.Hosts {
     /** The keytab each Kerberos set handed its server, by server. */
     public static final Map<String, String> SERVER_KEYTABS = new ConcurrentHashMap<>();
 
+    /** What each server's helper says a Kerberos set did with rpcbind, by server; none says untouched. */
+    public static final Map<String, String> RPCBIND = new ConcurrentHashMap<>();
+
     /** The programs each server lacks, by {@code <server> <command>}: an install brings one unless it is FAILING. */
     public static final Set<String> MISSING = ConcurrentHashMap.newKeySet();
 
@@ -105,6 +108,7 @@ public final class FakeRemoteMounts implements RemoteMounts.Hosts {
         FOREIGN_KERBEROS.clear();
         KEYTABS.clear();
         SERVER_KEYTABS.clear();
+        RPCBIND.clear();
         MISSING.clear();
         FAILING.clear();
         MOUNTED.clear();
@@ -181,7 +185,8 @@ public final class FakeRemoteMounts implements RemoteMounts.Hosts {
             }
 
             @Override
-            public boolean kerberos(RemoteMounts.@Nullable Kerberos kerberos, boolean takeOver) {
+            public RemoteMounts.@NonNull KerberosFacts kerberos(RemoteMounts.@Nullable Kerberos kerberos,
+                                                               boolean takeOver) {
                 SEEN.add("kerberos " + serverName + " " + (kerberos == null ? "clear"
                     : kerberos.realm() + " " + kerberos.domain() + " " + kerberos.kdcs()
                     + (takeOver ? " take-over" : "")));
@@ -193,7 +198,8 @@ public final class FakeRemoteMounts implements RemoteMounts.Hosts {
                 if (kerberos != null) {
                     SERVER_KEYTABS.put(serverName, kerberos.keytab());
                 }
-                return kerberos != null && FOREIGN_KERBEROS.contains(serverName);
+                return new KerberosFacts(kerberos != null && FOREIGN_KERBEROS.contains(serverName),
+                    kerberos == null ? null : RPCBIND.get(serverName));
             }
 
             @Override

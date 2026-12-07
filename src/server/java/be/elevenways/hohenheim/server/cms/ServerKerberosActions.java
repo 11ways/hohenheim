@@ -106,8 +106,9 @@ final class ServerKerberosActions {
     }
 
     /**
-     * A read of servers: per server with Kerberos settings its realm, the domain its owners are named in, its KDCs and
-     * whether a host keytab is held, never the keytab; one query for every server read.
+     * A read of servers: per server with Kerberos settings its realm, the domain its owners are named in, its KDCs,
+     * whether a host keytab is held, never the keytab, and what its last set did with rpcbind; one query for every
+     * server read.
      */
     static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
                                                                       @NonNull AccessContext access) {
@@ -127,6 +128,11 @@ final class ServerKerberosActions {
             said.add(new RecordReadLines.Line(access.text(FieldLabels.labelFor(KEYTAB)), access.text(
                 HohenheimMicrocopy.SERVER.of(keytab == null || keytab.isBlank() ? "kerberos_read_no_keytab"
                     : "kerberos_read_keytab_held"))));
+            Microcopy rpcbind = RemoteFolders.rpcbindWords(server);
+            if (rpcbind != null) {
+                said.add(new RecordReadLines.Line(access.text(HohenheimMicrocopy.SERVER.of("kerberos_read_rpcbind")),
+                    access.text(rpcbind)));
+            }
             lines.put(String.valueOf((Object) server.get(HostModel.ID)), said);
         }
         return lines;

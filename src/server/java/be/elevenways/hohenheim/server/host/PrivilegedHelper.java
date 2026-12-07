@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 25;
+    public static final int VERSION = 26;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -390,7 +390,10 @@ public final class PrivilegedHelper {
 
         /**
          * {@code set <realm> <domain> <kdc>[,<kdc>...] | read | clear}: the server's Kerberos for NFS, its host keytab
-         * base64 on stdin; rpc.gssd pointed at a krb5.conf and keytab of Hohenheim's own, avoiding DNS (since 25).
+         * base64 on stdin; rpc.gssd pointed at a krb5.conf and keytab of Hohenheim's own, avoiding DNS (since 25). Since
+         * 26 a set closes rpcbind (port 111) where Hohenheim installed nfs-common and nothing there uses or may use
+         * rpcbind, recorded in a file of its own, and says so in a line {@code rpcbind closed | kept <why> [<detail>] |
+         * untouched} (RemoteMounts.KerberosFacts); clear, and an NFS 3 mount, open it again only where that record is.
          */
         REMOTE_KERBEROS("remote-kerberos", 25, false, true),
 

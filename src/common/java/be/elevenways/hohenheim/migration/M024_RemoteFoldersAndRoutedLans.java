@@ -59,6 +59,8 @@ import java.util.List;
  * why a removed shared folder's directory is still on its server; null on every stored row; down() drops both.
  * A card its running guest could not bring up (lane hh-w1, 2026-12-07): network_members.card_waits_since, since when
  * the app's card waits for its next start, null on every stored row; down() drops it.
+ * What a server's Kerberos set did with rpcbind (lane hh-w3, wave W3b, 2026-12-07): servers.kerberos_rpcbind, null on
+ * every stored row; down() drops it.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -170,10 +172,15 @@ public final class M024_RemoteFoldersAndRoutedLans extends HohenheimMigration {
         // A card its running guest could not bring up (lane hh-w1, 2026-12-07).
         builder.alterTable("network_members", table -> table.addColumn("card_waits_since", ColumnType.DATETIME,
             column -> column.nullable(true)));
+        // What a server's Kerberos set did with rpcbind (lane hh-w3, wave W3b, 2026-12-07).
+        builder.alterTable("servers", table -> table.addColumn("kerberos_rpcbind", ColumnType.STRING,
+            column -> column.nullable(true).maxLength(255)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // What a server's Kerberos set did with rpcbind (lane hh-w3, wave W3b, 2026-12-07).
+        builder.alterTable("servers", table -> table.dropColumn("kerberos_rpcbind"));
         // A card its running guest could not bring up (lane hh-w1, 2026-12-07).
         builder.alterTable("network_members", table -> table.dropColumn("card_waits_since"));
         // Every Docker container removal keeps an app's data (lane hh-sf2g, wave SF2g, 2026-12-07).

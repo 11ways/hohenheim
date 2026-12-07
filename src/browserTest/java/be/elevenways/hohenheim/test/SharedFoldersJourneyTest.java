@@ -833,6 +833,9 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             assertThat((Object) Objects.requireNonNull(Models.get(HostModel.class).findById(incusId))
                 .get(HostModel.KERBEROS_REALM)).as("step 5b: nothing stored after a failed install").isNull();
             FakeRemoteMounts.FAILING.clear();
+            // (W3b review 5) The helper says what the set did with rpcbind, port 111: here /etc/fstab lists an NFS 3
+            // mount, so it stays open; the answer says so and the server's row keeps it beside its Kerberos.
+            FakeRemoteMounts.RPCBIND.put(incusName, "kept nfs3-listed /etc/fstab");
             int beforeSet = FakeRemoteMounts.SEEN.size();
             McpHttpSession.Answer kerberos = admin.call("server_kerberos_set", kerberosSettings);
             assertThat(kerberos.error()).as("step 5b: " + kerberos.text()).isFalse();
@@ -850,6 +853,15 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             assertThat(kerberosRead).as("step 5b: its read says its Kerberos, never its keytab\n" + kerberosRead)
                 .doesNotContain("aG9zdC1rZXl0YWI=").contains("KDCs: kdc1.kumulus.test,kdc2.kumulus.test:88")
                 .contains("Kerberos realm: KUMULUS.TEST").contains("A host keytab is held");
+            Row kerberosServer = Objects.requireNonNull(Models.get(HostModel.class).findById(incusId));
+            assertThat(List.of(String.valueOf((Object) kerberosServer.get(HostModel.KERBEROS_RPCBIND)),
+                    kerberos.text().contains("Hohenheim leaves port 111 (rpcbind) on " + incusName + " as it is: "
+                        + "/etc/fstab lists an NFS mount that may use NFS 3, which needs it.")))
+                .as("step 5b: THE ASSERTION, the rpcbind outcome stored beside the Kerberos and said in the answer; "
+                    + kerberos.text())
+                .containsExactly("kept nfs3-listed /etc/fstab", true);
+            assertThat(kerberosRead).as("step 5b: and the rpcbind outcome beside its Kerberos lines")
+                .contains("rpcbind (port 111): Hohenheim leaves port 111 (rpcbind) on " + incusName + " as it is");
             Map<String, Object> twice = new LinkedHashMap<>(krb);
             twice.put("remote_version", "4.2");
             assertRefused(admin.call("shared_folder_set", twice), "step 5b: vers=4.1 beside version 4.2",
@@ -956,6 +968,8 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 .as("step 5d: then the server's Kerberos is taken away").isFalse();
             assertThat(FakeRemoteMounts.SEEN).as("step 5d: cleared on the server").contains("kerberos " + incusName
                 + " clear");
+            assertThat((Object) Objects.requireNonNull(Models.get(HostModel.class).findById(incusId))
+                .get(HostModel.KERBEROS_RPCBIND)).as("step 5d: and its rpcbind outcome with it").isNull();
 
             // 6. The app runs, its container binding the mount point.
             ApplicationReleases.converge(media, Map.of());

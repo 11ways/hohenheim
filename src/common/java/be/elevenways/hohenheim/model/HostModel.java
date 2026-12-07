@@ -477,6 +477,13 @@ public class HostModel extends Model {
         BooleanField.builder("kerberos_taken_over").nullable(true).build());
 
     /**
+     * What its helper's last Kerberos set did with rpcbind (port 111), as the helper said it: {@code closed}, or
+     * {@code kept <why> [<detail>]}; null where no set said (RemoteFolders.rpcbindWords says it in words).
+     */
+    public static final StringField KERBEROS_RPCBIND = SCHEMA.addField(
+        StringField.builder().name("kerberos_rpcbind").nullable(true).build());
+
+    /**
      * The old anonymous volumes a removal of a container no stored app's row names kept rather than remove unread, one
      * {@code <volume>\t<path>\t<container>\t<owner>} line each; null for none (KeptOldVolumes). Removed by the server's
      * own removal of them.
