@@ -1241,7 +1241,7 @@
     "scope": "attention_detail"
   },
   "stream_port_failed": {
-    "text": "Port {$port}/{$protocol} of the stream {$name} could not be opened: {$reason}. Give the stream another public port on its page if this keeps failing.",
+    "text": "Port {$port}/{$protocol} of the stream {$name} could not be opened. Give the stream another public port on its page if this keeps failing. What went wrong: {$reason}",
     "scope": "attention_detail"
   },
   "stream_port_holder_user": {
@@ -6300,7 +6300,7 @@
     "scope": "attention_title"
   },
   "database_destroy_failed": {
-    "text": "Destroy of '{$name}' could not verify its teardown: {$reason}. The record and its credentials are kept; retry, or use Force delete for an unreachable host.",
+    "text": "Destroy of '{$name}' could not verify its teardown. The record and its credentials are kept; retry, or use Force delete for an unreachable host. What went wrong: {$reason}",
     "scope": "violations"
   },
   "force_delete": [
@@ -6542,11 +6542,11 @@
     "scope": "violations"
   },
   "instance_stop_failed": {
-    "text": "Stop of {$name} failed: {$reason}. Its port claims stay reserved until observed free.",
+    "text": "Stop of {$name} failed. Its port claims stay reserved until observed free. What went wrong: {$reason}",
     "scope": "violations"
   },
   "instance_destroy_failed": {
-    "text": "Destroy of {$name} failed: {$reason}. The record is kept; retry once the host is reachable.",
+    "text": "Destroy of {$name} failed. The record is kept; retry once the host is reachable. What went wrong: {$reason}",
     "scope": "violations"
   },
   "instance_destroy_unfinished": {
@@ -6554,7 +6554,7 @@
     "scope": "violations"
   },
   "instance_data_destroy_failed": {
-    "text": "The data of {$name} could not be removed: {$reason}. The volumes the host still holds are reported by the reconciler; retry once it is reachable.",
+    "text": "The data of {$name} could not be removed. The volumes the host still holds are reported by the reconciler; retry once it is reachable. What went wrong: {$reason}",
     "scope": "violations"
   },
   "quota_reached": {
@@ -7001,7 +7001,7 @@
     "scope": "violations"
   },
   "instance_backup_failed": {
-    "text": "Backup of {$name} failed: {$reason}",
+    "text": "Backup of {$name} failed. What went wrong: {$reason}",
     "scope": "violations"
   },
   "instance_backup_not_restarted": {
@@ -12564,18 +12564,18 @@
     "scope": "violations"
   },
   "container_volumes_move_unfinished": {
-    "text": "The volumes of {$name} are on its Hohenheim folders, checked, but a Docker named volume could not be removed afterwards: {$reason}. It holds an old copy only; remove it on the host by hand.",
+    "text": "The volumes of {$name} are on its Hohenheim folders, checked, but a Docker named volume could not be removed afterwards. It holds an old copy only; remove it on the host by hand. What went wrong: {$reason}",
     "scope": "violations"
   },
   "container_volumes_move_settle_failed": {
-    "text": "The volumes of {$name} are on its Hohenheim folders, checked, but its status could not be written afterwards: {$reason}. It was started on its folders if it ran.",
+    "text": "The volumes of {$name} are on its Hohenheim folders, checked, but its status could not be written afterwards. It was started on its folders if it ran. What went wrong: {$reason}",
     "scope": "violations"
   },
   "container_volumes_not_moved": {"text": "App {$name} still keeps its volumes ({$volumes}) as Docker named volumes, which Hohenheim no longer deploys: run \"{$operation}\" on it first (by tool: volume_move).", "scope": "violations"},
   "container_volumes_not_moved_gone": {"text": "{$name} cannot be started: its container is gone, and its data stays on Docker named volumes, which Hohenheim no longer deploys a container over. Nothing was changed: run \"{$operation}\" on it (by tool: volume_move with code {$code}), which makes its container again and carries its data onto Hohenheim folders.", "scope": "violations"},
   "container_volumes_nothing_to_move": {"text": "App {$name} keeps no Docker named volumes; its volumes are Hohenheim folders already", "scope": "violations"},
   "container_volumes_name_taken": {"text": "App {$name} already has a Hohenheim folder named {$volume} (at {$path}); remove it in the Volumes tab before moving its named volume of that name", "scope": "violations"},
-  "container_volumes_move_failed": {"text": "Moving the volumes of {$name} failed, its Docker named volumes kept: {$reason}", "scope": "violations"},
+  "container_volumes_move_failed": {"text": "Moving the volumes of {$name} failed; its Docker named volumes are kept. What went wrong: {$reason}", "scope": "violations"},
   "container_volumes_move_room_staging": {"text": "Moving the volumes of {$name} needs {$needed :bytes} free in Hohenheim's staging folder for their copy, and {$available :bytes} are free there; nothing was stopped or changed.", "scope": "violations"},
   "container_volumes_move_room_folders": {"text": "Moving the volumes of {$name} needs {$needed :bytes} free on its host's volume storage, and {$available :bytes} are free there; nothing was stopped or changed.", "scope": "violations"},
   "database_server_volumes_not_moved": {"text": "Database server {$name} ({$code}) still keeps its data as a Docker named volume, which Hohenheim no longer deploys: run \"{$operation}\" on it first (by tool: volume_move with code {$code}). Nothing was changed.", "scope": "violations"},
@@ -13180,7 +13180,7 @@
     "scope": "server_overview"
   },
   "volume_backend_unchecked_body": {
-    "text": "Hohenheim could not read this host's data root, so it cannot tell whether workspaces and applications can be placed here, and places none until it can. What the check ran into: {$reason}. Check this host again once Hohenheim can reach it.",
+    "text": "Hohenheim could not read this host's data root, so it cannot tell whether workspaces and applications can be placed here, and places none until it can. Check this host again once Hohenheim can reach it. What the check ran into: {$reason}",
     "scope": "server_overview"
   },
   "volume_backend_never_checked_title": {
@@ -14291,7 +14291,7 @@
     }
   ],
   "database_resize_failed": {
-    "text": "The new resource ceilings could not be applied: {$reason}. Nothing was changed.",
+    "text": "The new resource ceilings could not be applied, so nothing was changed. What went wrong: {$reason}",
     "scope": "violations"
   },
   "last_axfr_serial": [
@@ -15315,7 +15315,7 @@
     "scope": "violations"
   },
   "database_engine_destroy_failed": {
-    "text": "Destroy of database server '{$name}' could not verify its teardown: {$reason}. The record is kept; force delete it once the host is reachable again.",
+    "text": "Destroy of database server '{$name}' could not verify its teardown. The record is kept; force delete it once the host is reachable again. What went wrong: {$reason}",
     "scope": "violations"
   },
   "move_shared": [
@@ -15399,7 +15399,7 @@
     "scope": "deployments"
   },
   "enrolment_incomplete": {
-    "text": "{$name} is saved but not enrolled: {$reason}. The host stays blocked; save it with a fresh trust token, rotate its identity or probe it to retry.",
+    "text": "{$name} is saved but not enrolled. The host stays blocked; save it with a fresh trust token, rotate its identity or probe it to retry. What went wrong: {$reason}",
     "scope": "server"
   },
   "schedule_step_schedule_fixed": {
@@ -15463,7 +15463,7 @@
     "scope": "alert"
   },
   "database_move_leftover_body": {
-    "text": "Database {$name} now lives on shared database server {$engine}, but its old dedicated database server could not be removed and still holds its port, memory and a copy of the data: {$reason}. Remove the old engine container by hand.",
+    "text": "Database {$name} now lives on shared database server {$engine}, but its old dedicated database server could not be removed and still holds its port, memory and a copy of the data. Remove the old engine container by hand. What went wrong: {$reason}",
     "scope": "alert"
   },
   "site_files_leftover_subject": {
@@ -17891,9 +17891,9 @@
   "database_back_up_failed": {"text": "The backup of {$name} was not stored: {$reason}", "scope": "violations"},
   "back_up_temporary": {"text": "A temporary database is not backed up.", "scope": "database"},
   "back_up_not_active": {"text": "Only a running database can be backed up.", "scope": "database"},
-  "back_up_not_serving": {"text": "No backup can be made now. {$reason}.", "scope": "database"},
+  "back_up_not_serving": {"text": "No backup can be made now. {$cause}.", "scope": "database"},
   "move_not_active": {"text": "Only a running database can move.", "scope": "database"},
-  "move_not_serving": {"text": "It cannot move now. {$reason}.", "scope": "database"},
+  "move_not_serving": {"text": "It cannot move now. {$cause}.", "scope": "database"},
   "back_up_database": {"text": "{$actor} backed up database {$subject}", "scope": "hohenheim", "target": "happened"},
   "finish_database_old_engine": {"text": "{$actor} finished removing the old database server of database {$subject}", "scope": "hohenheim", "target": "happened"},
   "finish_old_engine": {"text": "Finish removing the old database server", "scope": "database"},
@@ -17906,12 +17906,12 @@
   "new_password_help": {"text": "Leave it empty to generate one. Letters, digits, dot, underscore and dash, {$minimum :integer} to {$maximum :integer} characters.", "scope": "database"},
   "password_changed": {"text": "Changed the password of {$name}. Apps that use it get the new one at their next deploy or restart.", "scope": "database"},
   "password_not_active": {"text": "Only a running database can get a new password.", "scope": "database"},
-  "password_not_serving": {"text": "Its password cannot be changed now. {$reason}.", "scope": "database"},
+  "password_not_serving": {"text": "Its password cannot be changed now. {$cause}.", "scope": "database"},
   "change_database_password": {"text": "{$actor} changed the password of database {$subject}", "scope": "hohenheim", "target": "happened"},
   "database_password_failed": {"text": "Changing the password of '{$name}' failed: {$reason}", "scope": "violations"},
   "finish_old_engine_done": {"text": "Removed the old database server of {$name}", "scope": "database"},
   "act_finish_old_engine": {"text": "Open {$name} and finish removing its old database server", "scope": "attention_action"},
-  "database_old_engine_failed": {"text": "The old database server of '{$name}' could not be removed: {$reason}. The database itself is untouched; retry once the host answers.", "scope": "violations"},
+  "database_old_engine_failed": {"text": "The old database server of '{$name}' could not be removed. The database itself is untouched; retry once the host answers. What went wrong: {$reason}", "scope": "violations"},
   "runs_on_column": {"text": "Runs on", "scope": "database_list"},
   "project_none": {"text": "No project", "scope": "database_list"},
   "database_host": {"text": "The host it runs on. Leave blank for the host of its database server; a database with a server of its own then runs where its project's apps run, or on this machine.", "scope": "help"},
@@ -21277,7 +21277,7 @@
   "migrate_database_server_elsewhere": {"text": "The database server {$engine} is not on {$server}. Name one of the shared database servers on the host the app moves to.", "scope": "violations"},
   "migrate_database_password_changed": {"text": "The password of the database {$database} changed while it was being copied. The app stays where it was; move it again.", "scope": "violations"},
   "migrate_database_room": {"text": "The database {$database} cannot move with the app to {$server}: {$reason}", "scope": "violations"},
-  "database_server_move_leftover_body": {"text": "Database {$name} moved with its app to {$server}, but its old copy on {$old} could not be removed and still holds its space: {$reason}. Remove it by hand.", "scope": "alert"},
+  "database_server_move_leftover_body": {"text": "Database {$name} moved with its app to {$server}, but its old copy on {$old} could not be removed and still holds its space. Remove it by hand. What went wrong: {$reason}", "scope": "alert"},
   "migrated_toast_databases": {"text": "{$name} now runs on {$host}. A backup of each of its databases was taken first; it is in that database's Backups tab.", "scope": "instance"},
   "migrate_database_name_unrecorded": {"text": "{$engine} on {$server} already holds a database or a user called {$name} that Hohenheim has no record of: remove or rename it there first.", "scope": "violations"},
   "migrate_database_name_unchecked": {"text": "{$engine} on {$server} could not be asked whether it already holds the name or user of the database {$database}. Nothing was moved; try again when it answers.", "scope": "violations"},
@@ -22404,7 +22404,7 @@
   "files_archive_entry_too_large": {"text": "The archive is refused, nothing of it written: {$entry} holds more than {$bytes :bytes}.", "scope": "violations"},
   "files_archive_broken": {"text": "The archive is refused, nothing of it written: it cannot be read to its end, so it is cut short or damaged.", "scope": "violations"},
   "files_archive_broken_entry": {"text": "The archive is refused, nothing of it written: {$entry} holds other bytes than its header says.", "scope": "violations"},
-  "files_archive_partial": {"text": "Unpacking stopped partway: {$bytes :bytes} of the archive were written and stay where they landed. {$cause}", "scope": "violations"},
+  "files_archive_partial": {"text": "Unpacking stopped partway: {$bytes :bytes} of the archive were written and stay where they landed. {$reason}", "scope": "violations"},
   "files_extract": [{"text": "Archive unpacked", "scope": "hohenheim", "target": "history_fact"}, {"text": "{$actor} unpacked an archive in {$subject}", "scope": "hohenheim", "target": "happened"}, {"text": ".match {$count :integer}\none {{Unpacked 1 archive}}\n* {{Unpacked {$count :integer} archives}}", "scope": "hohenheim", "target": "activity_batch"}],
   "files_archive": [{"text": "Archive made", "scope": "hohenheim", "target": "history_fact"}, {"text": "{$actor} made an archive in {$subject}", "scope": "hohenheim", "target": "happened"}, {"text": ".match {$count :integer}\none {{Made 1 archive}}\n* {{Made {$count :integer} archives}}", "scope": "hohenheim", "target": "activity_batch"}],
   "extract_app_archive": {"text": "{$actor} unpacked an archive in {$subject}", "scope": "hohenheim", "target": "happened"},
@@ -22629,7 +22629,7 @@
   "game_proxy_file_missing": {"text": "{$proxy} has no {$path}. Hohenheim writes only the backends and game addresses into the proxy's own file and never makes one: put the proxy's file there (or start the proxy once so it writes its own), then try again.", "scope": "violations"},
   "template_memory_asked": {"text": "This template asks the server's memory as its question {$question}: answer that instead of giving a maximum memory.", "scope": "violations"},
   "told_written_reloaded": {"text": "Written into {$path} of {$proxy}, and the running proxy was asked to read it again ({$command}).", "scope": "game_proxy_backend"},
-  "told_written_reload_failed": {"text": "Written into {$path} of {$proxy}, but asking it to read the file again ({$command}) failed: {$reason}. It reads it at its next restart.", "scope": "game_proxy_backend"},
+  "told_written_reload_failed": {"text": "Written into {$path} of {$proxy}, but asking it to read the file again ({$command}) failed. It reads it at its next restart. What went wrong: {$reason}", "scope": "game_proxy_backend"},
   "told_written_no_reload": {"text": "Written into {$path} of {$proxy}. Its game package declares no way to reload it, so the running proxy reads it at its next restart.", "scope": "game_proxy_backend"},
   "told_written_at_start": {"text": "Written into {$path} of {$proxy}, which is not running: it reads it when it starts.", "scope": "game_proxy_backend"},
   "told_written_later": {"text": "Written for {$path} of {$proxy}, which has no container now: the file is put in place at its next deploy.", "scope": "game_proxy_backend"},
@@ -22790,7 +22790,7 @@
   "not_set": {"text": "No spam service is set. Set one in Settings, Abuse protection.", "scope": "spamservice"},
   "answer_accepts": {"text": "{$who} answers and accepts the key.", "scope": "spamservice"},
   "answer_refuses_key": {"text": "{$who} answers but refuses this key. Make a new key in the spam service and replace it here.", "scope": "spamservice"},
-  "answer_no_answer": {"text": "{$who} did not answer: {$reason}. Check that the app is running and that the address leads to it.", "scope": "spamservice"},
+  "answer_no_answer": {"text": "{$who} did not answer: {$cause}. Check that the app is running and that the address leads to it.", "scope": "spamservice"},
   "answer_too_old": {"text": "{$who} answers, but is too old to speak with: it speaks version {$speaks :integer}, this Hohenheim needs version {$needs :integer}. Update the spam service.", "scope": "spamservice"},
   "not_answering_title": {"text": "The spam service does not answer", "scope": "spamservice"},
   "who_app": {"text": "The app {$app}", "scope": "spamservice"},
@@ -22800,7 +22800,7 @@
   "answered_never": {"text": "has not answered yet", "scope": "spamservice"},
   "answered_last": {"text": "last answered {$last :datetime}", "scope": "spamservice"},
   "answered_last_ago": {"text": "last answered {$last :datetime}, {$ago :duration style=hours} ago", "scope": "spamservice"},
-  "not_answering_statement": {"text": "{$who} {$answered}. The last try, at {$tried :datetime}: {$reason}. Until it answers nobody is blocked for reputation and no events are reported to it.", "scope": "spamservice"},
+  "not_answering_statement": {"text": "{$who} {$answered}. The last try, at {$tried :datetime}: {$cause}. Until it answers nobody is blocked for reputation and no events are reported to it.", "scope": "spamservice"},
   "reason_connection_refused": {"text": "connection refused", "scope": "spamservice"},
   "reason_no_answer_in_time": {"text": "no answer within {$seconds :integer} seconds", "scope": "spamservice"},
   "reason_not_reached": {"text": "the address cannot be reached from this Hohenheim", "scope": "spamservice"},
@@ -22810,7 +22810,7 @@
   "last_accepted": {"text": "It last accepted it on {$at :datetime}.", "scope": "spamservice"},
   "own_settings_heading": {"text": "The spam service's own settings", "scope": "spamservice"},
   "own_settings_read": {"text": "Read from {$who} on {$at :datetime}.", "scope": "spamservice"},
-  "read_failed": {"text": "The spam service did not answer this page: {$reason}.", "scope": "spamservice"},
+  "read_failed": {"text": "The spam service did not answer this page: {$cause}.", "scope": "spamservice"},
   "not_answering_waiting": {"text": "Hohenheim has not reached {$who} yet. Until it answers nobody is blocked for reputation and no events are reported to it.", "scope": "spamservice"},
   "not_answering_lead": {"text": "Clients, samples, security events, spam words and reputation are read from the spam service. They show again when it answers.", "scope": "spamservice"},
   "open_app": {"text": "Open the app {$app}", "scope": "spamservice"},
@@ -22916,15 +22916,15 @@
   "storage_area_unrecognised": {"text": "{$root} on {$server} cannot be a storage area: Hohenheim keeps no folders with size limits on its filesystem ({$detail}). Mount XFS with prjquota, btrfs or ZFS there and register it again. Nothing was changed.", "scope": "violations"},
   "storage_area_first": {"text": "{$area} is the server's first storage area, its volume root, which stays. Nothing was changed.", "scope": "violations"},
   "storage_area_in_use": {"text": ".match {$count :number}\none {{{$area} still holds a folder on this server, of {$owners}; move it to another area first. Nothing was changed.}}\n* {{{$area} still holds {$count :number} folders on this server, of {$owners}; move them to another area first. Nothing was changed.}}", "scope": "violations"},
-  "storage_area_helper": {"text": "{$server} cannot keep folders on {$area} yet: {$why}. Run on the controller's machine: {$command}, then register the area again. Nothing was changed.", "scope": "violations"},
+  "storage_area_helper": {"text": "{$server} cannot keep folders on {$area} yet: {$cause}. Run on the controller's machine: {$command}, then register the area again. Nothing was changed.", "scope": "violations"},
   "volume_area_same": {"text": "Folder {$name} lives on {$area} already; nothing was changed.", "scope": "violations"},
   "volume_area_unusable": {"text": "Folder {$name} cannot live on {$area}: it is {$kind}, which keeps no folder with a size limit. Nothing was stopped or changed.", "scope": "violations"},
   "volume_area_use_unknown": {"text": "What folder {$name} holds on {$area} cannot be counted yet, so the room a move needs is unknown; try again shortly. Nothing was stopped or changed.", "scope": "violations"},
   "volume_area_room": {"text": "Moving folder {$name} needs {$needed :bytes} free on {$area}, and {$available :bytes} are free there; nothing was stopped or changed.", "scope": "violations"},
   "volume_area_room_unknown": {"text": "The free room on {$area} cannot be read now, so whether folder {$name} fits there is unknown; try again shortly. Nothing was stopped or changed.", "scope": "violations"},
   "volume_area_room_staging": {"text": "Moving folder {$name} needs {$needed :bytes} free in Hohenheim's staging folder for its two copies, and {$available :bytes} are free there; nothing was stopped or changed.", "scope": "violations"},
-  "volume_area_move_failed": {"text": "Folder {$name} was not moved to {$area}: {$reason}. It stays where it was, with every file, and its app runs as it did.", "scope": "violations"},
-  "volume_area_moved_not_started": {"text": "Folder {$name} moved to {$area}, but its app did not start again: {$reason}. Start it again; its files are all on the new area.", "scope": "violations"},
+  "volume_area_move_failed": {"text": "Folder {$name} was not moved to {$area}. It stays where it was, with every file, and its app runs as it did. What went wrong: {$reason}", "scope": "violations"},
+  "volume_area_moved_not_started": {"text": "Folder {$name} moved to {$area}, but its app did not start again. Start it again; its files are all on the new area. What went wrong: {$reason}", "scope": "violations"},
   "storage_area": [
     {"text": "Storage area", "scope": "hohenheim_field"},
     {"text": "A storage area of the folder's server, by its name or its mount point, as the server's read lists them.", "scope": "help"}
@@ -22976,11 +22976,11 @@
   "volume_area_snapshots_deleted": {"text": ".match {$count :integer}\none {{Moving folder {$name} off {$area} would delete 1 kept snapshot of it, which lies inside the folder there. Nothing was stopped or changed. Move it with drop_snapshots to accept that loss.}}\n* {{Moving folder {$name} off {$area} would delete {$count :integer} kept snapshots of it, which lie inside the folder there. Nothing was stopped or changed. Move it with drop_snapshots to accept that loss.}}", "scope": "violations"},
   "drop_snapshots": [{"text": "Delete its snapshots", "scope": "hohenheim_field"}, {"text": "Accept that kept snapshots lying inside the folder (as a ZFS folder's do) are deleted with the old folder; without it such a move is refused.", "scope": "help"}],
   "volume_move_undone": [{"text": "Folder move undone", "scope": "hohenheim", "target": "history_fact"}, {"text": "The move of a folder of {$subject} did not happen: Hohenheim restarted in its middle, removed what the new area got and handed it back on its old folder", "scope": "hohenheim", "target": "happened"}],
-  "volume_move_failed": [{"text": "Folder move failed", "scope": "hohenheim", "target": "history_fact"}, {"text": "The move of folder {$volume} of {$subject} did not happen: {$reason}; what the new area got was removed and it was handed back on its old folder", "scope": "hohenheim", "target": "happened"}],
+  "volume_move_failed": [{"text": "Folder move failed", "scope": "hohenheim", "target": "history_fact"}, {"text": "The move of folder {$volume} of {$subject} did not happen; what the new area got was removed and it was handed back on its old folder. What went wrong: {$reason}", "scope": "hohenheim", "target": "happened"}],
   "folder_move_leftover": {"text": "Copy left after a folder move", "scope": "notification_event"},
   "folder_move_leftover_subject": {"text": "A copy of folder {$name} of {$app} was left behind", "scope": "alert"},
-  "folder_move_leftover_body": {"text": "The move of folder {$name} of {$app} held a copy of it at {$path} on {$area} ({$bytes :bytes}) and could not remove it: {$reason}. No folder's size counts it; remove it by hand.", "scope": "alert"},
-  "folder_move_leftover_body_unmeasured": {"text": "The move of folder {$name} of {$app} held a copy of it at {$path} on {$area} (its size could not be measured) and could not remove it: {$reason}. No folder's size counts it; remove it by hand.", "scope": "alert"},
+  "folder_move_leftover_body": {"text": "The move of folder {$name} of {$app} held a copy of it at {$path} on {$area} ({$bytes :bytes}) and could not remove it. No folder's size counts it; remove it by hand. What went wrong: {$reason}", "scope": "alert"},
+  "folder_move_leftover_body_unmeasured": {"text": "The move of folder {$name} of {$app} held a copy of it at {$path} on {$area} (its size could not be measured) and could not remove it. No folder's size counts it; remove it by hand. What went wrong: {$reason}", "scope": "alert"},
   "app_move_addresses": {"text": "Addresses left after an app move", "scope": "notification_event"},
   "app_move_addresses_subject": {"text": "Addresses of app {$code} still point at the server it left for {$server}", "scope": "alert"},
   "storage_area_ambiguous": {"text": "{$wanted} names more than one storage area: {$areas}. Name the one you mean by its mount point. Nothing was changed.", "scope": "violations"},
@@ -23655,7 +23655,7 @@
   "delete_keeps_trash": {"text": "The trash still keeps {$kept} on this host. Delete for good on each frees it; until then their records name this host.", "scope": "server"},
   "storage_area_keeps_trash": {"text": "{$area} still holds folders the trash keeps on this server, of {$kept}; Delete for good on each frees the area. Nothing was changed.", "scope": "violations"},
   "database_kept_not_powered": {"text": "Database {$name} is kept in the trash with the app that moved away, so its server is never started here. Nothing was changed.", "scope": "violations"},
-  "move_server_landed_finding": {"text": "It landed on {$server}, but what followed its landing there failed: {$reason}. It runs on {$server}; look there.", "scope": "instance_migrate"},
+  "move_server_landed_finding": {"text": "It landed on {$server}, but what followed its landing there failed. It runs on {$server}; look there. What went wrong: {$reason}", "scope": "instance_migrate"},
   "move_server_transfer_ended": {"text": "{$server} had already ended the transfer of this move when its landing was ordered, so nothing landed there.", "scope": "instance_migrate"},
   "deploy_failed_name_held": {"text": "something on its host that Hohenheim did not make already holds the container name it needs, and was left as it is; remove it there if it is debris", "scope": "violations"},
   "drive_pool_allowed": {"text": "A disk pool may use it", "scope": "storage_health"},
@@ -24109,7 +24109,7 @@
   "add_server_choice_lead": {"text": "Something built into {$server} or plugged into it.", "scope": "instance_device"},
   "add_file_lead": {"text": "Its path on {$server}, typed below. {$app} gets it {$arrival}.", "scope": "instance_device"},
   "add_held_by": {"text": "held by {$holder}", "scope": "instance_device"},
-  "add_device_refused": {"text": "{$model}. Not for this app: {$why}.", "scope": "instance_device"},
+  "add_device_refused": {"text": "{$model}. Not for this app: {$cause}.", "scope": "instance_device"},
   "add_shared_lead": {"text": "{$app} uses it together with {$with}, {$arrival}.", "scope": "instance_device"},
   "add_whole_lead": {"text": "{$app} gets it {$arrival}.", "scope": "instance_device"},
   "add_device_lead": {"text": "{$model}. {$happens}", "scope": "instance_device"},
@@ -25024,7 +25024,7 @@
   "old_volume_kept": [{"text": "An old volume is kept", "scope": "app_health"}, {"text": "{$name} keeps an old volume", "scope": "attention_title"}],
   "old_volume_kept_detail": {"text": ".match {$count :integer}\none {{An old volume of {$paths} is kept: a remake of this app's container found it holding data where the app no longer reads it, and did not remove it unread. Remove it once nothing in it is wanted.}}\n* {{Old volumes of {$paths} are kept: a remake of this app's container found them holding data where the app no longer reads it, and did not remove them unread. Remove them once nothing in them is wanted.}}", "scope": "app_health"},
   "sf_ledger_refusal": {"text": "Refused by its server's ledger", "scope": "shared_folder"},
-  "sf_group_line_refused": {"text": "Every app that may write runs in group {$group}, but its server refused to enter this folder in its ledger with that number: {$reason}. Until that is settled another installation on that server may hand the number out again.", "scope": "shared_folder"},
+  "sf_group_line_refused": {"text": "Every app that may write runs in group {$group}, but its server refused to enter this folder in its ledger with that number. Until that is settled another installation on that server may hand the number out again. What the server said: {$reason}", "scope": "shared_folder"},
   "shared_folder_remote_refused": {"text": "The shared folder on another machine at '{$path}' was refused: {$reason}", "scope": "violations"},
   "shared_folder_remote_kind_unknown": {"text": "Choose how the other machine gives the folder out", "scope": "violations"},
   "shared_folder_remote_address_required": {"text": "Give the other machine's name or address", "scope": "violations"},
@@ -25033,7 +25033,7 @@
   "shared_folder_remote_password_required": {"text": "Give that account's password", "scope": "violations"},
   "shared_folder_remote_version_unknown": {"text": "Version {$version} is not offered: choose one of {$versions}", "scope": "violations"},
   "shared_folder_remote_not_answering": {"text": "{$machine} does not answer", "scope": "violations"},
-  "shared_folder_remote_away": {"text": "App {$app} waits for shared folder {$folder}: {$reason}. It starts once the folder is back", "scope": "violations"},
+  "shared_folder_remote_away": {"text": "App {$app} waits for shared folder {$folder} and starts once the folder is back. What went wrong: {$reason}", "scope": "violations"},
   "shared_folder_use_remote_numbers": {"text": "App {$app} cannot write in shared folder {$folder}: its numbers are shifted on the server (an unprivileged system container), so the other machine would store its files under a number it does not know. Give it the folder to read, or make the container privileged", "scope": "violations"},
   "shared_folder_away_subject": {"text": "Shared folder {$folder} on {$server} is away: {$machine} does not answer", "scope": "alert"},
   "shared_folder_away_body": {"text": "An app that is running and uses {$folder} has its reads and writes held until {$machine} answers again, then goes on; an app that uses it is not started until it is back, and one refused meanwhile is started again once two looks in a row found it back. Hohenheim looks every minute.", "scope": "alert"},

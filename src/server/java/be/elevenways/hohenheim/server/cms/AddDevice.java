@@ -303,7 +303,7 @@ public final class AddDevice {
         }
         if (refused != null) {
             return option.disabledBecause(HohenheimMicrocopy.INSTANCE_DEVICE.of("add_device_refused")
-                .withArg("model", device.modelWords()).withArg("why", refused));
+                .withArg("model", device.modelWords()).withArg("cause", refused));
         }
         Microcopy arrival = device.type().arrives(holder).words();
         Microcopy happens;

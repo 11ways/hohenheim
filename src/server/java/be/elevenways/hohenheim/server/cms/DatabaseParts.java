@@ -1352,7 +1352,7 @@ public final class DatabaseParts {
         for (Row database : databases) {
             DatabaseVerdict verdict = verdicts.apply(database);
             reasons.add(verdict.serves() ? null
-                : verdict.reason() == null ? plain : withReason.withArg("reason", verdict.reason()));
+                : verdict.reason() == null ? plain : withReason.withArg("cause", verdict.reason()));
         }
         return reasons;
     }

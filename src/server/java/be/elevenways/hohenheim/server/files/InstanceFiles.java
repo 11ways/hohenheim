@@ -662,7 +662,7 @@ public final class InstanceFiles {
                 Blast.log("FILES: an unpack into", folder.absolute(), "stopped part way:",
                     HohenheimViolations.reasonOf(partWay));
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_archive_partial")
-                    .withArg("bytes", written[0]).withArg("cause", FileFailure.of(partWay).words()));
+                    .withArg("bytes", written[0]).withArg("reason", FileFailure.of(partWay).words()));
             }
             return new Archived(plan.files(), plan.folders(), plan.links(), plan.leftOut(), plan.bytes(),
                 plan.managed());

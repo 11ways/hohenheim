@@ -1241,7 +1241,7 @@
     "scope": "attention_detail"
   },
   "stream_port_failed": {
-    "text": "Poort {$port}/{$protocol} van de stream {$name} kon niet geopend worden: {$reason}. Geef de stream een andere publieke poort op zijn pagina als dit blijft mislukken.",
+    "text": "Poort {$port}/{$protocol} van de stream {$name} kon niet geopend worden. Geef de stream een andere publieke poort op zijn pagina als dit blijft mislukken. Wat er misging: {$reason}",
     "scope": "attention_detail"
   },
   "stream_port_holder_user": {
@@ -6300,7 +6300,7 @@
     "scope": "attention_title"
   },
   "database_destroy_failed": {
-    "text": "Verwijderen van '{$name}' kon de afbraak niet verifieren: {$reason}. Het record en de inloggegevens blijven bewaard; probeer opnieuw, of gebruik Geforceerd verwijderen voor een onbereikbare host.",
+    "text": "Verwijderen van '{$name}' kon de afbraak niet verifieren. Het record en de inloggegevens blijven bewaard; probeer opnieuw, of gebruik Geforceerd verwijderen voor een onbereikbare host. Wat er misging: {$reason}",
     "scope": "violations"
   },
   "force_delete": [
@@ -6542,11 +6542,11 @@
     "scope": "violations"
   },
   "instance_stop_failed": {
-    "text": "Stoppen van {$name} is mislukt: {$reason}. De poortclaims blijven gereserveerd tot ze vrij zijn waargenomen.",
+    "text": "Stoppen van {$name} is mislukt. De poortclaims blijven gereserveerd tot ze vrij zijn waargenomen. Wat er misging: {$reason}",
     "scope": "violations"
   },
   "instance_destroy_failed": {
-    "text": "Vernietigen van {$name} is mislukt: {$reason}. Het record blijft bewaard; probeer opnieuw zodra de host bereikbaar is.",
+    "text": "Vernietigen van {$name} is mislukt. Het record blijft bewaard; probeer opnieuw zodra de host bereikbaar is. Wat er misging: {$reason}",
     "scope": "violations"
   },
   "instance_destroy_unfinished": {
@@ -6554,7 +6554,7 @@
     "scope": "violations"
   },
   "instance_data_destroy_failed": {
-    "text": "De data van {$name} kon niet verwijderd worden: {$reason}. De volumes die de host nog vasthoudt meldt de reconciler; probeer opnieuw zodra hij bereikbaar is.",
+    "text": "De data van {$name} kon niet verwijderd worden. De volumes die de host nog vasthoudt meldt de reconciler; probeer opnieuw zodra hij bereikbaar is. Wat er misging: {$reason}",
     "scope": "violations"
   },
   "quota_reached": {
@@ -7001,7 +7001,7 @@
     "scope": "violations"
   },
   "instance_backup_failed": {
-    "text": "Back-up van {$name} mislukt: {$reason}",
+    "text": "Back-up van {$name} mislukt. Wat er misging: {$reason}",
     "scope": "violations"
   },
   "instance_backup_not_restarted": {
@@ -12564,18 +12564,18 @@
     "scope": "violations"
   },
   "container_volumes_move_unfinished": {
-    "text": "De volumes van {$name} staan op zijn Hohenheim-mappen, nagekeken, maar een Docker named volume kon daarna niet verwijderd worden: {$reason}. Het bevat alleen een oude kopie; verwijder het met de hand op de host.",
+    "text": "De volumes van {$name} staan op zijn Hohenheim-mappen, nagekeken, maar een Docker named volume kon daarna niet verwijderd worden. Het bevat alleen een oude kopie; verwijder het met de hand op de host. Wat er misging: {$reason}",
     "scope": "violations"
   },
   "container_volumes_move_settle_failed": {
-    "text": "De volumes van {$name} staan op zijn Hohenheim-mappen, nagekeken, maar zijn status kon daarna niet geschreven worden: {$reason}. Hij werd op zijn mappen gestart als hij draaide.",
+    "text": "De volumes van {$name} staan op zijn Hohenheim-mappen, nagekeken, maar zijn status kon daarna niet geschreven worden. Hij werd op zijn mappen gestart als hij draaide. Wat er misging: {$reason}",
     "scope": "violations"
   },
   "container_volumes_not_moved": {"text": "App {$name} houdt zijn volumes ({$volumes}) nog als benoemde Docker-volumes, die Hohenheim niet meer deployt: voer er eerst \"{$operation}\" op uit (met een tool: volume_move).", "scope": "violations"},
   "container_volumes_not_moved_gone": {"text": "{$name} kan niet gestart worden: zijn container is weg, en zijn gegevens staan op benoemde Docker-volumes, waarover Hohenheim geen container meer deployt. Er werd niets gewijzigd: voer er \"{$operation}\" op uit (met een tool: volume_move met code {$code}), dat zijn container opnieuw maakt en zijn gegevens naar Hohenheim-mappen verhuist.", "scope": "violations"},
   "container_volumes_nothing_to_move": {"text": "App {$name} houdt geen benoemde Docker-volumes; zijn volumes zijn al Hohenheim-mappen", "scope": "violations"},
   "container_volumes_name_taken": {"text": "App {$name} heeft al een Hohenheim-map met de naam {$volume} (op {$path}); verwijder die in het tabblad Volumes voor u zijn benoemde volume met die naam verplaatst", "scope": "violations"},
-  "container_volumes_move_failed": {"text": "Het verplaatsen van de volumes van {$name} is mislukt, de benoemde Docker-volumes blijven: {$reason}", "scope": "violations"},
+  "container_volumes_move_failed": {"text": "Het verplaatsen van de volumes van {$name} is mislukt; de benoemde Docker-volumes blijven bewaard. Wat er misging: {$reason}", "scope": "violations"},
   "container_volumes_move_room_staging": {"text": "Het verplaatsen van de volumes van {$name} vraagt {$needed :bytes} vrije ruimte in de werkmap van Hohenheim voor hun kopie, en daar is {$available :bytes} vrij; er werd niets gestopt of gewijzigd.", "scope": "violations"},
   "container_volumes_move_room_folders": {"text": "Het verplaatsen van de volumes van {$name} vraagt {$needed :bytes} vrije ruimte op de volumeopslag van zijn host, en daar is {$available :bytes} vrij; er werd niets gestopt of gewijzigd.", "scope": "violations"},
   "database_server_volumes_not_moved": {"text": "Databaseserver {$name} ({$code}) bewaart zijn gegevens nog als benoemd Docker-volume, dat Hohenheim niet meer deployt: voer er eerst \"{$operation}\" op uit (met een tool: volume_move met code {$code}). Er werd niets gewijzigd.", "scope": "violations"},
@@ -13180,7 +13180,7 @@
     "scope": "server_overview"
   },
   "volume_backend_unchecked_body": {
-    "text": "Hohenheim kon de dataroot van deze host niet lezen, dus weet het niet of workspaces en applicaties hier geplaatst kunnen worden, en plaatst er geen tot het dat wel kan. Waar de controle op stuitte: {$reason}. Controleer deze host opnieuw zodra Hohenheim hem kan bereiken.",
+    "text": "Hohenheim kon de dataroot van deze host niet lezen, dus weet het niet of workspaces en applicaties hier geplaatst kunnen worden, en plaatst er geen tot het dat wel kan. Controleer deze host opnieuw zodra Hohenheim hem kan bereiken. Waar de controle op stuitte: {$reason}",
     "scope": "server_overview"
   },
   "volume_backend_never_checked_title": {
@@ -14291,7 +14291,7 @@
     }
   ],
   "database_resize_failed": {
-    "text": "De nieuwe resourcelimieten konden niet toegepast worden: {$reason}. Er is niets gewijzigd.",
+    "text": "De nieuwe resourcelimieten konden niet toegepast worden, dus er is niets gewijzigd. Wat er misging: {$reason}",
     "scope": "violations"
   },
   "last_axfr_serial": [
@@ -15315,7 +15315,7 @@
     "scope": "violations"
   },
   "database_engine_destroy_failed": {
-    "text": "Het opruimen van databaseserver '{$name}' kon niet bevestigd worden: {$reason}. Het record blijft bestaan; forceer de verwijdering zodra de host weer bereikbaar is.",
+    "text": "Het opruimen van databaseserver '{$name}' kon niet bevestigd worden. Het record blijft bestaan; forceer de verwijdering zodra de host weer bereikbaar is. Wat er misging: {$reason}",
     "scope": "violations"
   },
   "move_shared": [
@@ -15399,7 +15399,7 @@
     "scope": "deployments"
   },
   "enrolment_incomplete": {
-    "text": "{$name} is opgeslagen maar niet ingeschreven: {$reason}. De host blijft geblokkeerd; sla hem op met een nieuw vertrouwenstoken, vernieuw zijn identiteit of peil hem opnieuw om het nog eens te proberen.",
+    "text": "{$name} is opgeslagen maar niet ingeschreven. De host blijft geblokkeerd; sla hem op met een nieuw vertrouwenstoken, vernieuw zijn identiteit of peil hem opnieuw om het nog eens te proberen. Wat er misging: {$reason}",
     "scope": "server"
   },
   "schedule_step_schedule_fixed": {
@@ -15463,7 +15463,7 @@
     "scope": "alert"
   },
   "database_move_leftover_body": {
-    "text": "Database {$name} staat nu op gedeelde databaseserver {$engine}, maar de oude eigen databaseserver kon niet worden verwijderd en houdt nog een poort, geheugen en een kopie van de data vast: {$reason}. Verwijder de oude databaseserver-container met de hand.",
+    "text": "Database {$name} staat nu op gedeelde databaseserver {$engine}, maar de oude eigen databaseserver kon niet worden verwijderd en houdt nog een poort, geheugen en een kopie van de data vast. Verwijder de oude databaseserver-container met de hand. Wat er misging: {$reason}",
     "scope": "alert"
   },
   "site_files_leftover_subject": {
@@ -17891,9 +17891,9 @@
   "database_back_up_failed": {"text": "De back-up van {$name} is niet bewaard: {$reason}", "scope": "violations"},
   "back_up_temporary": {"text": "Een tijdelijke database krijgt geen backup.", "scope": "database"},
   "back_up_not_active": {"text": "Alleen van een draaiende database kan een backup gemaakt worden.", "scope": "database"},
-  "back_up_not_serving": {"text": "Er kan nu geen backup gemaakt worden. {$reason}.", "scope": "database"},
+  "back_up_not_serving": {"text": "Er kan nu geen backup gemaakt worden. {$cause}.", "scope": "database"},
   "move_not_active": {"text": "Alleen een draaiende database kan verhuizen.", "scope": "database"},
-  "move_not_serving": {"text": "Verhuizen kan nu niet. {$reason}.", "scope": "database"},
+  "move_not_serving": {"text": "Verhuizen kan nu niet. {$cause}.", "scope": "database"},
   "back_up_database": {"text": "{$actor} maakte een backup van database {$subject}", "scope": "hohenheim", "target": "happened"},
   "finish_database_old_engine": {"text": "{$actor} verwijderde de oude databaseserver van database {$subject}", "scope": "hohenheim", "target": "happened"},
   "finish_old_engine": {"text": "Oude databaseserver verder verwijderen", "scope": "database"},
@@ -17906,12 +17906,12 @@
   "new_password_help": {"text": "Laat leeg om er een te genereren. Letters, cijfers, punt, liggend streepje en koppelteken, {$minimum :integer} tot {$maximum :integer} tekens.", "scope": "database"},
   "password_changed": {"text": "Het wachtwoord van {$name} is gewijzigd. Apps die hem gebruiken krijgen het nieuwe bij hun volgende deploy of herstart.", "scope": "database"},
   "password_not_active": {"text": "Alleen een draaiende database kan een nieuw wachtwoord krijgen.", "scope": "database"},
-  "password_not_serving": {"text": "Het wachtwoord kan nu niet gewijzigd worden. {$reason}.", "scope": "database"},
+  "password_not_serving": {"text": "Het wachtwoord kan nu niet gewijzigd worden. {$cause}.", "scope": "database"},
   "change_database_password": {"text": "{$actor} wijzigde het wachtwoord van database {$subject}", "scope": "hohenheim", "target": "happened"},
   "database_password_failed": {"text": "Het wachtwoord van '{$name}' wijzigen is mislukt: {$reason}", "scope": "violations"},
   "finish_old_engine_done": {"text": "De oude databaseserver van {$name} is verwijderd", "scope": "database"},
   "act_finish_old_engine": {"text": "{$name} openen en de oude databaseserver verder verwijderen", "scope": "attention_action"},
-  "database_old_engine_failed": {"text": "De oude databaseserver van '{$name}' kon niet worden verwijderd: {$reason}. De database zelf is ongewijzigd; probeer opnieuw zodra de host antwoordt.", "scope": "violations"},
+  "database_old_engine_failed": {"text": "De oude databaseserver van '{$name}' kon niet worden verwijderd. De database zelf is ongewijzigd; probeer opnieuw zodra de host antwoordt. Wat er misging: {$reason}", "scope": "violations"},
   "runs_on_column": {"text": "Draait op", "scope": "database_list"},
   "project_none": {"text": "Geen project", "scope": "database_list"},
   "database_host": {"text": "De host waarop hij draait. Laat leeg voor de host van zijn databaseserver; een database met een eigen server draait dan waar de apps van zijn project draaien, of op deze machine.", "scope": "help"},
@@ -21277,7 +21277,7 @@
   "migrate_database_server_elsewhere": {"text": "De databaseserver {$engine} staat niet op {$server}. Noem een van de gedeelde databaseservers op de host waar de app naartoe gaat.", "scope": "violations"},
   "migrate_database_password_changed": {"text": "Het wachtwoord van de database {$database} veranderde terwijl ze gekopieerd werd. De app blijft waar ze was; verplaats ze opnieuw.", "scope": "violations"},
   "migrate_database_room": {"text": "De database {$database} kan niet met de app mee naar {$server}: {$reason}", "scope": "violations"},
-  "database_server_move_leftover_body": {"text": "Database {$name} is met haar app naar {$server} verhuisd, maar haar oude kopie op {$old} kon niet verwijderd worden en neemt nog plaats in: {$reason}. Verwijder ze met de hand.", "scope": "alert"},
+  "database_server_move_leftover_body": {"text": "Database {$name} is met haar app naar {$server} verhuisd, maar haar oude kopie op {$old} kon niet verwijderd worden en neemt nog plaats in. Verwijder ze met de hand. Wat er misging: {$reason}", "scope": "alert"},
   "migrated_toast_databases": {"text": "{$name} draait nu op {$host}. Van elk van haar databases werd eerst een backup genomen; die staat in het tabblad Backups van die database.", "scope": "instance"},
   "migrate_database_name_unrecorded": {"text": "{$engine} op {$server} heeft al een database of een gebruiker {$name} waarvan Hohenheim niets weet: verwijder of hernoem die daar eerst.", "scope": "violations"},
   "migrate_database_name_unchecked": {"text": "Aan {$engine} op {$server} kon niet gevraagd worden of de naam of gebruiker van de database {$database} er al bestaat. Er werd niets verplaatst; probeer het opnieuw als ze antwoordt.", "scope": "violations"},
@@ -22404,7 +22404,7 @@
   "files_archive_entry_too_large": {"text": "Het archief wordt geweigerd en er is niets van geschreven: {$entry} bevat meer dan {$bytes :bytes}.", "scope": "violations"},
   "files_archive_broken": {"text": "Het archief wordt geweigerd en er is niets van geschreven: het kan niet tot het einde gelezen worden, dus het is afgebroken of beschadigd.", "scope": "violations"},
   "files_archive_broken_entry": {"text": "Het archief wordt geweigerd en er is niets van geschreven: {$entry} bevat andere bytes dan de kop zegt.", "scope": "violations"},
-  "files_archive_partial": {"text": "Het uitpakken is halverwege gestopt: {$bytes :bytes} van het archief is geschreven en blijft waar het terechtkwam. {$cause}", "scope": "violations"},
+  "files_archive_partial": {"text": "Het uitpakken is halverwege gestopt: {$bytes :bytes} van het archief is geschreven en blijft waar het terechtkwam. {$reason}", "scope": "violations"},
   "files_extract": [{"text": "Archief uitgepakt", "scope": "hohenheim", "target": "history_fact"}, {"text": "{$actor} pakte een archief uit in {$subject}", "scope": "hohenheim", "target": "happened"}, {"text": ".match {$count :integer}\none {{1 archief uitgepakt}}\n* {{{$count :integer} archieven uitgepakt}}", "scope": "hohenheim", "target": "activity_batch"}],
   "files_archive": [{"text": "Archief gemaakt", "scope": "hohenheim", "target": "history_fact"}, {"text": "{$actor} maakte een archief in {$subject}", "scope": "hohenheim", "target": "happened"}, {"text": ".match {$count :integer}\none {{1 archief gemaakt}}\n* {{{$count :integer} archieven gemaakt}}", "scope": "hohenheim", "target": "activity_batch"}],
   "extract_app_archive": {"text": "{$actor} pakte een archief uit in {$subject}", "scope": "hohenheim", "target": "happened"},
@@ -22629,7 +22629,7 @@
   "game_proxy_file_missing": {"text": "{$proxy} heeft geen {$path}. Hohenheim schrijft alleen de backends en spel-adressen in het eigen bestand van de proxy en maakt er nooit een: zet het bestand van de proxy daar (of start de proxy een keer zodat hij het zelf schrijft) en probeer opnieuw.", "scope": "violations"},
   "template_memory_asked": {"text": "Dit sjabloon vraagt het geheugen van de server als zijn vraag {$question}: beantwoord die in plaats van een maximum geheugen op te geven.", "scope": "violations"},
   "told_written_reloaded": {"text": "Geschreven in {$path} van {$proxy}, en de draaiende proxy is gevraagd het opnieuw te lezen ({$command}).", "scope": "game_proxy_backend"},
-  "told_written_reload_failed": {"text": "Geschreven in {$path} van {$proxy}, maar vragen het bestand opnieuw te lezen ({$command}) mislukte: {$reason}. Hij leest het bij zijn volgende herstart.", "scope": "game_proxy_backend"},
+  "told_written_reload_failed": {"text": "Geschreven in {$path} van {$proxy}, maar vragen het bestand opnieuw te lezen ({$command}) mislukte. Hij leest het bij zijn volgende herstart. Wat er misging: {$reason}", "scope": "game_proxy_backend"},
   "told_written_no_reload": {"text": "Geschreven in {$path} van {$proxy}. Zijn spelpakket noemt geen manier om het opnieuw te laden, dus de draaiende proxy leest het bij zijn volgende herstart.", "scope": "game_proxy_backend"},
   "told_written_at_start": {"text": "Geschreven in {$path} van {$proxy}, die niet draait: hij leest het wanneer hij start.", "scope": "game_proxy_backend"},
   "told_written_later": {"text": "Geschreven voor {$path} van {$proxy}, die nu geen container heeft: het bestand wordt geplaatst bij zijn volgende uitrol.", "scope": "game_proxy_backend"},
@@ -22790,7 +22790,7 @@
   "not_set": {"text": "Er is geen spamdienst ingesteld. Stel er een in bij Instellingen, Misbruikbescherming.", "scope": "spamservice"},
   "answer_accepts": {"text": "{$who} antwoordt en aanvaardt de sleutel.", "scope": "spamservice"},
   "answer_refuses_key": {"text": "{$who} antwoordt maar weigert deze sleutel. Maak een nieuwe sleutel in de spamdienst en vervang hem hier.", "scope": "spamservice"},
-  "answer_no_answer": {"text": "{$who} antwoordde niet: {$reason}. Kijk na of de app draait en of het adres ernaar leidt.", "scope": "spamservice"},
+  "answer_no_answer": {"text": "{$who} antwoordde niet: {$cause}. Kijk na of de app draait en of het adres ernaar leidt.", "scope": "spamservice"},
   "answer_too_old": {"text": "{$who} antwoordt, maar is te oud om mee te spreken: hij spreekt versie {$speaks :integer}, deze Hohenheim heeft versie {$needs :integer} nodig. Werk de spamdienst bij.", "scope": "spamservice"},
   "not_answering_title": {"text": "De spamdienst antwoordt niet", "scope": "spamservice"},
   "who_app": {"text": "De app {$app}", "scope": "spamservice"},
@@ -22800,7 +22800,7 @@
   "answered_never": {"text": "heeft nog niet geantwoord", "scope": "spamservice"},
   "answered_last": {"text": "antwoordde laatst op {$last :datetime}", "scope": "spamservice"},
   "answered_last_ago": {"text": "antwoordde laatst op {$last :datetime}, {$ago :duration style=hours} geleden", "scope": "spamservice"},
-  "not_answering_statement": {"text": "{$who} {$answered}. De laatste poging, om {$tried :datetime}: {$reason}. Tot hij antwoordt, wordt niemand op reputatie geblokkeerd en worden er geen gebeurtenissen aan gemeld.", "scope": "spamservice"},
+  "not_answering_statement": {"text": "{$who} {$answered}. De laatste poging, om {$tried :datetime}: {$cause}. Tot hij antwoordt, wordt niemand op reputatie geblokkeerd en worden er geen gebeurtenissen aan gemeld.", "scope": "spamservice"},
   "reason_connection_refused": {"text": "verbinding geweigerd", "scope": "spamservice"},
   "reason_no_answer_in_time": {"text": "geen antwoord binnen {$seconds :integer} seconden", "scope": "spamservice"},
   "reason_not_reached": {"text": "het adres is vanaf deze Hohenheim niet te bereiken", "scope": "spamservice"},
@@ -22810,7 +22810,7 @@
   "last_accepted": {"text": "Hij aanvaardde hem laatst op {$at :datetime}.", "scope": "spamservice"},
   "own_settings_heading": {"text": "De eigen instellingen van de spamdienst", "scope": "spamservice"},
   "own_settings_read": {"text": "Gelezen bij {$who} op {$at :datetime}.", "scope": "spamservice"},
-  "read_failed": {"text": "De spamdienst antwoordde niet op deze pagina: {$reason}.", "scope": "spamservice"},
+  "read_failed": {"text": "De spamdienst antwoordde niet op deze pagina: {$cause}.", "scope": "spamservice"},
   "not_answering_waiting": {"text": "Hohenheim heeft {$who} nog niet bereikt. Tot hij antwoordt, wordt niemand op reputatie geblokkeerd en worden er geen gebeurtenissen aan gemeld.", "scope": "spamservice"},
   "not_answering_lead": {"text": "Clients, voorbeelden, beveiligingsgebeurtenissen, spamwoorden en reputatie worden uit de spamdienst gelezen. Ze verschijnen weer zodra hij antwoordt.", "scope": "spamservice"},
   "open_app": {"text": "De app {$app} openen", "scope": "spamservice"},
@@ -22916,15 +22916,15 @@
   "storage_area_unrecognised": {"text": "{$root} op {$server} kan geen opslaggebied zijn: Hohenheim houdt geen mappen met groottelimieten op het bestandssysteem ervan ({$detail}). Koppel daar XFS met prjquota, btrfs of ZFS en registreer het opnieuw. Er is niets gewijzigd.", "scope": "violations"},
   "storage_area_first": {"text": "{$area} is het eerste opslaggebied van de server, de volumemap, die blijft. Er is niets gewijzigd.", "scope": "violations"},
   "storage_area_in_use": {"text": ".match {$count :number}\none {{{$area} houdt nog een map op deze server, van {$owners}; verplaats die eerst naar een ander gebied. Er is niets gewijzigd.}}\n* {{{$area} houdt nog {$count :number} mappen op deze server, van {$owners}; verplaats ze eerst naar een ander gebied. Er is niets gewijzigd.}}", "scope": "violations"},
-  "storage_area_helper": {"text": "{$server} kan nog geen mappen houden op {$area}: {$why}. Voer op de machine van de controller uit: {$command}, en registreer het gebied daarna opnieuw. Er is niets gewijzigd.", "scope": "violations"},
+  "storage_area_helper": {"text": "{$server} kan nog geen mappen houden op {$area}: {$cause}. Voer op de machine van de controller uit: {$command}, en registreer het gebied daarna opnieuw. Er is niets gewijzigd.", "scope": "violations"},
   "volume_area_same": {"text": "Map {$name} staat al op {$area}; er is niets gewijzigd.", "scope": "violations"},
   "volume_area_unusable": {"text": "Map {$name} kan niet op {$area} staan: het is {$kind}, dat geen map met een groottelimiet houdt. Er is niets gestopt of gewijzigd.", "scope": "violations"},
   "volume_area_use_unknown": {"text": "Wat map {$name} op {$area} bevat kan nog niet geteld worden, dus de ruimte die een verplaatsing nodig heeft is onbekend; probeer het zo opnieuw. Er is niets gestopt of gewijzigd.", "scope": "violations"},
   "volume_area_room": {"text": "Map {$name} verplaatsen vraagt {$needed :bytes} vrij op {$area}, en daar is {$available :bytes} vrij; er is niets gestopt of gewijzigd.", "scope": "violations"},
   "volume_area_room_unknown": {"text": "De vrije ruimte op {$area} kan nu niet gelezen worden, dus of map {$name} daar past is onbekend; probeer het zo opnieuw. Er is niets gestopt of gewijzigd.", "scope": "violations"},
   "volume_area_room_staging": {"text": "Map {$name} verplaatsen vraagt {$needed :bytes} vrij in de werkmap van Hohenheim voor de twee kopieen, en daar is {$available :bytes} vrij; er is niets gestopt of gewijzigd.", "scope": "violations"},
-  "volume_area_move_failed": {"text": "Map {$name} is niet naar {$area} verplaatst: {$reason}. Ze blijft waar ze was, met elk bestand, en de app draait zoals voorheen.", "scope": "violations"},
-  "volume_area_moved_not_started": {"text": "Map {$name} is naar {$area} verplaatst, maar de app startte niet opnieuw: {$reason}. Start ze opnieuw; alle bestanden staan op het nieuwe gebied.", "scope": "violations"},
+  "volume_area_move_failed": {"text": "Map {$name} is niet naar {$area} verplaatst. Ze blijft waar ze was, met elk bestand, en de app draait zoals voorheen. Wat er misging: {$reason}", "scope": "violations"},
+  "volume_area_moved_not_started": {"text": "Map {$name} is naar {$area} verplaatst, maar de app startte niet opnieuw. Start ze opnieuw; alle bestanden staan op het nieuwe gebied. Wat er misging: {$reason}", "scope": "violations"},
   "storage_area": [
     {"text": "Opslaggebied", "scope": "hohenheim_field"},
     {"text": "Een opslaggebied van de server van de map, bij zijn naam of zijn koppelpunt, zoals de server ze opsomt.", "scope": "help"}
@@ -22976,11 +22976,11 @@
   "volume_area_snapshots_deleted": {"text": ".match {$count :integer}\none {{Map {$name} van {$area} verplaatsen zou 1 bewaarde snapshot ervan wissen, die daar in de map ligt. Er is niets gestopt of gewijzigd. Verplaats ze met drop_snapshots om dat verlies te aanvaarden.}}\n* {{Map {$name} van {$area} verplaatsen zou {$count :integer} bewaarde snapshots ervan wissen, die daar in de map liggen. Er is niets gestopt of gewijzigd. Verplaats ze met drop_snapshots om dat verlies te aanvaarden.}}", "scope": "violations"},
   "drop_snapshots": [{"text": "Snapshots ervan wissen", "scope": "hohenheim_field"}, {"text": "Aanvaard dat bewaarde snapshots die in de map liggen (zoals bij een ZFS-map) met de oude map gewist worden; zonder dit wordt zo een verplaatsing geweigerd.", "scope": "help"}],
   "volume_move_undone": [{"text": "Mapverplaatsing ongedaan", "scope": "hohenheim", "target": "history_fact"}, {"text": "De verplaatsing van een map van {$subject} is niet gebeurd: Hohenheim herstartte halverwege, verwijderde wat het nieuwe gebied kreeg en gaf de app terug op haar oude map", "scope": "hohenheim", "target": "happened"}],
-  "volume_move_failed": [{"text": "Mapverplaatsing mislukt", "scope": "hohenheim", "target": "history_fact"}, {"text": "De verplaatsing van map {$volume} van {$subject} is niet gebeurd: {$reason}; wat het nieuwe gebied kreeg werd verwijderd en de app werd teruggegeven op haar oude map", "scope": "hohenheim", "target": "happened"}],
+  "volume_move_failed": [{"text": "Mapverplaatsing mislukt", "scope": "hohenheim", "target": "history_fact"}, {"text": "De verplaatsing van map {$volume} van {$subject} is niet gebeurd; wat het nieuwe gebied kreeg werd verwijderd en de app werd teruggegeven op haar oude map. Wat er misging: {$reason}", "scope": "hohenheim", "target": "happened"}],
   "folder_move_leftover": {"text": "Kopie achtergebleven na een mapverplaatsing", "scope": "notification_event"},
   "folder_move_leftover_subject": {"text": "Een kopie van map {$name} van {$app} bleef achter", "scope": "alert"},
-  "folder_move_leftover_body": {"text": "De verplaatsing van map {$name} van {$app} hield een kopie ervan op {$path} op {$area} ({$bytes :bytes}) en kon die niet verwijderen: {$reason}. Geen enkele map telt ze mee in haar grootte; verwijder ze met de hand.", "scope": "alert"},
-  "folder_move_leftover_body_unmeasured": {"text": "De verplaatsing van map {$name} van {$app} hield een kopie ervan op {$path} op {$area} (haar grootte kon niet gemeten worden) en kon die niet verwijderen: {$reason}. Geen enkele map telt ze mee in haar grootte; verwijder ze met de hand.", "scope": "alert"},
+  "folder_move_leftover_body": {"text": "De verplaatsing van map {$name} van {$app} hield een kopie ervan op {$path} op {$area} ({$bytes :bytes}) en kon die niet verwijderen. Geen enkele map telt ze mee in haar grootte; verwijder ze met de hand. Wat er misging: {$reason}", "scope": "alert"},
+  "folder_move_leftover_body_unmeasured": {"text": "De verplaatsing van map {$name} van {$app} hield een kopie ervan op {$path} op {$area} (haar grootte kon niet gemeten worden) en kon die niet verwijderen. Geen enkele map telt ze mee in haar grootte; verwijder ze met de hand. Wat er misging: {$reason}", "scope": "alert"},
   "app_move_addresses": {"text": "Adressen achtergebleven na een appverhuis", "scope": "notification_event"},
   "app_move_addresses_subject": {"text": "Adressen van app {$code} wijzen nog naar de server die ze verliet voor {$server}", "scope": "alert"},
   "storage_area_ambiguous": {"text": "{$wanted} noemt meer dan een opslaggebied: {$areas}. Noem het bedoelde bij zijn koppelpunt. Er is niets gewijzigd.", "scope": "violations"},
@@ -23655,7 +23655,7 @@
   "delete_keeps_trash": {"text": "De prullenbak houdt nog {$kept} op deze host. Definitief verwijderen bij elk ervan maakt hem vrij; tot dan noemen hun records deze host.", "scope": "server"},
   "storage_area_keeps_trash": {"text": "{$area} houdt nog mappen die de prullenbak bewaart op deze server, van {$kept}; Definitief verwijderen bij elk ervan maakt het gebied vrij. Er is niets gewijzigd.", "scope": "violations"},
   "database_kept_not_powered": {"text": "Database {$name} wordt in de prullenbak bewaard bij de app die verhuisde, dus haar server wordt hier nooit gestart. Er is niets gewijzigd.", "scope": "violations"},
-  "move_server_landed_finding": {"text": "Ze kwam aan op {$server}, maar wat na de aankomst daar volgde, mislukte: {$reason}. Ze draait op {$server}; kijk daar.", "scope": "instance_migrate"},
+  "move_server_landed_finding": {"text": "Ze kwam aan op {$server}, maar wat na de aankomst daar volgde, mislukte. Ze draait op {$server}; kijk daar. Wat er misging: {$reason}", "scope": "instance_migrate"},
   "move_server_transfer_ended": {"text": "{$server} had de overdracht van deze verhuis al beeindigd toen de aankomst besteld werd, dus daar is niets aangekomen.", "scope": "instance_migrate"},
   "deploy_failed_name_held": {"text": "iets op haar host dat Hohenheim niet maakte, heeft de containernaam al die ze nodig heeft, en werd gelaten zoals het is; verwijder het daar als het restafval is", "scope": "violations"},
   "drive_pool_allowed": {"text": "Een schijfpool mag ze gebruiken", "scope": "storage_health"},
@@ -24109,7 +24109,7 @@
   "add_server_choice_lead": {"text": "Iets dat in {$server} zit of erin geplugd is.", "scope": "instance_device"},
   "add_file_lead": {"text": "Het pad ervan op {$server}, hieronder ingetypt. {$app} krijgt het {$arrival}.", "scope": "instance_device"},
   "add_held_by": {"text": "gehouden door {$holder}", "scope": "instance_device"},
-  "add_device_refused": {"text": "{$model}. Niet voor deze app: {$why}.", "scope": "instance_device"},
+  "add_device_refused": {"text": "{$model}. Niet voor deze app: {$cause}.", "scope": "instance_device"},
   "add_shared_lead": {"text": "{$app} gebruikt het samen met {$with}, {$arrival}.", "scope": "instance_device"},
   "add_whole_lead": {"text": "{$app} krijgt het {$arrival}.", "scope": "instance_device"},
   "add_device_lead": {"text": "{$model}. {$happens}", "scope": "instance_device"},
@@ -25024,7 +25024,7 @@
   "old_volume_kept": [{"text": "Een oud volume wordt bewaard", "scope": "app_health"}, {"text": "{$name} bewaart een oud volume", "scope": "attention_title"}],
   "old_volume_kept_detail": {"text": ".match {$count :integer}\none {{Een oud volume van {$paths} wordt bewaard: een hermaak van de container van deze app vond het met gegevens waar de app ze niet meer leest, en verwijderde het niet ongelezen. Verwijder het zodra u niets meer nodig hebt dat erin staat.}}\n* {{Oude volumes van {$paths} worden bewaard: een hermaak van de container van deze app vond ze met gegevens waar de app ze niet meer leest, en verwijderde ze niet ongelezen. Verwijder ze zodra u niets meer nodig hebt dat erin staat.}}", "scope": "app_health"},
   "sf_ledger_refusal": {"text": "Geweigerd door het register van zijn server", "scope": "shared_folder"},
-  "sf_group_line_refused": {"text": "Elke app die mag schrijven draait in groep {$group}, maar haar server weigerde deze map met dat nummer in zijn register in te schrijven: {$reason}. Tot dat geregeld is kan een andere installatie op die server het nummer opnieuw uitdelen.", "scope": "shared_folder"},
+  "sf_group_line_refused": {"text": "Elke app die mag schrijven draait in groep {$group}, maar haar server weigerde deze map met dat nummer in zijn register in te schrijven. Tot dat geregeld is kan een andere installatie op die server het nummer opnieuw uitdelen. Wat de server zei: {$reason}", "scope": "shared_folder"},
   "shared_folder_remote_refused": {"text": "De gedeelde map op een andere machine op '{$path}' werd geweigerd: {$reason}", "scope": "violations"},
   "shared_folder_remote_kind_unknown": {"text": "Kies hoe de andere machine de map deelt", "scope": "violations"},
   "shared_folder_remote_address_required": {"text": "Geef de naam of het adres van de andere machine", "scope": "violations"},
@@ -25033,7 +25033,7 @@
   "shared_folder_remote_password_required": {"text": "Geef het wachtwoord van dat account", "scope": "violations"},
   "shared_folder_remote_version_unknown": {"text": "Versie {$version} wordt niet aangeboden: kies een van {$versions}", "scope": "violations"},
   "shared_folder_remote_not_answering": {"text": "{$machine} antwoordt niet", "scope": "violations"},
-  "shared_folder_remote_away": {"text": "App {$app} wacht op gedeelde map {$folder}: {$reason}. Ze start zodra de map terug is", "scope": "violations"},
+  "shared_folder_remote_away": {"text": "App {$app} wacht op gedeelde map {$folder} en start zodra de map terug is. Wat er misging: {$reason}", "scope": "violations"},
   "shared_folder_use_remote_numbers": {"text": "App {$app} kan niet schrijven in gedeelde map {$folder}: haar nummers zijn verschoven op de server (een niet-geprivilegieerde systeemcontainer), dus de andere machine zou haar bestanden bewaren onder een nummer dat ze niet kent. Geef haar de map om te lezen, of maak de container geprivilegieerd", "scope": "violations"},
   "shared_folder_away_subject": {"text": "Gedeelde map {$folder} op {$server} is weg: {$machine} antwoordt niet", "scope": "alert"},
   "shared_folder_away_body": {"text": "Een app die draait en {$folder} gebruikt, ziet haar lezen en schrijven vastgehouden tot {$machine} weer antwoordt, en gaat dan verder; een app die ze gebruikt wordt niet gestart tot ze terug is, en een app die intussen geweigerd werd, start opnieuw zodra twee keer na elkaar bleek dat ze terug is. Hohenheim kijkt elke minuut.", "scope": "alert"},

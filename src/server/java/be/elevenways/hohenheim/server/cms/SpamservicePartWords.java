@@ -51,7 +51,7 @@ public final class SpamservicePartWords {
             case ACCEPTS -> HohenheimMicrocopy.SPAMSERVICE.of("answer_accepts").withArg("who", who);
             case REFUSES_KEY -> HohenheimMicrocopy.SPAMSERVICE.of("answer_refuses_key").withArg("who", who);
             case NO_ANSWER -> HohenheimMicrocopy.SPAMSERVICE.of("answer_no_answer").withArg("who", who)
-                .withArg("reason", reason(answer));
+                .withArg("cause", reason(answer));
             case TOO_OLD -> HohenheimMicrocopy.SPAMSERVICE.of("answer_too_old").withArg("who", who)
                 .withArg("speaks", answer.speaks() == null ? 0 : answer.speaks())
                 .withArg("needs", SpamserviceConnection.NEEDED_MANAGEMENT_API);
@@ -118,14 +118,14 @@ public final class SpamservicePartWords {
         return HohenheimMicrocopy.SPAMSERVICE.of("not_answering_statement").withArg("who", who)
             .withArg("answered", answered)
             .withArg("tried", Instant.ofEpochMilli(tried))
-            .withArg("reason", failure == null || failure.kind().usable()
+            .withArg("cause", failure == null || failure.kind().usable()
                 ? reason(SpamserviceConnection.Unanswered.NOT_REACHED) : reason(failure));
     }
 
     /** @return what a page says when the spam service did not answer its read, the reason in the closed set's words */
     public static @NonNull Microcopy readFailed(@NonNull Throwable failure) {
         return HohenheimMicrocopy.SPAMSERVICE.of("read_failed")
-            .withArg("reason", reason(SpamserviceConnection.Unanswered.of(failure)));
+            .withArg("cause", reason(SpamserviceConnection.Unanswered.of(failure)));
     }
 
     /** @return when the key in use was last accepted, said after a refusal of it; null when it never was */
