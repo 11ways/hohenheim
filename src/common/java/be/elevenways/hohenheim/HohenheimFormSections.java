@@ -41,7 +41,7 @@ public final class HohenheimFormSections {
     /** Guest-side configuration of a virtual machine. */
     public static final String GUEST = "guest";
 
-    /** How a virtual machine's guest is attached to the network: hidden behind its host, or on its local network. */
+    /** How a guest is attached to the network (behind its host or on its local network) and who there reaches it. */
     public static final String NETWORK = "network";
 
     /** The health probe and its cadence. */

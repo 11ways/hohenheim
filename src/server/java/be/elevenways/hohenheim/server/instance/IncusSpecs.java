@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.host.IncusPools;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusLanParent;
+import be.elevenways.hohenheim.ports.ListedPort;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -33,8 +34,9 @@ import java.util.Map;
  */
 final class IncusSpecs {
 
-    /** The settings of a guest's main network card, in the order its form section shows them. */
-    static final List<String> NIC_SETTINGS = List.of(GuestNetworkMode.SETTING, GuestMacAddress.SETTING);
+    /** A guest's main network card and who on its network may reach it, in its form section's order. */
+    static final List<String> NIC_SETTINGS = List.of(GuestNetworkMode.SETTING, GuestMacAddress.SETTING,
+        ListedPort.ONLY_LISTED, ListedPort.FIELD);
 
     private IncusSpecs() {
     }

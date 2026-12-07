@@ -202,16 +202,18 @@ class InstanceSettingsSectionTest {
         assertThat(sectionMembers(DockerContainerKind.SETTINGS_SCHEMA, HohenheimFormSections.PORTS))
             .containsExactly("port_protocol", "port_exposure", "host_port", "published_ports", "srv_service");
         assertThat(sectionMembers(DockerContainerKind.SETTINGS_SCHEMA, HohenheimFormSections.RUNTIME))
-            .as("the console shape, the Play page, the game package and how it stops have defaults, so they fold")
-            .containsExactly("console_kind", "play_page", "game_package", "stop_command", "stop_grace_seconds");
+            .as("the console shape, the Play page, the game package, how it stops and the capabilities beyond its"
+                + " hardening have defaults, so they fold, as a stack service's do")
+            .containsExactly("console_kind", "play_page", "game_package", "stop_command", "stop_grace_seconds",
+                "capabilities");
 
         // 2. A system container adds the privilege declaration, whether containers run inside it and the storage pool
         //    its disk is made on to that visible run -- a security or placement decision is never folded away. How it
-        //    is attached to the network folds, as the VM's.
+        //    is attached to the network and who on that network may reach it fold, as the VM's.
         assertThat(visibleRun(SystemContainerKind.SETTINGS_SCHEMA))
             .containsExactly("image", "image_origin", "environment_variables", "privileged", "nesting", "storage_pool");
         assertThat(sectionMembers(SystemContainerKind.SETTINGS_SCHEMA, HohenheimFormSections.NETWORK))
-            .containsExactly("network_mode", "mac_address");
+            .containsExactly("network_mode", "mac_address", "only_listed", "listed_ports");
         assertThat(sectionMembers(SystemContainerKind.SETTINGS_SCHEMA, HohenheimFormSections.LIMITS))
             .as("its swap sits beside its memory, as a Proxmox container's does")
             .containsExactly("memory_reserved_mb", "memory_limit_mb", "swap_limit_mb", "cpu_limit", "root_disk_gb",
@@ -235,7 +237,7 @@ class InstanceSettingsSectionTest {
         assertThat(sectionMembers(VmKind.SETTINGS_SCHEMA, HohenheimFormSections.GUEST))
             .containsExactly("cloud_init", "secure_boot", "guest_agent", "legacy_bios", "tpm", "guest_drivers");
         assertThat(sectionMembers(VmKind.SETTINGS_SCHEMA, HohenheimFormSections.NETWORK))
-            .containsExactly("network_mode", "mac_address");
+            .containsExactly("network_mode", "mac_address", "only_listed", "listed_ports");
 
         // 4. The generated kinds keep the machine-written handles in the form (a fold is
         //    never a payload filter) but out of the way.
