@@ -592,14 +592,33 @@ inventoried **server**, attach them to an **instance** (their credentials are
 resolved at deploy time and injected into that workload's environment, never
 baked into stored settings), back them up on a schedule, and restore them. A
 record describes a provisioned container, so name, engine, db
-name/user/password, image, ephemeral flag and server are frozen once it exists;
-only the resource ceilings can be corrected afterwards. Anything else means
-destroy and recreate.
+name/user/password, ephemeral flag and server are frozen once it exists; the
+resource ceilings can be corrected afterwards, and the image only to another tag
+of the same line (the same repository and major version, such as
+`pgvector/pgvector:0.8.7-pg19` for `pgvector/pgvector:pg19`), from the next
+recreate. Anything else means destroy and recreate. A new database or database
+server stores the image it runs: the one named, else the engine's current default
+(PostgreSQL: `pgvector/pgvector:pg19`, PostgreSQL 19 with the `vector` extension
+made in every new database by the engine's root user, which owns it; the
+database's own user, never a superuser, uses it). A record stored before images
+were stored runs the image it always ran (`postgres:17-alpine` for PostgreSQL),
+so no database changes major version by itself: a move or a restore lands only on
+the same line, and going to another version is a backup, a new database of that
+image and a restore. Hohenheim's PostgreSQL dumps leave out the extensions it
+makes itself where `pg_dump` can (17 and on), and every load blanks the
+statements about them that an older dump still holds. A load refuses, before
+anything changes, a dump that drops such an extension in one statement with
+others, a statement whose first words come more than 64 KiB in, and a dump that
+sets `standard_conforming_strings` otherwise than on.
 
 Each record has a **placement**: `dedicated` gives it an engine container of its
 own, while `shared` (the default where the engine supports logical databases)
-makes it a logical database with its own user on one shared engine process per
-host, so ten small databases cost one engine footprint instead of ten. See
+makes it a logical database with its own user on a shared engine process, so ten
+small databases cost one engine footprint instead of ten. A host may hold any
+number of shared engines, of every engine and version; a shared database names
+its engine by code, or goes on the oldest shared engine for everyone on its host
+that runs its image line, one being made when none does. A shared database runs
+its engine's image, whatever it named. See
 [`docs/shared-database-engines.md`](docs/shared-database-engines.md).
 
 ### Database backups and restore

@@ -269,9 +269,9 @@ public final class DatabaseWrites {
      * Persist the engine as {@code provisioning}, reserve its instance row INLINE (so a host without room refuses on
      * the form) and bring the container up after commit.
      *
-     * AIDEV-NOTE: there is deliberately no refusal of a second engine of the same kind on one host: running two major
-     * versions side by side, or one belonging to a project, is why an engine can be created by hand at all. The
-     * allocation funnel resolves the oldest one for everyone (DatabaseEngineModel.findOnHost).
+     * AIDEV-NOTE: there is deliberately no refusal of a second engine of the same kind on one host, of the same image
+     * too: several of one kind and version may run side by side (Jelle, 2026-12-07), and one may belong to a project.
+     * A database naming none goes on the oldest general one of its image line (DatabaseEngines.findOrCreateShared).
      *
      * @return the new engine's id
      * @throws Violations a refused name or engine, or the host budget's refusal
@@ -296,6 +296,7 @@ public final class DatabaseWrites {
             rootPassword = Secrets.generatePassword();
         }
         String image = trimmed(values.get(DatabaseEngineModel.IMAGE.getName()));
+        engine.requireDataPathKnown(engine.createdImage(image));
         // A new server stores its engine's created memory limit when none is given (Engine#createdLimits).
         ResourceLimits limits = engine.createdLimits(ResourceLimits.of(
             values.get(DatabaseEngineModel.MEMORY_LIMIT_MB.getName()) instanceof Integer mb ? mb : null,
@@ -305,7 +306,7 @@ public final class DatabaseWrites {
         Row row = model.createEmptyRow();
         row.set(DatabaseEngineModel.NAME, name);
         row.set(DatabaseEngineModel.ENGINE, engine.token());
-        row.set(DatabaseEngineModel.IMAGE, image.isEmpty() ? null : image);
+        row.set(DatabaseEngineModel.IMAGE, engine.createdImage(image));
         row.set(DatabaseEngineModel.HOST_ID,
             values.get(DatabaseEngineModel.HOST_ID.getName()) instanceof Integer serverId
                 ? serverId : HostModel.localHostId());

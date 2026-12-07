@@ -128,6 +128,8 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         @NonNull Map<String, String> env = Map.of();
         /** The host directories the create bound into the container, host path to container path. */
         @NonNull Map<String, String> binds = Map.of();
+        /** The RAM-backed mounts the create asked for, container path to size in bytes. */
+        @NonNull Map<String, Long> tmpfs = Map.of();
         /** What the create bound and added, as the real driver derives it (DockerInstanceRuntime.ownedBinds). */
         DockerInstanceRuntime.@NonNull OwnedBinds owned = new DockerInstanceRuntime.OwnedBinds(Set.of(), Set.of());
         boolean running;
@@ -834,6 +836,12 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         return workload == null ? Map.of() : workload.binds;
     }
 
+    /** The RAM-backed mounts the container under this handle was created with, its path inside to size in bytes. */
+    public @NonNull Map<String, Long> tmpfsOf(@NonNull String handle) {
+        Workload workload = this.workloads.get(handle);
+        return workload == null ? Map.of() : workload.tmpfs;
+    }
+
     /** The extra groups the container under this handle was created with, as its {@code GroupAdd} names them. */
     public @NonNull Set<String> groupsOf(@NonNull String handle) {
         Workload workload = this.workloads.get(handle);
@@ -1177,6 +1185,7 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             created.requestedPort = requested == null ? 0 : requested;
             created.env = Map.copyOf(spec.env());
             created.binds = new LinkedHashMap<>(spec.binds());
+            created.tmpfs = Map.copyOf(spec.tmpfs());
             created.owned = DockerInstanceRuntime.ownedBinds(spec);
             FakeDockerDaemon.this.workloads.put(spec.handle(), created);
             // Made through the runtime face: no daemon-API body of an earlier container under the name is its own.

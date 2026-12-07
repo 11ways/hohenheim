@@ -128,8 +128,9 @@ public final class DatabaseRestores {
             String user = source != null ? source.get(DatabaseModel.DB_USER) : null;
             String database = dump.get(DatabaseDumpModel.DB_NAME);
             String server = HostModel.nameOf(source != null ? source.get(DatabaseModel.HOST_ID) : null);
-            // The insert refuses a taken name before any record exists; from here on the record is this call's own.
-            Row inserted = service.insertRecord(newName, engine, dump.get(DatabaseDumpModel.IMAGE),
+            // The insert refuses a taken name before any record exists; from here on the record is this call's own. A
+            // dump naming no image was taken before dumps stored one: of a database running the unnamed image.
+            Row inserted = service.insertRecord(newName, engine, engine.imageOf(dump.get(DatabaseDumpModel.IMAGE)),
                 user == null || user.isBlank() ? "appuser" : user, Secrets.generatePassword(),
                 database == null || database.isBlank() ? "app" : database, false, server, ResourceLimits.none(),
                 DatabaseModel.STATUS_PROVISIONING, DatabaseModel.PLACEMENT_DEDICATED, null);
@@ -195,7 +196,8 @@ public final class DatabaseRestores {
                 refusals.add(null);
                 continue;
             }
-            NewEngine wanted = new NewEngine(hosts.get(landings.get(at)), engine, dump.get(DatabaseDumpModel.IMAGE));
+            NewEngine wanted = new NewEngine(hosts.get(landings.get(at)), engine,
+                engine.imageOf(dump.get(DatabaseDumpModel.IMAGE)));
             refusals.add(verdicts.computeIfAbsent(wanted, each -> Optional.ofNullable(
                 InstancePlacement.createRefusalOn(each.serverId(), kind, bucket,
                     DatabaseInstances.desiredSettings(each.host()), false))).orElse(null));

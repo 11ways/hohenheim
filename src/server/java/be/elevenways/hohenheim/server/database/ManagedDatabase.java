@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.database;
 
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
@@ -15,6 +16,7 @@ import be.elevenways.protoblast.common.time.Pace;
 import java.time.Duration;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.security.KnownValueRedactor;
+import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.security.SecureTokens;
 
 import java.io.BufferedReader;
@@ -31,7 +33,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -86,9 +90,13 @@ public class ManagedDatabase {
         "--skip-triggers", "--skip-extended-insert", "--order-by-primary");
 
     /**
-     * Supported engines with their stored token, default image, port, data path,
-     * footprint, and env mapping.
+     * Supported engines with their stored token, the image a stored row naming none runs, the image a new one stores,
+     * port, data path, footprint, and env mapping.
      *
+     * AIDEV-NOTE: an image is stored on every database and server made from 2026-12-07 on ({@link #createdImage}); a
+     * row stored earlier without one keeps running {@link #imageOf}'s unnamed image, which is FROZEN: it is what such
+     * a row has always run, and changing it would start every such database on another major version at its next
+     * recreate, which cannot read the files the old one wrote. A new default changes only the created image.
      * AIDEV-NOTE: the token is DECLARED from {@link DatabaseModel}'s constant rather than
      * derived from the enum name, so the stored vocabulary and this table are bound at the
      * source. Resolution goes through {@link #forToken}, never {@code valueOf}: an unknown
@@ -96,32 +104,237 @@ public class ManagedDatabase {
      * stop resolving stored rows.
      */
     public enum Engine {
-        MYSQL(DatabaseModel.ENGINE_MYSQL, "mysql:8.0", 3306, "/var/lib/mysql", 1024, 1024),
-        POSTGRES(DatabaseModel.ENGINE_POSTGRES, "postgres:17-alpine", 5432,
-            "/var/lib/postgresql/data", 512, 512),
-        MONGO(DatabaseModel.ENGINE_MONGO, "mongo:8.0", 27017, "/data/db", 1280, 512),
-        REDIS(DatabaseModel.ENGINE_REDIS, "redis:7-alpine", 6379, "/data", 512, 512);
+        MYSQL(DatabaseModel.ENGINE_MYSQL, "mysql:8.0", "mysql:8.0", 3306, "/var/lib/mysql", 1024, 1024),
+        POSTGRES(DatabaseModel.ENGINE_POSTGRES, "postgres:17-alpine", "pgvector/pgvector:pg19", 5432, null, 512,
+            512),
+        MONGO(DatabaseModel.ENGINE_MONGO, "mongo:8.0", "mongo:8.0", 27017, "/data/db", 1280, 512),
+        REDIS(DatabaseModel.ENGINE_REDIS, "redis:7-alpine", "redis:7-alpine", 6379, "/data", 512, 512);
 
         final String token;
-        final String defaultImage;
+        private final String unnamedImage;
+        private final String createdImage;
         final int port;
-        final String dataPath;
+        /** The data folder whatever the image's version; null for an engine whose folder follows its major. Read
+         *  through {@link #dataPath} alone. */
+        private final @Nullable String fixedDataPath;
         final int ephemeralFootprintMb;
         final int persistentFootprintMb;
 
-        Engine(String token, String defaultImage, int port, String dataPath,
+        Engine(String token, String unnamedImage, String createdImage, int port, @Nullable String fixedDataPath,
                int ephemeralFootprintMb, int persistentFootprintMb) {
             this.token = token;
-            this.defaultImage = defaultImage;
+            this.unnamedImage = unnamedImage;
+            this.createdImage = createdImage;
             this.port = port;
-            this.dataPath = dataPath;
+            this.fixedDataPath = fixedDataPath;
             this.ephemeralFootprintMb = ephemeralFootprintMb;
             this.persistentFootprintMb = persistentFootprintMb;
         }
 
-        /** @return where the engine keeps its data inside its container: what its data folder mounts at */
-        public @NonNull String dataPath() {
-            return this.dataPath;
+        /** @return the image a stored database or server runs: the one it names, else the frozen unnamed image */
+        public @NonNull String imageOf(@Nullable Object named) {
+            String image = named == null ? "" : String.valueOf(named).trim();
+            return image.isEmpty() ? this.unnamedImage : image;
+        }
+
+        /**
+         * The image a NEW database or server stores at create: the one asked for, else this engine's current default.
+         *
+         * AIDEV-NOTE: PostgreSQL's default is the pgvector project's image (Jelle, 2026-12-07: "we always need the
+         * pgvector addon"), floating within major 19 as postgres:17-alpine floated within 17; every new database gets
+         * the extension ({@link #newDatabaseExtensions}).
+         */
+        public @NonNull String createdImage(@Nullable String asked) {
+            String image = asked == null ? "" : asked.trim();
+            return image.isEmpty() ? this.createdImage : image;
+        }
+
+        /**
+         * Where the engine keeps its data inside a container of {@code image}: what its data folder mounts at.
+         *
+         * AIDEV-NOTE: measured 2026-12-07 (docker image inspect): postgres:17-alpine has PGDATA
+         * /var/lib/postgresql/data
+         * and declares that volume; postgres:19-alpine and pgvector/pgvector:pg19 have PGDATA
+         * /var/lib/postgresql/19/docker and declare the volume /var/lib/postgresql (the official images' layout from 18
+         * on). Mounted at the old path, a 19 server writes its files into an anonymous volume beside the mount, so the
+         * mount follows the image's major. A folder already declared keeps the path it was declared with.
+         *
+         * AIDEV-NOTE: an image whose major its tag does not say (postgres@sha256:..., mycorp/pg:prod, postgres:latest)
+         * answers the path every PostgreSQL ran on before the path followed the image: a row stored with one ran so,
+         * and keeps deploying so. A NEW database or server of such an image is refused ({@link #requireDataPathKnown}).
+         */
+        public @NonNull String dataPath(@NonNull String image) {
+            if (this.fixedDataPath != null) {
+                return this.fixedDataPath;
+            }
+            Integer major = postgresMajor(image);
+            return major != null && major >= 18 ? "/var/lib/postgresql" : POSTGRES_UNNUMBERED_DATA_PATH;
+        }
+
+        /** Where every PostgreSQL kept its data before the path followed the image's major: 17 and older's. */
+        private static final String POSTGRES_UNNUMBERED_DATA_PATH = "/var/lib/postgresql/data";
+
+        /**
+         * Refuses an image a NEW database or server, or a changed image, cannot be made with: one whose data folder
+         * cannot be told from its tag.
+         *
+         * @throws Violations {@code database_image_major_unknown} for a PostgreSQL image whose tag names no major
+         */
+        public void requireDataPathKnown(@NonNull String image) {
+            boolean known = switch (this) {
+                case POSTGRES -> postgresMajor(image) != null;
+                case MYSQL, MONGO, REDIS -> true;
+            };
+            if (!known) {
+                throw Violations.ofField(DatabaseModel.IMAGE.getName(), image,
+                    HohenheimMicrocopy.VIOLATIONS.of("database_image_major_unknown").withArg("image", image));
+            }
+        }
+
+        /**
+         * The image line of an image: what a database's files are bound to, so a database may move or be pinned only
+         * within it. PostgreSQL's is the repository, the major and whether the image is an Alpine (musl) one, so
+         * {@code pgvector/pgvector:pg19}, {@code pgvector/pgvector:0.8.7-pg19} and {@code ...:pg19@sha256:...} are one
+         * line; any other engine's, and a PostgreSQL image whose major cannot be told, is the image itself.
+         *
+         * AIDEV-NOTE: musl and glibc sort text differently and run postgres under other ids (70 and 999), so an index
+         * built under one is not trusted under the other even on one major. MySQL, MongoDB and Redis do not read files
+         * a newer minor series wrote (8.4 to 8.0, 8.2 to 8.0, 7.2 to 7.0), so their line stays the exact image until
+         * someone measures what is safe there.
+         */
+        public @NonNull String lineOf(@NonNull String image) {
+            String trimmed = image.trim();
+            return switch (this) {
+                case POSTGRES -> {
+                    Integer major = postgresMajor(trimmed);
+                    yield major == null ? trimmed
+                        : repositoryOf(trimmed) + ":" + major + (alpine(trimmed) ? "-alpine" : "");
+                }
+                case MYSQL, MONGO, REDIS -> trimmed;
+            };
+        }
+
+        /** @return the image's repository without its tag or digest, Docker Hub's default prefixes left out */
+        private static @NonNull String repositoryOf(@NonNull String image) {
+            String reference = image.toLowerCase(Locale.ROOT);
+            int digest = reference.indexOf('@');
+            if (digest >= 0) {
+                reference = reference.substring(0, digest);
+            }
+            int colon = reference.lastIndexOf(':');
+            if (colon > reference.lastIndexOf('/')) {
+                reference = reference.substring(0, colon);
+            }
+            for (String prefix : List.of("docker.io/library/", "index.docker.io/library/", "docker.io/",
+                    "index.docker.io/")) {
+                if (reference.startsWith(prefix)) {
+                    return reference.substring(prefix.length());
+                }
+            }
+            return reference;
+        }
+
+        /** @return whether the image's tag names an Alpine variant */
+        private static boolean alpine(@NonNull String image) {
+            String reference = image.toLowerCase(Locale.ROOT);
+            int digest = reference.indexOf('@');
+            if (digest >= 0) {
+                reference = reference.substring(0, digest);
+            }
+            int colon = reference.lastIndexOf(':');
+            if (colon < 0 || colon < reference.lastIndexOf('/')) {
+                return false;
+            }
+            for (String part : reference.substring(colon + 1).split("-")) {
+                if (part.startsWith("alpine")) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /**
+         * The PostgreSQL major a tag names: its {@code pgNN} part (the pgvector project's {@code pg19},
+         * {@code 0.8.7-pg19-trixie}), else its leading number ({@code 17-alpine}, {@code 16.4}, postgis's
+         * {@code 16-3.4}).
+         *
+         * @return the major, or null for an image without a tag, a digest-only one or a tag such as latest
+         */
+        static @Nullable Integer postgresMajor(@NonNull String image) {
+            String reference = image.trim();
+            int digest = reference.indexOf('@');
+            if (digest >= 0) {
+                reference = reference.substring(0, digest);
+            }
+            int colon = reference.lastIndexOf(':');
+            if (colon < 0 || colon < reference.lastIndexOf('/')) {
+                return null;
+            }
+            String tag = reference.substring(colon + 1).toLowerCase(Locale.ROOT);
+            for (String part : tag.split("-")) {
+                if (PG_MAJOR_PART.matcher(part).matches()) {
+                    return Integer.valueOf(part.substring(2));
+                }
+            }
+            Matcher leading = LEADING_MAJOR.matcher(tag);
+            return leading.lookingAt() ? Integer.valueOf(leading.group()) : null;
+        }
+
+        /** A tag part naming a PostgreSQL major the pgvector project's way. */
+        private static final Pattern PG_MAJOR_PART = Pattern.compile("pg[0-9]{1,3}");
+
+        /** The number a tag starts with. */
+        private static final Pattern LEADING_MAJOR = Pattern.compile("[0-9]{1,3}");
+
+        /**
+         * The extensions every new database of this engine gets where its image offers them, made at create so an
+         * app never has to.
+         *
+         * AIDEV-NOTE: measured 2026-12-07 on pgvector/pgvector:pg19 (pgvector 0.8.7): vector is NOT a trusted
+         * extension (its control file says no trusted), so a database owner cannot create it ("Must be superuser").
+         * It is made and OWNED by the engine's root ({@link #POSTGRES_EXTENSIONS_SCRIPT}); no tenant role is ever made
+         * a superuser for it. Measured on a real 19 (pg19b, darkshire): a database's own user, not superuser, makes a
+         * vector column, an hnsw and an ivfflat index and a nearest-neighbour query on an extension root owns, and
+         * dumps and loads it; what a dump says about the extension itself, which that user cannot do (COMMENT ON,
+         * DROP: "must be owner of extension vector"), every load blanks ({@link #loadInput}).
+         */
+        public @NonNull List<String> newDatabaseExtensions() {
+            return switch (this) {
+                case POSTGRES -> POSTGRES_EXTENSIONS;
+                case MYSQL, MONGO, REDIS -> List.of();
+            };
+        }
+
+        /**
+         * The command making {@link #newDatabaseExtensions} in one database where the image offers them and the
+         * database lacks them, run as and owned by the engine's root; it exits {@link #EXTENSIONS_UNASKED_EXIT} when
+         * the engine could not be asked which it offers.
+         *
+         * @return the command, or null for an engine that makes none
+         */
+        public @Nullable List<String> extensionsCommand(@NonNull String rootUser, @NonNull String database) {
+            return switch (this) {
+                case POSTGRES -> List.of("sh", "-c", POSTGRES_EXTENSIONS_SCRIPT, "hohenheim-extensions", rootUser,
+                    database);
+                case MYSQL, MONGO, REDIS -> null;
+            };
+        }
+
+        /**
+         * A dump as this engine's load reads it: for PostgreSQL every statement about an extension Hohenheim itself
+         * makes ({@link #newDatabaseExtensions}) blanked ({@link PsqlInputScan#blanking}), the same number of bytes.
+         *
+         * AIDEV-NOTE: measured 2026-12-07 on pgvector/pgvector:pg19 as a database's own user: CREATE EXTENSION IF NOT
+         * EXISTS vector passes on a database that has it, while COMMENT ON EXTENSION and DROP EXTENSION fail ("must be
+         * owner of extension vector"). pg_dump 17 and on writes none of them with --exclude-extension (dumpCommand);
+         * pg_dump 16 and older, and a dump made elsewhere, write CREATE and COMMENT, and DROP as well with --clean. The
+         * database a load goes into has the extension already where its image offers it.
+         */
+        public @NonNull InputStream loadInput(@NonNull InputStream dump) {
+            return switch (this) {
+                case POSTGRES -> PsqlInputScan.blanking(dump, Set.copyOf(POSTGRES_EXTENSIONS));
+                case MYSQL, MONGO, REDIS -> dump;
+            };
         }
 
         /**
@@ -190,6 +403,12 @@ public class ManagedDatabase {
          *
          * AIDEV-NOTE: a persistent MongoDB made from 2026-12-07 on stores {@link #MONGO_RESTORE_MEMORY_MB} as its own
          * limit at create, measured by restores; this column stays what every stored one without a limit books.
+         *
+         * AIDEV-NOTE: 2026-12-07, PostgreSQL 19 (pgvector/pgvector:pg19) at a 512 cap on daystrom, read from the
+         * container's cgroup: idle 67 MiB (peak 81). Through pgbench -i -s 10, 8 clients for 30 s (7900 tps) and an
+         * hnsw index over 20000 vectors of 256, the cgroup's charge reached the 512 cap, and what filled it was page
+         * cache the kernel reclaims: anonymous memory stayed under 6 MiB and no OOM kill happened. By the rule below
+         * that charge is the cap, not a peak, so it neither proves 512 too small nor justifies less; 512 stands.
          *
          * AIDEV-NOTE (unchanged, and it governs both columns): a peak read at a cap the
          * workload is PINNED AGAINST is not a peak -- it IS the cap. A measured peak can
@@ -466,11 +685,21 @@ public class ManagedDatabase {
          * AIDEV-NOTE: --clean --if-exists makes a dump restorable IN PLACE: each object is dropped (when present)
          * before it is created, as mysqldump's default DROP TABLE IF EXISTS and mongorestore's --drop already do. Into
          * an empty database the drops are no-ops. An object created after the dump was taken is not in it and stays.
+         *
+         * AIDEV-NOTE: the extensions Hohenheim makes in every database ({@link #newDatabaseExtensions}) are left out
+         * where this pg_dump can (--exclude-extension, pg_dump 17 and on, measured: postgres:16-alpine's pg_dump has
+         * no such option, postgres:17-alpine's and pgvector/pgvector:pg19's have). A pg_dump 16 or older still writes
+         * DROP EXTENSION IF EXISTS, CREATE EXTENSION IF NOT EXISTS and COMMENT ON EXTENSION for them; every load blanks
+         * those statements ({@link #loadInput}), so either dump loads into a database that has the extension already.
          */
         List<String> dumpCommand(String user, String database) {
             return switch (this) {
-                case POSTGRES -> List.of("pg_dump", "--no-owner", "--no-acl", "--clean", "--if-exists",
-                    "-U", user, "-d", database);
+                case POSTGRES -> {
+                    List<String> command = new ArrayList<>(List.of("sh", "-c", POSTGRES_DUMP_SCRIPT, "hohenheim-dump",
+                        user, database));
+                    command.addAll(POSTGRES_EXTENSIONS);
+                    yield List.copyOf(command);
+                }
                 case MYSQL -> {
                     List<String> command = new ArrayList<>(List.of("mysqldump"));
                     command.addAll(MYSQL_DUMP_OPTIONS);
@@ -693,11 +922,12 @@ public class ManagedDatabase {
 
         /**
          * @return a scan of a dump as a restore's first pass streams it, for what this engine's load cannot hold
-         *         ({@link PsqlInputScan}), null when nothing in its dump can break its load
+         *         ({@link PsqlInputScan}, which knows the extensions {@link #loadInput} blanks), null when nothing in its
+         *         dump can break its load
          */
         public @Nullable PsqlInputScan loadScan() {
             return switch (this) {
-                case POSTGRES -> new PsqlInputScan();
+                case POSTGRES -> new PsqlInputScan(Set.copyOf(POSTGRES_EXTENSIONS));
                 case MYSQL, MONGO, REDIS -> null;
             };
         }
@@ -1487,6 +1717,41 @@ public class ManagedDatabase {
             + " definer <> '$3@%') + (SELECT COUNT(*) FROM information_schema.events WHERE event_schema"
             + " = '$2' AND definer <> '$3@%')\"";
 
+        /** THE extensions every new PostgreSQL database gets where its image offers them. */
+        static final List<String> POSTGRES_EXTENSIONS = List.of("vector");
+
+        /**
+         * sh -c body; $1 user, $2 database, then the extensions to leave out where this pg_dump can; the password via
+         * {@link #dumpEnv}.
+         */
+        static final String POSTGRES_DUMP_SCRIPT = "u=\"$1\"; db=\"$2\"; shift 2\n"
+            + "if pg_dump --help 2>/dev/null | grep -q -e --exclude-extension; then\n"
+            + "for e do set -- \"$@\" \"--exclude-extension=$e\"; shift; done\n"
+            + "else set --; fi\n"
+            + "exec pg_dump --no-owner --no-acl --clean --if-exists \"$@\" -U \"$u\" -d \"$db\"";
+
+        /** What {@link #POSTGRES_EXTENSIONS_SCRIPT} exits with when the engine could not be asked which it offers. */
+        public static final int EXTENSIONS_UNASKED_EXIT = 64;
+
+        /**
+         * sh body; $1 root user, $2 database. Each of {@link #POSTGRES_EXTENSIONS} the image offers and the database
+         * lacks is made by the root, which then owns it; one question per deploy when there is nothing to make.
+         *
+         * AIDEV-NOTE: no tenant role is ever made a superuser, not even for one transaction: on a shared engine that
+         * role would be superuser of an engine other tenants' databases live on, and a failure between two statements
+         * would leave it so. The database's own user uses the extension without owning it (measured, see
+         * newDatabaseExtensions).
+         */
+        static final String POSTGRES_EXTENSIONS_SCRIPT = "for e in " + String.join(" ", POSTGRES_EXTENSIONS)
+            + "; do\n"
+            + "a=$(psql -v ON_ERROR_STOP=1 -U \"$1\" -d \"$2\" -tAc \"SELECT (SELECT count(*) FROM"
+            + " pg_available_extensions WHERE name = '$e') || ':' || (SELECT count(*) FROM pg_extension"
+            + " WHERE extname = '$e')\") || exit " + EXTENSIONS_UNASKED_EXIT + "\n"
+            + "if [ \"$a\" = 1:0 ]; then\n"
+            + "psql -v ON_ERROR_STOP=1 -U \"$1\" -d \"$2\" -c \"CREATE EXTENSION IF NOT EXISTS \\\"$e\\\"\"\n"
+            + "fi\n"
+            + "done\n";
+
         /**
          * sh -c body; $1 root user, $2 database, $3 user; PGPASSWORD + LOGICAL_PASSWORD via env. The role statement
          * reaches psql on stdin, never through {@code -c} (see {@link #MONGO_CREATE_SCRIPT}); {@code \$\$} keeps the
@@ -1504,7 +1769,8 @@ public class ManagedDatabase {
             + " psql -v ON_ERROR_STOP=1 -U \"$1\" -d postgres -c"
             + " \"CREATE DATABASE \\\"$2\\\" OWNER \\\"$3\\\"\"; fi\n"
             + "psql -v ON_ERROR_STOP=1 -U \"$1\" -d postgres -c \"REVOKE ALL ON DATABASE \\\"$2\\\""
-            + " FROM PUBLIC\"";
+            + " FROM PUBLIC\"\n"
+            + POSTGRES_EXTENSIONS_SCRIPT;
 
         /**
          * sh -c body; $1 root user. Revokes PUBLIC's CONNECT and TEMPORARY on every database
@@ -2062,7 +2328,8 @@ public class ManagedDatabase {
             ownerRole, soleArchivedDatabase(engine, handle, source));
         DockerClient.ExecResult result;
         // The trailer is read only once the source reached its end: a source that fails first never commits.
-        try (InputStream in = new SequenceInputStream(source.open(), new ByteArrayInputStream(trailer))) {
+        try (InputStream in = new SequenceInputStream(engine.loadInput(source.open()),
+                new ByteArrayInputStream(trailer))) {
             result = docker.execWithStdin(handle, command, engine.restoreEnv(password), in);
         }
         // AIDEV-NOTE: a load killed for memory is named as such (EngineOutOfMemory), so the restore says which limit
@@ -2218,7 +2485,7 @@ public class ManagedDatabase {
     private void restoreRedis(String handle, String user, String password, String database,
                               DumpSource source) throws IOException {
         requireRdbMagic(source, source.describe());
-        String data = Engine.REDIS.dataPath;
+        String data = Engine.REDIS.dataPath(Engine.REDIS.imageOf(null));
         requirePersistentData(handle, data);
         String port = String.valueOf(Engine.REDIS.port);
         List<String> auth = Engine.REDIS.readyEnv(password);

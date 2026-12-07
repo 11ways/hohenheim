@@ -1,7 +1,10 @@
 # Shared database engines
 
-One engine process per host serving many managed databases, instead of one engine
-container per managed database.
+Engine processes on a host serving many managed databases, instead of one engine
+container per managed database. A host holds any number of them, of every kind and
+version; a shared database names its engine, or goes on the oldest one for everyone
+of its kind and image line (repository and major version) there, one being made when
+none runs that line.
 
 ## Why
 
@@ -105,8 +108,9 @@ in the background with the record `provisioning` while it works:
    to change; a write between the dump and the switch would be lost otherwise).
 2. Dump the dedicated database, streamed, to `<backup_path>/moves/<name>/<stamp>.<ext>`.
    This file is the rollback and is never pruned by the nightly task.
-3. Resolve or create the shared engine on the same host (the record's image, if any,
-   must match the engine's) and ensure it runs.
+3. Resolve or create the shared engine of the record's image line on the same host
+   (a dedicated record naming no image runs `postgres:17-alpine`, so it lands on a 17
+   engine) and ensure it runs.
 4. Create the logical database and user with the record's OWN credentials, restore the
    dump into it, and compare the engine's content fingerprint on both sides
    (`dbHash` for Mongo, `CHECKSUM TABLE` per table for MySQL, per-table row md5 for

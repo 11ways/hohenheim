@@ -39,6 +39,8 @@ import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.hohenheim.server.database.DatabaseWrites;
+import be.elevenways.hohenheim.server.database.DatabaseEngines;
+import be.elevenways.hohenheim.server.database.EngineHost;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
@@ -194,6 +196,9 @@ public final class DatabaseParts {
 
     /** The virtual column saying who may use a database server: everyone, or the one project it belongs to. */
     private static final String WHO_COLUMN = "who_may_use";
+
+    /** The virtual column saying the image a database server runs, also where its row names none. */
+    private static final String RUNNING_IMAGE_COLUMN = "running_image";
 
     /** The virtual column naming a database server's kind in words, drawn under its name. */
     private static final String KIND_TEXT_COLUMN = "kind_text";
@@ -986,6 +991,10 @@ public final class DatabaseParts {
                 if (mapped.containsKey(DatabaseModel.NAME.getName())) {
                     mapped.put(DatabaseModel.NAME.getName(), TenantDatabases.shownName(database));
                 }
+                if (mapped.containsKey(DatabaseModel.IMAGE.getName())) {
+                    // The image it RUNS: a shared database's is its server's, whatever its own column says.
+                    mapped.put(DatabaseModel.IMAGE.getName(), EngineHost.runningImage(database));
+                }
                 worded(mapped, DatabaseModel.FAILURE_REASON);
                 for (String entry : asked) mapped.put(entry, null);
                 return mapped;
@@ -1652,9 +1661,10 @@ public final class DatabaseParts {
     // -- the shared engines ---------------------------------------------------------------------------------------
 
     /**
-     * The SHARED database engines: one engine process per (host, kind) serving many managed databases as logical
-     * databases. Create provisions in the background, the two ceilings are the only editable columns afterwards (a
-     * recreate, exactly like a dedicated database's resize), and the delete is offered dead while a record lives on it.
+     * The SHARED database engines: engine processes serving many managed databases as logical databases, any number
+     * of every kind and version per host, told apart by name, kind, image and host. Create provisions in the
+     * background, the two ceilings are the only editable columns afterwards (a recreate, exactly like a dedicated
+     * database's resize), and the delete is offered dead while a record lives on it.
      *
      * AIDEV-NOTE: an engine deliberately survives its last database. Recreating one costs a minute and a port, and a
      * host booking that flaps with the last delete is worse than an idle engine process (docs/shared-database-engines).
@@ -1669,6 +1679,7 @@ public final class DatabaseParts {
             .column(ColumnSpec.fromField(DatabaseEngineModel.HOST_ID)
                 .relation(RelationPick.of(DatabaseEngineModel.HOST_ID, HostModel.MODEL_ID).build())
                 .build())
+            .column(ColumnSpec.virtual(RUNNING_IMAGE_COLUMN, FieldLabels.labelFor(DatabaseEngineModel.IMAGE)).build())
             .column(ColumnSpec.virtual(WHO_COLUMN, HohenheimMicrocopy.DATABASE_ENGINE.of("who_may_use")).build())
             .column(stateColumn())
             .column(ColumnSpec.virtual(DATABASES_COLUMN,
@@ -1702,6 +1713,10 @@ public final class DatabaseParts {
                 Row owner = ProjectAllowances.ownersOf(List.of(engine)).get(engine.get(DatabaseEngineModel.ID));
                 mapped.put(DatabaseRecordWrites.ONLY_FOR.getName(), owner == null ? null : owner.get(ProjectModel.ID));
                 worded(mapped, DatabaseEngineModel.FAILURE_REASON);
+                if (mapped.containsKey(DatabaseEngineModel.IMAGE.getName())) {
+                    // The image it runs, also where its row names none (Engine#imageOf).
+                    mapped.put(DatabaseEngineModel.IMAGE.getName(), DatabaseEngines.runningImage(engine));
+                }
                 return mapped;
             }))
             .list(ResourceList.rows(table).chrome(CmsSupport.WIDE_LIST).facets().ruleFilters()
@@ -1709,6 +1724,8 @@ public final class DatabaseParts {
                 .computed(Objects.requireNonNull(table.column(KIND_TEXT_COLUMN)),
                     (engine, request) -> CmsSupport.enumValueLabel(DatabaseEngineModel.ENGINE,
                         String.valueOf((Object) engine.get(DatabaseEngineModel.ENGINE))).asString(request.conduit()))
+                .computed(Objects.requireNonNull(table.column(RUNNING_IMAGE_COLUMN)),
+                    (engine, request) -> DatabaseEngines.runningImage(engine))
                 .computed(Objects.requireNonNull(table.column(DATABASES_COLUMN)),
                     (engine, request) -> databaseCount(engine, request))
                 .computed(Objects.requireNonNull(table.column(STATE_COLUMN)),

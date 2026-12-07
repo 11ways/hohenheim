@@ -132,8 +132,9 @@ public final class EngineHandles {
                     row.set(InstanceModel.SETTINGS, settings);
                     Models.get(InstanceModel.class).save(row);
                     int id = row.get(InstanceModel.ID);
+                    ManagedDatabase.Engine engine = ManagedDatabase.Engine.forToken(engineToken);
                     InstanceVolumes.declare(id, DatabaseContainerKind.DATA_FOLDER,
-                        ManagedDatabase.Engine.forToken(engineToken).dataPath(), null, false);
+                        engine.dataPath(engine.imageOf(null)), null, false);
                     return ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
                 });
         } catch (Exception e) {

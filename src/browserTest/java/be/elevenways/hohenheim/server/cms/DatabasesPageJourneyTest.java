@@ -1212,8 +1212,9 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
             HardDeletes.byId(Models.get(InstanceModel.class), instanceId);
         });
     }
-    /** Where the postgres engine keeps its data inside its container. */
-    private static final String POSTGRES_DATA = ManagedDatabase.Engine.POSTGRES.dataPath();
+    /** Where the postgres engine of a row naming no image keeps its data inside its container. */
+    private static final String POSTGRES_DATA =
+        ManagedDatabase.Engine.POSTGRES.dataPath(ManagedDatabase.Engine.POSTGRES.imageOf(null));
 
     /**
      * @return a database server's engine instance as an older Hohenheim left it: running, its data on the named volume

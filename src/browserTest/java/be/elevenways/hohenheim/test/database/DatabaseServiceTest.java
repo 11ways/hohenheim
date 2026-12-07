@@ -263,7 +263,7 @@ class DatabaseServiceTest {
             //    the stored reason never holds it.
             String doomedPassword = "hunter2doomedpw";
             service.createAsync(doomed, ManagedDatabase.Engine.POSTGRES,
-                "hohenheim-test/" + doomedPassword + ":never", "appuser", doomedPassword, "appdb", true);
+                "hohenheim-test/" + doomedPassword + ":19-never", "appuser", doomedPassword, "appdb", true);
             assertThat(settledStatus(service, doomed, 120_000))
                 .as("step 3: an unpullable image is a terminal failure")
                 .isEqualTo(DatabaseModel.STATUS_FAILED);

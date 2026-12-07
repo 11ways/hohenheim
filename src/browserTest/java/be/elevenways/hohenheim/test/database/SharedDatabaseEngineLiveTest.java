@@ -158,8 +158,8 @@ class SharedDatabaseEngineLiveTest {
 
             // 2. There is exactly ONE engine container, and it is what serves BOTH -- the
             //    entire point of the change, asserted at the daemon rather than inferred.
-            Row engineRow = Models.get(DatabaseEngineModel.class)
-                .findOnHost(HostModel.localHostId(), "mongo");
+            Row engineRow = DatabaseEngines.sharedFor(HostModel.localHostId(), ManagedDatabase.Engine.MONGO,
+                MONGO_IMAGE);
             assertThat(engineRow).as("step 2: the host has a mongo engine row").isNotNull();
             engineId = engineRow.get(DatabaseEngineModel.ID);
             engineVolume = EngineHost.ofEngine(engineRow).dataVolume();
@@ -388,8 +388,8 @@ class SharedDatabaseEngineLiveTest {
             // 2d. A logical database of the same name already HOLDING data on the shared engine (what a destroy that
             //     kept the data leaves under a name no record describes) refuses the move by name: the dump carries
             //     --clean, so loading it there would replace those contents. They stay as they were.
-            Row sharedEngine = Models.get(DatabaseEngineModel.class)
-                .findOnHost(HostModel.localHostId(), "mongo");
+            Row sharedEngine = DatabaseEngines.sharedFor(HostModel.localHostId(), ManagedDatabase.Engine.MONGO,
+                MONGO_IMAGE);
             String sharedHandle = EngineHandles.ofEngine(sharedEngine);
             mongoRoot(sharedEngine, docker, sharedHandle,
                 "db.getSiblingDB('" + database + "').leftover.insertOne({kept: 1});");
@@ -439,8 +439,8 @@ class SharedDatabaseEngineLiveTest {
                 .isEqualTo(database)
                 .isNotEqualTo(user);
 
-            Row engineRow = Models.get(DatabaseEngineModel.class)
-                .findOnHost(HostModel.localHostId(), "mongo");
+            Row engineRow = DatabaseEngines.sharedFor(HostModel.localHostId(), ManagedDatabase.Engine.MONGO,
+                MONGO_IMAGE);
             engineId = engineRow.get(DatabaseEngineModel.ID);
             engineVolume = EngineHost.ofEngine(engineRow).dataVolume();
             String engine = EngineHandles.ofEngine(engineRow);
@@ -580,10 +580,10 @@ class SharedDatabaseEngineLiveTest {
             assertThat(Models.get(DatabaseModel.class).findByName(mysqlName + "b"))
                 .as("step 1b: and no record was written").isNull();
 
-            Row mysqlEngine = Models.get(DatabaseEngineModel.class)
-                .findOnHost(HostModel.localHostId(), "mysql");
-            Row postgresEngine = Models.get(DatabaseEngineModel.class)
-                .findOnHost(HostModel.localHostId(), "postgres");
+            Row mysqlEngine = DatabaseEngines.sharedFor(HostModel.localHostId(), ManagedDatabase.Engine.MYSQL,
+                MYSQL_IMAGE);
+            Row postgresEngine = DatabaseEngines.sharedFor(HostModel.localHostId(), ManagedDatabase.Engine.POSTGRES,
+                POSTGRES_IMAGE);
             mysqlEngineId = mysqlEngine.get(DatabaseEngineModel.ID);
             postgresEngineId = postgresEngine.get(DatabaseEngineModel.ID);
             mysqlVolume = EngineHost.ofEngine(mysqlEngine).dataVolume();

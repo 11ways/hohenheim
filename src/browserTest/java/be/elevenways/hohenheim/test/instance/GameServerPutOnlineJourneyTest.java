@@ -1590,8 +1590,9 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
         return id;
     }
 
-    /** Where the postgres engine keeps its data inside its container. */
-    private static final String POSTGRES_DATA = ManagedDatabase.Engine.POSTGRES.dataPath();
+    /** Where the postgres engine of a row naming no image keeps its data inside its container. */
+    private static final String POSTGRES_DATA =
+        ManagedDatabase.Engine.POSTGRES.dataPath(ManagedDatabase.Engine.POSTGRES.imageOf(null));
 
     /** The named volume an older Hohenheim deployed {@link #legacyEngine}'s engine on. */
     private static final String LEGACY_ENGINE_VOLUME = PREFIX + "legacy-engine-data";

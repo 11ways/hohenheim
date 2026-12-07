@@ -31,7 +31,7 @@ import java.util.Set;
  * @param ownerId      that record's id
  * @param name         the name-keyed identity (data volume, instance name)
  * @param engine       the engine kind
- * @param image        the container image, or null for the engine's default
+ * @param image        the container image, or null for what a row naming none runs (Engine#imageOf)
  * @param ephemeral    whether the data directory is a tmpfs
  * @param rootUser     the engine superuser
  * @param rootPassword its password
@@ -81,16 +81,17 @@ public record EngineHost(@NonNull Identifier ownerModel, int ownerId, @NonNull S
     }
 
     /**
-     * A NEW persistent engine a create deploys on {@code serverId}, its ceilings as its insert stores them
-     * ({@link ManagedDatabase.Engine#createdLimits}): what the pick of its host prices, so a host without room for what
-     * the row books is passed over, never refused at the insert.
+     * A NEW persistent engine a create deploys on {@code serverId}, its image and ceilings as its insert stores them
+     * ({@link ManagedDatabase.Engine#createdImage}, {@link ManagedDatabase.Engine#createdLimits}): what the pick of its
+     * host prices, so a host without room for what the row books is passed over, never refused at the insert.
      *
+     * @param image the image asked for, null for its engine's created one
      * @param given the ceilings asked for, none for its engine's
      */
     public static @NonNull EngineHost created(ManagedDatabase.@NonNull Engine engine, @Nullable String image,
                                               int serverId, @NonNull ResourceLimits given, boolean shared) {
-        return new EngineHost(shared ? DatabaseEngineModel.MODEL_ID : DatabaseModel.MODEL_ID, 0, "new", engine, image,
-            false, "", "", "", serverId, engine.createdLimits(given, false), shared);
+        return new EngineHost(shared ? DatabaseEngineModel.MODEL_ID : DatabaseModel.MODEL_ID, 0, "new", engine,
+            engine.createdImage(image), false, "", "", "", serverId, engine.createdLimits(given, false), shared);
     }
 
     /**
@@ -115,6 +116,21 @@ public record EngineHost(@NonNull Identifier ownerModel, int ownerId, @NonNull S
                 + engineId + " does not exist");
         }
         return ofEngine(engine);
+    }
+
+    /**
+     * The image a managed database runs, as a read shows it: a shared one's server's, whatever its own column says.
+     *
+     * @return its own column's image for a shared record whose server is gone, which runs nothing
+     */
+    public static @NonNull String runningImage(@NonNull Row database) {
+        ManagedDatabase.Engine engine = ManagedDatabase.engineOf(database);
+        if (DatabaseModel.isShared(database)) {
+            Integer engineId = database.get(DatabaseModel.ENGINE_ID);
+            Row server = engineId == null ? null : Models.get(DatabaseEngineModel.class).findById(engineId);
+            return server == null ? engine.imageOf(database.get(DatabaseModel.IMAGE)) : DatabaseEngines.runningImage(server);
+        }
+        return dedicated(database).resolvedImage();
     }
 
     /**
@@ -223,9 +239,9 @@ public record EngineHost(@NonNull Identifier ownerModel, int ownerId, @NonNull S
         return (this.shared ? "dbengine-" : "db-") + this.name;
     }
 
-    /** The image to run: the declared one, else the engine's default. */
+    /** The image to run: the declared one, else what a row naming none runs. */
     public @NonNull String resolvedImage() {
-        return this.image == null || this.image.isBlank() ? this.engine.defaultImage : this.image;
+        return this.engine.imageOf(this.image);
     }
 
     /**

@@ -6,6 +6,8 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
+import be.elevenways.hohenheim.server.database.DatabaseEngines;
+import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -286,7 +288,7 @@ class DatabaseModelTest {
             }
 
             // 2. POSITIVE ANCHOR: the auto-created spelling saves, defaults its host to the
-            //    local daemon, and is findable by name and by (host, kind).
+            //    local daemon, and is findable by name and as its host's shared engine of its kind and image line.
             Row row = engines.createEmptyRow();
             row.set(DatabaseEngineModel.NAME, "mongo-local");
             row.set(DatabaseEngineModel.ENGINE, "mongo");
@@ -299,9 +301,11 @@ class DatabaseModelTest {
             assertThat((Integer) reloaded.get(DatabaseEngineModel.HOST_ID))
                 .as("step 2: the host FK defaults to the local daemon")
                 .isEqualTo(HostModel.localHostId());
-            assertThat(engines.findOnHost(HostModel.localHostId(), "mongo"))
-                .as("step 2: and it is THE mongo engine of that host").isNotNull();
-            assertThat(engines.findOnHost(HostModel.localHostId(), "mysql"))
+            assertThat((Integer) DatabaseEngines.sharedFor(HostModel.localHostId(), ManagedDatabase.Engine.MONGO,
+                    "mongo:8.0").get(DatabaseEngineModel.ID))
+                .as("step 2: and a mongo database naming none goes on it")
+                .isEqualTo((Integer) reloaded.get(DatabaseEngineModel.ID));
+            assertThat(DatabaseEngines.sharedFor(HostModel.localHostId(), ManagedDatabase.Engine.MYSQL, "mysql:8.0"))
                 .as("step 2: while a kind nobody created has none").isNull();
         });
     }

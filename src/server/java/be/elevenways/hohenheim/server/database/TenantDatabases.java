@@ -369,7 +369,8 @@ public final class TenantDatabases {
     /**
      * The workload a new database's host is picked for, priced at what its insert books there
      * ({@link DatabaseService#insertRecord}): an engine of its own at the ceilings its row stores, or a new shared
-     * engine of its kind at that engine's, and nothing more on a host where that shared engine already runs.
+     * engine of its kind at that engine's, and nothing more on a host where a shared engine of its kind and image line
+     * already runs, the one its insert goes on ({@link DatabaseEngines#findOrCreateShared}).
      *
      * @param placement a placement token, null for the service's default
      */
@@ -381,8 +382,9 @@ public final class TenantDatabases {
             ? DatabaseService.defaultPlacement(engine, false) : placement.trim());
         InstancePlacement.Workload workload = InstancePlacement.Workload.of(kind, DatabaseInstances.desiredSettings(
             EngineHost.created(engine, Texts.blankAsNull(image), 0, shared ? ResourceLimits.none() : limits, shared)));
-        DatabaseEngineModel engines = Models.get(DatabaseEngineModel.class);
-        return shared ? workload.standing(host -> engines.findOnHost(host, engine.token()) != null) : workload;
+        String created = engine.createdImage(image);
+        return shared ? workload.standing(host -> DatabaseEngines.sharedFor(host, engine, created) != null)
+            : workload;
     }
 
     /**

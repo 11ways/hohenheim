@@ -132,7 +132,8 @@ public final class CarriedDatabases {
             String.valueOf((Object) database.get(DatabaseModel.ID))));
         wire.put("name", database.get(DatabaseModel.NAME));
         wire.put("engine", ManagedDatabase.engineOf(database).token());
-        wire.put("image", database.get(DatabaseModel.IMAGE));
+        // The image it runs, a shared one its server's (EngineHost#serving): the landing keeps it on that image line.
+        wire.put("image", EngineHost.serving(database).resolvedImage());
         wire.put("placement", DatabaseModel.isShared(database) ? DatabaseModel.PLACEMENT_SHARED
             : DatabaseModel.PLACEMENT_DEDICATED);
         wire.put("db_name", database.get(DatabaseModel.DB_NAME));
@@ -323,8 +324,9 @@ public final class CarriedDatabases {
                     DatabaseServerMoves.requireDedicatedRoom(carried.landing(serverId), carried.name(), server);
                     continue;
                 }
-                Row engine = DatabaseServerMoves.sharedServerFor(carried.engine(), serverId, chosen, carried.name(),
-                    false, SEVERAL_SERVERS);
+                Row engine = DatabaseServerMoves.sharedServerFor(carried.engine(),
+                    carried.engine().imageOf(carried.image()), serverId, chosen, carried.name(), false,
+                    SEVERAL_SERVERS);
                 int engineId = Objects.requireNonNull(engine).get(DatabaseEngineModel.ID);
                 Row former = formerOn(givingWay, engineId, carried);
                 try {
@@ -377,7 +379,7 @@ public final class CarriedDatabases {
         for (Map<String, Object> database : plan) {
             Carried carried = Carried.of(database);
             if (!carried.shared()) {
-                images.add(DatabaseContainerKind.imageOf(carried.engine(), carried.image()));
+                images.add(carried.engine().imageOf(carried.image()));
             }
         }
         return images;
@@ -631,8 +633,8 @@ public final class CarriedDatabases {
             throws IOException {
         Row engine;
         try {
-            engine = DatabaseServerMoves.sharedServerFor(carried.engine(), serverId, chosen, carried.name(), false,
-                SEVERAL_SERVERS);
+            engine = DatabaseServerMoves.sharedServerFor(carried.engine(), carried.engine().imageOf(carried.image()),
+                serverId, chosen, carried.name(), false, SEVERAL_SERVERS);
         } catch (DatabaseServerMoves.Refused refused) {
             throw Violations.ofForm(refused.words);
         }

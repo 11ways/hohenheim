@@ -592,10 +592,13 @@ public final class DatabaseInstances {
             // The engine READINESS gate stays a product-tier concern, exactly like the
             // site tier's HTTP health probe stays in SiteReleases: the instance contract
             // answers "is the workload running", never "can this engine serve queries".
-            ManagedDatabase.awaitReady(docker,
-                ControllerScope.handle(ControllerScope.KIND_INSTANCE, instanceId),
-                host.engine(), host.rootUser(), host.rootPassword(), host.initDatabase(),
-                60_000);
+            String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, instanceId);
+            ManagedDatabase.awaitReady(docker, handle, host.engine(), host.rootUser(), host.rootPassword(),
+                host.initDatabase(), 60_000);
+            if (!host.shared()) {
+                // A shared engine's databases get theirs as each is made (Engine#createLogicalCommand).
+                makeExtensions(docker, handle, host);
+            }
             return port;
         } catch (IOException failed) {
             throw failed;
@@ -606,6 +609,35 @@ public final class DatabaseInstances {
             throw unchecked;
         } catch (Exception e) {
             throw new IOException(e);
+        }
+    }
+
+    /**
+     * Makes the engine's {@link ManagedDatabase.Engine#newDatabaseExtensions} in a dedicated engine's one database,
+     * where its image offers them and the database lacks them; every deploy asks once, which makes nothing once they
+     * are there or where the image offers none (a PostgreSQL 17 made before).
+     *
+     * AIDEV-NOTE: an engine that cannot be asked which extensions it offers does not fail its deploy: the database
+     * serves without them, as every database made before them did. Only a make that was asked for and failed does.
+     *
+     * @throws IOException naming the engine when an extension its image offers could not be made
+     */
+    private static void makeExtensions(@NonNull DockerClient docker, @NonNull String handle, @NonNull EngineHost host)
+            throws IOException {
+        List<String> command = host.engine().extensionsCommand(host.rootUser(), host.initDatabase());
+        if (command == null) {
+            return;
+        }
+        DockerClient.ExecResult result = docker.exec(handle, command, host.engine().dumpEnv(host.rootPassword()),
+            DockerClient.LONG_OP_TIMEOUT_MS);
+        if (result.exitCode() == ManagedDatabase.Engine.EXTENSIONS_UNASKED_EXIT) {
+            Blast.log("DB-ENGINE:", host.name(), "could not be asked which extensions it offers; none made -",
+                result.stderr().trim());
+            return;
+        }
+        if (result.exitCode() != 0) {
+            throw new IOException("Database engine '" + host.name() + "' could not make its extensions (exit "
+                + result.exitCode() + "): " + (result.stderr() + " " + result.stdout()).trim());
         }
     }
 
@@ -679,7 +711,8 @@ public final class DatabaseInstances {
             InstanceModel.saveConfiguration(instance);
             int instanceId = instance.get(InstanceModel.ID);
             if (declaresFolder) {
-                InstanceVolumes.declare(instanceId, DatabaseContainerKind.DATA_FOLDER, host.engine().dataPath, null,
+                InstanceVolumes.declare(instanceId, DatabaseContainerKind.DATA_FOLDER,
+                    host.engine().dataPath(host.resolvedImage()), null,
                     false);
             }
             return instanceId;

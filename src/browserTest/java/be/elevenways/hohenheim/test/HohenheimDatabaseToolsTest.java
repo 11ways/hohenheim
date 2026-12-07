@@ -18,6 +18,8 @@ import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.server.cms.AppKindWrites;
 import be.elevenways.hohenheim.server.cms.DatabaseRecordWrites;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
+import be.elevenways.hohenheim.server.database.EngineHost;
+import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.instance.InstanceCapacity;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
@@ -123,6 +125,9 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
             assertThat(engine.error()).as("step 1: " + engine.text()).isFalse();
             String engineCode = codeIn(engine.text(), "DE");
             int engineId = keyOf(DatabaseEngineModel.MODEL_ID, engineCode, cleanUp);
+            assertThat((String) row(DatabaseEngineModel.MODEL_ID, engineId).get(DatabaseEngineModel.IMAGE))
+                .as("step 1: THE ASSERTION, a new server stores the image it runs, PostgreSQL 19 with pgvector")
+                .isEqualTo("pgvector/pgvector:pg19");
             McpHttpSession.Answer resized = admin.call("database_engine_set",
                 Map.of("code", engineCode, "memory_limit_mb", 512));
             assertThat(resized.error()).as("step 1: " + resized.text()).isFalse();
@@ -182,6 +187,8 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
                 .as("step 2: the database name derived").isEqualTo(databaseName.replace('-', '_'));
             assertThat((String) row(DatabaseModel.MODEL_ID, databaseId).get(DatabaseModel.DB_USER))
                 .as("step 2: and its user").isEqualTo(TenantDatabases.userNameFor(databaseName));
+            assertThat((String) row(DatabaseModel.MODEL_ID, databaseId).get(DatabaseModel.IMAGE))
+                .as("step 2: THE ASSERTION, and so does a new dedicated database").isEqualTo("pgvector/pgvector:pg19");
             assertThat(admin.call("read", Map.of("codes", List.of(databaseCode))).text())
                 .as("step 2: a read shows no password").doesNotContain(password);
 
@@ -279,7 +286,8 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
                 "engine", DatabaseModel.ENGINE_POSTGRES, DatabaseRecordWrites.ENGINE, farSharedCode));
             // Shared is the default placement: the server is named without restating it (the rehearsal's call).
             assertThat(ownFar.error()).as("step 2e: " + ownFar.text()).isFalse();
-            int ownFarId = keyOf(DatabaseModel.MODEL_ID, codeIn(ownFar.text(), "DB"), cleanUp);
+            String ownFarCode = codeIn(ownFar.text(), "DB");
+            int ownFarId = keyOf(DatabaseModel.MODEL_ID, ownFarCode, cleanUp);
             assertThat((Integer) row(DatabaseModel.MODEL_ID, ownFarId).get(DatabaseModel.HOST_ID))
                 .as("step 2e: THE ASSERTION, on the host of the server it names").isEqualTo(farHost);
             assertThat(Projects.projectOf(DatabaseModel.MODEL_ID, String.valueOf(ownFarId)))
@@ -393,6 +401,57 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer frozen = admin.call("database_set", Map.of("code", databaseCode, "db_user", "x"));
             assertThat(frozen.error()).as("step 3: credentials are fixed: " + frozen.text()).isTrue();
             assertThat(frozen.text()).as("step 3: the refusal names it").contains("db_user");
+            // 3b. The image a database or server runs keeps its line: naming it again changes nothing, a pin of the
+            //     same repository and major is stored for the next recreate, another line is refused in words that
+            //     say why and how to move instead, nothing written. A shared database runs its server's image, which
+            //     its read shows and which a pin of it changes on the server. A row stored before images were stored
+            //     names none and keeps running 17, on 17's data folder.
+            String pin = "pgvector/pgvector:0.8.7-pg19";
+            McpHttpSession.Answer same = admin.call("database_set", Map.of("code", databaseCode,
+                "image", "pgvector/pgvector:pg19"));
+            assertThat(same.error()).as("step 3b: its own image: " + same.text()).isFalse();
+            McpHttpSession.Answer pinned = admin.call("database_set", Map.of("code", databaseCode, "image", pin));
+            assertThat(pinned.error()).as("step 3b: a pin of its line: " + pinned.text()).isFalse();
+            McpHttpSession.Answer older = admin.call("database_set", Map.of("code", databaseCode,
+                "image", "postgres:17-alpine"));
+            assertThat(older.error()).as("step 3b: another line: " + older.text()).isTrue();
+            assertThat(older.text()).as("step 3b: THE ASSERTION, why and what to do instead")
+                .contains("runs " + pin + ", and only another tag of that image line")
+                .contains("back the database up, make a new database with that image and restore the backup");
+            McpHttpSession.Answer serverImage = admin.call("database_server_set", Map.of("code", engineCode,
+                "image", "postgres:18"));
+            assertThat(serverImage.error()).as("step 3b: a server's other line: " + serverImage.text()).isTrue();
+            assertThat(serverImage.text()).as("step 3b: in a server's words")
+                .contains("Database server").contains("make a new database server with that image");
+            McpHttpSession.Answer serverPin = admin.call("database_server_set", Map.of("code", engineCode,
+                "image", pin));
+            assertThat(serverPin.error()).as("step 3b: a server's pin of its line: " + serverPin.text()).isFalse();
+            assertThat(List.of((String) row(DatabaseModel.MODEL_ID, databaseId).get(DatabaseModel.IMAGE),
+                    (String) row(DatabaseEngineModel.MODEL_ID, engineId).get(DatabaseEngineModel.IMAGE)))
+                .as("step 3b: THE ASSERTION, the pins stored, the refused lines not").containsExactly(pin, pin);
+            McpHttpSession.Answer sharedPin = admin.call("database_set", Map.of("code", ownFarCode, "image", pin));
+            assertThat(sharedPin.error()).as("step 3b: a shared database's pin: " + sharedPin.text()).isTrue();
+            assertThat(sharedPin.text()).as("step 3b: THE ASSERTION, it is its server's to pin")
+                .contains("runs the image of its database server " + PREFIX + "far-shared-" + tag);
+            assertThat(List.of(String.valueOf((Object) row(DatabaseModel.MODEL_ID, ownFarId).get(DatabaseModel.IMAGE)),
+                    EngineHost.runningImage(row(DatabaseModel.MODEL_ID, ownFarId))))
+                .as("step 3b: THE ASSERTION, a shared database's own column is not what it runs")
+                .containsExactly("null", "pgvector/pgvector:pg19");
+            assertThat(admin.call("read", Map.of("codes", List.of(ownFarCode))).text())
+                .as("step 3b: its read shows the image its server runs")
+                .containsPattern("(?m)^image\\b[^\\n]*: pgvector/pgvector:pg19$");
+            int stored = FixtureRows.record(DatabaseModel.class, cleanUp, row -> {
+                row.set(DatabaseModel.NAME, PREFIX + "stored-" + tag);
+                row.set(DatabaseModel.ENGINE, DatabaseModel.ENGINE_POSTGRES);
+                row.set(DatabaseModel.DB_USER, "storeduser");
+                row.set(DatabaseModel.DB_PASSWORD, "stored-password-1");
+                row.set(DatabaseModel.DB_NAME, "storeddb");
+                row.set(DatabaseModel.STATUS, DatabaseModel.STATUS_ACTIVE);
+            });
+            String storedImage = EngineHost.dedicated(row(DatabaseModel.MODEL_ID, stored)).resolvedImage();
+            assertThat(List.of(storedImage, ManagedDatabase.Engine.POSTGRES.dataPath(storedImage)))
+                .as("step 3b: THE ASSERTION, a row naming no image runs 17 on 17's folder")
+                .containsExactly("postgres:17-alpine", "/var/lib/postgresql/data");
 
             // 4. The database is attached to an app on its host, its prefix changed, then detached by delete.
             int appId = FixtureRows.record(InstanceModel.class, cleanUp, row -> {

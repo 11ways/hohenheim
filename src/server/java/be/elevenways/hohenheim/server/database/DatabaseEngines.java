@@ -18,6 +18,7 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -27,13 +28,13 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Lifecycle of SHARED database engines ({@link DatabaseEngineModel}): resolving or
- * creating the one engine of a kind on a host, keeping it running, and taking it down
- * once nothing lives on it.
+ * Lifecycle of SHARED database engines ({@link DatabaseEngineModel}): choosing or creating the engine a new database
+ * of a kind and image line goes on, keeping it running, and taking it down once nothing lives on it.
  *
  * AIDEV-NOTE: an engine is never provisioned by a job of its own when a database needs
  * it -- the database's provisioning job calls {@link #ensureRunning} itself, serialized
@@ -79,16 +80,20 @@ public final class DatabaseEngines {
     }
 
     /**
-     * THE shared engine of one kind on one host: the existing row, or a fresh one whose
-     * engine INSTANCE ROW is reserved inline (so a host without room refuses on the
-     * caller's form) and whose container the first {@link #ensureRunning} brings up.
+     * THE shared engine a new database without a named one goes on: the oldest general (for everyone) one of its
+     * kind on the host whose image line is the one asked for ({@link ManagedDatabase.Engine#lineOf}), or a fresh one
+     * of that image whose engine INSTANCE ROW is reserved inline (so a host without room refuses on the caller's
+     * form) and whose container the first {@link #ensureRunning} brings up.
      *
-     * @param requestedImage the image the caller wants, or null/blank for the engine's
-     *        default; an existing engine running a DIFFERENT image is a refusal, never a
-     *        silent placement onto the wrong major version
-     * @throws Violations {@code database_placement_unsupported},
-     *         {@code database_image_engine_mismatch}, or any quota / capacity refusal of
-     *         the reservation
+     * AIDEV-NOTE: a host holds any number of shared engines of every kind, several of one kind and version too (Jelle,
+     * 2026-12-07); none is "the" engine of its kind. A database named none never lands on another line: a host whose
+     * engines of the kind all run another major gets one more, of the asked line.
+     *
+     * @param requestedImage the image the caller wants, or null/blank for the engine's created image
+     *                       ({@link ManagedDatabase.Engine#createdImage}); for an existing database, the image it runs
+     * @throws Violations {@code database_placement_unsupported}, {@code database_image_major_unknown} for a new engine
+     *                    of an image whose data folder cannot be told, or any quota / capacity refusal of the
+     *                    reservation
      */
     public static @NonNull Row findOrCreateShared(int serverId,
                                                   ManagedDatabase.@NonNull Engine engine,
@@ -98,13 +103,13 @@ public final class DatabaseEngines {
                 HohenheimMicrocopy.VIOLATIONS.of("database_placement_unsupported")
                     .withArg("engine", engine.token()));
         }
-        Row existing = model().findOnHost(serverId, engine.token());
+        // Made new, it stores the image it runs (ManagedDatabase.Engine#createdImage).
+        String image = engine.createdImage(requestedImage);
+        Row existing = sharedFor(serverId, engine, image);
         if (existing != null) {
-            requireImageMatch(existing, requestedImage);
             return existing;
         }
-        String image = requestedImage == null || requestedImage.isBlank()
-            ? null : requestedImage.trim();
+        engine.requireDataPathKnown(image);
         // Made new, it stores its engine's created memory limit (ManagedDatabase.Engine#createdLimits).
         ResourceLimits limits = engine.createdLimits(ResourceLimits.none(), false);
         Row row = model().createEmptyRow();
@@ -119,8 +124,45 @@ public final class DatabaseEngines {
         model().save(row);
         reserveRow(row, limits);
         Blast.log("DB-ENGINE: created shared", engine.token(), "engine",
-            row.get(DatabaseEngineModel.NAME), "on server", HostModel.nameOf(serverId));
+            row.get(DatabaseEngineModel.NAME), "running", image, "on server", HostModel.nameOf(serverId));
         return row;
+    }
+
+    /**
+     * @param image the image whose line the engine must run (an existing database's own, or a new one's created one)
+     * @return the oldest general shared engine of the kind on the host running that line, null when none does
+     */
+    public static @Nullable Row sharedFor(int serverId, ManagedDatabase.@NonNull Engine engine,
+                                          @NonNull String image) {
+        return ofLine(model().find().where(DatabaseEngineModel.HOST_ID.eq(serverId))
+            .where(DatabaseEngineModel.ENGINE.eq(engine.token()))
+            .where(DatabaseEngineModel.FOR_EVERYONE.eq(true))
+            .orderBy(DatabaseEngineModel.ID, SortOrder.ASC).all(), engine, image);
+    }
+
+    /**
+     * {@link #sharedFor} among engine rows already read: the first general one of the kind running the image's line.
+     *
+     * @param engines rows in id order; others than general ones of the kind are passed over
+     */
+    public static @Nullable Row ofLine(@NonNull List<Row> engines, ManagedDatabase.@NonNull Engine engine,
+                                       @NonNull String image) {
+        String line = engine.lineOf(image);
+        for (Row candidate : engines) {
+            if (engine.token().equals(candidate.get(DatabaseEngineModel.ENGINE))
+                    && !Boolean.FALSE.equals(candidate.get(DatabaseEngineModel.FOR_EVERYONE))
+                    && line.equals(engine.lineOf(runningImage(candidate)))) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    /** @return the image a shared engine row runs: the one it names, else what one naming none has always run */
+    public static @NonNull String runningImage(@NonNull Row engineRow) {
+        // Read off the row alone: list reads call it per row, and EngineHost.ofEngine also resolves the host.
+        return Objects.requireNonNull(ManagedDatabase.Engine.forToken(engineRow.get(DatabaseEngineModel.ENGINE)),
+            "engine token").imageOf(engineRow.get(DatabaseEngineModel.IMAGE));
     }
 
     /**
@@ -143,15 +185,16 @@ public final class DatabaseEngines {
     }
 
     /**
-     * @throws Violations {@code database_image_engine_mismatch} when a non-blank
-     *         requested image differs from what the engine runs
+     * @throws Violations {@code database_image_engine_mismatch} when a non-blank requested image is of another line
+     *         than the engine runs ({@link ManagedDatabase.Engine#lineOf}): a pin of the same line is the engine's
      */
     public static void requireImageMatch(@NonNull Row engineRow, @Nullable String requestedImage) {
         if (requestedImage == null || requestedImage.isBlank()) {
             return;
         }
-        String running = EngineHost.ofEngine(engineRow).resolvedImage();
-        if (!running.equals(requestedImage.trim())) {
+        EngineHost host = EngineHost.ofEngine(engineRow);
+        String running = host.resolvedImage();
+        if (!host.engine().lineOf(running).equals(host.engine().lineOf(requestedImage))) {
             throw Violations.ofField(DatabaseModel.IMAGE.getName(), requestedImage,
                 HohenheimMicrocopy.VIOLATIONS.of("database_image_engine_mismatch")
                     .withArg("image", requestedImage.trim())

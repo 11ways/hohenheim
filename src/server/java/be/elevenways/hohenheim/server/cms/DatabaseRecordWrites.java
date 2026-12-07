@@ -16,6 +16,8 @@ import be.elevenways.hohenheim.server.database.DatabaseContainerKind;
 import be.elevenways.hohenheim.server.database.DatabaseContentLock;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.DatabaseWrites;
+import be.elevenways.hohenheim.server.database.EngineHost;
+import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
@@ -27,6 +29,7 @@ import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.code.RecordModels;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.field.attributes.FieldAttributes;
@@ -39,6 +42,7 @@ import be.elevenways.zenit.server.operation.OperationPipeline;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -137,7 +141,8 @@ public final class DatabaseRecordWrites {
         .link(PROJECT.getName(), HohenheimMicrocopy.HELP.of("database_project_code"), PROJECT, ProjectModel.MODEL_ID,
             true)
         .also(List.of(KindSettingsWrites.entryOf(DatabaseModel.DB_PASSWORD), Plain.of(GENERATE),
-            Plain.of(VolumeOperations.QUOTA_MB)), DatabaseRecordWrites::databaseChange)
+            Plain.of(VolumeOperations.QUOTA_MB), KindSettingsWrites.entryOf(DatabaseModel.IMAGE)),
+            DatabaseRecordWrites::databaseChange)
         // A new password is set inside the engine: a change runs outside the receipt's transaction, as that does.
         .changesAs(CmsCommands.EXTERNAL)
         .build();
@@ -155,9 +160,16 @@ public final class DatabaseRecordWrites {
         .link(ONLY_FOR.getName(), HohenheimMicrocopy.HELP.of("database_server_only_for_code"), ONLY_FOR,
             ProjectModel.MODEL_ID, false)
         // Its data folder's size limit, set here as the folder's own volume_set is not offered for it (R18B D3).
-        .also(List.of(Plain.of(VolumeOperations.QUOTA_MB)),
-            (engine, input, sent, caller) -> sizeLimitChange(DatabaseEngineModel.MODEL_ID,
-                engine.get(DatabaseEngineModel.ID), input, sent))
+        .also(List.of(Plain.of(VolumeOperations.QUOTA_MB), KindSettingsWrites.entryOf(DatabaseEngineModel.IMAGE)),
+            (engine, input, sent, caller) -> {
+                Runnable image = engineImageChange(engine, input, sent);
+                Runnable sizeLimit = sizeLimitChange(DatabaseEngineModel.MODEL_ID, engine.get(DatabaseEngineModel.ID),
+                    input, sent);
+                return () -> {
+                    image.run();
+                    sizeLimit.run();
+                };
+            })
         // A new size limit is a quota on the host: a change runs outside the receipt's transaction, as that does.
         .changesAs(CmsCommands.EXTERNAL)
         .build();
@@ -177,15 +189,79 @@ public final class DatabaseRecordWrites {
     private DatabaseRecordWrites() {
     }
 
-    /** A database's change: its password, then its own data folder's size limit, each judged before either writes. */
+    /** A database's change: its image, its password and its own data folder's size limit, each judged first. */
     private static @NonNull Runnable databaseChange(@NonNull Row database, OperationInput.@NonNull Values input,
                                                     @NonNull Set<String> sent, @NonNull AccessContext caller) {
+        Runnable image = databaseImageChange(database, input, sent);
         Runnable password = passwordChange(database, input, sent, caller);
         Runnable sizeLimit = sizeLimitChange(DatabaseModel.MODEL_ID, database.get(DatabaseModel.ID), input, sent);
         return () -> {
+            image.run();
             password.run();
             sizeLimit.run();
         };
+    }
+
+    /**
+     * Judges an image a database's change names against the image it RUNS (a shared one's is its server's, whatever
+     * its own column says) and returns its write: a pin of the same image line ({@link ManagedDatabase.Engine#lineOf})
+     * stored on a dedicated database, for its next recreate.
+     *
+     * AIDEV-NOTE: a database's files belong to the major version that wrote them, so another line is refused in words
+     * that say how to move instead (a new database of that image, which lands on a server of its line, and a restore).
+     * A database on a shared server runs its server's image: a pin of it is that server's change.
+     *
+     * @throws Violations on {@code image}: {@code database_image_fixed}, {@code database_shared_image_pin}
+     */
+    private static @NonNull Runnable databaseImageChange(@NonNull Row database, OperationInput.@NonNull Values input,
+                                                         @NonNull Set<String> sent) {
+        String asked = askedImage(input, sent);
+        EngineHost serving = EngineHost.serving(database);
+        String running = serving.resolvedImage();
+        if (asked.isEmpty() || asked.equals(running)) return () -> { };
+        String name = Objects.toString(database.get(DatabaseModel.NAME), "");
+        requireSameLine(serving.engine(), running, asked, name, "database_image_fixed");
+        if (serving.shared()) {
+            throw Violations.ofField(DatabaseModel.IMAGE.getInputName(), asked,
+                HohenheimMicrocopy.VIOLATIONS.of("database_shared_image_pin").withArg("name", name)
+                    .withArg("server", serving.name()).withArg("running", running).withArg("image", asked));
+        }
+        int id = database.get(DatabaseModel.ID);
+        return () -> Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.eq(id))
+            .assign(DatabaseModel.IMAGE, asked).updateAll();
+    }
+
+    /**
+     * {@link #databaseImageChange} of a database server: a pin of the same line stored for its next recreate.
+     *
+     * @throws Violations on {@code image}: {@code database_server_image_fixed}
+     */
+    private static @NonNull Runnable engineImageChange(@NonNull Row engine, OperationInput.@NonNull Values input,
+                                                       @NonNull Set<String> sent) {
+        String asked = askedImage(input, sent);
+        EngineHost host = EngineHost.ofEngine(engine);
+        String running = host.resolvedImage();
+        if (asked.isEmpty() || asked.equals(running)) return () -> { };
+        requireSameLine(host.engine(), running, asked, host.name(), "database_server_image_fixed");
+        int id = engine.get(DatabaseEngineModel.ID);
+        return () -> Models.get(DatabaseEngineModel.class).find().where(DatabaseEngineModel.ID.eq(id))
+            .assign(DatabaseEngineModel.IMAGE, asked).updateAll();
+    }
+
+    /** @return the image a change names, trimmed; empty when it names none */
+    private static @NonNull String askedImage(OperationInput.@NonNull Values input, @NonNull Set<String> sent) {
+        String argument = DatabaseModel.IMAGE.getInputName();
+        if (!sent.contains(argument) || input.get(argument) == null) return "";
+        return String.valueOf(input.get(argument)).trim();
+    }
+
+    /** @throws Violations {@code refusal} on {@code image} when the asked image is of another line than the running */
+    private static void requireSameLine(ManagedDatabase.@NonNull Engine engine, @NonNull String running,
+                                        @NonNull String asked, @NonNull String name, @NonNull String refusal) {
+        if (!engine.lineOf(running).equals(engine.lineOf(asked))) {
+            throw Violations.ofField(DatabaseModel.IMAGE.getInputName(), asked, HohenheimMicrocopy.VIOLATIONS.of(refusal)
+                .withArg("name", name).withArg("running", running).withArg("image", asked));
+        }
     }
 
     /**

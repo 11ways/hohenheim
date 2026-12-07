@@ -131,7 +131,11 @@ public final class ContainerHardening {
      * variants are a TRAP and were measured too: dropping DAC_OVERRIDE and/or FOWNER
      * lets postgres come up on a FIRST boot and report "accepting connections", and
      * then the container dies on the next restart -- a silent-success shape, do not
-     * "tighten" this without re-running the restart case. It is still far below the
+     * "tighten" this without re-running the restart case. Re-measured 2026-12-07 on daystrom against
+     * postgres:19-alpine and pgvector/pgvector:pg19 (Debian, postgres uid 999), data folder bound at
+     * /var/lib/postgresql: STRICT fails ("chown ... Operation not permitted"), this set starts and restarts,
+     * without DAC_OVERRIDE the first boot passes and the restart dies (the same trap), without FOWNER alone both
+     * pass on 19, which is no reason to drop it while 17 engines run. It is still far below the
      * Docker default: NET_RAW (ARP/DNS spoofing on the bridge the container sits on;
      * every Docker tier now has its own network, and note that dropping NET_RAW never
      * blocked an ordinary connect() to a neighbour, which is what the network policy is

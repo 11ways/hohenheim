@@ -322,7 +322,7 @@ public final class DatabaseApi {
         entry.put("id", engineId);
         entry.put("name", engine.get(DatabaseEngineModel.NAME));
         entry.put("engine", String.valueOf((Object) engine.get(DatabaseEngineModel.ENGINE)));
-        entry.put("image", Objects.toString(engine.get(DatabaseEngineModel.IMAGE), ""));
+        entry.put("image", DatabaseEngines.runningImage(engine));
         entry.put("server", HostModel.nameOf(engine.get(DatabaseEngineModel.HOST_ID)));
         entry.put(InstanceKindFields.MEMORY_LIMIT_MB, engine.get(DatabaseEngineModel.MEMORY_LIMIT_MB));
         entry.put(InstanceKindFields.CPU_LIMIT, engine.get(DatabaseEngineModel.CPU_LIMIT));

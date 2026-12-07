@@ -21,7 +21,6 @@ import be.elevenways.zenit.common.orm.field.TextField;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.ModelRef;
 import be.elevenways.zenit.common.orm.model.Schema;
-import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.peer.SharedWithPeersBehaviour;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
@@ -133,15 +132,6 @@ public class DatabaseEngineModel extends Model {
                 row.set(HOST_ID, HostModel.localHostId());
             }
         });
-    }
-
-    /**
-     * The machine's general database server of this kind on this host: one for everyone, the oldest when there are
-     * several; null when the host has none yet. A server that belongs to a project is never the general one.
-     */
-    public Row findOnHost(int serverId, String engineToken) {
-        return find().where(HOST_ID.eq(serverId)).where(ENGINE.eq(engineToken)).where(FOR_EVERYONE.eq(true))
-            .orderBy(ID, SortOrder.ASC).first();
     }
 
     private static final Noun NOUN = new Noun(Map.of(

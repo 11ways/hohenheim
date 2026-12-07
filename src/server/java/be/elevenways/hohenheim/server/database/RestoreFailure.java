@@ -7,6 +7,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.util.List;
 
 /**
  * A dump a restore refuses, or a load that stopped, in the operator's words.
@@ -58,6 +59,43 @@ public final class RestoreFailure extends IOException {
         return new RestoreFailure("Dump runs " + statement + " on line " + line + ", which breaks the one transaction"
             + " its load runs in; refused before loading", HohenheimMicrocopy.VIOLATIONS.of(
                 "database_dump_own_transaction").withArg("statement", statement).withArg("line", line), null);
+    }
+
+    /**
+     * A plain SQL dump that drops an extension Hohenheim provides in one statement with others: a load leaves out a
+     * statement whole, never part of one.
+     *
+     * @param line the line the statement starts on, from one
+     */
+    static @NonNull RestoreFailure extensionsMixed(long line, @NonNull List<String> provided,
+                                                   @NonNull List<String> others) {
+        return new RestoreFailure("Dump drops " + String.join(", ", provided) + " together with " + String.join(", ",
+            others) + " in the statement on line " + line + "; refused before loading", HohenheimMicrocopy.VIOLATIONS
+                .of("database_dump_extensions_mixed").withArg("line", line)
+                .withArg("provided", String.join(", ", provided)).withArg("others", String.join(", ", others)), null);
+    }
+
+    /**
+     * A plain SQL dump whose statement runs past {@code limit} bytes before its first words tell what it does.
+     *
+     * @param line the line the statement starts on, from one
+     */
+    static @NonNull RestoreFailure headTooLong(long line, int limit) {
+        return new RestoreFailure("Dump statement on line " + line + " runs past " + limit + " bytes before its first"
+            + " words tell what it does; refused before loading", HohenheimMicrocopy.VIOLATIONS.of(
+                "database_dump_statement_head_long").withArg("line", line).withArg("limit", (long) limit), null);
+    }
+
+    /**
+     * A plain SQL dump that sets standard_conforming_strings to anything but on, under which its strings read
+     * otherwise than a load's scan reads them.
+     *
+     * @param line the line the statement starts on, from one
+     */
+    static @NonNull RestoreFailure stringsNotStandard(long line) {
+        return new RestoreFailure("Dump sets standard_conforming_strings otherwise than on, on line " + line
+            + "; refused before loading", HohenheimMicrocopy.VIOLATIONS.of("database_dump_strings_not_standard")
+                .withArg("line", line), null);
     }
 
     /** A Redis restore that failed before the restored RDB replaced the data: the data is as it was. */

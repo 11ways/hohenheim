@@ -270,8 +270,8 @@ public final class DatabaseServerMoves {
                 continue;
             }
             requireOldEngineGone(database, shown);
-            Row chosen = sharedServerFor(engine, serverId, named, shown, mayStillName,
-                "migrate_database_server_choice");
+            Row chosen = sharedServerFor(engine, EngineHost.serving(database).resolvedImage(), serverId, named, shown,
+                mayStillName, "migrate_database_server_choice");
             if (chosen == null) {
                 continue;   // the survey's "several, none named yet": the form names it
             }
@@ -370,26 +370,55 @@ public final class DatabaseServerMoves {
     }
 
     /**
-     * The shared database server of the database's kind on the target: the named one when it is of that kind, else the
-     * only one there.
+     * The shared database server a database of this kind and image lands on at the target: the named one when it is
+     * of that kind, else the only one there of the image's line ({@link ManagedDatabase.Engine#lineOf}).
      *
-     * @param several the words of the refusal for several there and none named, which say where the caller names one
+     * AIDEV-NOTE: a move never makes a shared server, as it never did (migrate_database_no_server), and never lands a
+     * database on another line: its dump would load into another major as a side effect. A target whose servers of the
+     * kind all run another line refuses the move before anything stops, naming both versions; going up a major is a
+     * new database of that line and a restore, asked for by name.
+     *
+     * @param image    the image the database runs where it is now
+     * @param several  the words of the refusal for several there and none named, which say where the caller names one
      * @return null only when several stand there, none is named and {@code mayStillName}
      */
-    static @Nullable Row sharedServerFor(ManagedDatabase.@NonNull Engine engine,
+    static @Nullable Row sharedServerFor(ManagedDatabase.@NonNull Engine engine, @NonNull String image,
                                          int serverId, @Nullable Row named, @NonNull String shown,
                                          boolean mayStillName, @NonNull String several) throws Refused {
+        String line = engine.lineOf(image);
+        String server = HostModel.nameOf(serverId);
         if (named != null && engine.token().equals(named.get(DatabaseEngineModel.ENGINE))) {
+            String running = DatabaseEngines.runningImage(named);
+            if (!line.equals(engine.lineOf(running))) {
+                throw new Refused(HohenheimMicrocopy.VIOLATIONS.of("migrate_database_server_version")
+                    .withArg("database", shown).withArg("image", image)
+                    .withArg("engine", String.valueOf((Object) named.get(DatabaseEngineModel.NAME)))
+                    .withArg("running", running));
+            }
             return named;
         }
-        List<Row> candidates = Models.get(DatabaseEngineModel.class).find()
+        List<Row> ofKind = Models.get(DatabaseEngineModel.class).find()
             .where(DatabaseEngineModel.HOST_ID.eq(serverId))
             .where(DatabaseEngineModel.ENGINE.eq(engine.token()))
             .orderBy(DatabaseEngineModel.ID, SortOrder.ASC).all();
-        String server = HostModel.nameOf(serverId);
-        if (candidates.isEmpty()) {
+        if (ofKind.isEmpty()) {
             throw new Refused(HohenheimMicrocopy.VIOLATIONS.of("migrate_database_no_server")
                 .withArg("database", shown).withArg("engine", engine.token()).withArg("server", server));
+        }
+        List<Row> candidates = new ArrayList<>();
+        List<String> others = new ArrayList<>();
+        for (Row candidate : ofKind) {
+            String running = DatabaseEngines.runningImage(candidate);
+            if (line.equals(engine.lineOf(running))) {
+                candidates.add(candidate);
+            } else {
+                others.add(candidate.get(DatabaseEngineModel.NAME) + " (" + running + ")");
+            }
+        }
+        if (candidates.isEmpty()) {
+            throw new Refused(HohenheimMicrocopy.VIOLATIONS.of("migrate_database_no_server_version")
+                .withArg("database", shown).withArg("image", image).withArg("engine", engine.token())
+                .withArg("server", server).withArg("servers", String.join(", ", others)));
         }
         if (candidates.size() == 1) {
             return candidates.get(0);

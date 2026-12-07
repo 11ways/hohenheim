@@ -74,6 +74,7 @@ class DatabaseServerMovesTest {
     private static final String ROOT_PASSWORD = "Dsm.root-password-000001";
     private static final String PASSWORD = "Dsm.app-password-0000001";
     private static final ManagedDatabase.Engine MYSQL = ManagedDatabase.Engine.MYSQL;
+    private static final ManagedDatabase.Engine POSTGRES = ManagedDatabase.Engine.POSTGRES;
 
     /** The keys a move's archive is written under: the move's own, never the field keyring of either server. */
     private static final BackupKeys MOVE_KEYS = BackupKeys.single("move-dsm", new SecretKeySpec(new byte[32], "AES"));
@@ -374,6 +375,23 @@ class DatabaseServerMovesTest {
                 .assign(DatabaseModel.NAME, "cd-shop-left").updateAll();
             assertRefusal(() -> CarriedDatabases.requireReceivable(plan, empty, null, null, "cd-app"),
                 "migrate_database_no_server", "step 2: a server without a shared MySQL server");
+            // 2a. It lands only on a server of its own image line: where every shared MySQL server runs another, or
+            //     where the one named does, it is refused naming both versions before anything stops.
+            int newer = engine("cd-my-newer", empty, "mysql:9.1");
+            assertRefusal(() -> CarriedDatabases.requireReceivable(plan, empty, null, null, "cd-app"),
+                "migrate_database_no_server_version", "step 2a: every shared MySQL server there of another version");
+            assertRefusal(() -> CarriedDatabases.requireReceivable(plan, empty, "cd-my-newer", null, "cd-app"),
+                "migrate_database_server_version", "step 2a: a named shared server of another version");
+            // 2a. A shared PostgreSQL 17 database alike: never onto a server running 19, named or not.
+            Map<String, Object> seventeen = new LinkedHashMap<>(plan.get(0));
+            seventeen.putAll(Map.of("name", "cd-pg-shop", "engine", POSTGRES.token(), "image", "postgres:17-alpine"));
+            int nineteen = engine("cd-pg-newer", empty, POSTGRES, POSTGRES.createdImage(null));
+            assertRefusal(() -> CarriedDatabases.requireReceivable(List.of(seventeen), empty, null, null, "cd-app"),
+                "migrate_database_no_server_version", "step 2a: every shared PostgreSQL server there runs 19");
+            assertRefusal(() -> CarriedDatabases.requireReceivable(List.of(seventeen), empty, "cd-pg-newer", null,
+                "cd-app"), "migrate_database_server_version", "step 2a: a named shared PostgreSQL server running 19");
+            Models.get(DatabaseEngineModel.class).find().where(DatabaseEngineModel.ID.eq(nineteen)).delete();
+            Models.get(DatabaseEngineModel.class).find().where(DatabaseEngineModel.ID.eq(newer)).delete();
             int second = engine("cd-my-dst2", dst);
             assertRefusal(() -> CarriedDatabases.requireReceivable(plan, dst, null, null, "cd-app"),
                 "move_server_database_server_choice", "step 2: two shared MySQL servers, none named");
@@ -481,10 +499,20 @@ class DatabaseServerMovesTest {
 
     /** A shared MySQL database server on this server, its row only. */
     private static int engine(String name, int serverId) {
+        return engine(name, serverId, "mysql:8.4");
+    }
+
+    /** A shared MySQL database server of this image on this server, its row only. */
+    private static int engine(String name, int serverId, String image) {
+        return engine(name, serverId, MYSQL, image);
+    }
+
+    /** A shared database server of this kind and image on this server, its row only. */
+    private static int engine(String name, int serverId, ManagedDatabase.Engine kind, String image) {
         Row row = Models.get(DatabaseEngineModel.class).createEmptyRow();
         row.set(DatabaseEngineModel.NAME, name);
-        row.set(DatabaseEngineModel.ENGINE, MYSQL.token());
-        row.set(DatabaseEngineModel.IMAGE, "mysql:8.4");
+        row.set(DatabaseEngineModel.ENGINE, kind.token());
+        row.set(DatabaseEngineModel.IMAGE, image);
         row.set(DatabaseEngineModel.HOST_ID, serverId);
         row.set(DatabaseEngineModel.ROOT_USER, "root");
         row.set(DatabaseEngineModel.ROOT_PASSWORD, ROOT_PASSWORD);

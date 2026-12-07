@@ -9,8 +9,10 @@ import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.server.database.DatabaseEngines;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.DatabaseService;
+import be.elevenways.hohenheim.server.database.EngineHost;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
@@ -209,10 +211,10 @@ class DatabaseMoveClaimTest {
     }
 
     /**
-     * A move that fails after it created the logical database on the shared engine drops that database again, so a
-     * retry is not refused by what the failed load left; a logical database that already existed there is refused by
-     * name and never touched. The fake engine answers the ownership check with no count, so each move fails past its
-     * load.
+     * A move of a row naming no image (PostgreSQL 17) goes to the shared engine of its own image line, never an older
+     * 19 one; one that fails after it created the logical database there drops that database again, so a retry is not
+     * refused by what the failed load left; a logical database that already existed there is refused by name and never
+     * touched. The fake engine answers the ownership check with no count, so each move fails past its load.
      */
     @Test
     void aFailedMoveDropsTheLogicalDatabaseItCreatedAndNeverOneThatExisted() throws Exception {
@@ -225,8 +227,21 @@ class DatabaseMoveClaimTest {
                 DatabaseModel.PLACEMENT_DEDICATED, null);
             DatabaseModel databases = Models.get(DatabaseModel.class);
             int recordId = databases.findByName(LANDING).get(DatabaseModel.ID);
+            // Stored as rows were before images were stored: no image, so it runs PostgreSQL 17.
+            databases.find().where(DatabaseModel.ID.eq(recordId)).assign(DatabaseModel.IMAGE, null)
+                .bypassBehaviours().updateAll();
             daemon.seedRunning(EngineHandles.plant(recordId, LANDING, "postgres", InstanceModel.STATUS_RUNNING));
             DatabaseEngineModel engines = Models.get(DatabaseEngineModel.class);
+            // An older shared engine of the created image, 19: the row naming no image runs 17 and never lands there.
+            Row nineteen = engines.createEmptyRow();
+            nineteen.set(DatabaseEngineModel.NAME, LANDING + "-nineteen");
+            nineteen.set(DatabaseEngineModel.ENGINE, "postgres");
+            nineteen.set(DatabaseEngineModel.IMAGE, ManagedDatabase.Engine.POSTGRES.createdImage(null));
+            nineteen.set(DatabaseEngineModel.ROOT_USER, "root");
+            nineteen.set(DatabaseEngineModel.ROOT_PASSWORD, ROOT_PASSWORD);
+            nineteen.set(DatabaseEngineModel.HOST_ID, HostModel.localHostId());
+            nineteen.set(DatabaseEngineModel.STATUS, DatabaseModel.STATUS_ACTIVE);
+            engines.save(nineteen);
             Row engine = engines.createEmptyRow();
             engine.set(DatabaseEngineModel.NAME, LANDING + "-engine");
             engine.set(DatabaseEngineModel.ENGINE, "postgres");
@@ -255,6 +270,10 @@ class DatabaseMoveClaimTest {
             assertThat(first.get(first.size() - 1).env()).as("step 1: the drop runs as the engine's root")
                 .isEqualTo(postgres.logicalEnv(ROOT_PASSWORD, null));
             Row afterFailure = databases.findById(recordId);
+            assertThat(List.of(DatabaseEngines.runningImage(engine), DatabaseEngines.runningImage(nineteen),
+                    DatabaseInstances.ownedBy(EngineHost.ofEngine(nineteen)) == null))
+                .as("step 1: THE ASSERTION, it went to the 17 engine its image line runs, never the older 19 one")
+                .containsExactly("postgres:17-alpine", "pgvector/pgvector:pg19", true);
             assertThat((String) afterFailure.get(DatabaseModel.PLACEMENT)).as("step 1: the record stays dedicated")
                 .isEqualTo(DatabaseModel.PLACEMENT_DEDICATED);
             assertThat((String) afterFailure.get(DatabaseModel.STATUS)).as("step 1: and active")
@@ -270,6 +289,8 @@ class DatabaseMoveClaimTest {
             assertThat(second).extracting(FakeDockerDaemon.Exec::command)
                 .as("step 2: the retry only probed").containsExactly(presence);
         } finally {
+            Models.get(DatabaseEngineModel.class).find()
+                .where(DatabaseEngineModel.NAME.eq(LANDING + "-nineteen")).delete();
             DockerClient.overrideLocalTransportForTest(null);
             daemon.close();
         }

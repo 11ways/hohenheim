@@ -70,6 +70,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -798,8 +799,8 @@ public class DatabaseService extends DatasourceScoped {
      * and reported it as "created". Return what you wrote.
      *
      * @param placement a {@link DatabaseModel#PLACEMENT} token, or null for the default
-     * @param engineId  the shared engine to live on, or null for the host's engine of
-     *                  that kind (created on demand)
+     * @param engineId  the shared engine to live on, or null for the host's oldest general one of the image's line
+     *                  (created on demand, DatabaseEngines#findOrCreateShared)
      * @throws Violations {@code database_name_taken} and the placement refusals
      * @return the persisted record, already stored as {@code provisioning}
      */
@@ -962,7 +963,13 @@ public class DatabaseService extends DatasourceScoped {
         Row row = model.createEmptyRow();
         row.set(DatabaseModel.NAME, name);
         row.set(DatabaseModel.ENGINE, engine.token());
-        row.set(DatabaseModel.IMAGE, image);
+        // A new dedicated database stores the image it runs, so a later default never changes its major version; a
+        // carried one keeps what it ran, and a shared one runs its engine's (Engine#createdImage).
+        String storedImage = carried || engineRow != null ? image : engine.createdImage(image);
+        if (!carried && engineRow == null) {
+            engine.requireDataPathKnown(storedImage);
+        }
+        row.set(DatabaseModel.IMAGE, storedImage);
         row.set(DatabaseModel.DB_USER, user);
         row.set(DatabaseModel.DB_PASSWORD, password);
         row.set(DatabaseModel.DB_NAME, database);
@@ -2079,9 +2086,11 @@ public class DatabaseService extends DatasourceScoped {
                     Row oldInstance = query(() -> DatabaseInstances.ownedBy(old));
                     long releasing = oldInstance == null ? 0
                         : InstanceCapacity.bookedOfInstance(oldInstance.get(InstanceModel.ID));
+                    // It lands on a shared engine of the image line it runs, made when the host has none: a dedicated
+                    // row naming no image runs the frozen unnamed image (17), never the created one.
                     Row engineRow = InstanceCapacity.withPendingRelease(serverId, releasing,
                         () -> query(() -> DatabaseEngines.findOrCreateShared(serverId, engine,
-                            current.get(DatabaseModel.IMAGE))));
+                            engine.imageOf(current.get(DatabaseModel.IMAGE)))));
                     int engineId = engineRow.get(DatabaseEngineModel.ID);
                     targetEngine[0] = engineId;
                     // The logical USER must be unique on the engine: MySQL and Postgres users are
@@ -2230,9 +2239,9 @@ public class DatabaseService extends DatasourceScoped {
         if (candidates.isEmpty()) {
             return refusals;
         }
-        // The host's shared engine, if one exists yet, must not already hold a logical
-        // database of this name: that is another record's data, and the restore would
-        // land inside it.
+        // The host's shared engine of each candidate's image line, where one exists yet (the one its move would land
+        // on, DatabaseEngines#findOrCreateShared), must not already hold a logical database of this name: that is
+        // another record's data, and the restore would land inside it.
         List<Integer> stored = new ArrayList<>();
         Set<String> tokens = new LinkedHashSet<>();
         for (Row row : candidates) {
@@ -2240,17 +2249,26 @@ public class DatabaseService extends DatasourceScoped {
             tokens.add(Objects.requireNonNull(ManagedDatabase.Engine.forToken(row.get(DatabaseModel.ENGINE))).token());
         }
         Map<Integer, Integer> hosts = HostModel.canonicalHostIds(stored);
-        Map<String, Row> engines = new HashMap<>();
+        Map<Integer, List<Row>> onHost = new HashMap<>();
         for (Row engine : Models.get(DatabaseEngineModel.class).find()
                 .where(DatabaseEngineModel.HOST_ID.in(new LinkedHashSet<>(hosts.values())))
                 .where(DatabaseEngineModel.ENGINE.in(tokens))
                 .orderBy(DatabaseEngineModel.ID, SortOrder.ASC).all()) {
-            engines.putIfAbsent(engine.get(DatabaseEngineModel.HOST_ID) + "/" + engine.get(DatabaseEngineModel.ENGINE),
-                engine);
+            onHost.computeIfAbsent(engine.get(DatabaseEngineModel.HOST_ID), ignored -> new ArrayList<>()).add(engine);
+        }
+        Map<Row, Row> engines = new IdentityHashMap<>();
+        for (Row row : candidates) {
+            ManagedDatabase.Engine kind = Objects.requireNonNull(ManagedDatabase.Engine.forToken(
+                row.get(DatabaseModel.ENGINE)));
+            Row landing = DatabaseEngines.ofLine(onHost.getOrDefault(hosts.get((Integer) row.get(DatabaseModel.HOST_ID)),
+                List.of()), kind, kind.imageOf(row.get(DatabaseModel.IMAGE)));
+            if (landing != null) {
+                engines.put(row, landing);
+            }
         }
         Map<Integer, List<Row>> held = KeyedRows.byAsked(Models.get(DatabaseModel.class).find()
                 .orderBy(DatabaseModel.ID, SortOrder.ASC), DatabaseModel.ENGINE_ID,
-            engines.values().stream().map(engine -> (Integer) engine.get(DatabaseEngineModel.ID)).toList());
+            engines.values().stream().map(engine -> (Integer) engine.get(DatabaseEngineModel.ID)).distinct().toList());
         Function<Row, @Nullable String> holderNames = TenantDatabases.shownNamesOf(
             held.values().stream().flatMap(List::stream).toList());
         for (int i = 0; i < rows.size(); i++) {
@@ -2258,9 +2276,7 @@ public class DatabaseService extends DatasourceScoped {
             if (refusals.get(i) != null) {
                 continue;
             }
-            String token = Objects.requireNonNull(ManagedDatabase.Engine.forToken(row.get(DatabaseModel.ENGINE)))
-                .token();
-            Row existing = engines.get(hosts.get((Integer) row.get(DatabaseModel.HOST_ID)) + "/" + token);
+            Row existing = engines.get(row);
             if (existing == null) {
                 continue;
             }

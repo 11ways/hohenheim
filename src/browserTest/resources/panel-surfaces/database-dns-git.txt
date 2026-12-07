@@ -13,7 +13,7 @@ tab access at=1 landing=false view=false
 control CREATE%20name at=0 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
 control CREATE%20kind at=1 kind=zenitforms:form/select input=select required=true readonly=false options=hohenheim:gitea,hohenheim:github,hohenheim:gitlab,hohenheim:ssh binding=searchable:false,clearable:false,presentation:DEFAULT
 control CREATE%20settings at=2 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:kind,sibling:kind,variants:hohenheim:github%252Chohenheim:ssh
-control CREATE%20shared at=3 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20shared at=3 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:github]/settings.app_id at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:github]/settings.app_installation_id at=1 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:ssh]/settings.repository at=0 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
@@ -35,7 +35,7 @@ control CREATE%20site_domain_id at=0 kind=zenitforms:form/relation-pick input=nu
 control CREATE%20backend_instance_id at=1 kind=zenitforms:form/relation-pick input=number required=true readonly=false options= binding=source:hohenheim.instance,rules:,siblings:,resolver:,clearable:false,creatable:false
 control CREATE%20proxy_instance_id at=2 kind=zenitforms:form/relation-pick input=number required=true readonly=false options= binding=source:hohenheim.instance,rules:,siblings:,resolver:,clearable:false,creatable:false
 control CREATE%20fallbacks at=3 kind=zenitforms:form/array input=text required=false readonly=false options= binding=min:0,max:-1,tags:false,closed:false
-control CREATE%20enabled at=4 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20enabled at=4 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 
 case admin.game-domains.tenant-git admin game-domains tenant-git
 admission - verdict=zenit:forbidden
@@ -83,7 +83,7 @@ tab access at=1 landing=false view=false
 control CREATE%20name at=0 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
 control CREATE%20kind at=1 kind=zenitforms:form/select input=select required=true readonly=false options=hohenheim:gitea,hohenheim:github,hohenheim:gitlab,hohenheim:ssh binding=searchable:false,clearable:false,presentation:DEFAULT
 control CREATE%20settings at=2 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:kind,sibling:kind,variants:hohenheim:github%252Chohenheim:ssh
-control CREATE%20shared at=3 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20shared at=3 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:github]/settings.app_id at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:github]/settings.app_installation_id at=1 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:ssh]/settings.repository at=0 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
@@ -93,7 +93,7 @@ control EDIT%20base_url at=2 kind=zenitforms:control/string input=text required=
 control EDIT%20settings at=3 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:kind,sibling:kind,variants:hohenheim:github%252Chohenheim:ssh
 control EDIT%20access_token at=4 kind=zenitforms:control/string input=secret required=false readonly=false options= binding=
 control EDIT%20app_private_key_pem at=5 kind=zenitforms:control/text input=secret required=false readonly=false options= binding=
-control EDIT%20shared at=6 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control EDIT%20shared at=6 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:github]/settings.app_id at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:github]/settings.app_installation_id at=1 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:ssh]/settings.repository at=0 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
@@ -120,7 +120,7 @@ tab access at=1 landing=false view=false
 control CREATE%20name at=0 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
 control CREATE%20kind at=1 kind=zenitforms:form/select input=select required=true readonly=false options=hohenheim:gitea,hohenheim:github,hohenheim:gitlab,hohenheim:ssh binding=searchable:false,clearable:false,presentation:DEFAULT
 control CREATE%20settings at=2 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:kind,sibling:kind,variants:hohenheim:github%252Chohenheim:ssh
-control CREATE%20shared at=3 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20shared at=3 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:github]/settings.app_id at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:github]/settings.app_installation_id at=1 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:ssh]/settings.repository at=0 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
@@ -130,7 +130,7 @@ control EDIT%20base_url at=2 kind=zenitforms:control/string input=text required=
 control EDIT%20settings at=3 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:kind,sibling:kind,variants:hohenheim:github%252Chohenheim:ssh
 control EDIT%20access_token at=4 kind=zenitforms:control/string input=secret required=false readonly=false options= binding=
 control EDIT%20app_private_key_pem at=5 kind=zenitforms:control/text input=secret required=false readonly=false options= binding=
-control EDIT%20shared at=6 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control EDIT%20shared at=6 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:github]/settings.app_id at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:github]/settings.app_installation_id at=1 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:ssh]/settings.repository at=0 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
@@ -154,12 +154,12 @@ control CREATE%20site_domain_id at=0 kind=zenitforms:form/relation-pick input=nu
 control CREATE%20backend_instance_id at=1 kind=zenitforms:form/relation-pick input=number required=true readonly=false options= binding=source:hohenheim.instance,rules:,siblings:,resolver:,clearable:false,creatable:false
 control CREATE%20proxy_instance_id at=2 kind=zenitforms:form/relation-pick input=number required=true readonly=false options= binding=source:hohenheim.instance,rules:,siblings:,resolver:,clearable:false,creatable:false
 control CREATE%20fallbacks at=3 kind=zenitforms:form/array input=text required=false readonly=false options= binding=min:0,max:-1,tags:false,closed:false
-control CREATE%20enabled at=4 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20enabled at=4 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control EDIT%20site_domain_id at=0 kind=zenitforms:form/relation-pick input=number required=true readonly=false options= binding=source:hohenheim.site_domain,rules:,siblings:,resolver:,clearable:false,creatable:false
 control EDIT%20backend_instance_id at=1 kind=zenitforms:form/relation-pick input=number required=true readonly=false options= binding=source:hohenheim.instance,rules:,siblings:,resolver:,clearable:false,creatable:false
 control EDIT%20proxy_instance_id at=2 kind=zenitforms:form/relation-pick input=number required=true readonly=false options= binding=source:hohenheim.instance,rules:,siblings:,resolver:,clearable:false,creatable:false
 control EDIT%20fallbacks at=3 kind=zenitforms:form/array input=text required=false readonly=false options= binding=min:0,max:-1,tags:false,closed:false
-control EDIT%20enabled at=4 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control EDIT%20enabled at=4 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 
 case admin.dns-zone-peers.operator.link admin dns-zone-peers operator
 admission - verdict=admitted
@@ -219,7 +219,7 @@ tab access at=1 landing=false view=false
 control CREATE%20name at=0 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
 control CREATE%20kind at=1 kind=zenitforms:form/select input=select required=true readonly=false options=hohenheim:gitea,hohenheim:github,hohenheim:gitlab,hohenheim:ssh binding=searchable:false,clearable:false,presentation:DEFAULT
 control CREATE%20settings at=2 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:kind,sibling:kind,variants:hohenheim:github%252Chohenheim:ssh
-control CREATE%20shared at=3 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20shared at=3 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:github]/settings.app_id at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:github]/settings.app_installation_id at=1 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:ssh]/settings.repository at=0 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
@@ -252,7 +252,7 @@ tab secondaries at=2 landing=false view=false
 tab queries at=3 landing=false view=false
 tab history at=4 landing=false view=false
 control CREATE%20origin at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
-control CREATE%20enabled at=1 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20enabled at=1 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control CREATE%20role at=2 kind=zenitforms:form/select input=select required=false readonly=false options=primary,secondary binding=searchable:false,clearable:true,presentation:DEFAULT
 control CREATE%20primary_peer at=3 kind=zenitforms:form/select input=number required=false readonly=false options=%250,<host> binding=searchable:false,clearable:true,presentation:DEFAULT
 control CREATE%20primary_ns at=4 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
@@ -262,9 +262,10 @@ control CREATE%20negative_ttl at=7 kind=zenitforms:control/number input=number r
 control CREATE%20refresh at=8 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20retry at=9 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20expire at=10 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
-control CREATE%20dnssec at=11 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20dnssec at=11 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
+control CREATE%20private_names at=12 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20origin at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
-control EDIT%20enabled at=1 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control EDIT%20enabled at=1 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control EDIT%20role at=2 kind=zenitforms:form/select input=select required=false readonly=false options=primary,secondary binding=searchable:false,clearable:true,presentation:DEFAULT
 control EDIT%20primary_peer at=3 kind=zenitforms:form/select input=number required=false readonly=false options=%250,<host> binding=searchable:false,clearable:true,presentation:DEFAULT
 control EDIT%20primary_ns at=4 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
@@ -274,10 +275,11 @@ control EDIT%20negative_ttl at=7 kind=zenitforms:control/number input=number req
 control EDIT%20refresh at=8 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20retry at=9 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20expire at=10 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
-control EDIT%20dnssec at=11 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
-control EDIT%20delegation_status at=12 kind=zenitforms:form/select input=select required=false readonly=true options=matches,apex_undeclared,soa_mname_unlisted,parent_unreachable,not_delegated,listed_not_delegated,delegated_not_listed,ns_stale_serial,missing_glue,ns_unreachable binding=searchable:false,clearable:true,presentation:DEFAULT
-control EDIT%20delegation_checked_at at=13 kind=zenitforms:control/datetime input=datetime required=false readonly=true options= binding=
-control EDIT%20delegation_detail at=14 kind=zenitforms:control/text input=multiline required=false readonly=true options= binding=
+control EDIT%20dnssec at=11 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
+control EDIT%20private_names at=12 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
+control EDIT%20delegation_status at=13 kind=zenitforms:form/select input=select required=false readonly=true options=matches,apex_undeclared,soa_mname_unlisted,parent_unreachable,not_delegated,listed_not_delegated,delegated_not_listed,ns_stale_serial,missing_glue,ns_unreachable binding=searchable:false,clearable:true,presentation:DEFAULT
+control EDIT%20delegation_checked_at at=14 kind=zenitforms:control/datetime input=datetime required=false readonly=true options= binding=
+control EDIT%20delegation_detail at=15 kind=zenitforms:control/text input=multiline required=false readonly=true options= binding=
 
 case admin.dns-zones.operator.replica admin dns-zones operator
 admission - verdict=admitted
@@ -306,7 +308,7 @@ tab zonefile at=1 landing=false view=false
 tab queries at=2 landing=false view=false
 tab history at=3 landing=false view=false
 control CREATE%20origin at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
-control CREATE%20enabled at=1 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20enabled at=1 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control CREATE%20role at=2 kind=zenitforms:form/select input=select required=false readonly=false options=primary,secondary binding=searchable:false,clearable:true,presentation:DEFAULT
 control CREATE%20primary_peer at=3 kind=zenitforms:form/select input=number required=false readonly=false options=%250,<host> binding=searchable:false,clearable:true,presentation:DEFAULT
 control CREATE%20primary_ns at=4 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
@@ -316,9 +318,10 @@ control CREATE%20negative_ttl at=7 kind=zenitforms:control/number input=number r
 control CREATE%20refresh at=8 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20retry at=9 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20expire at=10 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
-control CREATE%20dnssec at=11 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20dnssec at=11 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
+control CREATE%20private_names at=12 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20origin at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
-control EDIT%20enabled at=1 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control EDIT%20enabled at=1 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control EDIT%20role at=2 kind=zenitforms:form/select input=select required=false readonly=false options=primary,secondary binding=searchable:false,clearable:true,presentation:DEFAULT
 control EDIT%20primary_peer at=3 kind=zenitforms:form/select input=number required=false readonly=false options=%250,<host> binding=searchable:false,clearable:true,presentation:DEFAULT
 control EDIT%20primary_ns at=4 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
@@ -328,10 +331,11 @@ control EDIT%20negative_ttl at=7 kind=zenitforms:control/number input=number req
 control EDIT%20refresh at=8 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20retry at=9 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20expire at=10 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
-control EDIT%20dnssec at=11 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
-control EDIT%20transfer_status at=12 kind=zenitforms:form/select input=select required=false readonly=true options=ok,error,expired binding=searchable:false,clearable:true,presentation:DEFAULT
-control EDIT%20last_transfer_at at=13 kind=zenitforms:control/datetime input=datetime required=false readonly=true options= binding=
-control EDIT%20transfer_message at=14 kind=zenitforms:control/string input=text required=false readonly=true options= binding=
+control EDIT%20dnssec at=11 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
+control EDIT%20private_names at=12 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
+control EDIT%20transfer_status at=13 kind=zenitforms:form/select input=select required=false readonly=true options=ok,error,expired binding=searchable:false,clearable:true,presentation:DEFAULT
+control EDIT%20last_transfer_at at=14 kind=zenitforms:control/datetime input=datetime required=false readonly=true options= binding=
+control EDIT%20transfer_message at=15 kind=zenitforms:control/string input=text required=false readonly=true options= binding=
 
 case admin.databases.operator.database admin databases operator
 admission - verdict=admitted
@@ -381,7 +385,7 @@ control CREATE%20db_name at=7 kind=zenitforms:control/string input=text required
 control CREATE%20db_user at=8 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20password at=9 kind=zenitforms:control/string input=secret required=false readonly=false options= binding=
 control CREATE%20image at=10 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
-control CREATE%20ephemeral at=11 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20ephemeral at=11 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control CREATE%20backup_target_id at=12 kind=zenitforms:form/relation-pick input=number required=false readonly=false options= binding=source:hohenheim.backup_target,rules:,siblings:,resolver:,clearable:true,creatable:false
 control CREATE%20dumps_kept at=13 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20name at=0 kind=zenitforms:control/string input=text required=false readonly=true options= binding=
@@ -392,7 +396,7 @@ control EDIT%20db_name at=4 kind=zenitforms:control/string input=text required=f
 control EDIT%20db_user at=5 kind=zenitforms:control/string input=text required=false readonly=true options= binding=
 control EDIT%20password at=6 kind=zenitforms:control/string input=secret required=false readonly=true options= binding=
 control EDIT%20image at=7 kind=zenitforms:control/string input=text required=false readonly=true options= binding=
-control EDIT%20ephemeral at=8 kind=zenitforms:control/boolean input=checkbox required=false readonly=true options= binding=
+control EDIT%20ephemeral at=8 kind=zenitforms:control/boolean input=toggle required=false readonly=true options= binding=
 control EDIT%20memory_limit_mb at=9 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20cpu_limit at=10 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20status at=11 kind=zenitforms:form/select input=select required=false readonly=true options=provisioning,active,failed,destroy_failed binding=searchable:false,clearable:true,presentation:DEFAULT
@@ -407,11 +411,12 @@ column name at=0 shown=true hidden=false sortable=false filterable=true copyable
 column kind_text at=1 shown=false hidden=true sortable=false filterable=false copyable=false subtext= relation=false
 column engine at=2 shown=false hidden=true sortable=false filterable=true copyable=false subtext= relation=false
 column server_id at=3 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=true
-column who_may_use at=4 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
-column state at=5 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
-column databases at=6 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
-column memory_limit_mb at=7 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
-column status at=8 shown=false hidden=true sortable=false filterable=true copyable=false subtext= relation=false
+column running_image at=4 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
+column who_may_use at=5 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
+column state at=6 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
+column databases at=7 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
+column memory_limit_mb at=8 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
+column status at=9 shown=false hidden=true sortable=false filterable=true copyable=false subtext= relation=false
 filter name at=0 kind=TEXT facet=false param=filter.name
 filter engine at=1 kind=SELECT facet=true param=filter.engine
 filter status at=2 kind=SELECT facet=true param=filter.status
@@ -419,7 +424,7 @@ tab history at=0 landing=false view=false
 tab access at=1 landing=false view=false
 control CREATE%20name at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20engine at=1 kind=zenitforms:form/select input=select required=false readonly=false options=mysql,postgres,mongo,redis binding=searchable:false,clearable:true,presentation:DEFAULT
-control CREATE%20for_everyone at=2 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20for_everyone at=2 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control CREATE%20root_user at=3 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20root_password at=4 kind=zenitforms:control/string input=secret required=false readonly=false options= binding=
 control CREATE%20image at=5 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
@@ -438,11 +443,12 @@ column name at=0 shown=true hidden=false sortable=false filterable=true copyable
 column kind_text at=1 shown=false hidden=true sortable=false filterable=false copyable=false subtext= relation=false
 column engine at=2 shown=false hidden=true sortable=false filterable=true copyable=false subtext= relation=false
 column server_id at=3 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=true
-column who_may_use at=4 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
-column state at=5 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
-column databases at=6 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
-column memory_limit_mb at=7 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
-column status at=8 shown=false hidden=true sortable=false filterable=true copyable=false subtext= relation=false
+column running_image at=4 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
+column who_may_use at=5 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
+column state at=6 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
+column databases at=7 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
+column memory_limit_mb at=8 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
+column status at=9 shown=false hidden=true sortable=false filterable=true copyable=false subtext= relation=false
 filter name at=0 kind=TEXT facet=false param=filter.name
 filter engine at=1 kind=SELECT facet=true param=filter.engine
 filter status at=2 kind=SELECT facet=true param=filter.status
@@ -451,7 +457,7 @@ row zenit:delete at=1 verb=invoke band=destructive style=DESTRUCTIVE disabled= c
 tab history at=0 landing=false view=false
 control CREATE%20name at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20engine at=1 kind=zenitforms:form/select input=select required=false readonly=false options=mysql,postgres,mongo,redis binding=searchable:false,clearable:true,presentation:DEFAULT
-control CREATE%20for_everyone at=2 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20for_everyone at=2 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control CREATE%20root_user at=3 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20root_password at=4 kind=zenitforms:control/string input=secret required=false readonly=false options= binding=
 control CREATE%20image at=5 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
@@ -460,7 +466,7 @@ control CREATE%20cpu_limit at=7 kind=zenitforms:control/number input=number requ
 control CREATE%20server_id at=8 kind=zenitforms:form/relation-pick input=number required=false readonly=false options= binding=source:hohenheim.server,rules:,siblings:,resolver:,clearable:true,creatable:false
 control EDIT%20name at=0 kind=zenitforms:control/string input=text required=false readonly=true options= binding=
 control EDIT%20engine at=1 kind=zenitforms:form/select input=select required=false readonly=true options=mysql,postgres,mongo,redis binding=searchable:false,clearable:true,presentation:DEFAULT
-control EDIT%20for_everyone at=2 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control EDIT%20for_everyone at=2 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control EDIT%20root_user at=3 kind=zenitforms:control/string input=text required=false readonly=true options= binding=
 control EDIT%20root_password at=4 kind=zenitforms:control/string input=secret required=false readonly=true options= binding=
 control EDIT%20image at=5 kind=zenitforms:control/string input=text required=false readonly=true options= binding=

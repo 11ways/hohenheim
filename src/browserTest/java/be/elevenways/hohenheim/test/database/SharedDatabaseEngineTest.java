@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.server.database.DatabaseContainerKind;
 import be.elevenways.hohenheim.server.database.DatabaseEngines;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.DatabaseService;
+import be.elevenways.hohenheim.server.database.DatabaseWrites;
 import be.elevenways.hohenheim.server.database.EngineHost;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
@@ -66,8 +67,8 @@ class SharedDatabaseEngineTest {
     static final ServedApp APP = HohenheimServedApp.app();
 
     /**
-     * The image {@code ManagedDatabase.Engine.MONGO} defaults to. Spelled here because the
-     * enum's {@code defaultImage} field is package-private to the server package; the
+     * The image {@code ManagedDatabase.Engine.MONGO} stores at create. Spelled here because a
+     * test must not read the value it checks from the enum; the
      * value is asserted against what the funnel really wrote, so a drift shows up as a
      * failure here rather than as silence.
      */
@@ -297,6 +298,54 @@ class SharedDatabaseEngineTest {
                 .as("step 6: a database's reason loses its own password and its engine's")
                 .isEqualTo("restore refused for [redacted] as root [redacted]");
             DatabaseEngines.setStatus(engineA, DatabaseModel.STATUS_PROVISIONING, null);
+
+            // 7. A host holds any number of shared servers of a kind, several of one version too: a second mongo
+            //    server of the same image, made by name, stands beside the first. A database naming none still goes
+            //    on the oldest of its image line, one naming the second goes there, and one of another version naming
+            //    none gets a new server of its own line, never one of the others.
+            int twin = (Integer) DatabaseWrites.createEngine(Map.of(DatabaseEngineModel.NAME.getName(), "mongo-twin",
+                DatabaseEngineModel.ENGINE.getName(), "mongo", DatabaseEngineModel.MEMORY_LIMIT_MB.getName(), 256));
+            Row onDefault = service.insertRecord("sharedd", ManagedDatabase.Engine.MONGO, null, "userd",
+                "password-d-0001", "dbd", false, HostService.LOCAL_HOST_NAME, ResourceLimits.none(),
+                DatabaseModel.STATUS_PROVISIONING);
+            Row onTwin = service.insertRecord("sharede", ManagedDatabase.Engine.MONGO, null, "usere",
+                "password-e-0001", "dbe", false, HostService.LOCAL_HOST_NAME, ResourceLimits.none(),
+                DatabaseModel.STATUS_PROVISIONING, DatabaseModel.PLACEMENT_SHARED, twin);
+            Row otherLine = service.insertRecord("sharedf", ManagedDatabase.Engine.MONGO, "mongo:4.4", "userf",
+                "password-f-0001", "dbf", false, HostService.LOCAL_HOST_NAME, ResourceLimits.none(),
+                DatabaseModel.STATUS_PROVISIONING);
+            int otherEngine = otherLine.get(DatabaseModel.ENGINE_ID);
+            assertThat(List.<Object>of(engine.get(DatabaseEngineModel.IMAGE),
+                    Models.get(DatabaseEngineModel.class).findById(twin).get(DatabaseEngineModel.IMAGE),
+                    onDefault.get(DatabaseModel.ENGINE_ID), onTwin.get(DatabaseModel.ENGINE_ID),
+                    otherEngine != engineA && otherEngine != twin,
+                    Models.get(DatabaseEngineModel.class).findById(otherEngine).get(DatabaseEngineModel.IMAGE)))
+                .as("step 7: THE ASSERTION, two servers of one version; the oldest by default, the named one by "
+                    + "name, another version on a server of its own")
+                .containsExactly(MONGO_DEFAULT_IMAGE, MONGO_DEFAULT_IMAGE, engineA, twin, true, "mongo:4.4");
+
+            // 7b. PostgreSQL by its major: on a host whose one shared server runs 17, a new database naming no image
+            //     gets a 19 server of its own, a 17 pin and a row naming no image (what a move to a shared server
+            //     asks for: Engine#imageOf) go on the 17 one.
+            int lines = HostFixtures.admittedDockerHost("pg-lines", 16_384);
+            HostFixtures.giveVolumeQuota(lines);
+            int seventeen = (Integer) DatabaseWrites.createEngine(Map.of(DatabaseEngineModel.NAME.getName(),
+                "pg17-lines", DatabaseEngineModel.ENGINE.getName(), "postgres", DatabaseEngineModel.IMAGE.getName(),
+                "postgres:17-alpine", DatabaseEngineModel.HOST_ID.getName(), lines,
+                DatabaseEngineModel.MEMORY_LIMIT_MB.getName(), 256));
+            Row fresh = service.insertRecord("pgfresh", ManagedDatabase.Engine.POSTGRES, null, "pgfreshuser",
+                "password-p-0001", "pgfreshdb", false, "pg-lines", ResourceLimits.none(),
+                DatabaseModel.STATUS_PROVISIONING);
+            Row pinned = service.insertRecord("pgpinned", ManagedDatabase.Engine.POSTGRES, "postgres:17.6-alpine",
+                "pgpinneduser", "password-q-0001", "pgpinneddb", false, "pg-lines", ResourceLimits.none(),
+                DatabaseModel.STATUS_PROVISIONING);
+            Row freshEngine = Models.get(DatabaseEngineModel.class).findById(fresh.get(DatabaseModel.ENGINE_ID));
+            assertThat(List.<Object>of(freshEngine.get(DatabaseEngineModel.ID).equals(seventeen),
+                    freshEngine.get(DatabaseEngineModel.IMAGE), pinned.get(DatabaseModel.ENGINE_ID),
+                    DatabaseEngines.findOrCreateShared(lines, ManagedDatabase.Engine.POSTGRES,
+                        ManagedDatabase.Engine.POSTGRES.imageOf(null)).get(DatabaseEngineModel.ID)))
+                .as("step 7b: THE ASSERTION, 19 beside 17 for a new database; the 17 line on the 17 server")
+                .containsExactly(false, "pgvector/pgvector:pg19", seventeen, seventeen);
         });
     }
 
@@ -401,15 +450,15 @@ class SharedDatabaseEngineTest {
                 .as("step 7: an engine on another host is refused")
                 .isEqualTo("database_engine_host_mismatch");
 
-            // 8. A record may not declare an image its engine does not run: blank means
-            //    the engine's, anything else must MATCH, so nothing lands on the wrong
-            //    major version by accident.
+            // 8. A record may not name a server running another image line than the one it asks for: blank means
+            //    the server's, anything else must be of its LINE, so nothing lands on the wrong major version by
+            //    accident.
             assertThat(refusalOf(() -> service.insertRecord("refuseimage",
                     ManagedDatabase.Engine.MONGO, "mongo:4.4", "user", "password-0001", "dbi",
                     false, REFUSAL_HOST, ResourceLimits.none(),
                     DatabaseModel.STATUS_PROVISIONING, DatabaseModel.PLACEMENT_SHARED,
-                    null)))
-                .as("step 8: a differing image is refused")
+                    mongoEngineId)))
+                .as("step 8: an image of another line than the named server's is refused")
                 .isEqualTo("database_image_engine_mismatch");
             // (Its own user: "user" already lives on this engine as refuseanchor's, and a
             // taken user is a refusal of its own, step 4b of the previous journey.)

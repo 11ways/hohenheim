@@ -171,12 +171,12 @@ public final class DatabaseContainerKind implements InstanceKindHandler {
     public @NonNull InstanceSpec specFor(int instanceId, @NonNull Map<String, Object> settings) {
         ManagedDatabase.Engine engine = engineOf(settings);
 
-        String image = imageOf(engine, settings.get(IMAGE.getName()));
+        String image = engine.imageOf(settings.get(IMAGE.getName()));
 
         Map<String, Long> tmpfs = new LinkedHashMap<>();
         Map<String, String> binds = Map.of();
         if (isEphemeral(settings)) {
-            tmpfs.put(engine.dataPath, EPHEMERAL_DATA_SIZE_BYTES);
+            tmpfs.put(engine.dataPath(image), EPHEMERAL_DATA_SIZE_BYTES);
         } else {
             binds = InstanceVolumes.declaredMounts(instanceId);
         }
@@ -251,13 +251,8 @@ public final class DatabaseContainerKind implements InstanceKindHandler {
     @Override
     public @Nullable HostPreparation missingImageOn(@NonNull String serverName, @NonNull Map<String, Object> settings,
                                                     @Nullable Row runtimeImage) {
-        return HostPreparation.dockerImage(serverName, imageOf(engineOf(settings), settings.get(IMAGE.getName())));
-    }
-
-    /** @return the image an engine runs from: the one named, else the engine's default */
-    public static @NonNull String imageOf(ManagedDatabase.@NonNull Engine engine, @Nullable Object named) {
-        String image = trimmed(named);
-        return image.isEmpty() ? engine.defaultImage : image;
+        ManagedDatabase.Engine engine = engineOf(settings);
+        return HostPreparation.dockerImage(serverName, engine.imageOf(settings.get(IMAGE.getName())));
     }
 
     /**
@@ -283,7 +278,9 @@ public final class DatabaseContainerKind implements InstanceKindHandler {
         }
         Map<String, Object> typed = new LinkedHashMap<>();
         settings.forEach(typed::put);
-        return Map.of(DATA_FOLDER, new NamedVolume(daemonName, engineOf(typed).dataPath));
+        ManagedDatabase.Engine engine = engineOf(typed);
+        return Map.of(DATA_FOLDER, new NamedVolume(daemonName,
+            engine.dataPath(engine.imageOf(typed.get(IMAGE.getName())))));
     }
 
     @Override

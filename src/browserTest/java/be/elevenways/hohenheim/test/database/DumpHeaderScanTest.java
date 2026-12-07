@@ -9,7 +9,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -24,9 +26,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * What a dump says about the databases it holds is read from its head alone: the header scan that refuses a text dump
  * creating or connecting to a database of its own stops at the first table or data, never mistakes a data row for a
- * statement and holds no unbounded line; an archive's databases are read from its prelude. A PostgreSQL load's scan
- * reads the whole dump as psql splits it and names the first statement that would break the one transaction its load
- * runs in, while pg_dump's own output passes.
+ * statement; an archive's databases are read from its prelude. A PostgreSQL load's scan reads the whole dump as psql
+ * splits it and names the first statement that would break the one transaction its load runs in, drop the extensions
+ * Hohenheim makes beside others, hold a statement's head past its limit or read strings otherwise than it does, while
+ * pg_dump's own output passes, and the load's own stream fails on each alike; the same reading blanks the statements
+ * about the extensions Hohenheim makes itself, bare or quoted, keeping every other byte and the dump's length.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -137,6 +141,7 @@ class DumpHeaderScanTest {
     /** A pg_dump-shaped dump whose strings, comments, function bodies and COPY rows hold every refused word. */
     private static final String PG_DUMP_SHAPED = "\\restrict k3y\n"
         + "SET statement_timeout = 0;\n"
+        + "SET standard_conforming_strings = on;\n"
         + "SELECT pg_catalog.set_config('search_path', '', false);\n"
         + "CREATE FUNCTION public.f() RETURNS integer LANGUAGE plpgsql AS $_$\nBEGIN\n  COMMIT;\n  RETURN 1;\n"
         + "END\n$_$;\n"
@@ -149,30 +154,54 @@ class DumpHeaderScanTest {
         + "PREPARE q AS SELECT $1::int;\n"
         + "\\unrestrict k3y\n";
 
-    /** Every row: a plain SQL dump, and what its load's scan refuses in it ({@code null}: nothing). */
+    private static final String OWN = "database_dump_own_transaction";
+
+    /** Every row: a plain SQL dump, what its load's scan refuses in it ({@code null}: nothing) and in which words. */
     static Stream<Arguments> loadScanRows() {
         return Stream.of(
             Arguments.of("pg_dump's own output, every refused word quoted, commented, in a body or a COPY row",
-                PG_DUMP_SHAPED, null),
-            Arguments.of("a COMMIT of its own", "SELECT 1;\nCOMMIT;\n", "Dump runs COMMIT on line 2,"),
-            Arguments.of("a BEGIN in lower case, indented", "  begin;\nSELECT 1;\n", "Dump runs BEGIN on line 1,"),
-            Arguments.of("END after a comment", "/* note */ END;\n", "Dump runs END on line 1,"),
-            Arguments.of("START TRANSACTION", "SELECT 1;\nSTART TRANSACTION;\n", "Dump runs START on line 2,"),
+                PG_DUMP_SHAPED, null, null),
+            Arguments.of("a COMMIT of its own", "SELECT 1;\nCOMMIT;\n", "Dump runs COMMIT on line 2,", OWN),
+            Arguments.of("a BEGIN in lower case, indented", "  begin;\nSELECT 1;\n", "Dump runs BEGIN on line 1,", OWN),
+            Arguments.of("END after a comment", "/* note */ END;\n", "Dump runs END on line 1,", OWN),
+            Arguments.of("START TRANSACTION", "SELECT 1;\nSTART TRANSACTION;\n", "Dump runs START on line 2,", OWN),
             Arguments.of("PREPARE TRANSACTION", "PREPARE TRANSACTION 'x';\n", "Dump runs PREPARE TRANSACTION on"
-                + " line 1,"),
+                + " line 1,", OWN),
             Arguments.of("a ROLLBACK once the COPY data ended", "COPY t FROM stdin;\n1\n\\.\nROLLBACK;\n",
-                "Dump runs ROLLBACK on line 4,"),
+                "Dump runs ROLLBACK on line 4,", OWN),
             Arguments.of("ABORT after a dollar quote holding a COMMIT", "SELECT $tag$ COMMIT; $tag$;\nABORT;\n",
-                "Dump runs ABORT on line 2,"),
-            Arguments.of("\\c to another database", "SELECT 1;\n\\c other\n", "Dump runs \\c on line 2,"),
-            Arguments.of("\\connect", "\\connect other\n", "Dump runs \\connect on line 1,"),
-            Arguments.of("a shell escape", "SELECT 1;\n\\! touch /tmp/x\n", "Dump runs \\! on line 2,"),
-            Arguments.of("\\. outside COPY data", "SELECT 1;\n\\.\n", "Dump runs \\. on line 2,"));
+                "Dump runs ABORT on line 2,", OWN),
+            Arguments.of("\\c to another database", "SELECT 1;\n\\c other\n", "Dump runs \\c on line 2,", OWN),
+            Arguments.of("\\connect", "\\connect other\n", "Dump runs \\connect on line 1,", OWN),
+            Arguments.of("a shell escape", "SELECT 1;\n\\! touch /tmp/x\n", "Dump runs \\! on line 2,", OWN),
+            Arguments.of("\\. outside COPY data", "SELECT 1;\n\\.\n", "Dump runs \\. on line 2,", OWN),
+            Arguments.of("a drop of vector first, then another extension", "DROP EXTENSION IF EXISTS vector, hstore;\n",
+                "Dump drops vector together with hstore in the statement on line 1;", "database_dump_extensions_mixed"),
+            Arguments.of("a drop of another extension first, then vector quoted",
+                "SELECT 1;\nDROP EXTENSION hstore,\n  \"vector\" CASCADE;\n",
+                "Dump drops vector together with hstore in the statement on line 2;", "database_dump_extensions_mixed"),
+            Arguments.of("standard_conforming_strings off", "SET standard_conforming_strings = off;\n",
+                "Dump sets standard_conforming_strings otherwise than on, on line 1;",
+                "database_dump_strings_not_standard"),
+            Arguments.of("standard_conforming_strings off as a string, for the session",
+                "SELECT 1;\nSET SESSION standard_conforming_strings TO 'off';\n",
+                "Dump sets standard_conforming_strings otherwise than on, on line 2;",
+                "database_dump_strings_not_standard"),
+            Arguments.of("standard_conforming_strings as a number", "SET standard_conforming_strings = 0;\n",
+                "Dump sets standard_conforming_strings otherwise than on, on line 1;",
+                "database_dump_strings_not_standard"),
+            Arguments.of("standard_conforming_strings through set_config",
+                "SELECT pg_catalog.set_config('standard_conforming_strings', 'off', false);\n",
+                "Dump sets standard_conforming_strings otherwise than on, on line 1;",
+                "database_dump_strings_not_standard"),
+            Arguments.of("a statement whose first words come past 64 KiB",
+                "SELECT 1;\nCREATE /* " + "x".repeat(70_000) + " */ EXTENSION vector;\n",
+                "Dump statement on line 2 runs past 65536 bytes", "database_dump_statement_head_long"));
     }
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("loadScanRows")
-    void aPostgresLoadScanRefusesWhatBreaksItsOneTransaction(String row, String dump, String refused) {
+    void aPostgresLoadScanRefusesWhatBreaksItsOneTransaction(String row, String dump, String refused, String key) {
         PsqlInputScan scan = POSTGRES.loadScan();
         assertThat(scan).as("PostgreSQL's load scans its dump").isNotNull();
         byte[] bytes = dump.getBytes(StandardCharsets.UTF_8);
@@ -185,9 +214,78 @@ class DumpHeaderScanTest {
             assertThat(refusal).as(row).isNull();
         } else {
             assertThat(refusal).as(row).isNotNull();
-            assertThat(refusal.getMessage()).as(row).startsWith(refused);
-            assertThat(refusal.words().key()).as(row).isEqualTo("database_dump_own_transaction");
+            assertThat(List.of(refusal.getMessage().startsWith(refused), refusal.words().key()))
+                .as(row + ": " + refusal.getMessage()).containsExactly(true, key);
+            assertThatThrownBy(() -> POSTGRES.loadInput(new ByteArrayInputStream(bytes)).readAllBytes())
+                .as(row + ": a load no first pass read fails on it alike")
+                .isInstanceOfSatisfying(RestoreFailure.class, failed -> assertThat(failed.words().key()).isEqualTo(key));
         }
         assertThat(MYSQL.loadScan()).as("MySQL's load has no transaction of its own to break").isNull();
+    }
+
+    static Stream<Arguments> blankingRows() {
+        return Stream.of(
+            Arguments.of("an older pg_dump's --clean statements",
+                "DROP EXTENSION IF EXISTS vector;\nCREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;\n"
+                    + "COMMENT ON EXTENSION vector IS 'vector data type';\nCREATE TABLE t (v vector(2));\n",
+                "CREATE TABLE t (v vector(2));"),
+            Arguments.of("another extension runs", "CREATE EXTENSION IF NOT EXISTS pg_trgm;\nCREATE EXTENSION vector;\n",
+                "CREATE EXTENSION IF NOT EXISTS pg_trgm;"),
+            Arguments.of("ALTER, any case, the comment after it kept", "alter extension VECTOR update; -- x\nSELECT 1;\n",
+                "-- x SELECT 1;"),
+            Arguments.of("a comment inside it goes with it", "-- head\nCREATE /* c */ EXTENSION vector;\nSELECT 1;\n",
+                "-- head SELECT 1;"),
+            Arguments.of("a string naming it runs", "COMMENT ON TABLE t IS 'CREATE EXTENSION vector;';\n",
+                "COMMENT ON TABLE t IS 'CREATE EXTENSION vector;';"),
+            Arguments.of("COPY data naming it loads", "COPY t (s) FROM stdin;\nCREATE EXTENSION vector;\n\\.\nSELECT 1;\n",
+                "COPY t (s) FROM stdin; CREATE EXTENSION vector; \\. SELECT 1;"),
+            Arguments.of("a function body naming it runs",
+                "CREATE FUNCTION f() RETURNS int AS $$ CREATE EXTENSION vector; $$ LANGUAGE sql;\n",
+                "CREATE FUNCTION f() RETURNS int AS $$ CREATE EXTENSION vector; $$ LANGUAGE sql;"),
+            Arguments.of("a name in double quotes is the same extension", "CREATE EXTENSION \"vector\";\nSELECT 1;\n",
+                "SELECT 1;"),
+            Arguments.of("a quoted name in another case is another extension, so it runs",
+                "CREATE EXTENSION \"Vector\";\n", "CREATE EXTENSION \"Vector\";"),
+            Arguments.of("a drop of it alone, quoted, with CASCADE", "DROP EXTENSION IF EXISTS \"vector\" CASCADE;\n"
+                + "SELECT 1;\n", "SELECT 1;"),
+            Arguments.of("a drop of other extensions only runs", "DROP EXTENSION IF EXISTS hstore, pg_trgm;\n",
+                "DROP EXTENSION IF EXISTS hstore, pg_trgm;"));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("blankingRows")
+    void aPostgresLoadBlanksTheExtensionsHohenheimMakes(String row, String dump, String runs) throws IOException {
+        byte[] bytes = dump.getBytes(StandardCharsets.UTF_8);
+        // Read two bytes at a time: a word or a statement split across reads blanks the same.
+        InputStream trickle = new InputStream() {
+            private int at;
+
+            @Override
+            public int read() {
+                return this.at < bytes.length ? bytes[this.at++] & 0xFF : -1;
+            }
+
+            @Override
+            public int read(byte[] into, int offset, int length) {
+                if (this.at >= bytes.length) {
+                    return -1;
+                }
+                int given = Math.min(Math.min(2, length), bytes.length - this.at);
+                System.arraycopy(bytes, this.at, into, offset, given);
+                this.at += given;
+                return given;
+            }
+        };
+        byte[] loaded;
+        try (InputStream in = POSTGRES.loadInput(trickle)) {
+            loaded = in.readAllBytes();
+        }
+        String text = new String(loaded, StandardCharsets.UTF_8);
+        assertThat(List.of(loaded.length, text.replaceAll("[^\n]", "").length(),
+                text.replaceAll("\\s+", " ").trim()))
+            .as(row + ": as many bytes and lines, and what still runs")
+            .containsExactly(bytes.length, dump.replaceAll("[^\n]", "").length(), runs);
+        assertThat(MYSQL.loadInput(new ByteArrayInputStream(bytes)).readAllBytes())
+            .as("MySQL's load reads its dump as it is").isEqualTo(bytes);
     }
 }

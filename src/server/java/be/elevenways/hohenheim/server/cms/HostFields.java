@@ -27,8 +27,8 @@ import java.util.Map;
 public final class HostFields {
 
     /**
-     * Per model: the host foreign key, the host a migration reserved, and a database's engine (one engine per host and
-     * engine kind, so its id selects a host as surely as the host's own).
+     * Per model: the host foreign key, the host a migration reserved, and a database's engine (an engine sits on one
+     * host, so its id selects a host as surely as the host's own).
      */
     private static final Map<Identifier, List<Field<?, ?>>> BY_MODEL = Map.of(
         InstanceModel.MODEL_ID, List.of(InstanceModel.HOST_ID, InstanceModel.MIGRATE_TARGET_ID),
