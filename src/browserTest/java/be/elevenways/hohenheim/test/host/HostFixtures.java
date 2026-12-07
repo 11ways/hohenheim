@@ -32,6 +32,8 @@ import be.elevenways.zenit.common.security.CallerChannel;
 import be.elevenways.zenit.common.security.Principal;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.io.IOException;
@@ -70,7 +72,8 @@ public final class HostFixtures {
 
     /**
      * Deletes every app of the server the trash keeps for good, through the Trash's own verb as the operator: its
-     * folders, snapshots and every row naming it go with it.
+     * folders, snapshots and every row naming it go with it; a generated row (a database's engine a move retired) only
+     * where the Trash offers it, its owner having left it.
      */
     public static void purgeTrash(int serverId) {
         List<Row> kept = Models.get(InstanceModel.class).find().onlyTrashed().noCache()
@@ -78,6 +81,18 @@ public final class HostFixtures {
         if (!kept.isEmpty()) {
             OperationPipeline.invoke(OperationRequest.of(InstancePurges.PURGE_MANY, CmsPlacementSurface.ADMIN_ACTION)
                 .caller(TenantConduits.operator()).subjects(kept)).value();
+        }
+        for (Row generated : Models.get(InstanceModel.class).find().onlyTrashed().noCache()
+                .where(InstanceModel.HOST_ID.eq(serverId)).where(InstanceModel.GENERATED_BY.isNotNull()).all()) {
+            try {
+                OperationPipeline.invoke(OperationRequest.of(InstancePurges.PURGE, CmsPlacementSurface.ADMIN_ACTION)
+                    .caller(TenantConduits.operator()).subjects(List.of(generated))).value();
+            } catch (DomainRefusal keptByOwner) {
+                // The Trash does not offer it: its owner keeps it (in the trash too, or still holding its data).
+                if (keptByOwner.reason() != ZenitRefusalReason.NOT_FOUND) {
+                    throw keptByOwner;
+                }
+            }
         }
     }
 
@@ -95,9 +110,18 @@ public final class HostFixtures {
      */
     public static void makeLocalPlaceable(long memoryMb) {
         admitLocal();
-        HostPreflight.store(HostModel.MODE_LOCAL, new HostPreflight.Report(
-            List.of(new HostPreflight.Check("daemon", HostPreflight.STATUS_PASS, true,
-                "fixture: reachable")),
+        measure(HostModel.MODE_LOCAL, memoryMb);
+    }
+
+    /**
+     * Store a passing preflight reading of a host's memory, as the preflight's probe stores one, so its capacity budget
+     * derives from {@code memoryMb}; a live host's real reading comes back with {@link HostPreflight#runAndStore}.
+     *
+     * @param serverName the host as the preflight names it ({@link HostModel#MODE_LOCAL} for the implicit local one)
+     */
+    public static void measure(@NonNull String serverName, long memoryMb) {
+        HostPreflight.store(serverName, new HostPreflight.Report(
+            List.of(new HostPreflight.Check("daemon", HostPreflight.STATUS_PASS, true, "fixture: measured")),
             Map.of(HostPreflight.MEM_TOTAL_FACT, memoryMb * 1024L * 1024L),
             true, Now.instant(), null));
     }
@@ -298,9 +322,7 @@ public final class HostFixtures {
             HostPins.confirm(servers.findById(serverId), HostTrustSlot.SSH);
         }
         acknowledgePosture(servers.findById(serverId));
-        HostPreflight.store(String.valueOf((Object) row.get(HostModel.NAME)), new HostPreflight.Report(List.of(
-            new HostPreflight.Check("daemon", HostPreflight.STATUS_PASS, true, "fake daemon")),
-            Map.of(HostPreflight.MEM_TOTAL_FACT, memoryMb * 1024L * 1024L), true, Now.instant(), null));
+        measure(String.valueOf((Object) row.get(HostModel.NAME)), memoryMb);
     }
 
     /** The ssh host key a remote fixture host is pinned to. */

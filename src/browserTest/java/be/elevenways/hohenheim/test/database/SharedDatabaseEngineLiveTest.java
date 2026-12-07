@@ -18,9 +18,15 @@ import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
+import be.elevenways.hohenheim.server.database.DatabaseContainerKind;
+import be.elevenways.hohenheim.server.host.HostPreflight;
+import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.instance.InstanceCapacity;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.host.LiveBtrfsRoot;
+import be.elevenways.hohenheim.test.host.LiveIncusHost;
 import be.elevenways.hohenheim.test.live.LiveLane;
 import be.elevenways.hohenheim.test.network.PrivateNetns;
 import be.elevenways.zenit.common.orm.datasource.Db;
@@ -61,14 +67,21 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * AIDEV-NOTE: the class owns its own sqlite control plane, so its controller identity --
  * and therefore every daemon resource NAME it mints -- is unique to this fork. It never
  * reads a daemon-wide listing; several forks share one daemon.
+ *
+ * AIDEV-NOTE: the engines run on the live ssh lane's host (daystrom), enrolled as a Docker-over-ssh server, with a
+ * volume root of the class's own on its btrfs filesystem (LiveBtrfsRoot): every engine keeps its data in a Hohenheim
+ * folder (a4accd336), which needs a quota-capable root the controller may write as root. darkshire's own is ext4
+ * under a user without sudo, so before 2026-12-07 every journey here skipped. The full host the move must still fit
+ * is derived from the host's own measured memory, and the preflight measures it again afterwards.
  */
-@Tag("slow") // live lane: needs a real daemon/host/image; runs via `zenit-dev test --all`
+@Tag("slow") // live lane: needs a real remote Docker host with btrfs; runs via `zenit-dev test --all`
 class SharedDatabaseEngineLiveTest {
 
     @RegisterExtension
     static final ServedApp APP = HohenheimServedApp.app();
 
-    private static final Path SOCKET = Path.of(DockerClient.DEFAULT_SOCKET);
+    /** Unique per live class: the authorized_keys sweep is keyed on this name. */
+    private static final String HOST = "shared-engine-live";
     private static final String MONGO_IMAGE = "mongo:7";
     private static final String MYSQL_IMAGE = "mysql:8.0";
     private static final String POSTGRES_IMAGE = "postgres:17-alpine";
@@ -77,19 +90,35 @@ class SharedDatabaseEngineLiveTest {
     private static PrivateNetns netns;
     private static Path backupRoot;
     private static String originalBackupPath;
+    private static LiveIncusHost remote;
+    private static LiveBtrfsRoot volumes;
+    private static String savedVolumeRoot;
+    private static int hostId;
+    private static DockerClient docker;
 
-    /** Daemon objects the PRODUCTION lanes should have reclaimed and did not. */
+    /** Daemon objects and folders the PRODUCTION lanes should have reclaimed and did not. */
     private static final List<String> leftovers = new ArrayList<>();
 
     @BeforeAll
     static void setUp() throws Exception {
+        remote = LiveIncusHost.requireSshLane();
         datasource = APP.database();
         netns = PrivateNetns.installEnforcing();
+        LiveLane.require(LiveLane.Need.NETNS, netns != null,
+            "no private netns: the instance tier refuses to deploy unprotected");
         backupRoot = Files.createTempDirectory("hohenheim-shared-engine-backups");
         originalBackupPath = Zenit.SETTINGS_VALUES.getValue(
             HohenheimSettings.Database.BACKUP_PATH);
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.BACKUP_PATH,
             backupRoot.toString());
+        volumes = LiveBtrfsRoot.carve(remote.shell(), remote.trustTarget());
+        savedVolumeRoot = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Storage.VOLUME_ROOT);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, volumes.root());
+        Db.run(datasource, () -> {
+            remote.enrollDockerThroughProduct(HOST);
+            hostId = Models.get(HostModel.class).findByName(HOST).get(HostModel.ID);
+        });
+        docker = new HostService().clientFor(hostId);
     }
 
     @AfterAll
@@ -100,10 +129,17 @@ class SharedDatabaseEngineLiveTest {
         }
         PrivateNetns.uninstall(netns);
         netns = null;
+        if (volumes != null) {
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, savedVolumeRoot);
+            volumes.close();
+        }
+        if (remote != null) {
+            System.out.println("=== cleanup: authorized_keys -> " + remote.releaseAuthorizedKeys());
+        }
         // A separate verdict, deliberately: reporting it inside a journey's finally would
         // REPLACE whatever assertion actually named the defect.
         assertThat(leftovers)
-            .as("this class left no engine container or volume of its own behind")
+            .as("this class left no engine container or data folder of its own behind")
             .isEmpty();
     }
 
@@ -128,7 +164,6 @@ class SharedDatabaseEngineLiveTest {
     }
 
     private static void sharedMongoJourney(DockerClient docker) throws IOException {
-        HostFixtures.admitLocal();
         DatabaseService service = new DatabaseService(datasource);
         String nameA = "sharedmga" + System.nanoTime();
         String nameB = "sharedmgb" + System.nanoTime();
@@ -137,15 +172,15 @@ class SharedDatabaseEngineLiveTest {
         String passwordA = "mgpwA1234-shared";
         String passwordB = "mgpwB1234-shared";
         Integer engineId = null;
-        String engineVolume = null;
+        String engineFolder = null;
         try {
             // 1. Two shared databases, created synchronously: both active, both SHARED,
             //    both naming the same engine.
             service.create(nameA, ManagedDatabase.Engine.MONGO, MONGO_IMAGE, "usera",
-                passwordA, dbA, false, HostService.LOCAL_HOST_NAME, ResourceLimits.none(),
+                passwordA, dbA, false, HOST, ResourceLimits.none(),
                 DatabaseModel.PLACEMENT_SHARED);
             service.create(nameB, ManagedDatabase.Engine.MONGO, MONGO_IMAGE, "userb",
-                passwordB, dbB, false, HostService.LOCAL_HOST_NAME, ResourceLimits.none(),
+                passwordB, dbB, false, HOST, ResourceLimits.none(),
                 DatabaseModel.PLACEMENT_SHARED);
             DatabaseService.Detail detailA = service.detail(nameA);
             DatabaseService.Detail detailB = service.detail(nameB);
@@ -158,11 +193,11 @@ class SharedDatabaseEngineLiveTest {
 
             // 2. There is exactly ONE engine container, and it is what serves BOTH -- the
             //    entire point of the change, asserted at the daemon rather than inferred.
-            Row engineRow = DatabaseEngines.sharedFor(HostModel.localHostId(), ManagedDatabase.Engine.MONGO,
+            Row engineRow = DatabaseEngines.sharedFor(hostId, ManagedDatabase.Engine.MONGO,
                 MONGO_IMAGE);
             assertThat(engineRow).as("step 2: the host has a mongo engine row").isNotNull();
             engineId = engineRow.get(DatabaseEngineModel.ID);
-            engineVolume = EngineHost.ofEngine(engineRow).dataVolume();
+            engineFolder = dataFolderOf(DatabaseInstances.ownedOn(EngineHost.ofEngine(engineRow)));
             String engine = EngineHandles.ofEngine(engineRow);
             assertThat(running(docker, engine))
                 .as("step 2: the engine container runs").isTrue();
@@ -256,20 +291,20 @@ class SharedDatabaseEngineLiveTest {
                 .as("step 8: and the refusal touched no container").isTrue();
 
             // 9. With its last database gone the engine is an explicit operator decision:
-            //    container, volume and row all go, verified at the daemon.
+            //    container, data folder and row all go, verified on the host.
             service.destroy(nameB, true);
             DatabaseEngines.destroy(engineId, true);
             assertThat(Models.get(DatabaseEngineModel.class).findById(used))
                 .as("step 9: the engine row is gone").isNull();
             assertThat(exists(docker, engine))
                 .as("step 9: and so is its container").isFalse();
-            assertThat(volumeExists(docker, engineVolume))
-                .as("step 9: the data volume followed the explicit removeData").isFalse();
+            assertThat(folderExists(engineFolder))
+                .as("step 9: the data folder followed the explicit removeData").isFalse();
             engineId = null;
-            engineVolume = null;
+            engineFolder = null;
         } finally {
             cleanUpDatabases(service, nameA, nameB);
-            cleanUpEngine(docker, engineId, engineVolume);
+            cleanUpEngine(docker, engineId, engineFolder);
         }
     }
 
@@ -278,7 +313,7 @@ class SharedDatabaseEngineLiveTest {
     /**
      * A DEDICATED database with a live workload attached MOVES onto the host's shared
      * engine: the data crosses verified, the workload is redeployed onto the new address,
-     * the old container goes and its data volume stays as the rollback.
+     * the old container goes and its data folder stays as the rollback.
      */
     @Test
     void aDedicatedDatabaseMovesOntoTheSharedEngineAndItsWorkloadFollows() throws Exception {
@@ -294,7 +329,6 @@ class SharedDatabaseEngineLiveTest {
     }
 
     private static void moveJourney(DockerClient docker) throws IOException {
-        HostFixtures.admitLocal();
         DatabaseService service = new DatabaseService(datasource);
         String name = "movemg" + System.nanoTime();
         String database = "moved";
@@ -303,22 +337,22 @@ class SharedDatabaseEngineLiveTest {
         String squatterName = "squat" + System.nanoTime();
         Integer instanceId = null;
         Integer engineId = null;
-        String engineVolume = null;
-        String dedicatedVolume = null;
+        String engineFolder = null;
+        String dedicatedFolder = null;
         try {
-            // 1. A DEDICATED, volume-backed mongo with a workload attached and running.
+            // 1. A DEDICATED, folder-backed mongo with a workload attached and running.
             service.create(name, ManagedDatabase.Engine.MONGO, MONGO_IMAGE, user, password,
-                database, false, HostService.LOCAL_HOST_NAME, ResourceLimits.none(),
+                database, false, HOST, ResourceLimits.none(),
                 DatabaseModel.PLACEMENT_DEDICATED);
             Row record = Models.get(DatabaseModel.class).findByName(name);
             int databaseId = record.get(DatabaseModel.ID);
-            dedicatedVolume = DatabaseInstances.dataVolumeOf(name);
+            dedicatedFolder = dataFolderOf(DatabaseInstances.owned(databaseId));
             String dedicatedHandle = EngineHandles.of(name);
             assertThat(service.detail(name).placement())
                 .as("step 1: it really starts dedicated")
                 .isEqualTo(DatabaseModel.PLACEMENT_DEDICATED);
-            assertThat(volumeExists(docker, dedicatedVolume))
-                .as("step 1: on a named data volume of its own").isTrue();
+            assertThat(folderExists(dedicatedFolder))
+                .as("step 1: on a data folder of its own").isTrue();
 
             instanceId = workload("move-workload");
             attach(instanceId, databaseId, "DB");
@@ -333,8 +367,11 @@ class SharedDatabaseEngineLiveTest {
             //     very user name the dedicated record carries. The move must not
             //     re-credential it; the dedicated record's user is renamed instead.
             service.create(squatterName, ManagedDatabase.Engine.MONGO, MONGO_IMAGE, user,
-                "squatpw1234-shared", "squat", false, HostService.LOCAL_HOST_NAME, ResourceLimits.none(),
+                "squatpw1234-shared", "squat", false, HOST, ResourceLimits.none(),
                 DatabaseModel.PLACEMENT_SHARED);
+            Row sharedEngine = DatabaseEngines.sharedFor(hostId, ManagedDatabase.Engine.MONGO, MONGO_IMAGE);
+            engineId = sharedEngine.get(DatabaseEngineModel.ID);
+            engineFolder = dataFolderOf(DatabaseInstances.ownedOn(EngineHost.ofEngine(sharedEngine)));
 
             // 2. Three documents through the dedicated container, as its own root user.
             mongo(docker, dedicatedHandle, user, password, "admin", "admin",
@@ -355,19 +392,19 @@ class SharedDatabaseEngineLiveTest {
             Integer capBefore = Zenit.SETTINGS_VALUES.getValue(
                 HohenheimSettings.Database.MAX_DUMP_MB);
             try {
-                // 1 MiB: the archive of three tiny documents clears it, so one 1.5 MB
-                // document pushes the dump over the cap; it is dropped again below.
+                // 1 MiB: the archive of three tiny documents clears it, so one document of 3 MB of random text pushes
+                // the dump over the cap; it is dropped again below. Random: the move's dump is sealed, so deflated,
+                // and a repeated character would shrink under the cap.
                 Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.MAX_DUMP_MB, 1);
                 mongo(docker, dedicatedHandle, user, password, "admin", "admin",
-                    "db.getSiblingDB('" + database + "').filler.insertOne("
-                        + "{pad: 'x'.repeat(1500000)});");
+                    "var pad = ''; while (pad.length < 3000000) { pad += Math.random().toString(36).slice(2); }"
+                        + " db.getSiblingDB('" + database + "').filler.insertOne({pad: pad});");
                 assertThatThrownBy(() -> service.moveToSharedEngine(name))
-                    .as("step 2b: a dump over the cap refuses the move by name, sized BEFORE"
-                        + " any transfer and naming the number to set")
+                    .as("step 2b: a dump over the cap refuses the move by name while it is written, before anything"
+                        + " reaches the shared engine (a sealed dump has no size before it is written)")
                     .isInstanceOf(IOException.class)
                     .hasMessageContaining("max_dump_mb")
-                    .hasMessageContaining("at least")
-                    .hasMessageContaining("nothing was transferred");
+                    .hasMessageContaining("the partial file was deleted");
                 DatabaseService.Detail refused = service.detail(name);
                 assertThat(refused.status()).as("step 2b: the record is active again")
                     .isEqualTo("active");
@@ -388,8 +425,7 @@ class SharedDatabaseEngineLiveTest {
             // 2d. A logical database of the same name already HOLDING data on the shared engine (what a destroy that
             //     kept the data leaves under a name no record describes) refuses the move by name: the dump carries
             //     --clean, so loading it there would replace those contents. They stay as they were.
-            Row sharedEngine = DatabaseEngines.sharedFor(HostModel.localHostId(), ManagedDatabase.Engine.MONGO,
-                MONGO_IMAGE);
+            // The shared engine the squatter made in step 1b.
             String sharedHandle = EngineHandles.ofEngine(sharedEngine);
             mongoRoot(sharedEngine, docker, sharedHandle,
                 "db.getSiblingDB('" + database + "').leftover.insertOne({kept: 1});");
@@ -410,19 +446,21 @@ class SharedDatabaseEngineLiveTest {
             //     because the engine is booked against the memory the dedicated container
             //     is about to give back -- a full host must never refuse the very move
             //     that frees it (the robbedoes trap of 2026-09-02).
-            long booked = InstanceCapacity.bookedMbOn(HostModel.localHostId());
+            //     The anchor is the host's own reading, measured on it by the preflight: it CAN take the engine.
+            long booked = InstanceCapacity.bookedMbOn(hostId);
             long engineMb = ManagedDatabase.Engine.MONGO.sharedFootprintMb();
-            HostFixtures.makeLocalPlaceable(booked + engineMb - 1 + Zenit.SETTINGS_VALUES
+            assertThat(bookableOnHost())
+                .as("step 2c anchor: the host's measured memory takes the engine beside the dedicated container")
+                .isGreaterThanOrEqualTo(booked + engineMb);
+            HostFixtures.measure(HOST, booked + engineMb - 1 + Zenit.SETTINGS_VALUES
                 .getValue(HohenheimSettings.Capacity.HOST_MEMORY_RESERVE_MB));
-            assertThat(InstanceCapacity.bookableMbOn(HostModel.localHostId(),
-                    InstanceCapacity.budgetMbOf(Models.get(HostModel.class)
-                        .findById(HostModel.localHostId()))))
+            assertThat(bookableOnHost())
                 .as("step 2c: the host cannot take the engine beside the dedicated container")
                 .isLessThan(booked + engineMb);
 
             // 3. THE MOVE, synchronously.
             service.moveToSharedEngine(name);
-            HostFixtures.makeLocalPlaceable(16384);
+            HostPreflight.runAndStore(HOST);
             DatabaseService.Detail moved = service.detail(name);
             assertThat(moved.placement()).as("step 3: the record is shared now")
                 .isEqualTo(DatabaseModel.PLACEMENT_SHARED);
@@ -439,10 +477,10 @@ class SharedDatabaseEngineLiveTest {
                 .isEqualTo(database)
                 .isNotEqualTo(user);
 
-            Row engineRow = DatabaseEngines.sharedFor(HostModel.localHostId(), ManagedDatabase.Engine.MONGO,
+            Row engineRow = DatabaseEngines.sharedFor(hostId, ManagedDatabase.Engine.MONGO,
                 MONGO_IMAGE);
             engineId = engineRow.get(DatabaseEngineModel.ID);
-            engineVolume = EngineHost.ofEngine(engineRow).dataVolume();
+            engineFolder = dataFolderOf(DatabaseInstances.ownedOn(EngineHost.ofEngine(engineRow)));
             String engine = EngineHandles.ofEngine(engineRow);
 
             // 4. The DATA crossed: the engine holds all three documents, readable both by
@@ -474,14 +512,14 @@ class SharedDatabaseEngineLiveTest {
                 .contains("@" + engine + ":27017/" + database);
 
             // 6. The OLD runtime is gone -- instance row and container -- while its data
-            //    VOLUME deliberately survives as the operator's rollback.
+            //    FOLDER deliberately survives as the operator's rollback.
             Row stillThere = Models.get(DatabaseModel.class).findByName(name);
             assertThat(DatabaseInstances.ownedBy(EngineHost.dedicated(stillThere)))
                 .as("step 6: the old dedicated instance row is gone").isNull();
             assertThat(exists(docker, dedicatedHandle))
                 .as("step 6: and so is its container").isFalse();
-            assertThat(volumeExists(docker, dedicatedVolume))
-                .as("step 6: while the old data volume is KEPT as the rollback").isTrue();
+            assertThat(folderExists(dedicatedFolder))
+                .as("step 6: while the old data folder is KEPT as the rollback").isTrue();
 
             // 7. The DUMP is kept too, where the nightly prune never looks.
             Path moves = backupRoot.resolve("moves").resolve(name);
@@ -491,7 +529,7 @@ class SharedDatabaseEngineLiveTest {
                 List<Path> files = entries.toList();
                 assertThat(files).as("step 7: with the dump in it").isNotEmpty();
                 assertThat(files.get(0).getFileName().toString())
-                    .as("step 7: named as a mongo archive").endsWith(".archive");
+                    .as("step 7: named as a sealed mongo archive").endsWith(".archive.hdb");
             }
 
             // 8. NEGATIVE CONTROL: moving again is refused by name -- there is no second
@@ -502,7 +540,7 @@ class SharedDatabaseEngineLiveTest {
                 .hasMessageContaining("database_already_shared");
         } finally {
             // Step 2c shrinks the host reading; a failed move must not leave it shrunk.
-            HostFixtures.makeLocalPlaceable(16384);
+            HostPreflight.runAndStore(HOST);
             if (instanceId != null) {
                 try {
                     new InstanceService().destroy(instanceId);
@@ -511,9 +549,12 @@ class SharedDatabaseEngineLiveTest {
                 }
             }
             cleanUpDatabases(service, name, squatterName);
-            cleanUpEngine(docker, engineId, engineVolume);
-            if (dedicatedVolume != null) {
-                removeVolume(docker, dedicatedVolume);
+            cleanUpEngine(docker, engineId, engineFolder);
+            // The old dedicated engine waits in the trash with its folder; its permanent delete removes both, now its
+            // owner, the database record, is gone for good.
+            HostFixtures.purgeTrash(hostId);
+            if (dedicatedFolder != null && folderExists(dedicatedFolder)) {
+                leftovers.add(dedicatedFolder);
             }
         }
     }
@@ -539,7 +580,6 @@ class SharedDatabaseEngineLiveTest {
     }
 
     private static void sqlJourney(DockerClient docker) throws IOException {
-        HostFixtures.admitLocal();
         DatabaseService service = new DatabaseService(datasource);
         String mysqlName = "sharedmy" + System.nanoTime();
         String postgresName = "sharedpg" + System.nanoTime();
@@ -551,15 +591,15 @@ class SharedDatabaseEngineLiveTest {
         String password = "sqlpw1234-shared";
         Integer mysqlEngineId = null;
         Integer postgresEngineId = null;
-        String mysqlVolume = null;
-        String postgresVolume = null;
+        String mysqlFolder = null;
+        String postgresFolder = null;
         try {
             // 1. One shared database per SQL engine, created synchronously.
             service.create(mysqlName, ManagedDatabase.Engine.MYSQL, MYSQL_IMAGE, "myuser",
-                password, mysqlDatabase, false, HostService.LOCAL_HOST_NAME, ResourceLimits.none(),
+                password, mysqlDatabase, false, HOST, ResourceLimits.none(),
                 DatabaseModel.PLACEMENT_SHARED);
             service.create(postgresName, ManagedDatabase.Engine.POSTGRES, POSTGRES_IMAGE,
-                "pguser", password, postgresDatabase, false, HostService.LOCAL_HOST_NAME,
+                "pguser", password, postgresDatabase, false, HOST,
                 ResourceLimits.none(), DatabaseModel.PLACEMENT_SHARED);
             assertThat(service.detail(mysqlName).placement())
                 .as("step 1: the mysql record is shared")
@@ -572,7 +612,7 @@ class SharedDatabaseEngineLiveTest {
             //     create script would have re-credentialed the first record's user.
             assertThatThrownBy(() -> service.create(mysqlName + "b",
                     ManagedDatabase.Engine.MYSQL, MYSQL_IMAGE, "myuser", "otherpw1234-shared",
-                    "mysharedb", false, HostService.LOCAL_HOST_NAME, ResourceLimits.none(),
+                    "mysharedb", false, HOST, ResourceLimits.none(),
                     DatabaseModel.PLACEMENT_SHARED))
                 .as("step 1b: the same logical user on one engine is refused")
                 .isInstanceOf(Violations.class)
@@ -580,14 +620,14 @@ class SharedDatabaseEngineLiveTest {
             assertThat(Models.get(DatabaseModel.class).findByName(mysqlName + "b"))
                 .as("step 1b: and no record was written").isNull();
 
-            Row mysqlEngine = DatabaseEngines.sharedFor(HostModel.localHostId(), ManagedDatabase.Engine.MYSQL,
+            Row mysqlEngine = DatabaseEngines.sharedFor(hostId, ManagedDatabase.Engine.MYSQL,
                 MYSQL_IMAGE);
-            Row postgresEngine = DatabaseEngines.sharedFor(HostModel.localHostId(), ManagedDatabase.Engine.POSTGRES,
+            Row postgresEngine = DatabaseEngines.sharedFor(hostId, ManagedDatabase.Engine.POSTGRES,
                 POSTGRES_IMAGE);
             mysqlEngineId = mysqlEngine.get(DatabaseEngineModel.ID);
             postgresEngineId = postgresEngine.get(DatabaseEngineModel.ID);
-            mysqlVolume = EngineHost.ofEngine(mysqlEngine).dataVolume();
-            postgresVolume = EngineHost.ofEngine(postgresEngine).dataVolume();
+            mysqlFolder = dataFolderOf(DatabaseInstances.ownedOn(EngineHost.ofEngine(mysqlEngine)));
+            postgresFolder = dataFolderOf(DatabaseInstances.ownedOn(EngineHost.ofEngine(postgresEngine)));
             String myHandle = EngineHandles.ofEngine(mysqlEngine);
             String pgHandle = EngineHandles.ofEngine(postgresEngine);
 
@@ -615,17 +655,22 @@ class SharedDatabaseEngineLiveTest {
                 List.of("PGPASSWORD=" + password));
             assertThat(pgRead.stdout()).as("step 2: and reads back").contains("42");
 
-            // 3. The fingerprint is per TABLE on both, which is what the move compares.
+            // 3. The fingerprint is what the move compares: postgres's names each table, mysql's is the digest of the
+            //    database's rows, which never names a tenant's table; a row more changes it.
+            String myBefore = fingerprint(docker, myHandle, mysqlEngine, mysqlDatabase);
+            assertThat(docker.exec(myHandle, List.of("mysql", "-u", "myuser", mysqlDatabase, "-e",
+                    "INSERT INTO probe VALUES (43);"), List.of("MYSQL_PWD=" + password)).exitCode())
+                .as("step 3: one row more").isZero();
             assertThat(fingerprint(docker, myHandle, mysqlEngine, mysqlDatabase))
-                .as("step 3: mysql's fingerprint names the table")
-                .contains("probe");
+                .as("step 3: mysql's fingerprint covers the table's rows")
+                .startsWith("hohenheim-fingerprint").isNotEqualTo(myBefore);
             assertThat(fingerprint(docker, pgHandle, postgresEngine, postgresDatabase))
                 .as("step 3: and so does postgres's").contains("probe");
 
             // 3b. TENANT ISOLATION. A second postgres record's role cannot even CONNECT to
             //     the first record's database: PUBLIC's connect is revoked on create.
             service.create(postgresOther, ManagedDatabase.Engine.POSTGRES, POSTGRES_IMAGE,
-                "pgother", password, "pgother", false, HostService.LOCAL_HOST_NAME, ResourceLimits.none(),
+                "pgother", password, "pgother", false, HOST, ResourceLimits.none(),
                 DatabaseModel.PLACEMENT_SHARED);
             DockerClient.ExecResult crossPg = docker.exec(pgHandle, List.of("psql",
                 "-U", "pgother", "-d", postgresDatabase, "-tA", "-c", "SELECT id FROM probe"),
@@ -639,10 +684,10 @@ class SharedDatabaseEngineLiveTest {
             // 3c. MySQL: "_" is a GRANT wildcard, so a grant on my_wild used to reach a
             //     database named myxwild on the same engine. The escaped grant does not.
             service.create(mysqlWild, ManagedDatabase.Engine.MYSQL, MYSQL_IMAGE, "wilduser",
-                password, "my_wild", false, HostService.LOCAL_HOST_NAME, ResourceLimits.none(),
+                password, "my_wild", false, HOST, ResourceLimits.none(),
                 DatabaseModel.PLACEMENT_SHARED);
             service.create(mysqlVictim, ManagedDatabase.Engine.MYSQL, MYSQL_IMAGE, "victimuser",
-                password, "myxwild", false, HostService.LOCAL_HOST_NAME, ResourceLimits.none(),
+                password, "myxwild", false, HOST, ResourceLimits.none(),
                 DatabaseModel.PLACEMENT_SHARED);
             DockerClient.ExecResult victimWrite = docker.exec(myHandle, List.of("mysql",
                 "-u", "victimuser", "myxwild", "-e",
@@ -662,15 +707,16 @@ class SharedDatabaseEngineLiveTest {
             assertThat(ownMy.exitCode())
                 .as("step 3c: while its own database still works: %s", ownMy.stderr()).isZero();
 
-            // 3d. The fingerprint survives a table name the shell would have split (and
-            //     that used to be pasted into a root shell verbatim).
-            DockerClient.ExecResult oddTable = docker.exec(myHandle, List.of("mysql",
-                "-u", "myuser", mysqlDatabase, "-e", "CREATE TABLE `odd name` (id INT);"),
+            // 3d. The fingerprint survives a table name the shell would have split (and that used to be pasted into a
+            //     root shell verbatim): it still succeeds, and the odd table's row is in it.
+            String beforeOdd = fingerprint(docker, myHandle, mysqlEngine, mysqlDatabase);
+            DockerClient.ExecResult oddTable = docker.exec(myHandle, List.of("mysql", "-u", "myuser", mysqlDatabase,
+                "-e", "CREATE TABLE `odd name` (id INT); INSERT INTO `odd name` VALUES (1);"),
                 List.of("MYSQL_PWD=" + password));
             assertThat(oddTable.exitCode())
                 .as("step 3d: a table with a space in its name: %s", oddTable.stderr()).isZero();
             assertThat(fingerprint(docker, myHandle, mysqlEngine, mysqlDatabase))
-                .as("step 3d: is fingerprinted like any other").contains("odd name");
+                .as("step 3d: is fingerprinted like any other").isNotEqualTo(beforeOdd);
 
             // 3e. The boot-and-hourly repair runs clean over both engines.
             assertThat(DatabaseEngines.reconcileIsolation(postgresEngineId))
@@ -749,18 +795,18 @@ class SharedDatabaseEngineLiveTest {
                 .as("step 5: the mysql engine container is gone").isFalse();
             assertThat(exists(docker, pgHandle))
                 .as("step 5: the postgres engine container is gone").isFalse();
-            assertThat(volumeExists(docker, mysqlVolume))
-                .as("step 5: with its volume").isFalse();
-            assertThat(volumeExists(docker, postgresVolume))
+            assertThat(folderExists(mysqlFolder))
+                .as("step 5: with its data folder").isFalse();
+            assertThat(folderExists(postgresFolder))
                 .as("step 5: and postgres's").isFalse();
             mysqlEngineId = null;
             postgresEngineId = null;
-            mysqlVolume = null;
-            postgresVolume = null;
+            mysqlFolder = null;
+            postgresFolder = null;
         } finally {
             cleanUpDatabases(service, mysqlName, postgresName, postgresOther, mysqlWild, mysqlVictim);
-            cleanUpEngine(docker, mysqlEngineId, mysqlVolume);
-            cleanUpEngine(docker, postgresEngineId, postgresVolume);
+            cleanUpEngine(docker, mysqlEngineId, mysqlFolder);
+            cleanUpEngine(docker, postgresEngineId, postgresFolder);
         }
     }
 
@@ -768,18 +814,30 @@ class SharedDatabaseEngineLiveTest {
 
     /**
      * AIDEV-NOTE: every engine of these journeys keeps its data in a Hohenheim folder (a4accd336), which the product
-     * makes only on a quota-capable volume root; before this gate a machine without one failed every journey on the
-     * product's own host_no_volume_quota refusal (darkshire, 2026-12-07) instead of naming the need.
+     * makes only on a quota-capable volume root; on darkshire every journey failed on the product's own
+     * host_no_volume_quota refusal (2026-12-07), so the class runs on the live host's btrfs (see the class note).
      */
     private static DockerClient requireDaemon(String image) {
-        LiveLane.require(LiveLane.Need.DOCKER_SOCKET, Files.exists(SOCKET),
-            "Docker socket not present");
-        DockerClient docker = new DockerClient();
         LiveLane.requireImage(docker, image);
-        LiveLane.require(LiveLane.Need.NETNS, netns != null,
-            "no private netns: the instance tier refuses to deploy unprotected");
-        LiveLane.requireLocalVolumeRoot();
         return docker;
+    }
+
+    /** @return the host folder a database engine instance keeps its data in, read while the instance exists */
+    private static String dataFolderOf(Row engineInstance) {
+        assertThat(engineInstance).as("the engine instance exists").isNotNull();
+        return InstanceVolumes.hostPathOrPlacement(engineInstance.get(InstanceModel.ID),
+            DatabaseContainerKind.DATA_FOLDER);
+    }
+
+    /** @return whether the folder is on the live host */
+    private static boolean folderExists(String folder) {
+        return remote.shell().run("test -d " + HostShell.quote(folder)).ok();
+    }
+
+    /** @return what the host's measured reading leaves bookable for its workloads */
+    private static long bookableOnHost() {
+        return InstanceCapacity.bookableMbOn(hostId,
+            InstanceCapacity.budgetMbOf(Models.get(HostModel.class).findById(hostId)));
     }
 
     /**
@@ -861,15 +919,6 @@ class SharedDatabaseEngineLiveTest {
         }
     }
 
-    private static boolean volumeExists(DockerClient docker, String volume) {
-        try {
-            docker.inspectVolume(volume);
-            return true;
-        } catch (IOException absent) {
-            return false;
-        }
-    }
-
     private static int workload(String name) {
         Map<String, Object> settings = new LinkedHashMap<>();
         // The pinned reference carries its own tag, so no separate tag setting.
@@ -879,7 +928,7 @@ class SharedDatabaseEngineLiveTest {
         Row row = Models.get(InstanceModel.class).createEmptyRow();
         row.set(InstanceModel.NAME, name);
         row.set(InstanceModel.KIND, "hohenheim:docker_container");
-        row.set(InstanceModel.HOST_ID, HostModel.localHostId());
+        row.set(InstanceModel.HOST_ID, hostId);
         row.set(InstanceModel.SETTINGS, settings);
         Models.get(InstanceModel.class).save(row);
         return row.get(InstanceModel.ID);
@@ -929,7 +978,7 @@ class SharedDatabaseEngineLiveTest {
      * Take the engine down, and RECORD what could not be reclaimed for
      * {@link #tearDown} to answer for.
      */
-    private static void cleanUpEngine(DockerClient docker, Integer engineId, String volume) {
+    private static void cleanUpEngine(DockerClient docker, Integer engineId, String folder) {
         if (engineId != null) {
             String handle = null;
             try {
@@ -958,17 +1007,8 @@ class SharedDatabaseEngineLiveTest {
                 }
             }
         }
-        if (volume != null && volumeExists(docker, volume)) {
-            leftovers.add(volume);
-            removeVolume(docker, volume);
-        }
-    }
-
-    private static void removeVolume(DockerClient docker, String volume) {
-        try {
-            docker.removeVolume(volume, true);
-        } catch (IOException ignored) {
-            // best effort
+        if (folder != null && folderExists(folder)) {
+            leftovers.add(folder);
         }
     }
 }
