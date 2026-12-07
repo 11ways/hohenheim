@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.BuildOperationModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -8,6 +9,7 @@ import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.hohenheim.server.build.BuildQuota;
 import be.elevenways.hohenheim.server.build.BuildRequest;
 import be.elevenways.hohenheim.server.build.SandboxedBuilds;
+import be.elevenways.hohenheim.server.cms.HohenheimSettingsSections;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.host.HostShell;
@@ -15,6 +17,7 @@ import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
@@ -187,9 +190,11 @@ public final class RuntimeImages {
      * check before anything starts.
      *
      * AIDEV-NOTE: a build given less than it needs is killed for memory minutes in (node-24-chrome under the default
-     * 2048 MiB, live 2026-12-04); a host that cannot give the figure refuses it here, in words naming it.
+     * 2048 MiB, live 2026-12-04); a host that cannot give the figure refuses it here, in words naming the figure and
+     * what the host can give. The build memory setting with the tool that sets it is named as the way out only when
+     * lowering it can make the build fit: the image's declared need is the floor no setting goes under.
      *
-     * @throws Violations {@code runtime_image_build_failed} with the host's capacity refusal as its reason
+     * @throws Violations {@code runtime_image_build_failed} with the memory the build needs as its reason
      */
     public static @NonNull BuildQuota buildQuota(@NonNull Row image, @NonNull String serverName) {
 
@@ -201,13 +206,21 @@ public final class RuntimeImages {
         }
 
         Row server = Models.get(HostModel.class).findByName(serverName);
-        Microcopy refused = server == null ? null
-            : InstanceCapacity.roomRefusal(server.get(HostModel.ID), quota.memoryMb());
+        Long free = server == null ? null : InstanceCapacity.freeMbShortOf(server.get(HostModel.ID), quota.memoryMb());
 
-        if (refused != null) {
+        if (free != null) {
+            // Lowering the setting never takes the figure under the declared need: name it only where that fits.
+            boolean settingHelps = declared == null || declared <= free;
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("runtime_image_build_failed")
                 .withArg("name", String.valueOf((Object) image.get(RuntimeImageModel.NAME)))
-                .withArg("reason", refused));
+                .withArg("reason", HohenheimMicrocopy.VIOLATIONS.of(settingHelps
+                        ? "runtime_image_build_memory_setting" : "runtime_image_build_memory_declared")
+                    .withArg("needed", ByteUnit.MEGABYTE.bytes(quota.memoryMb()))
+                    .withArg("declared", ByteUnit.MEGABYTE.bytes(declared == null ? 0 : declared))
+                    .withArg("server", HostModel.labelOf(server))
+                    .withArg("free", ByteUnit.MEGABYTE.bytes(free))
+                    .withArg("tool", HohenheimSettingsSections.offering(HohenheimSettings.Builds.GROUP).writeTool())
+                    .withArg("argument", HohenheimSettings.Builds.MEMORY_LIMIT_MB.getInputName())));
         }
 
         return quota;

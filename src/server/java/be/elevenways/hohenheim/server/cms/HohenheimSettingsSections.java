@@ -112,6 +112,35 @@ public enum HohenheimSettingsSections {
         };
     }
 
+    /** @return the assistant's tool that writes the section's settings */
+    public @NonNull String writeTool() {
+        return writeNamed(this.toolWord());
+    }
+
+    /**
+     * @return the id of the operation that writes the section's settings, named by its key (stored); its tool answers
+     *     under it as a former name where {@link #writeTool} differs
+     */
+    public @NonNull String writeOperation() {
+        return writeNamed(this.key);
+    }
+
+    /** @return the settings write named by that word: {@code settings_<word>_set} */
+    private static @NonNull String writeNamed(@NonNull String word) {
+        return "settings_" + word + "_set";
+    }
+
+    /**
+     * @return the section offering the group
+     * @throws IllegalArgumentException for a group no section offers, which SettingsPage refuses at boot already
+     */
+    public static @NonNull HohenheimSettingsSections offering(@NonNull SettingGroup group) {
+        for (HohenheimSettingsSections section : values()) {
+            if (section.groups.contains(group)) return section;
+        }
+        throw new IllegalArgumentException("No settings section offers group " + group.getPath());
+    }
+
     /** @return the section as the settings operations read and write it, over the mount the page shows */
     public SettingsOperations.@NonNull Section section() {
         return new SettingsOperations.Section(key, label, this::mount, SettingsPage.DEFAULT_SLUG);

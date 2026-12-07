@@ -54,8 +54,8 @@ final class HohenheimSettingsTools {
             if (!section.settingsDeclaredHere()) continue;
             // The operation keeps the id the key names (stored); the tool follows the board's word, its key's name
             // answering as a former one where they differ.
-            String id = "settings_" + section.key() + "_set";
-            String name = "settings_" + section.toolWord() + "_set";
+            String id = section.writeOperation();
+            String name = section.writeTool();
             SettingsOperations.Write write = SettingsOperations.write(declared(id, "settings_set", section.label()),
                 section.section());
             if (write == null) continue;

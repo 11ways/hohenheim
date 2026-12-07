@@ -372,8 +372,18 @@ public final class InstanceCapacity {
      * never refused here, exactly as {@link #reserve} books it against nothing.
      */
     public static @Nullable Microcopy roomRefusal(int serverId, long amountMb) {
+        Long free = freeMbShortOf(serverId, amountMb);
+        return free == null ? null : capacityReached(serverId, amountMb, free);
+    }
+
+    /**
+     * {@link #roomRefusal}'s question, answered with a figure for a refusal worded by its caller.
+     *
+     * @return what this host can still book now, never below 0, when {@code amountMb} would not fit; null when it would
+     */
+    public static @Nullable Long freeMbShortOf(int serverId, long amountMb) {
         long free = freeMbOn(serverId);
-        return fits(amountMb, free) ? null : capacityReached(serverId, amountMb, free);
+        return fits(amountMb, free) ? null : Math.max(0, free);
     }
 
     /**

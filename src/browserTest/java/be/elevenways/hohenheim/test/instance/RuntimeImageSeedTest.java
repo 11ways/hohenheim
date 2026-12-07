@@ -4,13 +4,12 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.hohenheim.server.instance.RuntimeImageSeeder;
 import be.elevenways.hohenheim.server.instance.RuntimeImages;
-import be.elevenways.protoblast.common.i18n.Microcopy;
-import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Datasources;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -218,6 +217,7 @@ class RuntimeImageSeedTest {
         try {
             hosts.add(HostFixtures.admittedDockerHost("build-memory-roomy", 65536));
             hosts.add(HostFixtures.admittedDockerHost("build-memory-small", 1024));
+            hosts.add(HostFixtures.admittedDockerHost("build-memory-middle", 5888));
 
             // 1. Under the default setting, node-24-chrome builds with the 4096 MiB it declares; node-22, which
             //    declares none, with the setting's.
@@ -231,16 +231,34 @@ class RuntimeImageSeedTest {
             assertThat(RuntimeImages.buildQuota(chrome, "build-memory-roomy").memoryMb())
                 .as("step 2: node-24-chrome under 6144").isEqualTo(6144);
 
-            // 3. A host whose capacity cannot give the declared need refuses before the build, naming the figure.
-            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Builds.MEMORY_LIMIT_MB, 2048);
-            Throwable refused = catchThrowable(() -> RuntimeImages.buildQuota(chrome, "build-memory-small"));
-            assertThat(refused).as("step 3: refused").isInstanceOf(Violations.class);
-            Microcopy words = ((Violations) refused).all().get(0).message();
-            Microcopy reason = (Microcopy) words.args().get("reason");
-            assertThat(List.of(words.key(), reason.key(), reason.args().get("needed")))
-                .as("step 3: the build's refusal, the host's capacity naming the 4096 MiB it needs")
-                .containsExactly("runtime_image_build_failed", "host_capacity_reached",
-                    ByteUnit.MEGABYTE.bytes(4096));
+            // 3. A host whose capacity cannot give the figure refuses before the build, naming the figure it needs and
+            //    the figure the host can give. The build memory setting and the tool that sets it are named as the way
+            //    out only when lowering it can make the build fit: the image's declared need is the floor.
+            record Refused(int setting, Row image, String host, List<String> said, String never) {
+            }
+            String lower = "Lower it with settings_apps_set memory_limit_mb";
+            for (Refused row : List.of(
+                    // The declared need set the figure, over what the host gives.
+                    new Refused(2048, chrome, "build-memory-small", List.of("node-24-chrome", "builds with 4 GB",
+                        "at least 4 GB", "256 MB", "build-memory-small", "does not help"), lower),
+                    // The setting set the figure, but its floor, the declared need, is over what the host gives too.
+                    new Refused(6144, chrome, "build-memory-small", List.of("builds with 6 GB", "at least 4 GB",
+                        "256 MB", "settings_apps_set memory_limit_mb", "does not help"), lower),
+                    // The setting set the figure and the declared need fits what the host gives: lowering helps.
+                    new Refused(6144, chrome, "build-memory-middle", List.of("builds with 6 GB", "build-memory-middle",
+                        lower), "does not help"),
+                    // Nothing declared: the setting alone set the figure.
+                    new Refused(6144, node, "build-memory-small", List.of("node-22", "builds with 6 GB", "256 MB",
+                        lower), "does not help"))) {
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Builds.MEMORY_LIMIT_MB, row.setting());
+                Throwable refused = catchThrowable(() -> RuntimeImages.buildQuota(row.image(), row.host()));
+                String step = "step 3: " + row.image().get(RuntimeImageModel.NAME) + " under " + row.setting()
+                    + " on " + row.host();
+                assertThat(refused).as(step + ": refused").isInstanceOf(Violations.class);
+                String said = TenantConduits.operator().text(((Violations) refused).all().get(0).message());
+                assertThat(said).as(step + ": THE ASSERTION, in words\n" + said)
+                    .contains(row.said()).doesNotContain(row.never());
+            }
         } finally {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Builds.MEMORY_LIMIT_MB, saved);
             for (Integer id : hosts) {
