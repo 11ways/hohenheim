@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
+import be.elevenways.hohenheim.server.docker.ProcessDockerTransport;
 import be.elevenways.hohenheim.server.host.HostAdmission;
 import be.elevenways.hohenheim.server.host.HostKeys;
 import be.elevenways.hohenheim.server.host.HostPreflight;
@@ -18,6 +19,7 @@ import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.server.process.ProcessOutcome;
 import be.elevenways.protoblast.server.process.Subprocess;
 import org.junit.jupiter.api.AfterAll;
@@ -25,6 +27,10 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.net.StandardProtocolFamily;
+import java.net.UnixDomainSocketAddress;
+import java.nio.channels.ServerSocketChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -32,6 +38,8 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.Tag;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -169,10 +177,40 @@ class LiveRemoteHostTest {
                 assertThat((String) seen.get(HostModel.LAST_ERROR_KIND))
                     .as("step 5: with no stale error kind left behind").isNull();
 
+                // 5b. Every Docker call shares the host's one ssh connection (SshMasters): the master the first call
+                //     made answers the calls after it, the same process throughout, and its calls are measured against
+                //     a connection of their own each. A socket whose master is gone (one left by a master that died)
+                //     is replaced by the next call's new master, which answers again.
+                String remoteId = daemonId(servers.clientFor(HOST));
+                List<String> master = masterCommand(model.findByName(HOST));
+                long fresh = callsPerSecond(new DockerClient(new ProcessDockerTransport(
+                    HostKeys.sshArgv(model.findByName(HOST), ProcessDockerTransport.DIAL_STDIO))));
+                long shared = callsPerSecond(servers.clientFor(HOST));
+                String before = masterPid(master);
+                long sharedAgain = callsPerSecond(servers.clientFor(HOST));
+                System.out.println("=== step 5b: Docker calls per second (x100): own connection " + fresh
+                    + ", shared " + shared + ", shared again " + sharedAgain);
+                assertThat(List.of(before.isEmpty(), masterPid(master)))
+                    .as("step 5b: THE ASSERTION, one master answered every shared call")
+                    .containsExactly(false, before);
+                Path socket = Path.of(master.stream().filter(option -> option.startsWith("ControlPath="))
+                    .findFirst().orElseThrow().substring("ControlPath=".length()));
+                assertThat(ssh(master, "exit").succeeded()).as("step 5b: the master asked to end").isTrue();
+                leaveDeadSocket(socket);
+                assertThat(List.of(Files.exists(socket), masterPid(master).isEmpty()))
+                    .as("step 5b: a socket no master listens on").containsExactly(true, true);
+                assertThat(daemonId(servers.clientFor(HOST)))
+                    .as("step 5b: THE ASSERTION, the call after it reaches the remote daemon")
+                    .isEqualTo(remoteId).doesNotStartWith("unreadable");
+                assertThat(masterPid(master)).as("step 5b: THE ASSERTION, a new master took its place")
+                    .isNotEmpty().isNotEqualTo(before);
+
                 // 6. The pin now names a DIFFERENT real ed25519 key. The connection must
                 //    fail CLOSED, and the failure must classify as host_key_changed --
                 //    NOT as timeout, which is what a classifier reading the ssh argv's
-                //    own ConnectTimeout=10 used to answer for every remote failure.
+                //    own ConnectTimeout=10 used to answer for every remote failure. The save
+                //    that changes the pin ends the master step 5b left (SshMasters), and a call
+                //    with another pin names another master, which cannot connect.
                 String realPin = seen.get(HostModel.HOST_KEY);
                 String foreignPin = foreignHostKeyLine();
                 assertThat(foreignPin).as("step 6: the decoy really is a different key")
@@ -238,6 +276,18 @@ class LiveRemoteHostTest {
                     .as("step 10: the re-pinned lane reaches the daemon again (%s)",
                         recovered.errorDetail())
                     .isTrue();
+
+                // 11. A rotated client key ends the shared connection the old key authenticated
+                //     in the save that rotates it: no master answers on the old socket any more,
+                //     so no new channel rides the old key.
+                List<String> oldMaster = masterCommand(model.findByName(HOST));
+                String oldPid = masterPid(oldMaster);
+                HostKeys.rotateIdentity(model.findByName(HOST));
+                Path oldSocket = Path.of(oldMaster.stream().filter(option -> option.startsWith("ControlPath="))
+                    .findFirst().orElseThrow().substring("ControlPath=".length()));
+                assertThat(List.of(oldPid.isEmpty(), masterPid(oldMaster), Files.exists(oldSocket)))
+                    .as("step 11: THE ASSERTION, step 10's master ran, and after the rotation none answers there")
+                    .containsExactly(false, "", false);
             } finally {
                 servers.remove(HOST);
             }
@@ -354,6 +404,47 @@ class LiveRemoteHostTest {
             }
         }
         return failed.toString();
+    }
+
+    /** Leaves a socket file no process listens on at {@code path}, as a master that died leaves its own. */
+    private static void leaveDeadSocket(Path path) {
+        try (ServerSocketChannel dead = ServerSocketChannel.open(StandardProtocolFamily.UNIX)) {
+            dead.bind(UnixDomainSocketAddress.of(path));
+        } catch (IOException unbound) {
+            throw new UncheckedIOException(unbound);
+        }
+    }
+
+    /** @return the shared lane's ssh argv for the host up to its destination, its remote command left out */
+    private static List<String> masterCommand(Row host) {
+        return HostKeys.sharedSshArgv(host, List.of());
+    }
+
+    /** @return what {@code ssh -O <command>} answered the master of {@code argv} */
+    private static ProcessOutcome ssh(List<String> argv, String command) {
+        List<String> asked = new ArrayList<>(argv);
+        asked.addAll(asked.indexOf("--"), List.of("-O", command));
+        try {
+            return Subprocess.of(asked).timeout(Duration.ofSeconds(20)).runChecked();
+        } catch (IOException notRun) {
+            throw new IllegalStateException("ssh -O " + command + " did not run", notRun);
+        }
+    }
+
+    /** @return the pid of the master of {@code argv}, empty when none listens on its socket */
+    private static String masterPid(List<String> argv) {
+        ProcessOutcome check = ssh(argv, "check");
+        Matcher pid = Pattern.compile("Master running \\(pid=(\\d+)\\)").matcher(check.stderr().text());
+        return check.succeeded() && pid.find() ? pid.group(1) : "";
+    }
+
+    /** @return the Docker calls one client answered per second, times 100, over 20 calls in a row */
+    private static long callsPerSecond(DockerClient client) {
+        Now.Stopwatch watch = Now.stopwatch();
+        for (int call = 0; call < 20; call++) {
+            daemonId(client);
+        }
+        return 20L * 100 * 1_000_000_000L / Math.max(1, watch.elapsedNanos());
     }
 
     /**

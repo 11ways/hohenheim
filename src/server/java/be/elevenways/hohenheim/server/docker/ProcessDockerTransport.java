@@ -30,8 +30,24 @@ public class ProcessDockerTransport implements DockerTransport, DockerStreamTran
 
     private final List<String> command;
 
+    /** The command a stream, or a call allowed past {@link DockerClient#DEFAULT_TIMEOUT_MS}, runs on its own. */
+    private final List<String> own;
+
     public ProcessDockerTransport(List<String> command) {
+        this(command, command);
+    }
+
+    /**
+     * AIDEV-NOTE: a stream holds its ssh session for its whole life, and so may a call allowed longer than an ordinary
+     * one (an image pull): both take {@code own}, a connection of their own, so a handful of them never fills the
+     * sessions a shared master may open for the short calls (HostKeys.sharedSshArgv, SshMasters).
+     *
+     * @param command the command of an ordinary call
+     * @param own     the command of a stream or a long call
+     */
+    public ProcessDockerTransport(List<String> command, List<String> own) {
         this.command = List.copyOf(command);
+        this.own = List.copyOf(own);
     }
 
     /**
@@ -53,7 +69,7 @@ public class ProcessDockerTransport implements DockerTransport, DockerStreamTran
     @Override
     public byte[] roundTrip(byte[] request, long timeoutMs, long maxResponseBytes) throws IOException {
         // stdout and stderr kept separate: stderr is the diagnostic HostProbe classifies.
-        RunningProcess process = start(Subprocess.of(command)
+        RunningProcess process = start(Subprocess.of(timeoutMs > DockerClient.DEFAULT_TIMEOUT_MS ? own : command)
             .timeout(Duration.ofMillis(timeoutMs))
             .stderrLimit(STDERR_TAIL_BYTES));
         boolean done = false;
@@ -100,7 +116,7 @@ public class ProcessDockerTransport implements DockerTransport, DockerStreamTran
     public DockerStreamConnection openStream(byte[] request, long connectTimeoutMs)
             throws IOException {
         ProcessStreamConnection connection = new ProcessStreamConnection(
-            start(Subprocess.of(command).stderrLimit(STDERR_TAIL_BYTES)));
+            start(Subprocess.of(own).stderrLimit(STDERR_TAIL_BYTES)));
         // Bound only the request write: ssh may take seconds to connect, but once the
         // stream is live its lifetime belongs to the consumer.
         Watchdog.Deadline watchdog = Watchdog.schedule(connection::close, connectTimeoutMs);

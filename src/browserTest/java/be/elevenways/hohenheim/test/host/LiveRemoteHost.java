@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.ProcessDockerTransport;
 import be.elevenways.hohenheim.server.host.HostKeys;
 import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.SshMasters;
 import be.elevenways.hohenheim.test.live.LiveLane;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -22,6 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
 
@@ -171,12 +173,22 @@ public final class LiveRemoteHost {
         return new DockerClient(this.dockerTransport());
     }
 
-    /** @return the transport {@link #docker} speaks over, for a test that steers what one exchange answers */
+    /**
+     * @return the transport {@link #docker} speaks over, its ordinary calls sharing one connection and its streams on
+     *         their own as the product's Docker lane does (HostService), for a test that steers what one exchange answers
+     */
     public @NonNull ProcessDockerTransport dockerTransport() throws IOException {
-        List<String> argv = HostKeys.pinnedArgv("hohenheim-livetest", scanVerifiedKeyLine(), this.target,
-            List.of("-o", "IdentitiesOnly=yes", "-i", this.identityPath.toString(), "-o", "ConnectTimeout=10"));
-        argv.addAll(ProcessDockerTransport.DIAL_STDIO);
-        return new ProcessDockerTransport(argv);
+        String keyLine = scanVerifiedKeyLine();
+        List<String> identity = List.of("-o", "IdentitiesOnly=yes", "-i", this.identityPath.toString(),
+            "-o", "ConnectTimeout=10");
+        List<String> shared = new ArrayList<>(identity);
+        shared.addAll(SshMasters.options(List.of("hohenheim-livetest", keyLine, this.target,
+            this.identityPrivateKey)));
+        List<String> calls = HostKeys.pinnedArgv("hohenheim-livetest", keyLine, this.target, shared);
+        calls.addAll(ProcessDockerTransport.DIAL_STDIO);
+        List<String> own = HostKeys.pinnedArgv("hohenheim-livetest", keyLine, this.target, identity);
+        own.addAll(ProcessDockerTransport.DIAL_STDIO);
+        return new ProcessDockerTransport(calls, own);
     }
 
     /** @return this machine's own host name, what a remote {@code uname -n} must differ from; empty when unknown */

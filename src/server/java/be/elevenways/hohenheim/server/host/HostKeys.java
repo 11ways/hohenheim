@@ -26,6 +26,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Objects;
 
 import static be.elevenways.hohenheim.RawValues.trimmed;
 
@@ -112,6 +113,22 @@ public final class HostKeys {
      */
     public static @NonNull List<String> sshArgv(@NonNull Row server,
                                                 @NonNull List<String> remoteCommand) {
+        return sshArgv(server, remoteCommand, false);
+    }
+
+    /**
+     * {@link #sshArgv} over the one connection every call with the host's pin, identity and target shares
+     * ({@link SshMasters}): the lane of calls made by the hundred, such as the Docker API's.
+     *
+     * @throws HostTrustException when the host is unpinned or has no client identity
+     */
+    public static @NonNull List<String> sharedSshArgv(@NonNull Row server,
+                                                      @NonNull List<String> remoteCommand) {
+        return sshArgv(server, remoteCommand, true);
+    }
+
+    private static @NonNull List<String> sshArgv(@NonNull Row server, @NonNull List<String> remoteCommand,
+                                                 boolean shared) {
         String name = String.valueOf((Object) server.get(HostModel.NAME));
         String pinned = server.get(HostTrustSlot.SSH.material());
         if (pinned == null || pinned.isBlank()) {
@@ -125,14 +142,38 @@ public final class HostKeys {
                     + " install the public half on the host");
         }
         Path identity = writeIdentity(server, privateKey);
-
-        List<String> argv = pinnedArgv(alias(server), pinned,
-            server.get(HostModel.SSH_TARGET), List.of(
-                "-o", "IdentitiesOnly=yes",
-                "-i", identity.toString(),
-                "-o", "ConnectTimeout=10"));
+        String target = server.get(HostModel.SSH_TARGET);
+        List<String> options = new ArrayList<>(List.of(
+            "-o", "IdentitiesOnly=yes",
+            "-i", identity.toString(),
+            "-o", "ConnectTimeout=10"));
+        if (shared) {
+            options.addAll(SshMasters.options(Objects.requireNonNull(sharedCredentials(server))));
+        }
+        List<String> argv = pinnedArgv(alias(server), pinned, target, options);
         argv.addAll(remoteCommand);
         return argv;
+    }
+
+    /**
+     * What decides which ssh master a call with this host's credentials shares ({@link SshMasters}): the alias, the
+     * normalised pin, the target and the client identity.
+     *
+     * @return the credentials, null for a host with no pin or no client identity, which reaches no master
+     */
+    static @Nullable List<String> sharedCredentials(@NonNull Row server) {
+        String pinned = server.get(HostTrustSlot.SSH.material());
+        String privateKey = server.get(HostTrustSlot.SSH.clientPrivate());
+        if (pinned == null || pinned.isBlank() || privateKey == null || privateKey.isBlank()) {
+            return null;
+        }
+        String pin;
+        try {
+            pin = keyLineOf(pinned);
+        } catch (IllegalArgumentException notAKey) {
+            pin = pinned.trim();
+        }
+        return List.of(alias(server), pin, String.valueOf((Object) server.get(HostModel.SSH_TARGET)), privateKey);
     }
 
     /**
@@ -332,9 +373,10 @@ public final class HostKeys {
     }
 
     /**
-     * Mint a FRESH client keypair for this host. The old key stops working the moment
-     * this returns, which is the point of rotation -- the operator installs the new
-     * public half on the remote's authorized_keys.
+     * Mint a FRESH client keypair for this host. From the moment this returns no new ssh
+     * channel uses the old key: the shared connection it authenticated is ended in the same
+     * save, its calls in flight with it ({@link SshMasters#install}); the operator installs the
+     * new public half on the remote's authorized_keys.
      */
     public static void rotateIdentity(@NonNull Row server) {
         ServerPrograms.requireOnController(ServerPrograms.SSH_KEYGEN,

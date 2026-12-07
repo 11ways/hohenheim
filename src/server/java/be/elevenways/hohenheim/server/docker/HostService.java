@@ -218,8 +218,11 @@ public class HostService extends DatasourceScoped {
         // to the local socket, which aimed a remote host's operations at this machine.
         return switch (HostMode.of(row)) {
             // Fails closed (HostKeys.HostTrustException) on an unpinned host or one with
-            // no client identity, rather than falling back to ambient ssh trust.
+            // no client identity, rather than falling back to ambient ssh trust. Every ordinary
+            // call shares the host's one ssh connection (SshMasters); a stream or a long call
+            // opens its own.
             case SSH -> new ProcessDockerTransport(
+                HostKeys.sharedSshArgv(row, ProcessDockerTransport.DIAL_STDIO),
                 HostKeys.sshArgv(row, ProcessDockerTransport.DIAL_STDIO));
             case LOCAL -> DockerClient.localTransport();
         };

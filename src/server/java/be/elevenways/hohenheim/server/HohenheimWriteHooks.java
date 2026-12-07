@@ -30,6 +30,7 @@ import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.network.PrivateNames;
 import be.elevenways.hohenheim.server.game.GamePackages;
+import be.elevenways.hohenheim.server.host.SshMasters;
 import be.elevenways.hohenheim.server.instance.InstanceFigures;
 import be.elevenways.hohenheim.server.instance.ContainerFileRules;
 import be.elevenways.hohenheim.server.instance.GeneratedInstanceFiles;
@@ -237,5 +238,8 @@ public final class HohenheimWriteHooks implements ZenitModule {
         // the daemon in the same breath as the row delete; the instance tier has no
         // release switch to defer the sweep to, so deferring it would fail open.
         InstanceDatabaseLinks.install();
+        // A host whose pin, client key or target a write changes, or that is removed, has the shared ssh connection
+        // those credentials authenticated ended in the same write, on every lane.
+        SshMasters.install();
     }
 }
