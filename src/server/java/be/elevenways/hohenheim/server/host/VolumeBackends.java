@@ -29,9 +29,10 @@ import java.util.Set;
  * cannot: both answer "xfs" to stat, and only the {@code prjquota}/{@code pquota} mount
  * option makes the quota real. Guessing there would hand a workspace a cap nothing enforces.
  *
- * AIDEV-NOTE: this probe is per ROOT, not per host. Both live twins (daystrom, nightstrom) run an ext4 root with a
- * SEPARATE btrfs device, so a host-level answer would be right about the machine and wrong about every volume on it;
- * a server's further storage areas are probed the same way, each at its own root ({@link #probeRoot}).
+ * AIDEV-NOTE: this probe is per ROOT, not per host. Daystrom's own root is ext4, and its Hohenheim volume root
+ * (/opt/hohenheim/data/volumes) is a subvolume of a SEPARATE btrfs device that also holds the Incus pool (read there
+ * 2026-12-07), so a host-level answer would be right about the machine and wrong about every volume on it; a server's
+ * further storage areas are probed the same way, each at its own root ({@link #probeRoot}).
  *
  * AIDEV-NOTE: which kind a root is, the KINDS say ({@link VolumeBackendKind#recognises}): this class names no
  * filesystem.

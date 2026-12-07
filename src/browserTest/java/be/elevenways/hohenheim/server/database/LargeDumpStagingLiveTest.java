@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
+import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.database.DumpTargetFixture;
@@ -103,14 +104,7 @@ class LargeDumpStagingLiveTest {
         datasource = APP.database();
         Db.run(datasource, () -> {
             HostFixtures.admitLocal();
-            remote.enrol(HOST);
-            remote.enrollSshLaneThroughProduct(HOST);
-            Row host = Models.get(HostModel.class).findByName(HOST);
-            host.set(HostModel.RUNTIME, HostModel.RUNTIME_DOCKER);
-            host.set(HostModel.MODE, HostModel.MODE_SSH);
-            host.set(HostModel.INCUS_URL, null);
-            Models.get(HostModel.class).save(host);
-            remote.admitThroughProduct(HOST);
+            remote.enrollDockerThroughProduct(HOST);
         });
     }
 
@@ -147,9 +141,10 @@ class LargeDumpStagingLiveTest {
         String previousVolumeRoot = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Storage.VOLUME_ROOT);
         Recording databases = new Recording();
         try (DumpTargetFixture target = DumpTargetFixture.install("bk1-dump-target-" + stamp)) {
-            // 1. A real Mongo on the remote host holds 700 000 orders.
+            // 1. A real Mongo on the remote host holds 700 000 orders, made with the memory a restore of a dump this
+            //    size needs, as an operator sets it (step 8 restores one; a smaller engine is refused first).
             databases.create(name, ManagedDatabase.Engine.MONGO, MONGO_IMAGE, "appuser", password, "appdb", true,
-                HOST);
+                HOST, ResourceLimits.of(ManagedDatabase.Engine.MONGO.restoreMemoryNeedMb(Long.MAX_VALUE), null));
             int databaseId = Models.get(DatabaseModel.class).findByName(name).get(DatabaseModel.ID);
             int there = Models.get(HostModel.class).findByName(HOST).get(HostModel.ID);
             long seeding = System.nanoTime();

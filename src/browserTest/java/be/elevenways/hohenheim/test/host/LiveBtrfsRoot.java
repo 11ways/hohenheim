@@ -10,7 +10,9 @@ import java.util.UUID;
  * A live test's own volume root on the live host's btrfs filesystem, every subvolume made under it deleted and the
  * folder removed when it closes.
  *
- * AIDEV-NOTE: on the twins the Incus storage pool's mountpoint is the only btrfs filesystem (their root is ext4). The
+ * AIDEV-NOTE: on Daystrom (read 2026-12-07) the root is ext4 and one separate btrfs device holds the Incus storage
+ * pool, mounted here, and the deployed Hohenheim's volume root (its subvolume hohenheim-volumes); nightstrom not
+ * re-read. The
  * root is a uuid-named sibling of the pool's own subvolumes ({@code images/}, {@code containers/}, ...), and nothing
  * here ever descends into those: the subvolume sweep is scoped to this root's own folder name.
  *
