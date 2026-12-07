@@ -56,15 +56,16 @@ import static org.assertj.core.api.Assertions.assertThat;
  * the helper from NetBird's own repository and enrolled, only then is forwarding turned on, scoped to the range; the
  * VPN holds a network leading to that range with it as the router and a rule from a device group, and a device of that
  * group reaches an address on the server's local network through it; taken back, the device reaches nothing there,
- * the VPN holds nothing of it, and the server no client and forwarding off as it was found.
+ * the VPN holds nothing of it, and the server no client and forwarding off as it was found. It runs against the
+ * management version the live VPN runs ({@link #MANAGEMENT}), with the client version Hohenheim installs.
  *
- * AIDEV-NOTE: the fixtures are this wave's on Daystrom (vr1- prefix), made beside the test and removed after it: a
- * combined netbird-server 0.84.1 in the Docker container vr1-nbsrv serving TLS at 10.47.1.99:18443 with a certificate
- * of a test CA (/root/vr1-nb/ca.pem, trusted by the router's system store and the device's SSL_CERT_FILE, and by this
- * test's relay, which brings its API here under {@link #API_HOST}), a personal access token in /root/vr1-nb/pat.txt;
- * the Debian 13 Incus container vr1-router as the server (its eth1 on the address-less bridge vr1lan at
+ * AIDEV-NOTE: the fixtures are this wave's on Daystrom (vr2- prefix), made beside the test and removed after it: a
+ * combined netbird-server 0.83.2 in the Docker container vr2-nbsrv serving TLS at 10.47.1.99:18443 with a certificate
+ * of a test CA (/root/vr2-nb/ca.pem, trusted by the router's system store and the device's SSL_CERT_FILE, and by this
+ * test's relay, which brings its API here under {@link #API_HOST}), a personal access token in /root/vr2-nb/pat.txt;
+ * the Debian 13 Incus container vr2-router as the server (its eth1 on the address-less bridge vr2lan at
  * 192.168.77.1/24, forwarding off), reached by this test's shell through incus exec as root, its helper written from
- * the installer each run; vr1-lan at 192.168.77.10 answering "vr1-reached" on port 8080, which Daystrom itself has no
+ * the installer each run; vr2-lan at 192.168.77.10 answering "vr2-reached" on port 8080, which Daystrom itself has no
  * route to; and the device, a NetBird client container.
  *
  * @author Jelle De Loecker
@@ -76,14 +77,16 @@ class VpnLanRouteLiveTest {
     @RegisterExtension
     static final ServedApp APP = HohenheimServedApp.app();
 
-    private static final String SERVER = "live-vr1-router";
-    private static final String CONTAINER = "vr1-router";
-    private static final String API_HOST = "vpn.vr1.test";
+    private static final String SERVER = "live-vr2-router";
+    private static final String CONTAINER = "vr2-router";
+    private static final String API_HOST = "vpn.vr2.test";
     private static final String API = "https://10.47.1.99:18443";
-    private static final String DEVICE = "vr1-device";
-    private static final String DEVICE_GROUP = "vr1 devices";
+    private static final String DEVICE = "vr2-device";
+    private static final String DEVICE_GROUP = "vr2 devices";
     private static final String TARGET = "192.168.77.10";
-    private static final String CA = "/root/vr1-nb/ca.pem";
+    private static final String CA = "/root/vr2-nb/ca.pem";
+    /** The management version of the live VPN (cerebro, 2026-12-07); VR1 was proven on 0.84.1 before it. */
+    private static final String MANAGEMENT = "0.83.2";
     private static final Duration STEP = Duration.ofSeconds(3);
     private static HttpClient client;
 
@@ -102,7 +105,7 @@ class VpnLanRouteLiveTest {
         // The relay speaks to the test NetBird over its TLS, trusting the test CA alone.
         KeyStore trusted = KeyStore.getInstance(KeyStore.getDefaultType());
         trusted.load(null, null);
-        trusted.setCertificateEntry("vr1-ca", CertificateFactory.getInstance("X.509").generateCertificate(
+        trusted.setCertificateEntry("vr2-ca", CertificateFactory.getInstance("X.509").generateCertificate(
             new ByteArrayInputStream(remote.hostCommand("cat " + CA).getBytes(StandardCharsets.US_ASCII))));
         TrustManagerFactory trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
         trust.init(trusted);
@@ -110,7 +113,7 @@ class VpnLanRouteLiveTest {
         tls.init(null, trust.getTrustManagers(), null);
         client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).sslContext(tls).build();
         // The router's helper is the installer's text of this tree, written as the installer writes it.
-        HostShell.Result written = remote.hostCommandGiving(HostFixtures.helperFor("/srv/vr1"), 60, "incus", "exec",
+        HostShell.Result written = remote.hostCommandGiving(HostFixtures.helperFor("/srv/vr2"), 60, "incus", "exec",
             CONTAINER, "--", "sh", "-c", HostShell.quote("install -d -m 0755 /usr/local/libexec/hohenheim && cat > "
                 + PrivilegedHelper.PATH + " && chmod 0755 " + PrivilegedHelper.PATH));
         assertThat(written.ok()).as("the router's helper written: " + written.text()).isTrue();
@@ -156,7 +159,7 @@ class VpnLanRouteLiveTest {
                     });
                     quietly("the VPN's objects", () -> VpnConnections.call(api -> {
                         for (Object key : api.getList("/setup-keys")) {
-                            if (key instanceof Map<?, ?> one && "vr1 device".equals(one.get("name"))) {
+                            if (key instanceof Map<?, ?> one && "vr2 device".equals(one.get("name"))) {
                                 api.deleteGone("/setup-keys/" + one.get("id"));
                             }
                         }
@@ -185,11 +188,15 @@ class VpnLanRouteLiveTest {
     @Test
     void aDeviceReachesTheServersLocalNetworkThroughItUntilItIsTakenBack() {
         Db.run(datasource, () -> {
-            // 1. Chosen with its range and a device group, the server gets the client from NetBird's repository and
-            //    joins the VPN as the router of a network leading to 192.168.77.0/24, the group's rule beside it.
-            String pat = host("cat /root/vr1-nb/pat.txt");
+            // 0. Connected, the test VPN answers the management version the live one runs.
+            String pat = host("cat /root/vr2-nb/pat.txt");
             host("incus exec " + CONTAINER + " -- sh -c 'echo 0 > /proc/sys/net/ipv4/ip_forward'");
             VpnConnections.save("https://" + API_HOST, Secret.of(pat), null, null, null);
+            assertThat(VpnConnections.call(api -> api.getObject("/instance/version")).get("management_current_version"))
+                .as("step 0: the management's version").isEqualTo(MANAGEMENT);
+
+            // 1. Chosen with its range and a device group, the server gets the client from NetBird's repository and
+            //    joins the VPN as the router of a network leading to 192.168.77.0/24, the group's rule beside it.
             String devices = String.valueOf(VpnConnections.call(api -> api.post("/groups",
                 body("name", DEVICE_GROUP))).get("id"));
             vpnMade.add("/groups/" + devices);
@@ -222,16 +229,16 @@ class VpnLanRouteLiveTest {
 
             // 2. A device of the group reaches 192.168.77.10 on the router's local network, which Daystrom itself
             //    has no route to.
-            String key = String.valueOf(VpnConnections.call(api -> api.post("/setup-keys", body("name", "vr1 device",
+            String key = String.valueOf(VpnConnections.call(api -> api.post("/setup-keys", body("name", "vr2 device",
                 "type", "one-off", "expires_in", 3600, "auto_groups", List.of(devices), "usage_limit", 1,
                 "ephemeral", false))).get("key"));
             remoteGiving(key, "sh", "-c", HostShell.quote("read -r K && docker run -d --name " + DEVICE
                 + " --cap-add NET_ADMIN --cap-add SYS_RESOURCE --device /dev/net/tun -e NB_SETUP_KEY=\"$K\""
-                + " -v " + CA + ":/vr1-ca.pem:ro -e SSL_CERT_FILE=/vr1-ca.pem"
+                + " -v " + CA + ":/vr2-ca.pem:ro -e SSL_CERT_FILE=/vr2-ca.pem"
                 + " -e NB_MANAGEMENT_URL=" + API + " -e NB_HOSTNAME=" + DEVICE + " netbirdio/netbird:"
                 + VpnLanRoute.CLIENT_VERSION + " >/dev/null"));
             Poll.until("the device reaches " + TARGET, Duration.ofMinutes(3), STEP,
-                () -> deviceAsks().contains("vr1-reached"));
+                () -> deviceAsks().contains("vr2-reached"));
             System.out.println("=== step 2: " + TARGET + ":8080 answered the device: " + deviceAsks().strip());
             assertThat(host("ping -c1 -W1 " + TARGET + " >/dev/null 2>&1 && echo reached || echo unreached"))
                 .as("step 2: Daystrom itself does not reach it").isEqualTo("unreached");
@@ -247,7 +254,7 @@ class VpnLanRouteLiveTest {
             assertThat(off.get(VpnConnectionModel.LAN_HOST)).as("step 3: touched nowhere").isNull();
             assertThat(off.get(VpnConnectionModel.LAN_LEFT)).as("step 3: no down owed").isNull();
             Poll.until("the device no longer reaches " + TARGET, Duration.ofMinutes(2), STEP,
-                () -> !deviceAsks().contains("vr1-reached"));
+                () -> !deviceAsks().contains("vr2-reached"));
             List<String> left = VpnConnections.call(api -> {
                 List<String> found = new ArrayList<>();
                 for (Object id : ids.values()) {
