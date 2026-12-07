@@ -58,6 +58,7 @@ import be.elevenways.zenit.common.net.IpRanges;
 import be.elevenways.zenit.common.orm.datasource.DuplicateKeyException;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
+import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
@@ -1187,6 +1188,41 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                 .findById(shopId)));
             assertThat(Models.get(NetworkMemberModel.class).findOfApps(List.of(shopEngine)))
                 .as("step 7n: deleted, it leaves the network").isEmpty();
+
+            // 7o. A read of several networks at once says each one's apps, as a read of one does, in the same
+            //     statements for one network with two apps as for two holding three: networks, members and apps grow.
+            //     Both batches hold the network with a gateway app, whose field the read names by code in one lookup
+            //     a batch without one never makes. A key that is no network's number reads nothing.
+            String otherName = "dev-" + tag;
+            McpHttpSession.Answer otherMade = admin.call("network_set", Map.of("server", incusCode, "name", otherName));
+            assertThat(otherMade.error()).as("step 7o: " + otherMade.text()).isFalse();
+            int otherId = Objects.requireNonNull(Models.get(NetworkModel.class).find()
+                .where(NetworkModel.NAME.eq(otherName)).first(), "step 7o: the second network").get(NetworkModel.ID);
+            cleanUp.push(() -> {
+                HardDeletes.where(Models.get(NetworkMemberModel.class), NetworkMemberModel.NETWORK_ID.eq(otherId));
+                HardDeletes.byId(Models.get(NetworkModel.class), otherId);
+            });
+            String otherCode = McpCalls.code(NetworkModel.MODEL_ID, otherId, operator);
+            String toolCode = McpCalls.code(InstanceModel.MODEL_ID, app(cleanUp, "tool-" + tag), operator);
+            McpHttpSession.Answer toolJoined = admin.call("network_app_set", Map.of("network", otherCode, "label",
+                "tool", "app", toolCode));
+            assertThat(toolJoined.error()).as("step 7o: " + toolJoined.text()).isFalse();
+            assertThat(admin.call("read", Map.of("codes", List.of(networkCode, otherCode))).text())
+                .as("step 7o: THE ASSERTION, both networks' apps in one read")
+                .contains("web." + name + "." + OwnNetworks.ending() + " at " + webAddress)
+                .contains("gate." + name + "." + OwnNetworks.ending() + " at " + gateAddress)
+                .contains("tool." + otherName + "." + OwnNetworks.ending() + " at ");
+            SqlDatasource networksSource = (SqlDatasource) Models.get(NetworkModel.class).getResolvedDatasource();
+            assertThat(List.of(Models.get(NetworkMemberModel.class).getResolvedDatasource(),
+                    Models.get(InstanceModel.class).getResolvedDatasource()))
+                .as("step 7o: the probe sees the members' and apps' statements too").containsOnly(networksSource);
+            DatasourceProbe probe = DatasourceProbe.on(networksSource);
+            probe.requireFlat(() -> admin.call("read", Map.of("codes", List.of(networkCode))),
+                () -> admin.call("read", Map.of("codes", List.of(networkCode, otherCode))),
+                "step 7o: THE ASSERTION, a read of networks costs no statement per network, member or app");
+            assertThat(OwnNetworks.readLines(List.of("x", String.valueOf(otherId)), operator).keySet())
+                .as("step 7o: THE ASSERTION, a key that is no number reads nothing, the network beside it reads")
+                .containsExactly(String.valueOf(otherId));
 
             // 8. A network holding apps is not deleted; once its way out is its own again and its apps are off, it
             //    goes, its names and its machine's parts with it.

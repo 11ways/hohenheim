@@ -152,6 +152,14 @@ public class NetworkMemberModel extends Model {
         return find().noCache().where(NETWORK_ID.eq(networkId)).orderBy(ID, SortOrder.ASC).all();
     }
 
+    /** @return these networks' members, oldest first */
+    public @NonNull List<Row> findOfNetworks(@NonNull Collection<Integer> networkIds) {
+        if (networkIds.isEmpty()) {
+            return List.of();
+        }
+        return find().noCache().where(NETWORK_ID.in(networkIds)).orderBy(ID, SortOrder.ASC).all();
+    }
+
     /** @return the memberships of these apps, oldest first */
     public @NonNull List<Row> findOfApps(@NonNull Collection<Integer> instanceIds) {
         if (instanceIds.isEmpty()) {

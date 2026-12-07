@@ -197,51 +197,64 @@ public final class OwnNetworks {
     }
 
     /**
-     * A read of ONE network: its apps by name and address, each a database's engine by its database's code and
-     * whether the VPN reaches it, and how it is left; a list reads no members per row. Its apps and the records they
-     * serve are read once, however many there are.
+     * A read of networks: each one's apps by name and address, each a database's engine by its database's code and
+     * whether the VPN reaches it, and how it is left; the same few statements however many networks and apps it reads.
      */
     public static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
                                                                             @NonNull AccessContext access) {
-        if (keys.size() != 1) {
+        // A key that is no network's number reads nothing, as a key no network has: a read is asked by any caller's
+        // keys, and one such key must not fail the whole read of the others.
+        List<Integer> ids = keys.stream().map(OwnNetworks::idOf).filter(Objects::nonNull).toList();
+        if (ids.isEmpty()) {
             return Map.of();
         }
-        String key = keys.iterator().next();
-        Row network = Models.get(NetworkModel.class).findById(Integer.valueOf(key));
-        if (network == null) {
-            return Map.of();
-        }
-        OwnNetworkState state = stateOf(network);
-        Map<Integer, String> codes = codesOf(state.members());
-        Map<Integer, String> changedFiles = new HashMap<>();
-        Set<Integer> byHand = new HashSet<>();
-        for (Row row : Models.get(NetworkMemberModel.class).findOf(state.networkId())) {
-            String file = row.get(NetworkMemberModel.GUEST_FILE_CHANGED);
-            if (file != null) {
-                changedFiles.put(row.get(NetworkMemberModel.INSTANCE_ID), file);
+        List<Row> networks = Models.get(NetworkModel.class).find().where(NetworkModel.ID.in(ids)).all();
+        Map<Integer, List<Row>> memberRows = membersOf(ids);
+        Map<Integer, OwnNetworkState> states = statesOf(networks, memberRows);
+        Map<Integer, String> codes = codesOf(states.values().stream()
+            .flatMap(state -> state.members().stream()).toList());
+        Map<String, List<RecordReadLines.Line>> read = new LinkedHashMap<>();
+        for (OwnNetworkState state : states.values()) {
+            Map<Integer, String> changedFiles = new HashMap<>();
+            Set<Integer> byHand = new HashSet<>();
+            for (Row row : memberRows.getOrDefault(state.networkId(), List.of())) {
+                String file = row.get(NetworkMemberModel.GUEST_FILE_CHANGED);
+                if (file != null) {
+                    changedFiles.put(row.get(NetworkMemberModel.INSTANCE_ID), file);
+                }
+                if (Boolean.TRUE.equals(row.get(NetworkMemberModel.CARD_BY_HAND))) {
+                    byHand.add(row.get(NetworkMemberModel.INSTANCE_ID));
+                }
             }
-            if (Boolean.TRUE.equals(row.get(NetworkMemberModel.CARD_BY_HAND))) {
-                byHand.add(row.get(NetworkMemberModel.INSTANCE_ID));
+            List<RecordReadLines.Line> lines = new ArrayList<>();
+            lines.add(new RecordReadLines.Line(access.text(HohenheimMicrocopy.OWN_NETWORK.of("net_read_way_out")),
+                access.text(state.wayOut().description())));
+            lines.add(new RecordReadLines.Line(access.text(HohenheimMicrocopy.OWN_NETWORK.of("net_read_names_under")),
+                state.domain()));
+            for (OwnNetworkState.Member member : state.members()) {
+                String code = codes.get(member.instanceId());
+                lines.add(new RecordReadLines.Line(code == null
+                    ? access.text(HohenheimMicrocopy.OWN_NETWORK.of("net_read_app")) : code,
+                    access.text(nameLine(state, member)) + (member.takesWayOut() ? "" : " " + access.text(
+                        HohenheimMicrocopy.OWN_NETWORK.of("net_keeps_own_way_out")))
+                    + (member.opensNothing() ? " " + access.text(HohenheimMicrocopy.OWN_NETWORK.of(
+                        member.reachedOverVpn() ? "net_read_over_vpn" : "net_read_not_over_vpn")) : "")
+                    + (changedFiles.containsKey(member.instanceId()) ? " " + access.text(guestFileWords(
+                        changedFiles.get(member.instanceId()))) : "")
+                    + (byHand.contains(member.instanceId()) ? " " + access.text(byHandWords(state, member)) : "")));
             }
+            read.put(String.valueOf(state.networkId()), lines);
         }
-        List<RecordReadLines.Line> lines = new ArrayList<>();
-        lines.add(new RecordReadLines.Line(access.text(HohenheimMicrocopy.OWN_NETWORK.of("net_read_way_out")),
-            access.text(state.wayOut().description())));
-        lines.add(new RecordReadLines.Line(access.text(HohenheimMicrocopy.OWN_NETWORK.of("net_read_names_under")),
-            state.domain()));
-        for (OwnNetworkState.Member member : state.members()) {
-            String code = codes.get(member.instanceId());
-            lines.add(new RecordReadLines.Line(code == null
-                ? access.text(HohenheimMicrocopy.OWN_NETWORK.of("net_read_app")) : code,
-                access.text(nameLine(state, member)) + (member.takesWayOut() ? "" : " " + access.text(
-                    HohenheimMicrocopy.OWN_NETWORK.of("net_keeps_own_way_out")))
-                + (member.opensNothing() ? " " + access.text(HohenheimMicrocopy.OWN_NETWORK.of(
-                    member.reachedOverVpn() ? "net_read_over_vpn" : "net_read_not_over_vpn")) : "")
-                + (changedFiles.containsKey(member.instanceId()) ? " " + access.text(guestFileWords(
-                    changedFiles.get(member.instanceId()))) : "")
-                + (byHand.contains(member.instanceId()) ? " " + access.text(byHandWords(state, member)) : "")));
+        return read;
+    }
+
+    /** @return the network number a read's key names, null for a key that is none */
+    private static @Nullable Integer idOf(@NonNull String key) {
+        try {
+            return Integer.valueOf(key);
+        } catch (NumberFormatException notANumber) {
+            return null;
         }
-        return Map.of(key, lines);
     }
 
     /** @return the words saying Hohenheim gave one of the guest's own files a line, for a join's answer and a read */
@@ -505,12 +518,51 @@ public final class OwnNetworks {
 
     /** @return the network's computed state from its rows, its way in and the installation's ending */
     public static @NonNull OwnNetworkState stateOf(@NonNull Row network) {
-        Row server = Models.get(HostModel.class).findById(network.get(NetworkModel.SERVER_ID));
-        String forwarder = server == null ? null : forwarderFor(OwnNetworkMachine.keyOf(server));
         int id = network.get(NetworkModel.ID);
-        List<Row> members = Models.get(NetworkMemberModel.class).findOf(id);
-        return OwnNetworkState.of(network, members, closedAmong(members), ending(), forwarder,
-            VpnWayIns.wayInOf(id));
+        return Objects.requireNonNull(statesOf(List.of(network), membersOf(List.of(id))).get(id));
+    }
+
+    /**
+     * {@link #stateOf} for many networks: their servers, their members' apps and their ways in each read once.
+     *
+     * @param memberRows each network's member rows, oldest first ({@link #membersOf})
+     * @return network id to its state, in the order of {@code networks}
+     */
+    private static @NonNull Map<Integer, OwnNetworkState> statesOf(@NonNull List<Row> networks,
+                                                                  @NonNull Map<Integer, List<Row>> memberRows) {
+        Set<Integer> serverIds = new LinkedHashSet<>();
+        List<Integer> ids = new ArrayList<>();
+        for (Row network : networks) {
+            serverIds.add(network.get(NetworkModel.SERVER_ID));
+            ids.add(network.get(NetworkModel.ID));
+        }
+        serverIds.remove(null);
+        Map<Integer, Row> servers = new HashMap<>();
+        if (!serverIds.isEmpty()) {
+            for (Row server : Models.get(HostModel.class).find().where(HostModel.ID.in(serverIds)).all()) {
+                servers.put(server.get(HostModel.ID), server);
+            }
+        }
+        Set<Integer> closed = closedAmong(memberRows.values().stream().flatMap(List::stream).toList());
+        Map<Integer, Integer> wayIns = VpnWayIns.wayInsOf(ids);
+        String ending = ending();
+        Map<Integer, OwnNetworkState> states = new LinkedHashMap<>();
+        for (Row network : networks) {
+            int id = network.get(NetworkModel.ID);
+            Row server = servers.get((Integer) network.get(NetworkModel.SERVER_ID));
+            states.put(id, OwnNetworkState.of(network, memberRows.getOrDefault(id, List.of()), closed, ending,
+                server == null ? null : forwarderFor(OwnNetworkMachine.keyOf(server)), wayIns.get(id)));
+        }
+        return states;
+    }
+
+    /** @return each network's member rows, oldest first, read in one statement */
+    private static @NonNull Map<Integer, List<Row>> membersOf(@NonNull Collection<Integer> networkIds) {
+        Map<Integer, List<Row>> members = new HashMap<>();
+        for (Row row : Models.get(NetworkMemberModel.class).findOfNetworks(networkIds)) {
+            members.computeIfAbsent(row.get(NetworkMemberModel.NETWORK_ID), id -> new ArrayList<>()).add(row);
+        }
+        return members;
     }
 
     /** @return which of these members' apps open no connection of their own, read in one statement */

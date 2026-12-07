@@ -31,6 +31,8 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -169,6 +171,15 @@ public final class VpnWayIns {
     public static @Nullable Integer wayInOf(int networkId) {
         Row instance = wayInRow(networkId);
         return instance == null ? null : instance.get(InstanceModel.ID);
+    }
+
+    /** {@link #wayInOf} for many networks, read in one statement; a network without a way in is absent. */
+    public static @NonNull Map<Integer, Integer> wayInsOf(@NonNull Collection<Integer> networkIds) {
+        Map<Integer, Integer> wayIns = new HashMap<>();
+        OwnedInstances.soleOwnedAmong(NetworkModel.MODEL_ID, networkIds).forEach((networkId, owned) -> {
+            if (isWayIn(owned)) wayIns.put(networkId, owned.get(InstanceModel.ID));
+        });
+        return wayIns;
     }
 
     /** @return who the last round found reaching an open network, null while none read it */
@@ -515,7 +526,11 @@ public final class VpnWayIns {
             return null;
         }
         Row owned = OwnedInstances.soleOwnedBy(NetworkModel.MODEL_ID, networkId);
-        return owned != null && VpnWayInKind.ID.toString().equals(owned.get(InstanceModel.KIND)) ? owned : null;
+        return owned != null && isWayIn(owned) ? owned : null;
+    }
+
+    private static boolean isWayIn(@NonNull Row owned) {
+        return VpnWayInKind.ID.toString().equals(owned.get(InstanceModel.KIND));
     }
 
     /** @return whether the way in's last deploy reached its container */
