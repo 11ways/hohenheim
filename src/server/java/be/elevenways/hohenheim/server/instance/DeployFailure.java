@@ -20,6 +20,7 @@ import be.elevenways.protoblast.common.util.BlastString;
 import be.elevenways.zenit.common.operation.OperationRunModel;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.OperationCall;
@@ -29,11 +30,13 @@ import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.io.IOException;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Predicate;
 
 /**
@@ -123,8 +126,55 @@ public enum DeployFailure {
     VOLUME_CARRY_FAILED("deploy_failed_volume_carry",
         failure -> failure instanceof DockerInstanceRuntime.CarryFailed),
 
+    /** A service of a stack depends on a service the stack does not hold or holds switched off. */
+    DEPENDENCY_UNKNOWN("deploy_failed_dependency_unknown", failure -> false),
+
+    /** A service of a stack waits for another to be healthy, and that one declares no health check. */
+    DEPENDENCY_UNCHECKED("deploy_failed_dependency_unchecked", failure -> false),
+
+    /** A service of a stack waited for another, which became unhealthy. */
+    DEPENDENCY_UNHEALTHY("deploy_failed_dependency_unhealthy", failure -> false),
+
+    /** A service of a stack waited for another longer than its wait allows. */
+    DEPENDENCY_TIMED_OUT("deploy_failed_dependency_timeout", failure -> false),
+
+    /** Hohenheim stopped while a service of a stack waited for another. */
+    DEPENDENCY_WAIT_ENDED("deploy_failed_dependency_wait_ended", failure -> false),
+
+    /** Hohenheim restarted before the deploy finished. */
+    INTERRUPTED("deploy_failed_interrupted", failure -> false),
+
+    /** A rollback found no successful deployment to go back to. */
+    NOTHING_TO_ROLL_BACK("deploy_failed_no_rollback", failure -> false),
+
     /** Nothing above: said to be unknown, with where the server log has it. */
     UNKNOWN("deploy_failed_unknown", failure -> false);
+
+    /**
+     * A failure Hohenheim raises already knowing its member, with the words that member's sentence names.
+     *
+     * AIDEV-NOTE: the members a predicate cannot recognise (a stack's own orchestration, a restart) are said only by
+     * one of these; its message is diagnostics for the log, never copy.
+     */
+    public static final class Named extends IOException {
+
+        private final @NonNull DeployFailure kind;
+        private final @NonNull Map<String, String> words;
+
+        /**
+         * @param diagnostic what the log says of it
+         * @param words      the arguments of the member's sentence, by name
+         */
+        public Named(@NonNull DeployFailure kind, @NonNull String diagnostic, @NonNull Map<String, String> words) {
+            super(diagnostic);
+            this.kind = kind;
+            this.words = Map.copyOf(words);
+        }
+
+        public @NonNull DeployFailure kind() {
+            return this.kind;
+        }
+    }
 
     /** How deep a cause chain is walked; a deeper one is cut, never looped. */
     private static final int CAUSE_DEPTH = 8;
@@ -143,6 +193,11 @@ public enum DeployFailure {
     }
 
     private static @NonNull DeployFailure of(@NonNull List<Throwable> chain) {
+        for (Throwable link : chain) {
+            if (link instanceof Named named) {
+                return named.kind;
+            }
+        }
         for (DeployFailure member : values()) {
             if (chain.stream().anyMatch(member.recognises)) {
                 return member;
@@ -172,6 +227,9 @@ public enum DeployFailure {
         List<Throwable> chain = chainOf(failure);
         Microcopy words = HohenheimMicrocopy.VIOLATIONS.of(of(chain).key);
         for (Throwable link : chain) {
+            if (link instanceof Named named) {
+                return named.kind.said(named.words);
+            }
             if (link instanceof DockerClient.ContainerExitedException exited) {
                 return words.withArg("exit", exited.exitCode()).withArg("lines", exited.lastLines());
             }
@@ -226,6 +284,31 @@ public enum DeployFailure {
         }
         return of(chain) == UNKNOWN ? HohenheimViolations.reasonOf(failure)
             : HohenheimViolations.textOf(reasonOf(failure));
+    }
+
+    /**
+     * Why a deploy failed as words a record keeps and says at read time in its reader's language (a stack deployment's):
+     * the words of a refusal in its chain, else {@link #reasonOf}.
+     *
+     * @return the words, unresolved
+     */
+    public static @NonNull Microcopy storedWords(@NonNull Throwable failure) {
+        for (Throwable link : chainOf(failure)) {
+            Microcopy refused = link instanceof Violations ? StoredRefusalWords.wordsOf(link) : null;
+            if (refused != null) {
+                return refused;
+            }
+        }
+        return reasonOf(failure);
+    }
+
+    /** @return this member's words with these arguments by name, for a failure that never was a throwable */
+    public @NonNull Microcopy said(@NonNull Map<String, String> arguments) {
+        Microcopy words = HohenheimMicrocopy.VIOLATIONS.of(this.key);
+        for (Map.Entry<String, String> word : arguments.entrySet()) {
+            words = words.withArg(word.getKey(), word.getValue());
+        }
+        return words;
     }
 
     /** @return {@code instance_deploy_failed} for {@code name}, its reason the failure's words */

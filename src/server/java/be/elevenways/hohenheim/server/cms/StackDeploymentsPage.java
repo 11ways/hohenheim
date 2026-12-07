@@ -27,7 +27,6 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 
 /**
  * Deployments tab on a stack: deploy history with captured logs. Deploy, stop
@@ -63,7 +62,9 @@ public final class StackDeploymentsPage implements RecordTab.Rendered<Row> {
                 scopedLabel(row.get(StackDeploymentModel.REASON), HohenheimMicrocopy.STACK_DEPLOY_REASON));
             entry.put("duration", InstanceDeploymentsPage.durationLabel(row.get(StackDeploymentModel.DURATION_MS)));
             String log = row.get(StackDeploymentModel.LOG);
-            entry.put("detail", DeployDetail.of(Objects.toString(row.get(StackDeploymentModel.ERROR), ""), log, null));
+            Microcopy failure = StackFailures.wordsOf(row.get(StackDeploymentModel.ERROR));
+            entry.put("detail", DeployDetail.of(failure == null ? "" : CmsSupport.resolvedTextOrDefault(failure), log,
+                null));
             Instant startedAt = row.get(StackDeploymentModel.STARTED_AT);
             entry.put("startedAtIso", startedAt != null ? startedAt.toString() : "");
             deployments.add(entry);

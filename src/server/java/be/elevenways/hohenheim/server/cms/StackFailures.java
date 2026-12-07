@@ -4,9 +4,11 @@ import be.elevenways.zenit.common.text.Texts;
 import be.elevenways.hohenheim.model.OperationStatus;
 import be.elevenways.hohenheim.model.StackDeploymentModel;
 import be.elevenways.hohenheim.model.StackModel;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.key.IdentifierKey;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.routing.RouteScope;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -34,10 +36,22 @@ final class StackFailures {
      * The reason a FAILED stack failed, or null when the stack is not failed or its newest
      * deployment did not fail (a monitor-observed failure has no deployment reason).
      */
-    static @Nullable String reasonOf(@NonNull Row stack) {
+    static @Nullable Microcopy reasonOf(@NonNull Row stack) {
         Row deployment = failedDeploymentOf(stack);
-        String error = deployment == null ? null : deployment.get(StackDeploymentModel.ERROR);
-        return Texts.blankAsNull(error);
+        return deployment == null ? null : wordsOf(deployment.get(StackDeploymentModel.ERROR));
+    }
+
+    /**
+     * A deployment row's failure as its reader reads it: the words it was stored as (StackDeploymentRecords), or the
+     * English text a row of before 2026-12-07 holds; null for none.
+     */
+    static @Nullable Microcopy wordsOf(@Nullable String stored) {
+        String failure = Texts.blankAsNull(stored);
+        if (failure == null) {
+            return null;
+        }
+        Microcopy words = StoredRefusalWords.read(failure);
+        return words != null ? words : Microcopy.literal(failure);
     }
 
     /**

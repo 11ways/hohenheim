@@ -2,11 +2,13 @@ package be.elevenways.hohenheim.test;
 
 import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.server.stack.StackRuntime;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.security.KnownValueRedactor;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -95,8 +97,13 @@ class StackDeployFailureRecordTest extends HohenheimHttpTestBase {
         assertThat(first.get(StackDeploymentModel.STATUS))
             .as("step 2: it settled as failed").isEqualTo(
                 StackDeploymentModel.LIFECYCLE.stored(OperationStatus.FAILED));
+        Microcopy stored = StoredRefusalWords.read(first.get(StackDeploymentModel.ERROR));
+        assertThat(stored).as("step 2: the failure is stored as words, never as English text").isNotNull();
+        assertThat(stored.key())
+            .as("step 2: THE ASSERTION, its words are DeployFailure's missing dependency")
+            .isEqualTo("deploy_failed_dependency_unknown");
         assertThat((String) first.get(StackDeploymentModel.ERROR))
-            .as("step 2: the error names the cause").contains("ghost");
+            .as("step 2: naming the missing dependency").contains("ghost");
         assertThat((String) first.get(StackDeploymentModel.LOG))
             .as("step 2: the log carries the failure line").contains("FAILED:");
         assertThat((Object) first.get(StackDeploymentModel.FINISHED_AT))
@@ -110,7 +117,7 @@ class StackDeployFailureRecordTest extends HohenheimHttpTestBase {
         assertThat(services.body())
             .as("step 3: the front door names the failure and links the log")
             .contains("data-stack-failure")
-            .contains("depends on unknown or disabled service")
+            .contains("which the stack does not hold")
             .contains("/admin/stacks/" + stackId + "/page/deployments");
 
         HttpResponse<String> history = adminGet("/admin/stacks/" + stackId + "/page/deployments");
@@ -118,14 +125,29 @@ class StackDeployFailureRecordTest extends HohenheimHttpTestBase {
         assertThat(history.body())
             .as("step 3: the history shows the failed row with its reason")
             .contains("hh-deploy-error")
-            .contains("depends on unknown or disabled service")
+            .contains("which the stack does not hold")
             .doesNotContain("No deployments yet");
 
         HttpResponse<String> list = adminGet("/admin/stacks");
         assertThat(list.statusCode()).isEqualTo(200);
         assertThat(list.body())
             .as("step 3: the list explains the Failed badge inline")
-            .contains("depends on unknown or disabled service");
+            .contains("which the stack does not hold");
+
+        // 3b. A Dutch reader reads the same failure in Dutch: the words are said when they are read, in the reader's
+        //     language, never in the language the deploy failed in. The front door says only the reason; the
+        //     deployments tab says it too, beside the log, which stays the controller's own English lines.
+        HttpResponse<String> dutch = sendRequest(requestTo("/admin/stacks/" + stackId + "/page/services").GET()
+            .header("Cookie", sessionCookieHeader(sessionToken)).header("Accept-Language", "nl"));
+        assertThat(dutch.statusCode()).isEqualTo(200);
+        assertThat(dutch.body())
+            .as("step 3b: THE ASSERTION, the Dutch reader reads the failure in Dutch")
+            .contains("data-stack-failure").contains("hangt af van de service ghost")
+            .doesNotContain("which the stack does not hold");
+        HttpResponse<String> dutchHistory = sendRequest(requestTo("/admin/stacks/" + stackId + "/page/deployments")
+            .GET().header("Cookie", sessionCookieHeader(sessionToken)).header("Accept-Language", "nl"));
+        assertThat(dutchHistory.body()).as("step 3b: and its deployments tab in Dutch too")
+            .contains("hangt af van de service ghost");
 
         // 4. RETRY: a second attempt is a second row; the first stays as history.
         assertThatThrownBy(() -> StackRuntime.get().deploy(stackId, "manual"))
@@ -155,33 +177,45 @@ class StackDeployFailureRecordTest extends HohenheimHttpTestBase {
         assertThat(swept.get(StackDeploymentModel.STATUS))
             .as("step 5: the interrupted row settled as failed")
             .isEqualTo(StackDeploymentModel.LIFECYCLE.stored(OperationStatus.FAILED));
-        assertThat((String) swept.get(StackDeploymentModel.ERROR))
-            .as("step 5: with the restart named as the reason")
-            .isEqualTo(StackRuntime.INTERRUPTED_BY_RESTART);
+        Microcopy restarted = StoredRefusalWords.read(swept.get(StackDeploymentModel.ERROR));
+        assertThat(restarted == null ? null : restarted.key())
+            .as("step 5: with the restart named as the reason, in words")
+            .isEqualTo("deploy_failed_interrupted");
+        assertThat((String) swept.get(StackDeploymentModel.LOG))
+            .as("step 5: and its log ends with the restart's line")
+            .endsWith("FAILED: " + StackRuntime.INTERRUPTED_BY_RESTART + "\n");
         assertThat(Models.get(StackModel.class).findById(stackId).get(StackModel.STATUS))
             .as("step 5: and the stack no longer claims to be deploying")
             .isNotEqualTo(StackModel.STATUS_DEPLOYING);
 
         // 6. A stack secret the failure quotes is stored REDACTED: the missing dependency is named by a value the
         //    service's environment declares, so the refusal quotes it; the row's error and log keep the placeholder.
-        String secret = "ghost-hunter2-stack-secret";
+        //    Each row a secret: a plain one, and (W3b review 9) ones holding a quote, a backslash and a control
+        //    character, which the stored line escapes, so each argument value is redacted before the line is written.
         Model serviceModel = Models.get(StackServiceModel.class);
-        Row service = serviceModel.find().where(StackServiceModel.STACK_ID.eq(stackId)).first();
-        Row quotingDependency = new Row();
-        quotingDependency.set(StackServiceModel.DEPENDS_SERVICE, secret);
-        quotingDependency.set(StackServiceModel.DEPENDS_CONDITION, StackServiceModel.CONDITION_STARTED);
-        service.setRecords(StackServiceModel.DEPENDS_ON, List.of(quotingDependency));
-        service.set(StackServiceModel.ENVIRONMENT, Map.of("API_TOKEN", secret));
-        serviceModel.save(service);
-        assertThatThrownBy(() -> StackRuntime.get().deploy(stackId, "manual"))
-            .isInstanceOf(IOException.class);
-        Row quoting = deployments().get(0);
-        assertThat((String) quoting.get(StackDeploymentModel.ERROR))
-            .as("step 6: the stored error keeps the placeholder, never the stack's secret")
-            .contains(KnownValueRedactor.PLACEHOLDER)
-            .doesNotContain(secret);
-        assertThat((String) quoting.get(StackDeploymentModel.LOG))
-            .as("step 6: and so does the stored log").contains("FAILED:").doesNotContain(secret);
+        for (String secret : List.of("ghost-hunter2-stack-secret", "ghost-\"hunter2\"-quoted",
+                "ghost\\hunter2\\backslashed", "ghost-hunter2\t-tabbed")) {
+            Row service = serviceModel.find().where(StackServiceModel.STACK_ID.eq(stackId)).first();
+            Row quotingDependency = new Row();
+            quotingDependency.set(StackServiceModel.DEPENDS_SERVICE, secret);
+            quotingDependency.set(StackServiceModel.DEPENDS_CONDITION, StackServiceModel.CONDITION_STARTED);
+            service.setRecords(StackServiceModel.DEPENDS_ON, List.of(quotingDependency));
+            service.set(StackServiceModel.ENVIRONMENT, Map.of("API_TOKEN", secret));
+            serviceModel.save(service);
+            assertThatThrownBy(() -> StackRuntime.get().deploy(stackId, "manual"))
+                .isInstanceOf(IOException.class);
+            Row quoting = deployments().get(0);
+            String error = quoting.get(StackDeploymentModel.ERROR);
+            assertThat(error)
+                .as("step 6 [%s]: THE ASSERTION, the stored error keeps the placeholder, never the stack's secret in"
+                    + " any spelling", secret)
+                .contains(KnownValueRedactor.PLACEHOLDER)
+                .doesNotContain("hunter2");
+            assertThat(StoredRefusalWords.read(error)).as("step 6 [%s]: and it reads back as words", secret)
+                .isNotNull();
+            assertThat((String) quoting.get(StackDeploymentModel.LOG))
+                .as("step 6 [%s]: and so does the stored log", secret).contains("FAILED:").doesNotContain("hunter2");
+        }
     }
 
     private static List<Row> deployments() {

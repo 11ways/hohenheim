@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.model.StackServiceModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.Field;
@@ -24,10 +25,13 @@ import be.elevenways.zenit.common.security.KnownValueRedactor;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
@@ -155,6 +159,60 @@ public final class ConsoleRedaction {
     /** {@link #redactWhole(String, int)} through a secret set read once by the caller; null for null. */
     public static @Nullable String redactWhole(@Nullable String text, @NonNull Secrets secrets) {
         return secrets.redactor().redactWhole(text);
+    }
+
+    /**
+     * Words as they may be stored or sent, every text in them redacted through {@code secrets}: each argument VALUE
+     * before the words are written as one line, so an escape of the line (a quote, a backslash, a control character)
+     * never hides a secret from the redaction.
+     *
+     * AIDEV-NOTE: fails closed: an argument of a kind that is neither text nor words (a number, a day) is kept only when
+     * its own text quotes no secret; otherwise the words cannot be redacted and null is returned.
+     *
+     * @return null where an argument cannot be redacted as it is
+     */
+    public static @Nullable Microcopy redactWords(@NonNull Microcopy words, @NonNull Secrets secrets) {
+        if (words.isLiteral()) {
+            return Microcopy.literal(Objects.requireNonNull(redactWhole(words.key(), secrets)));
+        }
+        if (words.isComposed() || words.isList()) {
+            List<Microcopy> redacted = new ArrayList<>();
+            for (Microcopy part : words.isList() ? words.items() : words.parts()) {
+                Microcopy one = redactWords(part, secrets);
+                if (one == null) {
+                    return null;
+                }
+                redacted.add(one);
+            }
+            return words.isList() ? Microcopy.list(redacted, Objects.requireNonNull(words.listStyle()))
+                : Microcopy.concat(redacted);
+        }
+        Microcopy redacted = words;
+        for (Map.Entry<String, Object> argument : words.args().asMap().entrySet()) {
+            Object value = argument.getValue();
+            if (value instanceof CharSequence text) {
+                redacted = redacted.withArg(argument.getKey(), redactWhole(text.toString(), secrets));
+            } else if (value instanceof Microcopy nested) {
+                Microcopy one = redactWords(nested, secrets);
+                if (one == null) {
+                    return null;
+                }
+                redacted = redacted.withArg(argument.getKey(), one);
+            } else if (value instanceof Iterable<?> items) {
+                List<Microcopy> list = new ArrayList<>();
+                for (Object item : items) {
+                    Microcopy one = item instanceof Microcopy nested ? redactWords(nested, secrets) : null;
+                    if (one == null) {
+                        return null;
+                    }
+                    list.add(one);
+                }
+                redacted = redacted.withArg(argument.getKey(), list);
+            } else if (value != null && !String.valueOf(value).equals(redactWhole(String.valueOf(value), secrets))) {
+                return null;
+            }
+        }
+        return redacted;
     }
 
     /**

@@ -36,6 +36,14 @@ public enum WorkloadLiveness {
     WORKLOAD_DEAD,
 
     /**
+     * The daemon restarts the container in a loop (its restart policy after an exit): it reads running between its
+     * exits, but serves nothing for long. Measured on daystrom 2026-12-07 (Docker 29.7, {@code --restart always} on an
+     * entrypoint that exits after 1 s): inspect gave {@code Running=true Restarting=true} while it restarted and
+     * {@code Running=true} between. Incus has no such loop: a guest that exits reads stopped.
+     */
+    RESTARTING,
+
+    /**
      * The driver cannot answer for this workload, or the container is not running at all.
      * A driver that has no OOM signal REFUSES BY NAME with this rather than claiming
      * {@link #SERVING} -- the {@code exitCode}-on-a-stopped-Incus-workload precedent.

@@ -85,6 +85,58 @@ public final class PortPublications {
     }
 
     /**
+     * What the workload's claims are before a deploy claims its spec's ports ({@link #ensureClaimed}): each claim's
+     * status by its id, so a deploy that fails while the former workload still runs gives back exactly what it changed
+     * ({@link #undoAttempt}).
+     */
+    static @NonNull Map<Integer, String> claimsBefore(int instanceId) {
+        Map<Integer, String> before = new HashMap<>();
+        for (Row claim : PortLedger.claimsOf(InstanceModel.MODEL_ID, instanceId)) {
+            before.put(claim.get(PortAllocationModel.ID), claim.get(PortAllocationModel.STATUS));
+        }
+        return before;
+    }
+
+    /**
+     * Gives back what a failed deploy's claims changed while a workload of the record still runs: each claim on its
+     * host the attempt added, or parked out of held, is settled against what that workload publishes
+     * ({@link PortLedger#settleObserved}), so a port it serves stays held and one it does not is released; every other
+     * claim is left as it was.
+     *
+     * AIDEV-NOTE: where what it publishes was not read, nothing is observed: an added claim is parked (the reconciler
+     * releases it once its port is seen free) and a parked one is held again, as it was before the attempt, because
+     * the former workload that held it is the one that still runs.
+     *
+     * @param before  {@link #claimsBefore}, read before the attempt claimed anything
+     * @param running the workload's status, read running
+     */
+    static void undoAttempt(InstanceService.@NonNull Resolved resolved, int instanceId,
+                            @NonNull Map<Integer, String> before, @NonNull InstanceStatus running) {
+        Set<String> published = new HashSet<>();
+        for (InstanceStatus.PublishedPort port : running.publishedPorts()) {
+            published.add(PortLedger.publishedPort(port.hostPort(), port.protocol()));
+        }
+        for (Row claim : PortLedger.claimsOf(InstanceModel.MODEL_ID, instanceId)) {
+            Integer id = claim.get(PortAllocationModel.ID);
+            boolean added = !before.containsKey(id);
+            boolean parked = PortLedger.isReleasing(claim)
+                && PortAllocationModel.STATUS_HELD.equals(before.get(id));
+            if (!Integer.valueOf(resolved.serverId()).equals(claim.get(PortAllocationModel.HOST_ID))
+                    || (!added && !parked)) {
+                continue;
+            }
+            if (running.publishedKnown()) {
+                PortLedger.settleObserved(claim, published);
+            } else if (added) {
+                PortLedger.parkClaim(claim);
+            } else {
+                claim.set(PortAllocationModel.STATUS, PortAllocationModel.STATUS_HELD);
+                Models.get(PortAllocationModel.class).save(claim);
+            }
+        }
+    }
+
+    /**
      * Claims every pre-allocation-shaped publication of a workload on the host {@code there} names, which is not the
      * host its record is on yet (a move's destination), through the deploy's own claim; the record's claims on its own
      * host are left as they are, and a record-after publication asks the destination's kernel for a port.

@@ -181,6 +181,9 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
     /** handles whose container reports RUNNING while the workload inside it is dead. */
     private final Set<String> workloadDead = new LinkedHashSet<>();
 
+    /** Handles whose container its restart policy restarts in a loop: running between its exits, serving nothing. */
+    private final Set<String> restarting = new LinkedHashSet<>();
+
     /** Handles whose stop the daemon refuses; see {@link #refuseStopOf}. */
     private final Set<String> stopFails = new LinkedHashSet<>();
     /** Per container, the port a dead predecessor of its handle still holds (killWorkloadHoldingItsPort). */
@@ -488,6 +491,11 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
     /** Report this workload as RUNNING with a dead process inside (the OOM-kill shape). */
     public void reportWorkloadDead(@NonNull String handle) {
         this.workloadDead.add(handle);
+    }
+
+    /** Report this workload as RUNNING while its daemon restarts it in a loop (Docker's State.Restarting). */
+    public void reportRestarting(@NonNull String handle) {
+        this.restarting.add(handle);
     }
 
     /**
@@ -1199,6 +1207,7 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             // A recreate is what CLEARS the daemon's OOMKilled flag, so a fake that kept
             // it would make the redeploy of a dead workload look like it changed nothing.
             FakeDockerDaemon.this.workloadDead.remove(spec.handle());
+            FakeDockerDaemon.this.restarting.remove(spec.handle());
             Integer scripted = FakeDockerDaemon.this.nextHealth;
             if (scripted != null) {
                 FakeDockerDaemon.this.health.put(spec.handle(), scripted);
@@ -1286,7 +1295,8 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
                 return new InstanceStatus(ContainerState.STOPPED, null);
             }
             WorkloadLiveness liveness = FakeDockerDaemon.this.workloadDead.contains(handle)
-                ? WorkloadLiveness.WORKLOAD_DEAD : WorkloadLiveness.SERVING;
+                ? WorkloadLiveness.WORKLOAD_DEAD : FakeDockerDaemon.this.restarting.contains(handle)
+                ? WorkloadLiveness.RESTARTING : WorkloadLiveness.SERVING;
             if (workload.containerPort <= 0) {
                 return new InstanceStatus(ContainerState.RUNNING, List.of(), liveness);
             }
@@ -2147,6 +2157,7 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         // The daemon's own answer to "is the process inside still alive": a container it
         // reports RUNNING with this flag set is exactly what the reuse lane must refuse.
         state.put("OOMKilled", this.workloadDead.contains(workload.name));
+        state.put("Restarting", this.restarting.contains(workload.name));
         state.put("ExitCode", this.exitCodes.getOrDefault(workload.name, 0));
         if (this.hanging.contains(workload.name)) {
             Now.setOffset(Now.offset().plus(Duration.ofMinutes(31)));

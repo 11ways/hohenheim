@@ -616,7 +616,7 @@ public final class InstanceStatusReconciler {
         return switch (live.liveness()) {
             case WORKLOAD_DEAD -> stored != null ? stored : Now.instant();
             case SERVING -> null;
-            case UNKNOWN -> stored;
+            case UNKNOWN, RESTARTING -> stored;
         };
     }
 

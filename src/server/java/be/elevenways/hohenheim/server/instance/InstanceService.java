@@ -615,6 +615,9 @@ public final class InstanceService {
         if (haltFirst || (existing != null && existing.running())) {
             haltForRestart(resolved, instanceId);
         }
+        // What the workload's claims are before this deploy claims its spec's ports: a failure while the former
+        // workload still runs gives back exactly what the attempt changed (PortPublications.undoAttempt).
+        Map<Integer, String> claimsBefore = PortPublications.claimsBefore(instanceId);
         InstanceConsoles.Watch watch = null;
         boolean started = false;
         try {
@@ -711,7 +714,7 @@ public final class InstanceService {
             recordPower(instanceId, HohenheimActivityAction.DEPLOYED, resolved);
             return status;
         } catch (IOException e) {
-            throw failedDeploy(resolved, instanceId, e);
+            throw failedDeploy(resolved, instanceId, e, claimsBefore);
         } catch (Violations | DomainRefusal refused) {
             // stampGuarded (fenced out) or the console's own named refusal: never
             // leave a console session attached to a deploy this controller lost.
@@ -724,17 +727,38 @@ public final class InstanceService {
             if (started || DeployFailure.of(failed) == DeployFailure.UNKNOWN) {
                 throw failed;
             }
-            throw failedDeploy(resolved, instanceId, failed);
+            throw failedDeploy(resolved, instanceId, failed, claimsBefore);
         }
     }
 
     /**
-     * Settles a deploy that failed before its start was stamped: the record is stamped {@code error} with the failure's
-     * words, its port claims released, and the refusal in those words is what the deploy answers.
+     * Settles a deploy that failed before its start was stamped: a workload that still runs (the one it had, which a
+     * failure before the create left as it was, or one the failure left started) keeps {@code running}, and the port
+     * claims the attempt changed are settled to what it publishes (PortPublications.undoAttempt); any other record is
+     * stamped {@code error} with the failure's words and its port claims released. The refusal in those words is what
+     * the deploy answers either way.
+     *
+     * AIDEV-NOTE: the status says what runs, and the failed deploy is said by the run it ends (DeployFailure.inRun).
+     * Stamping {@code error} over a container that ran on its former image told an operator the app was down while
+     * it served (W3, 2026-12-07): the Docker driver asks for the image before it removes the old container, and an
+     * Incus converge leaves the guest running.
+     *
+     * @param claimsBefore the claims before the attempt (PortPublications.claimsBefore); null where the attempt claimed
+     *                     nothing its caller has not settled already
      */
-    private @NonNull Violations failedDeploy(@NonNull Resolved resolved, int instanceId, @NonNull Exception failure) {
+    private @NonNull Violations failedDeploy(@NonNull Resolved resolved, int instanceId, @NonNull Exception failure,
+                                             @Nullable Map<Integer, String> claimsBefore) {
         InstanceConsoles.closeSession(instanceId);
         Violations refused = DeployFailure.refusal(resolved.row(), failure);
+        InstanceStatus still = runningStill(resolved);
+        if (still != null) {
+            // The claims it serves stay held; the ones the attempt added for the spec it did not reach are released.
+            if (claimsBefore != null) {
+                PortPublications.undoAttempt(resolved, instanceId, claimsBefore, still);
+            }
+            stampGuarded(resolved, InstanceModel.STATUS_RUNNING);
+            return refused;
+        }
         // Fence first, ledger second: a fenced-out loser must not park the
         // winner's claims. Whatever the previous deploy held is unverifiable
         // for a still-fenced controller: park, never delete.
@@ -745,6 +769,26 @@ public final class InstanceService {
             hostLines == null ? reason : reason + "\n" + hostLines);
         PortLedger.releaseOwner(InstanceModel.MODEL_ID, instanceId);
         return refused;
+    }
+
+    /**
+     * AIDEV-NOTE: running means serving: a container its daemon restarts in a loop reads running between its exits
+     * (Docker's State.Running is true while State.Restarting is; measured on daystrom 2026-12-07), so a workload whose
+     * liveness says restarting or dead does not run still, and its failed deploy reads {@code error}.
+     *
+     * @return the record's workload status where its daemon says it runs and serves; null where it does not, or does
+     *         not answer
+     */
+    private static @Nullable InstanceStatus runningStill(@NonNull Resolved resolved) {
+        try {
+            InstanceStatus status = resolved.runtime().status(resolved.spec().handle());
+            return status.running() && switch (status.liveness()) {
+                case SERVING, UNKNOWN -> true;
+                case WORKLOAD_DEAD, RESTARTING -> false;
+            } ? status : null;
+        } catch (RuntimeException unanswered) {
+            return null;
+        }
     }
 
     /**
@@ -1983,7 +2027,7 @@ public final class InstanceService {
                 PortPublications.updateInPlace(resolved, instanceId);
             } catch (PortPublications.PublicationMismatch stopped) {
                 // The verification stopped the workload: settled as a failed deploy, its claims released.
-                throw failedDeploy(resolved, instanceId, stopped);
+                throw failedDeploy(resolved, instanceId, stopped, null);
             } catch (IOException refused) {
                 // The daemon kept the definition it had, so the workload runs on as it was.
                 throw DeployFailure.refusal(resolved.row(), refused);

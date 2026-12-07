@@ -736,10 +736,10 @@ final class AppHealth {
         }
         Stoppage stoppage = stackStoppage(stack);
         if (stoppage != null) {
-            String reason = StackFailures.reasonOf(stack);
+            Microcopy reason = StackFailures.reasonOf(stack);
             return switch (stoppage) {
                 case DEPLOY_FAILED -> RecordHealth.broken(stoppage.headline())
-                    .detail(Microcopy.literalOrNull(reason));
+                    .detail(reason);
                 // A stack's stoppage is never a start that failed (stackStoppage); its services stopped either way.
                 case AFTER_ERROR, START_FAILED -> RecordHealth.broken(stoppage.headline())
                     .detail(HohenheimMicrocopy.APP_HEALTH.of("stack_failed_detail"));

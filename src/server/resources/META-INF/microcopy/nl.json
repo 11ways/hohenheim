@@ -25311,5 +25311,12 @@
   "runtime_image_build_memory_declared": {"text": "het bouwt met {$needed :bytes} geheugen en vraagt er minstens {$declared :bytes}, en server '{$server}' kan er nu maar {$free :bytes} van geven. De instelling voor bouwgeheugen verlagen ({$tool} {$argument}) helpt niet, want geen instelling brengt het onder de {$declared :bytes} die het vraagt: maak geheugen vrij op '{$server}' of bouw het op een andere server.", "scope": "violations"},
   "kdc_load_missing": {"text": "Er staat geen bestand {$path} in de laadmap {$folder} van de app.", "scope": "violations"},
   "kdc_load_links_outside": {"text": "{$path} leidt via een link uit de laadmap {$folder} van de app, naar {$target}, dus het wordt niet gelezen en niet verwijderd.", "scope": "violations"},
-  "sf_lives_on_remote_unknown": {"text": "Op een andere machine, van een soort die deze Hohenheim niet kent ({$kind})", "scope": "shared_folder"}
+  "sf_lives_on_remote_unknown": {"text": "Op een andere machine, van een soort die deze Hohenheim niet kent ({$kind})", "scope": "shared_folder"},
+  "deploy_failed_dependency_unknown": {"text": "zijn service {$service} hangt af van de service {$dependency}, die de stack niet heeft of uitgeschakeld heeft", "scope": "violations"},
+  "deploy_failed_dependency_unchecked": {"text": "zijn service {$service} wacht tot {$dependency} gezond is, maar {$dependency} heeft geen gezondheidscontrole", "scope": "violations"},
+  "deploy_failed_dependency_unhealthy": {"text": "zijn service {$service} wachtte op {$dependency}, die ongezond werd", "scope": "violations"},
+  "deploy_failed_dependency_timeout": {"text": "zijn service {$service} wachtte langer op {$dependency} dan zijn wachttijd toelaat; het log van de deployment zegt in welke toestand die was", "scope": "violations"},
+  "deploy_failed_dependency_wait_ended": {"text": "Hohenheim stopte terwijl zijn service {$service} op {$dependency} wachtte; deploy hem opnieuw", "scope": "violations"},
+  "deploy_failed_interrupted": {"text": "Hohenheim herstartte voordat de deploy klaar was; deploy opnieuw", "scope": "violations"},
+  "deploy_failed_no_rollback": {"text": "er is geen geslaagde deployment om naar terug te gaan", "scope": "violations"}
 }

@@ -142,7 +142,7 @@ public final class StackParts {
             .list(ClusterLists.listing(ResourceList.rows(table).chrome(ListChrome.MINIMAL).facets().ruleFilters()
                 .search(StackModel.NAME, StackModel.DESCRIPTION)
                 .computed(Objects.requireNonNull(table.column(LAST_FAILURE_COLUMN)),
-                    (stack, request) -> StackFailures.reasonOf(stack)), HELD)
+                    (stack, request) -> failureText(stack)), HELD)
                 .build())
             .form(ResourceForm.<Row>of(form)
                 // The server pick defaults to the local daemon (ensuring its row exists for the picker).
@@ -315,6 +315,12 @@ public final class StackParts {
             .writes(ResourceMutations.rows().create().update().delete().beforeSave(StackParts::validFile).build())
             .tabs(ResourceTabs.<Row>none().withHistory().withContributions())
             .build();
+    }
+
+    /** @return why the stack failed, in the request's reader's words; null for a stack that did not fail a deploy */
+    private static @Nullable String failureText(@NonNull Row stack) {
+        Microcopy failure = StackFailures.reasonOf(stack);
+        return failure == null ? null : CmsSupport.resolvedTextOrDefault(failure);
     }
 
     /** The form's defaults with the parent the tab linked from preselected, when it named one. */

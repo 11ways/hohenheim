@@ -25311,5 +25311,12 @@
   "runtime_image_build_memory_declared": {"text": "it builds with {$needed :bytes} of memory and declares it needs at least {$declared :bytes}, and server '{$server}' can give it only {$free :bytes} now. Lowering the build memory setting ({$tool} {$argument}) does not help, as no setting takes it under the {$declared :bytes} it declares: free memory on '{$server}' or build it on another server.", "scope": "violations"},
   "kdc_load_missing": {"text": "There is no file {$path} in the app's load folder {$folder}.", "scope": "violations"},
   "kdc_load_links_outside": {"text": "{$path} leads out of the app's load folder {$folder} through a link, to {$target}, so it is neither read nor removed.", "scope": "violations"},
-  "sf_lives_on_remote_unknown": {"text": "On another machine, of a kind this Hohenheim does not know ({$kind})", "scope": "shared_folder"}
+  "sf_lives_on_remote_unknown": {"text": "On another machine, of a kind this Hohenheim does not know ({$kind})", "scope": "shared_folder"},
+  "deploy_failed_dependency_unknown": {"text": "its service {$service} depends on the service {$dependency}, which the stack does not hold or holds switched off", "scope": "violations"},
+  "deploy_failed_dependency_unchecked": {"text": "its service {$service} waits for {$dependency} to be healthy, but {$dependency} declares no health check", "scope": "violations"},
+  "deploy_failed_dependency_unhealthy": {"text": "its service {$service} waited for {$dependency}, which became unhealthy", "scope": "violations"},
+  "deploy_failed_dependency_timeout": {"text": "its service {$service} waited for {$dependency} longer than its wait allows; the deployment's log says what state it was in", "scope": "violations"},
+  "deploy_failed_dependency_wait_ended": {"text": "Hohenheim stopped while its service {$service} waited for {$dependency}; deploy it again", "scope": "violations"},
+  "deploy_failed_interrupted": {"text": "Hohenheim restarted before the deploy finished; deploy it again", "scope": "violations"},
+  "deploy_failed_no_rollback": {"text": "it has no successful deployment to go back to", "scope": "violations"}
 }

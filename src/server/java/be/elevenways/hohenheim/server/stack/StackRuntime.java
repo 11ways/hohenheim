@@ -143,8 +143,8 @@ public class StackRuntime {
                 setStatus(stackId, StackModel.STATUS_INACTIVE);
                 refreshStatus(stackId);
                 scoped(() -> {
-                    StackDeploymentRecords.finished(stackId, recordId, false, failure,
-                        "FAILED: " + failure + '\n', null);
+                    StackDeploymentRecords.finished(stackId, recordId, false,
+                        DeployFailure.NOTHING_TO_ROLL_BACK.said(Map.of()), "FAILED: " + failure + '\n', null);
                     return null;
                 });
                 return;
@@ -183,7 +183,8 @@ public class StackRuntime {
     public void rollback(int stackId) throws IOException {
         StackSpec snapshot = scoped(() -> latestSnapshot(stackId));
         if (snapshot == null) {
-            throw new IOException("No successful deployment to roll back to");
+            throw new DeployFailure.Named(DeployFailure.NOTHING_TO_ROLL_BACK,
+                "No successful deployment to roll back to", Map.of());
         }
         Integer recordId = scoped(() -> StackDeploymentRecords.started(stackId, REASON_ROLLBACK));
         IOException failure = onWorker(stackId,
@@ -275,7 +276,7 @@ public class StackRuntime {
         }
     }
 
-    /** The error a deployment row carries when the controller restarted under it. */
+    /** The line the log of a deployment the controller restarted under ends with; its words are DeployFailure.INTERRUPTED. */
     public static final String INTERRUPTED_BY_RESTART =
         "Interrupted by a controller restart before it could finish";
 
@@ -703,7 +704,11 @@ public class StackRuntime {
                 DeployFailure.storedReason(e)));
             log.append("FAILED: ").append(safeFailure).append('\n');
             setStatus(stackId, StackModel.STATUS_FAILED);
-            scoped(() -> StackDeploymentRecords.finished(stackId, recordId, false, safeFailure, log.toString(), null));
+            scoped(() -> {
+                StackDeploymentRecords.finished(stackId, recordId, false, DeployFailure.storedWords(e), log.toString(),
+                    null);
+                return null;
+            });
             Blast.log("STACK: deploy failed for stack", stackId, "-", safeFailure);
             if (e instanceof Error error) {
                 throw error;
@@ -817,16 +822,17 @@ public class StackRuntime {
                 }
             }
             if (target == null) {
-                throw new IOException("Service '" + service.name() + "' depends on unknown"
-                    + " or disabled service '" + dependency.service() + "'");
+                throw new DeployFailure.Named(DeployFailure.DEPENDENCY_UNKNOWN, "Service '" + service.name()
+                    + "' depends on unknown or disabled service '" + dependency.service() + "'",
+                    dependencyWords(service, dependency));
             }
             boolean needHealthy = StackServiceModel.CONDITION_HEALTHY.equals(dependency.condition());
             if (needHealthy && target.healthCmd() == null) {
                 // A dependency gated on health whose target declares no check would wait
                 // out its whole deadline and then fail: say so immediately, by name.
-                throw new IOException("Service '" + service.name() + "' waits for '"
-                    + dependency.service() + "' to be healthy, but that service declares"
-                    + " no health check");
+                throw new DeployFailure.Named(DeployFailure.DEPENDENCY_UNCHECKED, "Service '" + service.name()
+                    + "' waits for '" + dependency.service() + "' to be healthy, but that service declares"
+                    + " no health check", dependencyWords(service, dependency));
             }
             long deadline = Now.millis() + (needHealthy
                 ? HEALTHY_WAIT_BASE_MS + target.healthStartPeriodSeconds() * 1000L
@@ -843,28 +849,37 @@ public class StackRuntime {
                     break;
                 }
                 if (needHealthy && status.health() == InstanceStatus.HealthState.UNHEALTHY) {
-                    throw new IOException("Dependency '" + dependency.service()
-                        + "' became unhealthy");
+                    throw new DeployFailure.Named(DeployFailure.DEPENDENCY_UNHEALTHY, "Dependency '"
+                        + dependency.service() + "' became unhealthy", dependencyWords(service, dependency));
                 }
                 if (Now.millis() > deadline) {
-                    throw new IOException("Timed out waiting for dependency '"
-                        + dependency.service() + "' to become "
-                        + (needHealthy ? "healthy" : "running") + " (state: "
-                        + ServiceState.of(status).token() + ")");
+                    throw new DeployFailure.Named(DeployFailure.DEPENDENCY_TIMED_OUT,
+                        "Timed out waiting for dependency '" + dependency.service() + "' to become "
+                            + (needHealthy ? "healthy" : "running") + " (state: " + ServiceState.of(status).token() + ")",
+                        dependencyWords(service, dependency));
                 }
                 try {
                     Pace.sleep(Duration.ofMillis(CONDITION_POLL_MS), JobRunner::currentThreadStopping);
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
-                    throw new IOException("Interrupted while waiting for dependency '"
-                        + dependency.service() + "'");
+                    throw new DeployFailure.Named(DeployFailure.DEPENDENCY_WAIT_ENDED,
+                        "Interrupted while waiting for dependency '" + dependency.service() + "'",
+                        dependencyWords(service, dependency));
                 }
                 if (JobRunner.currentThreadStopping()) {
                     // The process stops: its pool's stop waits for this job, so the wait ends here, not at its bound.
-                    throw new IOException("Stopped while waiting for dependency '" + dependency.service() + "'");
+                    throw new DeployFailure.Named(DeployFailure.DEPENDENCY_WAIT_ENDED,
+                        "Stopped while waiting for dependency '" + dependency.service() + "'",
+                        dependencyWords(service, dependency));
                 }
             }
         }
+    }
+
+    /** @return the words a failed wait of {@code service} for {@code dependency} names them by */
+    private static @NonNull Map<String, String> dependencyWords(StackSpec.@NonNull ServiceSpec service,
+                                                                StackSpec.@NonNull DependsSpec dependency) {
+        return Map.of("service", service.name(), "dependency", dependency.service());
     }
 
     /**
@@ -1095,9 +1110,14 @@ public class StackRuntime {
                 if (recordId != null) {
                     setStatus(stackId, StackModel.STATUS_FAILED);
                 }
-                // Redacted through the stack's secrets; a null record id stores nothing and only redacts.
-                String safeFailure = scoped(() -> StackDeploymentRecords.finished(stackId, recordId, false, failure,
-                    "FAILED: " + failure + '\n', null));
+                // Redacted through the stack's secrets; a null record id stores nothing.
+                scoped(() -> {
+                    StackDeploymentRecords.finished(stackId, recordId, false, DeployFailure.storedWords(e),
+                        "FAILED: " + failure + '\n', null);
+                    return null;
+                });
+                String safeFailure = scoped(() -> ConsoleRedaction.redactedReason(StackModel.MODEL_ID, stackId,
+                    failure));
                 Blast.log("STACK: queued work failed for stack", stackId, "-", safeFailure);
             } finally {
                 CURRENT_STACK.remove();

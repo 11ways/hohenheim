@@ -2,6 +2,8 @@ package be.elevenways.hohenheim.test;
 
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.PortAllocationModel;
+import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
@@ -13,12 +15,14 @@ import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.common.operation.OperationRunStatus;
+import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
 import java.util.ArrayDeque;
+import java.util.Comparator;
 import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -145,12 +149,89 @@ class DeployFailureReasonsTest extends HohenheimHttpTestBase {
             assertThat(kept.error()).as("step 5: " + kept.text()).isFalse();
             assertThat(kept.text()).as("step 5: the replaced run's output, said as such")
                 .contains("the newest output kept from an earlier run").contains("fatal: MONGO_URL is not set");
+
+            // 6. A deploy that fails before it replaces the container (an image the daemon will not pull, which the
+            //    real driver asks for before it removes anything) leaves the container it had running on its former
+            //    image: the app reads running, as its daemon says, and the failed deploy is its run's outcome.
+            //    Its console streams, as a real daemon's does: a fake that keeps logs only refuses the console a
+            //    deploy opens, which ends that deploy before its start.
+            daemon.streamConsoles();
+            int servingId = FixtureRows.record(InstanceModel.class, cleanUp, row -> {
+                row.set(InstanceModel.NAME, PREFIX + "serving-" + McpCalls.letters());
+                row.set(InstanceModel.KIND, "hohenheim:docker_container");
+                row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "fake/app", "tag", "v1")));
+                row.set(InstanceModel.STATUS, InstanceModel.STATUS_CREATED);
+                row.set(InstanceModel.HOST_ID, HostModel.localHostId());
+            });
+            String servingCode = McpCalls.code(InstanceModel.MODEL_ID, servingId, TenantConduits.operator());
+            String serving = FakeDockerDaemon.handleOf(servingId);
+            String deployed = McpCalls.followed(admin, deployRun(admin, servingCode, "step 6"), "step 6").text();
+            assertThat(daemon.isRunning(serving)).as("step 6: the app runs after " + deployed).isTrue();
+            daemon.failNextCreate((Exception) pull);
+            String keptRun = deployRun(admin, servingCode, "step 6");
+            String keptText = McpCalls.followed(admin, keptRun, "step 6").text();
+            assertThat(keptText).as("step 6: the run says why")
+                .contains("could not be found or pulled").doesNotContain(BARE_FAILURE);
+            assertThat(List.of(daemon.isRunning(serving),
+                    (String) Models.get(InstanceModel.class).findById(servingId).get(InstanceModel.STATUS)))
+                .as("step 6: THE ASSERTION, its container runs on and the app reads running, never error; " + keptText)
+                .containsExactly(true, InstanceModel.STATUS_RUNNING);
+            assertThat(admin.call("read", Map.of("codes", List.of(servingCode))).text())
+                .as("step 6: its read says it runs").contains("status: " + InstanceModel.STATUS_RUNNING)
+                .doesNotContain("status: " + InstanceModel.STATUS_ERROR);
+
+            // 7. (W3b review 10) Such a failed deploy gives back exactly the port claims it changed: the app serves
+            //    host port 47811, its declaration moves it to 47812, and the deploy that would publish it fails before
+            //    it replaces the container; 47811, which the running container serves, stays held, and 47812, which
+            //    the attempt claimed for a container it never made, is released.
+            int portedId = FixtureRows.record(InstanceModel.class, cleanUp, row -> {
+                row.set(InstanceModel.NAME, PREFIX + "ported-" + McpCalls.letters());
+                row.set(InstanceModel.KIND, "hohenheim:docker_container");
+                row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "fake/app", "tag", "v1",
+                    "container_port", 80, "host_port", 47811)));
+                row.set(InstanceModel.STATUS, InstanceModel.STATUS_CREATED);
+                row.set(InstanceModel.HOST_ID, HostModel.localHostId());
+            });
+            cleanUp.push(() -> PortLedger.releaseOwnerFully(InstanceModel.MODEL_ID, portedId));
+            String portedCode = McpCalls.code(InstanceModel.MODEL_ID, portedId, TenantConduits.operator());
+            String portedRun = McpCalls.followed(admin, deployRun(admin, portedCode, "step 7"), "step 7").text();
+            assertThat(claims(portedId)).as("step 7: the deploy claims its port; " + portedRun)
+                .containsExactly("47811 " + PortAllocationModel.STATUS_HELD);
+            Row ported = Objects.requireNonNull(Models.get(InstanceModel.class).findById(portedId));
+            Map<String, Object> moved = new LinkedHashMap<>(Map.of("image", "fake/app", "tag", "v1",
+                "container_port", 80, "host_port", 47812));
+            ported.set(InstanceModel.SETTINGS, moved);
+            Models.get(InstanceModel.class).save(ported);
+            daemon.failNextCreate((Exception) pull);
+            String movedRun = McpCalls.followed(admin, deployRun(admin, portedCode, "step 7"), "step 7").text();
+            assertThat(List.of(claims(portedId), (String) Models.get(InstanceModel.class).findById(portedId)
+                    .get(InstanceModel.STATUS)))
+                .as("step 7: THE ASSERTION, the served claim held, the attempt's own released; " + movedRun)
+                .containsExactly(List.of("47811 " + PortAllocationModel.STATUS_HELD), InstanceModel.STATUS_RUNNING);
+
+            // 8. (W3b review 11) A container its daemon restarts in a loop is no workload that runs on: it reads
+            //    running between its exits (Docker's State.Running beside State.Restarting), so a deploy that fails
+            //    before it replaces it leaves the app in error, never running.
+            daemon.reportRestarting(serving);
+            daemon.failNextCreate((Exception) pull);
+            String loopRun = McpCalls.followed(admin, deployRun(admin, servingCode, "step 8"), "step 8").text();
+            assertThat((String) Models.get(InstanceModel.class).findById(servingId).get(InstanceModel.STATUS))
+                .as("step 8: THE ASSERTION, a restarting container's failed deploy reads error; " + loopRun)
+                .isEqualTo(InstanceModel.STATUS_ERROR);
         } finally {
             while (!cleanUp.isEmpty()) cleanUp.pop().run();
             local.restore();
         }
     }
 
+
+    /** @return each of the app's port claims as its port and status, by port */
+    private static List<String> claims(int appId) {
+        return PortLedger.claimsOf(InstanceModel.MODEL_ID, appId).stream()
+            .sorted(Comparator.comparing((Row claim) -> (Integer) claim.get(PortAllocationModel.PORT)))
+            .map(claim -> claim.get(PortAllocationModel.PORT) + " " + claim.get(PortAllocationModel.STATUS))
+            .toList();
+    }
     /** @return the code of the run the deploy tool started on the app */
     private static String deployRun(McpHttpSession admin, String appCode, String step) {
         McpHttpSession.Answer started = admin.call("deploy", Map.of("code", appCode));

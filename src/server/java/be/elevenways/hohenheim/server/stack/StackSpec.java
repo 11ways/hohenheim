@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.stack;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.zenit.common.text.Texts;
+import be.elevenways.hohenheim.server.instance.DeployFailure;
 import be.elevenways.hohenheim.server.util.EnvVars;
 import be.elevenways.zenit.common.coerce.PrimitiveCoercion;
 import be.elevenways.hohenheim.model.StackFileModel;
@@ -317,8 +318,11 @@ public record StackSpec(
         for (ServiceSpec service : services) {
             for (DependsSpec dependency : service.dependsOn()) {
                 if (!byName.containsKey(dependency.service())) {
-                    throw new IllegalStateException("Service '" + service.name()
-                        + "' depends on unknown or disabled service '" + dependency.service() + "'");
+                    // The cause carries the failure's words (DeployFailure), which a deploy's record keeps.
+                    String said = "Service '" + service.name() + "' depends on unknown or disabled service '"
+                        + dependency.service() + "'";
+                    throw new IllegalStateException(said, new DeployFailure.Named(DeployFailure.DEPENDENCY_UNKNOWN,
+                        said, Map.of("service", service.name(), "dependency", dependency.service())));
                 }
             }
         }

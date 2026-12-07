@@ -1306,7 +1306,8 @@ public final class DockerInstanceRuntime
     /**
      * THE Docker answer to "is the workload inside this running container still alive":
      * {@code State.OOMKilled}, which the daemon sets from runc's cgroup-v2 watcher on an
-     * {@code oom_kill} increment -- NOT on {@code max} -- and clears on the next start.
+     * {@code oom_kill} increment -- NOT on {@code max} -- and clears on the next start;
+     * else {@code State.Restarting}, true while its restart policy restarts it in a loop.
      *
      * AIDEV-NOTE: it costs no extra daemon call (the inspect is already in hand) and it
      * catches the case the container's own state cannot: a database engine killed as a
@@ -1315,8 +1316,13 @@ public final class DockerInstanceRuntime
      * oom_kill=1; 400 MB of reclaim pressure gave max=6091, oom_kill=0, OOMKilled=false.
      */
     private static @NonNull WorkloadLiveness liveness(Object state) {
-        return state instanceof Map<?, ?> s && Boolean.TRUE.equals(s.get("OOMKilled"))
-            ? WorkloadLiveness.WORKLOAD_DEAD : WorkloadLiveness.SERVING;
+        if (!(state instanceof Map<?, ?> s)) {
+            return WorkloadLiveness.SERVING;
+        }
+        if (Boolean.TRUE.equals(s.get("OOMKilled"))) {
+            return WorkloadLiveness.WORKLOAD_DEAD;
+        }
+        return Boolean.TRUE.equals(s.get("Restarting")) ? WorkloadLiveness.RESTARTING : WorkloadLiveness.SERVING;
     }
 
     /**
