@@ -246,6 +246,8 @@ public final class HostParts {
             UsageReads.readLines(keys, access).forEach((key, usage) -> lines.merge(key, usage, both));
             // What removals left there that no app's page names: old volumes, removed shared folders' directories.
             ServerLeftovers.readLines(keys, access).forEach((key, left) -> lines.merge(key, left, both));
+            // Its Kerberos for the NFS folders of other machines it mounts: realm, domain, KDCs, a keytab held or not.
+            ServerKerberosActions.readLines(keys, access).forEach((key, kerberos) -> lines.merge(key, kerberos, both));
             return lines;
         });
     }

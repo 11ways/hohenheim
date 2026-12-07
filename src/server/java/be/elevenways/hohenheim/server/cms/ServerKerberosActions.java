@@ -1,19 +1,30 @@
 package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.instance.KerberosKdc;
 import be.elevenways.hohenheim.server.instance.RemoteFolders;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.common.edit.FieldLabels;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.Secret;
 import be.elevenways.zenit.server.operation.OperationHandlers;
+import be.elevenways.zenit.server.operation.RecordReadLines;
+import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -92,6 +103,33 @@ final class ServerKerberosActions {
             return RemoteFolders.setKerberos(call.subject(), input.realm(), input.domain(), input.kdcs(), keytab,
                 input.takeOver());
         });
+    }
+
+    /**
+     * A read of servers: per server with Kerberos settings its realm, the domain its owners are named in, its KDCs and
+     * whether a host keytab is held, never the keytab; one query for every server read.
+     */
+    static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
+                                                                      @NonNull AccessContext access) {
+        List<Integer> ids = keys.stream().map(Integer::valueOf).toList();
+        Map<String, List<RecordReadLines.Line>> lines = new LinkedHashMap<>();
+        if (ids.isEmpty()) return lines;
+        for (Row server : Models.get(HostModel.class).find().where(HostModel.ID.in(ids)).all()) {
+            String realm = server.get(HostModel.KERBEROS_REALM);
+            if (realm == null || realm.isBlank()) continue;
+            List<RecordReadLines.Line> said = new ArrayList<>();
+            said.add(new RecordReadLines.Line(access.text(FieldLabels.labelFor(REALM)), realm));
+            said.add(new RecordReadLines.Line(access.text(FieldLabels.labelFor(DOMAIN)),
+                Objects.toString(server.get(HostModel.KERBEROS_DOMAIN), "")));
+            said.add(new RecordReadLines.Line(access.text(FieldLabels.labelFor(KDCS)),
+                Objects.toString(server.get(HostModel.KERBEROS_KDCS), "")));
+            String keytab = server.get(HostModel.KERBEROS_KEYTAB);
+            said.add(new RecordReadLines.Line(access.text(FieldLabels.labelFor(KEYTAB)), access.text(
+                HohenheimMicrocopy.SERVER.of(keytab == null || keytab.isBlank() ? "kerberos_read_no_keytab"
+                    : "kerberos_read_keytab_held"))));
+            lines.put(String.valueOf((Object) server.get(HostModel.ID)), said);
+        }
+        return lines;
     }
 
     /** @return a secret entry's text: its form hands it as a Secret */

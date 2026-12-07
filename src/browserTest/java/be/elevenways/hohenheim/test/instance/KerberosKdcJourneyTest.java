@@ -358,6 +358,10 @@ class KerberosKdcJourneyTest extends HohenheimHttpTestBase {
                 .doesNotContain(hostKeytab);
             assertThat(FakeRemoteMounts.SERVER_KEYTABS).as("step 6: THE ASSERTION, the app's keytab reached the helper")
                 .containsEntry(PREFIX + tag, hostKeytab);
+            String serverRead = admin.call("read", Map.of("codes", List.of(serverCode))).text();
+            assertThat(serverRead).as("step 6: the server's read says its Kerberos, never its keytab\n" + serverRead)
+                .contains("EXAMPLE.TEST").contains("example.test").contains("kdc.example.test")
+                .contains("A host keytab is held").doesNotContain(hostKeytab);
             McpHttpSession.Answer folder = admin.call("shared_folder_set", Map.of("server", serverCode, "name",
                 "archive-" + tag, "remote_kind", "nfs", "remote_address", "nas.example.test", "remote_path",
                 "/volume1/archive", "remote_options", "sec=krb5p", "remote_principal", "archive@EXAMPLE.TEST",
