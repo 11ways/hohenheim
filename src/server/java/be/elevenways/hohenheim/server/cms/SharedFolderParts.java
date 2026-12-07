@@ -4,13 +4,16 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.SharedFolderUseModel;
+import be.elevenways.hohenheim.server.host.RemoteMounts;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.HohenheimRoles.Role;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.instance.KerberosKdc;
+import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.instance.RemoteFolders;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.shared.RemoteFolderKind;
@@ -47,10 +50,16 @@ import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.ui.Icon;
+import be.elevenways.zenit.server.operation.RecordReadLines;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -101,7 +110,92 @@ public final class SharedFolderParts {
     /** The role whose panel holds the shared folders and the apps using them. */
     static final Role ROLE = Role.INSTANCES;
 
+    static {
+        RecordReadLines.register(SharedFolderModel.MODEL_ID, SharedFolderParts.class, SharedFolderParts::readLines);
+    }
+
     private SharedFolderParts() {
+    }
+
+    /**
+     * A read of shared folders, as each one's page says them: where it lives, for another machine's folder what the
+     * minute's watch last found there (never a call to its server), and the apps using it by code, where each finds it
+     * and whether it writes; the same few queries however many folders are read.
+     */
+    public static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
+                                                                            @NonNull AccessContext access) {
+        List<Integer> ids = keys.stream().map(Integer::valueOf).toList();
+        Map<String, List<RecordReadLines.Line>> lines = new LinkedHashMap<>();
+        if (ids.isEmpty()) return lines;
+        List<Row> folders = Models.get(SharedFolderModel.class).find().where(SharedFolderModel.ID.in(ids)).all();
+        Map<Integer, StorageAreas.Area> areas = SharedFolders.areasOf(folders);
+        Map<Integer, List<Row>> usesOf = new HashMap<>();
+        Set<Integer> appIds = new LinkedHashSet<>();
+        for (Row use : Models.get(SharedFolderUseModel.class).find().where(SharedFolderUseModel.FOLDER_ID.in(ids))
+                .all()) {
+            usesOf.computeIfAbsent(use.get(SharedFolderUseModel.FOLDER_ID), id -> new ArrayList<>()).add(use);
+            appIds.add(use.get(SharedFolderUseModel.INSTANCE_ID));
+        }
+        List<Row> apps = appIds.isEmpty() ? List.of()
+            : Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(List.copyOf(appIds))).all();
+        List<String> known = OwnedInstances.codesOf(OwnedInstances.knownAsAll(apps));
+        Map<Integer, String> codes = new HashMap<>();
+        for (int index = 0; index < apps.size(); index++) {
+            Row app = apps.get(index);
+            codes.put(app.get(InstanceModel.ID), known.get(index) != null ? known.get(index)
+                : InstanceModel.nameOf(app));
+        }
+        String livesOnLabel = access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_lives_on"));
+        String mountLabel = access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_mount"));
+        String usedByLabel = access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_used_by"));
+        for (Row folder : folders) {
+            int folderId = folder.get(SharedFolderModel.ID);
+            List<RecordReadLines.Line> said = new ArrayList<>();
+            StorageAreas.Area area = areas.get(folderId);
+            if (RemoteFolders.isRemote(folder)) {
+                said.add(new RecordReadLines.Line(livesOnLabel, access.text(livesOn(folder))));
+                said.add(new RecordReadLines.Line(mountLabel, access.text(mountWords(folder))));
+            } else if (area != null) {
+                said.add(new RecordReadLines.Line(livesOnLabel, access.text(HohenheimMicrocopy.SHARED_FOLDER
+                    .of("sf_read_lives_on").withArg("area", area.words())
+                    .withArg("path", SharedFolders.pathOn(area, folder.get(SharedFolderModel.NAME))))));
+            }
+            for (Row use : usesOf.getOrDefault(folderId, List.of())) {
+                Integer appId = use.get(SharedFolderUseModel.INSTANCE_ID);
+                said.add(new RecordReadLines.Line(usedByLabel, access.text(HohenheimMicrocopy.SHARED_FOLDER
+                    .of(use.get(SharedFolderUseModel.TAKEN_AWAY_AT) == null ? "sf_read_use" : "sf_read_use_leaving")
+                    .withArg("app", codes.getOrDefault(appId, String.valueOf(appId)))
+                    .withArg("path", String.valueOf((Object) use.get(SharedFolderUseModel.CONTAINER_PATH)))
+                    .withArg("access", HohenheimMicrocopy.SHARED_FOLDER.of(Boolean.TRUE.equals(
+                        use.get(SharedFolderUseModel.WRITES)) ? "sf_read_write" : "sf_read_only")))));
+            }
+            lines.put(String.valueOf(folderId), said);
+        }
+        return lines;
+    }
+
+    /**
+     * @return another machine's folder's state as the minute's watch last stored it: away since, its last mount
+     *         refused, not looked at yet, or mounted or not at its last look
+     */
+    private static @NonNull Microcopy mountWords(@NonNull Row folder) {
+        String machine = String.valueOf((Object) folder.get(SharedFolderModel.REMOTE_ADDRESS));
+        Instant away = folder.get(SharedFolderModel.AWAY_SINCE);
+        if (away != null) {
+            return HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_away").withArg("machine", machine)
+                .withArg("since", away);
+        }
+        String refusal = folder.get(SharedFolderModel.REMOTE_REFUSAL);
+        if (refusal != null) return HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_refused").withArg("reason", refusal);
+        Instant seenAt = folder.get(SharedFolderModel.REMOTE_SEEN_AT);
+        if (seenAt == null) return HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_not_seen");
+        RemoteMounts.Facts facts = RemoteFolders.seen(folder);
+        if (!facts.known()) {
+            return HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_seen_unknown").withArg("machine", machine)
+                .withArg("at", seenAt);
+        }
+        return HohenheimMicrocopy.SHARED_FOLDER.of(facts.there() ? "sf_read_mounted" : "sf_read_not_mounted")
+            .withArg("machine", machine).withArg("at", seenAt);
     }
 
     /** @return the folder's keytab taken from where a KDC app keeps it, when the create named that; else nothing */
@@ -123,12 +217,17 @@ public final class SharedFolderParts {
         return server == null ? "" : String.valueOf((Object) server.get(HostModel.NAME));
     }
 
-    /** @return where a folder lives, in words: its storage area, or the other machine's folder and how it is mounted */
+    /**
+     * @return where a folder lives, in words: its storage area, or the other machine's folder and how it is mounted; a
+     *         stored kind this version does not know is said as such, never read as a folder on a storage area
+     */
     static @NonNull Microcopy livesOn(@NonNull Row folder) {
-        RemoteFolderKind kind = RemoteFolders.kindOf(folder);
-        if (kind != null) {
-            return HohenheimMicrocopy.SHARED_FOLDER.of("sf_lives_on_remote").withArg("kind", kind.label())
-                .withArg("source", RemoteFolders.sourceOf(folder));
+        if (RemoteFolders.isRemote(folder)) {
+            RemoteFolderKind kind = RemoteFolders.kindOf(folder);
+            return kind == null ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_lives_on_remote_unknown")
+                    .withArg("kind", String.valueOf((Object) folder.get(SharedFolderModel.REMOTE_KIND)))
+                : HohenheimMicrocopy.SHARED_FOLDER.of("sf_lives_on_remote").withArg("kind", kind.label())
+                    .withArg("source", RemoteFolders.sourceOf(folder));
         }
         Row server = SharedFolders.serverOf(folder);
         return server == null ? Microcopy.literal("") : SharedFolders.areaOf(folder, server).words();

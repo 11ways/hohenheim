@@ -12,6 +12,7 @@ import be.elevenways.zenit.common.edit.InputType;
 import be.elevenways.zenit.common.operation.AssistantNoun;
 import be.elevenways.zenit.common.orm.behaviour.HistoryBehaviour;
 import be.elevenways.zenit.common.orm.code.RecordCodeBehaviour;
+import be.elevenways.zenit.common.orm.code.RecordModels;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.DateTimeField;
@@ -19,6 +20,7 @@ import be.elevenways.zenit.common.orm.field.EnumField;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.orm.field.attributes.FieldAttributes;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.ModelRef;
 import be.elevenways.zenit.common.orm.model.Schema;
@@ -62,7 +64,8 @@ public class NetworkModel extends Model {
 
     /** The server it was made on; its members are apps of that machine. */
     public static final IntegerField SERVER_ID = SCHEMA.addField(IntegerField.builder().name("server_id").required()
-        .label(HohenheimMicrocopy.OWN_NETWORK.of("net_server")).build());
+        .label(HohenheimMicrocopy.OWN_NETWORK.of("net_server"))
+        .attribute(FieldAttributes.NAMES_RECORD_OF, RecordModels.supplied(() -> List.of(HostModel.MODEL_ID))).build());
 
     /** What its maker typed, unique per server and never translated. */
     public static final StringField NAME = SCHEMA.addField(StringField.builder().name("name").required()
@@ -86,7 +89,9 @@ public class NetworkModel extends Model {
 
     /** The member everything leaves through when the way out is through an app; null otherwise. */
     public static final IntegerField GATEWAY_INSTANCE_ID = SCHEMA.addField(IntegerField.builder()
-        .name("gateway_instance_id").nullable(true).label(HohenheimMicrocopy.OWN_NETWORK.of("net_gateway")).build());
+        .name("gateway_instance_id").nullable(true).label(HohenheimMicrocopy.OWN_NETWORK.of("net_gateway"))
+        .attribute(FieldAttributes.NAMES_RECORD_OF, RecordModels.supplied(() -> List.of(InstanceModel.MODEL_ID)))
+        .build());
 
     /** Whether it is reachable over the VPN; drawn as the board's checkbox, not a switch. */
     public static final BooleanField VPN = SCHEMA.addField(BooleanField.builder("vpn").defaultValue(false)

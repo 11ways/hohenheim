@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.model.SharedGroupReleaseModel;
 import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
+import be.elevenways.hohenheim.server.cms.SharedFolderParts;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
@@ -48,6 +49,7 @@ import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.test.support.DatasourceProbe;
 import com.microsoft.playwright.Page;
 import org.junit.jupiter.api.Test;
 
@@ -341,6 +343,14 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             assertRefused(admin.call("shared_folder_app_set", Map.of("app", mediaCode, "folder", folderCode,
                 "container_path", "/again")), "step 3: the same app twice", "already uses shared folder " + name);
 
+            // 3a. A read of the folder says what its page says: its server by code and name (never a raw id), where it
+            //     lies, and each app using it by its code, where it is inside it and whether it writes.
+            String folderRead = admin.call("read", Map.of("codes", List.of(folderCode))).text();
+            assertThat(folderRead).as("step 3a: the folder's read\n" + folderRead)
+                .contains("server: " + serverCode + " " + serverName).contains(hostPath)
+                .contains(mediaCode + " at /media/films").contains(readerCode + " at /films")
+                .doesNotContain("server_id").doesNotContain("area_id");
+
             // 3b. A privileged system container is refused a use that only reads, as its root could make the folder
             //     writable again; given it to read and write it is taken. A read-only use written before that rule
             //     mounts nothing on it (never writable instead), and its health names the folder with what to do;
@@ -388,6 +398,18 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             String labPath = SharedFolders.hostPathOf(labFolder);
             assertThat(InstanceVolumes.workloadMounts(privilegedId)).as("step 3b: a writer's use is mounted")
                 .containsKey(labPath);
+            // The whole read of folders (its fields' records named by code, then its own lines) costs the same
+            // statements for one folder as for two on two servers with their apps, as the read tool runs it; both read
+            // once first, so no first read's own lookups count in the measure.
+            DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Models.get(SharedFolderModel.class)
+                .getResolvedDatasource());
+            admin.call("read", Map.of("codes", List.of(folderCode, labCode)));
+            probe.requireFlat(() -> admin.call("read", Map.of("codes", List.of(folderCode))),
+                () -> admin.call("read", Map.of("codes", List.of(folderCode, labCode))),
+                "step 3b: THE ASSERTION, a read of folders costs no statement per folder");
+            assertThat(SharedFolderParts.readLines(List.of(String.valueOf(labId)), operator).get(String.valueOf(labId)))
+                .as("step 3b: the lab folder's read names its writer").anySatisfy(line -> assertThat(line.value())
+                    .startsWith(privilegedCode + " at /lab"));
             // As a row written before the rule: its read-only flag set beside the write hooks.
             Models.get(SharedFolderUseModel.class).find().where(SharedFolderUseModel.ID.eq(privilegedUseId))
                 .assign(SharedFolderUseModel.WRITES, false).updateAll();
@@ -687,6 +709,20 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             assertThat(RemoteFolders.seen(folder).there()).as("step 2: what the mount found is stored").isTrue();
             assertThat(InstanceVolumes.instanceOfHostPath(point)).as("step 2: never read as an app's folder").isNull();
             assertThat(FakeHostVolumes.SEEN).as("step 2: nothing of the storage areas was asked").isEmpty();
+            String remoteRead = admin.call("read", Map.of("codes", List.of(folderCode))).text();
+            assertThat(remoteRead).as("step 2: its read says its server, its machine and that it is mounted\n"
+                    + remoteRead)
+                .contains("server: " + serverCode + " " + serverName).contains(nas + ":alia").contains("Mounted")
+                .doesNotContain("server_id").doesNotContain("nas-secret-" + tag);
+            // A stored kind this version does not know (written by a later one) is said as unknown, never read as a
+            // folder on a storage area.
+            Models.get(SharedFolderModel.class).find().where(SharedFolderModel.ID.eq(folderId))
+                .assign(SharedFolderModel.REMOTE_KIND, "later-kind").updateAll();
+            assertThat(admin.call("read", Map.of("codes", List.of(folderCode))).text())
+                .as("step 2: THE ASSERTION, an unknown kind said as such").contains("of a kind this Hohenheim does not"
+                    + " know (later-kind)");
+            Models.get(SharedFolderModel.class).find().where(SharedFolderModel.ID.eq(folderId))
+                .assign(SharedFolderModel.REMOTE_KIND, (String) folder.get(SharedFolderModel.REMOTE_KIND)).updateAll();
 
             // 3. A folder whose machine does not answer is made, and the refusal of its background mount is stored
             //    and said on its page; then it is forgotten again.
@@ -810,9 +846,10 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                     + " kdc1.kumulus.test,kdc2.kumulus.test:88 take-over");
             assertThat((Object) Objects.requireNonNull(Models.get(HostModel.class).findById(incusId))
                 .get(HostModel.KERBEROS_TAKEN_OVER)).as("step 5b: recorded on the server").isEqualTo(true);
-            assertThat(admin.call("read", Map.of("codes", List.of(incusCode))).text())
-                .as("step 5b: on none of its views")
-                .doesNotContain("aG9zdC1rZXl0YWI=").doesNotContain("kdc1.kumulus.test").doesNotContain("KUMULUS.TEST");
+            String kerberosRead = admin.call("read", Map.of("codes", List.of(incusCode))).text();
+            assertThat(kerberosRead).as("step 5b: its read says its Kerberos, never its keytab\n" + kerberosRead)
+                .doesNotContain("aG9zdC1rZXl0YWI=").contains("KDCs: kdc1.kumulus.test,kdc2.kumulus.test:88")
+                .contains("Kerberos realm: KUMULUS.TEST").contains("A host keytab is held");
             Map<String, Object> twice = new LinkedHashMap<>(krb);
             twice.put("remote_version", "4.2");
             assertRefused(admin.call("shared_folder_set", twice), "step 5b: vers=4.1 beside version 4.2",
@@ -946,6 +983,10 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             int asked = FakeRemoteMounts.SEEN.size();
             assertThatThrownBy(() -> new InstanceService().restart(media)).as("step 7: from what is stored")
                 .hasMessageContaining("no look since found it back");
+            String awayRead = admin.call("read", Map.of("codes", List.of(folderCode))).text();
+            assertThat(FakeRemoteMounts.SEEN.size()).as("step 7: its read asks the server nothing").isEqualTo(asked);
+            assertThat(awayRead).as("step 7: its read says it is away\n" + awayRead)
+                .contains(nas + " has not answered since");
             page.setViewportSize(1500, 900);
             navigateToApp(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.SHARED_FOLDERS, folderId,
                 HohenheimSlugs.Tab.SUMMARY).toUrl());

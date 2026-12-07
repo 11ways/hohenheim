@@ -19,6 +19,7 @@ import be.elevenways.hohenheim.network.NetworkWayOut;
 import be.elevenways.hohenheim.ports.ListedPort;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.ports.PublishedPort;
+import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.DatabaseServerMoves;
 import be.elevenways.hohenheim.server.database.DatabaseService;
@@ -46,6 +47,7 @@ import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeIncusSocket;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
@@ -216,13 +218,49 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             //    guest. A guest file of its own the set-up changed is said in the join's answer and kept on its row,
             //    and the second join sets the first app's names up again once it commits; an app joins only once.
             machine.guestFile = "/etc/network/interfaces";
+            machine.upAtNextStart = List.of("hn" + Integer.toString(networkId, 36));
             McpHttpSession.Answer joined = admin.call("network_app_set", Map.of("network", networkCode, "label", "web",
                 "app", webCode));
             machine.guestFile = null;
+            machine.upAtNextStart = List.of();
             assertThat(joined.error()).as("step 3: " + joined.text()).isFalse();
             assertThat(joined.text()).as("step 3: THE ASSERTION, the guest's own file said in the answer")
                 .contains("Hohenheim added one line to its own /etc/network/interfaces so it reads the card's"
                     + " settings, and changed nothing else in it.");
+            assertThat(joined.text()).as("step 3: THE ASSERTION, a card the running guest could not bring up is said")
+                .contains("Its card on " + name + " comes up at its next start");
+            String webRead = admin.call("read", Map.of("codes", List.of(webCode))).text();
+            assertThat(webRead).as("step 3: and its read says so until it starts\n" + webRead)
+                .contains("Its card on " + name + " comes up at its next start");
+            // The row every start stamps: an application's serving release, else its own.
+            int webRuns = Objects.requireNonNull(ApplicationReleases.runtimeRows(List.of(Objects.requireNonNull(
+                Models.get(InstanceModel.class).findById(web)))).get(web)).get(InstanceModel.ID);
+            Instant startedBefore = Objects.requireNonNull(Models.get(InstanceModel.class).findById(webRuns))
+                .get(InstanceModel.STARTED_AT);
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(webRuns))
+                .assign(InstanceModel.STARTED_AT, Now.instant().plusSeconds(1)).updateAll();
+            assertThat(admin.call("read", Map.of("codes", List.of(webCode))).text())
+                .as("step 3: a start since, as every start stamps it, and it is said no more")
+                .doesNotContain("comes up at its next start");
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(webRuns))
+                .assign(InstanceModel.STARTED_AT, startedBefore).updateAll();
+            // A deploy or start whose running guest still could not bring the card up (the runtime's way) keeps the
+            // first moment it waited; after a start since, it waits anew from now and the read says it again.
+            Instant since = waitsSince(networkId, web);
+            List<NetworkCard> webCards = OwnNetworks.cardsFor(web);
+            GuestCardOutcome stillDown = new GuestCardOutcome(null, List.of("hn" + Integer.toString(networkId, 36)));
+            OwnNetworks.cardsWaiting(web, webCards, stillDown);
+            assertThat(waitsSince(networkId, web)).as("step 3: THE ASSERTION, the first moment it waited is kept")
+                .isEqualTo(since);
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(webRuns))
+                .assign(InstanceModel.STARTED_AT, since).updateAll();
+            OwnNetworks.cardsWaiting(web, webCards, stillDown);
+            assertThat(waitsSince(networkId, web)).as("step 3: THE ASSERTION, a start since, then waiting anew")
+                .isAfter(since);
+            assertThat(admin.call("read", Map.of("codes", List.of(webCode))).text()).as("step 3: and its read says it"
+                + " again").contains("Its card on " + name + " comes up at its next start");
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(webRuns))
+                .assign(InstanceModel.STARTED_AT, startedBefore).updateAll();
             assertThat(machine.settled).as("step 3: no other app to set up again").isEmpty();
             assertThat(admin.call("network_app_set", Map.of("network", networkCode, "label", "gate", "app",
                 gateCode)).error()).as("step 3: the second app").isFalse();
@@ -351,9 +389,12 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                     .isNull();
             });
 
-            // 5. A read of the network says its apps by name and address; a list names them by their network.
+            // 5. A read of the network says its server by code and name and its apps by name and address; a list names
+            //    them by their network.
             String read = admin.call("read", Map.of("codes", List.of(networkCode))).text();
-            assertThat(read).as("step 5: the read").contains("names under")
+            assertThat(read).as("step 5: the read\n" + read).contains("names under")
+                .contains("server: " + incusCode + " " + incusName).doesNotContain("server: " + incus + "\n")
+                .contains("gateway instance: " + gateCode).doesNotContain("gateway instance: " + gate + "\n")
                 .contains("web." + name + "." + OwnNetworks.ending() + " at " + webAddress)
                 .contains("gate." + name + "." + OwnNetworks.ending() + " at " + gateAddress
                     + " (keeps its own way out)");
@@ -1052,6 +1093,13 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
         }
     }
 
+    /** @return since when the app's card on that network waits for its next start, as its member row keeps it */
+    private static @Nullable Instant waitsSince(int networkId, int appId) {
+        return Objects.requireNonNull(Models.get(NetworkMemberModel.class).find()
+            .where(NetworkMemberModel.NETWORK_ID.eq(networkId)).where(NetworkMemberModel.INSTANCE_ID.eq(appId)).first())
+            .get(NetworkMemberModel.CARD_WAITS_SINCE);
+    }
+
     /** Takes the label off a real zone, so the private names go back under the setting's ending, and removes it. */
     private static void dropLabelledZone(@NonNull String origin) {
         Row real = Models.get(DnsZoneModel.class).findByOrigin(origin);
@@ -1193,6 +1241,9 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
         /** The guest's own file the next card given says it changed, null for none. */
         private volatile @Nullable String guestFile;
 
+        /** The cards' names inside the guest the next card given says come up only at its next start. */
+        private volatile List<String> upAtNextStart = List.of();
+
         @Override
         public synchronized void apply(@NonNull OwnNetworkState state, @NonNull OwnNetworkMachine machine) {
             this.applied.add(state);
@@ -1212,7 +1263,8 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
         public synchronized @NonNull GuestCardOutcome changeCard(int instanceId, @Nullable NetworkCard was,
                                                                  @Nullable NetworkCard now) {
             this.changed.add(new Change(instanceId, was, now));
-            return was == null && now != null ? new GuestCardOutcome(this.guestFile, List.of()) : GuestCardOutcome.NONE;
+            return was == null && now != null ? new GuestCardOutcome(this.guestFile, this.upAtNextStart)
+                : GuestCardOutcome.NONE;
         }
 
         @Override

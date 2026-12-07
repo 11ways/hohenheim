@@ -125,15 +125,47 @@ public final class SharedFolders {
     }
 
     /** @return where a folder of that name lives on that area */
-    static @NonNull String pathOn(StorageAreas.@NonNull Area area, @NonNull String name) {
+    public static @NonNull String pathOn(StorageAreas.@NonNull Area area, @NonNull String name) {
         return area.root() + "/" + SHARED_DIRECTORY + "/" + name;
     }
 
     /** @return the area a folder lives on: the one its row names, else its server's first */
     public static StorageAreas.@NonNull Area areaOf(@NonNull Row folder, @NonNull Row server) {
+        // StorageAreas.of refuses a server without its first area, so the rule always finds one here.
+        return Objects.requireNonNull(picked(folder, StorageAreas.of(server)));
+    }
+
+    /**
+     * {@link #areaOf} for many folders, every server's areas read in one query.
+     *
+     * @return per folder on its server's own storage (by id), the area it lives on; none for another machine's folder
+     *         or one whose server has no area
+     */
+    public static @NonNull Map<Integer, StorageAreas.Area> areasOf(@NonNull Collection<Row> folders) {
+        Set<Integer> servers = new LinkedHashSet<>();
+        for (Row folder : folders) {
+            if (!RemoteFolders.isRemote(folder)) servers.add(folder.get(SharedFolderModel.SERVER_ID));
+        }
+        Map<Integer, List<StorageAreas.Area>> areas = StorageAreas.ofServers(servers);
+        Map<Integer, StorageAreas.Area> found = new HashMap<>();
+        for (Row folder : folders) {
+            if (RemoteFolders.isRemote(folder)) continue;
+            Integer serverId = folder.get(SharedFolderModel.SERVER_ID);
+            StorageAreas.Area area = picked(folder, areas.getOrDefault(serverId, List.of()));
+            if (area != null) found.put(folder.get(SharedFolderModel.ID), area);
+        }
+        return found;
+    }
+
+    /** @return THE rule of where a folder lives among its server's areas: the one its row names, else the first */
+    private static StorageAreas.@Nullable Area picked(@NonNull Row folder, @NonNull List<StorageAreas.Area> areas) {
         Integer areaId = folder.get(SharedFolderModel.AREA_ID);
-        StorageAreas.Area area = areaId == null ? null : StorageAreas.byId(server, areaId);
-        return area == null ? StorageAreas.first(server) : area;
+        StorageAreas.Area first = null;
+        for (StorageAreas.Area area : areas) {
+            if (areaId != null && area.id() == areaId) return area;
+            if (area.first()) first = area;
+        }
+        return first;
     }
 
     /** @return the server a folder lives on, null for one that went */

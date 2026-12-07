@@ -128,8 +128,19 @@ public final class StorageAreas {
 
     /** @return every server's areas by server id, read in one query: the first, then the registered ones in order */
     public static @NonNull Map<Integer, List<Area>> ofAll() {
+        return grouped(Models.get(StorageAreaModel.class).find().all());
+    }
+
+    /** @return these servers' areas by server id, read in one query: the first, then the registered ones in order */
+    public static @NonNull Map<Integer, List<Area>> ofServers(@NonNull Collection<Integer> serverIds) {
+        return serverIds.isEmpty() ? Map.of() : grouped(Models.get(StorageAreaModel.class).find()
+            .where(StorageAreaModel.HOST_ID.in(List.copyOf(serverIds))).all());
+    }
+
+    /** @return the area rows by their server's id, each server's first area first, then in the order registered */
+    private static @NonNull Map<Integer, List<Area>> grouped(@NonNull List<Row> rows) {
         Map<Integer, List<Area>> areas = new LinkedHashMap<>();
-        for (Row row : Models.get(StorageAreaModel.class).find().all()) {
+        for (Row row : rows) {
             areas.computeIfAbsent(row.get(StorageAreaModel.HOST_ID), id -> new ArrayList<>()).add(areaOf(row));
         }
         for (List<Area> each : areas.values()) {

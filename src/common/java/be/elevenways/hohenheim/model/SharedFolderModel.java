@@ -11,6 +11,7 @@ import be.elevenways.zenit.common.edit.EditView;
 import be.elevenways.zenit.common.operation.AssistantNoun;
 import be.elevenways.zenit.common.orm.behaviour.HistoryBehaviour;
 import be.elevenways.zenit.common.orm.code.RecordCodeBehaviour;
+import be.elevenways.zenit.common.orm.code.RecordModels;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.DateTimeField;
@@ -19,6 +20,7 @@ import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.field.LongField;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.field.TextField;
+import be.elevenways.zenit.common.orm.field.attributes.FieldAttributes;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.ModelRef;
 import be.elevenways.zenit.common.orm.model.Schema;
@@ -66,7 +68,8 @@ public class SharedFolderModel extends Model {
 
     /** The server it lives on; the apps using it are apps of that server. */
     public static final IntegerField SERVER_ID = SCHEMA.addField(IntegerField.builder().name("server_id").required()
-        .label(HohenheimMicrocopy.SHARED_FOLDER.of("sf_server")).build());
+        .label(HohenheimMicrocopy.SHARED_FOLDER.of("sf_server"))
+        .attribute(FieldAttributes.NAMES_RECORD_OF, RecordModels.supplied(() -> List.of(HostModel.MODEL_ID))).build());
 
     /** What its maker typed: one plain path segment, unique per server and never translated. */
     public static final StringField NAME = SCHEMA.addField(StringField.builder().name("name").required()
