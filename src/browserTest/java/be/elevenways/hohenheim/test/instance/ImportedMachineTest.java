@@ -40,6 +40,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.OperationTold;
 import be.elevenways.zenit.test.support.TestAccessContexts;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -48,6 +49,7 @@ import org.junit.jupiter.api.Test;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.math.BigDecimal;
 import java.net.URI;
 import java.nio.ByteBuffer;
@@ -55,10 +57,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Random;
 import java.util.zip.GZIPOutputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -69,8 +73,9 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * daemon: every broken or foreign file refused in words before the daemon hears of it, a Proxmox container backup
  * and a qcow2 disk uploaded as they are with their progress told, the transient image deleted after the create, a
  * made machine never read from its file again nor ever deleted by a deploy, an import that fails or loses its
- * answer leaving no image, volume or instance the daemon did not finish, and the images store it stages in judged
- * for room and given a volume of its own through server_set.
+ * answer leaving no image, volume or instance the daemon did not finish, the images store it stages in judged
+ * for room and given a volume of its own through server_set, and its pool judged for the data the file holds while
+ * the disk it declares past the pool's room is said as a warning.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -106,17 +111,25 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
                 "rootfs: local-lvm:vm-101-disk-0,size=80G\nmp0: local-lvm:vm-101-disk-1,mp=/srv,backup=1,size=30G\n"
                     + "mp1: local-lvm:vm-101-disk-2,mp=/tmp/scratch,size=500G\n[vzdump]\nrootfs: x,size=900G\n");
             Path disk = qcow2(area.resolve("disk.qcow2"), 8 * GIB);
-            Path poolSized = qcow2(area.resolve("pool.qcow2"), 100 * GIB);
             Path negative = qcow2(area.resolve("negative.qcow2"), -1L);
             Path zero = qcow2(area.resolve("zero.qcow2"), 0);
             Path huge = qcow2(area.resolve("huge.qcow2"), 1024 * GIB);
             Path raw = Files.write(area.resolve("disk.raw"), new byte[4096]);
             Path away = qcow2(outside.resolve("away.qcow2"), 8 * GIB);
             Path link = Files.createSymbolicLink(area.resolve("link.qcow2"), away);
+            // Two files holding 2 MB of data each, declaring 2 GB and 8 GB, and the backup cut short.
+            byte[] twoMegabytes = new byte[2 << 20];
+            new Random(7).nextBytes(twoMegabytes);
+            Path fullBackup = vzdump(area.resolve("full.tar.gz"), "./etc/vzdump/pct.conf",
+                "rootfs: local-lvm:vm-102-disk-0,size=2G\n", twoMegabytes);
+            Path fullDisk = qcow2(area.resolve("full.qcow2"), 8 * GIB, twoMegabytes);
+            Path cut = Files.write(area.resolve("cut.tar.gz"),
+                Arrays.copyOf(Files.readAllBytes(fullBackup), 100_000));
 
             // 1. The create's host verdict refuses every broken or foreign file in words, reading only the file's
-            //    head through the server's own shell; a good file is admitted. A path with a control character is
-            //    refused before the server is asked, and a server that cannot be asked refuses rather than admits.
+            //    head through the server's own shell, and a container backup's data once; a good file is admitted. A
+            //    path with a control character is refused before the server is asked, and a server that cannot be
+            //    asked refuses rather than admits.
             assertThat(createRefusal(hostId, SystemContainerKind.ID.toString(), area + "/guest\n.tar.gz", null))
                 .as("step 1: a path holding a line break").isEqualTo("import_source_control_character");
             assertThat(createRefusal(hostId, SystemContainerKind.ID.toString(), away.toString(), null))
@@ -139,23 +152,18 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
             }
             assertThat(createRefusal(hostId, VmKind.ID.toString(), disk.toString(), 4))
                 .as("step 1: a disk bigger than the declared root disk").isEqualTo("import_disk_larger_than_root");
-            daemon.poolUsedBytes = GIB;
-            assertThat(createRefusal(hostId, VmKind.ID.toString(), poolSized.toString(), null))
-                .as("step 1: a disk the server's pool has no room for").isEqualTo("import_no_room");
-            daemon.poolUsedBytes = 0;
-            assertThat(createRefusal(hostId, SystemContainerKind.ID.toString(), bigBackup.toString(), null))
-                .as("step 1: a backup whose stated root and backed-up mount point outgrow the pool")
-                .isEqualTo("import_no_room");
+            assertThat(createRefusal(hostId, SystemContainerKind.ID.toString(), cut.toString(), null))
+                .as("step 1: a backup that cannot be read to its end").isEqualTo("import_archive_unreadable");
             // The import meets the one pool gate (IncusPools): a pool the server does not hold is refused naming the
             // ones it does, and the room judged is the named pool's own.
             assertThat(createRefusal(hostId, VmKind.ID.toString(), disk.toString(), null, "nvme"))
                 .as("step 1: a pool the server does not hold").isEqualTo("storage_pool_unknown");
-            daemon.secondPoolUsedBytes = 46 * GIB;
-            assertThat(createRefusal(hostId, VmKind.ID.toString(), disk.toString(), null,
-                FakeIncusTransport.SECOND_POOL)).as("step 1: a disk the named pool has no room for")
+            daemon.secondPoolUsedBytes = daemon.secondPoolTotalBytes - (1L << 20);
+            assertThat(createRefusal(hostId, VmKind.ID.toString(), fullDisk.toString(), null,
+                FakeIncusTransport.SECOND_POOL)).as("step 1: a disk whose data the named pool has no room for")
                 .isEqualTo("import_no_room");
             daemon.secondPoolUsedBytes = 0;
-            assertThat(createRefusal(hostId, VmKind.ID.toString(), disk.toString(), null,
+            assertThat(createRefusal(hostId, VmKind.ID.toString(), fullDisk.toString(), null,
                 FakeIncusTransport.SECOND_POOL)).as("step 1: the same disk with room on the named pool").isNull();
             assertThat(createRefusal(otherId, VmKind.ID.toString(), disk.toString(), null))
                 .as("step 1: a server whose daemon cannot be asked").isEqualTo("image_unjudged");
@@ -200,15 +208,13 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
                 .containsEntry("security.csm", "true").containsEntry("security.secureboot", "false");
             assertThat(daemon.importedImages).as("step 4: its image deleted too").isEmpty();
 
-            // 5. A disk the pool has no room for is refused by the driver too, before anything is uploaded: the 8 GB
-            //    disk on a pool of 8 GB with 1 GB used.
-            daemon.poolTotalBytes = 8 * GIB;
-            daemon.poolUsedBytes = GIB;
-            Throwable full = catchThrowable(() -> vms.create(spec("imp-huge", disk, 9003).build()));
+            // 5. A disk whose data the pool has no room for is refused by the driver too, before anything is uploaded:
+            //    2 MB of data on a pool with 1 MB free.
+            daemon.poolUsedBytes = daemon.poolTotalBytes - (1L << 20);
+            Throwable full = catchThrowable(() -> vms.create(spec("imp-huge", fullDisk, 9003).build()));
             assertThat(keyOf(full)).as("step 5: no room in the pool").isEqualTo("import_no_room");
             assertThat(daemon.imageUploads).as("step 5: nothing uploaded").isEqualTo(2);
             assertThat(daemon.instances).as("step 5: nothing made").doesNotContainKey("imp-huge");
-            daemon.poolTotalBytes = 100 * GIB;
             daemon.poolUsedBytes = 0;
 
             // 6. A create that cannot unpack the file, or runs out of room in the pool unpacking it (the daemon's
@@ -591,16 +597,67 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
             //     file and its reserve against that pool once more; one on another filesystem does not. The pool's
             //     folder is made a link to another filesystem to show the second.
             daemon.poolTotalBytes = 100 * GIB;
-            daemon.poolUsedBytes = 91 * GIB;
+            daemon.poolUsedBytes = 99 * GIB;
             assertThat(createRefusal(hostId, VmKind.ID.toString(), disk.toString(), null))
-                .as("step 14: a store on the pool's filesystem, 9 GB free for an 8 GB disk, the file and a reserve")
+                .as("step 14: a store on the pool's filesystem, 1 GB free for the file, its reserve and 4 KB of data")
                 .isEqualTo("import_no_room");
             Path elsewhere = Files.createTempDirectory(Path.of("/dev/shm"), "imp-pool");
             Files.createDirectories(daemonFolder.resolve("storage-pools"));
             Path poolFolder = Files.createSymbolicLink(daemonFolder.resolve("storage-pools/default-pool"), elsewhere);
             try {
                 assertThat(createRefusal(hostId, VmKind.ID.toString(), disk.toString(), null))
-                    .as("step 14: a store on another filesystem than the pool's, the same 9 GB").isNull();
+                    .as("step 14: a store on another filesystem than the pool's, the same 1 GB").isNull();
+
+                // 15. The pool must hold the data a file holds, never the disk it declares; with the store on another
+                //     filesystem the pool's 1 MB is the data's alone. A file holding 2 MB is refused naming both
+                //     sizes; one declaring far more than the room but holding less is admitted, and its create and
+                //     its deploy say the declared disk as a warning. One table of files.
+                daemon.poolUsedBytes = daemon.poolTotalBytes - (1L << 20);
+                for (Room row : List.of(
+                        new Room(SystemContainerKind.ID.toString(), "app_system_container_set", fullBackup, "2 GB",
+                            "import_no_room"),
+                        new Room(VmKind.ID.toString(), "app_vm_set", fullDisk, "8 GB", "import_no_room"),
+                        new Room(SystemContainerKind.ID.toString(), "app_system_container_set", bigBackup, "110 GB",
+                            null),
+                        new Room(VmKind.ID.toString(), "app_vm_set", disk, "8 GB", null))) {
+                    String step = "step 15 (" + row.file().getFileName() + ")";
+                    Microcopy verdict = InstancePlacement.createRefusalOn(hostId, InstanceKinds.getHandler(row.kind()),
+                        null, Map.<String, Object>of("image", row.file().toString(), ImageOrigin.SETTING,
+                            ImageOrigin.IMPORTED.key()), false);
+                    assertThat(verdict == null ? null : verdict.key()).as(step + ": the create's verdict")
+                        .isEqualTo(row.refused());
+                    if (verdict != null) {
+                        assertThat(operator.text(verdict)).as(step + ": refused naming the data and the declared disk")
+                            .startsWith("Storage pool default-pool on server '" + host + "' has 1 MB free, and"
+                                + " importing " + row.file() + " needs at least ")
+                            .endsWith(" of it for the data its machine holds (it declares a disk of " + row.declared()
+                                + ").");
+                        continue;
+                    }
+                    McpHttpSession.Answer made = admin.call(row.tool(), Map.of("name", "imp-declared-"
+                        + McpCalls.letters(), "host", hostCode, "image", row.file().toString(), "image_origin",
+                        ImageOrigin.IMPORTED.key(), "memory_limit_mb", 512, "cpu_limit", 1));
+                    assertThat(made.error()).as(step + ": made: " + made.text()).isFalse();
+                    apps.add(McpCalls.keyOf(InstanceModel.MODEL_ID, McpCalls.codeIn(made.text(), "AP")));
+                    assertThat(List.of(made.text().split("\n"))).as(step + ": the create says the declared disk")
+                        .anySatisfy(line -> assertThat(line).startsWith("Room: " + row.file() + " declares a disk of "
+                                + row.declared() + ", more than the 1 MB storage pool default-pool on server '" + host
+                                + "' has free. It holds ")
+                            .endsWith(", which fits, so it is imported; the machine can still grow past the room its"
+                                + " pool has."));
+                }
+                OperationTold.Told<Boolean> deployed = OperationTold.around(() -> {
+                    try {
+                        containers.create(spec("imp-declared", bigBackup, 9011).build());
+                    } catch (IOException failed) {
+                        throw new UncheckedIOException(failed);
+                    }
+                    return daemon.instances.containsKey("imp-declared");
+                });
+                assertThat(deployed.value()).as("step 15: the deploy makes the machine declaring 110 GB").isTrue();
+                assertThat(deployed.told()).as("step 15: and says the declared disk again").singleElement()
+                    .satisfies(line -> assertThat(operator.text(line)).startsWith("Room: " + bigBackup
+                        + " declares a disk of 110 GB, more than the 1 MB storage pool default-pool"));
             } finally {
                 Files.delete(poolFolder);
                 Files.delete(elsewhere);
@@ -641,6 +698,14 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
     private record Imported(@NonNull String name, @NonNull String config, @NonNull Map<String, Object> given,
                             @NonNull Map<String, String> settings, @NonNull Map<String, Object> definition,
                             @NonNull String mac, @NonNull List<String> lines) {
+    }
+
+    /**
+     * One file of the room table: the kind and tool that make its machine, the disk it declares in words, and the
+     * key of the create's refusal (null: admitted with a warning).
+     */
+    private record Room(@NonNull String kind, @NonNull String tool, @NonNull Path file, @NonNull String declared,
+                        @Nullable String refused) {
     }
 
     /** @return a stored setting as text, a number without a trailing fraction of zeros */
@@ -691,6 +756,12 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
     /** @return a gzip tar in the vzdump shape whose first entry is {@code first}, holding {@code firstBody} */
     private static @NonNull Path vzdump(@NonNull Path file, @NonNull String first, @NonNull String firstBody)
             throws IOException {
+        return vzdump(file, first, firstBody, new byte[0]);
+    }
+
+    /** @return {@link #vzdump(Path, String, String)} holding {@code data} in one more file */
+    private static @NonNull Path vzdump(@NonNull Path file, @NonNull String first, @NonNull String firstBody,
+                                        byte @NonNull [] data) throws IOException {
         try (OutputStream out = new GZIPOutputStream(Files.newOutputStream(file))) {
             Tar.Writer tar = new Tar.Writer(out, Tar.Ownerships.AS_ON_DISK);
             for (String name : List.of(first, "./etc/hostname")) {
@@ -700,6 +771,9 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
             byte[] note = "hi\n".getBytes(StandardCharsets.UTF_8);
             tar.addFile("./home/alice/note", note.length, 0644, 0, new ByteArrayInputStream(note),
                 new Tar.Owner(1000, 1000));
+            if (data.length > 0) {
+                tar.addFile("./var/data", data.length, 0644, 0, new ByteArrayInputStream(data));
+            }
             tar.finish();
         }
         return file;
@@ -707,9 +781,17 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
 
     /** @return a qcow2 header declaring a disk of {@code virtualBytes} */
     private static @NonNull Path qcow2(@NonNull Path file, long virtualBytes) throws IOException {
-        ByteBuffer header = ByteBuffer.allocate(512);
+        return qcow2(file, virtualBytes, new byte[0]);
+    }
+
+    /** @return {@link #qcow2(Path, long)} followed by {@code data}, which the file allocates */
+    private static @NonNull Path qcow2(@NonNull Path file, long virtualBytes, byte @NonNull [] data)
+            throws IOException {
+        ByteBuffer header = ByteBuffer.allocate(512 + data.length);
         header.put(new byte[] {'Q', 'F', 'I', (byte) 0xfb}).putInt(3).putLong(0).putInt(0).putInt(16)
             .putLong(virtualBytes);
+        header.position(512);
+        header.put(data);
         return Files.write(file, header.array());
     }
 

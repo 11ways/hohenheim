@@ -22,7 +22,6 @@ import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
-import be.elevenways.hohenheim.server.runtime.IncusMachineImport;
 import be.elevenways.hohenheim.server.runtime.IncusWorkloadType;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
@@ -46,7 +45,6 @@ import be.elevenways.zenit.common.ui.Icon;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
-import java.io.IOException;
 import java.util.List;
 import java.util.Set;
 import java.util.Map;
@@ -416,25 +414,12 @@ public final class SystemContainerKind implements InstanceKindHandler {
     /**
      * A Proxmox container backup carries its own configuration first; what the key table takes over from it lands in
      * the settings left at their defaults ({@link ProxmoxContainerConfig}), read through the same judge the create's
-     * host verdict asks ({@link IncusMachineImport#judge}).
+     * host verdict asks ({@link VmKind#takeOverImportedOn}).
      */
     @Override
     public @NonNull ImportedSettings takeOverImported(@NonNull String serverName,
                                                       @NonNull Map<String, Object> settings,
                                                       @NonNull AccessContext caller) {
-        String image = RawValues.trimmed(settings.get(IMAGE.getName()));
-        if (image.isEmpty()) {
-            return ImportedSettings.none(settings);
-        }
-        ProxmoxContainerConfig config;
-        try {
-            config = IncusMachineImport.on(serverName, new HostService().incusClientFor(serverName),
-                    IncusWorkloadType.CONTAINER)
-                .judge(image, RootDisk.declaredGb(settings), GuestStoragePool.declaredIn(settings)).config();
-        } catch (IOException unaskable) {
-            throw new IllegalStateException("Server '" + serverName + "' could not be asked about " + image,
-                unaskable);
-        }
-        return config == null ? ImportedSettings.none(settings) : config.takeOver(settings, caller);
+        return VmKind.takeOverImportedOn(serverName, settings, caller, IncusWorkloadType.CONTAINER);
     }
 }

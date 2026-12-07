@@ -11,6 +11,8 @@ import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceOperationHandlers;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
+import be.elevenways.hohenheim.server.runtime.IncusMachineImport;
+import be.elevenways.hohenheim.server.runtime.IncusWorkloadType;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.McpCalls;
@@ -50,8 +52,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * A machine brought in from a file on a live Incus host by an assistant's tools: a Proxmox-shaped container backup
  * and a qcow2 disk become guests that boot with their files, owners and hostname file and take an address; foreign
- * files are refused in words and a damaged one leaves no image, volume or instance; the imported container is then
- * stopped, backed up and deleted as any app; and the images store the files stage in is given a volume of its own.
+ * and damaged files are refused in words before anything exists; the imported container is then stopped, backed up
+ * and deleted as any app; the images store the files stage in is given a volume of its own; and a backup declaring
+ * far more disk than its pool has is judged by the data it holds.
  *
  * AIDEV-NOTE: the inputs are made on the host by its own tools from the catalog's Alpine images (a container's
  * rootfs packed in the vzdump shape, about 4 MB; the cloud VM image's qcow2 disk, about 90 MB) in a folder of this
@@ -182,8 +185,8 @@ class IncusImportLiveTest extends HohenheimHttpTestBase {
             .as("step 3: made from an image the store no longer holds")
             .isNotIn(remote.hostCommand("incus", "image", "list", "-c", "F", "--format", "csv").split("\n"));
 
-        // 4. Foreign input is refused in words at the create; a damaged backup is created, its deploy fails, and
-        //    the server holds no image, volume or instance of it afterwards.
+        // 4. Foreign input and a damaged backup are refused in words at the create, which reads the backup to its end
+        //    once; the server holds no image of them.
         McpHttpSession.Answer outside = admin.call("app_system_container_set", Map.of("name", "imported-outside",
             "host", hostCode, "image", "/etc/hostname", "image_origin", "imported"));
         assertThat(outside.text()).as("step 4: a file outside the storage areas")
@@ -191,22 +194,14 @@ class IncusImportLiveTest extends HohenheimHttpTestBase {
         McpHttpSession.Answer disk = admin.call("app_system_container_set", Map.of("name", "imported-disk",
             "host", hostCode, "image", folder + "/guest.qcow2", "image_origin", "imported"));
         assertThat(disk.text()).as("step 4: a disk given to a container").contains("is not a container archive");
-        String damaged = created(admin, "app_system_container_set", Map.of("name", "imported-damaged",
+        McpHttpSession.Answer damaged = admin.call("app_system_container_set", Map.of("name", "imported-damaged",
             "host", hostCode, "image", folder + "/damaged.tar.zst", "image_origin", "imported",
-            "memory_limit_mb", 256), "step 4");
-        int damagedId = McpCalls.keyOf(InstanceModel.MODEL_ID, damaged);
-        McpHttpSession.Answer failed = followed(admin, started(admin, damaged, "step 4"), "step 4");
-        assertThat(failed.text()).as("step 4: the deploy failed in words")
-            .contains("could not make the machine from its imported file");
-        String damagedHandle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, damagedId);
-        String images = remote.hostCommand("incus", "image", "list");
-        String instances = remote.hostCommand("incus", "list", "-c", "ns", "--format", "csv");
-        String volumes = remote.hostCommand("bash", "-c", quoted("incus storage volume list"
-            + " $(incus profile device get default root pool) --format csv -c tn"));
-        System.out.println("=== after the damaged import:\n" + images + "\n" + instances + "\n" + volumes);
-        assertThat(images).as("step 4: no image left").doesNotContain("Imported by Hohenheim");
-        assertThat(instances).as("step 4: no instance left").doesNotContain(damagedHandle);
-        assertThat(volumes).as("step 4: no volume left").doesNotContain(damagedHandle);
+            "memory_limit_mb", 256));
+        System.out.println("=== damaged: " + damaged.text());
+        assertThat(damaged.text()).as("step 4: a damaged backup").contains(folder + "/damaged.tar.zst on server '"
+            + HOST + "' could not be read to its end", "the file is damaged or incomplete");
+        assertThat(remote.hostCommand("incus", "image", "list", "-c", "d", "--format", "csv"))
+            .as("step 4: no image left").doesNotContain("Imported by Hohenheim");
 
         // 5. The imported container is an ordinary app: stopped, backed up and deleted.
         InstanceService service = new InstanceService();
@@ -441,6 +436,68 @@ class IncusImportLiveTest extends HohenheimHttpTestBase {
                 "incus config get storage.images_volume | grep -q . && { incus config unset storage.images_volume"
                     + " || incus config unset storage.images_volume; }; incus storage volume delete default"
                     + " hohenheim-images 2>&1; incus config get storage.images_volume; true")));
+            HardDeletes.byId(Models.get(StorageAreaModel.class), areaId);
+        }
+    }
+
+    /**
+     * A container backup whose configuration declares 5000 GB of disk for the few MB it holds, on a real daemon
+     * whose pool has far less free: admitted with the warning, made, and its guest takes no more of the pool than the
+     * data judged.
+     */
+    @Test
+    void aBackupDeclaringMoreThanItsPoolIsJudgedByTheDataItHolds() throws Exception {
+        Row host = Models.get(HostModel.class).findByName(HOST);
+        int hostId = host.get(HostModel.ID);
+        AccessContext operator = TenantConduits.operator();
+        McpHttpSession admin = McpCalls.presetSession(
+            Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME)),
+            URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME),
+            TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+        String hostCode = McpCalls.code(HostModel.MODEL_ID, hostId, operator);
+        String tag = McpCalls.letters();
+        String input = folder + "/imp2";
+        String file = input + "/imp2-declared.tar.zst";
+
+        // 1. The input, made on the host from this run's backup: its files repacked with a vzdump configuration
+        //    declaring a 4000 GB root filesystem and a backed-up 1000 GB mount point.
+        String script = "set -e\n"
+            + "mkdir -p " + input + "/tree\n"
+            + "zstd -dc " + folder + "/guest.tar.zst | tar -C " + input + "/tree --numeric-owner -xf -\n"
+            + "printf '%s\\n' 'arch: amd64' 'hostname: imp2-guest' 'memory: 256'"
+            + " 'rootfs: local-lvm:vm-900-disk-0,size=4000G' 'mp0: local-lvm:vm-900-disk-1,mp=/srv,backup=1,size=1000G'"
+            + " > " + input + "/tree/etc/vzdump/pct.conf\n"
+            + "tar -C " + input + "/tree --numeric-owner -cf - ./etc/vzdump/pct.conf ./ | zstd -q -o " + file + "\n"
+            + "rm -rf " + input + "/tree\n"
+            + "ls -l " + file + "; zstd -dc " + file + " | wc -c\n"
+            + "incus storage info $(incus profile device get default root pool) | grep space\n";
+        System.out.println("=== input:\n" + remote.hostCommand(300, "bash", "-c", quoted(script)));
+        int areaId = HostFixtures.plantArea(hostId, "imports-imp2", input, HostFixtures.btrfs());
+        try {
+            // 2. An assistant creates it: admitted, the answer saying the declared disk is more than the pool has.
+            McpHttpSession.Answer made = admin.call("app_system_container_set", Map.of("name", "imp2-ct-" + tag,
+                "host", hostCode, "image", file, "image_origin", "imported", "memory_limit_mb", 256));
+            System.out.println("=== create answer:\n" + made.text());
+            assertThat(made.error()).as("step 2: admitted: " + made.text()).isFalse();
+            assertThat(made.text()).as("step 2: the warning").contains("Room: " + file + " declares a disk of ",
+                "It holds ", ", which fits, so it is imported; the machine can still grow past the room its pool has.");
+            String code = McpCalls.codeIn(made.text(), "AP");
+            int appId = McpCalls.keyOf(InstanceModel.MODEL_ID, code);
+            APPS.add(appId);
+
+            // 3. Its deploy ends well, and the made guest's files take no more of the pool than the data judged.
+            deployed(admin, code, "step 3");
+            String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, appId);
+            long judged = IncusMachineImport.on(HOST, new HostService().incusClientFor(HOST),
+                IncusWorkloadType.CONTAINER).judge(file, null, null).data();
+            long taken = Long.parseLong(remote.hostCommand("bash", "-c", quoted("du -s -B1 $(ls -d"
+                + " /var/lib/incus/storage-pools/*/containers/" + handle + "/rootfs) | cut -f1")).trim());
+            System.out.println("=== judged " + judged + " bytes; the made guest's files take " + taken + " bytes");
+            assertThat(taken).as("step 3: the guest takes no more than the data judged").isLessThanOrEqualTo(judged);
+            assertThat(remote.hostCommand("incus", "exec", handle, "--", "cat", "/etc/hostname"))
+                .as("step 3: it holds the backup's files").isEqualTo("proxguest");
+            new InstanceService().destroy(appId);
+        } finally {
             HardDeletes.byId(Models.get(StorageAreaModel.class), areaId);
         }
     }

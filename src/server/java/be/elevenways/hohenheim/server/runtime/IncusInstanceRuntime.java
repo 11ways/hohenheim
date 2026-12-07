@@ -20,6 +20,7 @@ import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.async.ProgressSink;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.server.operation.OperationTold;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -255,6 +256,10 @@ public final class IncusInstanceRuntime
             ? IncusMachineImport.on(this.serverName, this.incus, this.type) : null;
         IncusMachineImport.Source file = machine == null ? null
             : machine.judge(spec.image(), spec.rootDiskGb(), spec.storagePool());
+        if (file != null && file.warning() != null) {
+            // Told at the create already; the deploy says it again to its own caller, as the pool may have filled.
+            OperationTold.tell(file.warning());
+        }
         if (existing == null && machine == null) {
             // The pool and its room for the root disk and every data disk still to make are judged before the daemon
             // is asked to make anything, as the import's are; the placement gate asked the pool question, and this is

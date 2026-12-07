@@ -45,6 +45,7 @@ import be.elevenways.zenit.common.ui.BadgeColor;
 import be.elevenways.zenit.common.ui.ColorHue;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.common.security.AccessContext;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -461,6 +462,55 @@ public final class VmKind implements InstanceKindHandler {
         requireImageSourceOn(serverName, settings, IncusWorkloadType.VIRTUAL_MACHINE);
     }
 
+    /** A qcow2 disk carries no configuration; its create still says when the disk it declares outgrows its pool. */
+    @Override
+    public @NonNull ImportedSettings takeOverImported(@NonNull String serverName,
+                                                      @NonNull Map<String, Object> settings,
+                                                      @NonNull AccessContext caller) {
+        return takeOverImportedOn(serverName, settings, caller, IncusWorkloadType.VIRTUAL_MACHINE);
+    }
+
+    /**
+     * What a new imported machine of either Incus kind takes over from its file, judged on {@code serverName} as its
+     * create's host verdict judges it: a container backup's configuration, then the warning of a declared disk its
+     * pool has no room for.
+     *
+     * @throws Violations naming the file's fault, or each setting the file gives that the caller may not set
+     */
+    static @NonNull ImportedSettings takeOverImportedOn(@NonNull String serverName,
+                                                        @NonNull Map<String, Object> settings,
+                                                        @NonNull AccessContext caller,
+                                                        @NonNull IncusWorkloadType type) {
+        IncusMachineImport.Source file = judgeImported(serverName, settings, type);
+        if (file == null) {
+            return ImportedSettings.none(settings);
+        }
+        ImportedSettings imported = file.config() == null ? ImportedSettings.none(settings)
+            : file.config().takeOver(settings, caller);
+        return imported.telling(file.warning());
+    }
+
+    /**
+     * @return the imported machine's file judged on {@code serverName} ({@link IncusMachineImport#judge}), null for
+     *         settings that name no file yet
+     * @throws Violations in the judge's words
+     */
+    private static IncusMachineImport.@Nullable Source judgeImported(@NonNull String serverName,
+                                                                     @NonNull Map<String, Object> settings,
+                                                                     @NonNull IncusWorkloadType type) {
+        String image = RawValues.trimmed(settings.get(IMAGE.getName()));
+        if (image.isEmpty()) {
+            // A blank image is the create form's refusal to make, not this one's.
+            return null;
+        }
+        try {
+            return IncusMachineImport.on(serverName, new HostService().incusClientFor(serverName), type)
+                .judge(image, RootDisk.declaredGb(settings), GuestStoragePool.declaredIn(settings));
+        } catch (IOException unaskable) {
+            throw new IllegalStateException("Server '" + serverName + "' could not be asked about " + image, unaskable);
+        }
+    }
+
     /**
      * An {@code install_media} VM is created EMPTY and installed interactively from an
      * attached ISO -- the one origin whose settings legitimately carry no image at all.
@@ -483,17 +533,7 @@ public final class VmKind implements InstanceKindHandler {
             requirePreparedImageOn(serverName, settings, type);
             return;
         }
-        String image = RawValues.trimmed(settings.get(IMAGE.getName()));
-        if (image.isEmpty()) {
-            // A blank image is the create form's refusal to make, not this one's.
-            return;
-        }
-        try {
-            IncusMachineImport.on(serverName, new HostService().incusClientFor(serverName), type)
-                .judge(image, RootDisk.declaredGb(settings), GuestStoragePool.declaredIn(settings));
-        } catch (IOException unaskable) {
-            throw new IllegalStateException("Server '" + serverName + "' could not be asked about " + image, unaskable);
-        }
+        judgeImported(serverName, settings, type);
     }
 
     /**

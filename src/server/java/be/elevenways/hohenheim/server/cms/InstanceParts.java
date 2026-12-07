@@ -980,10 +980,11 @@ public final class InstanceParts {
     /**
      * An imported machine takes over into the settings left at their defaults what its own file says it was, read on
      * the server the placement chose, and is placed there again with them, so that server is judged for what it will
-     * run; the record keeps the file's configuration, so its read says the same lines again.
+     * run; the record keeps the file's configuration, so its read says the same lines again. A file that carries no
+     * configuration (a disk image) changes nothing and only has its lines told, such as a disk past its pool's room.
      *
      * @param refused where a refusal of the file, of a setting the caller may not set or of the new placement lands
-     * @return what was taken over, null for a create that imports no configuration or was refused
+     * @return what was taken over or is told, null for a create that imports nothing to say or was refused
      */
     private static @Nullable ImportedSettings takeOverImported(@NonNull RowSave save, int placed,
                                                                @NonNull Violations refused) {
@@ -1001,7 +1002,7 @@ public final class InstanceParts {
             return null;
         }
         if (imported.config() == null) {
-            return null;
+            return imported.lines().isEmpty() ? null : imported;
         }
         save.row().set(InstanceModel.IMPORTED_CONFIG, imported.config());
         if (imported.settings().equals(settings)) {

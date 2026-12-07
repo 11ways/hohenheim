@@ -23022,7 +23022,7 @@
     "scope": "violations"
   },
   "import_no_room": {
-    "text": "Storage pool {$pool} on server '{$server}' has {$free :bytes} free, and importing {$path} needs at least {$need :bytes}.",
+    "text": "Storage pool {$pool} on server '{$server}' has {$free :bytes} free, and importing {$path} needs at least {$need :bytes} there, {$data :bytes} of it for the data its machine holds (it declares a disk of {$declared :bytes}).",
     "scope": "violations"
   },
   "deploy_failed_import": {
@@ -25231,5 +25231,8 @@
   "net_card_guest_file": {"text": "Hohenheim added one line to its own {$file} so it reads the card's settings, and changed nothing else in it.", "scope": "own_network"},
   "net_add_app_becomes_restart": {"text": "{$app} becomes {$name} at {$address}: it restarts onto the network at once.", "scope": "own_network"},
   "net_app_added_restart": {"text": "{$app} is on {$network} as {$name} at {$address}, and restarts onto it now.", "scope": "own_network"},
-  "net_app_added_and": {"text": "{$added} {$then}", "scope": "own_network"}
+  "net_app_added_and": {"text": "{$added} {$then}", "scope": "own_network"},
+  "import_no_room_undeclared": {"text": "Storage pool {$pool} on server '{$server}' has {$free :bytes} free, and importing {$path} needs at least {$need :bytes} there, {$data :bytes} of it for the data its machine holds.", "scope": "violations"},
+  "import_archive_unreadable": {"text": "{$path} on server '{$server}' could not be read to its end, so the room its machine needs is not known: the file is damaged or incomplete. The server said: {$said}", "scope": "violations"},
+  "imported_room_warning": {"text": "Room: {$path} declares a disk of {$declared :bytes}, more than the {$free :bytes} storage pool {$pool} on server '{$server}' has free. It holds {$data :bytes}, which fits, so it is imported; the machine can still grow past the room its pool has.", "scope": "instance"}
 }

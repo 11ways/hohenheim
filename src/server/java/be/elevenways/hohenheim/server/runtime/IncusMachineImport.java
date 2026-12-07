@@ -32,13 +32,13 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -76,6 +76,26 @@ public final class IncusMachineImport {
     /** The first bytes of an LZO file, the oldest vzdump compression, which no daemon reads. */
     private static final String LZO_MAGIC = "894c5a4f";
 
+    /**
+     * The room one archive entry may take on a pool beyond its bytes in the archive: one 4 KiB block, the most a
+     * file's last block wastes on a filesystem of 4 KiB blocks.
+     */
+    static final long ENTRY_ALLOWANCE_BYTES = 4096;
+
+    /** How many measured archives are remembered. */
+    private static final int MEASURED_KEPT = 64;
+
+    /**
+     * The archives measured already, by server, path and the file's identity (size, inode, modification and change
+     * time), most recently used last.
+     */
+    private static final Map<String, Measured> MEASURED = new LinkedHashMap<>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Measured> eldest) {
+            return this.size() > MEASURED_KEPT;
+        }
+    };
+
     private final @NonNull Row server;
     private final @NonNull IncusClient incus;
     private final @NonNull IncusWorkloadType type;
@@ -84,14 +104,28 @@ public final class IncusMachineImport {
     /**
      * A file judged importable.
      *
-     * @param path   its real path on the server, links resolved
-     * @param format what it is
-     * @param size   its size in bytes
-     * @param config the configuration a container archive carries first, null for a disk image
-     * @param store  the images store it stages in, in words
+     * @param path    its real path on the server, links resolved
+     * @param format  what it is
+     * @param size    its size in bytes
+     * @param config  the configuration a container archive carries first, null for a disk image
+     * @param store   the images store it stages in, in words
+     * @param data    the bytes its machine takes on the pool once made: a container archive's unpacked data and
+     *                its entries' allowance, a disk image's allocated blocks
+     * @param warning the words saying that the disk the file declares is larger than its pool's free room, which
+     *                it was imported despite; null when it fits or declares none
      */
     public record Source(@NonNull String path, @NonNull Format format, long size,
-                         @Nullable ProxmoxContainerConfig config, @NonNull Microcopy store) {
+                         @Nullable ProxmoxContainerConfig config, @NonNull Microcopy store, long data,
+                         @Nullable Microcopy warning) {
+    }
+
+    /** What a container archive holds: the bytes of its tar stream, headers included, and its entries. */
+    private record Measured(long bytes, long entries) {
+
+        /** @return the room its unpacked files take: its bytes and one block's allowance per entry */
+        long room() {
+            return Math.addExact(this.bytes, Math.multiplyExact(this.entries, ENTRY_ALLOWANCE_BYTES));
+        }
     }
 
     /** The files Hohenheim imports, each the facts of how its kind reads it. */
@@ -210,16 +244,26 @@ public final class IncusMachineImport {
     }
 
     /**
-     * Judges the file an imported machine names, reading nothing but its head: where it lies, what it is, and
-     * whether the daemon's images store has room to stage it and its pool room for what it becomes.
+     * Judges the file an imported machine names, reading its head and, for a container archive, its data once: where
+     * it lies, what it is, and whether the daemon's images store has room to stage it and its pool room for what it
+     * becomes.
      *
-     * AIDEV-NOTE: the room a container needs in its pool is what its vzdump configuration states (the root
-     * filesystem's and every backed-up mount point's {@code size=}); a configuration that states no size leaves the
-     * unpacked size unknown, and the archive's own size is then the only bound judged. The file itself stages in the
-     * images store first (IncusStores, measured), which counts against the pool only where the store lies on the
-     * pool's own filesystem (a volume of that pool, or a folder on the filesystem a dir pool shares); until 2026-12-06
-     * its copy was judged against the pool alone, and a store on the root filesystem filled it. The caller holds the
-     * server's stores ({@link IncusStores#sharing}) from this judge to the create, so no store moves in between.
+     * AIDEV-NOTE: the room a machine needs in its pool is the data its file holds, never the disk it declares (until
+     * 2026-12-07 the vzdump configuration's {@code size=} was judged, and archdev's 732 GB for 181 GB of data refused
+     * imports that fit on lambik). A container archive is read once through the server's own decompressor into
+     * {@code tar -t --totals}, nothing unpacked to disk: its tar stream's bytes (sparse files as stored, headers
+     * included) plus {@link #ENTRY_ALLOWANCE_BYTES} per entry; measured on Daystrom 2026-12-07, a 1.19 GB zstd archive
+     * of 1.47 GB and 40,789 entries read in 1.3 s, and its 389 MB tree of small files took 477 MB on ext4, under the
+     * 587 MB judged. The result is remembered per file identity ({@link #MEASURED}), so the create's judgements and
+     * the deploy's read a file once. A qcow2 disk's room is its file's allocated blocks (qemu-img info's actual
+     * size); a COMPRESSED qcow2 unpacks to more than that, which the create then refuses as {@link NoRoom} leaving
+     * nothing. The declared disk (the configuration's root and backed-up mount points, a disk's virtual size or the
+     * declared root disk) is no refusal: past the pool's free room it is said as a warning, as the guest can grow
+     * past the room. The file itself stages in the images store first (IncusStores, measured), which counts against
+     * the pool only where the store lies on the pool's own filesystem (a volume of that pool, or a folder on the
+     * filesystem a dir pool shares); until 2026-12-06 its copy was judged against the pool alone, and a store on the
+     * root filesystem filled it. The caller holds the server's stores ({@link IncusStores#sharing}) from this judge
+     * to the create, so no store moves in between.
      *
      * @param rootDiskGb the root disk the workload declares, null for the image's own size
      * @param pool       the storage pool the workload declares, null for the server's default pool
@@ -236,7 +280,7 @@ public final class IncusMachineImport {
         String probe = "p=$(realpath -e -- " + HostShell.quote(path) + " 2>/dev/null) || { echo missing; exit 0; }\n"
             + "echo \"$p\"\n"
             + "if [ ! -f \"$p\" ] || [ ! -r \"$p\" ]; then echo unreadable; exit 0; fi\n"
-            + "stat -c %s -- \"$p\"\n"
+            + "stat -c '%s %b %B %i %Y %Z' -- \"$p\"\n"
             + "head -c " + HEAD_BYTES + " -- \"$p\" | od -An -tx1 -v | tr -d ' \\n'; echo\n";
         HostShell.Result answer = this.shell.run(probe);
         List<String> lines = linesOf(answer);
@@ -252,14 +296,21 @@ public final class IncusMachineImport {
             throw refusal("import_source_unreadable", real, serverName);
         }
         long size;
+        long allocated;
+        String identity = lines.size() < 2 ? "" : lines.get(1);
         try {
-            size = Long.parseLong(lines.get(1));
-        } catch (NumberFormatException notASize) {
+            String[] stat = identity.split(" ");
+            if (stat.length != 6) {
+                throw unexpected(serverName, answer);
+            }
+            size = Long.parseLong(stat[0]);
+            allocated = Math.multiplyExact(Long.parseLong(stat[1]), Long.parseLong(stat[2]));
+        } catch (NumberFormatException | ArithmeticException notASize) {
             throw unexpected(serverName, answer);
         }
         // An empty file has no head line: it is then refused as a file of no known format.
         String head = lines.size() > 2 ? lines.get(2) : "";
-        if (size < 0 || lines.size() > 3 || !head.matches("[0-9a-f]*")) {
+        if (size < 0 || allocated < 0 || lines.size() > 3 || !head.matches("[0-9a-f]*")) {
             throw unexpected(serverName, answer);
         }
         Format format = formatOf(head, real, serverName);
@@ -272,33 +323,93 @@ public final class IncusMachineImport {
         IncusStores.requireRoom(serverName, store, size, real);
         ProxmoxContainerConfig config = format.makes() == IncusWorkloadType.CONTAINER
             ? requireVzdump(format, real, serverName) : null;
+        long data;
+        Long declared;
+        if (config != null) {
+            data = measure(format, real, serverName, serverName + "\n" + real + "\n" + identity).room();
+            declared = config.statedRoom();
+        } else {
+            long disk = HexFormat.fromHexDigitsToLong(head, 48, 64);
+            // A size with its top bit set reads negative; none of zero or past the whole pool is a usable disk.
+            if (disk <= 0 || disk > total) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("import_disk_unusable")
+                    .withArg("path", real).withArg("server", serverName));
+            }
+            if (rootDiskGb != null && disk > rootDiskGb * (1L << 30)) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("import_disk_larger_than_root")
+                    .withArg("path", real).withArg("disk", disk).withArg("root", rootDiskGb));
+            }
+            data = allocated;
+            declared = rootDiskGb == null ? disk : Math.max(disk, rootDiskGb * (1L << 30));
+        }
         // A store on the pool's own filesystem holds the file there beside what it becomes, and keeps its reserve.
-        long need = (store.withPool() ? Math.addExact(size, store.reserve()) : 0) + switch (format.makes()) {
-            case CONTAINER -> {
-                Long stated = Objects.requireNonNull(config).statedRoom();
-                if (stated == null) {
-                    Blast.log("INCUS IMPORT:", real, "states no size in its vzdump configuration; its unpacked size"
-                        + " is unknown and only the archive's own size is judged");
-                }
-                yield stated == null ? size : stated;
+        long need = Math.addExact(store.withPool() ? Math.addExact(size, store.reserve()) : 0, data);
+        Microcopy refusal = HohenheimMicrocopy.VIOLATIONS.of(declared == null ? "import_no_room_undeclared"
+                : "import_no_room").withArg("pool", placed.name()).withArg("server", serverName).withArg("path", real)
+            .withArg("data", data);
+        IncusPools.requireRoom(placed, need, declared == null ? refusal : refusal.withArg("declared", declared));
+        long free = placed.space().freeBytes();
+        Microcopy warning = declared == null || declared <= free ? null
+            : HohenheimMicrocopy.INSTANCE.of("imported_room_warning").withArg("path", real)
+                .withArg("declared", declared).withArg("data", data).withArg("free", free)
+                .withArg("pool", placed.name()).withArg("server", serverName);
+        if (declared == null) {
+            Blast.log("INCUS IMPORT:", real, "states no size in its vzdump configuration; only the data it holds is"
+                + " judged");
+        }
+        return new Source(real, format, size, config, store.words(), data, warning);
+    }
+
+    /**
+     * Reads a container archive through the server's own decompressor into {@code tar -t --totals} once, nothing
+     * unpacked, unless the same file was measured before.
+     *
+     * AIDEV-NOTE: GNU tar's "Total bytes read" counts whole records (10 KiB): an archive padded to its record, as
+     * every GNU tar and so vzdump writes it, reads exactly (wc -c agreed on Daystrom), while one cut short of its
+     * last record (Hohenheim's own Tar.Writer, a test's tiny archive reads 0) reads up to one record short, which
+     * the entries' allowance covers many times over.
+     *
+     * @param key the server, the file's real path and its identity, which a changed file changes
+     * @throws Violations {@code import_archive_unreadable} when the archive cannot be read to its end
+     */
+    private @NonNull Measured measure(@NonNull Format format, @NonNull String real, @NonNull String serverName,
+                                      @NonNull String key) {
+        synchronized (MEASURED) {
+            Measured known = MEASURED.get(key);
+            if (known != null) {
+                return known;
             }
-            case VIRTUAL_MACHINE -> {
-                long disk = HexFormat.fromHexDigitsToLong(head, 48, 64);
-                // A size with its top bit set reads negative; none of zero or past the whole pool is a usable disk.
-                if (disk <= 0 || disk > total) {
-                    throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("import_disk_unusable")
-                        .withArg("path", real).withArg("server", serverName));
-                }
-                if (rootDiskGb != null && disk > rootDiskGb * (1L << 30)) {
-                    throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("import_disk_larger_than_root")
-                        .withArg("path", real).withArg("disk", disk).withArg("root", rootDiskGb));
-                }
-                yield rootDiskGb == null ? disk : Math.max(disk, rootDiskGb * (1L << 30));
+        }
+        String script = "LC_ALL=C; export LC_ALL\n{ " + format.reader + " " + HostShell.quote(real)
+            + " 2>/dev/null | tar -t --totals -f - | wc -l; } 2>&1\n";
+        Instant started = Now.instant();
+        HostShell.Result answer = this.shell.run(script, HostShell.PAYLOAD_TIMEOUT_SECONDS);
+        Long bytes = null;
+        Long entries = null;
+        List<String> said = new ArrayList<>();
+        for (String line : linesOf(answer)) {
+            if (line.startsWith("Total bytes read: ")) {
+                String count = line.substring("Total bytes read: ".length()).split(" ")[0];
+                bytes = count.matches("[0-9]{1,18}") ? Long.parseLong(count) : null;
+            } else if (line.matches("[0-9]{1,18}")) {
+                entries = Long.parseLong(line);
+            } else {
+                said.add(line);
             }
-        };
-        IncusPools.requireRoom(placed, need, HohenheimMicrocopy.VIOLATIONS.of("import_no_room")
-            .withArg("pool", placed.name()).withArg("server", serverName).withArg("path", real));
-        return new Source(real, format, size, config, store.words());
+        }
+        if (bytes == null || entries == null) {
+            String words = String.join(" ", said);
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("import_archive_unreadable").withArg("path", real)
+                .withArg("server", serverName)
+                .withArg("said", words.length() > 300 ? words.substring(0, 300) + "..." : words));
+        }
+        Measured measured = new Measured(bytes, entries);
+        Blast.log("INCUS IMPORT:", real, "holds", bytes, "bytes in", entries, "entries, read in",
+            Duration.between(started, Now.instant()).toMillis(), "ms");
+        synchronized (MEASURED) {
+            MEASURED.put(key, measured);
+        }
+        return measured;
     }
 
     /** @return the refusal of a probe answer in a shape the probe never gives */

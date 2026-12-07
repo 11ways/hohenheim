@@ -23022,7 +23022,7 @@
     "scope": "violations"
   },
   "import_no_room": {
-    "text": "Opslagpool {$pool} op server '{$server}' heeft {$free :bytes} vrij, en het importeren van {$path} vraagt minstens {$need :bytes}.",
+    "text": "Opslagpool {$pool} op server '{$server}' heeft {$free :bytes} vrij, en het importeren van {$path} vraagt er minstens {$need :bytes}, waarvan {$data :bytes} voor de gegevens die de machine bevat (het bestand geeft een schijf van {$declared :bytes} op).",
     "scope": "violations"
   },
   "deploy_failed_import": {
@@ -25231,5 +25231,8 @@
   "net_card_guest_file": {"text": "Hohenheim voegde een regel toe aan zijn eigen {$file} zodat het de instellingen van de kaart inleest, en wijzigde er verder niets in.", "scope": "own_network"},
   "net_add_app_becomes_restart": {"text": "{$app} wordt {$name} op {$address}: hij herstart meteen op het netwerk.", "scope": "own_network"},
   "net_app_added_restart": {"text": "{$app} staat op {$network} als {$name} op {$address}, en herstart er nu op.", "scope": "own_network"},
-  "net_app_added_and": {"text": "{$added} {$then}", "scope": "own_network"}
+  "net_app_added_and": {"text": "{$added} {$then}", "scope": "own_network"},
+  "import_no_room_undeclared": {"text": "Opslagpool {$pool} op server '{$server}' heeft {$free :bytes} vrij, en het importeren van {$path} vraagt er minstens {$need :bytes}, waarvan {$data :bytes} voor de gegevens die de machine bevat.", "scope": "violations"},
+  "import_archive_unreadable": {"text": "{$path} op server '{$server}' kon niet tot het einde gelezen worden, dus de ruimte die de machine nodig heeft is niet bekend: het bestand is beschadigd of onvolledig. De server meldde: {$said}", "scope": "violations"},
+  "imported_room_warning": {"text": "Ruimte: {$path} geeft een schijf van {$declared :bytes} op, meer dan de {$free :bytes} die opslagpool {$pool} op server '{$server}' vrij heeft. Er staat {$data :bytes} in en dat past, dus de import gaat door; de machine kan wel groter worden dan de ruimte in de pool.", "scope": "instance"}
 }
