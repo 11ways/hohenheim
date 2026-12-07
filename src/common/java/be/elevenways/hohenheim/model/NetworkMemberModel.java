@@ -99,6 +99,22 @@ public class NetworkMemberModel extends Model {
         .defaultValue(false).label(HohenheimMicrocopy.OWN_NETWORK.of("net_confirmed_shared"))
         .help(HohenheimMicrocopy.OWN_NETWORK.of("net_confirmed_shared_help")).build());
 
+    /**
+     * Whether Hohenheim names the app's card inside its system container and sets it up there (its address, and the
+     * network's names); a membership made before Hohenheim did so holds false, and its card is left as it is until its
+     * operator turns this on.
+     *
+     * AIDEV-NOTE: set by every join (OwnNetworks.beforeMemberWrite); never turned off again, since the guest's own
+     * configuration then names a card Hohenheim made (DBN2b).
+     */
+    public static final BooleanField MANAGES_CARD = SCHEMA.addField(BooleanField.builder("manages_card")
+        .defaultValue(false).label(HohenheimMicrocopy.OWN_NETWORK.of("net_manages_card"))
+        .help(HohenheimMicrocopy.OWN_NETWORK.of("net_manages_card_help")).build());
+
+    /** The guest's own file Hohenheim changed so it reads the card's settings ({@code /etc/network/interfaces}). */
+    public static final StringField GUEST_FILE_CHANGED = SCHEMA.addField(StringField.builder()
+        .name("guest_file_changed").filterable(false).build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 

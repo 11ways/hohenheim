@@ -2975,28 +2975,37 @@ public final class DockerInstanceRuntime
     }
 
     /**
-     * Takes a card on a network of one's own off the container at once; a card that stays has nothing to rewrite, as
-     * a container holds no raw socket and no address of its own choosing (ContainerHardening keeps NET_RAW and
-     * NET_ADMIN off a member), so it sends as its own address alone.
+     * Gives the container a card it joins with, or takes one off, at once, running or stopped; a card that stays has
+     * nothing to rewrite, as a container holds no raw socket and no address of its own choosing (ContainerHardening
+     * keeps NET_RAW and NET_ADMIN off a member), so it sends as its own address alone. Its connection is its create's.
      */
     @Override
-    public void changeCard(@NonNull String handle, @NonNull NetworkCard was, @Nullable NetworkCard now)
+    public @NonNull GuestCardOutcome changeCard(@NonNull String handle, @Nullable NetworkCard was,
+                                                @Nullable NetworkCard now, @NonNull List<NetworkCard> after)
             throws IOException {
-        if (now != null) {
-            return;
+        if (was != null && now != null || now != null && now.takesWayOut()) {
+            return GuestCardOutcome.NONE;
         }
         Map<String, Object> container;
         try {
             container = this.docker.inspectContainer(handle);
         } catch (DockerClient.ApiException refused) {
             if (refused.isNotFound()) {
-                return;
+                return GuestCardOutcome.NONE;
             }
             throw refused;
         }
-        if (container.get("NetworkSettings") instanceof Map<?, ?> settings
-                && settings.get("Networks") instanceof Map<?, ?> networks && networks.containsKey(was.dockerNetwork())) {
+        Map<?, ?> networks = container.get("NetworkSettings") instanceof Map<?, ?> settings
+            && settings.get("Networks") instanceof Map<?, ?> held ? held : Map.of();
+        if (now != null) {
+            if (!networks.containsKey(now.dockerNetwork())) {
+                this.docker.connectContainerAt(now.dockerNetwork(), handle, now.address());
+            }
+            return GuestCardOutcome.NONE;
+        }
+        if (was != null && networks.containsKey(was.dockerNetwork())) {
             this.docker.disconnectContainerFromNetwork(was.dockerNetwork(), handle, true);
         }
+        return GuestCardOutcome.NONE;
     }
 }

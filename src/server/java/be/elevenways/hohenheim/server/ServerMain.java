@@ -173,6 +173,10 @@ public class ServerMain {
                 ServerMain::startProxy),
             HostStep.on(HohenheimRoles.Role.DNS, "dns", "zone store, federation and DNS listeners not started",
                 ServerMain::startDns),
+            // The names on networks of one's own: their forwarders ask the inside listener wherever networks are kept
+            // or the zone store is served: a server keeping guests without the DNS role, and a DNS-only one.
+            HostStep.onAny(List.of(HohenheimRoles.Role.INSTANCES, HohenheimRoles.Role.DNS), "inside names",
+                "inside name listener not started, no networks are kept here", ServerMain::startInsideNames),
             // SFTP to app files, when the operator turned it on: the Files tab's third lane, on
             // every node that serves the Files tab. A failure to bind is kept for the dashboard's
             // attention band, never a refused boot.
@@ -408,12 +412,23 @@ public class ServerMain {
         dnsServer = new DnsServer();
         dnsServer.setSecondaryService(secondaryZoneService);
         dnsServer.startIfEnabled();
-        // The names on networks of one's own, answered only on the inside listener their forwarders ask.
-        insideDnsServer = DnsServer.startInsideIfConfigured();
         // The VPN devices' names, answered on this server's own VPN address when it is a device (PollVpnNames follows
         // that address every minute).
         VpnDnsListener.follow();
         secondaryZoneService.start();
+    }
+
+    /**
+     * Starts the inside listener over the zone store, loading the store first where the DNS role did not.
+     *
+     * AIDEV-NOTE: the store answers changes from then on by itself (GeneratedDnsRecords bumps and reloads it), so a
+     * node without the DNS role only needs its first load here.
+     */
+    private static void startInsideNames() {
+        if (!HohenheimRoles.enabled(HohenheimRoles.Role.DNS)) {
+            DnsZoneStore.INSTANCE.reload();
+        }
+        insideDnsServer = DnsServer.startInsideIfConfigured();
     }
 
     /**

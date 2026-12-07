@@ -186,6 +186,20 @@ public final class InstanceResize {
     }
 
     /**
+     * Restarts a live workload once the caller's write has committed, as a restart-bound setting does: a change its
+     * workload takes only when it is made anew (its connection to a network of its own). A workload not live takes
+     * it at its next start.
+     */
+    public static void restartAfterCommit(int instanceId) {
+        Row row = Models.get(InstanceModel.class).findById(instanceId);
+        if (row == null || !isLive(row.get(InstanceModel.STATUS))) {
+            return;
+        }
+        Models.get(InstanceModel.class).getResolvedDatasource()
+            .afterCommit(() -> applier.accept(Apply.RESTART, instanceId));
+    }
+
+    /**
      * A SNAPSHOT of a row's settings; a SchemaField answers Object.
      *
      * AIDEV-NOTE: a copy on purpose. The caller reads this BEFORE applying the submitted

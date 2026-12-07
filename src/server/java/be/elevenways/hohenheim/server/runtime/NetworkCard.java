@@ -18,12 +18,22 @@ import java.util.regex.Pattern;
  *
  * AIDEV-NOTE: built by OwnNetworks from the member rows at every resolve, so a driver never reads a row; the card
  * that takes the way out is the guest's main card, every other one is an extra card that never becomes its default
- * route.
+ * route. An extra card has a name of its own inside an Incus guest ({@link #guestName}), which the guest's own network
+ * configuration names (IncusGuestCards), so it is the same at every start.
+ *
+ * AIDEV-NOTE: only a MANAGED card ({@link #managed}, the member row's fact) is named inside the guest and set up there.
+ * A card made before Hohenheim set cards up keeps its device as the daemon holds it (eth1 and the like, which a hand
+ * configuration inside the guest names): renaming it would take the card away from that configuration.
  *
  * @param bridge        the Linux bridge, {@code h<id>-<controller token>}, also the Incus guest's device name
  * @param dockerNetwork the Docker network over the bridge
  * @param address       the member's fixed IPv4 address
  * @param gateway       the network's own address on the bridge, which answers its names
+ * @param prefixLength  the length of the network's block, {@code 24} for a /24
+ * @param domain        the names the network's own address answers, {@code lab.internal}
+ * @param names         the network's whole names with their addresses, which a guest without systemd-resolved is
+ *                      told in its hosts file
+ * @param managed       whether Hohenheim names and sets the card up inside the guest (its member row says so)
  * @param takesWayOut   whether this card is the guest's connection
  * @param forwards      whether the card is its network's way out (the gateway of Through an app): it passes the
  *                      other members' packets with their addresses, so its own address is the one it is not held to
@@ -31,7 +41,15 @@ import java.util.regex.Pattern;
  * @since  0.10.0
  */
 public record NetworkCard(@NonNull String bridge, @NonNull String dockerNetwork, @NonNull String address,
-                          @NonNull String gateway, boolean takesWayOut, boolean forwards) {
+                          @NonNull String gateway, int prefixLength, @NonNull String domain,
+                          @NonNull Map<String, String> names, boolean managed, boolean takesWayOut, boolean forwards) {
+
+    public NetworkCard {
+        names = Map.copyOf(names);
+    }
+
+    /** What an extra card's name inside a guest starts with, before its network's id in base 36. */
+    public static final String GUEST_NAME_PREFIX = "hn";
 
     /**
      * The marker a network's bridge starts with: {@code h}, the id in base 36 padded to six, then the controller
@@ -102,9 +120,33 @@ public record NetworkCard(@NonNull String bridge, @NonNull String dockerNetwork,
     }
 
     /**
+     * @return the name an extra card has inside an Incus guest: {@code hn} and its network's id in base 36, so a
+     *         guest on several networks names each apart and the kernel's 15 characters are never reached
+     */
+    public @NonNull String guestName() {
+        Matcher match = BRIDGE.matcher(this.bridge);
+        if (!match.matches()) {
+            throw new IllegalStateException("not the bridge of a network of one's own: " + this.bridge);
+        }
+        String digits = match.group(1).replaceFirst("^0+(?=.)", "");
+        return GUEST_NAME_PREFIX + digits;
+    }
+    /** @return this card, managed or not as {@code managed} says */
+    public @NonNull NetworkCard withManaged(boolean managed) {
+        return new NetworkCard(this.bridge, this.dockerNetwork, this.address, this.gateway, this.prefixLength,
+            this.domain, this.names, managed, this.takesWayOut, this.forwards);
+    }
+
+    /** @return whether Hohenheim sets this card up inside an Incus guest: a managed card beside its own connection */
+    public boolean setUpInside() {
+        return this.managed && !this.takesWayOut;
+    }
+
+
+    /**
      * The Incus device of this card: on the network's managed bridge at its fixed address, held to its own hardware
      * address and, unless it forwards, to its own IPv4 address, so no member sends as another or answers for the
-     * network's gateway.
+     * network's gateway; a managed extra card carries its name inside the guest, the main card stays the guest's eth0.
      */
     public @NonNull Map<String, Object> incusDevice() {
         Map<String, Object> device = new LinkedHashMap<>();
@@ -113,6 +155,9 @@ public record NetworkCard(@NonNull String bridge, @NonNull String dockerNetwork,
         device.put("ipv4.address", this.address);
         device.put("security.mac_filtering", "true");
         device.put("security.ipv4_filtering", String.valueOf(!this.forwards));
+        if (!this.takesWayOut && this.managed) {
+            device.put("name", this.guestName());
+        }
         return device;
     }
 }

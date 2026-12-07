@@ -335,6 +335,7 @@ public final class PanelRecordWrites {
     private final List<FormEntry> alsoEntries;
     private final @Nullable Also also;
     private final @Nullable AlsoCreated alsoCreated;
+    private final @Nullable Function<Row, @Nullable Microcopy> sayingOnCreate;
     private final List<FormEntry> fillEntries;
     private final @Nullable Fill fill;
     private final @Nullable Operation<Void, OperationInput.Values, Integer> create;
@@ -357,6 +358,7 @@ public final class PanelRecordWrites {
         this.alsoEntries = List.copyOf(builder.alsoEntries);
         this.also = builder.also;
         this.alsoCreated = builder.alsoCreated;
+        this.sayingOnCreate = builder.sayingOnCreate;
         this.fillEntries = List.copyOf(builder.fillEntries);
         this.fill = builder.fill;
         this.keyedUnder = builder.keyedUnder;
@@ -575,7 +577,8 @@ public final class PanelRecordWrites {
                         "keyed_change_only").withArg("name", part.argument()));
                 }
             }
-            return this.label(this.created(input, caller, parentKey)) + " created";
+            Object created = this.created(input, caller, parentKey);
+            return this.label(created) + " created" + this.saidOnCreate(created, caller);
         }
         Set<String> sent = new LinkedHashSet<>(patched != null ? patched : input.coerced().keySet());
         if (this.remove != null) sent.remove(this.remove.getName());
@@ -585,16 +588,23 @@ public final class PanelRecordWrites {
         return this.changed(found, input, sent, caller);
     }
 
-    /** @return the record under the parent the call's keys name, null for none */
+    /**
+     * @return the record under the parent the call's keys name, null for none; a key the call leaves out names none,
+     *         so a create derives it (an app on a network named after the app) as the form's create does
+     */
     private @Nullable Row keyed(@NonNull Object parentKey, OperationInput.@NonNull Values input) {
         Model own = Objects.requireNonNull(Models.get(this.model), "a keyed record's model is registered");
         @SuppressWarnings("unchecked")
         Field<Object, ?> column = (Field<Object, ?>) Objects.requireNonNull(this.keyedColumn);
         var query = own.find().where(column.eq(parentKey));
         for (Field<?, ?> key : this.keys) {
+            Object given = input.get(key.getInputName());
+            if (given == null || String.valueOf(given).isBlank()) {
+                return null;
+            }
             @SuppressWarnings("unchecked")
             Field<Object, ?> each = (Field<Object, ?>) key;
-            query = query.where(each.eq(input.get(key.getInputName())));
+            query = query.where(each.eq(given));
         }
         return query.first();
     }
@@ -603,6 +613,17 @@ public final class PanelRecordWrites {
     private @NonNull String label(@Nullable Object key) {
         String code = key == null ? null : RecordCodes.codeUnjudged(this.model, String.valueOf(key));
         return code != null ? code : this.word;
+    }
+
+    /** @return what the writer says of a record it just created, after a space; nothing for none */
+    private @NonNull String saidOnCreate(@Nullable Object key, @NonNull AccessContext caller) {
+        if (this.sayingOnCreate == null || key == null) return "";
+        Model own = Objects.requireNonNull(Models.get(this.model), "a keyed record's model is registered");
+        @SuppressWarnings("unchecked")
+        Field<Object, ?> id = (Field<Object, ?>) this.idField;
+        Row record = own.find().where(id.eq(key)).first();
+        Microcopy words = record == null ? null : this.sayingOnCreate.apply(record);
+        return words == null ? "" : ": " + caller.text(words);
     }
 
     private @NonNull FormSpec form(boolean creating) {
@@ -1081,6 +1102,7 @@ public final class PanelRecordWrites {
         private final List<FormEntry> alsoEntries = new ArrayList<>();
         private @Nullable Also also;
         private @Nullable AlsoCreated alsoCreated;
+        private @Nullable Function<Row, @Nullable Microcopy> sayingOnCreate;
         private final List<FormEntry> fillEntries = new ArrayList<>();
         private @Nullable Fill fill;
         private @Nullable Field<?, ?> container;
@@ -1293,6 +1315,12 @@ public final class PanelRecordWrites {
         /** Declares that a create takes the {@link #also} entries too, the writer handling them once it is created. */
         public @NonNull Builder alsoOnCreate(@NonNull AlsoCreated writer) {
             this.alsoCreated = writer;
+            return this;
+        }
+
+        /** Declares what a create answers beyond the record's code: the record's own words, null for none. */
+        public @NonNull Builder sayingOnCreate(@NonNull Function<Row, @Nullable Microcopy> words) {
+            this.sayingOnCreate = words;
             return this;
         }
 

@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.runtime;
 
 import be.elevenways.protoblast.common.async.ProgressSink;
 import java.io.IOException;
+import java.util.List;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -118,15 +119,34 @@ public interface InstanceRuntime {
     }
 
     /**
-     * Change a card on a network of one's own on the workload at once, running or stopped: {@code now} null takes it
-     * off, so a member removed from a network reaches nothing on it from this moment; otherwise the card is written
-     * as {@code now} says (a gateway's card follows its place). A workload never made, or a card it does not hold
-     * yet, has nothing to change; a driver whose workloads carry no card (no {@link SpecFeature#OWN_NETWORK}) has none.
+     * Change a card on a network of one's own on the workload at once, running or stopped: {@code was} null gives it
+     * a card it joins with, {@code now} null takes one off, so a member reaches the network from the moment it joins
+     * and nothing on it from the moment it leaves; otherwise the card is written as {@code now} says (a gateway's card
+     * follows its place). A workload never made has nothing to change, a card it holds already is not given again,
+     * and a driver whose workloads carry no card (no {@link SpecFeature#OWN_NETWORK}) has none. A card that would
+     * become the workload's connection is no change here: it is the workload's next start's (InstanceResize).
      *
-     * @param was the card as the member rows gave it, which names the device
-     * @throws IOException when the daemon refuses
+     * @param was   the card as the member rows gave it, which names the device; null for a card it joins with
+     * @param after every card the workload holds once the change is made, which a driver that sets a guest's own
+     *              network up from inside (IncusGuestCards) writes there
+     * @return what setting the card up inside the guest did that its operator is told
+     * @throws IOException when the daemon refuses, or the guest's card cannot be set up inside it (nothing of the
+     *                     change is then left on the workload)
      */
-    default void changeCard(@NonNull String handle, @NonNull NetworkCard was, @Nullable NetworkCard now)
+    default @NonNull GuestCardOutcome changeCard(@NonNull String handle, @Nullable NetworkCard was,
+                                                 @Nullable NetworkCard now, @NonNull List<NetworkCard> after)
             throws IOException {
+        return GuestCardOutcome.NONE;
+    }
+
+    /**
+     * Sets the workload's managed cards up inside it again as {@code cards} declare them (a member of one of its
+     * networks joined, left or was renamed); a driver that sets no card up from inside has nothing to do.
+     *
+     * @throws IOException when the guest cannot be set up, nothing of it changed
+     */
+    default @NonNull GuestCardOutcome settleCards(@NonNull String handle, @NonNull List<NetworkCard> cards)
+            throws IOException {
+        return GuestCardOutcome.NONE;
     }
 }

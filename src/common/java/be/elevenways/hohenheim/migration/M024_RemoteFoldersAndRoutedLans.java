@@ -50,6 +50,10 @@ import java.util.List;
  * How a variable reaches its app, and a folder Hohenheim alone writes (lane hh-kdc1, wave KDC1b, 2026-12-06):
  * instance_variables.delivery (null: the app's environment, as every stored variable), instance_volumes.managed and
  * instance_template_volumes.managed (null: a folder anyone with the files right writes); down() drops all three.
+ * Who sets an app's card up inside its guest (lane hh-dbn2, wave DBN2b, 2026-12-07): network_members.manages_card,
+ * whether Hohenheim names and sets the card up inside the guest (false on every stored row: those cards are left as
+ * they are), and network_members.guest_file_changed, the guest's own file it changed for the card, null on every
+ * stored row; down() drops both.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -148,10 +152,20 @@ public final class M024_RemoteFoldersAndRoutedLans extends HohenheimMigration {
             column -> column.nullable(true)));
         builder.alterTable("instance_template_volumes", table -> table.addColumn("managed", ColumnType.BOOLEAN,
             column -> column.nullable(true)));
+        // Who sets an app's card up inside its guest (lane hh-dbn2, wave DBN2b, 2026-12-07).
+        builder.alterTable("network_members", table -> {
+            table.addColumn("manages_card", ColumnType.BOOLEAN, column -> column.nullable(false).defaultValue(false));
+            table.addColumn("guest_file_changed", ColumnType.STRING, column -> column.nullable(true).maxLength(255));
+        });
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // Who sets an app's card up inside its guest (lane hh-dbn2, wave DBN2b, 2026-12-07).
+        builder.alterTable("network_members", table -> {
+            table.dropColumn("guest_file_changed");
+            table.dropColumn("manages_card");
+        });
         // How a variable reaches its app, and a folder Hohenheim alone writes (lane hh-kdc1, wave KDC1b, 2026-12-06).
         builder.alterTable("instance_template_volumes", table -> table.dropColumn("managed"));
         builder.alterTable("instance_volumes", table -> table.dropColumn("managed"));

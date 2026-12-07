@@ -4,32 +4,44 @@ import be.elevenways.protoblast.common.Blast;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 /**
  * One named step of Hohenheim's own runtime, on a role or always.
  *
- * @param role    the role the step needs, null for every node
- * @param skipped what a node without the role says did not start, null when it says nothing
+ * @param roles   the roles any one of which the step needs, none for every node
+ * @param skipped what a node without the roles says did not start, null when it says nothing
  *
  * @author Jelle De Loecker
  * @since  0.1.0
  */
-record HostStep(@NonNull String name, HohenheimRoles.@Nullable Role role, @Nullable String skipped,
+record HostStep(@NonNull String name, @NonNull List<HohenheimRoles.Role> roles, @Nullable String skipped,
                 @NonNull Runnable work) {
 
+    HostStep {
+        roles = List.copyOf(roles);
+    }
+
     static @NonNull HostStep always(@NonNull String name, @NonNull Runnable work) {
-        return new HostStep(name, null, null, work);
+        return new HostStep(name, List.of(), null, work);
     }
 
     static @NonNull HostStep on(HohenheimRoles.@NonNull Role role, @NonNull String name, @NonNull Runnable work) {
-        return new HostStep(name, role, null, work);
+        return new HostStep(name, List.of(role), null, work);
     }
 
     /** @param skipped what a node without the role logs: a skipped role must never be silent */
     static @NonNull HostStep on(HohenheimRoles.@NonNull Role role, @NonNull String name, @NonNull String skipped,
                                 @NonNull Runnable work) {
-        return new HostStep(name, role, skipped, work);
+        return new HostStep(name, List.of(role), skipped, work);
+    }
+
+    /** A step any one of {@code roles} runs; {@code skipped} is what a node with none of them logs. */
+    static @NonNull HostStep onAny(@NonNull List<HohenheimRoles.Role> roles, @NonNull String name,
+                                   @NonNull String skipped, @NonNull Runnable work) {
+        return new HostStep(name, roles, skipped, work);
     }
 
     /**
@@ -40,7 +52,7 @@ record HostStep(@NonNull String name, HohenheimRoles.@Nullable Role role, @Nulla
         if (!this.enabled()) {
             if (this.skipped != null) {
                 Blast.slog("hohenheim.role_disabled", Map.of(
-                    "role", this.role.token(),
+                    "role", this.roles.stream().map(HohenheimRoles.Role::token).collect(Collectors.joining(",")),
                     "skipped", this.skipped));
             }
             return;
@@ -69,6 +81,6 @@ record HostStep(@NonNull String name, HohenheimRoles.@Nullable Role role, @Nulla
     }
 
     private boolean enabled() {
-        return this.role == null || HohenheimRoles.enabled(this.role);
+        return this.roles.isEmpty() || this.roles.stream().anyMatch(HohenheimRoles::enabled);
     }
 }

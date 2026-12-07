@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.network.OwnNetworkMachine;
 import be.elevenways.hohenheim.server.network.OwnNetworkState;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.network.PrivateNames;
+import be.elevenways.hohenheim.server.runtime.GuestCardOutcome;
 import be.elevenways.hohenheim.server.runtime.NetworkCard;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -63,7 +64,9 @@ public final class PrivateNamesWorld {
         }
 
         @Override
-        public void changeCard(int instanceId, @NonNull NetworkCard was, @Nullable NetworkCard now) {
+        public @NonNull GuestCardOutcome changeCard(int instanceId, @Nullable NetworkCard was,
+                                                    @Nullable NetworkCard now) {
+            return GuestCardOutcome.NONE;
         }
     };
 

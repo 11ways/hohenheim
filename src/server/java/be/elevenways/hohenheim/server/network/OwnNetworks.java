@@ -25,11 +25,14 @@ import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusClients;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
+import be.elevenways.hohenheim.server.instance.InstanceResize;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.instance.WorkloadLinks;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.NetworkCard;
+import be.elevenways.hohenheim.server.runtime.GuestCardOutcome;
+import be.elevenways.hohenheim.server.runtime.GuestCardRefused;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.hohenheim.server.security.IpLiterals;
 import be.elevenways.hohenheim.server.vpn.VpnDeviceNames;
@@ -73,9 +76,11 @@ import java.util.regex.Pattern;
  * ({@link OwnNetworkState}).
  *
  * AIDEV-NOTE: a network lives on an Incus server, which makes its bridge; every app on the same machine may join it,
- * a Docker app through the Docker network laid over that bridge. A member's card is given at its next start (a
- * deploy reads {@link #cardsFor}); the network itself is written to its machine whenever it changes while it has
- * apps, and at every start of one of them, so a stopped or rebooted machine is brought level by the next start.
+ * a Docker app through the Docker network laid over that bridge. A member's card is given at once when it joins
+ * beside its own connection (one that waited for a restart read as joined, nothing pending), and with every start
+ * (a deploy reads {@link #cardsFor}); a card that is the app's connection comes by a restart once the join commits.
+ * The network itself is written to its machine whenever it changes while it has apps, and at every start of one of
+ * them, so a stopped or rebooted machine is brought level by the next start.
  *
  * AIDEV-NOTE: the names live in ONE inside-only zone per ending ({@code inside_only}), never answered on the public
  * listener: the inside listener (DnsServer.inside) answers it to the networks' forwarders.
@@ -84,6 +89,12 @@ import java.util.regex.Pattern;
  * engine joins with every database on it, and only once its operator confirmed that (CONFIRMED_SHARED), whichever
  * surface adds it. It is named by its database or database server (OwnedInstances.knownAs), sends to the members
  * alone and is reached over the way in only when its row says so (OwnNetworkState.forwardRules).
+ *
+ * AIDEV-NOTE: an Incus guest's card is set up INSIDE it only for a membership whose row says Hohenheim manages it
+ * (MANAGES_CARD, set by every join since DBN2b, or by its operator for an older one): an older card keeps its device
+ * and its guest's files as they are, at every deploy and change. A name on a network changing (a join, a leave, a
+ * rename) sets the managed members' guests up again after the commit (their hosts block); an edit that changes no
+ * name or role touches no guest.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -103,11 +114,21 @@ public final class OwnNetworks {
         @NonNull List<NetworkSubnets.Used> used(@NonNull OwnNetworkMachine machine) throws IOException;
 
         /**
-         * Changes one app's card on its workload at once: null takes it off; see InstanceRuntime.changeCard.
+         * Changes one app's card on its workload at once: {@code was} null gives it the card it joins with, null
+         * {@code now} takes it off; see InstanceRuntime.changeCard.
          *
-         * @param was the card as the member rows gave it
+         * @param was the card as the member rows gave it, null for a card the app joins with
+         * @return what setting the card up inside its guest did that its operator is told
          */
-        void changeCard(int instanceId, @NonNull NetworkCard was, @Nullable NetworkCard now) throws IOException;
+        @NonNull GuestCardOutcome changeCard(int instanceId, @Nullable NetworkCard was, @Nullable NetworkCard now)
+            throws IOException;
+
+        /**
+         * Sets one app's managed cards up inside its guest again as its member rows declare them, after a name on one
+         * of its networks changed; see InstanceRuntime.settleCards.
+         */
+        default void settleCards(int instanceId) throws IOException {
+        }
     }
 
     private static final String DOOMED = "hohenheim.network.doomed";
@@ -115,6 +136,10 @@ public final class OwnNetworks {
     private static final String RELABELLED = "hohenheim.network.relabelled";
     private static final String GATEWAY_WAS = "hohenheim.network.gateway-was";
     private static final String VPN_REACH_CHANGED = "hohenheim.network.vpn-reach-changed";
+    private static final String JOINED = "hohenheim.network.joined";
+    private static final String CONNECTION_CHANGED = "hohenheim.network.connection-changed";
+    private static final String MANAGED_NOW = "hohenheim.network.managed-now";
+    private static final String NAMES_CHANGED = "hohenheim.network.names-changed";
 
     private static final Pattern LABEL = Pattern.compile("^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$");
 
@@ -178,6 +203,13 @@ public final class OwnNetworks {
         }
         OwnNetworkState state = stateOf(network);
         Map<Integer, String> codes = codesOf(state.members());
+        Map<Integer, String> changedFiles = new HashMap<>();
+        for (Row row : Models.get(NetworkMemberModel.class).findOf(state.networkId())) {
+            String file = row.get(NetworkMemberModel.GUEST_FILE_CHANGED);
+            if (file != null) {
+                changedFiles.put(row.get(NetworkMemberModel.INSTANCE_ID), file);
+            }
+        }
         List<RecordReadLines.Line> lines = new ArrayList<>();
         lines.add(new RecordReadLines.Line(access.text(HohenheimMicrocopy.OWN_NETWORK.of("net_read_way_out")),
             access.text(state.wayOut().description())));
@@ -190,9 +222,22 @@ public final class OwnNetworks {
                 access.text(nameLine(state, member)) + (member.takesWayOut() ? "" : " " + access.text(
                     HohenheimMicrocopy.OWN_NETWORK.of("net_keeps_own_way_out")))
                 + (member.opensNothing() ? " " + access.text(HohenheimMicrocopy.OWN_NETWORK.of(
-                    member.reachedOverVpn() ? "net_read_over_vpn" : "net_read_not_over_vpn")) : "")));
+                    member.reachedOverVpn() ? "net_read_over_vpn" : "net_read_not_over_vpn")) : "")
+                + (changedFiles.containsKey(member.instanceId()) ? " " + access.text(guestFileWords(
+                    changedFiles.get(member.instanceId()))) : "")));
         }
         return Map.of(key, lines);
+    }
+
+    /** @return the words saying Hohenheim gave one of the guest's own files a line, for a join's answer and a read */
+    public static @NonNull Microcopy guestFileWords(@NonNull String file) {
+        return HohenheimMicrocopy.OWN_NETWORK.of("net_card_guest_file").withArg("file", file);
+    }
+
+    /** @return what a join's answer says beyond its line: a file of the guest's own Hohenheim changed, null for none */
+    public static @Nullable Microcopy joinWords(@NonNull Row member) {
+        String file = member.get(NetworkMemberModel.GUEST_FILE_CHANGED);
+        return file == null ? null : guestFileWords(file);
     }
 
     // -- what a deploy reads ------------------------------------------------------
@@ -634,6 +679,7 @@ public final class OwnNetworks {
         }
         if (Boolean.TRUE.equals(context.getAttribute(RELABELLED))) {
             publishNames(network);
+            settleNamesAfterCommit(id, null);
         }
         if (!Models.get(NetworkMemberModel.class).findOf(id).isEmpty()) {
             applyRefusing(network);
@@ -661,7 +707,7 @@ public final class OwnNetworks {
             } catch (IOException | RuntimeException failed) {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("network_card_change_failed")
                     .withArg("app", appName(member.instanceId())).withArg("network", state.name())
-                    .withArg("reason", String.valueOf(failed.getMessage())));
+                    .withArg("reason", GuestCardRefused.reasonOf(failed)));
             }
         }
     }
@@ -687,8 +733,95 @@ public final class OwnNetworks {
         } catch (IOException | RuntimeException failed) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("network_member_detach_failed")
                 .withArg("app", appName(instanceId)).withArg("network", state.name())
-                .withArg("reason", String.valueOf(failed.getMessage())));
+                .withArg("reason", GuestCardRefused.reasonOf(failed)));
         }
+    }
+
+    /**
+     * Gives a joining member's card to its workload at once, so a running app reaches the network and is reached on
+     * it without a restart; a card that is (or stops being) the app's connection is its workload made anew, which a
+     * live app gets by a restart once the write commits (InstanceResize). A card that cannot be given refuses the
+     * join, so the rows never say more than the machine holds.
+     */
+    private static void follow(@NonNull Row network, int instanceId, boolean joined) {
+        OwnNetworkState state = stateOf(network);
+        OwnNetworkState.Member member = state.memberOf(instanceId);
+        if (member == null) {
+            return;
+        }
+        NetworkCard card = state.cardOf(member);
+        if (!joined || card.takesWayOut()) {
+            InstanceResize.restartAfterCommit(instanceId);
+            return;
+        }
+        try {
+            remember(member, applier().changeCard(instanceId, null, card), state);
+        } catch (IOException | RuntimeException failed) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("network_member_attach_failed")
+                .withArg("app", appName(instanceId)).withArg("network", state.name())
+                .withArg("reason", GuestCardRefused.reasonOf(failed)));
+        }
+    }
+
+    /**
+     * Sets an older member's card up inside its guest now its operator says Hohenheim manages it: the card is named
+     * there and its files written, or nothing changes and the write is refused.
+     */
+    private static void manage(@NonNull Row network, int instanceId) {
+        OwnNetworkState state = stateOf(network);
+        OwnNetworkState.Member member = state.memberOf(instanceId);
+        if (member == null) {
+            return;
+        }
+        NetworkCard card = state.cardOf(member);
+        try {
+            remember(member, applier().changeCard(instanceId, card.withManaged(false), card), state);
+        } catch (IOException | RuntimeException failed) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("network_member_manage_failed")
+                .withArg("app", appName(instanceId)).withArg("network", state.name())
+                .withArg("reason", GuestCardRefused.reasonOf(failed)));
+        }
+    }
+
+    /** Keeps on the member's row the file of the guest's own its card's set-up changed, for its answer and its read. */
+    private static void remember(OwnNetworkState.@NonNull Member member, @NonNull GuestCardOutcome outcome,
+                                 @NonNull OwnNetworkState state) {
+        if (outcome.guestFileChanged() == null) {
+            return;
+        }
+        Models.get(NetworkMemberModel.class).find().where(NetworkMemberModel.NETWORK_ID.eq(state.networkId()))
+            .where(NetworkMemberModel.INSTANCE_ID.eq(member.instanceId()))
+            .assign(NetworkMemberModel.GUEST_FILE_CHANGED, outcome.guestFileChanged()).updateAll();
+    }
+
+    /**
+     * Sets the managed cards of a network's apps up inside their guests again once the write commits, as a name on it
+     * changed; {@code except} was set up by the write itself. A guest that cannot be is logged: its next start sets it
+     * up again (a deploy converges its cards).
+     */
+    private static void settleNamesAfterCommit(int networkId, @Nullable Integer except) {
+        List<Integer> apps = new ArrayList<>();
+        for (Row row : Models.get(NetworkMemberModel.class).findOf(networkId)) {
+            Integer app = row.get(NetworkMemberModel.INSTANCE_ID);
+            if (Boolean.TRUE.equals(row.get(NetworkMemberModel.MANAGES_CARD))
+                    && !Boolean.TRUE.equals(row.get(NetworkMemberModel.TAKES_WAY_OUT))
+                    && !Objects.equals(app, except)) {
+                apps.add(app);
+            }
+        }
+        if (apps.isEmpty()) {
+            return;
+        }
+        Models.get(NetworkMemberModel.class).getResolvedDatasource().afterCommit(() -> {
+            for (int app : apps) {
+                try {
+                    applier().settleCards(app);
+                } catch (IOException | RuntimeException failed) {
+                    Blast.log("OWN NETWORK: the names of network", networkId, "were not written inside app", app,
+                        "-", failed.getMessage());
+                }
+            }
+        });
     }
 
     /**
@@ -808,6 +941,20 @@ public final class OwnNetworks {
         if (stored != null && row.changes(NetworkMemberModel.REACHED_OVER_VPN, stored)) {
             context.setAttribute(VPN_REACH_CHANGED, true);
         }
+        if (stored == null) {
+            context.setAttribute(JOINED, true);
+            // A join under this build: Hohenheim names its card inside its guest and sets it up there (DBN2b).
+            row.set(NetworkMemberModel.MANAGES_CARD, true);
+        } else if (row.changes(NetworkMemberModel.TAKES_WAY_OUT, stored)) {
+            context.setAttribute(CONNECTION_CHANGED, true);
+        }
+        if (stored != null && row.changes(NetworkMemberModel.MANAGES_CARD, stored)) {
+            if (!Boolean.TRUE.equals(row.afterWrite(NetworkMemberModel.MANAGES_CARD, stored))) {
+                throw Violations.ofField(NetworkMemberModel.MANAGES_CARD.getName(), false,
+                    HohenheimMicrocopy.VIOLATIONS.of("network_member_card_stays_managed"));
+            }
+            context.setAttribute(MANAGED_NOW, true);
+        }
         List<Row> others = new ArrayList<>();
         for (Row other : model.findOf(networkId)) {
             if (!Objects.equals(other.get(NetworkMemberModel.ID), id)) {
@@ -819,6 +966,9 @@ public final class OwnNetworks {
             others));
         row.set(NetworkMemberModel.LABEL, memberLabelFor(row.afterWrite(NetworkMemberModel.LABEL, stored),
             OwnedInstances.knownAs(app).name(), others));
+        if (stored == null || row.changes(NetworkMemberModel.LABEL, stored)) {
+            context.setAttribute(NAMES_CHANGED, true);
+        }
         if (Boolean.TRUE.equals(row.afterWrite(NetworkMemberModel.TAKES_WAY_OUT, stored))) {
             if (opensNothing(app)) {
                 throw Violations.ofField(NetworkMemberModel.TAKES_WAY_OUT.getName(), true,
@@ -964,10 +1114,23 @@ public final class OwnNetworks {
             return;
         }
         publishNames(network);
-        // Who reaches a database over the way in is the network's chains: written at once, never at a next start.
-        if (Objects.equals(network.get(NetworkModel.GATEWAY_INSTANCE_ID), row.get(NetworkMemberModel.INSTANCE_ID))
+        boolean joined = Boolean.TRUE.equals(context.getAttribute(JOINED));
+        // Who reaches a database over the way in is the network's chains: written at once, never at a next start. So
+        // is a network an app joins, before its card is given.
+        if (joined || Objects.equals(network.get(NetworkModel.GATEWAY_INSTANCE_ID),
+                row.get(NetworkMemberModel.INSTANCE_ID))
                 || Boolean.TRUE.equals(context.getAttribute(VPN_REACH_CHANGED))) {
             applyRefusing(network);
+        }
+        int instanceId = row.get(NetworkMemberModel.INSTANCE_ID);
+        boolean managedNow = Boolean.TRUE.equals(context.getAttribute(MANAGED_NOW));
+        if (joined || Boolean.TRUE.equals(context.getAttribute(CONNECTION_CHANGED))) {
+            follow(network, instanceId, joined);
+        } else if (managedNow) {
+            manage(network, instanceId);
+        }
+        if (Boolean.TRUE.equals(context.getAttribute(NAMES_CHANGED))) {
+            settleNamesAfterCommit(network.get(NetworkModel.ID), joined || managedNow ? instanceId : null);
         }
         // A database that joins a network again is told no more that it left one when it went to the trash.
         Row app = Models.get(InstanceModel.class).findById(row.get(NetworkMemberModel.INSTANCE_ID));
@@ -1018,6 +1181,7 @@ public final class OwnNetworks {
                 model.save(network);
             }
             publishNames(network);
+            settleNamesAfterCommit(network.get(NetworkModel.ID), null);
         }
     }
 
@@ -1153,22 +1317,44 @@ public final class OwnNetworks {
          * AIDEV-NOTE: an app in the trash (a database's kept engine, {@link #leaveForTrash}) resolves through its
          * stored row, which {@link InstanceService#resolve} refuses: its card is taken off its stopped container all
          * the same, by its kind's runtime and its stored settings' handle.
+         *
+         * AIDEV-NOTE: the cards the workload holds after the change are its member rows' (the resolve reads them, the
+         * joining row already written and the leaving one still there) with this card changed, which a guest set up
+         * from inside writes there.
          */
         @Override
-        public void changeCard(int instanceId, @NonNull NetworkCard was, @Nullable NetworkCard now)
-                throws IOException {
+        public @NonNull GuestCardOutcome changeCard(int instanceId, @Nullable NetworkCard was,
+                                                    @Nullable NetworkCard now) throws IOException {
             if (Models.get(InstanceModel.class).findById(instanceId) != null) {
                 InstanceService.Resolved resolved = new InstanceService().resolve(instanceId);
-                resolved.runtime().changeCard(resolved.spec().handle(), was, now);
-                return;
+                String bridge = (was != null ? was : Objects.requireNonNull(now)).bridge();
+                List<NetworkCard> after = new ArrayList<>();
+                for (NetworkCard card : resolved.spec().networkCards()) {
+                    if (!card.bridge().equals(bridge)) {
+                        after.add(card);
+                    }
+                }
+                if (now != null) {
+                    after.add(now);
+                }
+                return resolved.runtime().changeCard(resolved.spec().handle(), was, now, List.copyOf(after));
             }
             Row stored = StoredRows.byId(Models.get(InstanceModel.class), instanceId);
             InstanceKindHandler kind = stored == null ? null : InstanceKinds.handlerOf(stored);
             if (kind == null) {
+                return GuestCardOutcome.NONE;
+            }
+            return kind.runtimeFor(HostModel.canonicalNameOf(stored.get(InstanceModel.HOST_ID))).changeCard(
+                kind.specFor(instanceId, InstanceModel.settingsOf(stored)).handle(), was, now, List.of());
+        }
+
+        @Override
+        public void settleCards(int instanceId) throws IOException {
+            if (Models.get(InstanceModel.class).findById(instanceId) == null) {
                 return;
             }
-            kind.runtimeFor(HostModel.canonicalNameOf(stored.get(InstanceModel.HOST_ID))).changeCard(
-                kind.specFor(instanceId, InstanceModel.settingsOf(stored)).handle(), was, now);
+            InstanceService.Resolved resolved = new InstanceService().resolve(instanceId);
+            resolved.runtime().settleCards(resolved.spec().handle(), resolved.spec().networkCards());
         }
     }
     // -- what an app's Network tab says -------------------------------------------
@@ -1331,6 +1517,7 @@ public final class OwnNetworks {
     static void renameAll() {
         for (Row network : Models.get(NetworkModel.class).find().all()) {
             publishNames(network);
+            settleNamesAfterCommit(network.get(NetworkModel.ID), null);
             if (!Models.get(NetworkMemberModel.class).findOf(network.get(NetworkModel.ID)).isEmpty()) {
                 applyRefusing(network);
             }

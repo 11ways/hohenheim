@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.network.OwnNetworkMachine;
 import be.elevenways.hohenheim.server.network.OwnNetworkState;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
+import be.elevenways.hohenheim.server.runtime.GuestCardOutcome;
 import be.elevenways.hohenheim.server.runtime.NetworkCard;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.hohenheim.site.SiteOperations;
@@ -966,7 +967,8 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
         }
 
         @Override
-        public void changeCard(int instanceId, NetworkCard was, NetworkCard now) {
+        public GuestCardOutcome changeCard(int instanceId, NetworkCard was, NetworkCard now) {
+            return GuestCardOutcome.NONE;
         }
     }
 

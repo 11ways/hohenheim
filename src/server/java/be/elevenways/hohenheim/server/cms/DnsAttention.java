@@ -78,15 +78,26 @@ public final class DnsAttention {
         if (Boolean.TRUE.equals(enabled) && (dnsServer == null || !dnsServer.isRunning())) {
             items.add(listenerDown("dns_listener", dnsServer != null ? dnsServer.getStartupFailure() : null));
         }
-        DnsServer inside = ServerMain.getInsideDnsServer();
-        if (inside != null && !inside.isRunning() && inside.getStartupFailure() != null) {
-            items.add(listenerDown("dns_inside_listener", inside.getStartupFailure()));
-        }
+        items.addAll(insideListener());
         Microcopy vpn = VpnDnsListener.startupFailure();
         if (vpn != null) {
             items.add(listenerDown("dns_vpn_listener", vpn));
         }
         return items;
+    }
+
+    /**
+     * The inside listener the networks' forwarders ask, when it should listen and does not; a node keeping networks
+     * without the DNS role says it too.
+     *
+     * @return its item, none while it listens or is not asked for
+     */
+    public static @NonNull List<AttentionItem> insideListener() {
+        DnsServer inside = ServerMain.getInsideDnsServer();
+        if (inside != null && !inside.isRunning() && inside.getStartupFailure() != null) {
+            return List.of(listenerDown("dns_inside_listener", inside.getStartupFailure()));
+        }
+        return List.of();
     }
 
     private static @NonNull AttentionItem listenerDown(@NonNull String title, @Nullable Microcopy why) {

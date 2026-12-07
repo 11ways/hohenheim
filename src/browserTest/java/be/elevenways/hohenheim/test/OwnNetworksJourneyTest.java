@@ -27,12 +27,14 @@ import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.incus.IncusNetworkPolicy;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.InstanceMigrations;
+import be.elevenways.hohenheim.server.instance.InstanceResize;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.network.OwnNetworkMachine;
 import be.elevenways.hohenheim.server.network.OwnNetworkState;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
+import be.elevenways.hohenheim.server.runtime.GuestCardOutcome;
 import be.elevenways.hohenheim.server.runtime.NetworkCard;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.hohenheim.server.util.Json;
@@ -209,13 +211,23 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                 .as("step 2b: the button makes it").contains("Make the network");
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("2-make-form.png")).setFullPage(true));
             // 3. Two apps join under their names, at the first addresses of the block; the inside-only zone holds
-            //    their names at once, the machine is given the network when an app starts (its card is taken at the
-            //    next start), and an app joins only once.
+            //    their names at once, the join writes the network to the machine and gives each app its card beside
+            //    its own way out at once, never waiting for a restart, managed: Hohenheim sets it up inside the
+            //    guest. A guest file of its own the set-up changed is said in the join's answer and kept on its row,
+            //    and the second join sets the first app's names up again once it commits; an app joins only once.
+            machine.guestFile = "/etc/network/interfaces";
             McpHttpSession.Answer joined = admin.call("network_app_set", Map.of("network", networkCode, "label", "web",
                 "app", webCode));
+            machine.guestFile = null;
             assertThat(joined.error()).as("step 3: " + joined.text()).isFalse();
+            assertThat(joined.text()).as("step 3: THE ASSERTION, the guest's own file said in the answer")
+                .contains("Hohenheim added one line to its own /etc/network/interfaces so it reads the card's"
+                    + " settings, and changed nothing else in it.");
+            assertThat(machine.settled).as("step 3: no other app to set up again").isEmpty();
             assertThat(admin.call("network_app_set", Map.of("network", networkCode, "label", "gate", "app",
                 gateCode)).error()).as("step 3: the second app").isFalse();
+            assertThat(machine.settled).as("step 3: the first app's names set up again, not the joining one's")
+                .containsExactly(web);
             assertRefused(admin.call("network_app_set", Map.of("network", networkCode, "label", "again", "app",
                 webCode)), "step 3: an app twice", "is already on network");
             String webAddress = state.gateway().replaceAll("\\.1$", ".10");
@@ -223,23 +235,78 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             Row webMember = Objects.requireNonNull(Models.get(NetworkMemberModel.class).findPair(networkId, web));
             assertThat((Object) webMember.get(NetworkMemberModel.ADDRESS)).as("step 3: the first member address")
                 .isEqualTo(webAddress);
+            assertThat((Object) webMember.get(NetworkMemberModel.MANAGES_CARD)).as("step 3: a join is managed")
+                .isEqualTo(true);
+            assertThat((Object) webMember.get(NetworkMemberModel.GUEST_FILE_CHANGED)).as("step 3: the file, kept")
+                .isEqualTo("/etc/network/interfaces");
             Row zone = Objects.requireNonNull(Models.get(DnsZoneModel.class).findByOrigin(OwnNetworks.ending()),
                 "step 3: the inside zone");
             assertThat((Object) zone.get(DnsZoneModel.INSIDE_ONLY)).as("step 3: answered inside only").isEqualTo(true);
             assertThat(records(zone, name)).as("step 3: one name per app, at its address")
                 .containsEntry("web." + name, webAddress).containsEntry("gate." + name, gateAddress).hasSize(2);
-            assertThat(machine.applied).as("step 3: a join alone writes nothing to the machine").isEmpty();
-            assertThat(OwnNetworks.cardsFor(web)).as("step 3: web starts with its card").hasSize(1);
-            assertThat(machine.applied).as("step 3: the machine got the network with its apps").isNotEmpty();
-            assertThat(machine.last().members()).as("step 3: both apps").hasSize(2);
+            assertThat(machine.applied).as("step 3: the join wrote the network to the machine").isNotEmpty();
+            assertThat(machine.last().members()).as("step 3: with both apps").hasSize(2);
+            assertThat(machine.changed).as("step 3: THE ASSERTION, each card given at once, beside its own way out")
+                .anySatisfy(change -> assertThat(change.instanceId() == web && change.was() == null
+                    && change.now() != null && !change.now().takesWayOut() && change.now().address().equals(webAddress)
+                    && change.now().managed() && change.now().domain().equals(state.domain())
+                    && change.now().names().containsKey("web." + state.domain())).isTrue())
+                .anySatisfy(change -> assertThat(change.instanceId() == gate && change.was() == null
+                    && change.now() != null && change.now().address().equals(gateAddress)).isTrue());
+            assertThat(OwnNetworks.cardsFor(web)).as("step 3: web starts with its card").singleElement()
+                .extracting(NetworkCard::guestName).isEqualTo("hn" + Integer.toString(networkId, 36));
             assertThat(machine.last().forwardRules()).as("step 3: None leaves nowhere")
                 .contains("iifname \"" + state.bridge() + "\" drop");
 
-            // 4. The way out through an app: the web app takes the network's way out, so it is no gateway; the gate
-            //    keeps its own and becomes one; the machine then routes everything leaving to it, and the gate can
-            //    neither take the network's way out nor leave while it is the way out.
+            // 3b. An older membership (made before Hohenheim set cards up inside guests) is left as it is until its
+            //     operator turns management on: that one call names and sets its card up (the card it held, unmanaged,
+            //     becomes the managed one), and it is never turned off again. A rename sets the other managed apps'
+            //     names up again; the renamed app's own too.
+            Models.get(NetworkMemberModel.class).find().where(NetworkMemberModel.NETWORK_ID.eq(networkId))
+                .where(NetworkMemberModel.INSTANCE_ID.eq(gate)).assign(NetworkMemberModel.MANAGES_CARD, false)
+                .updateAll();
+            int managedBefore = machine.changed.size();
+            McpHttpSession.Answer managed = admin.call("network_app_set", Map.of("network", networkCode, "label",
+                "gate", "manages_card", true));
+            assertThat(managed.error()).as("step 3b: " + managed.text()).isFalse();
+            assertThat(machine.changed.subList(managedBefore, machine.changed.size()))
+                .as("step 3b: THE ASSERTION, its card taken under management at once").singleElement()
+                .satisfies(change -> assertThat(change.instanceId() == gate && change.was() != null
+                    && !change.was().managed() && change.now() != null && change.now().managed()
+                    && change.was().bridge().equals(change.now().bridge())).isTrue());
+            assertRefused(admin.call("network_app_set", Map.of("network", networkCode, "label", "gate",
+                "manages_card", false)), "step 3b: never turned off",
+                "Hohenheim keeps setting up a card it set up once");
+            machine.settled.clear();
+            assertThat(admin.call("network_app_set", Map.of("network", networkCode, "label", "gate", "new_name",
+                "gate2")).error()).as("step 3b: renamed").isFalse();
+            assertThat(machine.settled).as("step 3b: every managed app's names set up again")
+                .containsExactlyInAnyOrder(web, gate);
+            assertThat(admin.call("network_app_set", Map.of("network", networkCode, "label", "gate2", "new_name",
+                "gate")).error()).as("step 3b: and back").isFalse();
+            machine.settled.clear();
+
+            // 4. The way out through an app: the web app takes the network's way out, so it is no gateway; running,
+            //    it is restarted onto it once the change commits (its card becomes its connection), and nothing is
+            //    given at once. The gate keeps its own and becomes one; the machine then routes everything leaving
+            //    to it, and the gate can neither take the network's way out nor leave while it is the way out.
+            List<String> restarts = new CopyOnWriteArrayList<>();
+            InstanceResize.setApplierForTesting((apply, id) -> restarts.add(apply + " " + id));
+            cleanUp.push(InstanceResize::resetApplierForTesting);
+            String webStatus = Objects.requireNonNull(Models.get(InstanceModel.class).findById(web))
+                .get(InstanceModel.STATUS);
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(web))
+                .assign(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING).updateAll();
+            int givenBefore = machine.changed.size();
             assertThat(admin.call("network_app_set", Map.of("network", networkCode, "label", "web",
                 "takes_way_out", true)).error()).as("step 4: the web app takes the way out").isFalse();
+            assertThat(restarts).as("step 4: THE ASSERTION, restarted onto its new connection")
+                .containsExactly(InstanceResize.Apply.RESTART + " " + web);
+            assertThat(machine.changed.subList(givenBefore, machine.changed.size())).as("step 4: no card given at once")
+                .isEmpty();
+            assertThat(machine.settled).as("step 4: no name changed, no guest set up again").isEmpty();
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(web))
+                .assign(InstanceModel.STATUS, webStatus).updateAll();
             assertRefused(admin.call("network_set", Map.of("code", networkCode, "way_out", "app", "gateway_app",
                 webCode)), "step 4: a gateway taking the network's", "an app on the network that keeps its own way out");
             McpHttpSession.Answer through = admin.call("network_set", Map.of("code", networkCode, "way_out", "app",
@@ -374,7 +441,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                 .contains(spareAddress));
             assertThat(page.locator(DIALOG + " [data-cms-action-input-summary]").textContent().trim())
                 .as("step 7: what it becomes").isEqualTo(spareApp + " becomes " + OwnNetworks.labelOf(spareApp) + "."
-                    + name + "." + OwnNetworks.ending() + " at " + spareAddress + " when it next restarts.");
+                    + name + "." + OwnNetworks.ending() + " at " + spareAddress + " at once.");
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("3b-add-an-app.png")));
             waitForNavigationEnded(() -> click(OK));
             waitForHidden(DIALOG);
@@ -820,6 +887,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             assertThat(closed.inputRules().indexOf("iifname " + bridge + " ip saddr " + shopAddress + " drop"))
                 .as("step 7m2: nor toward the server, its name server included")
                 .isNotNegative().isLessThan(closed.inputRules().indexOf("iifname " + bridge + " udp dport 53 accept"));
+            int settledBefore = machine.settled.size();
             assertThat(admin.call("network_app_set", Map.of("network", networkCode, "label", "shop",
                 "reached_over_vpn", true)).error()).as("step 7m2: reached over the VPN by tool").isFalse();
             assertThat(machine.last().forwardRules()).as("step 7m2: written at once, the bridge passing it everything")
@@ -834,6 +902,8 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             assertRefused(admin.call("network_app_set", Map.of("network", networkCode, "label", "web",
                 "reached_over_vpn", true)), "step 7m2: an app is always reached",
                 "is an app: every app on a network is reached over its VPN way in");
+            assertThat(machine.settled.size()).as("step 7m2: an unrelated edit sets no guest up again")
+                .isEqualTo(settledBefore);
 
             // 7m3. A database on a database server joins only with every database on it, which the refusal names, and
             //      once confirmed; the network's page says which databases it serves.
@@ -943,8 +1013,12 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                 RecordOverview.SLUG).toUrl(), sessionToken).body()).as("step 7n: THE ASSERTION, its page says so")
                 .contains("It left network " + name + " when it went to the trash. Add it to that network again"
                     + " on its page");
-            assertThat(admin.call("network_app_set", Map.of("network", networkCode, "label", "shop", "database",
-                shopCode)).error()).as("step 7n: added again").isFalse();
+            McpHttpSession.Answer again = admin.call("network_app_set", Map.of("network", networkCode, "database",
+                shopCode));
+            assertThat(again.error()).as("step 7n: added again, no label given: " + again.text()).isFalse();
+            assertThat((Object) Objects.requireNonNull(Models.get(NetworkMemberModel.class).findPair(networkId,
+                shopEngine)).get(NetworkMemberModel.LABEL)).as("step 7n: THE ASSERTION, named after the database")
+                .isEqualTo(OwnNetworks.labelOf(shop));
             assertThat((Object) Models.get(DatabaseModel.class).findById(shopId).get(DatabaseModel.LEFT_NETWORKS))
                 .as("step 7n: and its page says it no more").isNull();
             Models.get(DatabaseModel.class).delete(Objects.requireNonNull(Models.get(DatabaseModel.class)
@@ -1114,6 +1188,10 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
         private final List<Integer> removed = new ArrayList<>();
         private final List<NetworkSubnets.Used> used = new ArrayList<>();
         private final List<Change> changed = new ArrayList<>();
+        private final List<Integer> settled = new CopyOnWriteArrayList<>();
+
+        /** The guest's own file the next card given says it changed, null for none. */
+        private volatile @Nullable String guestFile;
 
         @Override
         public synchronized void apply(@NonNull OwnNetworkState state, @NonNull OwnNetworkMachine machine) {
@@ -1131,8 +1209,15 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
         }
 
         @Override
-        public synchronized void changeCard(int instanceId, @NonNull NetworkCard was, @Nullable NetworkCard now) {
+        public synchronized @NonNull GuestCardOutcome changeCard(int instanceId, @Nullable NetworkCard was,
+                                                                 @Nullable NetworkCard now) {
             this.changed.add(new Change(instanceId, was, now));
+            return was == null && now != null ? new GuestCardOutcome(this.guestFile, List.of()) : GuestCardOutcome.NONE;
+        }
+
+        @Override
+        public void settleCards(int instanceId) {
+            this.settled.add(instanceId);
         }
 
         synchronized OwnNetworkState last() {

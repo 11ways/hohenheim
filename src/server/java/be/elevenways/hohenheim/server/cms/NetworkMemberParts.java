@@ -78,6 +78,8 @@ public final class NetworkMemberParts {
         .settings(List.of(NetworkMemberModel.TAKES_WAY_OUT, NetworkMemberModel.REACHED_OVER_VPN))
         .setting("confirm_shared", NetworkMemberModel.CONFIRMED_SHARED, null)
         .removable(HohenheimMicrocopy.HELP.of("network_app_remove"))
+        .settings(List.of(NetworkMemberModel.MANAGES_CARD))
+        .sayingOnCreate(OwnNetworks::joinWords)
         .build();
 
     /** Why the Remove is kept from assistants: the keyed write takes an app off through this same delete. */
@@ -154,6 +156,7 @@ public final class NetworkMemberParts {
             .add(NetworkMemberModel.TAKES_WAY_OUT)
             .add(NetworkMemberModel.REACHED_OVER_VPN)
             .add(NetworkMemberModel.CONFIRMED_SHARED)
+            .add(NetworkMemberModel.MANAGES_CARD)
             .add(NetworkMemberModel.LABEL)
             .add(NetworkMemberModel.ADDRESS)
             .build();

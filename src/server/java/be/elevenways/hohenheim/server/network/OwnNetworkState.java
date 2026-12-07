@@ -67,9 +67,10 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
      *                       network's members alone
      * @param reachedOverVpn whether the network's way in reaches it; an app's always is, a database's only when its
      *                       member row says so
+     * @param managesCard    whether Hohenheim names and sets its card up inside its guest (the member row's fact)
      */
     public record Member(int instanceId, @NonNull String address, @NonNull String label, boolean takesWayOut,
-                         boolean opensNothing, boolean reachedOverVpn) {
+                         boolean opensNothing, boolean reachedOverVpn, boolean managesCard) {
     }
 
     /**
@@ -89,7 +90,8 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
             boolean opensNothing = closed.contains(instanceId);
             members.add(new Member(instanceId, row.get(NetworkMemberModel.ADDRESS),
                 row.get(NetworkMemberModel.LABEL), Boolean.TRUE.equals(row.get(NetworkMemberModel.TAKES_WAY_OUT)),
-                opensNothing, !opensNothing || Boolean.TRUE.equals(row.get(NetworkMemberModel.REACHED_OVER_VPN))));
+                opensNothing, !opensNothing || Boolean.TRUE.equals(row.get(NetworkMemberModel.REACHED_OVER_VPN)),
+                Boolean.TRUE.equals(row.get(NetworkMemberModel.MANAGES_CARD))));
         }
         return new OwnNetworkState(network.get(NetworkModel.ID), network.get(NetworkModel.NAME),
             network.get(NetworkModel.LABEL), block, NetworkModel.wayOutOf(network),
@@ -120,7 +122,8 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
 
     /** @return the card the way in gets: beside its own way out, never a gateway */
     public @NonNull NetworkCard wayInCard() {
-        return new NetworkCard(this.bridge(), this.dockerNetwork(), this.wayInAddress(), this.gateway(), false, false);
+        return new NetworkCard(this.bridge(), this.dockerNetwork(), this.wayInAddress(), this.gateway(),
+            this.block.prefixLength(), this.domain(), this.hostNames(), false, false, false);
     }
 
     private int size() {
@@ -192,6 +195,13 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
         return records;
     }
 
+    /** @return each member's whole name ({@code pc-1.lab.internal}) with its address, the way in's too */
+    public @NonNull Map<String, String> hostNames() {
+        Map<String, String> names = new LinkedHashMap<>();
+        this.zoneRecords().forEach((name, address) -> names.put(name + "." + this.ending, address));
+        return names;
+    }
+
     /** @return the member the way out leads through, or null when there is none or it is not on the network */
     public @Nullable Member gatewayMember() {
         if (!this.wayOut.needsGateway() || this.gatewayInstanceId == null) {
@@ -218,7 +228,8 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
     /** @return the card one member gets; the gateway's forwards the others' packets */
     public @NonNull NetworkCard cardOf(@NonNull Member member) {
         return new NetworkCard(this.bridge(), this.dockerNetwork(), member.address(), this.gateway(),
-            member.takesWayOut(), member.equals(this.gatewayMember()));
+            this.block.prefixLength(), this.domain(), this.hostNames(), member.managesCard(), member.takesWayOut(),
+            member.equals(this.gatewayMember()));
     }
 
     // -- what the engines are told ----------------------------------------------

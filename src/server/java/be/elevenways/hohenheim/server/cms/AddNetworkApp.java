@@ -231,7 +231,7 @@ public final class AddNetworkApp {
     }
 
     /**
-     * @return what the app picked becomes: its whole name there at the next free address, from its next restart, and
+     * @return what the app picked becomes: its whole name there at the next free address, at once, and
      *         for a database server every database that joins with it; nothing until an app is picked or while the
      *         network is full
      */
@@ -245,8 +245,10 @@ public final class AddNetworkApp {
             return List.of();
         }
         List<SummaryLine> lines = new ArrayList<>();
+        String way = answers.text(WAY.getName());
         lines.add(new SummaryLine(HohenheimMicrocopy.OWN_NETWORK.of("net_add_app"),
-            HohenheimMicrocopy.OWN_NETWORK.of("net_add_app_becomes").withArg("app", OwnNetworks.shownNameOf(app))
+            HohenheimMicrocopy.OWN_NETWORK.of(NETWORKS.equals(way) ? "net_add_app_becomes_restart"
+                : "net_add_app_becomes").withArg("app", OwnNetworks.shownNameOf(app))
                 .withArg("name", OwnNetworks.nextLabel(network, app) + "." + OwnNetworks.stateOf(network).domain())
                 .withArg("address", address)));
         if (DatabaseEngineModel.MODEL_ID.equals(OwnedInstances.knownAs(app).model())) {
@@ -275,7 +277,10 @@ public final class AddNetworkApp {
         return member.get(NetworkMemberModel.ID);
     }
 
-    /** @return the toast of an app joined: its whole name and address there, from when it next restarts */
+    /**
+     * @return the toast of an app joined: its whole name and address there, that it restarts onto a network it takes
+     *         as its connection, and a file of its guest's own Hohenheim changed for its card
+     */
     private static @NonNull Microcopy joined(int memberId) {
         Row member = Models.get(NetworkMemberModel.class).findById(memberId);
         Row network = member == null ? null : Models.get(NetworkModel.class).findById(
@@ -285,9 +290,14 @@ public final class AddNetworkApp {
         if (member == null || network == null || app == null) {
             return HohenheimMicrocopy.OWN_NETWORK.of("net_add_app");
         }
-        return HohenheimMicrocopy.OWN_NETWORK.of("net_app_added").withArg("app", OwnNetworks.shownNameOf(app))
+        Microcopy added = HohenheimMicrocopy.OWN_NETWORK.of(Boolean.TRUE.equals(
+                member.get(NetworkMemberModel.TAKES_WAY_OUT)) ? "net_app_added_restart" : "net_app_added")
+            .withArg("app", OwnNetworks.shownNameOf(app))
             .withArg("network", String.valueOf((Object) network.get(NetworkModel.NAME)))
             .withArg("name", member.get(NetworkMemberModel.LABEL) + "." + OwnNetworks.stateOf(network).domain())
             .withArg("address", String.valueOf((Object) member.get(NetworkMemberModel.ADDRESS)));
+        Microcopy file = OwnNetworks.joinWords(member);
+        return file == null ? added
+            : HohenheimMicrocopy.OWN_NETWORK.of("net_app_added_and").withArg("added", added).withArg("then", file);
     }
 }

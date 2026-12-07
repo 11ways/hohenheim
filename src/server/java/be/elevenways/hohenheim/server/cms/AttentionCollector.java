@@ -137,6 +137,8 @@ public final class AttentionCollector {
         proteusSignIn(items);
         if (HohenheimRoles.enabled(Role.DNS)) {
             DnsAttention.dnsIssues(items);
+        } else if (HohenheimRoles.enabled(Role.INSTANCES)) {
+            items.addAll(DnsAttention.insideListener());
         }
         if (HohenheimRoles.enabled(Role.STACKS)) {
             StackAttention.unhealthyStacks(items);

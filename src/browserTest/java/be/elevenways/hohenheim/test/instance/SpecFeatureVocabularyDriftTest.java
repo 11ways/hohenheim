@@ -76,7 +76,7 @@ class SpecFeatureVocabularyDriftTest {
             case TPM -> base().tpm(true);
             case STANDARD_HARDWARE -> base().guestDrivers(GuestDrivers.STANDARD);
             case OWN_NETWORK -> base().networkCards(List.of(new NetworkCard("h000009drifttes", "drifttest-ownnet-9",
-                "10.10.9.10", "10.10.9.1", false, false)));
+                "10.10.9.10", "10.10.9.1", 24, "drift.internal", Map.of(), true, false, false)));
         }).build();
     }
 
