@@ -5,10 +5,12 @@ import be.elevenways.hohenheim.instance.ImageOrigin;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.StorageAreaModel;
+import be.elevenways.hohenheim.server.HohenheimDatabase;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
+import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.IncusStores;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusEndpoint;
@@ -33,6 +35,10 @@ import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.protoblast.common.async.ProgressSink;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.thread.ExecutionContext;
+import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.server.process.RunningProcess;
+import be.elevenways.protoblast.testsupport.thread.ThreadWaits;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.auth.model.UserModel;
@@ -56,6 +62,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -63,6 +70,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Random;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.GZIPOutputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -74,8 +85,10 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * and a qcow2 disk uploaded as they are with their progress told, the transient image deleted after the create, a
  * made machine never read from its file again nor ever deleted by a deploy, an import that fails or loses its
  * answer leaving no image, volume or instance the daemon did not finish, the images store it stages in judged
- * for room and given a volume of its own through server_set, and its pool judged for the data the file holds while
- * the disk it declares past the pool's room is said as a warning.
+ * for room, its staging beside the control database said as a warning, and given a volume of its own through
+ * server_set, its pool judged for the data the file holds (a backup's read through by its deploy alone, never inside
+ * its create's transaction) while the disk it declares past the pool's room is said as a warning, and an import in
+ * flight holding nothing an assistant's read needs.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -84,11 +97,16 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
 
     private static final long GIB = 1L << 30;
 
+    /** How long an assistant's read may take while an import streams; the Kumulus rehearsal's went unanswered for 30 s. */
+    private static final Duration READ_BOUND = Duration.ofSeconds(5);
+
     @Test
     void aMachineIsImportedFromAFileOnItsServerOrRefusedBeforeAnythingExists() throws Exception {
         String host = "imp-host-" + McpCalls.letters();
         int hostId = HostFixtures.admittedIncusHost(host);
-        FakeIncusSocket socket = FakeIncusSocket.start();
+        // The daemon's own directory, where its stores' folders are, on another filesystem than the class database's
+        // (a temp folder): an images store beside the control database adds its warning to every import (step 17).
+        FakeIncusSocket socket = FakeIncusSocket.start(Files.createTempDirectory(Path.of("/dev/shm"), "imp-incus"));
         Row server = Models.get(HostModel.class).findById(hostId);
         server.set(HostModel.MODE, HostModel.MODE_LOCAL);
         server.set(HostModel.INCUS_URL, socket.url());
@@ -127,7 +145,7 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
                 Arrays.copyOf(Files.readAllBytes(fullBackup), 100_000));
 
             // 1. The create's host verdict refuses every broken or foreign file in words, reading only the file's
-            //    head through the server's own shell, and a container backup's data once; a good file is admitted. A
+            //    head and a container backup's first entry through the server's own shell; a good file is admitted. A
             //    path with a control character is refused before the server is asked, and a server that cannot be
             //    asked refuses rather than admits.
             assertThat(createRefusal(hostId, SystemContainerKind.ID.toString(), area + "/guest\n.tar.gz", null))
@@ -153,7 +171,7 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
             assertThat(createRefusal(hostId, VmKind.ID.toString(), disk.toString(), 4))
                 .as("step 1: a disk bigger than the declared root disk").isEqualTo("import_disk_larger_than_root");
             assertThat(createRefusal(hostId, SystemContainerKind.ID.toString(), cut.toString(), null))
-                .as("step 1: a backup that cannot be read to its end").isEqualTo("import_archive_unreadable");
+                .as("step 1: a backup cut short is admitted: the create never reads a backup to its end").isNull();
             // The import meets the one pool gate (IncusPools): a pool the server does not hold is refused naming the
             // ones it does, and the room judged is the named pool's own.
             assertThat(createRefusal(hostId, VmKind.ID.toString(), disk.toString(), null, "nvme"))
@@ -209,13 +227,17 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
             assertThat(daemon.importedImages).as("step 4: its image deleted too").isEmpty();
 
             // 5. A disk whose data the pool has no room for is refused by the driver too, before anything is uploaded:
-            //    2 MB of data on a pool with 1 MB free.
+            //    2 MB of data on a pool with 1 MB free. So is a backup that cannot be read to its end, which only the
+            //    driver reads through.
             daemon.poolUsedBytes = daemon.poolTotalBytes - (1L << 20);
             Throwable full = catchThrowable(() -> vms.create(spec("imp-huge", fullDisk, 9003).build()));
             assertThat(keyOf(full)).as("step 5: no room in the pool").isEqualTo("import_no_room");
-            assertThat(daemon.imageUploads).as("step 5: nothing uploaded").isEqualTo(2);
-            assertThat(daemon.instances).as("step 5: nothing made").doesNotContainKey("imp-huge");
             daemon.poolUsedBytes = 0;
+            assertThat(keyOf(catchThrowable(() -> containers.create(spec("imp-cut", cut, 9015).build()))))
+                .as("step 5: a backup cut short").isEqualTo("import_archive_unreadable");
+            assertThat(daemon.imageUploads).as("step 5: nothing uploaded").isEqualTo(2);
+            assertThat(daemon.instances).as("step 5: nothing made").doesNotContainKey("imp-huge")
+                .doesNotContainKey("imp-cut");
 
             // 6. A create that cannot unpack the file, or runs out of room in the pool unpacking it (the daemon's
             //    words recorded on Incus 7.3), leaves no image, volume or instance, and says which in words.
@@ -601,7 +623,7 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
             assertThat(createRefusal(hostId, VmKind.ID.toString(), disk.toString(), null))
                 .as("step 14: a store on the pool's filesystem, 1 GB free for the file, its reserve and 4 KB of data")
                 .isEqualTo("import_no_room");
-            Path elsewhere = Files.createTempDirectory(Path.of("/dev/shm"), "imp-pool");
+            Path elsewhere = Files.createTempDirectory("imp-pool");
             Files.createDirectories(daemonFolder.resolve("storage-pools"));
             Path poolFolder = Files.createSymbolicLink(daemonFolder.resolve("storage-pools/default-pool"), elsewhere);
             try {
@@ -609,17 +631,17 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
                     .as("step 14: a store on another filesystem than the pool's, the same 1 GB").isNull();
 
                 // 15. The pool must hold the data a file holds, never the disk it declares; with the store on another
-                //     filesystem the pool's 1 MB is the data's alone. A file holding 2 MB is refused naming both
-                //     sizes; one declaring far more than the room but holding less is admitted, and its create and
-                //     its deploy say the declared disk as a warning. One table of files.
+                //     filesystem the pool's 1 MB is the data's alone. A disk holding 2 MB is refused by its create
+                //     naming both sizes (a backup's data its deploy judges, step 16); one declaring far more than the
+                //     room but holding less is admitted, and its create and its deploy say the declared disk as a
+                //     warning, a backup's create saying that its deploy measures the data first. One table of files.
                 daemon.poolUsedBytes = daemon.poolTotalBytes - (1L << 20);
                 for (Room row : List.of(
-                        new Room(SystemContainerKind.ID.toString(), "app_system_container_set", fullBackup, "2 GB",
-                            "import_no_room"),
-                        new Room(VmKind.ID.toString(), "app_vm_set", fullDisk, "8 GB", "import_no_room"),
+                        new Room(VmKind.ID.toString(), "app_vm_set", fullDisk, "8 GB", "import_no_room", null),
                         new Room(SystemContainerKind.ID.toString(), "app_system_container_set", bigBackup, "110 GB",
-                            null),
-                        new Room(VmKind.ID.toString(), "app_vm_set", disk, "8 GB", null))) {
+                            null, "Its deploy measures the data it holds first and imports it only if that fits"),
+                        new Room(VmKind.ID.toString(), "app_vm_set", disk, "8 GB", null,
+                            "It holds "))) {
                     String step = "step 15 (" + row.file().getFileName() + ")";
                     Microcopy verdict = InstancePlacement.createRefusalOn(hostId, InstanceKinds.getHandler(row.kind()),
                         null, Map.<String, Object>of("image", row.file().toString(), ImageOrigin.SETTING,
@@ -642,9 +664,8 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
                     assertThat(List.of(made.text().split("\n"))).as(step + ": the create says the declared disk")
                         .anySatisfy(line -> assertThat(line).startsWith("Room: " + row.file() + " declares a disk of "
                                 + row.declared() + ", more than the 1 MB storage pool default-pool on server '" + host
-                                + "' has free. It holds ")
-                            .endsWith(", which fits, so it is imported; the machine can still grow past the room its"
-                                + " pool has."));
+                                + "' has free. " + row.holds())
+                            .endsWith("; the machine can still grow past the room its pool has."));
                 }
                 OperationTold.Told<Boolean> deployed = OperationTold.around(() -> {
                     try {
@@ -655,14 +676,142 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
                     return daemon.instances.containsKey("imp-declared");
                 });
                 assertThat(deployed.value()).as("step 15: the deploy makes the machine declaring 110 GB").isTrue();
-                assertThat(deployed.told()).as("step 15: and says the declared disk again").singleElement()
-                    .satisfies(line -> assertThat(operator.text(line)).startsWith("Room: " + bigBackup
-                        + " declares a disk of 110 GB, more than the 1 MB storage pool default-pool"));
+                assertThat(deployed.told()).as("step 15: and says the declared disk again, its data measured")
+                    .singleElement().satisfies(line -> assertThat(operator.text(line)).startsWith("Room: " + bigBackup
+                        + " declares a disk of 110 GB, more than the 1 MB storage pool default-pool").contains(
+                        ". It holds "));
+
+                // 16. A backup's data is read through by its deploy alone, which runs in no transaction, never by its
+                //     create, which judges inside its write transaction: the create of a backup holding 2 MB beside
+                //     the pool's 1 MB commits without reading it through, its deploy reads it once and refuses in the
+                //     pool's words before anything is uploaded, the next deploy reads it no more, and once the pool
+                //     has room the deploy makes the machine still without reading it again.
+                HostShell.Shells shellsBefore = HostShell.SHELLS.installed();
+                HostShell.Shells real = HostShell.SHELLS.require();
+                AtomicInteger measures = new AtomicInteger();
+                HostShell.SHELLS.install(row -> row != null && Objects.equals(row.get(HostModel.ID), hostId)
+                    ? measuring(real.of(row), measures) : real.of(row));
+                try {
+                    McpHttpSession.Answer made = admin.call("app_system_container_set", Map.of("name",
+                        "imp-measured-" + McpCalls.letters(), "host", hostCode, "image", fullBackup.toString(),
+                        "image_origin", ImageOrigin.IMPORTED.key(), "memory_limit_mb", 512, "cpu_limit", 1));
+                    assertThat(made.error()).as("step 16: the create commits: " + made.text()).isFalse();
+                    apps.add(McpCalls.keyOf(InstanceModel.MODEL_ID, McpCalls.codeIn(made.text(), "AP")));
+                    assertThat(measures.get()).as("step 16: the create read no backup through").isZero();
+                    int uploadsMeasured = daemon.imageUploads;
+                    InstanceSpec measured = spec("imp-measured", fullBackup, 9014).build();
+                    Throwable refused = catchThrowable(() -> containers.create(measured));
+                    assertThat(refused).as("step 16: the deploy refuses in the pool's words").isInstanceOf(
+                        Violations.class);
+                    assertThat(operator.text(((Violations) refused).all().get(0).message()))
+                        .as("step 16: naming the data and the declared disk")
+                        .startsWith("Storage pool default-pool on server '" + host + "' has 1 MB free, and importing "
+                            + fullBackup + " needs at least ")
+                        .endsWith(" of it for the data its machine holds (it declares a disk of 2 GB).");
+                    assertThat(measures.get()).as("step 16: the deploy read it through once").isEqualTo(1);
+                    assertThat(keyOf(catchThrowable(() -> containers.create(measured))))
+                        .as("step 16: the next deploy refuses the same").isEqualTo("import_no_room");
+                    assertThat(measures.get()).as("step 16: and reads it no more").isEqualTo(1);
+                    assertThat(daemon.imageUploads).as("step 16: nothing uploaded").isEqualTo(uploadsMeasured);
+                    daemon.poolUsedBytes = 0;
+                    containers.create(measured);
+                    assertThat(daemon.instances).as("step 16: with room, made").containsKey("imp-measured");
+                    assertThat(measures.get()).as("step 16: still read through once").isEqualTo(1);
+                } finally {
+                    HostShell.SHELLS.restoreInstalled(shellsBefore);
+                }
             } finally {
                 Files.delete(poolFolder);
                 Files.delete(elsewhere);
                 daemon.poolUsedBytes = 0;
             }
+
+            // 17. An images store on the filesystem of the control database admits an import with a warning, at the
+            //     create and again at the deploy, naming the store and the way out: the file's staging writes slow
+            //     every read and write of Hohenheim's own database while it streams (IncusStores.stagingWarning says
+            //     what was measured), yet a server of one filesystem must still import. The store is made a link
+            //     beside the database.
+            Path database = Objects.requireNonNull(HohenheimDatabase.sqliteFile(HohenheimDatabase.resolution().url()),
+                "the class database is a SQLite file").toAbsolutePath().normalize();
+            Path near = database.getParent();
+            while (!Files.isDirectory(near)) {
+                near = near.getParent();
+            }
+            Path beside = Files.createTempDirectory(near, "imp-controller-store");
+            Files.delete(store);
+            Files.createSymbolicLink(store, beside);
+            try {
+                String slower = "While it imports: the image store of server '" + host + "' is the filesystem of "
+                    + store + ", which holds Hohenheim's own database too. " + third + " is staged there twice over"
+                    + " as it streams in, and Hohenheim's own reads and writes on that filesystem wait behind those"
+                    + " writes, so its pages and assistant calls slow down until the import ends. An images volume"
+                    + " on a pool on another filesystem (incus_images_volume=<pool>:<GB> on the server) keeps them"
+                    + " answering.";
+                McpHttpSession.Answer made = admin.call("app_system_container_set", Map.of("name", "imp-beside-"
+                    + McpCalls.letters(), "host", hostCode, "image", third.toString(), "image_origin",
+                    ImageOrigin.IMPORTED.key(), "memory_limit_mb", 512, "cpu_limit", 1));
+                assertThat(made.error()).as("step 17: the create admits it: " + made.text()).isFalse();
+                apps.add(McpCalls.keyOf(InstanceModel.MODEL_ID, McpCalls.codeIn(made.text(), "AP")));
+                assertThat(List.of(made.text().split("\n"))).as("step 17: the create says the warning")
+                    .contains(slower);
+                OperationTold.Told<Boolean> deployed = OperationTold.around(() -> {
+                    try {
+                        containers.create(spec("imp-beside", third, 9012).build());
+                    } catch (IOException failed) {
+                        throw new UncheckedIOException(failed);
+                    }
+                    return daemon.instances.containsKey("imp-beside");
+                });
+                assertThat(deployed.value()).as("step 17: the deploy makes the machine").isTrue();
+                assertThat(deployed.told().stream().map(line -> operator.text(line)).toList())
+                    .as("step 17: and says the warning again").containsExactly(slower);
+            } finally {
+                Files.delete(store);
+                Files.delete(beside);
+                Files.createDirectories(store);
+            }
+
+            // 18. An import in flight holds nothing Hohenheim's reads need: while the daemon holds the upload part-way,
+            //     the server's stores held for it, an assistant's read of the server and its list of apps each answer
+            //     within the bound, and a move of the store is refused as an import runs; released, the machine is
+            //     made and its image deleted.
+            FakeIncusTransport.UploadHold hold = FakeIncusTransport.UploadHold.armed();
+            daemon.holdNextUpload = hold;
+            Path held = vzdump(area.resolve("held.tar.gz"), "./etc/vzdump/pct.conf", "arch: amd64\n");
+            Runnable importing = ExecutionContext.wrap(() -> {
+                try {
+                    containers.create(spec("imp-held", held, 9013).build());
+                } catch (IOException failed) {
+                    throw new UncheckedIOException(failed);
+                }
+            });
+            CompletableFuture<Boolean> imported = ThreadWaits.started("imp-held-import", new AtomicReference<>(),
+                () -> {
+                    importing.run();
+                    return true;
+                });
+            try {
+                ThreadWaits.await(hold.reached(), Duration.ofSeconds(30), "step 18: the upload under way");
+                for (Map.Entry<String, Map<String, Object>> reading : List.of(
+                        Map.entry("read", Map.<String, Object>of("codes", List.of(hostCode))),
+                        Map.entry("list", Map.<String, Object>of("kind", "app")))) {
+                    Now.Stopwatch took = Now.stopwatch();
+                    McpHttpSession.Answer answer = admin.call(reading.getKey(), reading.getValue());
+                    assertThat(Duration.ofNanos(took.elapsedNanos())).as("step 18: %s answers while the upload is"
+                        + " held", reading.getKey()).isLessThan(READ_BOUND);
+                    assertThat(answer.error()).as("step 18: %s: %s", reading.getKey(), answer.text()).isFalse();
+                }
+                assertThat(admin.call("server_set", Map.of("code", hostCode, images, "default-pool:20")).text())
+                    .as("step 18: the import holds the server's stores").contains("An import, a create from an image"
+                        + " or a backup runs on server '" + host + "' now");
+                assertThat(daemon.instances).as("step 18: not made while the upload is held")
+                    .doesNotContainKey("imp-held");
+            } finally {
+                hold.release().countDown();
+            }
+            assertThat(imported.get(1, TimeUnit.MINUTES)).as("step 18: the import ends").isTrue();
+            assertThat(daemon.instances).as("step 18: the machine is made").containsKey("imp-held");
+            assertThat(daemon.importedImages).as("step 18: its image deleted").isEmpty();
             String installer = Files.readString(HostFixtures.INSTALLER);
             assertThat(List.of(IncusStores.Kind.IMAGES.volume(), IncusStores.Kind.BACKUPS.volume(),
                 IncusStores.Kind.IMAGES.key(), IncusStores.Kind.BACKUPS.key()))
@@ -691,6 +840,29 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
         assertThat(daemon.importedImages).as(step + ": no image left").isEmpty();
     }
 
+    /** @return {@code real}, counting each read of a backup through to its end into {@code measures} */
+    private static @NonNull HostShell measuring(@NonNull HostShell real, @NonNull AtomicInteger measures) {
+        return new HostShell() {
+            @Override
+            public HostShell.@NonNull Result run(@NonNull String script, long timeoutSeconds) {
+                if (script.contains("tar -t --totals")) {
+                    measures.incrementAndGet();
+                }
+                return real.run(script, timeoutSeconds);
+            }
+
+            @Override
+            public @Nullable RunningProcess start(@NonNull String script, @NonNull Duration timeout) {
+                return real.start(script, timeout);
+            }
+
+            @Override
+            public boolean elevated() {
+                return real.elevated();
+            }
+        };
+    }
+
     /**
      * One configuration of the table: what a backup carries, what the create gives itself, and what the app holds,
      * its machine's definition holds (null: no such key) and the create and the read say afterwards.
@@ -701,11 +873,11 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
     }
 
     /**
-     * One file of the room table: the kind and tool that make its machine, the disk it declares in words, and the
-     * key of the create's refusal (null: admitted with a warning).
+     * One file of the room table: the kind and tool that make its machine, the disk it declares in words, the key of
+     * the create's refusal (null: admitted with a warning) and what that warning says of the data it holds.
      */
     private record Room(@NonNull String kind, @NonNull String tool, @NonNull Path file, @NonNull String declared,
-                        @Nullable String refused) {
+                        @Nullable String refused, @Nullable String holds) {
     }
 
     /** @return a stored setting as text, a number without a trailing fraction of zeros */

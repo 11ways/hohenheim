@@ -254,11 +254,13 @@ public final class IncusInstanceRuntime
         }
         IncusMachineImport machine = existing == null && spec.imageOrigin().namesFile()
             ? IncusMachineImport.on(this.serverName, this.incus, this.type) : null;
+        // The deploy reads a container archive's data through, which its create never does (IncusMachineImport.judge):
+        // here no transaction is open, so a long read holds no writer of Hohenheim's own database.
         IncusMachineImport.Source file = machine == null ? null
-            : machine.judge(spec.image(), spec.rootDiskGb(), spec.storagePool());
-        if (file != null && file.warning() != null) {
-            // Told at the create already; the deploy says it again to its own caller, as the pool may have filled.
-            OperationTold.tell(file.warning());
+            : machine.judgeWhole(spec.image(), spec.rootDiskGb(), spec.storagePool());
+        if (file != null) {
+            // Told at the create already; the deploy says them again to its own caller, as the pool may have filled.
+            file.warnings().forEach(OperationTold::tell);
         }
         if (existing == null && machine == null) {
             // The pool and its room for the root disk and every data disk still to make are judged before the daemon

@@ -107,7 +107,10 @@ the `lan_parent`: Hohenheim refuses a bridge's port, naming its bridge.
 `hohenheim-images` and `hohenheim-backups` on that pool, each limited to `<GB>` gigabytes, and points Incus's
 `storage.images_volume` and `storage.backups_volume` at them. Without it Incus keeps every image it imports or
 publishes and every backup it writes or receives (an exported guest, a guest imported from a file) under
-`/var/lib/incus` on the root filesystem, where one large import fills the root disk. A volume setting Incus already
+`/var/lib/incus` on the root filesystem, where one large import fills the root disk. Where that filesystem also holds
+Hohenheim's own database, an import is admitted with a warning: the file's staging writes hold back every database
+write while it streams, and with them every page and assistant call; an images volume on another filesystem avoids
+that. A volume setting Incus already
 has is kept whatever it names (Incus moves the files when it changes); every run reads both settings back.
 On a server installed without it, `server_set` does the same through the daemon's API:
 `incus_images_volume=<pool>:<GB>` (and `incus_backups_volume`) makes or resizes the volume of the same name and size

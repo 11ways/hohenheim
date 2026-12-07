@@ -474,13 +474,15 @@ class IncusImportLiveTest extends HohenheimHttpTestBase {
         System.out.println("=== input:\n" + remote.hostCommand(300, "bash", "-c", quoted(script)));
         int areaId = HostFixtures.plantArea(hostId, "imports-imp2", input, HostFixtures.btrfs());
         try {
-            // 2. An assistant creates it: admitted, the answer saying the declared disk is more than the pool has.
+            // 2. An assistant creates it: admitted without reading the backup through, the answer saying the declared
+            //    disk is more than the pool has and that the deploy measures the data first.
             McpHttpSession.Answer made = admin.call("app_system_container_set", Map.of("name", "imp2-ct-" + tag,
                 "host", hostCode, "image", file, "image_origin", "imported", "memory_limit_mb", 256));
             System.out.println("=== create answer:\n" + made.text());
             assertThat(made.error()).as("step 2: admitted: " + made.text()).isFalse();
             assertThat(made.text()).as("step 2: the warning").contains("Room: " + file + " declares a disk of ",
-                "It holds ", ", which fits, so it is imported; the machine can still grow past the room its pool has.");
+                "Its deploy measures the data it holds first and imports it only if that fits; the machine can still"
+                    + " grow past the room its pool has.");
             String code = McpCalls.codeIn(made.text(), "AP");
             int appId = McpCalls.keyOf(InstanceModel.MODEL_ID, code);
             APPS.add(appId);
@@ -489,7 +491,7 @@ class IncusImportLiveTest extends HohenheimHttpTestBase {
             deployed(admin, code, "step 3");
             String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, appId);
             long judged = IncusMachineImport.on(HOST, new HostService().incusClientFor(HOST),
-                IncusWorkloadType.CONTAINER).judge(file, null, null).data();
+                IncusWorkloadType.CONTAINER).judgeWhole(file, null, null).data();
             long taken = Long.parseLong(remote.hostCommand("bash", "-c", quoted("du -s -B1 $(ls -d"
                 + " /var/lib/incus/storage-pools/*/containers/" + handle + "/rootfs) | cut -f1")).trim());
             System.out.println("=== judged " + judged + " bytes; the made guest's files take " + taken + " bytes");

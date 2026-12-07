@@ -487,7 +487,10 @@ public final class VmKind implements InstanceKindHandler {
         }
         ImportedSettings imported = file.config() == null ? ImportedSettings.none(settings)
             : file.config().takeOver(settings, caller);
-        return imported.telling(file.warning());
+        for (Microcopy warning : file.warnings()) {
+            imported = imported.telling(warning);
+        }
+        return imported;
     }
 
     /**

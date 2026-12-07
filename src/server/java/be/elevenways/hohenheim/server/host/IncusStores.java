@@ -273,6 +273,27 @@ public final class IncusStores {
     }
 
     /**
+     * The warning an import staging in a store on the control database's filesystem is admitted with, in words naming
+     * the store and the way out; null for a store elsewhere.
+     *
+     * AIDEV-NOTE: a warning, never a refusal, as a server of one filesystem must still import. Measured on Daystrom
+     * (2026-12-07, ext4 root holding hohenheim.db and /var/lib/incus/images): while 3 GB writes streamed onto that
+     * filesystem for 80 s, assistant reads took up to 19 s, every request thread parked in WriterGate.await behind one
+     * writer stuck in its COMMIT (NativeDB.step), and the same writes onto another filesystem of the same disk left
+     * them at most 4 s. Every assistant call writes (its session and its call record), so a read waits for the single
+     * writer as a write does: the shape of the Kumulus rehearsal's 74 GB import on lambik (2026-12-07), whose reads
+     * went unanswered for over 30 s while the health route, which writes nothing, answered at once.
+     */
+    public static @Nullable Microcopy stagingWarning(@NonNull String serverName, @NonNull Store store,
+                                                     @NonNull String path) {
+        if (!store.controller()) {
+            return null;
+        }
+        return HohenheimMicrocopy.INSTANCE.of("import_store_controller").withArg("server", serverName)
+            .withArg("store", store.words()).withArg("path", path).withArg("argument", Kind.IMAGES.argument());
+    }
+
+    /**
      * Refuses an export the backups store has no room to write first: what it exports and the store's
      * {@link Store#reserve} must be free there. A daemon no server record names is not judged.
      *

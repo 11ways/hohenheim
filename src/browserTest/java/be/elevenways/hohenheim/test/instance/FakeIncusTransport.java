@@ -8,10 +8,14 @@ import be.elevenways.hohenheim.server.util.Json;
 import be.elevenways.protoblast.common.dry.Dry;
 
 import java.io.ByteArrayOutputStream;
+import java.io.FilterOutputStream;
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Deque;
@@ -21,8 +25,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedDeque;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
@@ -90,6 +97,59 @@ public final class FakeIncusTransport implements IncusTransport {
 
     /** Makes the next composed upload fail as Incus 7.3 fails one whose store filled (recorded on daystrom). */
     public volatile boolean fillStoreOnNextUpload;
+
+    /** Holds the next composed upload part-way, once its first bytes arrived, until its hold is released. */
+    public volatile @Nullable UploadHold holdNextUpload;
+
+    /**
+     * A composed upload held part-way, as a large file streams: {@code reached} opens once its first bytes arrived,
+     * and the rest streams once {@code release} opens; one never released fails the upload after {@link #LONGEST}.
+     */
+    public record UploadHold(@NonNull CountDownLatch reached, @NonNull CountDownLatch release) {
+
+        /** The longest an upload is held. */
+        static final Duration LONGEST = Duration.ofMinutes(1);
+
+        /** @return a hold neither reached nor released */
+        public static @NonNull UploadHold armed() {
+            return new UploadHold(new CountDownLatch(1), new CountDownLatch(1));
+        }
+
+        /** @return {@code out}, holding after the first bytes written to it until the hold is released */
+        @NonNull OutputStream around(@NonNull OutputStream out) {
+            return new FilterOutputStream(out) {
+                private boolean held;
+
+                @Override
+                public void write(int b) throws IOException {
+                    this.out.write(b);
+                    this.hold();
+                }
+
+                @Override
+                public void write(byte @NonNull [] b, int off, int len) throws IOException {
+                    this.out.write(b, off, len);
+                    this.hold();
+                }
+
+                private void hold() throws IOException {
+                    if (this.held) {
+                        return;
+                    }
+                    this.held = true;
+                    reached.countDown();
+                    try {
+                        if (!release.await(LONGEST.toNanos(), TimeUnit.NANOSECONDS)) {
+                            throw new IOException("the held upload was never released");
+                        }
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new InterruptedIOException("interrupted while the upload was held");
+                    }
+                }
+            };
+        }
+    }
 
     /**
      * Runs, then fails, the next move of a store into a volume as Incus 7.3 fails one into a volume too small
@@ -756,7 +816,9 @@ public final class FakeIncusTransport implements IncusTransport {
             throw new UnsupportedOperationException("not exercised by this journey: " + method + " " + pathAndQuery);
         }
         ByteArrayOutputStream sent = new ByteArrayOutputStream();
-        body.writeTo(sent);
+        UploadHold hold = this.holdNextUpload;
+        this.holdNextUpload = null;
+        body.writeTo(hold == null ? sent : hold.around(sent));
         byte[] bytes = sent.toByteArray();
         if (bytes.length != body.length()) {
             return error(400, "the upload declared " + body.length() + " bytes and sent " + bytes.length);

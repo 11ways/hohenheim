@@ -104,19 +104,20 @@ public final class IncusMachineImport {
     /**
      * A file judged importable.
      *
-     * @param path    its real path on the server, links resolved
-     * @param format  what it is
-     * @param size    its size in bytes
-     * @param config  the configuration a container archive carries first, null for a disk image
-     * @param store   the images store it stages in, in words
-     * @param data    the bytes its machine takes on the pool once made: a container archive's unpacked data and
-     *                its entries' allowance, a disk image's allocated blocks
-     * @param warning the words saying that the disk the file declares is larger than its pool's free room, which
-     *                it was imported despite; null when it fits or declares none
+     * @param path     its real path on the server, links resolved
+     * @param format   what it is
+     * @param size     its size in bytes
+     * @param config   the configuration a container archive carries first, null for a disk image
+     * @param store    the images store it stages in, in words
+     * @param data     the bytes its machine takes on the pool once made: a container archive's unpacked data and its
+     *                 entries' allowance, a disk image's allocated blocks; null for a container archive judged without
+     *                 reading it through ({@link #judge})
+     * @param warnings what the import is admitted despite, in words: a disk it declares past its pool's free room, an
+     *                 images store beside Hohenheim's own database
      */
     public record Source(@NonNull String path, @NonNull Format format, long size,
-                         @Nullable ProxmoxContainerConfig config, @NonNull Microcopy store, long data,
-                         @Nullable Microcopy warning) {
+                         @Nullable ProxmoxContainerConfig config, @NonNull Microcopy store, @Nullable Long data,
+                         @NonNull List<Microcopy> warnings) {
     }
 
     /** What a container archive holds: the bytes of its tar stream, headers included, and its entries. */
@@ -244,26 +245,14 @@ public final class IncusMachineImport {
     }
 
     /**
-     * Judges the file an imported machine names, reading its head and, for a container archive, its data once: where
-     * it lies, what it is, and whether the daemon's images store has room to stage it and its pool room for what it
-     * becomes.
+     * Judges the file an imported machine names as a create may, reading only its head and its first entry: where it
+     * lies, what it is, whether the daemon's images store has room to stage it, and, for a disk image whose data its
+     * allocated blocks tell, whether its pool has room for what it becomes.
      *
-     * AIDEV-NOTE: the room a machine needs in its pool is the data its file holds, never the disk it declares (until
-     * 2026-12-07 the vzdump configuration's {@code size=} was judged, and archdev's 732 GB for 181 GB of data refused
-     * imports that fit on lambik). A container archive is read once through the server's own decompressor into
-     * {@code tar -t --totals}, nothing unpacked to disk: its tar stream's bytes (sparse files as stored, headers
-     * included) plus {@link #ENTRY_ALLOWANCE_BYTES} per entry; measured on Daystrom 2026-12-07, a 1.19 GB zstd archive
-     * of 1.47 GB and 40,789 entries read in 1.3 s, and its 389 MB tree of small files took 477 MB on ext4, under the
-     * 587 MB judged. The result is remembered per file identity ({@link #MEASURED}), so the create's judgements and
-     * the deploy's read a file once. A qcow2 disk's room is its file's allocated blocks (qemu-img info's actual
-     * size); a COMPRESSED qcow2 unpacks to more than that, which the create then refuses as {@link NoRoom} leaving
-     * nothing. The declared disk (the configuration's root and backed-up mount points, a disk's virtual size or the
-     * declared root disk) is no refusal: past the pool's free room it is said as a warning, as the guest can grow
-     * past the room. The file itself stages in the images store first (IncusStores, measured), which counts against
-     * the pool only where the store lies on the pool's own filesystem (a volume of that pool, or a folder on the
-     * filesystem a dir pool shares); until 2026-12-06 its copy was judged against the pool alone, and a store on the
-     * root filesystem filled it. The caller holds the server's stores ({@link IncusStores#sharing}) from this judge
-     * to the create, so no store moves in between.
+     * AIDEV-NOTE: a container archive's data is NEVER measured here. The create judges inside its write transaction
+     * (InstanceParts.place, in ResourceMutations.inMutationTransaction), and reading a 74 GB archive through there
+     * held SQLite's one writer for minutes, so every other write failed busy after 5 s; its data and its pool's room
+     * are judged by the deploy ({@link #judgeWhole}), which runs in no transaction, in the same words.
      *
      * @param rootDiskGb the root disk the workload declares, null for the image's own size
      * @param pool       the storage pool the workload declares, null for the server's default pool
@@ -272,6 +261,45 @@ public final class IncusMachineImport {
      */
     public @NonNull Source judge(@NonNull String path, @Nullable Integer rootDiskGb,
                                 @Nullable String pool) throws IOException {
+        return judged(path, rootDiskGb, pool, false);
+    }
+
+    /**
+     * Judges the file as {@link #judge} does and, for a container archive, reads its data through once, judging its
+     * pool's room for it: the deploy's judgement, made before anything is uploaded and outside every transaction.
+     *
+     * @throws Violations in the operator's words, before anything exists on the server
+     * @throws IOException when the server or its daemon cannot be asked, or answer in a shape no probe gives
+     */
+    public @NonNull Source judgeWhole(@NonNull String path, @Nullable Integer rootDiskGb,
+                                     @Nullable String pool) throws IOException {
+        return judged(path, rootDiskGb, pool, true);
+    }
+
+    /**
+     * Judges the file an imported machine names, reading its head and, for a container archive whose data is
+     * {@code measured}, its data once: where it lies, what it is, and whether the daemon's images store has room to
+     * stage it and its pool room for what it becomes.
+     *
+     * AIDEV-NOTE: the room a machine needs in its pool is the data its file holds, never the disk it declares (until
+     * 2026-12-07 the vzdump configuration's {@code size=} was judged, and archdev's 732 GB for 181 GB of data refused
+     * imports that fit on lambik). A container archive is read once through the server's own decompressor into
+     * {@code tar -t --totals}, nothing unpacked to disk: its tar stream's bytes (sparse files as stored, headers
+     * included) plus {@link #ENTRY_ALLOWANCE_BYTES} per entry; measured on Daystrom 2026-12-07, a 1.19 GB zstd archive
+     * of 1.47 GB and 40,789 entries read in 1.3 s, and its 389 MB tree of small files took 477 MB on ext4, under the
+     * 587 MB judged. The result is remembered per file identity ({@link #MEASURED}), so a deploy tried again reads a
+     * file once. A qcow2 disk's room is its file's allocated blocks (qemu-img info's actual size); a COMPRESSED qcow2
+     * unpacks to more than that, which the create then refuses as {@link NoRoom} leaving nothing. The declared disk
+     * (the configuration's root and backed-up mount points, a disk's virtual size or the declared root disk) is no
+     * refusal: past the pool's free room it is said as a warning, as the guest can grow past the room. The file
+     * itself stages in the images store first (IncusStores, measured), which counts against the pool only where the
+     * store lies on the pool's own filesystem (a volume of that pool, or a folder on the filesystem a dir pool
+     * shares); until 2026-12-06 its copy was judged against the pool alone, and a store on the root filesystem filled
+     * it. The deploy holds the server's stores ({@link IncusStores#sharing}) from this judge to the create, so no
+     * store moves in between.
+     */
+    private @NonNull Source judged(@NonNull String path, @Nullable Integer rootDiskGb, @Nullable String pool,
+                                   boolean measured) throws IOException {
         String serverName = String.valueOf((Object) this.server.get(HostModel.NAME));
         if (path.chars().anyMatch(Character::isISOControl)) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("import_source_control_character")
@@ -321,12 +349,18 @@ public final class IncusMachineImport {
         // The images store the upload stages in, through the one gate of its room.
         IncusStores.Store store = IncusStores.of(this.server, this.incus, IncusStores.Kind.IMAGES, placed.name());
         IncusStores.requireRoom(serverName, store, size, real);
+        List<Microcopy> warnings = new ArrayList<>();
+        Microcopy slower = IncusStores.stagingWarning(serverName, store, real);
+        if (slower != null) {
+            warnings.add(slower);
+        }
         ProxmoxContainerConfig config = format.makes() == IncusWorkloadType.CONTAINER
             ? requireVzdump(format, real, serverName) : null;
-        long data;
+        Long data;
         Long declared;
         if (config != null) {
-            data = measure(format, real, serverName, serverName + "\n" + real + "\n" + identity).room();
+            data = measured ? measure(format, real, serverName, serverName + "\n" + real + "\n" + identity).room()
+                : null;
             declared = config.statedRoom();
         } else {
             long disk = HexFormat.fromHexDigitsToLong(head, 48, 64);
@@ -342,22 +376,26 @@ public final class IncusMachineImport {
             data = allocated;
             declared = rootDiskGb == null ? disk : Math.max(disk, rootDiskGb * (1L << 30));
         }
-        // A store on the pool's own filesystem holds the file there beside what it becomes, and keeps its reserve.
-        long need = Math.addExact(store.withPool() ? Math.addExact(size, store.reserve()) : 0, data);
-        Microcopy refusal = HohenheimMicrocopy.VIOLATIONS.of(declared == null ? "import_no_room_undeclared"
-                : "import_no_room").withArg("pool", placed.name()).withArg("server", serverName).withArg("path", real)
-            .withArg("data", data);
-        IncusPools.requireRoom(placed, need, declared == null ? refusal : refusal.withArg("declared", declared));
+        if (data != null) {
+            // A store on the pool's own filesystem holds the file there beside what it becomes, and keeps its reserve.
+            long need = Math.addExact(store.withPool() ? Math.addExact(size, store.reserve()) : 0, data);
+            Microcopy refusal = HohenheimMicrocopy.VIOLATIONS.of(declared == null ? "import_no_room_undeclared"
+                    : "import_no_room").withArg("pool", placed.name()).withArg("server", serverName)
+                .withArg("path", real).withArg("data", data);
+            IncusPools.requireRoom(placed, need, declared == null ? refusal : refusal.withArg("declared", declared));
+        }
         long free = placed.space().freeBytes();
-        Microcopy warning = declared == null || declared <= free ? null
-            : HohenheimMicrocopy.INSTANCE.of("imported_room_warning").withArg("path", real)
-                .withArg("declared", declared).withArg("data", data).withArg("free", free)
-                .withArg("pool", placed.name()).withArg("server", serverName);
-        if (declared == null) {
+        if (declared != null && declared > free) {
+            Microcopy room = data == null ? HohenheimMicrocopy.INSTANCE.of("imported_room_warning_unmeasured")
+                : HohenheimMicrocopy.INSTANCE.of("imported_room_warning").withArg("data", data);
+            warnings.add(room.withArg("path", real).withArg("declared", declared).withArg("free", free)
+                .withArg("pool", placed.name()).withArg("server", serverName));
+        }
+        if (declared == null && data != null) {
             Blast.log("INCUS IMPORT:", real, "states no size in its vzdump configuration; only the data it holds is"
                 + " judged");
         }
-        return new Source(real, format, size, config, store.words(), data, warning);
+        return new Source(real, format, size, config, store.words(), data, List.copyOf(warnings));
     }
 
     /**

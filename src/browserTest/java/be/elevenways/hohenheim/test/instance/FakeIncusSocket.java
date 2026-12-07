@@ -45,7 +45,14 @@ public final class FakeIncusSocket implements AutoCloseable {
 
     /** Binds a fresh socket in a temp directory and serves it on a thread {@link #close} stops. */
     public static @NonNull FakeIncusSocket start() throws IOException {
-        Path directory = Files.createTempDirectory("fake-incus");
+        return start(Files.createTempDirectory("fake-incus"));
+    }
+
+    /**
+     * Binds a fresh socket in {@code directory}, which is then the daemon's own directory (its stores' folders), and
+     * serves it on a thread {@link #close} stops.
+     */
+    public static @NonNull FakeIncusSocket start(@NonNull Path directory) throws IOException {
         Path socket = directory.resolve("incus.sock");
         ServerSocketChannel server = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
         server.bind(UnixDomainSocketAddress.of(socket));
