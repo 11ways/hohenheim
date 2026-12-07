@@ -23037,7 +23037,7 @@
     "scope": "violations"
   },
   "import_not_qcow2": {
-    "text": "{$path} op server '{$server}' is geen qcow2-schijfimage. Zet het daar eerst om: qemu-img convert -O qcow2 BESTAND BESTAND.qcow2",
+    "text": "{$path} op server '{$server}' is geen qcow2-schijfimage, en een ruwe schijf wordt niet gekopieerd zoals ze is: ze wordt in haar geheel genomen, lege blokken ook. Zet ze daar eerst om, met ruimte voor ongeveer haar gegevens ernaast: qemu-img convert -p -f raw -O qcow2 {$path} {$path}.qcow2, en importeer dan {$path}.qcow2.",
     "scope": "violations"
   },
   "import_disk_larger_than_root": {
@@ -25269,7 +25269,7 @@
   "network_member_card_stays_managed": {"text": "Hohenheim blijft een kaart instellen die het een keer instelde, omdat de eigen instelling van de app ze nu noemt; haal de app in plaats daarvan van het netwerk", "scope": "violations"},
   "network_member_manage_failed": {"text": "Hohenheim kon de kaart van {$app} op netwerk {$network} er niet in instellen, dus bleef ze zoals ze was: {$reason}", "scope": "violations"},
   "net_manages_card": {"text": "Door Hohenheim in de app ingesteld", "scope": "own_network"},
-  "net_manages_card_help": {"text": "Of Hohenheim de kaart van de app in zijn systeemcontainer benoemt en er instelt, met de namen van het netwerk; aan voor elke app die er nu bij komt. Zet het aan voor een app die erbij kwam voor Hohenheim dat deed; het kan niet uitgezet worden.", "scope": "own_network"},
+  "net_manages_card_help": {"text": "Of Hohenheim de kaart van de app in zijn systeemcontainer of virtuele machine benoemt en er instelt, met de namen van het netwerk; aan voor elke app die er nu bij komt, behalve een virtuele machine waarin Hohenheim niet kon komen toen ze erbij kwam, waarvan u de kaart dan zelf instelt. Zet het aan voor zo een app, of een die erbij kwam voor Hohenheim dat deed; het kan niet uitgezet worden.", "scope": "own_network"},
   "net_card_guest_file": {"text": "Hohenheim voegde een regel toe aan zijn eigen {$file} zodat het de instellingen van de kaart inleest, en wijzigde er verder niets in.", "scope": "own_network"},
   "net_add_app_becomes_restart": {"text": "{$app} wordt {$name} op {$address}: hij herstart meteen op het netwerk.", "scope": "own_network"},
   "net_app_added_restart": {"text": "{$app} staat op {$network} als {$name} op {$address}, en herstart er nu op.", "scope": "own_network"},
@@ -25277,7 +25277,7 @@
   "import_no_room_undeclared": {"text": "Opslagpool {$pool} op server '{$server}' heeft {$free :bytes} vrij, en het importeren van {$path} vraagt er minstens {$need :bytes}, waarvan {$data :bytes} voor de gegevens die de machine bevat.", "scope": "violations"},
   "import_archive_unreadable": {"text": "{$path} op server '{$server}' kon niet tot het einde gelezen worden, dus de ruimte die de machine nodig heeft is niet bekend: het bestand is beschadigd of onvolledig. De server meldde: {$said}", "scope": "violations"},
   "imported_room_warning": {"text": "Ruimte: {$path} geeft een schijf van {$declared :bytes} op, meer dan de {$free :bytes} die opslagpool {$pool} op server '{$server}' vrij heeft. Er staat {$data :bytes} in en dat past, dus de import gaat door; de machine kan wel groter worden dan de ruimte in de pool.", "scope": "instance"},
-  "import_store_controller": {"text": "Tijdens de import: het beeldenarchief van server '{$server}' is {$store}. {$path} wordt daar tweemaal opgeslagen terwijl het binnenkomt, en de eigen lees- en schrijfacties van Hohenheim op dat bestandssysteem wachten daarachter, zodat de pagina's en de assistent trager antwoorden tot de import klaar is. Een volume voor beelden op een pool op een ander bestandssysteem ({$argument}=<pool>:<GB> op de server) houdt ze vlot.", "scope": "instance"},
+  "import_store_controller": {"text": "Tijdens de import: het beeldenarchief van server '{$server}' is {$store}. {$what} wordt daar tweemaal opgeslagen terwijl het binnenkomt, en de eigen lees- en schrijfacties van Hohenheim op dat bestandssysteem wachten daarachter, zodat de pagina's en de assistent trager antwoorden tot de import klaar is. Een volume voor beelden op een pool op een ander bestandssysteem ({$argument}=<pool>:<GB> op de server) houdt ze vlot.", "scope": "instance"},
   "imported_room_warning_unmeasured": {"text": "Ruimte: {$path} geeft een schijf van {$declared :bytes} op, meer dan de {$free :bytes} die opslagpool {$pool} op server '{$server}' vrij heeft. Bij de uitrol worden eerst de gegevens erin gemeten, en de import gaat alleen door als die passen; de machine kan wel groter worden dan de ruimte in de pool.", "scope": "instance"},
   "drop_server_old_volumes": [
     {"text": "Oude volumes verwijderen", "scope": "hohenheim"},
@@ -25333,5 +25333,23 @@
   "deploy_failed_dependency_timeout": {"text": "zijn service {$service} wachtte langer op {$dependency} dan zijn wachttijd toelaat; het log van de deployment zegt in welke toestand die was", "scope": "violations"},
   "deploy_failed_dependency_wait_ended": {"text": "Hohenheim stopte terwijl zijn service {$service} op {$dependency} wachtte; deploy hem opnieuw", "scope": "violations"},
   "deploy_failed_interrupted": {"text": "Hohenheim herstartte voordat de deploy klaar was; deploy opnieuw", "scope": "violations"},
-  "deploy_failed_no_rollback": {"text": "er is geen geslaagde deployment om naar terug te gaan", "scope": "violations"}
+  "deploy_failed_no_rollback": {"text": "er is geen geslaagde deployment om naar terug te gaan", "scope": "violations"},
+  "so_qemu_img_import": {"text": "wordt de ruimte die de schijf in {$path} uitgepakt inneemt niet gelezen voor ze gekopieerd wordt: alleen de {$data :bytes} van haar bestand worden tegen de pool afgewogen, en een gecomprimeerde schijf neemt meer in eens ze gemaakt is", "scope": "host_program"},
+  "import_disk_unreadable": {"text": "qemu-img op server '{$server}' kon niet lezen wat de schijf in {$path} uitgepakt inneemt, dus wordt ze niet geimporteerd: {$said}", "scope": "violations"},
+  "export_store_controller": {"text": "Tijdens de export: het back-uparchief van server '{$server}' is {$store}. {$what} wordt daar in zijn geheel geschreven voor het wordt afgehaald, en de eigen lees- en schrijfacties van Hohenheim op dat bestandssysteem wachten daarachter, zodat de pagina's en de assistent trager antwoorden tot de export klaar is. Een volume voor back-ups op een pool op een ander bestandssysteem ({$argument}=<pool>:<GB> op de server) houdt ze vlot.", "scope": "instance"},
+  "network_member_own_address": {"text": "{$app} stelt in zijn gast zijn eigen adres {$address} in (de eerste kaart van zijn Proxmox-configuratie), en netwerk {$network} kan hem dat adres niet geven als zijn verbinding: {$reason}. De eigen bestanden van de gast worden niet herschreven: voeg hem toe naast zijn eigen verbinding, of wijzig het adres in de gast en geef hier het nieuwe op.", "scope": "violations"},
+  "network_own_address_outside": {"text": "het ligt buiten het adresblok {$block} van het netwerk", "scope": "violations"},
+  "network_own_address_not_member": {"text": "de adressen van de leden lopen van {$first} tot {$last}", "scope": "violations"},
+  "network_own_address_taken": {"text": "een ander lid van het netwerk heeft het al", "scope": "violations"},
+  "network_own_address_gateway": {"text": "het verstuurt via gateway {$gateway}, en de gateway van het netwerk is {$own}", "scope": "violations"},
+  "net_card_by_hand": {"text": "Hohenheim kan deze kaart niet instellen in zijn gast (een virtuele machine waarvan de agent niet antwoordt, of een ander systeem dan Linux): stel ze daar zelf in, op adres {$address}/{$prefix} zonder gateway, met naamserver {$gateway} voor de namen onder {$domain}. Hohenheim laat ze vanaf nu aan u over; zodra de agent antwoordt, zet u \"{$setting}\" ervoor aan en stelt Hohenheim ze in.", "scope": "own_network"},
+  "guest_card_no_udev": {"text": "hij heeft geen udev-regel die een netwerkkaart naar haar hardwareadres benoemt (80-net-setup-link.rules), dus Hohenheim kan kaart {$card} niet bij elke start haar naam geven; stel ze er zelf in, er werd niets aangesloten", "scope": "violations"},
+  "import_disk_backing": {"text": "De schijf in {$path} op server '{$server}' noemt een onderliggend bestand, een ander bestand waaruit ze een deel van haar gegevens leest, dus wordt ze niet geimporteerd: qemu-img en de daemon zouden dat bestand ook openen. Maak er eerst een schijf op zichzelf van (qemu-img convert -O qcow2 op de server).", "scope": "violations"},
+  "import_disk_data_file": {"text": "De schijf in {$path} op server '{$server}' bewaart haar gegevens in een extern gegevensbestand, dus wordt ze niet geimporteerd: qemu-img en de daemon zouden dat bestand ook openen. Maak er eerst een schijf op zichzelf van (qemu-img convert -O qcow2 op de server).", "scope": "violations"},
+  "guest_card_mac_main": {"text": "kaart {$card} draagt het hardwareadres van zijn hoofdkaart, dus haar naar dat adres benoemen zou de hoofdkaart hernoemen; er werd niets gewijzigd", "scope": "violations"},
+  "guest_card_name_taken": {"text": "een ander apparaat erin heet al {$card}; er werd niets uitgezet of hernoemd", "scope": "violations"},
+  "guest_card_many_devices": {"text": "meerdere apparaten erin dragen het hardwareadres van kaart {$card}, dus Hohenheim kan niet bepalen welke het moet benoemen; er werd niets uitgezet of hernoemd", "scope": "violations"},
+  "guest_card_enslaved": {"text": "kaart {$card} is er een poort van {$master}, daar met de hand ingesteld, dus Hohenheim laat ze zoals ze is; er werd niets uitgezet of hernoemd", "scope": "violations"},
+  "guest_card_not_reached": {"text": "zijn agent antwoordt niet of hij draait geen Linux, dus kaart {$card} kan er nu niet ingesteld worden; er werd niets gewijzigd, dus probeer het opnieuw zodra hij draait met een agent die antwoordt", "scope": "violations"},
+  "export_subject_app": {"text": "{$name} ({$code})", "scope": "instance"}
 }

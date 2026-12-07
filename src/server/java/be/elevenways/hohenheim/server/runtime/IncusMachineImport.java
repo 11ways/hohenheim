@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.server.instance.ProxmoxContainerConfig;
 import be.elevenways.hohenheim.server.util.Tar;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.async.ProgressSink;
+import be.elevenways.protoblast.common.dry.Dry;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.server.process.ProcessOutcome;
@@ -49,7 +50,10 @@ import java.util.UUID;
  * AIDEV-NOTE: measured on Daystrom (Incus 7.3, 2026-12-04): a split image whose rootfs part is a vzdump tar.zst is
  * accepted as it is (a container image) and a qcow2 sent as {@code rootfs.img} is a VM image; the daemon copies the
  * upload once into its image store and unpacks it at the first create, so the file is never unpacked twice and never
- * changed. A raw disk imports and then fails the create ("Image is not in qcow2 format"), so it is refused before.
+ * changed. A raw disk imports and then fails the create ("Image is not in qcow2 format"), so it is refused before,
+ * its words giving the conversion: converting it here would stage a second whole copy beside the file (on Daystrom,
+ * 2026-12-07, {@code qemu-img convert -f raw -O qcow2} of a fresh Debian 13 machine's 10 GiB raw disk took 1.3 s and
+ * wrote 813 MB), while a Proxmox VM disk lies on a zvol or LVM volume its operator converts straight to qcow2 anyway.
  * A create that fails to unpack (a truncated archive) removes its own instance and volume but leaves the IMAGE, which
  * is why {@link #forget} runs after every create, failed or not.
  *
@@ -84,6 +88,12 @@ public final class IncusMachineImport {
 
     /** How many measured archives are remembered. */
     private static final int MEASURED_KEPT = 64;
+
+    /** What the probe of qemu-img answers on a server that has none. */
+    private static final String NO_QEMU_IMG = "noqemuimg";
+
+    /** The incompatible feature bit of a qcow2 version 3 header that says its data lies in another file. */
+    private static final long EXTERNAL_DATA_FILE_BIT = 1L << 2;
 
     /**
      * The archives measured already, by server, path and the file's identity (size, inode, modification and change
@@ -288,8 +298,8 @@ public final class IncusMachineImport {
      * included) plus {@link #ENTRY_ALLOWANCE_BYTES} per entry; measured on Daystrom 2026-12-07, a 1.19 GB zstd archive
      * of 1.47 GB and 40,789 entries read in 1.3 s, and its 389 MB tree of small files took 477 MB on ext4, under the
      * 587 MB judged. The result is remembered per file identity ({@link #MEASURED}), so a deploy tried again reads a
-     * file once. A qcow2 disk's room is its file's allocated blocks (qemu-img info's actual size); a COMPRESSED qcow2
-     * unpacks to more than that, which the create then refuses as {@link NoRoom} leaving nothing. The declared disk
+     * file once. A qcow2 disk's room is what it unpacks to ({@link #unpackedOf}), never less than its file's allocated
+     * blocks: a COMPRESSED qcow2 takes more once made than its file does. The declared disk
      * (the configuration's root and backed-up mount points, a disk's virtual size or the declared root disk) is no
      * refusal: past the pool's free room it is said as a warning, as the guest can grow past the room. The file
      * itself stages in the images store first (IncusStores, measured), which counts against the pool only where the
@@ -350,7 +360,7 @@ public final class IncusMachineImport {
         IncusStores.Store store = IncusStores.of(this.server, this.incus, IncusStores.Kind.IMAGES, placed.name());
         IncusStores.requireRoom(serverName, store, size, real);
         List<Microcopy> warnings = new ArrayList<>();
-        Microcopy slower = IncusStores.stagingWarning(serverName, store, real);
+        Microcopy slower = IncusStores.stagingWarning(serverName, store, Microcopy.literal(real));
         if (slower != null) {
             warnings.add(slower);
         }
@@ -373,7 +383,8 @@ public final class IncusMachineImport {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("import_disk_larger_than_root")
                     .withArg("path", real).withArg("disk", disk).withArg("root", rootDiskGb));
             }
-            data = allocated;
+            requireStandalone(head, real, serverName);
+            data = unpackedOf(real, serverName, allocated, warnings);
             declared = rootDiskGb == null ? disk : Math.max(disk, rootDiskGb * (1L << 30));
         }
         if (data != null) {
@@ -396,6 +407,80 @@ public final class IncusMachineImport {
                 + " judged");
         }
         return new Source(real, format, size, config, store.words(), data, List.copyOf(warnings));
+    }
+
+    /**
+     * The room a qcow2 disk takes once its machine is made: what {@code qemu-img measure} reads it unpacks to, never
+     * less than its file's allocated blocks.
+     *
+     * AIDEV-NOTE: measured on Daystrom (Incus 7.3 over btrfs, qemu-img 11.0.3, 2026-12-07): the catalog's Debian 13
+     * VM disk, a zlib-compressed qcow2 of 363 MB allocated, took 760 MiB as the made machine's volume, and
+     * {@code qemu-img measure -O qcow2} read 804,519,936 bytes for it in a few milliseconds, reading only the disk's
+     * tables; until 2026-12-07 its 363 MB were judged and a pool between the two failed at the create. A server
+     * without qemu-img judges the allocated blocks alone, said as a warning naming the program: such a create that
+     * runs out of room leaves nothing ({@link NoRoom}), so the warning never hides damage. Its answer is read as JSON;
+     * a {@code required} that is no whole number above zero is no measure and refuses the disk as unreadable.
+     *
+     * @throws Violations {@code import_disk_unreadable} when qemu-img cannot read the disk
+     */
+    private long unpackedOf(@NonNull String real, @NonNull String serverName, long allocated,
+                            @NonNull List<Microcopy> warnings) {
+        String program = ServerPrograms.QEMU_IMG.command();
+        String script = "command -v " + program + " >/dev/null || { echo " + NO_QEMU_IMG + "; exit 0; }\n"
+            + "LC_ALL=C " + program + " measure --output=json -f qcow2 -O qcow2 " + HostShell.quote(real) + " 2>&1\n";
+        HostShell.Result answer = this.shell.run(script);
+        String text = answer.text().trim();
+        if (NO_QEMU_IMG.equals(text)) {
+            warnings.add(ServerPrograms.missingWords(ServerPrograms.QEMU_IMG, ServerPrograms.nameOf(serverName),
+                HohenheimMicrocopy.HOST_PROGRAM.of("so_qemu_img_import").withArg("path", real)
+                    .withArg("data", allocated)));
+            return allocated;
+        }
+        Long required = answer.exitCode() == 0 ? requiredOf(text) : null;
+        if (required == null) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("import_disk_unreadable").withArg("path", real)
+                .withArg("server", serverName).withArg("said", text.length() > 300 ? text.substring(0, 300) + "..."
+                    : text));
+        }
+        return Math.max(allocated, required);
+    }
+
+    /** @return the {@code required} bytes of qemu-img measure's JSON answer, null for none above zero or no JSON */
+    static @Nullable Long requiredOf(@NonNull String json) {
+        Object parsed;
+        try {
+            parsed = new Dry().parse(json);
+        } catch (RuntimeException notJson) {
+            return null;
+        }
+        Long required = parsed instanceof Map<?, ?> answer ? RawValues.parsedLong(answer.get("required")) : null;
+        return required != null && required > 0 ? required : null;
+    }
+
+    /**
+     * Refuses a qcow2 disk that reads another file of its server: one naming a backing file (header bytes 8 to 19,
+     * its offset and length) or keeping its data in an external data file (incompatible feature bit 2 of a version 3
+     * header, bytes 72 to 79). Read from the head alone, before qemu-img opens it.
+     *
+     * AIDEV-NOTE: qemu-img measure, and the daemon's unpack after it, OPEN what such a header names, as the server's
+     * shell user and the daemon's root: a file naming a host file as its backing file would have that file read into
+     * a guest's disk. The probe runs as {@link HostShell}'s user (root over a root ssh lane, else the controller's own
+     * user) within {@link HostShell#TIMEOUT_SECONDS} seconds.
+     *
+     * @throws Violations {@code import_disk_backing} or {@code import_disk_data_file}
+     */
+    private static void requireStandalone(@NonNull String head, @NonNull String real, @NonNull String serverName) {
+        long backingOffset = HexFormat.fromHexDigitsToLong(head, 16, 32);
+        long backingSize = HexFormat.fromHexDigits(head, 32, 40);
+        if (backingOffset != 0 || backingSize != 0) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("import_disk_backing").withArg("path", real)
+                .withArg("server", serverName));
+        }
+        int version = HexFormat.fromHexDigits(head, 8, 16);
+        if (version >= 3 && (HexFormat.fromHexDigitsToLong(head, 144, 160) & EXTERNAL_DATA_FILE_BIT) != 0) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("import_disk_data_file").withArg("path", real)
+                .withArg("server", serverName));
+        }
     }
 
     /**

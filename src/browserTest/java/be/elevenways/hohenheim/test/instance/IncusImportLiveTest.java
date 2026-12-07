@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.StorageAreaModel;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.docker.HostService;
+import be.elevenways.hohenheim.server.host.IncusStores;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceOperationHandlers;
@@ -185,8 +186,22 @@ class IncusImportLiveTest extends HohenheimHttpTestBase {
             .as("step 3: made from an image the store no longer holds")
             .isNotIn(remote.hostCommand("incus", "image", "list", "-c", "F", "--format", "csv").split("\n"));
 
-        // 4. Foreign input and a damaged backup are refused in words at the create, which reads the backup to its end
-        //    once; the server holds no image of them.
+        // 3b. The disk was judged by what it unpacks to, as qemu-img on the server reads it, never less than its
+        //     file's blocks: the catalog's cloud disk is compressed, so it takes more once made than its file does.
+        String guestDisk = folder + "/guest.qcow2";
+        long judgedDisk = Objects.requireNonNull(IncusMachineImport.on(HOST, incus,
+            IncusWorkloadType.VIRTUAL_MACHINE).judgeWhole(guestDisk, null, null).data(), "step 3b: data judged");
+        long required = Long.parseLong(remote.hostCommand("qemu-img", "measure", "--output=json", "-f", "qcow2",
+            "-O", "qcow2", guestDisk).replaceAll("(?s).*\"required\"\\s*:\\s*([0-9]+).*", "$1"));
+        long allocated = Long.parseLong(remote.hostCommand("bash", "-c", quoted("echo $(( $(stat -c '%b * %B' "
+            + guestDisk + ") ))")));
+        System.out.println("=== step 3b: judged " + judgedDisk + ", qemu-img measure required " + required
+            + ", allocated " + allocated);
+        assertThat(judgedDisk).as("step 3b: what qemu-img reads it unpacks to").isEqualTo(Math.max(required, allocated));
+
+        // 4. Foreign input is refused in words at the create. A damaged backup is admitted by the create, which reads
+        //    only its head and first entry, and refused by its deploy, which reads it to its end once before anything
+        //    is uploaded: the run says why in words, and the server holds no image and no instance of it.
         McpHttpSession.Answer outside = admin.call("app_system_container_set", Map.of("name", "imported-outside",
             "host", hostCode, "image", "/etc/hostname", "image_origin", "imported"));
         assertThat(outside.text()).as("step 4: a file outside the storage areas")
@@ -194,14 +209,20 @@ class IncusImportLiveTest extends HohenheimHttpTestBase {
         McpHttpSession.Answer disk = admin.call("app_system_container_set", Map.of("name", "imported-disk",
             "host", hostCode, "image", folder + "/guest.qcow2", "image_origin", "imported"));
         assertThat(disk.text()).as("step 4: a disk given to a container").contains("is not a container archive");
-        McpHttpSession.Answer damaged = admin.call("app_system_container_set", Map.of("name", "imported-damaged",
-            "host", hostCode, "image", folder + "/damaged.tar.zst", "image_origin", "imported",
-            "memory_limit_mb", 256));
-        System.out.println("=== damaged: " + damaged.text());
-        assertThat(damaged.text()).as("step 4: a damaged backup").contains(folder + "/damaged.tar.zst on server '"
-            + HOST + "' could not be read to its end", "the file is damaged or incomplete");
+        String damaged = created(admin, "app_system_container_set", Map.of("name", "imported-damaged", "host",
+            hostCode, "image", folder + "/damaged.tar.zst", "image_origin", "imported", "memory_limit_mb", 256),
+            "step 4: the create admits a damaged backup");
+        String damagedRun = followed(admin, started(admin, damaged, "step 4"), "step 4").text();
+        System.out.println("=== damaged: " + damagedRun);
+        assertThat(damagedRun).as("step 4: THE ASSERTION, the deploy refuses it in words")
+            .doesNotContain("status: " + OperationRunStatus.SUCCEEDED.storageKey())
+            .contains(folder + "/damaged.tar.zst on server '" + HOST + "' could not be read to its end, so the room"
+                + " its machine needs is not known: the file is damaged or incomplete. The server said:");
         assertThat(remote.hostCommand("incus", "image", "list", "-c", "d", "--format", "csv"))
             .as("step 4: no image left").doesNotContain("Imported by Hohenheim");
+        assertThat(remote.hostCommand("incus", "list", "-c", "n", "--format", "csv"))
+            .as("step 4: THE ASSERTION, no instance left").doesNotContain(ControllerScope.handle(
+                ControllerScope.KIND_INSTANCE, McpCalls.keyOf(InstanceModel.MODEL_ID, damaged)));
 
         // 5. The imported container is an ordinary app: stopped, backed up and deleted.
         InstanceService service = new InstanceService();
@@ -402,8 +423,10 @@ class IncusImportLiveTest extends HohenheimHttpTestBase {
             service.destroy(McpCalls.keyOf(InstanceModel.MODEL_ID, vm));
 
             // 5. Resized under what it holds now and its reserve it is refused, as a move is, saying the least; at
-            //    that size (its content, then at least 2 GB and under 3 GB of room) the next import of the 600 MB
-            //    backup, which needs twice the file and a 2 GB reserve, is refused in words naming the store.
+            //    that size the next import of a backup that needs twice the file and the store's reserve beyond the
+            //    room the store measures free is refused in words naming the store. The backup is sized from that
+            //    measure: the 600 MB one, grown past its first entry (which is all a create reads) until it no longer
+            //    fits.
             McpHttpSession.Answer under = admin.call("server_set", Map.of("code", hostCode, images, "default:1"));
             System.out.println("=== resized to default:1 -> " + under.text());
             Matcher leastNow = Pattern.compile("ask at least (\\d+) GB").matcher(under.text());
@@ -411,11 +434,22 @@ class IncusImportLiveTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer shrunk = admin.call("server_set", Map.of("code", hostCode, images,
                 "default:" + leastNow.group(1)));
             assertThat(shrunk.error()).as("step 5: " + shrunk.text()).isFalse();
+            // The volume's own room as the create judges it: on btrfs, df of its folder says the whole pool's
+            // (measured on Daystrom 2026-12-07: 16 GB by df, 2.2 GB in the volume).
+            IncusStores.Store stage = IncusStores.of(Objects.requireNonNull(Models.get(HostModel.class)
+                .findByName(HOST)), new HostService().incusClientFor(HOST), IncusStores.Kind.IMAGES, "default");
+            long free = stage.space().freeBytes();
+            long file = Long.parseLong(remote.hostCommand("stat", "-c", "%s", input + "/guest.tar.zst").trim());
+            long fits = Math.max(0, (free - stage.reserve()) / 2);
+            long grown = Math.max(file, fits + (64L << 20));
+            remote.hostCommand(600, "bash", "-c", quoted("cp " + input + "/guest.tar.zst " + input + "/big.tar.zst"
+                + " && head -c " + (grown - file) + " /dev/zero >> " + input + "/big.tar.zst"));
+            System.out.println("=== step 5: store free " + free + ", file " + file + ", grown to " + grown);
             McpHttpSession.Answer refused = admin.call("app_system_container_set", Map.of("name",
-                "imp1b-refused-" + tag, "host", hostCode, "image", input + "/guest.tar.zst", "image_origin",
+                "imp1b-refused-" + tag, "host", hostCode, "image", input + "/big.tar.zst", "image_origin",
                 "imported"));
             System.out.println("=== refused: " + refused.text());
-            assertThat(refused.text()).as("step 5: refused naming the store").contains(
+            assertThat(refused.text()).as("step 5: THE ASSERTION, refused naming the store").contains(
                 "The image store of server '" + HOST + "' is volume hohenheim-images on storage pool default, with",
                 "Give the server an images volume on a pool with room (incus_images_volume=<pool>:<GB>");
 

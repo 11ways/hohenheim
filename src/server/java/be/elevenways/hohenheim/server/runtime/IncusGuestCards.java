@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.runtime;
 
 import be.elevenways.hohenheim.server.incus.IncusClient;
+import be.elevenways.hohenheim.server.incus.IncusNetworkPolicy;
 import be.elevenways.hohenheim.server.incus.IncusSftp;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.server.io.FilesystemNodeKind;
@@ -16,8 +17,10 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * A system container's MANAGED extra cards on networks of one's own made usable from inside it: each card's address
@@ -35,6 +38,24 @@ import java.util.Set;
  * as a marked block of its /etc/hosts, rewritten whenever a member joins, leaves or is renamed. Only files Hohenheim
  * wrote (named {@code hohenheim-} and starting with its marker line) are ever removed, and every write is a new file
  * renamed over the old one, never a truncate in place.
+ *
+ * AIDEV-NOTE: a virtual machine's card is set up through the same judge and apply while its agent answers and it runs
+ * Linux ({@link #linuxInside}). Measured on daystrom (Incus 7.3, catalog Debian 13 VM, 2026-12-07): the device's
+ * {@code name} key is not applied inside a VM (a hot-plugged card came up as enp6s0, DOWN, and stayed so after a
+ * restart), so the card is named by its hardware address ({@code volatile.<device>.hwaddr}, stable across restarts):
+ * a udev {@code .link} file sorting before 99-default.link names it at every boot and at a hot-plug, and a running
+ * guest's card is renamed at once before it is brought up. With both, the card was hnw2 at 10.99.42.11 and reached
+ * its gateway, also after a restart. The address is known only once the device exists, so a VM's link files are
+ * written after the attach, judged before it like every other file.
+ *
+ * AIDEV-NOTE: a link file matching the hardware address ALONE renames every netdev carrying it, and a bridge or bond
+ * inside the guest that enslaves the card carries it too. Measured on daystrom (W2b, 2026-12-07, Debian 13 VM, a
+ * networkd bridge br0 given the card's address and the card as its port): with MACAddress alone udev tried to rename
+ * br0 to the card's name at boot ("Failed to rename network interface 4 from 'br0' to 'hnw2b': File exists", lost
+ * only because the card was named first); with Type=ether, Driver=virtio_net or PermanentMACAddress beside it, br0
+ * was left alone and the card still named at boot and at a hot-plug. The file matches all three of address, type and
+ * the Incus NIC's driver. The live rename matches only a physical device (one with a {@code device} link) that no
+ * bridge or bond enslaves, judged for every card before any card is taken down.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -58,6 +79,19 @@ final class IncusGuestCards {
     private static final String MARKER = "# Written by Hohenheim";
     private static final String WANTS = "/etc/systemd/system/multi-user.target.wants/";
     private static final String MISSING = "MISSING:";
+    /** What a VM's link file, which names a card by its hardware address at boot, starts with. */
+    private static final String LINK_PREFIX = "00-" + OWN_PREFIX;
+    private static final String LINK_FOLDER = "/etc/systemd/network";
+    private static final String OS_RELEASE = "/etc/os-release";
+    /** The udev rule that applies link files' names, where a Debian, Ubuntu or Fedora guest keeps it. */
+    private static final List<String> NET_SETUP_LINK = List.of("/usr/lib/udev/rules.d/80-net-setup-link.rules",
+        "/lib/udev/rules.d/80-net-setup-link.rules");
+    /** A hardware address as the daemon writes it. */
+    private static final Pattern HWADDR = Pattern.compile("^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$");
+    /** How long the probe of a virtual machine's agent may take before the guest is judged out of reach. */
+    private static final long AGENT_PROBE_MS = 5_000;
+    /** What the live rename prints, and exits 3 with, when it refuses before taking any card down. */
+    private static final String RENAME_REFUSED = "REFUSED:";
 
     /** One way a guest configures its network cards, read off its files. */
     private interface Manager {
@@ -212,14 +246,14 @@ final class IncusGuestCards {
      * @param manager  the manager they are written for, null when the guest keeps none
      * @param writes   each file's next content, in the order written
      * @param removes  the files Hohenheim wrote for cards the guest no longer holds
-     * @param before   each written or removed file's content before, null for one that did not exist
-     * @param leaving  per manager, the cards' names whose files go, brought down first
      * @param changed  the guest's own file given a line so it reads the card files, null for none
+     * @param links    a virtual machine's link files naming its cards by hardware address, each with its card;
+     *                 written by the apply, whose caller reads the addresses once the devices exist
      */
     record Plan(@NonNull String handle, @NonNull List<NetworkCard> cards, @Nullable Manager manager,
                 @NonNull Map<String, String> writes, @NonNull List<String> removes,
                 @NonNull Map<String, String> before, @NonNull Map<Manager, List<String>> leaving,
-                @Nullable String changed) {
+                @Nullable String changed, @NonNull Map<String, NetworkCard> links) {
 
         /** @return whether applying it changes nothing in the guest and brings nothing up */
         boolean idle() {
@@ -236,11 +270,13 @@ final class IncusGuestCards {
     /**
      * Reads the guest and judges what setting its managed cards up writes, changing nothing.
      *
-     * @param cards every card the guest holds once the change is made; only managed extra ones are set up
+     * @param cards   every card the guest holds once the change is made; only managed extra ones are set up
+     * @param machine whether the guest is a virtual machine, whose cards are named by link files
      * @throws IOException a {@link GuestCardRefused} when its manager, resolver or a file of its own is one Hohenheim
      *                     cannot tell or change, or the guest cannot be read
      */
-    @NonNull Plan judge(@NonNull String handle, @NonNull List<NetworkCard> cards) throws IOException {
+    @NonNull Plan judge(@NonNull String handle, @NonNull List<NetworkCard> cards, boolean machine)
+            throws IOException {
         List<NetworkCard> managed = cards.stream().filter(NetworkCard::setUpInside).toList();
         try (IncusSftp sftp = GuestUnreachable.asking(handle, () -> IncusSftp.open(this.incus, handle))) {
             GuestFiles guest = new GuestFiles(sftp);
@@ -286,6 +322,29 @@ final class IncusGuestCards {
                     }
                 }
             }
+            Map<String, NetworkCard> links = new LinkedHashMap<>();
+            if (machine) {
+                if (!managed.isEmpty() && !anyFile(guest, NET_SETUP_LINK)) {
+                    throw refused("guest_card_no_udev", managed.getFirst().guestName(), "card",
+                        managed.getFirst().guestName());
+                }
+                for (NetworkCard card : managed) {
+                    String path = linkOf(card);
+                    String held = guest.isFile(path) ? guest.read(path) : null;
+                    if (held != null && !held.startsWith(MARKER) || held == null && guest.exists(path)) {
+                        throw refused("guest_card_file_not_ours", path, "file", path);
+                    }
+                    links.put(path, card);
+                    before.put(path, held);
+                }
+                for (Map.Entry<String, String> own : guest.ownIn(LINK_FOLDER, LINK_PREFIX).entrySet()) {
+                    String path = LINK_FOLDER + "/" + own.getKey();
+                    if (!links.containsKey(path)) {
+                        removes.add(path);
+                        before.put(path, own.getValue());
+                    }
+                }
+            }
             List<String> names = perCard ? List.of() : hostLines(managed);
             if (guest.isFile(HOSTS)) {
                 String held = guest.read(HOSTS);
@@ -297,7 +356,7 @@ final class IncusGuestCards {
             } else if (!names.isEmpty()) {
                 throw refused("guest_card_no_hosts", HOSTS, "file", HOSTS);
             }
-            return new Plan(handle, managed, manager, writes, removes, before, leaving, changed);
+            return new Plan(handle, managed, manager, writes, removes, before, leaving, changed, links);
         }
     }
 
@@ -305,11 +364,24 @@ final class IncusGuestCards {
      * Writes what {@code plan} judged and, on a running guest, brings the cards leaving down first and the managed ones
      * up after; a failure puts back every file it changed before it is thrown.
      *
+     * @param macs per device key, the hardware address the daemon gave it: a virtual machine's cards, whose link files
+     *             name them, and its main card ({@link IncusNetworkPolicy#NIC}); empty for a container
      * @throws IOException a {@link GuestCardRefused} naming the file or the card that failed
      */
-    @NonNull GuestCardOutcome apply(@NonNull Plan plan, boolean running) throws IOException {
+    @NonNull GuestCardOutcome apply(@NonNull Plan plan, boolean running, @NonNull Map<String, String> macs)
+            throws IOException {
         if (plan.idle()) {
             return GuestCardOutcome.NONE;
+        }
+        String main = macs.get(IncusNetworkPolicy.NIC);
+        for (NetworkCard card : plan.links().values()) {
+            String mac = macs.get(card.bridge());
+            if (mac == null || !HWADDR.matcher(mac).matches()) {
+                throw new IOException("the daemon names no hardware address for card " + card.guestName());
+            }
+            if (mac.equalsIgnoreCase(String.valueOf(main))) {
+                throw refused("guest_card_mac_main", card.guestName(), "card", card.guestName());
+            }
         }
         String handle = plan.handle();
         List<String> done = new ArrayList<>();
@@ -331,6 +403,24 @@ final class IncusGuestCards {
                 for (Map.Entry<String, String> write : plan.writes().entrySet()) {
                     guest.replace(write.getKey(), write.getValue());
                     done.add(write.getKey());
+                }
+                if (!plan.links().isEmpty()) {
+                    guest.folder(LINK_FOLDER);
+                }
+                List<String> renames = new ArrayList<>();
+                for (Map.Entry<String, NetworkCard> link : plan.links().entrySet()) {
+                    NetworkCard card = link.getValue();
+                    String mac = macs.get(card.bridge()).toLowerCase(Locale.ROOT);
+                    String next = written(card) + "[Match]\nMACAddress=" + mac + "\nType=ether\nDriver=virtio_net\n"
+                        + "\n[Link]\nName=" + card.guestName() + "\n";
+                    if (!next.equals(plan.before().get(link.getKey()))) {
+                        guest.replace(link.getKey(), next);
+                        done.add(link.getKey());
+                    }
+                    renames.add(mac + "=" + card.guestName());
+                }
+                if (running && !renames.isEmpty()) {
+                    this.rename(handle, renames);
                 }
                 List<String> missing = List.of();
                 if (running && plan.manager() != null && !plan.cards().isEmpty()) {
@@ -365,6 +455,118 @@ final class IncusGuestCards {
                 Blast.log("GUEST CARDS:", plan.handle(), "could not put back", path, "-", failed.getMessage());
             }
         }
+    }
+
+    /**
+     * @return whether a virtual machine's agent answers within {@link #AGENT_PROBE_MS} and it runs Linux, which holds
+     *         {@code /etc/os-release}: the only guest Hohenheim sets a card up in; false for one it cannot read in that
+     *         time, said to its operator to set by hand, so a slow agent never stalls a join
+     */
+    boolean linuxInside(@NonNull String handle) {
+        try (IncusSftp sftp = GuestUnreachable.asking(handle, () -> IncusSftp.open(this.incus, handle,
+                AGENT_PROBE_MS))) {
+            // Debian's is a link into /usr/lib, so its presence is asked, never its kind.
+            return new GuestFiles(sftp).exists(OS_RELEASE);
+        } catch (IOException | RuntimeException unread) {
+            Blast.log("GUEST CARDS:", handle, "could not be read inside -", unread.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * @return {@code cards}, each managed one whose link file Hohenheim did not write in the virtual machine made
+     *         unmanaged: a card it never set up there (one joined before a VM's cards were set up inside, W2) is left
+     *         as its operator configured it
+     */
+    @NonNull List<NetworkCard> setUpBefore(@NonNull String handle, @NonNull List<NetworkCard> cards)
+            throws IOException {
+        try (IncusSftp sftp = GuestUnreachable.asking(handle, () -> IncusSftp.open(this.incus, handle))) {
+            Map<String, String> own = new GuestFiles(sftp).ownIn(LINK_FOLDER, LINK_PREFIX);
+            List<NetworkCard> judged = new ArrayList<>();
+            for (NetworkCard card : cards) {
+                boolean named = own.containsKey(linkOf(card).substring(LINK_FOLDER.length() + 1));
+                judged.add(card.setUpInside() && !named ? card.withManaged(false) : card);
+            }
+            return judged;
+        }
+    }
+
+    /**
+     * Renames each running card carrying a hardware address to its name: only a physical device no bridge or bond
+     * enslaves, the card already named left as it is; every card is judged before any is taken down, and a failure
+     * brings back up what it took down.
+     *
+     * @param renames {@code mac=name} per card
+     * @throws GuestCardRefused when a name is another device's, several devices carry the address, or the one that
+     *                          carries it is enslaved inside the guest, nothing taken down; or when a step fails
+     */
+    private void rename(@NonNull String handle, @NonNull List<String> renames) throws IOException {
+        String script = "set -u\nplan=\n"
+            + "for pair in " + String.join(" ", renames) + "; do\n"
+            + "  mac=${pair%%=*}; name=${pair#*=}\n"
+            + "  if [ -e \"/sys/class/net/$name\" ]; then\n"
+            + "    if [ -e \"/sys/class/net/$name/device\" ] && [ \"$(cat \"/sys/class/net/$name/address\")\" = \"$mac\" ];"
+            + " then continue; fi\n"
+            + "    echo \"" + RENAME_REFUSED + "guest_card_name_taken:$name:\"; exit 3\n"
+            + "  fi\n"
+            + "  found=; count=0; master=\n"
+            + "  for d in /sys/class/net/*; do\n"
+            + "    [ -e \"$d/device\" ] || continue\n"
+            + "    [ \"$(cat \"$d/address\" 2>/dev/null)\" = \"$mac\" ] || continue\n"
+            + "    if [ -e \"$d/master\" ]; then master=$(basename \"$(readlink \"$d/master\")\"); continue; fi\n"
+            + "    found=${d##*/}; count=$((count + 1))\n"
+            + "  done\n"
+            + "  if [ \"$count\" -gt 1 ]; then echo \"" + RENAME_REFUSED + "guest_card_many_devices:$name:\"; exit 3; fi\n"
+            + "  if [ \"$count\" -eq 0 ] && [ -n \"$master\" ]; then\n"
+            + "    echo \"" + RENAME_REFUSED + "guest_card_enslaved:$name:$master\"; exit 3\n"
+            + "  fi\n"
+            + "  [ \"$count\" -eq 1 ] && plan=\"$plan $found=$name\"\n"
+            + "done\n"
+            + "taken=\n"
+            + "restore() {\n"
+            + "  for t in $taken; do k=${t%%=*}; n=${t#*=}\n"
+            + "    if [ -e \"/sys/class/net/$n\" ]; then ip link set \"$n\" up; else ip link set \"$k\" up; fi\n"
+            + "  done\n"
+            + "}\n"
+            + "for p in $plan; do\n"
+            + "  k=${p%%=*}; name=${p#*=}\n"
+            + "  if [ $(( $(cat \"/sys/class/net/$k/flags\") & 1 )) -eq 1 ]; then\n"
+            + "    ip link set \"$k\" down || { restore; exit 4; }\n"
+            + "    taken=\"$taken $k=$name\"\n"
+            + "  fi\n"
+            + "  ip link set \"$k\" name \"$name\" || { restore; exit 4; }\n"
+            + "done\n";
+        IncusClient.ExecResult result = GuestUnreachable.asking(handle, () -> this.incus.exec(handle,
+            List.of("sh", "-c", script), Map.of(), APPLY_TIMEOUT_MS));
+        String output = result.output().trim();
+        if (result.exitCode() == 3 && output.startsWith(RENAME_REFUSED)) {
+            String[] said = output.substring(RENAME_REFUSED.length()).split(":", 3);
+            if (said.length == 3 && List.of("guest_card_name_taken", "guest_card_many_devices", "guest_card_enslaved")
+                    .contains(said[0])) {
+                throw GuestCardRefused.of(GuestCardRefused.key(said[0]).withArg("card", said[1])
+                    .withArg("master", said[2]), "REFUSED (" + said[0] + ") for " + said[1] + " in '" + handle + "'");
+            }
+        }
+        if (result.exitCode() != 0) {
+            throw new GuestCardRefused(GuestCardRefused.key("guest_card_up_failed")
+                .withArg("card", renames.getFirst().substring(renames.getFirst().indexOf('=') + 1))
+                .withArg("output", output), "The cards inside '" + handle + "' could not be renamed: " + output, null);
+        }
+    }
+
+    /** @return the link file naming a virtual machine's card at boot */
+    private static @NonNull String linkOf(@NonNull NetworkCard card) {
+        return LINK_FOLDER + "/" + LINK_PREFIX + card.guestName() + ".link";
+    }
+
+    /** @return whether the guest holds any of the files */
+    private static boolean anyFile(@NonNull GuestFiles guest, @NonNull List<String> paths) throws IOException {
+        for (String path : paths) {
+            if (guest.isFile(path)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** @return the manager the guest runs, judged by its files; refused when it is NetworkManager, none or two */
@@ -533,12 +735,17 @@ final class IncusGuestCards {
 
         /** @return the files Hohenheim wrote in a folder (its name and its marker line) with their content */
         @NonNull Map<String, String> ownIn(@NonNull String folder) throws IOException {
+            return this.ownIn(folder, OWN_PREFIX);
+        }
+
+        /** @return the files Hohenheim wrote in a folder, named starting {@code prefix}, with their content */
+        @NonNull Map<String, String> ownIn(@NonNull String folder, @NonNull String prefix) throws IOException {
             Map<String, String> own = new LinkedHashMap<>();
             if (this.kindOf(folder) != FilesystemNodeKind.DIRECTORY) {
                 return own;
             }
             for (IncusSftp.Named child : this.sftp.list(folder, 4096)) {
-                if (child.name().startsWith(OWN_PREFIX) && child.attributes().kind() == FilesystemNodeKind.FILE) {
+                if (child.name().startsWith(prefix) && child.attributes().kind() == FilesystemNodeKind.FILE) {
                     String content = this.read(folder + "/" + child.name());
                     if (content.startsWith(MARKER)) {
                         own.put(child.name(), content);

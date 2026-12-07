@@ -550,6 +550,11 @@ public final class FakeIncusTransport implements IncusTransport {
             }
             return async();
         }
+        // An export's temporary backup object: made, its export streamed (exchangeDownload), and deleted again.
+        if (path.matches("/1\\.0/instances/[^/]+/backups(/[^/]+)?")
+                && ("POST".equals(method) || "DELETE".equals(method))) {
+            return async();
+        }
         if ("POST".equals(method) && path.endsWith("/exec")) {
             this.execAttempted = true;
             return async();
@@ -1025,7 +1030,11 @@ public final class FakeIncusTransport implements IncusTransport {
 
     @Override
     public Http11.Raw exchangeDownload(String method, String pathAndQuery,
-                                       Path destination, long maxBytes, long timeoutMs) {
+                                       Path destination, long maxBytes, long timeoutMs) throws IOException {
+        if ("GET".equals(method) && pathAndQuery.matches("/1\\.0/instances/[^/]+/backups/[^/]+/export")) {
+            Files.writeString(destination, "the exported instance\n");
+            return new Http11.Raw(200, Map.of(), new byte[0]);
+        }
         throw new UnsupportedOperationException("not exercised by this journey");
     }
 

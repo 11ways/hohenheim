@@ -99,12 +99,14 @@ public final class ProxmoxContainerConfig {
     private final @NonNull List<Taken> taken;
     private final @NonNull List<Microcopy> said;
     private final @Nullable Long statedRoom;
+    private final @Nullable OwnAddress ownAddress;
 
     private ProxmoxContainerConfig(@NonNull String text, @NonNull Reading reading) {
         this.text = text;
         this.taken = List.copyOf(reading.taken);
         this.said = List.copyOf(reading.said);
         this.statedRoom = reading.root == null ? null : reading.root + reading.mounts;
+        this.ownAddress = reading.ownAddress == null ? null : new OwnAddress(reading.ownAddress, reading.ownGateway);
     }
 
     /** @return the configuration a backup's first entry holds, read through the key table */
@@ -157,6 +159,26 @@ public final class ProxmoxContainerConfig {
      */
     public @Nullable Long statedRoom() {
         return this.statedRoom;
+    }
+
+    /**
+     * The static IPv4 setting of the guest's first card ({@code net0}), which lives in the guest's own files and goes
+     * on there after the import: a network of one's own that becomes its connection must give it that address
+     * (OwnNetworks), as the daemon holds the card to the member's address and drops what it sends from another.
+     *
+     * @return null for a card on DHCP or with no IPv4 address
+     */
+    public @Nullable OwnAddress ownAddress() {
+        return this.ownAddress;
+    }
+
+    /**
+     * A guest's own static IPv4 setting, as its Proxmox configuration states it.
+     *
+     * @param address its address with its prefix, {@code 192.168.1.50/24}
+     * @param gateway its gateway, null for none
+     */
+    public record OwnAddress(@NonNull String address, @Nullable String gateway) {
     }
 
     /**
@@ -320,6 +342,10 @@ public final class ProxmoxContainerConfig {
         private @Nullable Entry cpuTime;
         private @Nullable Long root;
         private long mounts;
+        /** The first card's static IPv4 address as Proxmox writes it ({@code 192.168.1.50/24}), set inside the guest. */
+        private @Nullable String ownAddress;
+        /** The first card's static IPv4 gateway, set inside the guest. */
+        private @Nullable String ownGateway;
 
         private void take(@NonNull Field<?, ?> field, @NonNull Object value, @NonNull Microcopy words,
                           boolean operatorOnly) {
@@ -415,10 +441,18 @@ public final class ProxmoxContainerConfig {
                         if (!List.of("dhcp", "manual", "auto").contains(value)) {
                             this.said.add(HohenheimMicrocopy.INSTANCE.of("imported_said_address")
                                 .withArg("address", value));
+                            if (option.getKey().equals("ip")) {
+                                this.ownAddress = value;
+                            }
                         }
                     }
-                    case "gw", "gw6" -> this.said.add(HohenheimMicrocopy.INSTANCE.of("imported_said_gateway")
-                        .withArg("gateway", value));
+                    case "gw", "gw6" -> {
+                        this.said.add(HohenheimMicrocopy.INSTANCE.of("imported_said_gateway")
+                            .withArg("gateway", value));
+                        if (option.getKey().equals("gw")) {
+                            this.ownGateway = value;
+                        }
+                    }
                     case "tag" -> this.said.add(HohenheimMicrocopy.INSTANCE.of("imported_said_vlan")
                         .withArg("tag", value));
                     case "rate" -> {

@@ -122,6 +122,13 @@ public class NetworkMemberModel extends Model {
     public static final DateTimeField CARD_WAITS_SINCE = SCHEMA.addField(DateTimeField.builder()
         .name("card_waits_since").nullable(true).filterable(false).build());
 
+    /**
+     * Whether the card is set up inside its guest by hand: a virtual machine whose agent did not answer, or a system
+     * other than Linux, which Hohenheim cannot set a card up in; its read and its join say what to set (OwnNetworks).
+     */
+    public static final BooleanField CARD_BY_HAND = SCHEMA.addField(BooleanField.builder("card_by_hand")
+        .defaultValue(false).build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 

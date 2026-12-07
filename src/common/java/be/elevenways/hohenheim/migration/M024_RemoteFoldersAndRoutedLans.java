@@ -61,6 +61,9 @@ import java.util.List;
  * the app's card waits for its next start, null on every stored row; down() drops it.
  * What a server's Kerberos set did with rpcbind (lane hh-w3, wave W3b, 2026-12-07): servers.kerberos_rpcbind, null on
  * every stored row; down() drops it.
+ * A card set up by hand inside its guest (lane hh-w2, 2026-12-07): network_members.card_by_hand, whether a virtual
+ * machine's card is its operator's to set up inside it (its agent did not answer, or it runs no Linux), false on every
+ * stored row; down() drops it.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -175,10 +178,15 @@ public final class M024_RemoteFoldersAndRoutedLans extends HohenheimMigration {
         // What a server's Kerberos set did with rpcbind (lane hh-w3, wave W3b, 2026-12-07).
         builder.alterTable("servers", table -> table.addColumn("kerberos_rpcbind", ColumnType.STRING,
             column -> column.nullable(true).maxLength(255)));
+        // A card set up by hand inside its guest (lane hh-w2, 2026-12-07).
+        builder.alterTable("network_members", table -> table.addColumn("card_by_hand", ColumnType.BOOLEAN,
+            column -> column.nullable(false).defaultValue(false)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // A card set up by hand inside its guest (lane hh-w2, 2026-12-07).
+        builder.alterTable("network_members", table -> table.dropColumn("card_by_hand"));
         // What a server's Kerberos set did with rpcbind (lane hh-w3, wave W3b, 2026-12-07).
         builder.alterTable("servers", table -> table.dropColumn("kerberos_rpcbind"));
         // A card its running guest could not bring up (lane hh-w1, 2026-12-07).

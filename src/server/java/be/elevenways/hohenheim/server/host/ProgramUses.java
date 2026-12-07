@@ -119,8 +119,9 @@ public final class ProgramUses {
     public static final ProgramUse INCUS_IMAGES = everywhere("incus_images",
         List.of(ServerPrograms.INCUS, ServerPrograms.DOCKER), server -> HostModel.isIncus(server) && holdsApps(server));
 
-    /** An operator's import of a compressed machine backup: asked only when one is imported. */
-    public static final ProgramUse MACHINE_IMPORT = everywhere("machine_import", List.of(ServerPrograms.ZSTD),
+    /** An operator's import of a compressed backup or a machine's disk: asked only when one is imported. */
+    public static final ProgramUse MACHINE_IMPORT = everywhere("machine_import",
+        List.of(ServerPrograms.ZSTD, ServerPrograms.QEMU_IMG),
         server -> false);
 
     /** The check of an app's published ports, on the server it runs on. */

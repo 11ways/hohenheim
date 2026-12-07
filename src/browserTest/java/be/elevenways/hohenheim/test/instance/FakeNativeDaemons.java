@@ -47,6 +47,7 @@ import be.elevenways.hohenheim.server.runtime.StatsStreamSupport;
 import be.elevenways.hohenheim.server.runtime.VolumeSnapshotSupport;
 import be.elevenways.hohenheim.source.GitProviderRefField;
 import be.elevenways.hohenheim.source.GitSourceSchema;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
@@ -240,6 +241,8 @@ public final class FakeNativeDaemons {
         final Map<String, String> files = new LinkedHashMap<>();
         /** The workload its definition was written for: its own handle, or the stand-in's a refresh copied over it. */
         public String definedFor;
+        /** What the daemon measures its export to write, as Incus reads its root disk's use; null for unread. */
+        public Long exportBytes;
     }
 
     /**
@@ -831,6 +834,16 @@ public final class FakeNativeDaemons {
                 text.append("disk ").append(name).append('=').append(volume).append('\n'));
             Files.writeString(destination, text.toString());
             return Files.size(destination);
+        }
+
+        @Override
+        public @Nullable Long exportBytes(@NonNull InstanceSpec spec) throws IOException {
+            return require(spec.handle()).exportBytes;
+        }
+
+        @Override
+        public @Nullable Microcopy judgeExportRoom(@NonNull InstanceSpec spec, @NonNull Microcopy what) {
+            return null;
         }
 
         @Override

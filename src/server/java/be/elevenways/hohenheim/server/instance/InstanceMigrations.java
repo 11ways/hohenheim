@@ -38,6 +38,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.validation.Violation;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.OperationTold;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -988,6 +989,11 @@ public final class InstanceMigrations {
 
         @Override
         public long exportFromSource(@NonNull Path staging) throws IOException {
+            Microcopy slower = this.source.judgeExportRoom(this.resolved.spec(),
+                InstanceBackups.exportSubject(this.resolved.row()));
+            if (slower != null) {
+                OperationTold.tell(slower);
+            }
             this.export = staging.resolve("instance.tar");
             long total = this.source.exportBackup(this.resolved.spec(), this.export,
                 InstanceSnapshots.maxArchiveBytes(), true);

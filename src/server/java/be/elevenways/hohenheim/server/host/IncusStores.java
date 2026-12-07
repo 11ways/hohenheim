@@ -105,15 +105,17 @@ public final class IncusStores {
     public enum Kind {
 
         /** Images imported, copied or published: an imported machine's file stages here. */
-        IMAGES("images"),
+        IMAGES("images", "import_store_controller"),
 
         /** Backups the daemon writes or receives: an exported or imported guest. */
-        BACKUPS("backups");
+        BACKUPS("backups", "export_store_controller");
 
         private final @NonNull String folder;
+        private final @NonNull String controllerWords;
 
-        Kind(@NonNull String folder) {
+        Kind(@NonNull String folder, @NonNull String controllerWords) {
             this.folder = folder;
+            this.controllerWords = controllerWords;
         }
 
         /** @return the daemon's configuration key naming the store's volume */
@@ -273,24 +275,28 @@ public final class IncusStores {
     }
 
     /**
-     * The warning an import staging in a store on the control database's filesystem is admitted with, in words naming
-     * the store and the way out; null for a store elsewhere.
+     * The warning work writing into a store on the control database's filesystem (an import staging, an export
+     * written first) is admitted with, in words naming the store, what is written and the way out; null for a store
+     * elsewhere.
      *
-     * AIDEV-NOTE: a warning, never a refusal, as a server of one filesystem must still import. Measured on Daystrom
-     * (2026-12-07, ext4 root holding hohenheim.db and /var/lib/incus/images): while 3 GB writes streamed onto that
-     * filesystem for 80 s, assistant reads took up to 19 s, every request thread parked in WriterGate.await behind one
-     * writer stuck in its COMMIT (NativeDB.step), and the same writes onto another filesystem of the same disk left
-     * them at most 4 s. Every assistant call writes (its session and its call record), so a read waits for the single
-     * writer as a write does: the shape of the Kumulus rehearsal's 74 GB import on lambik (2026-12-07), whose reads
-     * went unanswered for over 30 s while the health route, which writes nothing, answered at once.
+     * AIDEV-NOTE: a warning, never a refusal, as a server of one filesystem must still import and back up. Measured on
+     * Daystrom (2026-12-07, ext4 root holding hohenheim.db and /var/lib/incus/images): while 3 GB writes streamed onto
+     * that filesystem for 80 s, assistant reads took up to 19 s, every request thread parked in WriterGate.await
+     * behind one writer stuck in its COMMIT (NativeDB.step), and the same writes onto another filesystem of the same
+     * disk left them at most 4 s. Every assistant call writes (its session and its call record), so a read waits for
+     * the single writer as a write does: the shape of the Kumulus rehearsal's 74 GB import on lambik (2026-12-07),
+     * whose reads went unanswered for over 30 s while the health route, which writes nothing, answered at once. An
+     * export writes the guest's whole data into the backups store the same way.
+     *
+     * @param what the file imported, or the app or volume exported, in words
      */
     public static @Nullable Microcopy stagingWarning(@NonNull String serverName, @NonNull Store store,
-                                                     @NonNull String path) {
+                                                     @NonNull Microcopy what) {
         if (!store.controller()) {
             return null;
         }
-        return HohenheimMicrocopy.INSTANCE.of("import_store_controller").withArg("server", serverName)
-            .withArg("store", store.words()).withArg("path", path).withArg("argument", Kind.IMAGES.argument());
+        return HohenheimMicrocopy.INSTANCE.of(store.kind().controllerWords).withArg("server", serverName)
+            .withArg("store", store.words()).withArg("what", what).withArg("argument", store.kind().argument());
     }
 
     /**
@@ -298,15 +304,16 @@ public final class IncusStores {
      * {@link Store#reserve} must be free there. A daemon no server record names is not judged.
      *
      * @param bytes   what the export writes at most, as the daemon measures its subject
-     * @param subject the guest or volume exported, in words
+     * @param subject the app or volume exported, in words
+     * @return the store judged, which {@link #stagingWarning} reads; null for a daemon no server record names
      * @throws Violations {@code export_store_no_room}, naming the store, its room, the need and the way out
      * @throws IOException when the daemon or the server's shell cannot be asked
      */
-    public static void requireExportRoom(@Nullable String serverName, @NonNull IncusClient incus, long bytes,
-                                         @NonNull String subject) throws IOException {
+    public static @Nullable Store requireExportRoom(@Nullable String serverName, @NonNull IncusClient incus,
+                                                    long bytes, @NonNull Microcopy subject) throws IOException {
         Row server = serverNamed(serverName);
         if (server == null) {
-            return;
+            return null;
         }
         Store store = of(server, incus, Kind.BACKUPS, null);
         long need = Math.addExact(bytes, store.reserve());
@@ -316,6 +323,50 @@ public final class IncusStores {
                 .withArg("subject", subject).withArg("free", store.space().freeBytes()).withArg("need", need)
                 .withArg("reserve", store.reserve()).withArg("argument", Kind.BACKUPS.argument()));
         }
+        return store;
+    }
+
+    /**
+     * Measures what an instance's root volume takes on its pool's filesystem, read on the daemon's machine: its folder's
+     * allocated blocks, and for a virtual machine one 512th of its disk's whole size beside them for the blocks it
+     * never wrote, which an export still carries compressed.
+     *
+     * AIDEV-NOTE: the daemon's {@code disk.root.usage} is no bound for an export. Measured on Daystrom (Incus 7.3,
+     * btrfs, 2026-12-07): a Debian 13 VM read 212,746,240 bytes of usage (the volume's own exclusive extents, its image's
+     * shared ones not counted) while its instance-only backup, written as Hohenheim asks, held 357,123,560 bytes and its
+     * folder 1,005,920,256 allocated; a container made from an image read 16,384 against a 139,913,833-byte backup and
+     * 413,036,544 allocated. A pool keeping no folder per instance (zfs, lvm) reads null, and its usage is used.
+     *
+     * @return the bytes, null where the pool keeps no folder of the instance or no server record names the daemon
+     * @throws IOException when the server's shell cannot be asked or answers in another shape
+     */
+    public static @Nullable Long instanceVolumeBytes(@Nullable String serverName, @NonNull String pool,
+                                                     @NonNull String handle, boolean machine) throws IOException {
+        Row server = serverNamed(serverName);
+        if (server == null) {
+            return null;
+        }
+        requireShellOnDaemonMachine(server);
+        HostShell shell = HostShell.forHost(server);
+        String folder = poolFolder(IncusEndpoint.of(server).daemonDirectory(), pool) + "/"
+            + (machine ? "virtual-machines" : "containers") + "/" + handle;
+        String probe = "p=" + HostShell.quote(folder) + "\n"
+            + "[ -d \"$p\" ] || { echo none; exit 0; }\n"
+            + shell.sudo() + "du -sxB1 -- \"$p\" | cut -f1\n"
+            + shell.sudo() + "du -sxB1 --apparent-size -- \"$p\" | cut -f1\n";
+        HostShell.Result answer = shell.run(probe);
+        String text = answer.text().trim();
+        if (answer.ok() && text.equals("none")) {
+            return null;
+        }
+        String[] lines = text.split("\n");
+        Long allocated = lines.length == 2 ? RawValues.parsedLong(lines[0]) : null;
+        Long apparent = lines.length == 2 ? RawValues.parsedLong(lines[1]) : null;
+        if (!answer.ok() || allocated == null || apparent == null || allocated < 0 || apparent < 0) {
+            throw new IOException("the server's shell did not measure " + folder + " (exit " + answer.exitCode()
+                + "): " + text);
+        }
+        return machine ? Math.addExact(allocated, apparent / 512) : allocated;
     }
 
     /**

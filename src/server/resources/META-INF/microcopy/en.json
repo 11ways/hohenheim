@@ -23037,7 +23037,7 @@
     "scope": "violations"
   },
   "import_not_qcow2": {
-    "text": "{$path} on server '{$server}' is not a qcow2 disk image. Convert it there first: qemu-img convert -O qcow2 FILE FILE.qcow2",
+    "text": "{$path} on server '{$server}' is not a qcow2 disk image, and a raw disk is not copied as it is: it is taken whole, empty blocks too. Convert it there first, with room for about its data beside it: qemu-img convert -p -f raw -O qcow2 {$path} {$path}.qcow2, then import {$path}.qcow2.",
     "scope": "violations"
   },
   "import_disk_larger_than_root": {
@@ -25269,7 +25269,7 @@
   "network_member_card_stays_managed": {"text": "Hohenheim keeps setting up a card it set up once, since the app's own configuration now names it; take the app off the network instead", "scope": "violations"},
   "network_member_manage_failed": {"text": "Hohenheim could not set up the card of {$app} on network {$network} inside it, so it was left as it was: {$reason}", "scope": "violations"},
   "net_manages_card": {"text": "Set up inside the app by Hohenheim", "scope": "own_network"},
-  "net_manages_card_help": {"text": "Whether Hohenheim names the app's card inside its system container and sets it up there, with the network's names; on for every app that joins now. Turn it on for an app that joined before Hohenheim did so; it cannot be turned off.", "scope": "own_network"},
+  "net_manages_card_help": {"text": "Whether Hohenheim names the app's card inside its system container or virtual machine and sets it up there, with the network's names; on for every app that joins now, except a virtual machine Hohenheim could not reach inside when it joined, whose card is then set up by hand. Turn it on for such an app, or one that joined before Hohenheim did so; it cannot be turned off.", "scope": "own_network"},
   "net_card_guest_file": {"text": "Hohenheim added one line to its own {$file} so it reads the card's settings, and changed nothing else in it.", "scope": "own_network"},
   "net_add_app_becomes_restart": {"text": "{$app} becomes {$name} at {$address}: it restarts onto the network at once.", "scope": "own_network"},
   "net_app_added_restart": {"text": "{$app} is on {$network} as {$name} at {$address}, and restarts onto it now.", "scope": "own_network"},
@@ -25277,7 +25277,7 @@
   "import_no_room_undeclared": {"text": "Storage pool {$pool} on server '{$server}' has {$free :bytes} free, and importing {$path} needs at least {$need :bytes} there, {$data :bytes} of it for the data its machine holds.", "scope": "violations"},
   "import_archive_unreadable": {"text": "{$path} on server '{$server}' could not be read to its end, so the room its machine needs is not known: the file is damaged or incomplete. The server said: {$said}", "scope": "violations"},
   "imported_room_warning": {"text": "Room: {$path} declares a disk of {$declared :bytes}, more than the {$free :bytes} storage pool {$pool} on server '{$server}' has free. It holds {$data :bytes}, which fits, so it is imported; the machine can still grow past the room its pool has.", "scope": "instance"},
-  "import_store_controller": {"text": "While it imports: the image store of server '{$server}' is {$store}. {$path} is staged there twice over as it streams in, and Hohenheim's own reads and writes on that filesystem wait behind those writes, so its pages and assistant calls slow down until the import ends. An images volume on a pool on another filesystem ({$argument}=<pool>:<GB> on the server) keeps them answering.", "scope": "instance"},
+  "import_store_controller": {"text": "While it imports: the image store of server '{$server}' is {$store}. {$what} is staged there twice over as it streams in, and Hohenheim's own reads and writes on that filesystem wait behind those writes, so its pages and assistant calls slow down until the import ends. An images volume on a pool on another filesystem ({$argument}=<pool>:<GB> on the server) keeps them answering.", "scope": "instance"},
   "imported_room_warning_unmeasured": {"text": "Room: {$path} declares a disk of {$declared :bytes}, more than the {$free :bytes} storage pool {$pool} on server '{$server}' has free. Its deploy measures the data it holds first and imports it only if that fits; the machine can still grow past the room its pool has.", "scope": "instance"},
   "drop_server_old_volumes": [
     {"text": "Remove old volumes", "scope": "hohenheim"},
@@ -25333,5 +25333,23 @@
   "deploy_failed_dependency_timeout": {"text": "its service {$service} waited for {$dependency} longer than its wait allows; the deployment's log says what state it was in", "scope": "violations"},
   "deploy_failed_dependency_wait_ended": {"text": "Hohenheim stopped while its service {$service} waited for {$dependency}; deploy it again", "scope": "violations"},
   "deploy_failed_interrupted": {"text": "Hohenheim restarted before the deploy finished; deploy it again", "scope": "violations"},
-  "deploy_failed_no_rollback": {"text": "it has no successful deployment to go back to", "scope": "violations"}
+  "deploy_failed_no_rollback": {"text": "it has no successful deployment to go back to", "scope": "violations"},
+  "so_qemu_img_import": {"text": "the room the disk in {$path} unpacks to is not read before it is copied: only its file's {$data :bytes} are judged against the pool, and a compressed disk takes more once made", "scope": "host_program"},
+  "import_disk_unreadable": {"text": "qemu-img on server '{$server}' could not read what the disk in {$path} unpacks to, so it is not imported: {$said}", "scope": "violations"},
+  "export_store_controller": {"text": "While it exports: the backups store of server '{$server}' is {$store}. {$what} is written there whole before it is read off, and Hohenheim's own reads and writes on that filesystem wait behind those writes, so its pages and assistant calls slow down until the export ends. A backups volume on a pool on another filesystem ({$argument}=<pool>:<GB> on the server) keeps them answering.", "scope": "instance"},
+  "network_member_own_address": {"text": "{$app} sets its own address {$address} inside its guest (its Proxmox configuration's first card), and network {$network} cannot give it that address as its connection: {$reason}. Its guest's own files are not rewritten: join it beside its own connection, or change the address inside the guest and give the new one here.", "scope": "violations"},
+  "network_own_address_outside": {"text": "it lies outside the network's block {$block}", "scope": "violations"},
+  "network_own_address_not_member": {"text": "the members' addresses run from {$first} to {$last}", "scope": "violations"},
+  "network_own_address_taken": {"text": "another member of the network holds it", "scope": "violations"},
+  "network_own_address_gateway": {"text": "it sends through gateway {$gateway}, and the network's gateway is {$own}", "scope": "violations"},
+  "net_card_by_hand": {"text": "Hohenheim cannot set this card up inside its guest (a virtual machine whose agent does not answer, or a system other than Linux): set it up there by hand, at address {$address}/{$prefix} without a gateway, asking name server {$gateway} for the names under {$domain}. Hohenheim leaves it to you from now on; once its agent answers, turning on \"{$setting}\" for it has Hohenheim set it up instead.", "scope": "own_network"},
+  "guest_card_no_udev": {"text": "it holds no udev rule that names a network card by its hardware address (80-net-setup-link.rules), so Hohenheim cannot give card {$card} its name at every start; set it up inside it yourself, nothing was attached", "scope": "violations"},
+  "import_disk_backing": {"text": "The disk in {$path} on server '{$server}' names a backing file, another file it reads part of its data from, so it is not imported: qemu-img and the daemon would open that file too. Make it a disk of its own first (qemu-img convert -O qcow2 on the server).", "scope": "violations"},
+  "import_disk_data_file": {"text": "The disk in {$path} on server '{$server}' keeps its data in an external data file, so it is not imported: qemu-img and the daemon would open that file too. Make it a disk of its own first (qemu-img convert -O qcow2 on the server).", "scope": "violations"},
+  "guest_card_mac_main": {"text": "card {$card} carries the hardware address of its main card, so naming it by that address would rename the main card; nothing was changed", "scope": "violations"},
+  "guest_card_name_taken": {"text": "another device inside it is already called {$card}; nothing was taken down or renamed", "scope": "violations"},
+  "guest_card_many_devices": {"text": "several devices inside it carry the hardware address of card {$card}, so Hohenheim cannot tell which one to name; nothing was taken down or renamed", "scope": "violations"},
+  "guest_card_enslaved": {"text": "card {$card} is a port of {$master} inside it, set up there by hand, so Hohenheim leaves it as it is; nothing was taken down or renamed", "scope": "violations"},
+  "guest_card_not_reached": {"text": "its agent does not answer or it runs no Linux, so card {$card} cannot be set up inside it now; nothing was changed, so try again once it runs with its agent answering", "scope": "violations"},
+  "export_subject_app": {"text": "{$name} ({$code})", "scope": "instance"}
 }

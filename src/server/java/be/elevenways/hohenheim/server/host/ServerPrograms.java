@@ -214,6 +214,9 @@ public final class ServerPrograms {
      */
     public static final List<ServerProgram> NFS_KERBEROS = List.of(MOUNT_NFS, KINIT, KLIST, NFSIDMAP, RPC_GSSD);
 
+    /** Reading what an imported qcow2 disk unpacks to before it is copied (IncusMachineImport). */
+    public static final ServerProgram QEMU_IMG = server("qemu-img", "qemu-utils", InstallerStep.INCUS);
+
     static {
         // Debian's required packages: every Debian install has them, so no server is asked for them; declared for the
         // audit of what the helper and the heartbeat run (ServerProgramsDriftTest).

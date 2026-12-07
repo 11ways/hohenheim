@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.runtime;
 
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.hohenheim.instance.DeviceType;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -84,6 +85,25 @@ public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentit
      */
     @NonNull List<ExportedDisk> exportDisks(@NonNull InstanceSpec spec, @NonNull Path directory, long maxBytes)
         throws IOException;
+
+    /**
+     * What {@link #exportBackup} and {@link #exportDisks} write together, as the daemon measures the workload and its
+     * data disks now, so a backup's staging room is judged before its capture as a volume backup's is.
+     *
+     * @return null when the daemon does not read the use of one of them
+     * @throws IOException when the daemon cannot be asked
+     */
+    @Nullable Long exportBytes(@NonNull InstanceSpec spec) throws IOException;
+
+    /**
+     * Judges the room the export of the workload and its data disks needs where its daemon writes it first, ONCE for
+     * the whole export, before its row begins; the export itself judges nothing.
+     *
+     * @param what the app exported, in words
+     * @return a warning to tell once for the whole export, null for none
+     * @throws IOException a refusal in words when the room is not there, or when the daemon cannot be asked
+     */
+    @Nullable Microcopy judgeExportRoom(@NonNull InstanceSpec spec, @NonNull Microcopy what) throws IOException;
 
     /**
      * One exported data disk.

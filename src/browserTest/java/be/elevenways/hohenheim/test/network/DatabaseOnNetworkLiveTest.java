@@ -20,6 +20,7 @@ import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.SystemContainerKind;
+import be.elevenways.hohenheim.server.instance.VmKind;
 import be.elevenways.hohenheim.server.network.OwnNetworkState;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.runtime.NetworkCard;
@@ -54,6 +55,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
@@ -413,6 +415,158 @@ class DatabaseOnNetworkLiveTest {
         assertThat(quietly(proxmoxHandle, "sha256sum /etc/resolv.conf")).as("step 2f: resolv.conf as it was")
             .isEqualTo(resolvConf);
 
+        // 2f2. A running catalog Debian 13 virtual machine (its agent answering, systemd-networkd) joins beside its own
+        //      connection through the same set-up: its card is named inside by its hardware address (a VM does not
+        //      apply the device's name key), up at its address, and the database's name answers a ping; restarted,
+        //      it keeps both. Taken off, it keeps nothing of it. Stopped, its agent cannot answer: a join gives it the
+        //      card alone and its row says its operator sets it up by hand.
+        Map<String, Object> vmSettings = new LinkedHashMap<>();
+        vmSettings.put("image", "debian/13");
+        vmSettings.put("memory_limit_mb", 1024);
+        vmSettings.put("secure_boot", false);
+        int vm = app("dbn2b-vm", incus, vmSettings, VmKind.ID.toString());
+        service.deploy(vm);
+        String vmHandle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, vm);
+        Poll.until("the VM's agent answers", Duration.ofMinutes(3), STEP,
+            () -> quietly(vmHandle, "echo UP").contains("UP"));
+        String vmFiles = files(vmHandle);
+        join(network, vm, false);
+        state = OwnNetworks.stateOf(Models.get(NetworkModel.class).findById(network));
+        NetworkCard vmCard = state.cardOf(Objects.requireNonNull(state.memberOf(vm)));
+        String vmName = vmCard.guestName();
+        String vmAddress = vmCard.address() + "/" + vmCard.prefixLength();
+        assertThat(quietly(vmHandle, "ip -o -4 addr show " + vmName)).as("step 2f2: THE ASSERTION, its card is up")
+            .contains(vmAddress);
+        assertThat(quietly(vmHandle, "cat /etc/systemd/network/00-hohenheim-" + vmName + ".link"))
+            .as("step 2f2: named by its hardware address at every start").contains("Name=" + vmName)
+            .contains("MACAddress=" + host("incus config get " + HostShell.quote(vmHandle) + " volatile."
+                + vmCard.bridge() + ".hwaddr").trim());
+        assertThat(quietly(vmHandle, "ip route show default")).as("step 2f2: its way out stays its own")
+            .doesNotContain(vmName);
+        assertThat(mongoPing(vmHandle, shopName)).as("step 2f2: THE ASSERTION, it answers a ping by name")
+            .contains(PING_OK);
+        assertThat(files(vmHandle)).as("step 2f2: its resolver's files byte for byte").isEqualTo(vmFiles);
+        assertThat((Object) Objects.requireNonNull(Models.get(NetworkMemberModel.class).findPair(network, vm))
+            .get(NetworkMemberModel.CARD_BY_HAND)).as("step 2f2: set up by Hohenheim").isEqualTo(false);
+        service.restart(vm, DeployTrigger.MANUAL);
+        Poll.until("the restarted VM answers the name again", Duration.ofMinutes(3), STEP,
+            () -> mongoPing(vmHandle, shopName).contains(PING_OK));
+        assertThat(quietly(vmHandle, "ip -o -4 addr show " + vmName)).as("step 2f2: restarted, its card is up")
+            .contains(vmAddress);
+        Models.get(NetworkMemberModel.class).delete(Objects.requireNonNull(
+            Models.get(NetworkMemberModel.class).findPair(network, vm)));
+        assertThat(quietly(vmHandle, "ls /etc/systemd/network; ip -o link show " + vmName + " 2>&1 || true"))
+            .as("step 2f2: taken off, it keeps nothing of it").doesNotContain("hohenheim-")
+            .contains("does not exist");
+        service.stop(vm);
+        join(network, vm, false);
+        assertThat((Object) Objects.requireNonNull(Models.get(NetworkMemberModel.class).findPair(network, vm))
+            .get(NetworkMemberModel.CARD_BY_HAND)).as("step 2f2: stopped, its card is set up by hand").isEqualTo(true);
+        assertThat(device(vmHandle, vmCard.bridge())).as("step 2f2: the card given all the same")
+            .contains(vmCard.address());
+        Models.get(NetworkMemberModel.class).delete(Objects.requireNonNull(
+            Models.get(NetworkMemberModel.class).findPair(network, vm)));
+
+        // 2f3. What its operator sets up inside a VM stays his. Joined while running, its card is managed; a bridge
+        //      its operator makes in the guest (taking the card's hardware address, the card its port) stays up
+        //      through a settle of its names and a restart, the card never renamed out from under it nor the bridge
+        //      renamed by the card's link file. Joined while stopped, its card is set up by hand: a later rename leaves
+        //      it untouched inside. Its operator's manage is refused in words while the card's address is the main
+        //      card's, nothing written, and taken once it is not.
+        service.start(vm, DeployTrigger.MANUAL);
+        Poll.until("the VM's agent answers again", Duration.ofMinutes(3), STEP,
+            () -> quietly(vmHandle, "echo UP").contains("UP"));
+        join(network, vm, false);
+        state = OwnNetworks.stateOf(Models.get(NetworkModel.class).findById(network));
+        NetworkCard bridgedCard = state.cardOf(Objects.requireNonNull(state.memberOf(vm)));
+        String bridgedAddress = bridgedCard.address() + "/" + bridgedCard.prefixLength();
+        String cardMac = host("incus config get " + HostShell.quote(vmHandle) + " volatile." + vmCard.bridge()
+            + ".hwaddr").trim();
+        System.out.println("=== step 2f3: card " + vmName + " " + cardMac + " -> " + quietly(vmHandle,
+            "ip -o link show " + vmName));
+        quietly(vmHandle, "printf '[NetDev]\\nName=brw2b\\nKind=bridge\\nMACAddress=" + cardMac + "\\n'"
+            + " > /etc/systemd/network/10-w2b-br.netdev && printf '[Match]\\nName=" + vmName + "\\n\\n[Network]\\n"
+            + "Bridge=brw2b\\n' > /etc/systemd/network/10-w2b-port.network && printf '[Match]\\nName=brw2b\\n\\n"
+            + "[Network]\\nAddress=" + bridgedAddress + "\\nLinkLocalAddressing=no\\n' > /etc/systemd/network/"
+            + "10-w2b-br.network && networkctl reload && sleep 3; echo DONE");
+        Poll.until("the operator's bridge holds the card", Duration.ofSeconds(30), STEP,
+            () -> quietly(vmHandle, "ip -o link show " + vmName).contains("master brw2b"));
+        Row vmMember = Objects.requireNonNull(Models.get(NetworkMemberModel.class).findPair(network, vm));
+        vmMember.set(NetworkMemberModel.LABEL, "dbn2b-vm-renamed");
+        Models.get(NetworkMemberModel.class).save(vmMember);
+        String bridged = quietly(vmHandle, "sleep 3; ip -o link show " + vmName + "; ip -o -4 addr show brw2b");
+        System.out.println("=== step 2f3: after a settle -> " + bridged);
+        assertThat(bridged).as("step 2f3: THE ASSERTION, the bridge keeps the card and its address through a settle")
+            .contains("master brw2b").contains(bridgedAddress);
+        assertThat(mongoPing(vmHandle, member.address())).as("step 2f3: and the database answers over it, at its"
+            + " address: the bridge is its operator's, so the card's name server is his to set").contains(PING_OK);
+        service.restart(vm, DeployTrigger.MANUAL);
+        Poll.until("the restarted VM's bridge holds the card", Duration.ofMinutes(3), STEP,
+            () -> quietly(vmHandle, "ip -o link show " + vmName).contains("master brw2b"));
+        String booted = quietly(vmHandle, "ip -o link show brw2b; ip -o -4 addr show brw2b;"
+            + " journalctl -b -o cat | grep -i 'failed to rename' || true");
+        System.out.println("=== step 2f3: restarted -> " + booted);
+        assertThat(booted).as("step 2f3: THE ASSERTION, restarted, the bridge kept its name and the card its own")
+            .contains("brw2b").contains(bridgedAddress).doesNotContain("ailed to rename");
+        quietly(vmHandle, "rm -f /etc/systemd/network/10-w2b-*; networkctl reload; ip link del brw2b; echo DONE");
+        Models.get(NetworkMemberModel.class).delete(Objects.requireNonNull(
+            Models.get(NetworkMemberModel.class).findPair(network, vm)));
+        service.stop(vm);
+        join(network, vm, false);
+        service.start(vm, DeployTrigger.MANUAL);
+        Poll.until("the VM's agent answers once more", Duration.ofMinutes(3), STEP,
+            () -> quietly(vmHandle, "echo UP").contains("UP"));
+        String handLinks = quietly(vmHandle, "ip -o link show | cut -d' ' -f2; ls /etc/systemd/network");
+        Row handMember = Objects.requireNonNull(Models.get(NetworkMemberModel.class).findPair(network, vm));
+        assertThat(List.of((Object) handMember.get(NetworkMemberModel.CARD_BY_HAND),
+            handMember.get(NetworkMemberModel.MANAGES_CARD))).as("step 2f3: by hand, no managed card")
+            .containsExactly(true, false);
+        handMember.set(NetworkMemberModel.LABEL, "dbn2b-vm-hand");
+        Models.get(NetworkMemberModel.class).save(handMember);
+        assertThat(quietly(vmHandle, "sleep 3; ip -o link show | cut -d' ' -f2; ls /etc/systemd/network"))
+            .as("step 2f3: THE ASSERTION, a rename leaves the by-hand card untouched inside").isEqualTo(handLinks)
+            .doesNotContain("hohenheim-");
+        // The card's own hardware address set to the main card's, as a configuration carried over may hold it
+        // (measured on Daystrom 2026-12-07: the daemon takes it live on a VM, and a device rewritten without one
+        // gets a fresh volatile address, so only the device's own key keeps a collision).
+        // Hohenheim pins the main card's address on its device (IncusDefinitions.applyMacAddress), none volatile.
+        String mainMac = host("incus config device get " + HostShell.quote(vmHandle) + " eth0 hwaddr").trim();
+        assertThat(mainMac).as("step 2f3: the main card's pinned address").matches("[0-9a-f:]{17}");
+        host("incus config device set " + HostShell.quote(vmHandle) + " " + vmCard.bridge() + " hwaddr=" + mainMac);
+        String sameMacLinks = quietly(vmHandle, "sleep 3; ip -o link show | cut -d' ' -f2; ls /etc/systemd/network");
+        try {
+            Row managing = Objects.requireNonNull(Models.get(NetworkMemberModel.class).findPair(network, vm));
+            managing.set(NetworkMemberModel.MANAGES_CARD, true);
+            Throwable sameMac = catchThrowable(() -> Models.get(NetworkMemberModel.class).save(managing));
+            assertThat(sameMac).as("step 2f3: refused").isInstanceOf(Violations.class);
+            String saidMac = MicrocopyText.say(((Violations) sameMac).all().getFirst().message());
+            System.out.println("=== step 2f3: " + saidMac);
+            assertThat(saidMac).as("step 2f3: THE ASSERTION, a card at the main card's address is refused in words")
+                .contains("carries the hardware address of its main card").contains("nothing was changed");
+            assertThat(quietly(vmHandle, "ip -o link show | cut -d' ' -f2; ls /etc/systemd/network"))
+                .as("step 2f3: nothing written").isEqualTo(sameMacLinks).doesNotContain("hohenheim-");
+        } finally {
+            host("incus config device unset " + HostShell.quote(vmHandle) + " " + vmCard.bridge() + " hwaddr");
+        }
+        Poll.until("the card is back at an address of its own", Duration.ofSeconds(30), STEP, () -> {
+            String fresh = host("incus config get " + HostShell.quote(vmHandle) + " volatile." + vmCard.bridge()
+                + ".hwaddr").trim();
+            return !fresh.isEmpty() && !fresh.equalsIgnoreCase(mainMac)
+                && quietly(vmHandle, "ip -o link show").contains(fresh.toLowerCase(Locale.ROOT));
+        });
+        Row managed = Objects.requireNonNull(Models.get(NetworkMemberModel.class).findPair(network, vm));
+        managed.set(NetworkMemberModel.MANAGES_CARD, true);
+        Models.get(NetworkMemberModel.class).save(managed);
+        Row takenOver = Objects.requireNonNull(Models.get(NetworkMemberModel.class).findPair(network, vm));
+        assertThat(List.of((Object) takenOver.get(NetworkMemberModel.CARD_BY_HAND),
+            takenOver.get(NetworkMemberModel.MANAGES_CARD))).as("step 2f3: THE ASSERTION, managed on its opt-in")
+            .containsExactly(false, true);
+        state = OwnNetworks.stateOf(Models.get(NetworkModel.class).findById(network));
+        NetworkCard handCard = state.cardOf(Objects.requireNonNull(state.memberOf(vm)));
+        assertThat(quietly(vmHandle, "ip -o -4 addr show " + vmName)).as("step 2f3: its card named and up")
+            .contains(handCard.address() + "/" + handCard.prefixLength());
+        Models.get(NetworkMemberModel.class).delete(takenOver);
+
         // 2g. An older membership, as the live servers hold one: its device carries no name (eth1 inside) and a hand
         //     configuration inside names eth1. A deploy and a name changing on its network leave its device and every
         //     file of its guest byte for byte as they were, and its hand eth1 keeps its address.
@@ -545,9 +699,13 @@ class DatabaseOnNetworkLiveTest {
     }
 
     private static int app(String name, int server, Map<String, Object> settings) {
+        return app(name, server, settings, SystemContainerKind.ID.toString());
+    }
+
+    private static int app(String name, int server, Map<String, Object> settings, String kind) {
         Row row = Models.get(InstanceModel.class).createEmptyRow();
         row.set(InstanceModel.NAME, name);
-        row.set(InstanceModel.KIND, SystemContainerKind.ID.toString());
+        row.set(InstanceModel.KIND, kind);
         row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(settings));
         row.set(InstanceModel.HOST_ID, server);
         Models.get(InstanceModel.class).save(row);
@@ -599,7 +757,7 @@ class DatabaseOnNetworkLiveTest {
     private static @NonNull String files(@NonNull String handle) {
         return quietly(handle, "for f in /etc/resolv.conf /etc/hosts /etc/nsswitch.conf /etc/systemd/network/*"
             + " /etc/network/interfaces /etc/network/interfaces.d/*; do [ -e \"$f\" ] || [ -L \"$f\" ] || continue;"
-            + " case \"$f\" in */hohenheim-*) continue;; esac;"
+            + " case \"$f\" in */hohenheim-*|*/00-hohenheim-*) continue;; esac;"
             + " printf '%s ' \"$f\"; if [ -L \"$f\" ]; then readlink \"$f\"; else sha256sum < \"$f\"; fi; done");
     }
 

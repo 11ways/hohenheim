@@ -55,6 +55,7 @@ import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.common.net.IpRanges;
+import be.elevenways.zenit.common.orm.datasource.DuplicateKeyException;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -65,6 +66,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpResponse;
 import java.nio.file.Path;
@@ -249,12 +251,12 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             Instant since = waitsSince(networkId, web);
             List<NetworkCard> webCards = OwnNetworks.cardsFor(web);
             GuestCardOutcome stillDown = new GuestCardOutcome(null, List.of("hn" + Integer.toString(networkId, 36)));
-            OwnNetworks.cardsWaiting(web, webCards, stillDown);
+            OwnNetworks.cardsSetUp(web, webCards, stillDown);
             assertThat(waitsSince(networkId, web)).as("step 3: THE ASSERTION, the first moment it waited is kept")
                 .isEqualTo(since);
             Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(webRuns))
                 .assign(InstanceModel.STARTED_AT, since).updateAll();
-            OwnNetworks.cardsWaiting(web, webCards, stillDown);
+            OwnNetworks.cardsSetUp(web, webCards, stillDown);
             assertThat(waitsSince(networkId, web)).as("step 3: THE ASSERTION, a start since, then waiting anew")
                 .isAfter(since);
             assertThat(admin.call("read", Map.of("codes", List.of(webCode))).text()).as("step 3: and its read says it"
@@ -277,6 +279,24 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                 .isEqualTo(true);
             assertThat((Object) webMember.get(NetworkMemberModel.GUEST_FILE_CHANGED)).as("step 3: the file, kept")
                 .isEqualTo("/etc/network/interfaces");
+            // A join that loses a race for an address or a name to another that committed first is refused by the
+            // network's unique index; it is said in the words a judged one gets, as PostgreSQL (the index named) and
+            // SQLite (only its columns in the message) refuse it, and another duplicate is left as it came.
+            for (List<Object> race : List.<List<Object>>of(
+                    List.of(new DuplicateKeyException("duplicate key value violates unique constraint"
+                        + " \"network_members_address\"", null, null, "network_members_address"), webAddress),
+                    List.of(new DuplicateKeyException("UNIQUE constraint failed: network_members.network_id,"
+                        + " network_members.address", null, "network_id", null), webAddress),
+                    List.of(new DuplicateKeyException("UNIQUE constraint failed: network_members.network_id,"
+                        + " network_members.label", null, "network_id", null), "web"))) {
+                Violations lost = OwnNetworks.takenRefusal((DuplicateKeyException) race.get(0), webMember);
+                assertThat(lost == null ? null : operator.text(lost.all().getFirst().message()))
+                    .as("step 3: THE ASSERTION, a lost race said as taken: %s", race.get(0))
+                    .contains((String) race.get(1));
+            }
+            assertThat((Object) OwnNetworks.takenRefusal(new DuplicateKeyException("duplicate key value violates"
+                + " unique constraint \"network_members_pkey\"", null, null, "network_members_pkey"), webMember))
+                .as("step 3: another index's duplicate is no taken refusal").isNull();
             Row zone = Objects.requireNonNull(Models.get(DnsZoneModel.class).findByOrigin(OwnNetworks.ending()),
                 "step 3: the inside zone");
             assertThat((Object) zone.get(DnsZoneModel.INSIDE_ONLY)).as("step 3: answered inside only").isEqualTo(true);
@@ -499,6 +519,107 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             assertThat(Models.get(NetworkMemberModel.class).findOfApps(List.of(spare))).as("step 7: its place")
                 .isEmpty();
             assertThat(records(zone, name)).as("step 7: its name").doesNotContainKey(spareName);
+
+            // 7a. A guest imported from Proxmox keeps the static address its first card sets inside it, which no
+            //     join rewrites: the network that becomes its connection gives it that address, as the daemon holds
+            //     the card to the member's address (measured on Daystrom 2026-12-07: a container setting another
+            //     reached nothing). One the network cannot give is refused in words naming why, nothing written; one
+            //     beside its own connection is an extra card Hohenheim sets up, at the next free address.
+            int imported = app(cleanUp, "proxmox-" + tag);
+            String importedCode = McpCalls.code(InstanceModel.MODEL_ID, imported, operator);
+            String ownAddress = state.gateway().replaceAll("\\.1$", ".20");
+            for (List<String> refused : List.of(
+                    List.of("192.168.1.50/24", "192.168.1.1", "it lies outside the network's block"),
+                    List.of(state.gateway().replaceAll("\\.1$", ".5") + "/24", state.gateway(),
+                        "the members' addresses run from " + webAddress + " to "),
+                    List.of(webAddress + "/24", state.gateway(), "another member of the network holds it"),
+                    List.of(ownAddress + "/24", state.gateway().replaceAll("\\.1$", ".254"),
+                        "it sends through gateway " + state.gateway().replaceAll("\\.1$", ".254")
+                            + ", and the network's gateway is " + state.gateway()))) {
+                Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(imported))
+                    .assign(InstanceModel.IMPORTED_CONFIG, "arch: amd64\nnet0: name=eth0,bridge=vmbr0,gw="
+                        + refused.get(1) + ",hwaddr=BC:24:11:00:00:01,ip=" + refused.get(0) + ",type=veth").updateAll();
+                McpHttpSession.Answer answer = admin.call("network_app_set", Map.of("network", networkCode, "label",
+                    "proxmox", "app", importedCode, "takes_way_out", true));
+                assertRefused(answer, "step 7a (" + refused.get(2) + ")", "sets its own address " + refused.get(0)
+                    + " inside its guest");
+                assertThat(answer.text()).as("step 7a: naming why").contains(refused.get(2));
+            }
+            assertThat(Models.get(NetworkMemberModel.class).findPair(networkId, imported)).as("step 7a: nothing")
+                .isNull();
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(imported))
+                .assign(InstanceModel.IMPORTED_CONFIG, "arch: amd64\nnet0: name=eth0,bridge=vmbr0,gw=" + state.gateway()
+                    + ",hwaddr=BC:24:11:00:00:01,ip=" + ownAddress + "/24,type=veth").updateAll();
+            assertThat(admin.call("network_app_set", Map.of("network", networkCode, "label", "proxmox", "app",
+                importedCode)).error()).as("step 7a: beside its own connection").isFalse();
+            assertThat((Object) Objects.requireNonNull(Models.get(NetworkMemberModel.class).findPair(networkId,
+                imported)).get(NetworkMemberModel.ADDRESS)).as("step 7a: an extra card at the next free address")
+                .isEqualTo(spareAddress);
+            assertThat(admin.call("network_app_set", Map.of("network", networkCode, "label", "proxmox", "remove",
+                true)).error()).as("step 7a: left again").isFalse();
+            assertThat(admin.call("network_app_set", Map.of("network", networkCode, "label", "proxmox", "app",
+                importedCode, "takes_way_out", true)).error()).as("step 7a: its connection").isFalse();
+            assertThat((Object) Objects.requireNonNull(Models.get(NetworkMemberModel.class).findPair(networkId,
+                imported)).get(NetworkMemberModel.ADDRESS)).as("step 7a: THE ASSERTION, at the address it keeps")
+                .isEqualTo(ownAddress);
+            assertThat(admin.call("network_app_set", Map.of("network", networkCode, "label", "proxmox", "remove",
+                true)).error()).as("step 7a: and gone again").isFalse();
+
+            // 7a2. A guest Hohenheim cannot set a card up in (a virtual machine whose agent does not answer, or a
+            //      system other than Linux) gets its card all the same, and the join's answer and the network's read
+            //      say what its operator sets up inside it by hand, and how Hohenheim takes it over. Its row is no
+            //      managed one: a name changing on the network sets the managed apps up again and never it, and only its
+            //      operator's turning management on does, refused in words while the guest is not reached (W2b).
+            machine.byHand = true;
+            McpHttpSession.Answer unreached = admin.call("network_app_set", Map.of("network", networkCode, "label",
+                "proxmox", "app", importedCode));
+            machine.byHand = false;
+            assertThat(unreached.error()).as("step 7a2: joined: " + unreached.text()).isFalse();
+            String handWords = "Hohenheim cannot set this card up inside its guest (a virtual machine whose agent does"
+                + " not answer, or a system other than Linux): set it up there by hand, at address " + spareAddress
+                + "/24 without a gateway, asking name server " + state.gateway() + " for the names under "
+                + state.domain() + ". Hohenheim leaves it to you from now on; once its agent answers, turning on \"Set"
+                + " up inside the app by Hohenheim\" for it has Hohenheim set it up instead.";
+            assertThat(unreached.text()).as("step 7a2: THE ASSERTION, the answer says what to set").contains(handWords);
+            Row byHandRow = Objects.requireNonNull(Models.get(NetworkMemberModel.class).findPair(networkId, imported));
+            assertThat((Object) byHandRow.get(NetworkMemberModel.CARD_BY_HAND)).as("step 7a2: kept on its row")
+                .isEqualTo(true);
+            assertThat((Object) byHandRow.get(NetworkMemberModel.MANAGES_CARD)).as("step 7a2: and no managed card")
+                .isEqualTo(false);
+            assertThat(admin.call("read", Map.of("codes", List.of(networkCode))).text()).as("step 7a2: and the read")
+                .contains(handWords);
+            // A settle's outcome reaches the rows through the one record a join's does: the gate's card waiting.
+            Models.get(NetworkMemberModel.class).find().where(NetworkMemberModel.NETWORK_ID.eq(networkId))
+                .assign(NetworkMemberModel.CARD_WAITS_SINCE, null).updateAll();
+            machine.settled.clear();
+            machine.settleOutcome = new GuestCardOutcome(null, List.of("hn" + Integer.toString(networkId, 36)));
+            assertThat(admin.call("network_app_set", Map.of("network", networkCode, "label", "proxmox", "new_name",
+                "proxmox2")).error()).as("step 7a2: renamed").isFalse();
+            machine.settleOutcome = GuestCardOutcome.NONE;
+            assertThat(machine.settled).as("step 7a2: THE ASSERTION, the managed app set up again, never the by-hand"
+                + " one").containsExactly(gate);
+            assertThat(waitsSince(networkId, gate)).as("step 7a2: THE ASSERTION, the settle's waiting card on its row")
+                .isNotNull();
+            assertThat(admin.call("network_app_set", Map.of("network", networkCode, "label", "proxmox2", "new_name",
+                "proxmox")).error()).as("step 7a2: and back").isFalse();
+            assertThat(waitsSince(networkId, gate)).as("step 7a2: a settle that brought it up clears it").isNull();
+            machine.byHand = true;
+            assertRefused(admin.call("network_app_set", Map.of("network", networkCode, "label", "proxmox",
+                "manages_card", true)), "step 7a2: managed while out of reach",
+                "Hohenheim could not set up the card of");
+            machine.byHand = false;
+            assertThat((Object) Objects.requireNonNull(Models.get(NetworkMemberModel.class).findPair(networkId,
+                imported)).get(NetworkMemberModel.CARD_BY_HAND)).as("step 7a2: still by hand").isEqualTo(true);
+            assertThat(admin.call("network_app_set", Map.of("network", networkCode, "label", "proxmox",
+                "manages_card", true)).error()).as("step 7a2: managed once reached").isFalse();
+            Row takenOver = Objects.requireNonNull(Models.get(NetworkMemberModel.class).findPair(networkId, imported));
+            assertThat(List.of((Object) takenOver.get(NetworkMemberModel.MANAGES_CARD),
+                takenOver.get(NetworkMemberModel.CARD_BY_HAND))).as("step 7a2: THE ASSERTION, Hohenheim's now")
+                .containsExactly(true, false);
+            assertThat(admin.call("read", Map.of("codes", List.of(networkCode))).text()).as("step 7a2: said no more")
+                .doesNotContain("set it up there by hand");
+            assertThat(admin.call("network_app_set", Map.of("network", networkCode, "label", "proxmox", "remove",
+                true)).error()).as("step 7a2: gone").isFalse();
 
             // 7b. The VPN's way in (board FO154 screens 2, 3 and 6), against a NetBird in this process. Connected with
             //     both switches off, as every stored connection is: the tick is kept, nothing is asked of the VPN, and
@@ -1244,6 +1365,12 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
         /** The cards' names inside the guest the next card given says come up only at its next start. */
         private volatile List<String> upAtNextStart = List.of();
 
+        /** Whether the next card given or taken under management lands in a guest Hohenheim cannot reach inside. */
+        private volatile boolean byHand;
+
+        /** What the next settle of an app's cards says it did. */
+        private volatile GuestCardOutcome settleOutcome = GuestCardOutcome.NONE;
+
         @Override
         public synchronized void apply(@NonNull OwnNetworkState state, @NonNull OwnNetworkMachine machine) {
             this.applied.add(state);
@@ -1261,15 +1388,23 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
 
         @Override
         public synchronized @NonNull GuestCardOutcome changeCard(int instanceId, @Nullable NetworkCard was,
-                                                                 @Nullable NetworkCard now) {
+                                                                 @Nullable NetworkCard now) throws IOException {
             this.changed.add(new Change(instanceId, was, now));
+            boolean setsUp = now != null && now.managed() && (was == null || !was.managed());
+            if (setsUp && this.byHand) {
+                if (was != null) {
+                    throw new IOException("the agent inside does not answer");
+                }
+                return GuestCardOutcome.BY_HAND;
+            }
             return was == null && now != null ? new GuestCardOutcome(this.guestFile, this.upAtNextStart)
-                : GuestCardOutcome.NONE;
+                : setsUp ? new GuestCardOutcome(null, List.of()) : GuestCardOutcome.NONE;
         }
 
         @Override
-        public void settleCards(int instanceId) {
+        public @NonNull GuestCardOutcome settleCards(int instanceId) {
             this.settled.add(instanceId);
+            return this.settleOutcome;
         }
 
         synchronized OwnNetworkState last() {

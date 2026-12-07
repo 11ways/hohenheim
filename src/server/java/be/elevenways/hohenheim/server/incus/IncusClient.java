@@ -791,8 +791,13 @@ public class IncusClient {
      * @throws ApiException carrying the daemon's refusal (a stopped virtual machine, an agent that does not answer)
      */
     public IncusTransport.@NonNull RawStream openSftp(@NonNull String name) throws IOException {
+        return openSftp(name, DEFAULT_TIMEOUT_MS);
+    }
+
+    /** {@link #openSftp(String)} whose switch ends at {@code timeoutMs}. */
+    public IncusTransport.@NonNull RawStream openSftp(@NonNull String name, long timeoutMs) throws IOException {
         IncusTransport.Upgrade upgrade = this.transport.openUpgraded("/1.0/instances/" + name + "/sftp", "sftp",
-            DEFAULT_TIMEOUT_MS);
+            timeoutMs);
         if (upgrade.stream() != null) {
             return upgrade.stream();
         }

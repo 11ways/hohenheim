@@ -32,6 +32,7 @@ import be.elevenways.zenit.common.operation.OperationFact;
 import be.elevenways.zenit.common.operation.OperationGate;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.orm.command.CommandExecution;
+import be.elevenways.zenit.common.orm.datasource.DuplicateKeyException;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.StringField;
@@ -273,7 +274,12 @@ public final class AddNetworkApp {
         member.set(NetworkMemberModel.INSTANCE_ID, appId);
         member.set(NetworkMemberModel.TAKES_WAY_OUT, NETWORKS.equals(input.way()));
         member.set(NetworkMemberModel.CONFIRMED_SHARED, Boolean.TRUE.equals(input.confirmShared()));
-        members.save(member);
+        try {
+            members.save(member);
+        } catch (DuplicateKeyException lost) {
+            Violations taken = OwnNetworks.takenRefusal(lost, member);
+            throw taken != null ? taken : lost;
+        }
         return member.get(NetworkMemberModel.ID);
     }
 

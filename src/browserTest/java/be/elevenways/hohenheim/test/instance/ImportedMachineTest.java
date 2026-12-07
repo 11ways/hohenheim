@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusEndpoint;
 import be.elevenways.hohenheim.server.incus.IncusNetworkPolicy;
 import be.elevenways.hohenheim.server.instance.DeployFailure;
+import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstanceOperationHandlers;
 import be.elevenways.hohenheim.server.instance.InstancePlacement;
@@ -71,9 +72,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Random;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.zip.GZIPOutputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -100,6 +104,9 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
     /** How long an assistant's read may take while an import streams; the Kumulus rehearsal's went unanswered for 30 s. */
     private static final Duration READ_BOUND = Duration.ofSeconds(5);
 
+    /** The file a {@code qemu-img measure} script reads, shell-quoted. */
+    private static final Pattern MEASURED_FILE = Pattern.compile("qemu-img measure .* -O qcow2 '((?:[^']|'\\\\'')*)'");
+
     @Test
     void aMachineIsImportedFromAFileOnItsServerOrRefusedBeforeAnythingExists() throws Exception {
         String host = "imp-host-" + McpCalls.letters();
@@ -122,6 +129,12 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
         Models.get(HostModel.class).save(other);
         int otherAreaId = HostFixtures.plantArea(otherId, "imports", area.toString(), HostFixtures.btrfs());
         List<Integer> apps = new ArrayList<>();
+        // The server's qemu-img stands in for every file: a disk unpacks to its own size, as an uncompressed one
+        // does, unless a step names another answer (step 15b), so no run depends on qemu-img on the test machine.
+        Map<String, HostShell.Result> unpacked = new ConcurrentHashMap<>();
+        HostShell.Shells shellsAtStart = HostShell.SHELLS.installed();
+        HostShell.Shells realShells = HostShell.SHELLS.require();
+        HostShell.SHELLS.install(row -> qemuImg(realShells.of(row), unpacked));
         try {
             Path backup = vzdump(area.resolve("guest.tar.gz"), "./etc/vzdump/pct.conf", "arch: amd64\n");
             Path foreignTar = vzdump(area.resolve("other.tar.gz"), "./etc/hostname", "guest\n");
@@ -168,6 +181,19 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
                     .as("step 1: %s states no usable disk size", unusable.getFileName())
                     .isEqualTo("import_disk_unusable");
             }
+            // A qcow2 that reads another file of its server is refused from its head, before qemu-img opens it: one
+            // naming a backing file, one keeping its data in an external data file. Each would be measured readable
+            // here, so its own refusal proves the head was judged first.
+            Path backed = qcow2(area.resolve("backed.qcow2"), 8 * GIB, 512L << 32 | 11, 0, new byte[0]);
+            Path external = qcow2(area.resolve("external.qcow2"), 8 * GIB, 0, 1L << 2, new byte[0]);
+            for (Path reading : List.of(backed, external)) {
+                unpacked.put(reading.toString(), new HostShell.Result(1, "qemu-img: measured " + reading));
+            }
+            assertThat(createRefusal(hostId, VmKind.ID.toString(), backed.toString(), null))
+                .as("step 1: THE ASSERTION, a disk naming a backing file").isEqualTo("import_disk_backing");
+            assertThat(createRefusal(hostId, VmKind.ID.toString(), external.toString(), null))
+                .as("step 1: THE ASSERTION, a disk whose data lies in an external file")
+                .isEqualTo("import_disk_data_file");
             assertThat(createRefusal(hostId, VmKind.ID.toString(), disk.toString(), 4))
                 .as("step 1: a disk bigger than the declared root disk").isEqualTo("import_disk_larger_than_root");
             assertThat(createRefusal(hostId, SystemContainerKind.ID.toString(), cut.toString(), null))
@@ -667,6 +693,51 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
                                 + "' has free. " + row.holds())
                             .endsWith("; the machine can still grow past the room its pool has."));
                 }
+
+                // 15b. A qcow2 disk is judged by what qemu-img reads it unpacks to, never by its file's blocks alone:
+                //      a compressed disk takes more once made (measured on Daystrom 2026-12-07: 363 MB of file, 760
+                //      MiB made, 767 MiB measured). Unpacking past the pool's room is refused naming that data, a
+                //      disk qemu-img cannot read is refused in its words, and a server without qemu-img judges the
+                //      file's blocks, admitted with a warning naming the program.
+                Path compressed = qcow2(area.resolve("compressed.qcow2"), 8 * GIB);
+                Map<String, Object> compressedSettings = Map.of("image", compressed.toString(), ImageOrigin.SETTING,
+                    ImageOrigin.IMPORTED.key());
+                unpacked.put(compressed.toString(), new HostShell.Result(0,
+                    "{\n    \"bitmaps\": 0,\n    \"required\": 2097152,\n    \"fully-allocated\": 8590065664\n}"));
+                Microcopy grown = InstancePlacement.createRefusalOn(hostId, InstanceKinds.getHandler(
+                    VmKind.ID.toString()), null, compressedSettings, false);
+                assertThat(grown == null ? null : grown.key()).as("step 15b: unpacking past the pool's 1 MB")
+                    .isEqualTo("import_no_room");
+                assertThat(Objects.requireNonNull(grown).args().asMap()).as("step 15b: naming what it unpacks to")
+                    .containsEntry("data", 2097152L);
+                unpacked.put(compressed.toString(), new HostShell.Result(1,
+                    "qemu-img: Could not open '" + compressed + "': Image is not in qcow2 format"));
+                Microcopy unreadable = InstancePlacement.createRefusalOn(hostId, InstanceKinds.getHandler(
+                    VmKind.ID.toString()), null, compressedSettings, false);
+                assertThat(unreadable == null ? null : operator.text(unreadable)).as("step 15b: unreadable")
+                    .isEqualTo("qemu-img on server '" + host + "' could not read what the disk in " + compressed
+                        + " unpacks to, so it is not imported: qemu-img: Could not open '" + compressed + "': Image is"
+                        + " not in qcow2 format");
+                // An answer that is no JSON, or whose required is no whole number above zero, is no measure.
+                for (String odd : List.of("warning: \"required\": 4096", "{\"required\": -4096}", "{\"required\": 0}",
+                        "{\"required\": 1.5}", "{\"required\": \"4096\" , \"x\": [}", "{\"fully-allocated\": 4096}")) {
+                    unpacked.put(compressed.toString(), new HostShell.Result(0, odd));
+                    Microcopy oddRefusal = InstancePlacement.createRefusalOn(hostId, InstanceKinds.getHandler(
+                        VmKind.ID.toString()), null, compressedSettings, false);
+                    assertThat(oddRefusal == null ? null : oddRefusal.key()).as("step 15b: THE ASSERTION, %s", odd)
+                        .isEqualTo("import_disk_unreadable");
+                }
+                unpacked.put(compressed.toString(), new HostShell.Result(0, "noqemuimg"));
+                McpHttpSession.Answer unmeasured = admin.call("app_vm_set", Map.of("name", "imp-unmeasured-"
+                    + McpCalls.letters(), "host", hostCode, "image", compressed.toString(), "image_origin",
+                    ImageOrigin.IMPORTED.key(), "memory_limit_mb", 512, "cpu_limit", 1));
+                assertThat(unmeasured.error()).as("step 15b: admitted without qemu-img: " + unmeasured.text())
+                    .isFalse();
+                apps.add(McpCalls.keyOf(InstanceModel.MODEL_ID, McpCalls.codeIn(unmeasured.text(), "AP")));
+                assertThat(List.of(unmeasured.text().split("\n"))).as("step 15b: with the program named")
+                    .anySatisfy(line -> assertThat(line).contains("qemu-img is not installed on").contains(
+                        "so the room the disk in " + compressed + " unpacks to is not read before it is copied"));
+                unpacked.remove(compressed.toString());
                 OperationTold.Told<Boolean> deployed = OperationTold.around(() -> {
                     try {
                         containers.create(spec("imp-declared", bigBackup, 9011).build());
@@ -765,6 +836,45 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
                 assertThat(deployed.value()).as("step 17: the deploy makes the machine").isTrue();
                 assertThat(deployed.told().stream().map(line -> operator.text(line)).toList())
                     .as("step 17: and says the warning again").containsExactly(slower);
+
+                // 17b. A guest's export into a backups store on that filesystem says the same of itself, as the
+                //      daemon writes the guest's whole data there before it is read off (W2, 2026-12-07: exports
+                //      were judged for the store's room alone). It is judged and said ONCE for the whole export,
+                //      naming the app by its name and code, and the export itself says nothing.
+                Path backupsStore = daemonFolder.resolve("backups");
+                Path backupsBeside = Files.createTempDirectory(near, "imp-controller-backups");
+                Files.deleteIfExists(backupsStore);
+                Files.createSymbolicLink(backupsStore, backupsBeside);
+                Path exported = Files.createTempFile("imp-export", ".tar");
+                try {
+                    Row besideApp = Objects.requireNonNull(Models.get(InstanceModel.class).findById(apps.getLast()));
+                    String besideCode = McpCalls.code(InstanceModel.MODEL_ID, apps.getLast(), operator);
+                    Microcopy judged = containers.judgeExportRoom(spec("imp-beside", third, 9012).build(),
+                        InstanceBackups.exportSubject(besideApp));
+                    assertThat(judged == null ? null : operator.text(judged))
+                        .as("step 17b: THE ASSERTION, said once, naming the app").isEqualTo("While it exports: the"
+                            + " backups store of server '" + host + "' is the filesystem of " + backupsStore + ", which"
+                            + " holds Hohenheim's own database too. " + InstanceModel.nameOf(besideApp) + " ("
+                            + besideCode + ") is written there whole before it is read off, and Hohenheim's own reads"
+                            + " and writes on that filesystem wait behind those writes, so its pages and assistant"
+                            + " calls slow down until the export ends. A backups volume on a pool on another"
+                            + " filesystem (incus_backups_volume=<pool>:<GB> on the server) keeps them answering.");
+                    OperationTold.Told<Long> export = OperationTold.around(() -> {
+                        try {
+                            return containers.exportBackup(spec("imp-beside", third, 9012).build(), exported, GIB,
+                                false);
+                        } catch (IOException failed) {
+                            throw new UncheckedIOException(failed);
+                        }
+                    });
+                    assertThat(export.value()).as("step 17b: the export is written").isPositive();
+                    assertThat(export.told()).as("step 17b: and says it no second time").isEmpty();
+                } finally {
+                    Files.delete(exported);
+                    Files.delete(backupsStore);
+                    Files.delete(backupsBeside);
+                    Files.createDirectories(backupsStore);
+                }
             } finally {
                 Files.delete(store);
                 Files.delete(beside);
@@ -823,6 +933,7 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
                 "images_volume=\"hohenheim-$images_kind\"", "\"size=${INCUS_IMAGES_GB}GiB\"",
                 "''|0*|*[!0-9]*) fail \"--incus-images-volume takes whole gigabytes");
         } finally {
+            HostShell.SHELLS.restoreInstalled(shellsAtStart);
             socket.close();
             apps.forEach(app -> HardDeletes.byId(Models.get(InstanceModel.class), app));
             HardDeletes.byId(Models.get(StorageAreaModel.class), otherAreaId);
@@ -849,6 +960,42 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
                     measures.incrementAndGet();
                 }
                 return real.run(script, timeoutSeconds);
+            }
+
+            @Override
+            public @Nullable RunningProcess start(@NonNull String script, @NonNull Duration timeout) {
+                return real.start(script, timeout);
+            }
+
+            @Override
+            public boolean elevated() {
+                return real.elevated();
+            }
+        };
+    }
+
+    /**
+     * @return {@code real}, answering each {@code qemu-img measure} of a file from {@code answers}, else as an
+     *         uncompressed disk: its own size
+     */
+    private static @NonNull HostShell qemuImg(@NonNull HostShell real, @NonNull Map<String, HostShell.Result> answers) {
+        return new HostShell() {
+            @Override
+            public HostShell.@NonNull Result run(@NonNull String script, long timeoutSeconds) {
+                Matcher measured = MEASURED_FILE.matcher(script);
+                if (!measured.find()) {
+                    return real.run(script, timeoutSeconds);
+                }
+                String file = measured.group(1).replace("'\\''", "'");
+                HostShell.Result answer = answers.get(file);
+                if (answer != null) {
+                    return answer;
+                }
+                try {
+                    return new HostShell.Result(0, "{\n    \"required\": " + Files.size(Path.of(file)) + "\n}");
+                } catch (IOException unread) {
+                    return new HostShell.Result(1, "qemu-img: Could not open '" + file + "': " + unread);
+                }
             }
 
             @Override
@@ -959,9 +1106,21 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
     /** @return {@link #qcow2(Path, long)} followed by {@code data}, which the file allocates */
     private static @NonNull Path qcow2(@NonNull Path file, long virtualBytes, byte @NonNull [] data)
             throws IOException {
+        return qcow2(file, virtualBytes, 0, 0, data);
+    }
+
+    /**
+     * @param backing      header bytes 8 to 19: a backing file's offset (high 64 bits of the value shifted by 32)
+     *                     and length (its low 32), zero for none
+     * @param incompatible the version 3 header's incompatible feature bits
+     * @return a qcow2 header declaring a disk of {@code virtualBytes}, followed by {@code data}
+     */
+    private static @NonNull Path qcow2(@NonNull Path file, long virtualBytes, long backing, long incompatible,
+                                       byte @NonNull [] data) throws IOException {
         ByteBuffer header = ByteBuffer.allocate(512 + data.length);
-        header.put(new byte[] {'Q', 'F', 'I', (byte) 0xfb}).putInt(3).putLong(0).putInt(0).putInt(16)
-            .putLong(virtualBytes);
+        header.put(new byte[] {'Q', 'F', 'I', (byte) 0xfb}).putInt(3).putLong(backing >>> 32)
+            .putInt((int) backing).putInt(16).putLong(virtualBytes);
+        header.putLong(72, incompatible);
         header.position(512);
         header.put(data);
         return Files.write(file, header.array());

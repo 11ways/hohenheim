@@ -19,6 +19,7 @@ import be.elevenways.hohenheim.server.util.ArchiveTree;
 import be.elevenways.hohenheim.server.util.StreamRead;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.async.ProgressSink;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.server.operation.OperationTold;
@@ -726,7 +727,8 @@ public final class IncusInstanceRuntime
 
     /**
      * Judges a system container's managed cards inside it ({@link IncusGuestCards#judge}), changing nothing; a
-     * virtual machine's are its own system's to set up, since its files are reached only while its agent answers.
+     * virtual machine's are set up only by a change of its cards while it runs ({@link #changeCard}), since its files
+     * are reached only while its agent answers, which a converge or a create before its start never meets.
      *
      * @return the plan, null for a workload with no managed card (a managed card that became its connection still
      *         clears what Hohenheim wrote for it), a VM or one never made
@@ -737,7 +739,59 @@ public final class IncusInstanceRuntime
                 || status(handle).state() == ContainerState.ABSENT) {
             return null;
         }
-        return this.guestCards.judge(handle, cards);
+        return this.guestCards.judge(handle, cards, false);
+    }
+
+    /**
+     * @return whether a virtual machine runs with its agent answering and Linux inside, which Hohenheim sets its cards
+     *         up in; a system container always is reached
+     */
+    private boolean reachedInside(@NonNull String handle) throws IOException {
+        if (this.type == IncusWorkloadType.CONTAINER) {
+            return true;
+        }
+        return status(handle).state() == ContainerState.RUNNING
+            && this.incus.instanceState(handle).get("os_info") instanceof Map<?, ?>
+            && this.guestCards.linuxInside(handle);
+    }
+
+    /**
+     * @return per device key, the hardware address the guest sees on it: each managed extra card's and the main card's
+     *         ({@link IncusNetworkPolicy#NIC}), which a card's own must never be; empty for a container
+     */
+    private @NonNull Map<String, String> macsOf(@NonNull String handle, @NonNull List<NetworkCard> cards)
+            throws IOException {
+        Map<String, String> macs = new LinkedHashMap<>();
+        if (this.type == IncusWorkloadType.CONTAINER) {
+            return macs;
+        }
+        Map<String, Object> instance = this.incus.instance(handle);
+        String main = macOf(instance, IncusNetworkPolicy.NIC);
+        if (main != null) {
+            macs.put(IncusNetworkPolicy.NIC, main);
+        }
+        for (NetworkCard card : cards) {
+            String mac = card.setUpInside() ? macOf(instance, card.bridge()) : null;
+            if (mac != null) {
+                macs.put(card.bridge(), mac);
+            }
+        }
+        return macs;
+    }
+
+    /**
+     * @return a card's hardware address: the device's own {@code hwaddr} where its definition sets one (measured on
+     *         Daystrom 2026-12-07: the daemon then keeps no volatile one), else the one the daemon gave it; null for none
+     */
+    private static @Nullable String macOf(@NonNull Map<String, Object> instance, @NonNull String device) {
+        for (String devices : List.of("expanded_devices", "devices")) {
+            if (instance.get(devices) instanceof Map<?, ?> all && all.get(device) instanceof Map<?, ?> keys
+                    && keys.get("hwaddr") instanceof String own && !own.isBlank()) {
+                return own;
+            }
+        }
+        return instance.get("config") instanceof Map<?, ?> keys
+            && keys.get("volatile." + device + ".hwaddr") instanceof String given && !given.isBlank() ? given : null;
     }
 
     /**
@@ -776,16 +830,16 @@ public final class IncusInstanceRuntime
                                  @Nullable Integer instanceId) throws IOException {
         GuestCardOutcome outcome;
         try {
-            outcome = this.guestCards.apply(plan, status(plan.handle()).state() == ContainerState.RUNNING);
+            outcome = this.guestCards.apply(plan, status(plan.handle()).state() == ContainerState.RUNNING, Map.of());
         } catch (IOException | RuntimeException failed) {
             this.putBackCards(plan.handle(), heldCards);
             throw failed;
         }
         if (!outcome.upAtNextStart().isEmpty()) {
             Blast.log("GUEST CARDS:", plan.handle(), "cards", outcome.upAtNextStart(), "come up at its next start");
-            if (instanceId != null) {
-                OwnNetworks.cardsWaiting(instanceId, plan.cards(), outcome);
-            }
+        }
+        if (instanceId != null) {
+            OwnNetworks.cardsSetUp(instanceId, plan.cards(), outcome);
         }
     }
 
@@ -801,13 +855,35 @@ public final class IncusInstanceRuntime
         }
     }
 
-    /** Sets a system container's managed cards up inside it again: a member's name changed on one of its networks. */
+    /**
+     * Sets a guest's managed cards up inside it again: a member's name changed on one of its networks. A virtual
+     * machine's are only those Hohenheim set up there itself ({@link IncusGuestCards#setUpBefore}), and only while
+     * it is reached inside; a card its operator sets up by hand is no managed card, so it is never in the set.
+     *
+     * @throws GuestUnreachable for a virtual machine with a managed card that is not reached inside now
+     */
     @Override
     public @NonNull GuestCardOutcome settleCards(@NonNull String handle, @NonNull List<NetworkCard> cards)
             throws IOException {
+        if (this.type == IncusWorkloadType.VIRTUAL_MACHINE) {
+            if (cards.stream().noneMatch(NetworkCard::setUpInside)) {
+                return GuestCardOutcome.NONE;
+            }
+            if (!this.reachedInside(handle)) {
+                boolean running = status(handle).state() == ContainerState.RUNNING;
+                throw new GuestUnreachable(running ? GuestUnreachable.Reason.AGENT_SILENT
+                    : GuestUnreachable.Reason.NOT_RUNNING, "The cards inside '" + handle + "' were not set up again: it"
+                    + " is not reached inside", null);
+            }
+            List<NetworkCard> own = this.guestCards.setUpBefore(handle, cards);
+            if (own.stream().noneMatch(NetworkCard::setUpInside)) {
+                return GuestCardOutcome.NONE;
+            }
+            return this.guestCards.apply(this.guestCards.judge(handle, own, true), true, this.macsOf(handle, own));
+        }
         IncusGuestCards.Plan plan = this.judgeGuestCards(handle, cards);
         return plan == null ? GuestCardOutcome.NONE
-            : this.guestCards.apply(plan, status(handle).state() == ContainerState.RUNNING);
+            : this.guestCards.apply(plan, status(handle).state() == ContainerState.RUNNING, Map.of());
     }
 
     /**
@@ -1432,6 +1508,17 @@ public final class IncusInstanceRuntime
     }
 
     @Override
+    public @Nullable Long exportBytes(@NonNull InstanceSpec spec) throws IOException {
+        return this.archive.exportBytes(spec);
+    }
+
+    @Override
+    public @Nullable Microcopy judgeExportRoom(@NonNull InstanceSpec spec, @NonNull Microcopy what)
+            throws IOException {
+        return this.archive.judgeExportRoom(spec, what);
+    }
+
+    @Override
     public @NonNull List<ExportedDisk> exportDisks(@NonNull InstanceSpec spec, @NonNull Path directory,
                                                    long maxBytes) throws IOException {
         return this.archive.exportDisks(spec, directory, maxBytes);
@@ -1779,14 +1866,24 @@ public final class IncusInstanceRuntime
     /**
      * Gives the guest a card it joins with, takes one off, or rewrites it keeping what the daemon added to it (its
      * hardware address, its ceilings, a name a hand configuration relies on), through the one read-modify-write of a
-     * definition; Incus hot-plugs the change into a running guest. A system container's MANAGED card is set up inside
-     * it ({@link IncusGuestCards}) when it joins or comes under management: judged before the device changes, written
+     * definition; Incus hot-plugs the change into a running guest. A MANAGED card is set up inside the guest
+     * ({@link IncusGuestCards}) when it joins or comes under management: judged before the device changes, written
      * after, the device put back as it was when the writing fails. A managed card leaving is brought down and its
      * files go before the device does. A card Hohenheim does not manage is never touched inside the guest.
      *
      * AIDEV-NOTE: a card given at once carries the ceilings the guest's eth0 carries, as every NIC of it does at a
      * converge. A rewrite of a card that stays (a gateway's place) changes nothing inside the guest: its files name
      * no part a rewrite changes.
+     *
+     * AIDEV-NOTE: a virtual machine is set up inside only while it runs with its agent answering and Linux inside
+     * ({@link #reachedInside}); its card's link file is written after the device exists, which gives its hardware
+     * address. Any other VM joining gets its device alone, unmanaged, and the outcome {@link GuestCardOutcome#BY_HAND},
+     * its operator told what to set (OwnNetworks); an operator's manage of a card in a VM not reached is refused before
+     * anything changes; a card leaving one leaves its files there, which name a device no longer present.
+     *
+     * AIDEV-NOTE: a managed card leaving is brought down and its files removed BEFORE its device goes, as ifupdown
+     * needs the device to take it down; a device edit the daemon then refuses sets the card up again from the cards
+     * the guest still holds, so a failure leaves the card working, in a container and a VM alike (W2b).
      */
     @Override
     public @NonNull GuestCardOutcome changeCard(@NonNull String handle, @Nullable NetworkCard was,
@@ -1797,49 +1894,41 @@ public final class IncusInstanceRuntime
             return GuestCardOutcome.NONE;
         }
         String key = named.takesWayOut() ? IncusNetworkPolicy.NIC : named.bridge();
-        boolean inside = this.type == IncusWorkloadType.CONTAINER && (now != null
-            ? now.setUpInside() && (was == null || !was.managed()) : was.setUpInside());
+        boolean machine = this.type == IncusWorkloadType.VIRTUAL_MACHINE;
+        boolean inside = now != null ? now.setUpInside() && (was == null || !was.managed()) : was.setUpInside();
         try {
             ContainerState state = inside ? status(handle).state() : ContainerState.ABSENT;
-            IncusGuestCards.Plan plan = state == ContainerState.ABSENT ? null : this.guestCards.judge(handle, after);
+            boolean byHand = machine && state != ContainerState.ABSENT && !this.reachedInside(handle);
+            if (byHand && was != null && now != null) {
+                throw GuestCardRefused.of(GuestCardRefused.key("guest_card_not_reached").withArg("card",
+                    now.guestName()), "REFUSED (guest_card_not_reached) for " + now.guestName() + " in '" + handle
+                    + "'");
+            }
+            NetworkCard given = byHand && now != null ? now.withManaged(false) : now;
+            IncusGuestCards.Plan plan = state == ContainerState.ABSENT || byHand ? null
+                : this.guestCards.judge(handle, after, machine);
             if (plan != null && now == null) {
-                this.guestCards.apply(plan, state == ContainerState.RUNNING);
+                this.guestCards.apply(plan, state == ContainerState.RUNNING, this.macsOf(handle, after));
             }
             Object[] before = {null};
-            this.incus.editInstance(handle, (config, devices) -> {
-                Object held = devices.get(key);
-                before[0] = held;
-                if (was == null) {
-                    if (held == null) {
-                        Map<String, Object> device = now.incusDevice();
-                        if (devices.get(IncusNetworkPolicy.NIC) instanceof Map<?, ?> main) {
-                            for (String limit : List.of("limits.ingress", "limits.egress")) {
-                                if (main.get(limit) != null) {
-                                    device.put(limit, main.get(limit));
-                                }
-                            }
-                        }
-                        devices.put(key, device);
-                    }
-                    return;
+            try {
+                this.editCard(handle, key, was, given, before);
+            } catch (IOException | RuntimeException failed) {
+                if (plan != null && now == null) {
+                    this.restoreLeaving(handle, was, after, machine, state == ContainerState.RUNNING);
                 }
-                if (!(held instanceof Map<?, ?> heldCard) || !was.bridge().equals(heldCard.get("network"))) {
-                    return;
-                }
-                if (now == null) {
-                    devices.remove(key);
-                    return;
-                }
-                Map<String, Object> next = new LinkedHashMap<>();
-                heldCard.forEach((name, value) -> next.put(String.valueOf(name), value));
-                next.putAll(now.incusDevice());
-                devices.put(key, next);
-            });
+                throw failed;
+            }
+            if (byHand && now != null) {
+                Blast.log("GUEST CARDS:", handle, "is not reached inside; card", now.guestName(), "is set up by hand");
+                return GuestCardOutcome.BY_HAND;
+            }
             if (plan == null || now == null) {
                 return GuestCardOutcome.NONE;
             }
             try {
-                return this.guestCards.apply(plan, status(handle).state() == ContainerState.RUNNING);
+                return this.guestCards.apply(plan, status(handle).state() == ContainerState.RUNNING,
+                    this.macsOf(handle, after));
             } catch (IOException | RuntimeException failed) {
                 this.putBackDevice(handle, key, before[0]);
                 throw failed;
@@ -1849,6 +1938,56 @@ public final class IncusInstanceRuntime
                 throw refused;
             }
             return GuestCardOutcome.NONE;
+        }
+    }
+
+    /** The one read-modify-write of a definition {@link #changeCard} makes; {@code before} receives the held device. */
+    private void editCard(@NonNull String handle, @NonNull String key, @Nullable NetworkCard was,
+                          @Nullable NetworkCard now, @Nullable Object @NonNull [] before) throws IOException {
+        this.incus.editInstance(handle, (config, devices) -> {
+            Object held = devices.get(key);
+            before[0] = held;
+            if (was == null) {
+                if (held == null) {
+                    Map<String, Object> device = Objects.requireNonNull(now).incusDevice();
+                    if (devices.get(IncusNetworkPolicy.NIC) instanceof Map<?, ?> main) {
+                        for (String limit : List.of("limits.ingress", "limits.egress")) {
+                            if (main.get(limit) != null) {
+                                device.put(limit, main.get(limit));
+                            }
+                        }
+                    }
+                    devices.put(key, device);
+                }
+                return;
+            }
+            if (!(held instanceof Map<?, ?> heldCard) || !was.bridge().equals(heldCard.get("network"))) {
+                return;
+            }
+            if (now == null) {
+                devices.remove(key);
+                return;
+            }
+            Map<String, Object> next = new LinkedHashMap<>();
+            heldCard.forEach((name, value) -> next.put(String.valueOf(name), value));
+            next.putAll(now.incusDevice());
+            devices.put(key, next);
+        });
+    }
+
+    /**
+     * Sets a leaving managed card up inside its guest again, from the cards the guest holds with it, after the daemon
+     * refused to take its device off; what cannot be set up again is logged beside the refusal thrown.
+     */
+    private void restoreLeaving(@NonNull String handle, @NonNull NetworkCard was, @NonNull List<NetworkCard> after,
+                                boolean machine, boolean running) {
+        List<NetworkCard> held = new ArrayList<>(after);
+        held.add(was);
+        try {
+            this.guestCards.apply(this.guestCards.judge(handle, held, machine), running, this.macsOf(handle, held));
+        } catch (IOException | RuntimeException failed) {
+            Blast.log("GUEST CARDS:", handle, "could not set card", was.guestName(), "up again after its device"
+                + " stayed -", failed.getMessage());
         }
     }
 

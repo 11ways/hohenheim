@@ -615,6 +615,21 @@ class InstanceBackupsTest {
                 FakeNativeDaemons.FakeWorkload machine = FakeNativeDaemons.daemonOf(volumeHost)
                     .get(FakeNativeDaemons.handleOf(nativeId));
                 machine.data.put("note", "first");
+                // 5a. A whole machine's data, as its daemon measures its export and its data disks, is judged against
+                //     the staging disk before its capture as a volume's is (step 2b): refused by the same words,
+                //     leaving no row; until 2026-12-07 a whole machine's export was bounded only as it went.
+                long machineRowsBefore = backupCountOf(nativeId);
+                machine.exportBytes = 1L << 50;
+                try {
+                    Throwable machineRoomless = catchThrowable(() -> backups.backupNow(nativeId, targetId, target));
+                    assertThat(violationKeys(machineRoomless)).as("step 5a: refused before its capture")
+                        .isEqualTo("instance_backup_no_room_for_data ");
+                    assertThat(((Violations) machineRoomless).all().getFirst().message().args().asMap())
+                        .as("step 5a: with the data its daemon measures").containsEntry("data", 1L << 50);
+                } finally {
+                    machine.exportBytes = null;
+                }
+                assertThat(backupCountOf(nativeId)).as("step 5a: no row").isEqualTo(machineRowsBefore);
                 Row nativeBackup = Models.get(InstanceBackupModel.class).findById(backups.backupNow(nativeId,
                     targetId, target));
                 machine.data.put("note", "second");

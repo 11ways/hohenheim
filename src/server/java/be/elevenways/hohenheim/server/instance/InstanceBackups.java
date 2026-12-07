@@ -408,8 +408,20 @@ public final class InstanceBackups {
         Path staging = stagingRoot().resolve("backup-" + instanceId + "-" + stamp);
         // Judged BEFORE anything stops: a staging disk without room for the whole backup (its data counted while the
         // workload still runs) must not cost the workload downtime, nor leave a row for a backup that wrote nothing.
-        long cap = captureCap(owner, nativeSupport == null
-            ? measuredData(instanceId, resolved, support, volumes, application) : null);
+        long cap = captureCap(owner, measuredData(instanceId, resolved, support, nativeSupport, volumes,
+            application));
+        if (nativeSupport != null) {
+            // The daemon's backups store holds each object of the export in turn: judged once, its warning told once.
+            Microcopy slower;
+            try {
+                slower = nativeSupport.judgeExportRoom(resolved.spec(), exportSubject(owner));
+            } catch (IOException unjudged) {
+                throw HohenheimViolations.instanceRefusal("instance_backup_failed", owner, unjudged);
+            }
+            if (slower != null) {
+                OperationTold.tell(slower);
+            }
+        }
         // The backup's duration starts here, its capture next; every row it writes keeps it, failed ones too.
         Instant started = Now.instant();
         attempt.began = true;
@@ -1680,7 +1692,7 @@ public final class InstanceBackups {
             Map<String, String> volumes = machine == null ? InstanceSnapshots.logicalVolumes(resolved) : Map.of();
             // -- ONE check of the whole sum, before anything is read or stops ------
             requireRestoreInPlaceRoom(resolved.row(), backup,
-                measuredData(instanceId, resolved, support, volumes, false));
+                measuredData(instanceId, resolved, support, machine, volumes, false));
 
             // -- the check, BEFORE any live state changes: read as it streams, nothing of it is kept (R3: it was
             //    staged and unpacked, 5.35 GB, only to be emptied again) --
@@ -2772,21 +2784,31 @@ public final class InstanceBackups {
         }
     }
 
+    /** @return an app an export writes, in words: its name and its code */
+    public static @NonNull Microcopy exportSubject(@NonNull Row app) {
+        return HohenheimMicrocopy.INSTANCE.of("export_subject_app").withArg("name", InstanceModel.nameOf(app))
+            .withArg("code", RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf((Object) app.get(
+                InstanceModel.ID))));
+    }
+
     /**
-     * What a cold capture of the instance will write, counted while it still runs: its volumes and, for a plain
-     * backup, its host volumes.
+     * What a capture of the instance will write, counted while it still runs: its volumes (a whole machine's export
+     * and its data disks, as its daemon measures them) and, for a plain backup, its host volumes.
      *
+     * @param machine the native lane of a whole machine, null for the volume lane ({@code support})
      * @return null when the daemon or the host could not count it (said in the log), so the capture's own bound
      *         judges it as it goes
      */
     private static @Nullable Long measuredData(int instanceId, @NonNull Resolved resolved,
                                                @Nullable VolumeSnapshotSupport support,
+                                               @Nullable NativeSnapshotSupport machine,
                                                @NonNull Map<String, String> volumes, boolean application) {
-        if (support == null) {
+        if (support == null && machine == null) {
             return null;
         }
         try {
-            Long data = support.volumeBytes(resolved.spec(), volumes);
+            Long data = machine != null ? machine.exportBytes(resolved.spec())
+                : support.volumeBytes(resolved.spec(), volumes);
             Long host = application ? Long.valueOf(0L)
                 : InstanceVolumes.usedBytesAll(instanceId, HostModel.nameOf(resolved.serverId()));
             return data == null || host == null ? null : data + host;

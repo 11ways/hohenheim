@@ -6,7 +6,9 @@ import be.elevenways.hohenheim.server.host.IncusStores;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusNetworkPolicy;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.server.operation.OperationTold;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -71,23 +73,88 @@ final class IncusArchiveLane {
 
     long exportBackup(@NonNull InstanceSpec spec, @NonNull Path destination, long maxBytes,
                       boolean withSnapshots) throws IOException {
-        return exportThroughTemporary(spec.handle(), rootUsage(spec.handle()),
+        return exportThroughTemporary(spec.handle(),
             backupName -> this.incus.createBackup(spec.handle(), backupName, !withSnapshots),
             backupName -> this.incus.exportBackup(spec.handle(), backupName, destination, maxBytes),
             backupName -> this.incus.deleteBackup(spec.handle(), backupName));
     }
 
     /**
-     * @return what the daemon reads the instance's root disk to hold, the most its export writes into the backups
-     *         store; 0 when it reads none, judged then against the store's reserve alone
+     * @return what the instance's root volume holds at most once exported: what it takes on its pool's filesystem
+     *         ({@link IncusStores#instanceVolumeBytes}), never less than the daemon's usage; the usage alone where the
+     *         pool keeps no folder of it or the server's shell cannot measure it (said in the log), null when neither
+     *         reads
      */
-    private long rootUsage(@NonNull String handle) throws IOException {
+    private @Nullable Long rootBytes(@NonNull String handle) throws IOException {
+        Long used = null;
         if (this.incus.instanceState(handle).get("disk") instanceof Map<?, ?> disks
-                && disks.get("root") instanceof Map<?, ?> root && root.get("usage") instanceof Number used) {
-            return used.longValue();
+                && disks.get("root") instanceof Map<?, ?> root && root.get("usage") instanceof Number usage) {
+            used = usage.longValue();
         }
-        Blast.log("INCUS: no root disk usage read for", handle, "- its export is judged against the reserve alone");
-        return 0;
+        Long onHost = null;
+        try {
+            String pool = IncusDeviceLane.poolOf(this.incus.instance(handle), "root");
+            onHost = IncusStores.instanceVolumeBytes(this.runtime.serverName(), pool != null ? pool
+                : IncusDefinitions.managedPoolName(this.incus), handle, this.type == IncusWorkloadType.VIRTUAL_MACHINE);
+        } catch (IOException unmeasured) {
+            Blast.log("INCUS: the root volume of", handle, "was not measured on its server; its export is judged by"
+                + " the daemon's usage -", unmeasured.getMessage());
+        }
+        if (used == null || onHost == null) {
+            return onHost != null ? onHost : used;
+        }
+        return Math.max(used, onHost);
+    }
+
+    /**
+     * @return what exporting the instance and every data disk it attaches writes, as measured now; null when the
+     *         use of one of them reads not
+     */
+    @Nullable Long exportBytes(@NonNull InstanceSpec spec) throws IOException {
+        Long total = rootBytes(spec.handle());
+        for (DataDisk disk : dataDisks(this.incus.instance(spec.handle()))) {
+            Long used = this.incus.customVolumeUsedBytes(disk.pool(), disk.volume());
+            if (total == null || used == null) {
+                return null;
+            }
+            total = Math.addExact(total, used);
+        }
+        return total;
+    }
+
+    /**
+     * Judges the backups store once for a whole export of the instance and its data disks: each is written there as
+     * a temporary object and removed before the next is, so the store must hold the largest of them beside its
+     * reserve. A data disk whose use reads not counts its declared size; a root volume whose use reads not counts
+     * nothing, judged against the reserve alone.
+     *
+     * @param what the app exported, in words
+     * @return the warning to tell once when the store lies on the control database's filesystem, else null
+     * @throws IOException a refusal in the words of {@code export_store_no_room}, or when the daemon or the server's
+     *                     shell cannot be asked
+     */
+    @Nullable Microcopy judgeExportRoom(@NonNull InstanceSpec spec, @NonNull Microcopy what) throws IOException {
+        Long root = rootBytes(spec.handle());
+        if (root == null) {
+            Blast.log("INCUS: no root volume use read for", spec.handle(), "- its export is judged against the"
+                + " reserve alone");
+        }
+        long largest = root == null ? 0 : root;
+        for (DataDisk disk : dataDisks(this.incus.instance(spec.handle()))) {
+            Long used = this.incus.customVolumeUsedBytes(disk.pool(), disk.volume());
+            Map<String, Object> definition = used != null ? null : this.incus.customVolume(disk.pool(), disk.volume());
+            Integer sizeGb = definition != null && definition.get("config") instanceof Map<?, ?> config
+                ? IncusDefinitions.parseSizeGb(config.get("size")) : null;
+            long bytes = used != null ? used : sizeGb != null ? NativeSnapshotSupport.ExportedDisk.claimedBytes(sizeGb)
+                : 0;
+            largest = Math.max(largest, bytes);
+        }
+        String server = this.runtime.serverName();
+        long need = largest;
+        return IncusStores.sharing(server, () -> {
+            IncusStores.Store store = IncusStores.requireExportRoom(server, this.incus, need, what);
+            return store == null || server == null ? null : IncusStores.stagingWarning(server, store, what);
+        });
     }
 
     /**
@@ -113,9 +180,7 @@ final class IncusArchiveLane {
                     + " so a restore could not claim it on its host; give the volume a size");
             }
             Path file = directory.resolve("disk-" + (exported.size() + 1) + ".tar");
-            Long used = this.incus.customVolumeUsedBytes(pool, volume);
-            long size = exportThroughTemporary(volume, used != null ? used
-                    : NativeSnapshotSupport.ExportedDisk.claimedBytes(sizeGb),
+            long size = exportThroughTemporary(volume,
                 backupName -> this.incus.createVolumeBackup(pool, volume, backupName),
                 backupName -> this.incus.exportVolumeBackup(pool, volume, backupName, file, maxBytes),
                 backupName -> this.incus.deleteVolumeBackup(pool, volume, backupName));
@@ -169,17 +234,15 @@ final class IncusArchiveLane {
     /**
      * Create a daemon-side backup object, stream its export, and remove it whatever happened: the object is a
      * TEMPORARY (the export tarball is the artifact), and leaving it behind would silently fill the pool. The object
-     * is written into the backups store first, judged for room and held there ({@link IncusStores}).
+     * is written into the backups store first and held there ({@link IncusStores#sharing}); the store's room was
+     * judged once for the whole export ({@link #judgeExportRoom}), before its row began.
      *
-     * @param bytes what the object holds at most, as the daemon measures its subject
      * @return the exported size in bytes
      */
-    private long exportThroughTemporary(@NonNull String subject, long bytes, @NonNull BackupAction create,
+    private long exportThroughTemporary(@NonNull String subject, @NonNull BackupAction create,
                                         @NonNull BackupStep<Long> export, @NonNull BackupAction delete)
             throws IOException {
-        String server = this.runtime.serverName();
-        return IncusStores.sharing(server, () -> {
-            IncusStores.requireExportRoom(server, this.incus, bytes, subject);
+        return IncusStores.sharing(this.runtime.serverName(), () -> {
             String backupName = "hib-" + Now.millis();
             create.run(backupName);
             try {

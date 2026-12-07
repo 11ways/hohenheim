@@ -113,7 +113,7 @@ docker:docker-ce:dockerd docker:docker-ce-cli:docker
 btrfs:btrfs-progs:btrfs
 xfs:xfsprogs:xfs_quota xfs:xfsprogs:xfs_io
 incus:incus:incus incus:swtpm:swtpm incus:initramfs-tools:update-initramfs incus:initramfs-tools-core:lsinitramfs
-incus:grub2-common:update-grub
+incus:grub2-common:update-grub incus:qemu-utils:qemu-img
 pool:mdadm:mdadm pool:gdisk:sgdisk pool:lvm2:pvs pool:lvm2:pvcreate pool:lvm2:pvremove pool:lvm2:vgcreate
 pool:lvm2:vgextend pool:lvm2:vgremove pool:lvm2:vgs pool:lvm2:lvcreate pool:lvm2:lvextend pool:lvm2:lvremove
 pool:lvm2:lvs pool:lvm2:pvmove pool:lvm2:vgreduce pool:lvm2:lvreduce pool:btrfs-progs:mkfs.btrfs pool:udev:udevadm
@@ -1675,6 +1675,13 @@ Signed-By: /etc/apt/keyrings/zabbly.asc
         skip "update-grub already installed"
     else
         run apt-get install -y -qq "$(package_of update-grub)"
+    fi
+    # An imported virtual machine disk is judged by what it unpacks to before it is copied (qemu-img measure); a
+    # compressed qcow2 takes more once made than its file does.
+    if command -v qemu-img >/dev/null 2>&1; then
+        skip "qemu-img already installed"
+    else
+        run apt-get install -y -qq "$(package_of qemu-img)"
     fi
     if [ "$BTRFS_MISSING" = "yes" ] && ! command -v btrfs >/dev/null 2>&1; then
         run apt-get install -y -qq $(step_packages btrfs)

@@ -162,10 +162,13 @@ public final class IncusSftp implements AutoCloseable {
         return open(incus, instance, REQUEST_TIMEOUT_MS);
     }
 
-    /** {@link #open(IncusClient, String)} whose requests, and READs answering no bytes, end at the given bound. */
-    static @NonNull IncusSftp open(@NonNull IncusClient incus, @NonNull String instance, long requestTimeoutMs)
+    /**
+     * {@link #open(IncusClient, String)} whose switch, requests, and READs answering no bytes end at the given bound.
+     */
+    public static @NonNull IncusSftp open(@NonNull IncusClient incus, @NonNull String instance, long requestTimeoutMs)
             throws IOException {
-        IncusSftp session = new IncusSftp(incus.openSftp(instance), instance, requestTimeoutMs);
+        IncusSftp session = new IncusSftp(incus.openSftp(instance, Math.min(requestTimeoutMs,
+            IncusClient.DEFAULT_TIMEOUT_MS)), instance, requestTimeoutMs);
         try {
             session.init();
         } catch (IOException | RuntimeException failed) {
