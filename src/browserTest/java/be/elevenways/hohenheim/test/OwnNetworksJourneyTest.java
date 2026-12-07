@@ -118,6 +118,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
 
     @Test
     void anOperatorMakesANetworkAddsAppsGivesItAWayOutAndTakesItDown() throws Exception {
+        StepTimes times = StepTimes.of("OwnNetworksJourneyTest");
         URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
         String tag = McpCalls.letters();
@@ -142,6 +143,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             String spareCode = McpCalls.code(InstanceModel.MODEL_ID, spare, operator);
             String name = "lab-" + tag;
 
+            times.step("1");
             // 1. Refused in words before anything is written: a server without Incus, addresses that are no block of
             //    the sizes a network takes.
             assertRefused(admin.call("network_set", Map.of("server", dockerCode, "name", name)),
@@ -155,6 +157,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             machine.used.add(new NetworkSubnets.Used(Objects.requireNonNull(OwnNetworkState.blockOf(free)),
                 HohenheimMicrocopy.VIOLATIONS.of("block_used_by_docker").withArg("name", "probe-" + tag)));
 
+            times.step("2");
             // 2. An operator makes the network: its block the first of the installation's range that nothing on the
             //    machine uses (the Docker network the machine reports holds the first free one), no way out, nothing
             //    applied to the machine while it holds no app. An asked block overlapping what the machine uses or
@@ -190,6 +193,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             assertRefused(admin.call("network_set", Map.of("server", incusCode, "name", name.toUpperCase())),
                 "step 2: the same name again", "is already called " + name);
 
+            times.step("2b");
             // 2b. Board screen 2: the make form under the server says what a network is before it asks anything, the
             //     name with what names on it end in, the way out as three cards naming the server, the proposed block
             //     read in words with its Change and why it was chosen, the VPN tick, and Make the network.
@@ -215,6 +219,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             assertThat(page.locator("pl-button[data-cms-form-save]").first().textContent())
                 .as("step 2b: the button makes it").contains("Make the network");
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("2-make-form.png")).setFullPage(true));
+            times.step("3");
             // 3. Two apps join under their names, at the first addresses of the block; the inside-only zone holds
             //    their names at once, the join writes the network to the machine and gives each app its card beside
             //    its own way out at once, never waiting for a restart, managed: Hohenheim sets it up inside the
@@ -317,6 +322,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             assertThat(machine.last().forwardRules()).as("step 3: None leaves nowhere")
                 .contains("iifname \"" + state.bridge() + "\" drop");
 
+            times.step("3b");
             // 3b. An older membership (made before Hohenheim set cards up inside guests) is left as it is until its
             //     operator turns management on: that one call names and sets its card up (the card it held, unmanaged,
             //     becomes the managed one), and it is never turned off again. A rename sets the other managed apps'
@@ -345,6 +351,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                 "gate")).error()).as("step 3b: and back").isFalse();
             machine.settled.clear();
 
+            times.step("4");
             // 4. The way out through an app: the web app takes the network's way out, so it is no gateway; running,
             //    it is restarted onto it once the change commits (its card becomes its connection), and nothing is
             //    given at once. The gate keeps its own and becomes one; the machine then routes everything leaving
@@ -386,6 +393,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                 .singleElement().matches(card -> !card.takesWayOut()).extracting(NetworkCard::bridge)
                 .isEqualTo(state.bridge());
 
+            times.step("4b");
             // 4b. Docker creates a member's container on its network only as its member row says: the web app's, with
             //     its row's address and the network's own address as its name server, passes; the gate keeps its own
             //     way out so it is no member there; another name server or another option beside the address is
@@ -410,6 +418,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                     .isNull();
             });
 
+            times.step("5");
             // 5. A read of the network says its server by code and name and its apps by name and address; a list names
             //    them by their network.
             String read = admin.call("read", Map.of("codes", List.of(networkCode))).text();
@@ -422,6 +431,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             assertThat(admin.call("list", Map.of("kind", "network_app", "of", networkCode)).text())
                 .as("step 5: the list").contains("web").contains("gate").contains(gateAddress);
 
+            times.step("6");
             // 6. The web app's Network tab says the network in both lists, through the one seam, with its drawn Leave,
             //    every app on the network reaching it on every port at its name, and how it leaves; the server's
             //    overview lists the network with its apps, way out through the gate as a link, VPN and addresses, and
@@ -475,6 +485,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("3-network-page.png"))
                 .setFullPage(true));
 
+            times.step("6b");
             // 6b. A member is bound to the network's machine: moving it to another server is refused in words
             //     naming the network, as an app link is.
             Microcopy bound = InstanceMigrations.machineBoundRefusal(Objects.requireNonNull(
@@ -482,6 +493,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             assertThat(bound).as("step 6b: the move is refused").isNotNull();
             assertThat(bound.key()).as("step 6b: by the network's own words").isEqualTo("migrate_network_member");
 
+            times.step("7");
             // 7. The page's Add an app is one dialog titled by the network: the app with what it may be, the two ways
             //    out as cards (the network's, its own), and once an app is picked the sentence of what it becomes at
             //    the next free address; it adds the third app keeping its own way out. A removed app takes its place
@@ -521,6 +533,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                 .isEmpty();
             assertThat(records(zone, name)).as("step 7: its name").doesNotContainKey(spareName);
 
+            times.step("7a");
             // 7a. A guest imported from Proxmox keeps the static address its first card sets inside it, which no
             //     join rewrites: the network that becomes its connection gives it that address, as the daemon holds
             //     the card to the member's address (measured on Daystrom 2026-12-07: a container setting another
@@ -622,6 +635,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             assertThat(admin.call("network_app_set", Map.of("network", networkCode, "label", "proxmox", "remove",
                 true)).error()).as("step 7a2: gone").isFalse();
 
+            times.step("7b");
             // 7b. The VPN's way in (board FO154 screens 2, 3 and 6), against a NetBird in this process. Connected with
             //     both switches off, as every stored connection is: the tick is kept, nothing is asked of the VPN, and
             //     the page says why.
@@ -647,6 +661,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                 assertContainsText("[data-hh-network-vpn-note]", "Ticked, but nothing is written to the VPN: its"
                     + " connection does not open networks.", "step 7b: the page says why");
 
+                times.step("7c");
                 // 7c. The connection opens networks: one round makes exactly a group, a setup key putting the way in
                 //     there, a network leading to the block with the group as its masquerading router, and a
                 //     nameserver group sending the network's names to its own address; Hohenheim keeps every id. The
@@ -696,6 +711,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                     .singleElement().matches(card -> !card.takesWayOut() && !card.forwards())
                     .extracting(NetworkCard::address).isEqualTo(wayInAddress);
 
+                times.step("7d");
                 // 7d. Who reaches it is the operator's: an access policy from the group Office to the block makes the
                 //     page say the group and its devices, the way in's own left out, and a round with everything in
                 //     place writes nothing. The way in is a muted row under the apps, with no Remove.
@@ -724,6 +740,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                 page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("3c-network-page-vpn.png"))
                     .setFullPage(true));
 
+                times.step("7e");
                 // 7e. The VPN stops answering: the board's alert says since when, and the line only that it is
                 //     reachable over it.
                 answeredSince(Instant.parse("2026-12-05T02:12:00Z"));
@@ -737,6 +754,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                     .contains("Reachable over the VPN.").doesNotContain("Office");
                 answeredSince(null);
 
+                times.step("7f");
                 // 7f. Unticked, exactly what was made is deleted by its id, the way in destroyed and its name gone; a
                 //     round after asks nothing at all.
                 asked = vpn.requests().size();
@@ -753,6 +771,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                 VpnWayIns.keepAll();
                 assertThat(vpn.requests().subList(asked, vpn.requests().size())).as("step 7f: nothing asked").isEmpty();
 
+                times.step("7g");
                 // 7g. Ticked again it is made again; the connection's switch turned off deletes it all in its save and
                 //     says so, and from then on a ticked network asks nothing.
                 tick(networkId, true);
@@ -777,6 +796,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                 assertThat(VpnWayIns.awaitIdle(Duration.ofSeconds(20))).as("step 7g: settled").isTrue();
             }
 
+            times.step("7h");
             // 7h. Screen 7: a Docker app hidden behind its server says so, and how it leaves. Allow something to
             //     reach it is one dialog naming the app: the four Who cards and the line that the server passes them
             //     on; a run of UDP ports for anyone says what it becomes and that the run keeps its numbers. Allowed,
@@ -827,6 +847,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("7-its-own-ports.png"))
                 .setFullPage(true));
 
+            times.step("7i");
             // 7i. Screen 4: the addresses card asks for them, and the port's line is published for them alone at a
             //     port the server picks; its Remove takes the port off again, the run untouched.
             click("[data-hh-app-reach-allow] pl-button");
@@ -864,6 +885,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                     .findById(door))).get(PublishedPort.FIELD)).keySet().stream().map(String::valueOf).toList())
                 .as("step 7i: removed, the run kept").containsExactly("port_61100_61109");
 
+            times.step("7j");
             // 7j. Screen 4, a guest on the local network: connected to it, leaving by it, its list switched by one
             //     line; its Allow offers three cards (no app reaches it by a link) and lists the port at its own
             //     address; the switch turns only what is listed on.
@@ -903,6 +925,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("4-local-network-tab.png"))
                 .setFullPage(true));
 
+            times.step("7k");
             // 7k. Screen 4 once its address is read: its server's daemon (a fake Incus on a socket) reports the guest
             //     running at 10.47.1.99 on its local-network card, so the connected line names the address and the
             //     listed port's line reads it in place of "Its own address".
@@ -936,6 +959,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                 Models.get(HostModel.class).save(incusHost);
             }
 
+            times.step("7l");
             // 7l. Screen 5: a real zone given the label holds the private names. The zones list says the private
             //     zone is private, under that zone; the real zone's Records tab has the Private names card with its
             //     form's Change; the private zone's own page says what it is and names each name's network. The
@@ -980,6 +1004,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             assertThat(records(zone, name)).as("step 7l: the names back under it")
                 .containsEntry("web." + name, webAddress);
 
+            times.step("7m");
             // 7m. A managed database joins by its own code, as the engine serving it: named after the database at the
             //     next free address, beside its own connection, which opens nothing, so taking the network's way out
             //     or being its way out is refused in words. Its read says its name, address and port there, the
@@ -1028,6 +1053,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             assertThat(OwnNetworks.cardsFor(shopEngine)).as("step 7m: its engine starts with a card beside its own")
                 .singleElement().matches(card -> !card.takesWayOut() && !card.forwards())
                 .extracting(NetworkCard::address).isEqualTo(shopAddress);
+            times.step("7m2");
             // 7m2. Its machine's chains close the engine both ways: what it starts goes to the members alone (inside
             //      the bridge or out of it, whatever the way out), and by default only the members start a connection
             //      to it, never the way in the VPN's devices come through; ticked "reached over the VPN" by tool, the
@@ -1068,6 +1094,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             assertThat(machine.settled.size()).as("step 7m2: an unrelated edit sets no guest up again")
                 .isEqualTo(settledBefore);
 
+            times.step("7m3");
             // 7m3. A database on a database server joins only with every database on it, which the refusal names, and
             //      once confirmed; the network's page says which databases it serves.
             Row pool = Models.get(DatabaseEngineModel.class).createEmptyRow();
@@ -1155,6 +1182,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                 Models.get(InstanceModel.class).findById(web)), away, null, false))
                 .as("step 7m: nor with its app").extracting(Microcopy::key).isEqualTo("database_on_network");
             HardDeletes.byId(Models.get(InstanceDatabaseModel.class), attached.get(InstanceDatabaseModel.ID));
+            times.step("7n");
             // 7n. Its database to the trash: the engine leaves the network, its card taken off its stopped container
             //     once the trash commits, so its address is free; restored, it is on none, and its page says which it
             //     left and that it must be added again, until it joins again. Deleted, it leaves.
@@ -1189,6 +1217,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             assertThat(Models.get(NetworkMemberModel.class).findOfApps(List.of(shopEngine)))
                 .as("step 7n: deleted, it leaves the network").isEmpty();
 
+            times.step("7o");
             // 7o. A read of several networks at once says each one's apps, as a read of one does, in the same
             //     statements for one network with two apps as for two holding three: networks, members and apps grow.
             //     Both batches hold the network with a gateway app, whose field the read names by code in one lookup
@@ -1224,6 +1253,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                 .as("step 7o: THE ASSERTION, a key that is no number reads nothing, the network beside it reads")
                 .containsExactly(String.valueOf(otherId));
 
+            times.step("8");
             // 8. A network holding apps is not deleted; once its way out is its own again and its apps are off, it
             //    goes, its names and its machine's parts with it.
             assertRefused(admin.call("delete", Map.of("code", networkCode)), "step 8: apps on it",
@@ -1244,6 +1274,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             assertThat(records(zone, name)).as("step 8: its names").isEmpty();
             assertThat(machine.removed).as("step 8: its machine's parts").containsExactly(networkId);
         } finally {
+            times.print();
             while (!cleanUp.isEmpty()) cleanUp.pop().run();
             OwnNetworks.overrideForTest(null);
             local.restore();

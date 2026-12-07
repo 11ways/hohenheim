@@ -102,6 +102,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
 
     @Test
     void anOperatorMakesASharedFolderGivesItToTwoAppsAndTakesItDown() throws Exception {
+        StepTimes times = StepTimes.of("SharedFoldersJourneyTest");
         URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
         String tag = McpCalls.letters();
@@ -124,6 +125,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             String readerCode = McpCalls.code(InstanceModel.MODEL_ID, reader, operator);
             String name = "films-" + tag;
 
+            times.step("1");
             // 1. Refused in words before anything is written: a name that is all digits (it would read as an app's
             //    folder) and one that is no plain segment.
             assertRefused(admin.call("shared_folder_set", Map.of("server", serverCode, "name", "1234")),
@@ -132,6 +134,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 "step 1: a path", "is not only digits");
             assertThat(FakeHostVolumes.SEEN).as("step 1: nothing reached the server").isEmpty();
 
+            times.step("2");
             // 2. An operator makes the folder: it lives on the server's first area under shared/, with the lowest group
             //    of the shared window its server's ledger hands out, which another installation's folder on the same
             //    server already holds the first of, and is given it by the helper's volume-share arm.
@@ -164,6 +167,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             assertRefused(admin.call("shared_folder_set", Map.of("server", serverCode, "name", name.toUpperCase())),
                 "step 2: the same name again", "already has a shared folder called");
 
+            times.step("2b");
             // 2b. A folder whose making fails on its server after its number was claimed leaves nothing: no row, no
             //     directory, and its number back in the server's ledger (review of 2026-12-06: it leaked).
             String broken = "broken-" + tag;
@@ -179,6 +183,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 .as("step 2b: THE ASSERTION, no row, no directory, its number given back")
                 .containsExactly(true, false, false, true);
 
+            times.step("2c");
             // 2c. (SF2e) The settling enters the folder with its OWN number: where its server's ledger names another
             //     number for it, it is refused, and that refusal is the folder's, said on its page in words; once the
             //     ledger holds its number again, the next settling clears it.
@@ -195,6 +200,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             assertThat((Object) Models.get(SharedFolderModel.class).findById(folderId)
                     .get(SharedFolderModel.LEDGER_REFUSAL)).as("step 2c: cleared once it holds its number").isNull();
 
+            times.step("2d");
             // 2d. (SF2f) A ledger line on this installation's storage that no row of it ever held (a folder made by
             //     hand, another installation's) is never given back by the settling.
             String areaRoot = StorageAreas.first(serverRow).root();
@@ -208,6 +214,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 .containsExactly(true, true, group);
             FakeHostVolumes.SHARED_GROUPS.get(serverName).remove(byHand);
 
+            times.step("2e");
             // 2e. (SF2f) A folder removed while its storage area is not mounted: its number is recorded with the
             //     removal, and no settling gives it back while the area is not mounted; mounted again, the next one
             //     does, and forgets the record.
@@ -234,6 +241,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                     releaseRecorded(fleetingPath)))
                 .as("step 2e: THE ASSERTION, mounted again, given back and forgotten").containsExactly(false, false);
 
+            times.step("2f");
             // 2f. (SF2g, SF2h) A folder whose directory its server refuses to remove after its row went: the removal
             //     stays named on the server, in its read, in words naming the kind of failure (never the server's own
             //     text), until a settling removes it, which then gives its number back.
@@ -303,6 +311,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 .as("step 2f: THE ASSERTION, removed by the settling, its number given back, nothing named")
                 .containsExactly(true, false, false);
 
+            times.step("2g");
             // 2g. (SF2h) A folder left that way whose path a folder of the same name made since uses again: no settling
             //     destroys that directory, which now holds the new folder and what the removed one left there; the
             //     note is kept and says the path is in use again. Once the new folder is removed too, its directory
@@ -339,6 +348,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 .as("step 2g: THE ASSERTION, its directory gone with it, nothing named or recorded")
                 .containsExactly(true, false, false);
 
+            times.step("3");
             // 3. One app writes in it at /media/films, another only reads it at /films; a place that is no full path
             //    and a second use by the same app are refused.
             McpHttpSession.Answer given = admin.call("shared_folder_app_set", Map.of("app", mediaCode, "folder",
@@ -353,6 +363,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             assertRefused(admin.call("shared_folder_app_set", Map.of("app", mediaCode, "folder", folderCode,
                 "container_path", "/again")), "step 3: the same app twice", "already uses shared folder " + name);
 
+            times.step("3a");
             // 3a. A read of the folder says what its page says: its server by code and name (never a raw id), where it
             //     lies, and each app using it by its code, where it is inside it and whether it writes.
             String folderRead = admin.call("read", Map.of("codes", List.of(folderCode))).text();
@@ -361,6 +372,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 .contains(mediaCode + " at /media/films").contains(readerCode + " at /films")
                 .doesNotContain("server_id").doesNotContain("area_id");
 
+            times.step("3b");
             // 3b. A privileged system container is refused a use that only reads, as its root could make the folder
             //     writable again; given it to read and write it is taken. A read-only use written before that rule
             //     mounts nothing on it (never writable instead), and its health names the folder with what to do;
@@ -437,6 +449,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             assertThat(Models.get(SharedFolderUseModel.class).findPair(labId, privilegedId))
                 .as("step 3b: at once, as it does not run").isNull();
 
+            times.step("3c");
             // 3c. The folders' list reads where each lives and how many apps use it in the same statements for one
             //     folder as for two on two servers: its page's cells read the folders' servers' areas and uses once.
             PanelResource<Row> foldersList = SharedFolderParts.admin();
@@ -463,6 +476,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                     Models.get(HostModel.class).findById(incusId))).words()));
             assertThat(labCells).as("step 3c: and that no app uses it now").contains(0L);
 
+            times.step("3d");
             // 3d. A folder whose server has no storage area (a server kept without one, as Merlina's install of
             //     2026-12-03 did): its list cell, its read and its page say so in one line of the same words, its page
             //     answers, and its room is said unmeasured rather than "it may fill" nothing. The first area is planted
@@ -487,6 +501,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             replanted.set(StorageAreaModel.VOLUME_ROOT, true);
             Models.get(StorageAreaModel.class).save(replanted);
 
+            times.step("4");
             // 4. The mount map: each app's workload carries the folder at its own place; only the two may mount it,
             //    the reader read only, and only the writer runs in its group.
             assertThat(InstanceVolumes.workloadMounts(media)).as("step 4: the writer's mounts")
@@ -502,6 +517,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             assertThat(SharedFolders.writerGroupsOf(media)).as("step 4: the writer's group").containsExactly(group);
             assertThat(SharedFolders.writerGroupsOf(reader)).as("step 4: the reader runs in none").isEmpty();
 
+            times.step("5");
             // 5. The Docker funnel holds the same rows: the writer's create body with its group passes; the reader's
             //    passes read only, and is refused writable or with the group; a stranger's bind is refused.
             ContainerHardening.applyTo(body(media, hostPath, "/media/films", false, List.of(String.valueOf(group))),
@@ -520,6 +536,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                     DockerContainerKind.HARDENING)).as("step 5: a stranger's bind")
                 .hasMessageContaining("nor a shared folder");
 
+            times.step("5b");
             // 5b. The Incus definitions hold the same rows: an unprivileged system container of the writer passes the
             //     folder's group straight through its id map; a converge rewrites the lines it wrote itself from the
             //     uses and keeps every line of an operator's, one inside the shared window too; the reader's disk is
@@ -561,6 +578,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             assertThat(configOf(incus, machine)).as("step 5b: a virtual machine maps nothing")
                 .doesNotContainKey("raw.idmap");
 
+            times.step("6");
             // 6. The folder is bound to its server: moving either app is refused in words naming it.
             Microcopy bound = InstanceMigrations.machineBoundRefusal(Objects.requireNonNull(
                 Models.get(InstanceModel.class).findById(media)));
@@ -568,6 +586,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             assertThat(bound.key()).as("step 6: by the shared folders' own words")
                 .isEqualTo("migrate_shared_folder_use");
 
+            times.step("7");
             // 7. Board screen 1: the server's overview lists the folder with where it lives and its two apps, and
             //    Make a shared folder beside them.
             page.setViewportSize(1500, 900);
@@ -583,6 +602,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             page.locator("[data-hh-server-shared-folders]").screenshot(new com.microsoft.playwright.Locator
                 .ScreenshotOptions().setPath(SHOTS.resolve("1-server.png")));
 
+            times.step("8");
             // 8. Board screen 2: the make form under the server.
             navigateToApp(CmsRoutes.createUnder(HohenheimSlugs.ADMIN, HohenheimSlugs.SHARED_FOLDERS, serverId)
                 .toUrl());
@@ -591,6 +611,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 .contains("Make a shared folder").contains("Where it lives").contains("Size limit");
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("2-make-form.png")).setFullPage(true));
 
+            times.step("9");
             // 9. Board screen 3: the folder's page, "Shared folder on <server>", its apps with where it is inside each,
             //    whether each may write and each one's Take away, and the group its writers share.
             navigateToApp(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.SHARED_FOLDERS, folderId,
@@ -604,6 +625,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("3-folder-page.png"))
                 .setFullPage(true));
 
+            times.step("10");
             // 10. Board screen 4: the writer's Folders tab lists its own folders, then its shared folders.
             navigateToApp(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.INSTANCES, media,
                 HohenheimSlugs.Tab.VOLUMES).toUrl());
@@ -613,6 +635,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("4-app-folders.png"))
                 .setFullPage(true));
 
+            times.step("11");
             // 11. The writer runs, its container made with the folder bound in. A change made now waits for its
             //     restart: its health says so with Restart, and the folder's page says when it arrives.
             ApplicationReleases.converge(media, Map.of());
@@ -639,6 +662,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             assertThat(page.locator("[data-hh-shared-folder-uses]").textContent()).as("step 11: the folder's page")
                 .contains("At its next restart").contains("Restart");
 
+            times.step("12");
             // 12. Taken away while it runs: the row stays, marked, mounting nothing, the page says it keeps it until
             //     its restart, and it cannot be changed meanwhile; the folder is still used by both.
             McpHttpSession.Answer leaving = admin.call("delete", Map.of("code", mediaUseCode));
@@ -661,6 +685,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             assertRefused(admin.call("delete", Map.of("code", folderCode)), "step 12: used",
                 "is still used by 2 apps");
 
+            times.step("13");
             // 13. Its restart makes the container anew without the folder, and the marked row goes with it.
             new InstanceService().restart(media);
             assertThat(apps.daemon().bindsOf(container)).as("step 13: the new container binds it no more")
@@ -670,6 +695,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             assertThat(adminGet("/admin/instances/" + media + "/page/overview").body())
                 .as("step 13: nothing waits any more").doesNotContain("waits for a restart");
 
+            times.step("14");
             // 14. Taken down: once the reader, which does not run, has it taken away at once, the folder goes, and
             //     its directory with it.
             for (Row use : Models.get(SharedFolderUseModel.class).findOf(folderId)) {
@@ -691,6 +717,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             assertThat(volumes.directoryOf(serverName, hostPath)).as("step 14: and its directory with it")
                 .doesNotExist();
         } finally {
+            times.print();
             while (!cleanUp.isEmpty()) cleanUp.pop().run();
             FakeHostVolumes.uninstall();
             local.restore();
