@@ -14,16 +14,21 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimViolations;
+import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.model.BackupStatus;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.DatabaseDumpModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.GitProviderModel;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.cms.BackupTargetParts;
 import be.elevenways.hohenheim.server.cms.DatabaseDumpParts;
 import be.elevenways.hohenheim.server.backup.BackupCipher;
 import be.elevenways.hohenheim.server.backup.HohenheimStorages;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
+import be.elevenways.hohenheim.server.database.DatabaseContainerKind;
+import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.DumpOverCap;
 import be.elevenways.hohenheim.server.database.DatabaseRestores;
 import be.elevenways.hohenheim.server.database.DatabaseService;
@@ -31,6 +36,7 @@ import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.database.RestoreFailure;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
+import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -72,6 +78,8 @@ import org.junit.jupiter.api.Test;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.RandomAccessFile;
 import java.net.InetAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -92,6 +100,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 import java.util.zip.DeflaterInputStream;
+import java.util.zip.GZIPOutputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -713,11 +722,96 @@ class DatabaseDumpTargetTest {
                     assertThat(refusal.words().args().get("dump")).as("step 5: naming the dump to recover from")
                         .isEqualTo(String.valueOf(preRestore));
                 });
+
+            // 6. A MongoDB whose engine runs at the old 512 MB default is refused a restore of a dump past 128 MiB
+            //    before its pre-restore dump, in words naming its limit, what the dump needs and where to set it
+            //    (Kumulus rehearsal, 2026-12-06: mongod OOM-killed part way); raised to what it needs, it restores.
+            Row small = DumpTargetFixture.databaseRow("smallmongo", DatabaseModel.ENGINE_MONGO);
+            int engine = engineContainer(small.get(DatabaseModel.ID), 512);
+            Path sizable = DatabaseBackups.stagingDirectory("upload-").resolve("upload.archive");
+            Files.copy(DumpTargetFixture.MONGO_ARCHIVES.resolve("one-database.archive"), sizable);
+            try (RandomAccessFile grown = new RandomAccessFile(sizable.toFile(), "rw")) {
+                grown.setLength(129L << 20);
+            }
+            List<String> loadedBeforeMemory = service.loaded();
+            assertThat(catchThrowable(() -> DatabaseRestores.restoreOutsideInPlace(service, small,
+                    new DatabaseRestores.OutsideDump.Staged(sizable), () -> { })))
+                .as("step 6: refused for its engine's memory").isInstanceOfSatisfying(DomainRefusal.class, refusal -> {
+                    assertThat(refusal.is(HohenheimRefusalReason.DATABASE_RESTORE_MEMORY_SHORT)).isTrue();
+                    assertThat(refusal.words().key()).isEqualTo("database_restore_memory_short_detail");
+                    assertThat(List.of(refusal.words().args().get("cap"), refusal.words().args().get("need"),
+                            refusal.words().args().get("size"), ((Microcopy) refusal.words().args().get("setting"))
+                                .key()))
+                        .as("step 6: THE ASSERTION, its limit, the need, the dump's size and the setting to raise")
+                        .containsExactly(512L << 20, 1536L << 20, 129L << 20, "database_memory_setting_own");
+                });
+            assertThat(DatabaseBackups.stored(small.get(DatabaseModel.ID))).as("step 6: no pre-restore dump").isEmpty();
+            assertThat(service.loaded()).as("step 6: nothing loaded").isEqualTo(loadedBeforeMemory);
+            setMemory(engine, 1536);
+            Path again = DatabaseBackups.stagingDirectory("upload-").resolve("upload.archive");
+            Files.copy(DumpTargetFixture.MONGO_ARCHIVES.resolve("one-database.archive"), again);
+            try (RandomAccessFile grown = new RandomAccessFile(again.toFile(), "rw")) {
+                grown.setLength(129L << 20);
+            }
+            DatabaseRestores.restoreOutsideInPlace(service, small, new DatabaseRestores.OutsideDump.Staged(again),
+                () -> { });
+            assertThat(service.loaded()).as("step 6: at 1536 MB it is loaded").last()
+                .isEqualTo("smallmongo: " + (129L << 20) + " bytes");
+
+            // 7. A load whose engine the kernel killed for memory (exit 137, the container OOMKilled) is named as
+            //    such, with the limit it was killed at and the setting to raise, never as a load that may be mixed.
+            DumpTargetFixture.databaseRow("starvedmongo", DatabaseModel.ENGINE_MONGO);
+            byte[] archive = Files.readAllBytes(DumpTargetFixture.MONGO_ARCHIVES.resolve("one-database.archive"));
+            Throwable starved = catchThrowable(() -> restoreUpload(service, "starvedmongo", archive));
+            Row starvedDatabase = Objects.requireNonNull(Models.get(DatabaseModel.class).findByName("starvedmongo"));
+            int beforeStarved = DatabaseBackups.newest(starvedDatabase.get(DatabaseModel.ID)).id();
+            assertThat(starved).as("step 7: refused as killed for memory").isInstanceOfSatisfying(DomainRefusal.class,
+                refusal -> {
+                    assertThat(refusal.is(HohenheimRefusalReason.DATABASE_RESTORE_FAILED)).isTrue();
+                    assertThat(refusal.words().key()).as("step 7: THE ASSERTION, named as out of memory")
+                        .isEqualTo("database_restore_out_of_memory_detail");
+                    assertThat(List.of(refusal.words().args().get("cap"), refusal.words().args().get("dump")))
+                        .as("step 7: the limit it was killed at and the pre-restore dump to go back to")
+                        .containsExactly(DumpTargetFixture.Scripted.STARVED_CAP_BYTES, String.valueOf(beforeStarved));
+                    assertThat(refusal.getMessage()).contains("for want of memory").contains("OOMKilled");
+                });
+
+            // 8. The cap on an outside dump counts what a .gz unpacks to (Kumulus rehearsal: a 231 MB .gz refused as
+            //    "grew past the 2 GB"): the refusal says so, naming the file's own size and the unpacked limit.
+            Integer previousCap = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.MAX_DUMP_MB);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.MAX_DUMP_MB, 1);
+            try {
+                Path packed = DatabaseBackups.stagingDirectory("upload-").resolve("upload.sql.gz");
+                try (OutputStream gzip = new GZIPOutputStream(Files.newOutputStream(packed))) {
+                    byte[] line = "INSERT INTO things VALUES (1);\n".getBytes(StandardCharsets.UTF_8);
+                    for (int at = 0; at < (2 << 20) / line.length; at++) gzip.write(line);
+                }
+                long packedBytes = Files.size(packed);
+                assertThat(catchThrowable(() -> DatabaseRestores.restoreOutsideInPlace(service, lockshop,
+                        new DatabaseRestores.OutsideDump.Staged(packed), () -> { })))
+                    .as("step 8: refused for its unpacked size").isInstanceOfSatisfying(DomainRefusal.class,
+                        refusal -> {
+                            Microcopy reason = (Microcopy) refusal.words().args().get("reason");
+                            assertThat(reason.key()).as("step 8: THE ASSERTION, in the unpacked size's words")
+                                .isEqualTo("dump_unpacked_over_cap");
+                            assertThat(List.of(reason.args().get("packed"), reason.args().get("cap")))
+                                .as("step 8: the .gz file's own size and the unpacked limit")
+                                .containsExactly(packedBytes, 1L << 20);
+                        });
+            } finally {
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.MAX_DUMP_MB, previousCap);
+            }
         } finally {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.BACKUP_RETENTION, previousRetention);
             Models.get(DatabaseDumpModel.class).find().delete();
+            for (Row engineRow : Models.get(InstanceModel.class).find()
+                    .where(InstanceModel.NAME.eq("smallmongo-engine")).all()) {
+                OwnedInstances.inScopeUnchecked(DatabaseInstances.SOURCE, DatabaseModel.MODEL_ID,
+                    engineRow.get(InstanceModel.GENERATED_FOR_ID),
+                    () -> HardDeletes.row(Models.get(InstanceModel.class), engineRow));
+            }
             HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.in(List.of("lockshop", "talkingshop",
-                "halfwaypg", "halfwaymy", "ephemeralredis", "mongoshop")));
+                "halfwaypg", "halfwaymy", "ephemeralredis", "mongoshop", "smallmongo", "starvedmongo")));
         }
     }
 
@@ -932,6 +1026,35 @@ class DatabaseDumpTargetTest {
     private static void setEngine(int dumpId, String engine) {
         Models.get(DatabaseDumpModel.class).find().where(DatabaseDumpModel.ID.eq(dumpId))
             .assign(DatabaseDumpModel.ENGINE, engine).updateAll();
+    }
+
+    /** @return the id of the engine container a database owns, running with this memory limit (MB) */
+    private static int engineContainer(int databaseId, int memoryMb) {
+        int[] made = new int[1];
+        OwnedInstances.inScopeUnchecked(DatabaseInstances.SOURCE, DatabaseModel.MODEL_ID, databaseId, () -> {
+            Row row = Models.get(InstanceModel.class).createEmptyRow();
+            row.set(InstanceModel.NAME, "smallmongo-engine");
+            row.set(InstanceModel.KIND, DatabaseContainerKind.ID.toString());
+            row.set(InstanceModel.HOST_ID, HostModel.localHostId());
+            row.set(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING);
+            row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("engine", "mongo", "ephemeral", false,
+                InstanceKindFields.MEMORY_LIMIT_MB, memoryMb)));
+            Models.get(InstanceModel.class).save(row);
+            made[0] = row.get(InstanceModel.ID);
+        });
+        return made[0];
+    }
+
+    /** Sets the memory limit (MB) the engine container runs with, as its database's change writes it. */
+    private static void setMemory(int instanceId, int memoryMb) {
+        Row engine = Objects.requireNonNull(Models.get(InstanceModel.class).findById(instanceId));
+        Map<String, Object> settings = new LinkedHashMap<>(InstanceModel.settingsOf(engine));
+        settings.put(InstanceKindFields.MEMORY_LIMIT_MB, memoryMb);
+        OwnedInstances.inScopeUnchecked(DatabaseInstances.SOURCE, DatabaseModel.MODEL_ID,
+            engine.get(InstanceModel.GENERATED_FOR_ID), () -> {
+                engine.set(InstanceModel.SETTINGS, settings);
+                Models.get(InstanceModel.class).save(engine);
+            });
     }
 
     /**

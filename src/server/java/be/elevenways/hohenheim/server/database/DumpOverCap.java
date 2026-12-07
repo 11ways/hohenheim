@@ -55,6 +55,19 @@ public final class DumpOverCap extends IOException {
     }
 
     /**
+     * A gzip dump refused while it unpacked, as the cap bounds the dump a restore loads, never the file it came in.
+     *
+     * @param packedBytes the gzip file's own size
+     * @param capBytes    the cap its unpacked dump grew past
+     */
+    static @NonNull DumpOverCap unpackedPast(@NonNull String handle, long packedBytes, long capBytes) {
+        return new DumpOverCap("Dump of '" + handle + "' unpacks past the configured cap (setting"
+            + " database.max_dump_mb), which counts the unpacked dump; the unpacked part was deleted",
+            HohenheimMicrocopy.ALERT.of("dump_unpacked_over_cap").withArg("packed", packedBytes)
+                .withArg("cap", capBytes), null);
+    }
+
+    /**
      * A dump refused before it started because its staging disk has too little room for it: the disk would fill, and a
      * full disk takes the engines on it down with the dump.
      *

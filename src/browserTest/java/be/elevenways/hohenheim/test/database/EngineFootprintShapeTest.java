@@ -89,7 +89,7 @@ class EngineFootprintShapeTest {
         //    still books the largest number declared in either shape -- over-booking costs
         //    budget, under-booking hands a workload a ceiling below its own startup peak.
         assertThat(kind.defaultFootprintMb(settings("mongo", false)))
-            .as("step 3: a folder-backed mongo defaults to the persistent footprint")
+            .as("step 3: a folder-backed mongo naming no limit (one stored before 2026-12-07) still books 512")
             .isEqualTo(512);
         assertThat(kind.defaultFootprintMb(settings("mongo", true)))
             .as("step 3: the ephemeral flag books the tmpfs shape").isEqualTo(1280);

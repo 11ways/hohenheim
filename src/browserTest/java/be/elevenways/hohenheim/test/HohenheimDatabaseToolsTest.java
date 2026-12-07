@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test;
 
+import be.elevenways.hohenheim.model.BackupStatus;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.DatabaseDumpModel;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
@@ -11,6 +12,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.ProjectModel;
+import be.elevenways.hohenheim.server.cms.AppKindWrites;
 import be.elevenways.hohenheim.server.cms.DatabaseRecordWrites;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
@@ -23,10 +25,13 @@ import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.testsupport.time.Poll;
+import be.elevenways.zenit.ai.server.mcp.host.McpCoverage;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
+import be.elevenways.zenit.ai.server.mcp.host.McpHostTool;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.common.edit.FormEntry;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -34,20 +39,29 @@ import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.storage.LocalFolderStorageKind;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -56,10 +70,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * The database tier and backup tools through the real MCP endpoint, as an administrator's key: an engine and a
  * database created and changed, an engine made one project's own and a database made for that project (on the host of
- * the engine it lands on), a password that goes in and never comes out, a database attached to an app (the link titled
- * by both) and detached, one attached as it is made, a database on a server that failed to start failed with the
- * server's reason and both deleted, a backup target created, changed, tested and deleted, and a backup restore routed
- * by in_place.
+ * the engine it lands on), a MongoDB and its server made naming the memory a restore needs, a password that goes in
+ * and never comes out, a database attached to an app (the link titled by both) and detached, one attached as it is
+ * made, a database on a server that failed to start failed with the server's reason and both deleted, a backup target
+ * created, changed, tested, held by the dumps of a deleted database until they are deleted, and deleted, and a backup
+ * restore routed by in_place; and a row per create argument the database tool documents, each stored by the create.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -278,6 +293,30 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
                 .contains("Database server '" + PREFIX + "far-shared-" + tag + "' runs on " + PREFIX + "far-host-" + tag);
             assertThat(Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.contains("ownnear" + tag))
                 .count()).as("step 2e: nothing was made").isZero();
+
+            // 2f. A MongoDB made now names its own memory limit, the 1536 MB a restore of a sizable dump was measured
+            //     to need, where its create gives none: a dedicated database and a server alike. An ephemeral one
+            //     names none and keeps its tmpfs footprint; a limit given is kept (CreateArgument.MEMORY_LIMIT).
+            McpHttpSession.Answer mongo = admin.call("database_set", Map.of("name", PREFIX + "mongo" + tag,
+                "engine", DatabaseModel.ENGINE_MONGO, "placement", DatabaseModel.PLACEMENT_DEDICATED));
+            assertThat(mongo.error()).as("step 2f: " + mongo.text()).isFalse();
+            int mongoId = keyOf(DatabaseModel.MODEL_ID, codeIn(mongo.text(), "DB"), cleanUp);
+            assertThat((Integer) row(DatabaseModel.MODEL_ID, mongoId).get(DatabaseModel.MEMORY_LIMIT_MB))
+                .as("step 2f: THE ASSERTION, a new MongoDB stores 1536").isEqualTo(1536);
+            McpHttpSession.Answer mongoServer = admin.call("database_server_set", Map.of("name",
+                PREFIX + "mongo-server-" + tag, "engine", DatabaseModel.ENGINE_MONGO));
+            assertThat(mongoServer.error()).as("step 2f: " + mongoServer.text()).isFalse();
+            int mongoServerId = keyOf(DatabaseEngineModel.MODEL_ID, codeIn(mongoServer.text(), "DE"), cleanUp);
+            assertThat((Integer) row(DatabaseEngineModel.MODEL_ID, mongoServerId)
+                .get(DatabaseEngineModel.MEMORY_LIMIT_MB)).as("step 2f: and so does a new MongoDB server")
+                .isEqualTo(1536);
+            McpHttpSession.Answer fleeting = admin.call("database_set", Map.of("name", PREFIX + "fleeting" + tag,
+                "engine", DatabaseModel.ENGINE_MONGO, "placement", DatabaseModel.PLACEMENT_DEDICATED,
+                "ephemeral", true));
+            assertThat(fleeting.error()).as("step 2f: " + fleeting.text()).isFalse();
+            int fleetingId = keyOf(DatabaseModel.MODEL_ID, codeIn(fleeting.text(), "DB"), cleanUp);
+            assertThat((Integer) row(DatabaseModel.MODEL_ID, fleetingId).get(DatabaseModel.MEMORY_LIMIT_MB))
+                .as("step 2f: an ephemeral one names none").isNull();
 
             // 3. Its ceiling changes; a password and a generated one at once are refused by name, and a password
             //    change runs the Change password button's availability (a database that does not serve yet).
@@ -518,10 +557,230 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
             assertThat(admin.call("app_docker_container_set", untargeted).error()).as("step 6b: cleared again")
                 .isFalse();
 
+            // 6c. A database deleted for good leaves its dumps on the storage, kept as the way back to it (Kumulus
+            //     rehearsal: refused "In use by 2 databases", the users being 3 leftover dumps): the storage's delete
+            //     is refused naming them as what they are, and once those dumps are deleted by their codes it goes.
+            String goneKey = PREFIX + "gone-" + tag + ".sql.hdb";
+            Files.writeString(other.resolve(goneKey), "sealed");
+            int goneDump = FixtureRows.record(DatabaseDumpModel.class, cleanUp, row -> {
+                row.set(DatabaseDumpModel.DATABASE_ID, 987654);
+                row.set(DatabaseDumpModel.DATABASE_NAME, PREFIX + "gone-" + tag);
+                row.set(DatabaseDumpModel.ENGINE, DatabaseModel.ENGINE_MONGO);
+                row.set(DatabaseDumpModel.TARGET_ID, targetId);
+                row.set(DatabaseDumpModel.REMOTE_KEY, goneKey);
+                row.set(DatabaseDumpModel.STATUS, BackupStatus.COMPLETE.key());
+            });
+            McpHttpSession.Answer held = admin.call("delete", Map.of("code", targetCode));
+            assertThat(held.error()).as("step 6c: refused: " + held.text()).isTrue();
+            assertThat(held.text()).as("step 6c: THE ASSERTION, the dumps of a deleted database named as such")
+                .contains("1 stored dump of a deleted database").contains("Database backups")
+                .doesNotContain("In use by");
+            McpHttpSession.Answer dumpGone = admin.call("delete", Map.of("code",
+                McpCalls.code(DatabaseDumpModel.MODEL_ID, goneDump, TenantConduits.operator())));
+            assertThat(dumpGone.error()).as("step 6c: the dump deleted by its code: " + dumpGone.text()).isFalse();
+            assertThat(other.resolve(goneKey)).as("step 6c: its file with it").doesNotExist();
+
             // 7. The target is deleted by its code.
             McpHttpSession.Answer targetGone = admin.call("delete", Map.of("code", targetCode));
             assertThat(targetGone.error()).as("step 7: " + targetGone.text()).isFalse();
             assertThat(Models.get(BackupTargetModel.class).findById(targetId)).as("step 7: it is gone").isNull();
+        } finally {
+            while (!cleanUp.isEmpty()) cleanUp.pop().run();
+            local.restore();
+        }
+    }
+
+    /**
+     * Every argument database_set documents for a create, each given beside a name and a kind, and what the create
+     * stores for it: an argument answered "created" and dropped is a red row (Kumulus rehearsal, 2026-12-06:
+     * backup_target was dropped on create, so the next dump restore refused for want of a storage).
+     */
+    enum CreateArgument {
+        NAME(DatabaseModel.NAME.getInputName(), true, world -> Map.of(),
+            (world, made) -> assertThat((String) made.get(DatabaseModel.NAME)).startsWith(PREFIX + "row-")),
+        ENGINE(DatabaseModel.ENGINE.getInputName(), true, world -> Map.of(),
+            (world, made) -> assertThat((String) made.get(DatabaseModel.ENGINE))
+                .isEqualTo(DatabaseModel.ENGINE_POSTGRES)),
+        PLACEMENT(DatabaseModel.PLACEMENT.getInputName(), true, world -> Map.of(),
+            (world, made) -> assertThat((String) made.get(DatabaseModel.PLACEMENT))
+                .isEqualTo(DatabaseModel.PLACEMENT_DEDICATED)),
+        DATABASE_SERVER(DatabaseRecordWrites.ENGINE, false,
+            world -> Map.of(DatabaseRecordWrites.ENGINE, world.serverCode()),
+            (world, made) -> assertThat((Integer) made.get(DatabaseModel.ENGINE_ID)).isEqualTo(world.serverId)),
+        DB_NAME(DatabaseModel.DB_NAME.getInputName(), true, world -> Map.of("db_name", "row_given_db"),
+            (world, made) -> assertThat((String) made.get(DatabaseModel.DB_NAME)).isEqualTo("row_given_db")),
+        DB_USER(DatabaseModel.DB_USER.getInputName(), true, world -> Map.of("db_user", "row_given_user"),
+            (world, made) -> assertThat((String) made.get(DatabaseModel.DB_USER)).isEqualTo("row_given_user")),
+        PASSWORD(DatabaseModel.DB_PASSWORD.getInputName(), true,
+            world -> Map.of(DatabaseModel.DB_PASSWORD.getInputName(), "row-given-password-" + world.tag),
+            (world, made) -> assertThat((String) made.get(DatabaseModel.DB_PASSWORD))
+                .isEqualTo("row-given-password-" + world.tag)),
+        IMAGE(DatabaseModel.IMAGE.getInputName(), true, world -> Map.of("image", "postgres:16-alpine"),
+            (world, made) -> assertThat((String) made.get(DatabaseModel.IMAGE)).isEqualTo("postgres:16-alpine")),
+        EPHEMERAL(DatabaseModel.EPHEMERAL.getInputName(), true, world -> Map.of("ephemeral", true),
+            (world, made) -> assertThat((Boolean) made.get(DatabaseModel.EPHEMERAL)).isTrue()),
+        MEMORY_LIMIT(DatabaseModel.MEMORY_LIMIT_MB.getInputName(), true,
+            world -> Map.of(DatabaseModel.MEMORY_LIMIT_MB.getInputName(), 256),
+            (world, made) -> assertThat((Integer) made.get(DatabaseModel.MEMORY_LIMIT_MB)).isEqualTo(256)),
+        CPU_LIMIT(DatabaseModel.CPU_LIMIT.getInputName(), true,
+            world -> Map.of(DatabaseModel.CPU_LIMIT.getInputName(), 0.5),
+            (world, made) -> assertThat((Double) made.get(DatabaseModel.CPU_LIMIT)).isEqualTo(0.5)),
+        DUMPS_KEPT(DatabaseModel.DUMPS_KEPT.getInputName(), true, world -> Map.of("dumps_kept", 3),
+            (world, made) -> assertThat((Integer) made.get(DatabaseModel.DUMPS_KEPT)).isEqualTo(3)),
+        BACKUP_TARGET(AppKindWrites.BACKUP_TARGET, true,
+            world -> Map.of(AppKindWrites.BACKUP_TARGET, world.storageCode()),
+            (world, made) -> assertThat((Integer) made.get(DatabaseModel.BACKUP_TARGET_ID))
+                .isEqualTo(world.storageId)),
+        HOST(DatabaseRecordWrites.HOST, true, world -> Map.of(DatabaseRecordWrites.HOST, world.localCode()),
+            (world, made) -> assertThat((Integer) made.get(DatabaseModel.HOST_ID))
+                .isEqualTo(HostModel.localHostId())),
+        USED_BY(DatabaseRecordWrites.USED_BY.getName(), true,
+            world -> Map.of(DatabaseRecordWrites.USED_BY.getName(), world.appCode()),
+            (world, made) -> assertThat(Models.get(InstanceDatabaseModel.class).find()
+                .where(InstanceDatabaseModel.DATABASE_ID.eq((Integer) made.get(DatabaseModel.ID)))
+                .where(InstanceDatabaseModel.INSTANCE_ID.eq(world.appId)).count()).isEqualTo(1L)),
+        PROJECT(DatabaseRecordWrites.PROJECT.getName(), false,
+            world -> Map.of(DatabaseRecordWrites.PROJECT.getName(), world.projectCode()),
+            (world, made) -> assertThat((Integer) Objects.requireNonNull(Projects.projectOf(
+                    DatabaseModel.MODEL_ID, String.valueOf((Object) made.get(DatabaseModel.ID)))).get(ProjectModel.ID))
+                .isEqualTo(world.projectId));
+
+        final String argument;
+        final boolean dedicated;
+        final Function<RowWorld, Map<String, Object>> given;
+        final BiConsumer<RowWorld, Row> stored;
+
+        /** @param dedicated whether the create says placement dedicated beside it, as no server or project is named */
+        CreateArgument(String argument, boolean dedicated, Function<RowWorld, Map<String, Object>> given,
+                       BiConsumer<RowWorld, Row> stored) {
+            this.argument = argument;
+            this.dedicated = dedicated;
+            this.given = given;
+            this.stored = stored;
+        }
+    }
+
+    /** What a create row names beside its argument, each made the first time a row asks for it. */
+    static final class RowWorld {
+
+        final McpHttpSession admin;
+        final String tag;
+        final Deque<Runnable> cleanUp;
+        Integer serverId;
+        Integer storageId;
+        Integer appId;
+        Integer projectId;
+
+        RowWorld(McpHttpSession admin, String tag, Deque<Runnable> cleanUp) {
+            this.admin = admin;
+            this.tag = tag;
+            this.cleanUp = cleanUp;
+        }
+
+        String localCode() {
+            return McpCalls.code(HostModel.MODEL_ID, HostModel.localHostId(), TenantConduits.operator());
+        }
+
+        /** @return a shared PostgreSQL server for everyone, by its code */
+        String serverCode() {
+            McpHttpSession.Answer made = this.admin.call("database_server_set", Map.of("name",
+                PREFIX + "row-server-" + this.tag, "engine", DatabaseModel.ENGINE_POSTGRES));
+            assertThat(made.error()).as("a server: " + made.text()).isFalse();
+            String code = codeIn(made.text(), "DE");
+            this.serverId = keyOf(DatabaseEngineModel.MODEL_ID, code, this.cleanUp);
+            return code;
+        }
+
+        /** @return a storage on a folder of this machine, by its code */
+        String storageCode() {
+            try {
+                Path folder = Files.createTempDirectory("hh-db-row");
+                this.cleanUp.push(() -> folder.toFile().delete());
+                McpHttpSession.Answer made = this.admin.call("backup_target_set", Map.of("name",
+                    PREFIX + "row-storage-" + this.tag, "kind", "storage_local_folder", "settings",
+                    Map.of("folder", folder.toString())));
+                assertThat(made.error()).as("a storage: " + made.text()).isFalse();
+                String code = codeIn(made.text(), "BT");
+                this.storageId = keyOf(BackupTargetModel.MODEL_ID, code, this.cleanUp);
+                return code;
+            } catch (IOException failed) {
+                throw new UncheckedIOException(failed);
+            }
+        }
+
+        /** @return an app on this machine, by its code */
+        String appCode() {
+            this.appId = FixtureRows.record(InstanceModel.class, this.cleanUp, row -> {
+                row.set(InstanceModel.NAME, PREFIX + "row-app-" + this.tag);
+                row.set(InstanceModel.KIND, "hohenheim:docker_container");
+                row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "alpine", "tag", "latest")));
+                row.set(InstanceModel.STATUS, InstanceModel.STATUS_STOPPED);
+                row.set(InstanceModel.HOST_ID, HostModel.localHostId());
+            });
+            return McpCalls.code(InstanceModel.MODEL_ID, this.appId, TenantConduits.operator());
+        }
+
+        /** @return a project with a PostgreSQL server of its own, by its code */
+        String projectCode() {
+            this.projectId = ApiSupport.project(PREFIX + "row-project-" + this.tag);
+            String code = McpCalls.code(ProjectModel.MODEL_ID, this.projectId, TenantConduits.operator());
+            McpHttpSession.Answer server = this.admin.call("database_server_set", Map.of("name",
+                PREFIX + "row-own-server-" + this.tag, "engine", DatabaseModel.ENGINE_POSTGRES, "for_everyone", false,
+                "only_for", code));
+            assertThat(server.error()).as("the project's server: " + server.text()).isFalse();
+            keyOf(DatabaseEngineModel.MODEL_ID, codeIn(server.text(), "DE"), this.cleanUp);
+            return code;
+        }
+    }
+
+    /** The rows above are exactly the arguments database_set documents for a create: one added without a row is red. */
+    @Test
+    void everyCreateArgumentDatabaseSetDocumentsHasItsRow() {
+        Set<String> documented = new TreeSet<>();
+        for (FormEntry entry : DatabaseRecordWrites.DATABASES.create().input().form().entries()) {
+            documented.add(entry.name());
+        }
+        McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
+        McpHostTool tool = McpCoverage.offered(server, TenantConduits.operator()).stream()
+            .filter(offered -> offered.name().equals("database_set")).findFirst().orElseThrow();
+        Map<?, ?> properties = (Map<?, ?>) tool.inputSchema(TenantConduits.operator()).get("properties");
+        assertThat(properties.keySet().stream().map(String::valueOf).toList())
+            .as("step 1: the tool documents every argument its create takes").containsAll(documented);
+        assertThat(Arrays.stream(CreateArgument.values()).map(row -> row.argument).toList())
+            .as("step 2: THE ASSERTION, a row for each of them, and for nothing else")
+            .containsExactlyInAnyOrderElementsOf(documented);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(CreateArgument.class)
+    void aDatabaseCreateStoresEveryArgumentItDocuments(CreateArgument argument) throws Exception {
+        URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
+        McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
+        Deque<Runnable> cleanUp = new ArrayDeque<>();
+        HostFixtures.LocalHostState local = HostFixtures.captureLocal();
+        try (FakeApps apps = FakeApps.install((SqlDatasource) Models.get(InstanceModel.class)
+                .getResolvedDatasource())) {
+            HostFixtures.makeLocalPlaceable(16L * 1024);
+            HostFixtures.giveLocalVolumeQuota();
+            FakeHostVolumes.install();
+            cleanUp.push(FakeHostVolumes::uninstall);
+            RowWorld world = new RowWorld(McpCalls.presetSession(server, endpoint,
+                TenantConduits.operatorUser().get(UserModel.ID), "Test Admin"), McpCalls.letters(), cleanUp);
+            Map<String, Object> call = new HashMap<>(Map.of("name",
+                // A project's label is at most 32 characters: the row's number and at most 8 letters of its tag.
+                PREFIX + "row-" + argument.ordinal() + "-" + world.tag.substring(0, Math.min(8, world.tag.length())),
+                "engine", DatabaseModel.ENGINE_POSTGRES));
+            if (argument.dedicated) {
+                call.put("placement", DatabaseModel.PLACEMENT_DEDICATED);
+            }
+            call.putAll(argument.given.apply(world));
+            McpHttpSession.Answer created = world.admin.call("database_set", call);
+            assertThat(created.error()).as(argument.argument + ": " + created.text()).isFalse();
+            int id = keyOf(DatabaseModel.MODEL_ID, codeIn(created.text(), "DB"), cleanUp);
+            // An attachment made with it goes before it.
+            cleanUp.push(() -> HardDeletes.where(Models.get(InstanceDatabaseModel.class),
+                InstanceDatabaseModel.DATABASE_ID.eq(id)));
+            argument.stored.accept(world, row(DatabaseModel.MODEL_ID, id));
         } finally {
             while (!cleanUp.isEmpty()) cleanUp.pop().run();
             local.restore();

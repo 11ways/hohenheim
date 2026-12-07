@@ -56,13 +56,18 @@ public final class DatabaseWrites {
     }
 
     /**
-     * The service persists the record itself (status provisioning) and provisions the container in the background;
-     * it REFUSES a name that is already taken ({@code database_name_taken}) rather than converging onto it. A database
+     * The service persists the record itself (status provisioning), its own storage and number of dumps kept with it,
+     * and provisions the container in the background; it REFUSES a name that is already taken
+     * ({@code database_name_taken}) rather than converging onto it. A database
      * name or user left out is derived from its name as the allocation funnel derives a tenant's
      * ({@link TenantDatabases#logicalNameFor}, {@link TenantDatabases#userNameFor}), an operator's name being its own.
      *
      * AIDEV-NOTE: the returned id is the row the service inserted, never the answer to a re-query by name: that is
      * how a colliding create once reported success while it had overwritten someone else's database.
+     *
+     * AIDEV-NOTE: until 2026-12-07 the create stored neither backup_target nor dumps_kept and answered "created": the
+     * Kumulus rehearsal's next restore refused for want of a storage. Both go through {@link #ownDumpSettings}, the
+     * change's own writer, on the record's one insert.
      *
      * @return the new record's id
      * @throws Violations a refused name, engine or database name, {@code database_server_for_project} for a server
@@ -84,7 +89,8 @@ public final class DatabaseWrites {
             user = TenantDatabases.userNameFor(label);
         }
         // The form's entry goes by the field's input name (an HTTP caller's stored name is renamed to it before).
-        String password = trimmed(new OperationInput.Values(values).get(DatabaseModel.DB_PASSWORD));
+        OperationInput.Values given = new OperationInput.Values(values);
+        String password = trimmed(given.get(DatabaseModel.DB_PASSWORD));
         if (password.isEmpty()) {
             password = Secrets.generatePassword();
         }
@@ -107,7 +113,8 @@ public final class DatabaseWrites {
         // The FK is canonical; the service API still speaks the (unique) server name: none is this machine.
         String server = HostModel.nameOf(host);
         Row created = new DatabaseService().createAsync(name, engine, image.isEmpty() ? null : image, user, password,
-            database, ephemeral, server, limits, placement.isEmpty() ? null : placement, engineId);
+            database, ephemeral, server, limits, placement.isEmpty() ? null : placement, engineId,
+            row -> ownDumpSettings(row, given));
         return created.get(DatabaseModel.ID);
     }
 
@@ -124,14 +131,26 @@ public final class DatabaseWrites {
     public static void change(@NonNull Row existing, @NonNull Map<String, Object> values,
                               OperationInput.@NonNull Values merged) {
         resize(existing, values, merged);
-        Integer target = RawValues.parsedInt(merged.get(DatabaseModel.BACKUP_TARGET_ID));
-        Integer kept = RawValues.parsedInt(merged.get(DatabaseModel.DUMPS_KEPT));
-        if (!Objects.equals(target, existing.get(DatabaseModel.BACKUP_TARGET_ID))
-                || !Objects.equals(kept, existing.get(DatabaseModel.DUMPS_KEPT))) {
-            existing.set(DatabaseModel.BACKUP_TARGET_ID, target);
-            existing.set(DatabaseModel.DUMPS_KEPT, kept);
+        if (ownDumpSettings(existing, merged)) {
             Models.get(DatabaseModel.class).save(existing);
         }
+    }
+
+    /**
+     * Sets the record's own storage and number of dumps kept as {@code values} hold them, a null being the server's.
+     *
+     * @return whether either differs from what the record held
+     */
+    private static boolean ownDumpSettings(@NonNull Row record, OperationInput.@NonNull Values values) {
+        Integer target = RawValues.parsedInt(values.get(DatabaseModel.BACKUP_TARGET_ID));
+        Integer kept = RawValues.parsedInt(values.get(DatabaseModel.DUMPS_KEPT));
+        if (Objects.equals(target, record.get(DatabaseModel.BACKUP_TARGET_ID))
+                && Objects.equals(kept, record.get(DatabaseModel.DUMPS_KEPT))) {
+            return false;
+        }
+        record.set(DatabaseModel.BACKUP_TARGET_ID, target);
+        record.set(DatabaseModel.DUMPS_KEPT, kept);
+        return true;
     }
 
     /**
@@ -277,9 +296,10 @@ public final class DatabaseWrites {
             rootPassword = Secrets.generatePassword();
         }
         String image = trimmed(values.get(DatabaseEngineModel.IMAGE.getName()));
-        ResourceLimits limits = ResourceLimits.of(
+        // A new server stores its engine's created memory limit when none is given (Engine#createdLimits).
+        ResourceLimits limits = engine.createdLimits(ResourceLimits.of(
             values.get(DatabaseEngineModel.MEMORY_LIMIT_MB.getName()) instanceof Integer mb ? mb : null,
-            values.get(DatabaseEngineModel.CPU_LIMIT.getName()) instanceof Double cpus ? cpus : null);
+            values.get(DatabaseEngineModel.CPU_LIMIT.getName()) instanceof Double cpus ? cpus : null), false);
 
         Model model = Models.get(DatabaseEngineModel.class);
         Row row = model.createEmptyRow();

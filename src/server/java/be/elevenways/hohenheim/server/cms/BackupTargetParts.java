@@ -502,15 +502,23 @@ public final class BackupTargetParts {
         return kinds;
     }
 
-    /** @return each storage's refusal of a delete while anything uses it, in the storages' order */
+    /**
+     * @return each storage's refusal of a delete while anything uses it, in the storages' order: what uses it is given
+     *         another storage, the kept dumps of deleted databases are deleted (StorageUsage)
+     */
     private static @NonNull List<@Nullable Microcopy> inUse(@NonNull List<? extends Row> storages) {
         Map<Integer, StorageUsage.Counts> usage = StorageUsage.of(List.copyOf(storages));
         List<Microcopy> reasons = new ArrayList<>(storages.size());
         for (Row storage : storages) {
             StorageUsage.Counts counts = usage.getOrDefault(storage.get(BackupTargetModel.ID),
                 StorageUsage.Counts.NONE);
-            reasons.add(counts.inUse() ? HohenheimMicrocopy.BACKUP_TARGET.of("in_use")
-                .withArg("used", Objects.requireNonNull(counts.words(), "a used storage names its users")) : null);
+            Microcopy users = counts.usersWords();
+            Microcopy kept = counts.deletedDumpsWords();
+            reasons.add(kept == null
+                ? users == null ? null : HohenheimMicrocopy.BACKUP_TARGET.of("in_use").withArg("used", users)
+                : users == null ? HohenheimMicrocopy.BACKUP_TARGET.of("in_use_deleted_dumps").withArg("dumps", kept)
+                : HohenheimMicrocopy.BACKUP_TARGET.of("in_use_and_deleted_dumps").withArg("used", users)
+                    .withArg("dumps", kept));
         }
         return reasons;
     }

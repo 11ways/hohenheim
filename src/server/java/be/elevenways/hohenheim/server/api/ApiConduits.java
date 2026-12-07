@@ -155,7 +155,7 @@ public final class ApiConduits {
                      DATABASE_STAGING_UNSAFE, DATABASE_RESTORE_FAILED, BACKUP_SOURCE_GONE,
                      BACKUP_RESTORE_TEMPLATE_REQUIRED, BACKUP_RESTORE_HOST_REFUSED, BACKUP_RESTORE_IN_PLACE_UNSUPPORTED,
                      BACKUP_VOLUMES_CHANGED, BACKUP_RESTORE_REFUSED, SITE_FILES_NOT_PERMITTED, HOST_PROGRAM_MISSING,
-                     DEVICE_REFUSED, SERVER_RESTART_REFUSED, SCREEN_REFUSED ->
+                     DEVICE_REFUSED, SERVER_RESTART_REFUSED, SCREEN_REFUSED, DATABASE_RESTORE_MEMORY_SHORT ->
                     refusal(conduit, Violations.ofForm(refusal.shown()));
                 // No pre-existing wire: core's edge answers its own status and names the certificate it is about; a
                 // move between servers runs on its app's server and answers its refusal in its run.

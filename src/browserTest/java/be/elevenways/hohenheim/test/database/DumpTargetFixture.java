@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.server.database.DatabaseContentLock;
 import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.hohenheim.server.database.DumpForm;
 import be.elevenways.hohenheim.server.database.DumpSource;
+import be.elevenways.hohenheim.server.database.EngineOutOfMemory;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.test.HardDeletes;
@@ -22,6 +23,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -30,6 +32,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -153,7 +156,8 @@ public final class DumpTargetFixture implements AutoCloseable {
     /**
      * The scripted engine: dumps and loads refuse to run outside the database's content lock, a load records what it
      * loaded and what its staging held while it loaded, and the name prefixes {@code halfway} and {@code stuck} fail a
-     * load, {@code unprovisionable} a provision (after its record exists) and {@code stuck} a destroy.
+     * load, {@code starved} a load whose engine is killed for memory, {@code unprovisionable} a provision (after its
+     * record exists) and {@code stuck} a destroy.
      */
     public static final class Scripted extends DatabaseService {
 
@@ -249,6 +253,23 @@ public final class DumpTargetFixture implements AutoCloseable {
             if (name.startsWith("halfway") || name.startsWith("stuck")) {
                 throw new IOException("psql exited 3: ERROR: relation \"things\" already exists");
             }
+            if (name.startsWith("starved")) {
+                // What the daemon says of a container the kernel killed for memory: exit 137 and OOMKilled.
+                throw Objects.requireNonNull(EngineOutOfMemory.of(name, 137, Map.of("State",
+                    Map.of("OOMKilled", true), "HostConfig", Map.of("Memory", STARVED_CAP_BYTES))));
+            }
+            if (source.size() > LOADED_TEXT_MAX_BYTES) {
+                // A dump sized for a memory judgement: read whole, recorded by its size.
+                long read;
+                try (InputStream in = source.open()) {
+                    read = in.transferTo(OutputStream.nullOutputStream());
+                }
+                if (read != source.size()) {
+                    throw new IOException("the load was told " + source.size() + " bytes and read " + read);
+                }
+                this.loaded.add(name + ": " + read + " bytes");
+                return "";
+            }
             String content;
             try (InputStream in = source.open()) {
                 content = new String(in.readAllBytes(), StandardCharsets.UTF_8);
@@ -260,6 +281,9 @@ public final class DumpTargetFixture implements AutoCloseable {
             return name.startsWith("talking") ? CLIENT_SAID : "";
         }
 
+        /** The largest load recorded by its text; a larger one, a dump sized for a memory judgement, by its size. */
+        private static final long LOADED_TEXT_MAX_BYTES = 64L << 20;
+
         private static String permissions(Path file) {
             try {
                 return PosixFilePermissions.toString(Files.getPosixFilePermissions(file));
@@ -270,6 +294,9 @@ public final class DumpTargetFixture implements AutoCloseable {
 
         /** What the scripted client of a database named "talking..." ends its load with. */
         public static final String CLIENT_SAID = "3 document(s) restored successfully. 1 document(s) failed to restore.";
+
+        /** The memory limit the scripted engine of a database named "starved..." was killed at. */
+        public static final long STARVED_CAP_BYTES = 512L << 20;
 
         @Override
         public ManagedDatabase.Connection provisionInserted(@NonNull Row created) throws IOException {

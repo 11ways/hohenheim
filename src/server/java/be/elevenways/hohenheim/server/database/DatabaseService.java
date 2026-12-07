@@ -75,6 +75,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
@@ -794,8 +795,28 @@ public class DatabaseService extends DatasourceScoped {
                            String user, String password, String database, boolean ephemeral,
                            String serverName, ResourceLimits limits, @Nullable String placement,
                            @Nullable Integer engineId) {
-        Row created = insertRecord(name, engine, image, user, password, database, ephemeral,
-            serverName, limits, DatabaseModel.STATUS_PROVISIONING, placement, engineId);
+        return createAsync(name, engine, image, user, password, database, ephemeral, serverName, limits, placement,
+            engineId, row -> { });
+    }
+
+    /**
+     * {@link #createAsync(String, ManagedDatabase.Engine, String, String, String, String, boolean, String,
+     * ResourceLimits, String, Integer)} with the record's own settings a create stores beside the engine's.
+     *
+     * @param own sets the record's own columns (its storage, its number of dumps kept) before its one save, so its
+     *            hooks judge them with the rest
+     */
+    public Row createAsync(String name, ManagedDatabase.Engine engine, String image,
+                           String user, String password, String database, boolean ephemeral,
+                           String serverName, ResourceLimits limits, @Nullable String placement,
+                           @Nullable Integer engineId, @NonNull Consumer<Row> own) {
+        Row created = query(() -> {
+            Row[] inserted = new Row[1];
+            model().getResolvedDatasource().withTransaction(transaction -> inserted[0] =
+                insertInTransaction(name, engine, image, user, password, database, ephemeral,
+                    serverName, limits, DatabaseModel.STATUS_PROVISIONING, placement, engineId, false, own));
+            return inserted[0];
+        });
         int recordId = created.get(DatabaseModel.ID);
         // AIDEV-NOTE: scheduled AFTER COMMIT, by id. The CMS create submit runs
         // persistRow inside the resource's mutation transaction (every create does,
@@ -865,7 +886,7 @@ public class DatabaseService extends DatasourceScoped {
             Row[] inserted = new Row[1];
             model().getResolvedDatasource().withTransaction(transaction -> inserted[0] =
                 insertInTransaction(name, engine, image, user, password, database, ephemeral,
-                    serverName, limits, status, placement, engineId, false));
+                    serverName, limits, status, placement, engineId, false, row -> { }));
             return inserted[0];
         });
     }
@@ -881,17 +902,20 @@ public class DatabaseService extends DatasourceScoped {
             Row[] inserted = new Row[1];
             model().getResolvedDatasource().withTransaction(transaction -> inserted[0] =
                 insertInTransaction(name, engine, image, user, password, database, ephemeral,
-                    serverName, limits, DatabaseModel.STATUS_PROVISIONING, placement, engineId, true));
+                    serverName, limits, DatabaseModel.STATUS_PROVISIONING, placement, engineId, true, row -> { }));
             return inserted[0];
         });
     }
 
-    /** The body of {@link #insertRecord}, run inside its transaction; {@code carried} as {@link #insertCarried}. */
+    /**
+     * The body of {@link #insertRecord}, run inside its transaction; {@code carried} as {@link #insertCarried}, and
+     * {@code own} setting the record's own columns before its save.
+     */
     private static Row insertInTransaction(String name, ManagedDatabase.Engine engine, String image,
                                            String user, String password, String database,
                                            boolean ephemeral, String serverName, ResourceLimits limits,
                                            String status, @Nullable String placement,
-                                           @Nullable Integer engineId, boolean carried) {
+                                           @Nullable Integer engineId, boolean carried, @NonNull Consumer<Row> own) {
         DatabaseModel model = model();
         if (model.nameHolder(name) != null) {
             throw Violations.ofField(DatabaseModel.NAME.getName(), name,
@@ -920,6 +944,9 @@ public class DatabaseService extends DatasourceScoped {
                 HohenheimMicrocopy.VIOLATIONS.of("database_placement_unknown")
                     .withArg("placement", resolvedPlacement));
         }
+        // A new dedicated record stores its engine's created memory limit when none is given; a carried one keeps its
+        // own (ManagedDatabase.Engine#createdLimits).
+        ResourceLimits stored = carried || engineRow != null ? limits : engine.createdLimits(limits, ephemeral);
         Row row = model.createEmptyRow();
         row.set(DatabaseModel.NAME, name);
         row.set(DatabaseModel.ENGINE, engine.token());
@@ -928,13 +955,14 @@ public class DatabaseService extends DatasourceScoped {
         row.set(DatabaseModel.DB_PASSWORD, password);
         row.set(DatabaseModel.DB_NAME, database);
         row.set(DatabaseModel.EPHEMERAL, ephemeral);
-        row.set(DatabaseModel.MEMORY_LIMIT_MB, limits.memoryMb());
-        row.set(DatabaseModel.CPU_LIMIT, limits.cpus());
+        row.set(DatabaseModel.MEMORY_LIMIT_MB, stored.memoryMb());
+        row.set(DatabaseModel.CPU_LIMIT, stored.cpus());
         row.set(DatabaseModel.STATUS, status);
         row.set(DatabaseModel.HOST_ID, serverId);
         row.set(DatabaseModel.PLACEMENT, resolvedPlacement);
         row.set(DatabaseModel.ENGINE_ID, engineRow == null ? null
             : engineRow.get(DatabaseEngineModel.ID));
+        own.accept(row);
         model.save(row);
         return row;
     }

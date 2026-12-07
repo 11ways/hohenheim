@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.DockerClient;
+import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.instance.ConsoleEpisodes;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.WorkloadLiveness;
@@ -187,6 +188,9 @@ public class ManagedDatabase {
          * OTHER three engines keep one number for both shapes: nothing has measured their
          * persistent peak, and the rule below forbids LOWERING a cap on anything less.
          *
+         * AIDEV-NOTE: a persistent MongoDB made from 2026-12-07 on stores {@link #MONGO_RESTORE_MEMORY_MB} as its own
+         * limit at create, measured by restores; this column stays what every stored one without a limit books.
+         *
          * AIDEV-NOTE (unchanged, and it governs both columns): a peak read at a cap the
          * workload is PINNED AGAINST is not a peak -- it IS the cap. A measured peak can
          * PROVE a cap is too small; it can never justify lowering a cap that must also
@@ -196,6 +200,63 @@ public class ManagedDatabase {
          */
         public int footprintMb(boolean ephemeral) {
             return ephemeral ? this.ephemeralFootprintMb : this.persistentFootprintMb;
+        }
+
+        /**
+         * The memory limit (MB) a persistent MongoDB made from 2026-12-07 on stores at create, and what a restore of a
+         * sizable dump needs ({@link #restoreMemoryNeedMb}).
+         *
+         * AIDEV-NOTE: 2026-12-07, measured by RESTORES: the Kumulus rehearsal's restore of mimir (2.3 GB, 2.26M
+         * documents) was OOM-killed at 512 and passed at 4096. Measured with mongorestore inside the engine's own
+         * container, as Hohenheim restores, reading the cgroup's anonymous memory: mongo:8.0 on darkshire, a 2.28 GB
+         * archive was killed at 512 and 768 and peaked at 938 MiB at 1024 (a 6.84 GB one at 1000 MiB of 1024, 1035 MiB
+         * of 1280 and 1074 MiB of 1536), a 502 MB one with an index was killed at 512, a 139 MB one without peaked at
+         * 328 MiB; mongo:4.4 on daystrom, the same 2.29 GB shape was killed at 512 and 768 and peaked at 823 MiB at
+         * 1024 and 825 MiB at 1280. The peak is bounded by the WiredTiger cache floor (the same 256 MiB at every cap
+         * below 1.5 GiB), an index build's 200 MB and mongorestore's buffers, not by the archive: 1536 leaves a fifth
+         * spare over the largest peak.
+         *
+         * AIDEV-NOTE: STORED at create ({@link #createdLimits}), never raised in the persistent footprint column: a
+         * stored MongoDB that names no limit keeps booking the column's 512 it always booked, since raising the column
+         * would rebook every live one at its next deploy unasked (an overbooked host, or a deploy refused for room).
+         * An existing one gets 1536 only when an operator sets it, which a restore's refusal tells them to.
+         */
+        static final int MONGO_RESTORE_MEMORY_MB = 1536;
+
+        /** The archive size past which a MongoDB restore was measured to need more than a 512 MB engine has. */
+        static final long MONGO_RESTORE_JUDGED_FROM_BYTES = 128L << 20;
+
+        /**
+         * The ceilings a NEW persistent database or database server of this engine stores at create: those given, with
+         * this engine's created memory limit where none is given.
+         *
+         * AIDEV-NOTE: only a create calls this; a carried (moved) record keeps what it had (see
+         * {@link #MONGO_RESTORE_MEMORY_MB}). An ephemeral one keeps its tmpfs footprint, which no restore was measured on.
+         */
+        public @NonNull ResourceLimits createdLimits(@NonNull ResourceLimits given, boolean ephemeral) {
+            Integer created = switch (this) {
+                case MONGO -> MONGO_RESTORE_MEMORY_MB;
+                case POSTGRES, MYSQL, REDIS -> null;
+            };
+            return created == null || ephemeral || given.memoryMb() != null ? given
+                : new ResourceLimits(created, given.cpus(), given.reservedMb(), given.swapMb());
+        }
+
+        /**
+         * The memory (MB) the engine serving a database needs to restore a dump of {@code dumpBytes} into it, judged
+         * before the restore takes its pre-restore dump.
+         *
+         * AIDEV-NOTE: only MongoDB is measured (see {@link #MONGO_RESTORE_MEMORY_MB}): a restore of more than 128 MiB
+         * needs that, one under it ran within 512. The other engines' clients have never been measured failing a
+         * restore for memory, so they answer null: nothing judged, the load's own failure says it.
+         *
+         * @return the cap it needs, or null where nothing is judged
+         */
+        public @Nullable Integer restoreMemoryNeedMb(long dumpBytes) {
+            return switch (this) {
+                case MONGO -> dumpBytes > MONGO_RESTORE_JUDGED_FROM_BYTES ? MONGO_RESTORE_MEMORY_MB : null;
+                case POSTGRES, MYSQL, REDIS -> null;
+            };
         }
 
         /**
@@ -2004,7 +2065,14 @@ public class ManagedDatabase {
         try (InputStream in = new SequenceInputStream(source.open(), new ByteArrayInputStream(trailer))) {
             result = docker.execWithStdin(handle, command, engine.restoreEnv(password), in);
         }
+        // AIDEV-NOTE: a load killed for memory is named as such (EngineOutOfMemory), so the restore says which limit
+        // to raise; any other failed exit stays the client's own words.
         if (result.exitCode() != 0) {
+            EngineOutOfMemory killed = EngineOutOfMemory.of(handle, result.exitCode(),
+                result.exitCode() == EngineOutOfMemory.KILLED_EXIT ? inspectedOrNull(handle) : null);
+            if (killed != null) {
+                throw killed;
+            }
             throw new IOException("Database restore of '" + handle + "' failed (exit "
                 + result.exitCode() + "): " + result.stderr().trim());
         }
@@ -2025,6 +2093,15 @@ public class ManagedDatabase {
 
     /** How much of a client's closing line a restore hands on, before the dots that say it was cut. */
     static final int CLIENT_SAID_CHARS = 300;
+
+    /** @return the container's inspection, null when the daemon cannot give it (the container is gone) */
+    private @Nullable Map<String, Object> inspectedOrNull(String handle) {
+        try {
+            return docker.inspectContainer(handle);
+        } catch (IOException unreadable) {
+            return null;
+        }
+    }
 
     /**
      * @return the one database the dump's archive holds, null when it names none

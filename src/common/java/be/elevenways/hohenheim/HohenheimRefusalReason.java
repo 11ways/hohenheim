@@ -139,7 +139,14 @@ public enum HohenheimRefusalReason implements DomainRefusal.Explained {
      * What a server's own screen shows could not be chosen: no display connected, a helper older than its arm, an
      * address or record no screen shows. The words carry which.
      */
-    SCREEN_REFUSED("screen_refused", DomainRefusal.Recovery.NEVER, "This server's screen cannot show that");
+    SCREEN_REFUSED("screen_refused", DomainRefusal.Recovery.NEVER, "This server's screen cannot show that"),
+
+    /**
+     * An in-place restore of a dump the engine serving the database has too little memory for: the words name its
+     * memory limit, what the dump needs and where to set it. Nothing was dumped or loaded.
+     */
+    DATABASE_RESTORE_MEMORY_SHORT("database_restore_memory_short", DomainRefusal.Recovery.NEVER,
+        "The database's engine has too little memory to restore this dump");
 
     static {
         DomainRefusals.declare(values());

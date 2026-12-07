@@ -860,9 +860,9 @@ public class HohenheimSettings {
             .byteSize(ByteUnit.MEGABYTE)
             .description("Upper bound for one managed-database dump a person takes away (a download) or brings (an "
                 + "outside dump restored in place). Such a dump streams to disk and is cut off (partial file deleted) "
-                + "the moment it grows past this; a mongodump archive is uncompressed BSON, so size it above the "
-                + "engine's on-disk footprint. Backups, moves and copies Hohenheim keeps for itself are bounded by the "
-                + "room of their disk and storage instead")
+                + "the moment it grows past this; a .gz file counts by its unpacked size, and a mongodump archive is "
+                + "uncompressed BSON, so size it above the engine's on-disk footprint. Backups, moves and copies "
+                + "Hohenheim keeps for itself are bounded by the room of their disk and storage instead")
             .build();
     }
 

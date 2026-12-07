@@ -104,6 +104,8 @@ public final class DatabaseEngines {
         }
         String image = requestedImage == null || requestedImage.isBlank()
             ? null : requestedImage.trim();
+        // Made new, it stores its engine's created memory limit (ManagedDatabase.Engine#createdLimits).
+        ResourceLimits limits = engine.createdLimits(ResourceLimits.none(), false);
         Row row = model().createEmptyRow();
         row.set(DatabaseEngineModel.NAME, nameFor(serverId, engine));
         row.set(DatabaseEngineModel.ENGINE, engine.token());
@@ -111,9 +113,10 @@ public final class DatabaseEngines {
         row.set(DatabaseEngineModel.HOST_ID, serverId);
         row.set(DatabaseEngineModel.ROOT_USER, rootUserOf(engine));
         row.set(DatabaseEngineModel.ROOT_PASSWORD, Secrets.generatePassword());
+        row.set(DatabaseEngineModel.MEMORY_LIMIT_MB, limits.memoryMb());
         row.set(DatabaseEngineModel.STATUS, DatabaseModel.STATUS_PROVISIONING);
         model().save(row);
-        reserveRow(row, ResourceLimits.none());
+        reserveRow(row, limits);
         Blast.log("DB-ENGINE: created shared", engine.token(), "engine",
             row.get(DatabaseEngineModel.NAME), "on server", HostModel.nameOf(serverId));
         return row;

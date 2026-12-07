@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.Secrets;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
+import be.elevenways.hohenheim.server.instance.InstanceCapacity;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
@@ -18,6 +19,7 @@ import be.elevenways.hohenheim.server.files.InstanceFiles;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
@@ -236,8 +238,9 @@ public final class DatabaseRestores {
             work = workDirectory(dumpId);
             // Fetched and verified before the content lock: a long first pass never holds a backup of it off.
             DumpSource plain = fetch(dump, work);
-            requireOneDatabase(ManagedDatabase.Engine.forToken(database.get(DatabaseModel.ENGINE)),
-                database.get(DatabaseModel.NAME), plain);
+            ManagedDatabase.Engine engine = ManagedDatabase.Engine.forToken(database.get(DatabaseModel.ENGINE));
+            requireOneDatabase(engine, database.get(DatabaseModel.NAME), plain);
+            requireMemoryFor(database, engine, plain);
             Restored restored = replace(service, database, plain, () -> {
             });
             Blast.log("RESTORE: dump", dumpId, "restored in place into", database.get(DatabaseModel.NAME));
@@ -302,6 +305,7 @@ public final class DatabaseRestores {
             PsqlInputScan scan = engine == null ? null : engine.loadScan();
             DumpSource plain = staged(name, scan, dump, directory);
             requireOneDatabase(engine, name, plain);
+            requireMemoryFor(database, engine, plain);
             if (scan != null) {
                 requireLoadable(name, scan);
             }
@@ -358,7 +362,8 @@ public final class DatabaseRestores {
             return DumpSource.file(source);
         }
         Path plain = work.resolve("inflated");
-        judgeStagingRoom(name, work, Files.size(source));
+        long packed = Files.size(source);
+        judgeStagingRoom(name, work, packed);
         Files.deleteIfExists(plain);
         Files.createFile(plain);
         DurableFiles.restrictToOwner(plain);
@@ -372,7 +377,8 @@ public final class DatabaseRestores {
             while ((read = in.read(chunk)) != -1) {
                 written += read;
                 if (written > cap) {
-                    throw DumpOverCap.cutOff(name, cap, null);
+                    // The cap bounds the dump a restore loads, so a .gz file is judged by what it unpacks to.
+                    throw DumpOverCap.unpackedPast(name, packed, cap);
                 }
                 out.write(chunk, 0, read);
                 if (scan != null) {
@@ -445,7 +451,8 @@ public final class DatabaseRestores {
      * @param fetched told once the lock is held, before the pre-restore dump
      * @return the pre-restore dump's row, with what the engine's client said
      * @throws IOException when the pre-restore dump fails; nothing was loaded
-     * @throws DomainRefusal {@code database_restore_failed} naming what the failed load left
+     * @throws DomainRefusal {@code database_restore_failed} naming what the failed load left, a load whose engine was
+     *                       killed for memory named as such (EngineOutOfMemory)
      */
     private static @NonNull Restored replace(@NonNull DatabaseService service, @NonNull Row database,
                                              @NonNull DumpSource plain, @NonNull Runnable fetched)
@@ -465,6 +472,45 @@ public final class DatabaseRestores {
                 throw restoreFailed(database, before, failed);
             }
         });
+    }
+
+    /**
+     * Refuses a restore the engine serving the database has too little memory for, before anything is dumped or
+     * loaded: what the engine needs for a dump of that size ({@link ManagedDatabase.Engine#restoreMemoryNeedMb})
+     * against the memory limit its container runs with.
+     *
+     * AIDEV-NOTE: the Kumulus rehearsal (2026-12-06) restored a 2.3 GB mongodump into a database at the 512 MB
+     * default: mongod was OOM-killed part way, the database left holding part of the dump. Refused here, the operator
+     * raises the limit first and the database is never touched.
+     *
+     * @throws DomainRefusal {@code database_restore_memory_short} naming the limit, the need and where to set it
+     */
+    private static void requireMemoryFor(@NonNull Row database, ManagedDatabase.@Nullable Engine engine,
+                                         @NonNull DumpSource plain) {
+        long size = plain.size();
+        Integer need = engine == null ? null : engine.restoreMemoryNeedMb(size);
+        if (need == null) {
+            return;
+        }
+        EngineHost host = EngineHost.serving(database);
+        Row instance = DatabaseInstances.ownedByRecord(host.ownerModel(), host.ownerId());
+        long cap = instance == null ? 0 : InstanceCapacity.maximumMbOf(instance);
+        if (cap <= 0 || cap >= need) {
+            return;
+        }
+        String name = database.get(DatabaseModel.NAME);
+        throw new DomainRefusal(HohenheimRefusalReason.DATABASE_RESTORE_MEMORY_SHORT,
+            "the engine of " + name + " runs with " + cap + " MB; a restore of this " + size + " byte dump needs "
+                + need + " MB", HohenheimMicrocopy.VIOLATIONS.of("database_restore_memory_short_detail")
+            .withArg("name", name).withArg("size", size).withArg("cap", ByteUnit.MEGABYTE.bytes(cap))
+            .withArg("need", ByteUnit.MEGABYTE.bytes(need)).withArg("setting", memorySetting(host))
+            .withArg("needMb", need));
+    }
+
+    /** @return where the memory of the engine serving a database is set: its own limit, or its server's */
+    private static @NonNull Microcopy memorySetting(@NonNull EngineHost host) {
+        return host.shared() ? HohenheimMicrocopy.VIOLATIONS.of("database_memory_setting_server")
+            .withArg("server", host.name()) : HohenheimMicrocopy.VIOLATIONS.of("database_memory_setting_own");
     }
 
     /**
@@ -515,6 +561,19 @@ public final class DatabaseRestores {
                                                         @NonNull Exception failed) {
         String name = database.get(DatabaseModel.NAME);
         ManagedDatabase.Engine engine = ManagedDatabase.Engine.forToken(database.get(DatabaseModel.ENGINE));
+        EngineOutOfMemory killed = EngineOutOfMemory.in(failed);
+        if (killed != null) {
+            // Killed for memory: named as such, with the limit it was killed at and the setting to raise.
+            Microcopy words = HohenheimMicrocopy.VIOLATIONS.of("database_restore_out_of_memory_detail")
+                .withArg("name", name).withArg("cap", killed.capBytes())
+                .withArg("setting", memorySetting(EngineHost.serving(database)))
+                .withArg("before", before.get(DatabaseDumpModel.CREATED_AT))
+                .withArg("dump", String.valueOf((Object) before.get(DatabaseDumpModel.ID)));
+            return DomainRefusal.caused(HohenheimRefusalReason.DATABASE_RESTORE_FAILED,
+                "in-place restore of " + name + " failed for want of memory after pre-restore dump "
+                    + before.get(DatabaseDumpModel.ID) + ": " + HohenheimViolations.reasonOf(failed), null, words,
+                failed);
+        }
         // The words of a dump that failed its load (RestoreFailure) where it did, else the failure's own text.
         Microcopy why = RestoreFailure.wordsOf(failed);
         // An engine this build does not know is judged the least it can promise.

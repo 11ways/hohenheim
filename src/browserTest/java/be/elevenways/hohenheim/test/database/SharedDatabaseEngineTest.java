@@ -177,7 +177,8 @@ class SharedDatabaseEngineTest {
 
             // 3. THE OWNED INSTANCE: the engine owns a database_container exactly like a
             //    dedicated record used to, flagged shared, on the engine's default image,
-            //    and booked ONCE at the shared footprint.
+            //    and booked ONCE: at the limit a MongoDB made now names (what a restore of a
+            //    sizable dump needs), the shared footprint staying what one naming none books.
             Row instance = DatabaseInstances.ownedBy(EngineHost.ofEngine(engine));
             assertThat(instance).as("step 3: the engine owns an instance").isNotNull();
             assertThat((String) instance.get(InstanceModel.KIND))
@@ -196,12 +197,13 @@ class SharedDatabaseEngineTest {
             assertThat(InstanceVolumes.declaredPaths(instance.get(InstanceModel.ID)))
                 .as("step 3: its data folder, declared on the ENGINE's instance, not a database's")
                 .containsExactly(Map.entry(DatabaseContainerKind.DATA_FOLDER, "/data/db"));
+            assertThat((Integer) engine.get(DatabaseEngineModel.MEMORY_LIMIT_MB))
+                .as("step 3: the engine made for the record names its own limit").isEqualTo(1536);
             assertThat(InstanceCapacity.footprintMbOf(instance))
-                .as("step 3: booked once at the declared shared footprint")
-                .isEqualTo(ManagedDatabase.Engine.MONGO.sharedFootprintMb())
-                .isEqualTo(1024);
+                .as("step 3: booked once, at that limit").isEqualTo(1536);
             assertThat(new DatabaseContainerKind().defaultFootprintMb(settings))
-                .as("step 3: the kind reads the same number off the same settings")
+                .as("step 3: while an engine naming none (one made before) books the declared shared footprint")
+                .isEqualTo(ManagedDatabase.Engine.MONGO.sharedFootprintMb())
                 .isEqualTo(1024);
         });
 
