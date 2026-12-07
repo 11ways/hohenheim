@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.host.LiveIncusHost;
+import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Db;
@@ -129,6 +130,17 @@ class SandboxLiveTest {
         }
         System.out.println("=== latency: create to first exec " + createToFirstMs + " ms; exec round trips " + trips
             + " ms");
+
+        // 1b. The daemon holds it to its row: memory capped at the memory asked plus its folder, the process limit
+        //     the installation set, no network at all, a read-only root.
+        Row booked = Db.supply(datasource, () -> Models.get(SandboxModel.class).findById(first));
+        String confined = remote.hostCommand("docker", "inspect", "--format", "'{{.HostConfig.Memory}} "
+            + "{{.HostConfig.PidsLimit}} {{.HostConfig.NetworkMode}} {{.HostConfig.ReadonlyRootfs}}'",
+            Sandboxes.handleOf(first));
+        System.out.println("=== step 1b: " + confined);
+        assertThat(confined).as("step 1b: THE ASSERTION, the daemon's own limits are the row's")
+            .isEqualTo(ByteUnit.MEGABYTE.bytes(Sandboxes.chargedMb(booked)) + " "
+                + booked.get(SandboxModel.PIDS) + " none true");
 
         // 2. No network: only the loopback interface, and an address outside does not answer.
         Map<String, Object> net = shell(first, "ls /sys/class/net; wget -q -T 3 -O- http://1.1.1.1 2>&1 || echo NONET");
