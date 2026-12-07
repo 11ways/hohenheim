@@ -23,6 +23,7 @@ import be.elevenways.hohenheim.migration.M019_SharedSnapshots;
 import be.elevenways.hohenheim.migration.M020_FirstAreaOfEveryServer;
 import be.elevenways.hohenheim.migration.M021_AppMoves;
 import be.elevenways.hohenheim.migration.M022_GuestRestoreJournal;
+import be.elevenways.hohenheim.migration.M023_KeptDatabases;
 import be.elevenways.zenit.auth.server.migration.M001_AuthBaseline;
 import be.elevenways.zenit.common.orm.migration.M001_ZenitBaseline;
 import be.elevenways.zenit.common.orm.migration.M002_ZenitPostSquash;
@@ -362,7 +363,8 @@ class MigrationIntegrityTest {
             M010_GamePagesAndProjects::new, M011_SharedRowsRetakenWithoutSecrets::new, M012_ProjectDatabaseSwitch::new,
             M013_KeptRowsRetakenWithBases::new, M014_ContainerVolumesOnHostFolders::new, M015_FolderFirstFill::new,
             M016_SpamServiceAtAnAddress::new, M017_AppLinks::new, M018_StorageAreas::new, M019_SharedSnapshots::new,
-            M020_FirstAreaOfEveryServer::new, M021_AppMoves::new, M022_GuestRestoreJournal::new);
+            M020_FirstAreaOfEveryServer::new, M021_AppMoves::new, M022_GuestRestoreJournal::new,
+            M023_KeptDatabases::new);
 
         // 1. Build the whole schema with no stream but core's and zenit-auth's baselines beside it.
         assertThat(new MigrationRunner(datasource, chain).migrate().isSuccess()).as("step 1: the schema builds")
@@ -373,6 +375,7 @@ class MigrationIntegrityTest {
         // 2. Rolling the chain back is refused up front at the baseline, and every table survives it, the published
         //    migrations' own included: no down() ran.
         assertThatThrownBy(() -> new MigrationRunner(datasource, chain).rollback(List.of(
+                MigrationKey.of(new M023_KeptDatabases()),
                 MigrationKey.of(new M022_GuestRestoreJournal()), MigrationKey.of(new M021_AppMoves()),
                 MigrationKey.of(new M020_FirstAreaOfEveryServer()), MigrationKey.of(new M019_SharedSnapshots()),
                 MigrationKey.of(new M018_StorageAreas()), MigrationKey.of(new M017_AppLinks()),
@@ -409,8 +412,10 @@ class MigrationIntegrityTest {
             M010_GamePagesAndProjects::new, M011_SharedRowsRetakenWithoutSecrets::new, M012_ProjectDatabaseSwitch::new,
             M013_KeptRowsRetakenWithBases::new, M014_ContainerVolumesOnHostFolders::new, M015_FolderFirstFill::new,
             M016_SpamServiceAtAnAddress::new, M017_AppLinks::new, M018_StorageAreas::new, M019_SharedSnapshots::new,
-            M020_FirstAreaOfEveryServer::new, M021_AppMoves::new, M022_GuestRestoreJournal::new);
-        List<MigrationKey> throughM004 = List.of(MigrationKey.of(new M022_GuestRestoreJournal()),
+            M020_FirstAreaOfEveryServer::new, M021_AppMoves::new, M022_GuestRestoreJournal::new,
+            M023_KeptDatabases::new);
+        List<MigrationKey> throughM004 = List.of(MigrationKey.of(new M023_KeptDatabases()),
+            MigrationKey.of(new M022_GuestRestoreJournal()),
             MigrationKey.of(new M021_AppMoves()),
             MigrationKey.of(new M020_FirstAreaOfEveryServer()),
             MigrationKey.of(new M019_SharedSnapshots()),
@@ -456,13 +461,13 @@ class MigrationIntegrityTest {
         assertThat(columnsOf(datasource, sites)).as("step 1: the site itself gains no column")
             .containsExactlyElementsOf(siteColumns);
         assertThat(columnsOf(datasource, instances)).as("step 1: an instance gains the app its image comes from,"
-                + " M010's description and card layout, M021's five columns of a move between servers and M022's"
-                + " ten of the restore journal, the landing and the forward")
+                + " M010's description and card layout, M021's five columns of a move between servers, M022's"
+                + " ten of the restore journal, the landing and the forward and M023's imported configuration")
             .contains("image_app_id", "description", "card_layout", "move_to", "move_to_name", "move_restart",
                 "move_from", "moved_from", "restore_way_back", "restore_settled", "restore_restart",
                 "restore_backup_id", "restore_put_back", "landing", "landing_made", "restore_made", "forward_until",
-                "forward_to")
-            .hasSize(instanceColumns.size() + 18);
+                "forward_to", "imported_config")
+            .hasSize(instanceColumns.size() + 19);
 
         // 2. The site stored before holds no outage: nothing to alert about.
         assertThat(scalar(datasource, "SELECT COUNT(*) AS c FROM site_outages"))
@@ -526,8 +531,8 @@ class MigrationIntegrityTest {
             .isNotEmpty()
             .allSatisfy(entry -> assertThat(entry).endsWith(" stream=" + HohenheimMigration.STREAM));
         assertThat(found)
-            .as("step 1: and the stream is the published baseline and its published successors through M022, then"
-                + " the open M023; a new one is appended here")
+            .as("step 1: and the stream is the published baseline and its published successors through M023, then"
+                + " the open M024; a new one is appended here")
             .containsExactly("M001_HohenheimBaseline stream=" + HohenheimMigration.STREAM,
                 "M002_AfterBaseline stream=" + HohenheimMigration.STREAM,
                 "M003_CertificateSigningRequests stream=" + HohenheimMigration.STREAM,
@@ -550,7 +555,8 @@ class MigrationIntegrityTest {
                 "M020_FirstAreaOfEveryServer stream=" + HohenheimMigration.STREAM,
                 "M021_AppMoves stream=" + HohenheimMigration.STREAM,
                 "M022_GuestRestoreJournal stream=" + HohenheimMigration.STREAM,
-                "M023_KeptDatabases stream=" + HohenheimMigration.STREAM);
+                "M023_KeptDatabases stream=" + HohenheimMigration.STREAM,
+                "M024_RemoteFoldersAndRoutedLans stream=" + HohenheimMigration.STREAM);
 
         // 2. The deployed high-water mark. Every migration at or below DEPLOYED_THROUGH is
         //    APPLIED somewhere, so its structural checksum is recorded in that install's

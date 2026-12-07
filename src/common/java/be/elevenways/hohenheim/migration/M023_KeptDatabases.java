@@ -18,10 +18,11 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import java.util.List;
 
 /**
- * The schema changes after M022_GuestRestoreJournal, which a deploy publishes.
+ * The schema changes after M022_GuestRestoreJournal that the live servers of origin a7f44daa8 applied on 2026-12-06.
  *
- * AIDEV-NOTE: OPEN until a deploy applies it; each lane adds its own block to up() and down(), kept separable, and
- * down() undoes the blocks in the reverse order. A database kept with the app a move took out of service is in the
+ * AIDEV-NOTE: PUBLISHED and pinned since 2026-12-07, never edited again: a later schema change is a new migration.
+ * Its body is byte for byte the one a7f44daa8 shipped (the blocks lanes added after it went to M024); down() undoes
+ * the blocks in the reverse order. A database kept with the app a move took out of service is in the
  * trash with it (2026-12-04): managed_databases.deleted_at, the soft delete DatabaseModel.SOFT_DELETE adopts, one
  * nullable column, so every stored database stays live, and down() drops it. The drives of a server (lane px-pool,
  * 2026-12-04): one row per whole disk a server's storage sweep read, known by its serial, else its WWN, else (a disk
@@ -104,37 +105,6 @@ import java.util.List;
  * unique per server and name and per group number, gone with its server) and shared_folder_uses (an app's use of one,
  * where inside the app and whether it writes, unique per folder and app, gone with its folder or its app), two new
  * tables, so nothing stored changes; down() drops both before every other block.
- * A server routing its local network into the VPN (lane hh-vr1, wave VR1, 2026-12-06): vpn_connections.lan_server_id,
- * lan_ranges and lan_groups (the operator's choice, null on every stored connection: no server routes), and
- * lan_host_id, lan_left, lan_peer, lan_scoped, lan_group, lan_setup_key, lan_network, lan_router, lan_resources,
- * lan_policies, lan_trouble, lan_trouble_detail, lan_trouble_at, lan_failures, lan_left_trouble and
- * lan_left_trouble_at (what Hohenheim did on servers and made in the VPN for it, and what it met, all null); down()
- * drops all nineteen before every other block.
- * A shared folder taken away from a running app (lane hh-sf2, wave SF1, 2026-12-06): shared_folder_uses.taken_away_at,
- * when the folder was taken away from an app that still holds it until its next restart, null on every stored row;
- * down() drops it before every other block.
- * Kept image volumes are data everywhere (lane hh-sf2b, wave SF2e, 2026-12-06): instances.old_volumes, the old
- * anonymous volumes a remake kept rather than remove unread, and shared_folders.ledger_refusal, why the folder's
- * machine refused to enter it in its ledger with its own number; null on every stored row; down() drops both before
- * every other block.
- * A shared folder on another machine (lane hh-sfc, wave SFC, 2026-12-06): shared_folders.remote_kind, remote_address,
- * remote_path, remote_version, remote_options, remote_account, remote_password, remote_principal, remote_keytab,
- * remote_uid, host_user_tickets, away_since, remote_seen, remote_seen_at, remote_there_runs and remote_refusal, and
- * servers.kerberos_realm, kerberos_domain, kerberos_kdcs, kerberos_keytab and kerberos_taken_over, null on every
- * stored row, and group_id nullable, as such a folder has no group of its own; down() forgets the folders on other
- * machines, then drops those columns and makes group_id required again, before every other block.
- * A database on a network of its own (lane hh-dbn1, wave DBN1b, 2026-12-06): network_members.reached_over_vpn, whether
- * a database's engine is reached over the network's VPN way in, and network_members.confirmed_shared, whether its
- * operator confirmed a database server joins with every database on it, both false on every stored row; and
- * managed_databases.left_networks, the networks its engine left when it went to the trash, null on every stored row;
- * down() drops all three before every other block.
- * A shared folder's machine by name at an address (lane hh-sfcc, wave SFCc, 2026-12-06): shared_folders.remote_ip,
- * the address an NFS machine given by name is reached at, null on every stored row; down() drops it before every other
- * block.
- * How a variable reaches its app, and a folder Hohenheim alone writes (lane hh-kdc1, wave KDC1b, 2026-12-06):
- * instance_variables.delivery (null: the app's environment, as every stored variable), instance_volumes.managed and
- * instance_template_volumes.managed (null: a folder anyone with the files right writes); down() drops all three
- * before every other block.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -440,141 +410,10 @@ public final class M023_KeptDatabases extends HohenheimMigration {
         // MongoDB's default became 8.0 (lane hh-m8d, 2026-12-06): what ran the old default keeps it.
         builder.resumableData("pin the MongoDB databases and engines that ran the default to mongo:7", "1",
             M023_KeptDatabases::pinMongoSeven);
-        // A server routing its local network into the VPN (lane hh-vr1, wave VR1, 2026-12-06).
-        builder.alterTable("vpn_connections", table -> {
-            table.addColumn("lan_server_id", ColumnType.INTEGER, column -> column.nullable(true));
-            table.addColumn("lan_ranges", ColumnType.STRING, column -> column.nullable(true).maxLength(500));
-            table.addColumn("lan_groups", ColumnType.STRING, column -> column.nullable(true).maxLength(500));
-            table.addColumn("lan_host_id", ColumnType.INTEGER, column -> column.nullable(true));
-            table.addColumn("lan_left", ColumnType.TEXT, column -> column.nullable(true));
-            table.addColumn("lan_peer", ColumnType.STRING, column -> column.nullable(true).maxLength(100));
-            table.addColumn("lan_scoped", ColumnType.TEXT, column -> column.nullable(true));
-            for (String made : List.of("lan_group", "lan_setup_key", "lan_network", "lan_router")) {
-                table.addColumn(made, ColumnType.STRING, column -> column.nullable(true).maxLength(100));
-            }
-            for (String made : List.of("lan_resources", "lan_policies")) {
-                table.addColumn(made, ColumnType.TEXT, column -> column.nullable(true));
-            }
-            table.addColumn("lan_trouble", ColumnType.STRING, column -> column.nullable(true).maxLength(32));
-            table.addColumn("lan_trouble_detail", ColumnType.STRING, column -> column.nullable(true).maxLength(500));
-            table.addColumn("lan_trouble_at", ColumnType.DATETIME, column -> column.nullable(true));
-            table.addColumn("lan_failures", ColumnType.INTEGER, column -> column.nullable(true));
-            table.addColumn("lan_left_trouble", ColumnType.STRING, column -> column.nullable(true).maxLength(32));
-            table.addColumn("lan_left_trouble_at", ColumnType.DATETIME, column -> column.nullable(true));
-        });
-        // A shared folder taken away from a running app (lane hh-sf2, wave SF1, 2026-12-06).
-        builder.alterTable("shared_folder_uses", table -> table.addColumn("taken_away_at", ColumnType.DATETIME,
-            column -> column.nullable(true)));
-        // Kept image volumes are data everywhere (lane hh-sf2b, wave SF2e, 2026-12-06).
-        builder.alterTable("instances", table -> table.addColumn("old_volumes", ColumnType.TEXT,
-            column -> column.nullable(true)));
-        builder.alterTable("shared_folders", table -> table.addColumn("ledger_refusal", ColumnType.TEXT,
-            column -> column.nullable(true)));
-        // The group numbers this installation's removed shared folders held, until given back (wave SF2f).
-        builder.createTable("shared_group_releases", table -> {
-            table.id();
-            table.addColumn("server_id", ColumnType.INTEGER,
-                column -> column.nullable(false).references("servers", "id").onDelete(ForeignKeyAction.CASCADE));
-            table.addColumn("host_path", ColumnType.STRING, column -> column.nullable(false).maxLength(512));
-            table.addColumn("group_id", ColumnType.INTEGER, column -> column.nullable(false));
-            table.timestamps();
-            table.unique("shared_group_releases_path", List.of("server_id", "host_path"));
-        });
-        // A shared folder on another machine (lane hh-sfc, wave SFC, 2026-12-06).
-        builder.alterTable("shared_folders", table -> {
-            table.addColumn("remote_kind", ColumnType.STRING, column -> column.nullable(true).maxLength(16));
-            table.addColumn("remote_address", ColumnType.STRING, column -> column.nullable(true).maxLength(253));
-            table.addColumn("remote_path", ColumnType.STRING, column -> column.nullable(true).maxLength(1024));
-            table.addColumn("remote_version", ColumnType.STRING, column -> column.nullable(true).maxLength(8));
-            table.addColumn("remote_options", ColumnType.STRING, column -> column.nullable(true).maxLength(255));
-            table.addColumn("remote_account", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
-            table.addColumn("remote_password", ColumnType.TEXT, column -> column.nullable(true));
-            table.addColumn("remote_principal", ColumnType.STRING, column -> column.nullable(true).maxLength(255));
-            table.addColumn("remote_keytab", ColumnType.TEXT, column -> column.nullable(true));
-            table.addColumn("remote_uid", ColumnType.INTEGER, column -> column.nullable(true));
-            table.addColumn("host_user_tickets", ColumnType.BOOLEAN, column -> column.nullable(true));
-            table.addColumn("away_since", ColumnType.DATETIME, column -> column.nullable(true));
-            table.addColumn("remote_seen", ColumnType.TEXT, column -> column.nullable(true));
-            table.addColumn("remote_seen_at", ColumnType.DATETIME, column -> column.nullable(true));
-            table.addColumn("remote_there_runs", ColumnType.INTEGER, column -> column.nullable(true));
-            table.addColumn("remote_refusal", ColumnType.TEXT, column -> column.nullable(true));
-            table.changeColumn("group_id", ColumnType.INTEGER, column -> column.nullable(true));
-        });
-        builder.alterTable("servers", table -> {
-            table.addColumn("kerberos_realm", ColumnType.STRING, column -> column.nullable(true).maxLength(253));
-            table.addColumn("kerberos_domain", ColumnType.STRING, column -> column.nullable(true).maxLength(253));
-            table.addColumn("kerberos_kdcs", ColumnType.STRING, column -> column.nullable(true).maxLength(1024));
-            table.addColumn("kerberos_keytab", ColumnType.TEXT, column -> column.nullable(true));
-            table.addColumn("kerberos_taken_over", ColumnType.BOOLEAN, column -> column.nullable(true));
-        });
-        // A database on a network of its own (lane hh-dbn1, wave DBN1b, 2026-12-06).
-        builder.alterTable("network_members", table -> {
-            table.addColumn("reached_over_vpn", ColumnType.BOOLEAN,
-                column -> column.nullable(false).defaultValue(false));
-            table.addColumn("confirmed_shared", ColumnType.BOOLEAN,
-                column -> column.nullable(false).defaultValue(false));
-        });
-        builder.alterTable("managed_databases", table -> table.addColumn("left_networks", ColumnType.TEXT,
-            column -> column.nullable(true)));
-        // A shared folder's machine by name at an address (lane hh-sfcc, wave SFCc, 2026-12-06).
-        builder.alterTable("shared_folders", table -> table.addColumn("remote_ip", ColumnType.STRING,
-            column -> column.nullable(true).maxLength(45)));
-        // How a variable reaches its app, and a folder Hohenheim alone writes (lane hh-kdc1, wave KDC1b, 2026-12-06).
-        builder.alterTable("instance_variables", table -> table.addColumn("delivery", ColumnType.STRING,
-            column -> column.nullable(true).maxLength(16)));
-        builder.alterTable("instance_volumes", table -> table.addColumn("managed", ColumnType.BOOLEAN,
-            column -> column.nullable(true)));
-        builder.alterTable("instance_template_volumes", table -> table.addColumn("managed", ColumnType.BOOLEAN,
-            column -> column.nullable(true)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
-        // How a variable reaches its app, and a folder Hohenheim alone writes (lane hh-kdc1, wave KDC1b, 2026-12-06).
-        builder.alterTable("instance_template_volumes", table -> table.dropColumn("managed"));
-        builder.alterTable("instance_volumes", table -> table.dropColumn("managed"));
-        builder.alterTable("instance_variables", table -> table.dropColumn("delivery"));
-        // A shared folder's machine by name at an address (lane hh-sfcc, wave SFCc, 2026-12-06).
-        builder.alterTable("shared_folders", table -> table.dropColumn("remote_ip"));
-        // A database on a network of its own (lane hh-dbn1, wave DBN1b, 2026-12-06).
-        builder.alterTable("managed_databases", table -> table.dropColumn("left_networks"));
-        builder.alterTable("network_members", table -> {
-            table.dropColumn("confirmed_shared");
-            table.dropColumn("reached_over_vpn");
-        });
-        // A shared folder on another machine (lane hh-sfc, wave SFC, 2026-12-06): those folders are forgotten first.
-        builder.data("forget the shared folders on other machines", "1", M023_KeptDatabases::forgetRemoteFolders);
-        builder.alterTable("shared_folders", table -> {
-            table.changeColumn("group_id", ColumnType.INTEGER, column -> column.nullable(false));
-            for (String added : List.of("remote_kind", "remote_address", "remote_path", "remote_version",
-                    "remote_options", "remote_account", "remote_password", "remote_principal", "remote_keytab",
-                    "remote_uid", "host_user_tickets", "away_since", "remote_seen", "remote_seen_at",
-                    "remote_there_runs", "remote_refusal")) {
-                table.dropColumn(added);
-            }
-        });
-        builder.alterTable("servers", table -> {
-            for (String added : List.of("kerberos_realm", "kerberos_domain", "kerberos_kdcs", "kerberos_keytab",
-                    "kerberos_taken_over")) {
-                table.dropColumn(added);
-            }
-        });
-        // The group numbers this installation's removed shared folders held, until given back (wave SF2f).
-        builder.dropTable("shared_group_releases");
-        // Kept image volumes are data everywhere (lane hh-sf2b, wave SF2e, 2026-12-06).
-        builder.alterTable("shared_folders", table -> table.dropColumn("ledger_refusal"));
-        builder.alterTable("instances", table -> table.dropColumn("old_volumes"));
-        // A shared folder taken away from a running app (lane hh-sf2, wave SF1, 2026-12-06).
-        builder.alterTable("shared_folder_uses", table -> table.dropColumn("taken_away_at"));
-        // A server routing its local network into the VPN (lane hh-vr1, wave VR1, 2026-12-06).
-        builder.alterTable("vpn_connections", table -> {
-            for (String column : List.of("lan_server_id", "lan_ranges", "lan_groups", "lan_host_id", "lan_left",
-                    "lan_peer", "lan_scoped", "lan_group", "lan_setup_key", "lan_network", "lan_router",
-                    "lan_resources", "lan_policies", "lan_trouble", "lan_trouble_detail", "lan_trouble_at",
-                    "lan_failures", "lan_left_trouble", "lan_left_trouble_at")) {
-                table.dropColumn(column);
-            }
-        });
         // MongoDB's default became 8.0 (lane hh-m8d): the pin stays, as mongo:7 named is what those rows ran.
         // Shared folders (lane hh-sf1, wave SF1, 2026-12-06).
         builder.dropTable("shared_folder_uses");
@@ -711,15 +550,6 @@ public final class M023_KeptDatabases extends HohenheimMigration {
                     }
                 }
             }
-        });
-    }
-
-    /** Deletes every shared folder on another machine, which a schema without them cannot hold: down() only. */
-    static void forgetRemoteFolders(@NonNull Datasource datasource) {
-        Db.run(datasource, () -> {
-            IntegerField id = IntegerField.builder().name("id").build();
-            StringField kind = StringField.builder().name("remote_kind").build();
-            new FrozenModel("shared_folders", id, kind).find().where(kind.isNotNull()).delete();
         });
     }
 
