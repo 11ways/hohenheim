@@ -6505,6 +6505,10 @@
     "text": "de containerveiligheidsregels van Hohenheim weigerden haar containerinstellingen. Dit is een fout in Hohenheim, niet in de app; het serverlog bevat de details",
     "scope": "violations"
   },
+  "deploy_failed_capability": {
+    "text": "ze declareert de capability {$capability}, die geen app mag krijgen. Alleen deze kunnen gedeclareerd worden: {$capabilities}",
+    "scope": "violations"
+  },
   "deploy_failed_image": {
     "text": "haar image werd niet gevonden of kon niet opgehaald worden. Controleer de imagenaam, de tag en de toegang tot de registry",
     "scope": "violations"

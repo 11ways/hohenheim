@@ -4,6 +4,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.HohenheimActivityAction;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.test.docker.TestImages;
 import be.elevenways.hohenheim.test.live.LiveLane;
@@ -17,15 +18,20 @@ import be.elevenways.hohenheim.server.runtime.WorkloadNetworks;
 import be.elevenways.hohenheim.server.stack.ServiceState;
 import be.elevenways.hohenheim.server.stack.StackInstances;
 import be.elevenways.hohenheim.server.docker.DockerClient;
+import be.elevenways.hohenheim.server.instance.DeployFailure;
+import be.elevenways.hohenheim.server.security.IsolationUnenforceable;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.hohenheim.server.stack.StackRuntime;
 import be.elevenways.hohenheim.test.network.PrivateNetns;
 import be.elevenways.hohenheim.test.RecordedChanges;
+import be.elevenways.protoblast.common.async.AsyncFailures;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.auth.test.TestAccounts;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.security.Accountability;
 import be.elevenways.zenit.common.security.AccountabilityOrigin;
 import be.elevenways.zenit.common.security.PrincipalRef;
@@ -326,11 +332,19 @@ class StackRuntimeFlowTest {
             }
             assertThat(refusal).as("step 1: the deploy fails").isNotNull();
             // Since the lowering the FIRST unenforceable thing a deploy touches is the
-            // service's OWN per-workload network, so that is the name in the refusal --
-            // earlier than the shared stack network, which is exactly the right order.
-            assertThat(refusal.getMessage())
-                .as("step 1: the refusal names the workload and the cause")
-                .contains("REFUSED to deploy")
+            // service's OWN per-workload network, so that is the network the diagnostics
+            // name -- earlier than the shared stack network, which is exactly the right order.
+            // The words are every deploy refusal's: the app by name, the cause as its reason.
+            Microcopy words = DeployFailure.storedWords(refusal);
+            assertThat(words.key()).as("step 1: refused in a deploy's own words")
+                .isEqualTo("instance_deploy_failed");
+            assertThat(String.valueOf(words.args().get("name"))).as("step 1: naming the workload")
+                .isEqualTo(stackName + "-app");
+            assertThat(((Microcopy) words.args().get("reason")).key()).as("step 1: and the cause")
+                .isEqualTo("deploy_failed_isolation");
+            IsolationUnenforceable diagnostic = AsyncFailures.first(refusal, IsolationUnenforceable.class);
+            assertThat(diagnostic).as("step 1: the diagnostics travel as its cause").isNotNull();
+            assertThat(diagnostic.getMessage()).as("step 1: naming the network and the setting")
                 .contains(WorkloadNetworks.networkName(appContainer(stackId)))
                 .contains("security.nftables_enabled");
 
@@ -343,9 +357,12 @@ class StackRuntimeFlowTest {
                     .isEqualTo(StackModel.STATUS_FAILED);
                 Row deployment = Models.get(StackDeploymentModel.class).find()
                     .where(StackDeploymentModel.STACK_ID.eq(stackId)).first();
+                assertThat(StoredRefusalWords.read(deployment.get(StackDeploymentModel.ERROR)))
+                    .as("step 2: the deployment keeps the same words").isNotNull()
+                    .extracting(Microcopy::key).isEqualTo("instance_deploy_failed");
                 assertThat((String) deployment.get(StackDeploymentModel.LOG))
                     .as("step 2: the operator can read WHY in the deployment log")
-                    .contains("REFUSED to deploy");
+                    .contains(HohenheimViolations.textOf(words));
             });
             assertThat(docker.findNetworkByName(network))
                 .as("step 2: no network was created").isNull();

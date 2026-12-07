@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.test.docker;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.util.BlastString;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.common.Zenit;
@@ -22,6 +23,7 @@ import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
+import be.elevenways.hohenheim.server.instance.DeployFailure;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
@@ -738,10 +740,17 @@ class ContainerHardeningTest {
                     .withFailMessage("step 4: declaring %s deployed instead of being"
                         + " refused", escape)
                     .isInstanceOf(IOException.class);
-                assertThat(thrown.getMessage())
+                // The words name the capability as an argument, inside the refusal every
+                // deploy answers with (instance_deploy_failed), never in the diagnostics.
+                Microcopy words = DeployFailure.storedWords(thrown);
+                assertThat(words.key()).as("step 4: refused in a deploy's own words")
+                    .isEqualTo("instance_deploy_failed");
+                Microcopy reason = (Microcopy) words.args().get("reason");
+                assertThat(reason.key()).as("step 4: the reason is the declared capability")
+                    .isEqualTo("deploy_failed_capability");
+                assertThat(String.valueOf(reason.args().get("capability")))
                     .as("step 4: the refusal names the capability")
-                    .contains("REFUSED capability")
-                    .contains(ContainerHardening.normalizeCapability(escape));
+                    .isEqualTo(ContainerHardening.normalizeCapability(escape));
 
                 // 4b. And the daemon never got one: scoped to THIS service's own
                 //     container name, never a daemon-wide count (four forks share this

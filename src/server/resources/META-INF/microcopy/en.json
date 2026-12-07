@@ -6505,6 +6505,10 @@
     "text": "Hohenheim's container safety rules refused its container settings. This is a defect in Hohenheim, not in the app; the server log has the details",
     "scope": "violations"
   },
+  "deploy_failed_capability": {
+    "text": "it declares the capability {$capability}, which no app may be given. Only these can be declared: {$capabilities}",
+    "scope": "violations"
+  },
   "deploy_failed_image": {
     "text": "its image could not be found or pulled. Check the image name, its tag and the access to its registry",
     "scope": "violations"

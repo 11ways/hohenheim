@@ -81,10 +81,26 @@ public final class ContainerHardening {
      * A container setting this policy refuses: a Hohenheim defect or a forbidden declaration, never a daemon answer.
      * Its message is diagnostics; a deploy says it in words of its own.
      */
-    public static final class Refused extends IllegalArgumentException {
+    public static class Refused extends IllegalArgumentException {
 
         public Refused(@NonNull String message) {
             super(message);
+        }
+    }
+
+    /** A declared capability off the allow-list: the workload's own declaration, never a Hohenheim defect. */
+    public static final class CapabilityRefused extends Refused {
+
+        private final @NonNull String capability;
+
+        public CapabilityRefused(@NonNull String capability, @NonNull String message) {
+            super(message);
+            this.capability = capability;
+        }
+
+        /** @return the refused capability, normalized */
+        public @NonNull String capability() {
+            return this.capability;
         }
     }
 
@@ -411,7 +427,7 @@ public final class ContainerHardening {
                 continue;
             }
             if (!DECLARABLE.containsKey(capability) && !capabilities.contains(capability)) {
-                throw new Refused("REFUSED capability '" + capability
+                throw new CapabilityRefused(capability, "REFUSED capability '" + capability
                     + "' declared by '" + name + "': "
                     + REFUSAL_REASONS.getOrDefault(capability,
                         "it is not on the declarable allow-list")

@@ -9,9 +9,11 @@ import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.ControllerScope;
+import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
+import be.elevenways.hohenheim.server.instance.DeployFailure;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
@@ -34,6 +36,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import static be.elevenways.hohenheim.RawValues.trimmed;
 
@@ -232,10 +235,15 @@ public final class StackInstances {
                 });
 
             // THE capability refusal, at the runtime funnel: a declaration outside the
-            // closed allow-list refuses the DEPLOY by name, before any container exists.
-            // The resolved spec degrades to the bare baseline instead of throwing, so the
-            // same row stays stoppable and deletable (see StackServiceKind).
-            StackServiceKind.hardeningFor(service.name(), service.capabilities());
+            // closed allow-list refuses the DEPLOY by name, before any container exists, in
+            // the words every deploy refusal has (instance_deploy_failed, the capability an
+            // argument of its reason). The resolved spec degrades to the bare baseline instead
+            // of throwing, so the same row stays stoppable and deletable (see StackServiceKind).
+            try {
+                StackServiceKind.hardeningFor(service.name(), service.capabilities());
+            } catch (ContainerHardening.CapabilityRefused refused) {
+                throw DeployFailure.refusal(Objects.requireNonNull(owned(serviceId)), refused);
+            }
             syncConfigFiles(instanceId, serviceId, service);
             retireLegacyContainer(spec, service.name(), serviceId, instanceId);
 

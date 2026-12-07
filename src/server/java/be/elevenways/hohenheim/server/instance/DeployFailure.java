@@ -56,6 +56,9 @@ import java.util.function.Predicate;
  */
 public enum DeployFailure {
 
+    /** A capability the workload itself declares is not on the allow-list; before HARDENING_REFUSED, which it is too. */
+    CAPABILITY_REFUSED("deploy_failed_capability", failure -> failure instanceof ContainerHardening.CapabilityRefused),
+
     /** The container safety rules refused the container's settings: a Hohenheim defect, never the app's. */
     HARDENING_REFUSED("deploy_failed_hardening", failure -> failure instanceof ContainerHardening.Refused),
 
@@ -232,6 +235,10 @@ public enum DeployFailure {
             }
             if (link instanceof DockerClient.ContainerExitedException exited) {
                 return words.withArg("exit", exited.exitCode()).withArg("lines", exited.lastLines());
+            }
+            if (link instanceof ContainerHardening.CapabilityRefused refused) {
+                return words.withArg("capability", refused.capability())
+                    .withArg("capabilities", String.join(", ", ContainerHardening.DECLARABLE.keySet()));
             }
             if (link instanceof DockerInstanceRuntime.CarryFailed carry) {
                 if (carry.room()) {
