@@ -20,6 +20,9 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.server.operation.OperationHandlers;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 
 /**
  * Install what is missing: the one operation that installs the programs a server's page says it lacks
@@ -47,6 +50,11 @@ final class ServerProgramActions {
     static {
         OperationHandlers.attach(INSTALL)
             .applies(server -> !ServerProgramCheck.installable(server).isEmpty())
+            // A server with nothing to install is one that exists: refused in words saying so, never the bare
+            // not-applicable answer an MCP call words as "Nothing here is named" (found 2026-12-07).
+            .notApplicable(server -> new DomainRefusal(ZenitRefusalReason.OPERATION_UNAVAILABLE, "server "
+                + server.get(HostModel.ID) + " lacks nothing Hohenheim installs", HohenheimMicrocopy.HOST_PROGRAM
+                .of("nothing_to_install").withArg("server", ServerPrograms.nameOf(server))))
             // Refused before a run starts where the server's helper cannot install (its stored check), in the words
             // that name it and the command that brings it level.
             .availability((server, access) -> PrivilegedHelperCheck.installRefusal(server))

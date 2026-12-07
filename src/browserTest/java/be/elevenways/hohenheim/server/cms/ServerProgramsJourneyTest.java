@@ -48,6 +48,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.OperationPipeline;
@@ -388,6 +389,21 @@ class ServerProgramsJourneyTest {
                     .containsExactly("programs: no program it needs or the installer always brings is missing");
                 assertThat(ServerProgramCheck.installable(hosts.findById(localId))).as("step 10: nothing left to offer")
                     .isEmpty();
+
+                // 10a. Asked again with nothing left, the install is refused for this server in words saying nothing
+                //      is missing that Hohenheim installs there: never the bare not-applicable answer, which an MCP
+                //      call words as "Nothing here is named SR1" of a server that exists (found 2026-12-07).
+                installs.clear();
+                DomainRefusal nothingLeft = catchThrowableOfType(DomainRefusal.class, () -> OperationPipeline.invoke(
+                    OperationRequest.of(HostParts.INSTALL_MISSING_PROGRAMS, CmsPlacementSurface.ADMIN_ACTION)
+                        .caller(TenantConduits.operator()).subjectKeys(List.of(String.valueOf(localId)))
+                        .invocation(Uuids.v7())).run());
+                assertThat(nothingLeft).as("step 10a: refused").isNotNull();
+                assertThat(nothingLeft.is(ZenitRefusalReason.OPERATION_UNAVAILABLE))
+                    .as("step 10a: as unavailable, not as a server that is not there").isTrue();
+                assertThat(words(nothingLeft.shown())).as("step 10a: in the exact words")
+                    .isEqualTo("Nothing is missing on " + own + " that Hohenheim can install there.");
+                assertThat(installs).as("step 10a: the helper was never asked").isEmpty();
 
                 // 11. The package manager fails for curl: git is installed all the same, curl is said to have failed
                 //     with the package manager's last line, and the server's heartbeat is asked once to read it again.
