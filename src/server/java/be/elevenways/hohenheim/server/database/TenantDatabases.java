@@ -11,7 +11,6 @@ import be.elevenways.hohenheim.server.Secrets;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.auth.TenantWrites;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
-import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstancePlacement;
@@ -311,15 +310,13 @@ public final class TenantDatabases {
         // image is operator-authored (and approval-gated for tenants), which is the one
         // override this funnel takes.
         InstanceKindHandler kind = InstanceKinds.getHandler(DatabaseContainerKind.ID.toString());
-        String resolvedImage = image == null || image.isBlank() ? engine.defaultImage : image;
-        Map<String, Object> placementSettings = Map.of("engine", engine.token(),
-            InstanceKindFields.IMAGE, resolvedImage);
         Row server = serverId == null ? null : Models.get(DatabaseEngineModel.class).findById(serverId);
         // A database on a named server lives on that server's host; any other is placed as a workload, a database's
-        // own permission creating it unbound and a create without it bound by a project's allowance.
+        // own permission creating it unbound and a create without it bound by a project's allowance, priced at what
+        // its insert books there.
         int hostId = server != null ? hostOn(server, requestedServerId)
-            : InstancePlacement.forActor(ctx, requestedServerId,
-                InstancePlacement.Workload.of(kind, placementSettings), DATABASES_CREATE);
+            : InstancePlacement.forActor(ctx, requestedServerId, booking(kind, engine, image, placement, limits),
+                DATABASES_CREATE);
 
         DatabaseService service = new DatabaseService();
         Row[] created = new Row[1];
@@ -354,7 +351,7 @@ public final class TenantDatabases {
             // already stood) when insertRecord resolved the engine, inside this same
             // transaction, so a full host refused there.
             if (!DatabaseModel.isShared(record)) {
-                DatabaseInstances.reserveEngineRow(record, limits);
+                DatabaseInstances.reserveEngineRow(EngineHost.dedicated(record));
             }
         } catch (RuntimeException | Error refused) {
             abandon(recordId, ctx);
@@ -367,6 +364,25 @@ public final class TenantDatabases {
         Models.get(DatabaseModel.class).getResolvedDatasource().afterCommit(
             () -> service.provisionInBackground(recordId));
         return record;
+    }
+
+    /**
+     * The workload a new database's host is picked for, priced at what its insert books there
+     * ({@link DatabaseService#insertRecord}): an engine of its own at the ceilings its row stores, or a new shared
+     * engine of its kind at that engine's, and nothing more on a host where that shared engine already runs.
+     *
+     * @param placement a placement token, null for the service's default
+     */
+    private static InstancePlacement.@NonNull Workload booking(@Nullable InstanceKindHandler kind,
+                                                               ManagedDatabase.@NonNull Engine engine,
+                                                               @Nullable String image, @Nullable String placement,
+                                                               @NonNull ResourceLimits limits) {
+        boolean shared = DatabaseModel.PLACEMENT_SHARED.equals(placement == null || placement.isBlank()
+            ? DatabaseService.defaultPlacement(engine, false) : placement.trim());
+        InstancePlacement.Workload workload = InstancePlacement.Workload.of(kind, DatabaseInstances.desiredSettings(
+            EngineHost.created(engine, Texts.blankAsNull(image), 0, shared ? ResourceLimits.none() : limits, shared)));
+        DatabaseEngineModel engines = Models.get(DatabaseEngineModel.class);
+        return shared ? workload.standing(host -> engines.findOnHost(host, engine.token()) != null) : workload;
     }
 
     /**

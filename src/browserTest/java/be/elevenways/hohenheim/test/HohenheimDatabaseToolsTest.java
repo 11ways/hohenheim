@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test;
 
+import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.BackupStatus;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.DatabaseDumpModel;
@@ -16,8 +17,11 @@ import be.elevenways.hohenheim.server.cms.AppKindWrites;
 import be.elevenways.hohenheim.server.cms.DatabaseRecordWrites;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
+import be.elevenways.hohenheim.server.instance.InstanceCapacity;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
+import be.elevenways.hohenheim.server.project.ProjectPeople;
+import be.elevenways.hohenheim.server.project.ProjectRoles;
 import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.hohenheim.test.database.DumpTargetFixture;
@@ -30,7 +34,10 @@ import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostTool;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
+import be.elevenways.zenit.auth.cms.SubjectTag;
+import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.edit.FormEntry;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
@@ -59,6 +66,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
@@ -70,11 +78,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * The database tier and backup tools through the real MCP endpoint, as an administrator's key: an engine and a
  * database created and changed, an engine made one project's own and a database made for that project (on the host of
- * the engine it lands on), a MongoDB and its server made naming the memory a restore needs, a password that goes in
- * and never comes out, a database attached to an app (the link titled by both) and detached, one attached as it is
- * made, a database on a server that failed to start failed with the server's reason and both deleted, a backup target
- * created, changed, tested, held by the dumps of a deleted database until they are deleted, and deleted, and a backup
- * restore routed by in_place; and a row per create argument the database tool documents, each stored by the create.
+ * the engine it lands on), a MongoDB and its server made naming the memory a restore needs and a project's own one
+ * placed on a host with room for that, a password that goes in and never comes out, a database attached to an app (the
+ * link titled by both) and detached, one attached as it is made, a database on a server that failed to start failed
+ * with the server's reason and both deleted, a backup target created, changed, tested, held by the dumps of a deleted
+ * database until they are deleted, and deleted, and a backup restore routed by in_place; and a row per create argument
+ * the database tool documents, each stored by the create.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -226,24 +235,7 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
             //     host, runs on that engine's host; a host named beside it that is not that one is refused.
             int farHost = HostFixtures.admittedDockerHost(PREFIX + "far-host-" + tag, 16384);
             HostFixtures.giveVolumeQuota(farHost);
-            cleanUp.push(() -> {
-                // The containers made on the host are workloads its records own, with their variables and volumes,
-                // which no host is removed under; each goes as its owner's own write.
-                InstanceModel workloads = Models.get(InstanceModel.class);
-                for (Row workload : workloads.find().where(InstanceModel.HOST_ID.eq(farHost)).all()) {
-                    Integer id = workload.get(InstanceModel.ID);
-                    OwnedInstances.inScopeUnchecked(workload.get(InstanceModel.GENERATED_BY),
-                        Objects.requireNonNull(Identifier.tryParse(workload.get(InstanceModel.GENERATED_FOR_MODEL))),
-                        workload.get(InstanceModel.GENERATED_FOR_ID), () -> {
-                            HardDeletes.where(Models.get(InstanceVariableModel.class),
-                                InstanceVariableModel.INSTANCE_ID.eq(id));
-                            HardDeletes.where(Models.get(InstanceVolumeModel.class),
-                                InstanceVolumeModel.INSTANCE_ID.eq(id));
-                            HardDeletes.row(workloads, workload);
-                        });
-                }
-                HardDeletes.byId(Models.get(HostModel.class), farHost);
-            });
+            cleanUp.push(() -> removeHostAndWorkloads(farHost));
             String farHostCode = McpCalls.code(HostModel.MODEL_ID, farHost, TenantConduits.operator());
             String farName = PREFIX + "far-project-" + tag;
             String farCode = McpCalls.code(ProjectModel.MODEL_ID, ApiSupport.project(farName),
@@ -317,6 +309,63 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
             int fleetingId = keyOf(DatabaseModel.MODEL_ID, codeIn(fleeting.text(), "DB"), cleanUp);
             assertThat((Integer) row(DatabaseModel.MODEL_ID, fleetingId).get(DatabaseModel.MEMORY_LIMIT_MB))
                 .as("step 2f: an ephemeral one names none").isNull();
+
+            // 2g. (SM1) A MongoDB on a server of its own, for a project whose hosts are one with room for 512 MB but
+            //     not the 1536 its row books, and one with room for that: its host is picked for the 1536 it books.
+            //     Only the small host allowed, it is refused in the pick's words and nothing is made (red before: picked
+            //     at the kind's 512, it was made there and its engine could never start); both allowed, it lands on
+            //     the second.
+            long reserve = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Capacity.HOST_MEMORY_RESERVE_MB);
+            double ratio = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Capacity.MEMORY_OVERCOMMIT_RATIO);
+            int smallHost = HostFixtures.admittedDockerHost(PREFIX + "small-" + tag,
+                reserve + (long) Math.ceil(1024 / ratio));
+            int roomyHost = HostFixtures.admittedDockerHost(PREFIX + "roomy-" + tag,
+                reserve + (long) Math.ceil(2048 / ratio));
+            for (int host : List.of(smallHost, roomyHost)) {
+                HostFixtures.giveVolumeQuota(host);
+                cleanUp.push(() -> removeHostAndWorkloads(host));
+            }
+            assertThat(List.of(InstanceCapacity.budgetMbOf(row(HostModel.MODEL_ID, smallHost)),
+                    InstanceCapacity.budgetMbOf(row(HostModel.MODEL_ID, roomyHost))))
+                .as("step 2g: room for 1 GB on the first, 2 GB on the second").containsExactly(1024L, 2048L);
+            String roomName = PREFIX + "room-" + tag;
+            int roomId = ApiSupport.project(roomName);
+            String roomCode = McpCalls.code(ProjectModel.MODEL_ID, roomId, TenantConduits.operator());
+            // The project's own person makes it: placed on the hosts the project allows, as an administrator's is not.
+            UUID creatorId = ApiSupport.user(PREFIX + "room-creator-" + tag + "@db.test", PREFIX + "Room Creator");
+            ProjectPeople.setRole(TenantConduits.operator(), Models.get(ProjectModel.class).findById(roomId),
+                new SubjectTag(GrantSubjectType.USER, creatorId), ProjectRoles.CREATOR, List.of());
+            McpHttpSession creator = McpCalls.presetSession(server, endpoint, creatorId, PREFIX + "Room Creator");
+            cleanUp.push(() -> HardDeletes.where(Models.get(DatabaseModel.class),
+                DatabaseModel.NAME.contains("cramped" + tag)));
+            String smallCode = McpCalls.code(HostModel.MODEL_ID, smallHost, TenantConduits.operator());
+            String roomyCode = McpCalls.code(HostModel.MODEL_ID, roomyHost, TenantConduits.operator());
+            McpHttpSession.Answer smallOnly = admin.call("project_allowance_set", Map.of("code", roomCode,
+                "database_servers_" + DatabaseModel.ENGINE_MONGO, List.of(codeIn(mongoServer.text(), "DE")),
+                "own_database_servers", true, "hosts", List.of(smallCode)));
+            assertThat(smallOnly.error()).as("step 2g: " + smallOnly.text()).isFalse();
+            McpHttpSession.Answer cramped = creator.call("database_set", Map.of("name", PREFIX + "cramped" + tag,
+                "engine", DatabaseModel.ENGINE_MONGO, "project", roomCode,
+                "placement", DatabaseModel.PLACEMENT_DEDICATED));
+            assertThat(List.of(cramped.error(), Models.get(DatabaseModel.class).find()
+                    .where(DatabaseModel.NAME.contains("cramped" + tag)).count()))
+                .as("step 2g: THE ASSERTION, refused by the pick, nothing made: " + cramped.text())
+                .containsExactly(true, 0L);
+            assertThat(cramped.text()).as("step 2g: in the pick's words, for what its row books")
+                .contains("out of memory").contains("1.5 GB");
+            McpHttpSession.Answer both = admin.call("project_allowance_set", Map.of("code", roomCode,
+                "hosts", List.of(smallCode, roomyCode)));
+            assertThat(both.error()).as("step 2g: " + both.text()).isFalse();
+            McpHttpSession.Answer roomy = creator.call("database_set", Map.of("name", PREFIX + "roomy" + tag,
+                "engine", DatabaseModel.ENGINE_MONGO, "project", roomCode,
+                "placement", DatabaseModel.PLACEMENT_DEDICATED));
+            assertThat(roomy.error()).as("step 2g: " + roomy.text()).isFalse();
+            int roomyId = keyOf(DatabaseModel.MODEL_ID, codeIn(roomy.text(), "DB"), cleanUp);
+            assertThat(List.<Object>of(row(DatabaseModel.MODEL_ID, roomyId).get(DatabaseModel.HOST_ID),
+                    row(DatabaseModel.MODEL_ID, roomyId).get(DatabaseModel.MEMORY_LIMIT_MB),
+                    InstanceCapacity.bookedMbOn(roomyHost)))
+                .as("step 2g: THE ASSERTION, on the second host, booking there the 1536 it stores")
+                .containsExactly(roomyHost, 1536, 1536L);
 
             // 3. Its ceiling changes; a password and a generated one at once are refused by name, and a password
             //    change runs the Change password button's availability (a database that does not serve yet).
@@ -785,6 +834,25 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
             while (!cleanUp.isEmpty()) cleanUp.pop().run();
             local.restore();
         }
+    }
+
+    /** Removes a host and the workloads its records made there, each as its owner's own write. */
+    private static void removeHostAndWorkloads(int host) {
+        // The containers made on the host are workloads its records own, with their variables and volumes, which no
+        // host is removed under.
+        InstanceModel workloads = Models.get(InstanceModel.class);
+        for (Row workload : workloads.find().where(InstanceModel.HOST_ID.eq(host)).all()) {
+            Integer id = workload.get(InstanceModel.ID);
+            OwnedInstances.inScopeUnchecked(workload.get(InstanceModel.GENERATED_BY),
+                Objects.requireNonNull(Identifier.tryParse(workload.get(InstanceModel.GENERATED_FOR_MODEL))),
+                workload.get(InstanceModel.GENERATED_FOR_ID), () -> {
+                    HardDeletes.where(Models.get(InstanceVariableModel.class),
+                        InstanceVariableModel.INSTANCE_ID.eq(id));
+                    HardDeletes.where(Models.get(InstanceVolumeModel.class), InstanceVolumeModel.INSTANCE_ID.eq(id));
+                    HardDeletes.row(workloads, workload);
+                });
+        }
+        HardDeletes.byId(Models.get(HostModel.class), host);
     }
 
     /** @return the first code of the kind an answer names */

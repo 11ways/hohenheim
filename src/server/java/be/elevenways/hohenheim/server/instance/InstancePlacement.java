@@ -36,6 +36,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.IntPredicate;
 
 /**
  * WHERE a new instance lands, and who gets to decide.
@@ -114,17 +115,20 @@ public final class InstancePlacement {
      *        asked for the image a new workload is built from ({@link InstanceKindHandler#requireImageOn})
      * @param declaresVolumes whether it, or the template it is made from, declares a host volume, which a kind whose
      *        records mount volumes only when they declare one asks ({@link InstanceKindHandler#requirePlaceableOn})
+     * @param standsOn the hosts where what it books already stands (the shared database engine a new database goes
+     *        on), so placed there it books nothing more; null for none
      */
     public record Workload(@Nullable InstanceKindHandler handler,
                            @NonNull Map<String, Object> settings,
                            @NonNull Set<String> supportedRuntimes,
                            boolean arrivesWhole,
-                           boolean declaresVolumes) {
+                           boolean declaresVolumes,
+                           @Nullable IntPredicate standsOn) {
 
         /** The workload a create is about: the kind decides the runtime and the price; it declares no volume yet. */
         public static @NonNull Workload of(@Nullable InstanceKindHandler handler,
                                            @NonNull Map<String, Object> settings) {
-            return new Workload(handler, settings, runtimesOf(handler), false, false);
+            return new Workload(handler, settings, runtimesOf(handler), false, false, null);
         }
 
         /** The workload an EXISTING record describes (the migration/drain lane): it moves whole, with its volumes. */
@@ -138,12 +142,19 @@ public final class InstancePlacement {
         /** A workload imported whole from an export (a restore): placed like a create, minus the image question. */
         public static @NonNull Workload imported(@Nullable InstanceKindHandler handler,
                                                  @NonNull Map<String, Object> settings) {
-            return new Workload(handler, settings, runtimesOf(handler), true, false);
+            return new Workload(handler, settings, runtimesOf(handler), true, false, null);
         }
 
         /** @return this workload, declaring host volumes or not */
         public @NonNull Workload declaring(boolean volumes) {
-            return new Workload(this.handler, this.settings, this.supportedRuntimes, this.arrivesWhole, volumes);
+            return new Workload(this.handler, this.settings, this.supportedRuntimes, this.arrivesWhole, volumes,
+                this.standsOn);
+        }
+
+        /** @return this workload, booking nothing more on the hosts {@code stands} accepts */
+        public @NonNull Workload standing(@NonNull IntPredicate stands) {
+            return new Workload(this.handler, this.settings, this.supportedRuntimes, this.arrivesWhole,
+                this.declaresVolumes, stands);
         }
 
         /**
@@ -154,7 +165,7 @@ public final class InstancePlacement {
          * left -- never reach for it on a create path, where the kind is always known.
          */
         public static @NonNull Workload forRuntime(@NonNull String runtime) {
-            return new Workload(null, Map.of(), Set.of(runtime), false, false);
+            return new Workload(null, Map.of(), Set.of(runtime), false, false, null);
         }
 
         private static @NonNull Set<String> runtimesOf(@Nullable InstanceKindHandler handler) {
@@ -164,6 +175,11 @@ public final class InstancePlacement {
         int footprintMb() {
             return this.handler == null ? 0
                 : InstanceCapacity.footprintMbOf(this.handler, this.settings);
+        }
+
+        /** @return what it books placed on {@code serverId}: nothing where what it books already stands */
+        int footprintMbOn(int serverId) {
+            return this.standsOn != null && this.standsOn.test(serverId) ? 0 : footprintMb();
         }
 
         /**
@@ -327,7 +343,7 @@ public final class InstancePlacement {
             long bookable = InstanceCapacity.bookableMbOn(serverId, budget);
             long booked = InstanceCapacity.bookedMbOn(serverId);
             long free = bookable - booked;
-            if (footprint > free) {
+            if (workload.footprintMbOn(serverId) > free) {
                 somethingWasFull = true;
                 if (emptiestFull == null || free > largestFreeMb) emptiestFull = serverId;
                 largestFreeMb = Math.max(largestFreeMb, free);

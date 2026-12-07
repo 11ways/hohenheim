@@ -81,6 +81,19 @@ public record EngineHost(@NonNull Identifier ownerModel, int ownerId, @NonNull S
     }
 
     /**
+     * A NEW persistent engine a create deploys on {@code serverId}, its ceilings as its insert stores them
+     * ({@link ManagedDatabase.Engine#createdLimits}): what the pick of its host prices, so a host without room for what
+     * the row books is passed over, never refused at the insert.
+     *
+     * @param given the ceilings asked for, none for its engine's
+     */
+    public static @NonNull EngineHost created(ManagedDatabase.@NonNull Engine engine, @Nullable String image,
+                                              int serverId, @NonNull ResourceLimits given, boolean shared) {
+        return new EngineHost(shared ? DatabaseEngineModel.MODEL_ID : DatabaseModel.MODEL_ID, 0, "new", engine, image,
+            false, "", "", "", serverId, engine.createdLimits(given, false), shared);
+    }
+
+    /**
      * The host SERVING a managed database record, whatever its placement.
      *
      * @throws IllegalStateException for a shared record whose engine row is missing -- a

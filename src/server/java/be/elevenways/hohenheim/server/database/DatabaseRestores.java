@@ -206,10 +206,9 @@ public final class DatabaseRestores {
     /** A new dedicated engine a restore into a new database would deploy, as its placement is judged. */
     private record NewEngine(int serverId, ManagedDatabase.@NonNull Engine engine, @Nullable String image) {
 
-        /** @return the engine host restoreToNew's insert would describe: no ceilings, persistent, not shared */
+        /** @return the engine host restoreToNew's insert describes: persistent, not shared, its created ceilings */
         @NonNull EngineHost host() {
-            return new EngineHost(DatabaseModel.MODEL_ID, 0, "restore", this.engine, this.image, false, "", "", "",
-                this.serverId, ResourceLimits.none(), false);
+            return EngineHost.created(this.engine, this.image, this.serverId, ResourceLimits.none(), false);
         }
     }
 
