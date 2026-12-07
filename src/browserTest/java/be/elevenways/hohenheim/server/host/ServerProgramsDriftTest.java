@@ -262,7 +262,7 @@ class ServerProgramsDriftTest {
         private static final Set<String> BUILTINS = Set.of("echo", "printf", "cd", "exit", "return", "local", "shift",
             "set", "shopt", "export", "read", "true", "false", ":", ".", "source", "exec", "test", "[", "[[", "wait",
             "trap", "unset", "eval", "declare", "readonly", "let", "type", "hash", "ulimit", "umask", "getopts",
-            "break", "continue", "pwd");
+            "break", "continue", "pwd", "mapfile");
 
         private static final Set<String> RESERVED = Set.of("if", "then", "else", "elif", "fi", "do", "done", "while",
             "until", "{", "}", "!", "function", "esac", "time");

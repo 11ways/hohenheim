@@ -823,7 +823,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 FakeRemoteMounts.MISSING.add(incusName + " " + program);
             }
             FakeRemoteMounts.FAILING.add("klist");
-            String programsLine = "programs " + incusName + " mount.nfs kinit klist nfsidmap rpc.gssd";
+            String programsLine = "programs " + incusName + " mount.nfs kinit klist nfsidmap rpc.gssd rpcinfo";
             int beforeFailed = FakeRemoteMounts.SEEN.size();
             assertRefused(admin.call("server_kerberos_set", kerberosSettings),
                 "step 5b: THE ASSERTION, an install that fails refuses the set in its words",

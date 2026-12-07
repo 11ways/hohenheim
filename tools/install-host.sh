@@ -121,7 +121,7 @@ pool:e2fsprogs:filefrag
 screen:cage:cage screen:firefox-esr:firefox-esr screen:kbd:chvt screen:wlr-randr:wlr-randr
 vpn:netbird:netbird
 remote:nfs-common:mount.nfs remote:cifs-utils:mount.cifs remote:krb5-user:kinit remote:krb5-user:klist
-remote:nfs-common:nfsidmap remote:nfs-common:rpc.gssd
+remote:nfs-common:nfsidmap remote:nfs-common:rpc.gssd remote:rpcbind:rpcinfo
 "
 
 # The packages of step $1 of PROGRAM_PACKAGES, each once, in the table's order, separated by spaces.
@@ -2184,7 +2184,7 @@ rpcbind_units() {
 # AIDEV-NOTE: the helper runs under set -f (no globbing) and pipefail, so the units are listed by find and awk alone
 # says which one: a head cutting awk off would kill it with SIGPIPE.
 rpcbind_nfs3_listed() {
-    local dir dirs=() listing units=() status=0 unit
+    local dir listing unit status=0 dirs=() units=()
     if [ -e /etc/fstab ]; then
         awk '$1 !~ /^#/ && $3 == "nfs" && $4 !~ /(^|,)(nfs)?vers=4/ { found = 1 } END { exit !found }' /etc/fstab \
             || status=$?
@@ -2249,7 +2249,7 @@ rpcbind_kept() {
             *) echo "unreadable $state.service"; return 0 ;;
         esac
     done
-    if command -v automount >/dev/null 2>&1; then
+    if [ -x /usr/sbin/automount ]; then
         echo autofs
         return 0
     fi

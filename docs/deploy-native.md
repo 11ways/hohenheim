@@ -387,6 +387,7 @@ guest (a database dump, a workspace's own git) are no server's programs.
 | `klist` | `krb5-user` | remote | every server | a shared folder on another machine over NFS with Kerberos |
 | `nfsidmap` | `nfs-common` | remote | every server | a shared folder on another machine over NFS with Kerberos |
 | `rpc.gssd` | `nfs-common` | remote | every server | a shared folder on another machine over NFS with Kerberos |
+| `rpcinfo` | `rpcbind` | remote | every server | a shared folder on another machine over NFS with Kerberos |
 | `qemu-img` | `qemu-utils` | incus | every server | judging what an imported virtual machine disk unpacks to |
 
 "Installed" names the installer step: base on every run; docker with the instances, databases or stacks role;

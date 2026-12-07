@@ -207,12 +207,16 @@ public final class ServerPrograms {
 
     /** The NFS client's Kerberos daemon, pointed at Hohenheim's own krb5.conf and keytab (remote-kerberos). */
     public static final ServerProgram RPC_GSSD = server("rpc.gssd", "nfs-common", InstallerStep.REMOTE);
+    /** Which RPC programs are registered with rpcbind, read before it is closed beside Kerberos (remote-kerberos). */
+    public static final ServerProgram RPCINFO = server("rpcinfo", "rpcbind", InstallerStep.REMOTE);
 
     /**
-     * A server's Kerberos for NFS folders, beside the NFS mount: a ticket's fetch and check, the owner names and
-     * rpc.gssd, which a Kerberos set and a Kerberos folder's mount install first where they are missing.
+     * A server's Kerberos for NFS folders, beside the NFS mount: a ticket's fetch and check, the owner names,
+     * rpc.gssd and rpcbind's own listing, which a Kerberos set and a Kerberos folder's mount install first where
+     * they are missing.
      */
-    public static final List<ServerProgram> NFS_KERBEROS = List.of(MOUNT_NFS, KINIT, KLIST, NFSIDMAP, RPC_GSSD);
+    public static final List<ServerProgram> NFS_KERBEROS = List.of(MOUNT_NFS, KINIT, KLIST, NFSIDMAP, RPC_GSSD,
+        RPCINFO);
 
     /** Reading what an imported qcow2 disk unpacks to before it is copied (IncusMachineImport). */
     public static final ServerProgram QEMU_IMG = server("qemu-img", "qemu-utils", InstallerStep.INCUS);
