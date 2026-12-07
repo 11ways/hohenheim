@@ -13,8 +13,6 @@ import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.database.DumpTargetFixture;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.host.LiveIncusHost;
-import be.elevenways.hohenheim.test.live.LiveLane;
-import be.elevenways.hohenheim.test.network.PrivateNetns;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.protoblast.common.time.Pace;
 import be.elevenways.zenit.common.Zenit;
@@ -90,7 +88,7 @@ class LargeDumpStagingLiveTest {
 
     private static SqlDatasource datasource;
     private static LiveIncusHost remote;
-    private static PrivateNetns netns;
+    private static Boolean savedNftables;
 
     @BeforeAll
     static void setUp() throws Exception {
@@ -98,9 +96,9 @@ class LargeDumpStagingLiveTest {
         smallDisk = Path.of("/run/user").resolve(String.valueOf(
             Files.getAttribute(Path.of(System.getProperty("user.home")), "unix:uid")));
         assertThat(Files.isWritable(smallDisk)).as("the user's own tmpfs to stage on, %s", smallDisk).isTrue();
-        netns = PrivateNetns.installEnforcing();
-        LiveLane.require(LiveLane.Need.NETNS, netns != null,
-            "no private netns: the instance tier refuses to deploy unprotected");
+        // The engines are isolated in the live host's own kernel through its ssh lane, never in a netns here.
+        savedNftables = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.NFTABLES_ENABLED);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NFTABLES_ENABLED, true);
         datasource = APP.database();
         Db.run(datasource, () -> {
             HostFixtures.admitLocal();
@@ -110,8 +108,7 @@ class LargeDumpStagingLiveTest {
 
     @AfterAll
     static void tearDown() {
-        PrivateNetns.uninstall(netns);
-        netns = null;
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NFTABLES_ENABLED, savedNftables);
         if (remote != null) {
             System.out.println("=== cleanup: authorized_keys -> " + remote.releaseAuthorizedKeys());
         }

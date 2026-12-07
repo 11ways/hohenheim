@@ -26,7 +26,6 @@ import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.host.LiveBtrfsRoot;
 import be.elevenways.hohenheim.test.host.LiveIncusHost;
 import be.elevenways.hohenheim.test.live.LiveLane;
-import be.elevenways.hohenheim.test.network.PrivateNetns;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Db;
@@ -84,7 +83,7 @@ class PostgresMajorLiveTest {
     private static final String SIMILAR = "SELECT string_agg(w, ' ' ORDER BY w) FROM words WHERE w % 'hohenheim'"
         + " AND similarity(w, 'hohenheim') > 0.5";
 
-    private static PrivateNetns netns;
+    private static Boolean savedNftables;
     private static LiveIncusHost remote;
     private static LiveBtrfsRoot volumes;
     private static String savedVolumeRoot;
@@ -95,9 +94,9 @@ class PostgresMajorLiveTest {
     static void boot() throws Exception {
         HohenheimEndpoints.init();
         remote = LiveIncusHost.requireSshLane();
-        netns = PrivateNetns.installEnforcing();
-        LiveLane.require(LiveLane.Need.NETNS, netns != null,
-            "no private netns: record-backed provisioning refuses without an enforceable policy");
+        // The engines are isolated in the live host's own kernel through its ssh lane, never in a netns here.
+        savedNftables = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.NFTABLES_ENABLED);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NFTABLES_ENABLED, true);
         volumes = LiveBtrfsRoot.carve(remote.shell(), remote.trustTarget());
         savedVolumeRoot = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Storage.VOLUME_ROOT);
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, volumes.root());
@@ -111,8 +110,7 @@ class PostgresMajorLiveTest {
 
     @AfterAll
     static void tearDown() {
-        PrivateNetns.uninstall(netns);
-        netns = null;
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NFTABLES_ENABLED, savedNftables);
         if (volumes != null) {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, savedVolumeRoot);
             volumes.close();

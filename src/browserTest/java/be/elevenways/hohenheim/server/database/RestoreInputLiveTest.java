@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.database;
 
+import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.DatabaseDumpModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
@@ -12,9 +13,8 @@ import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.database.DumpTargetFixture;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.host.LiveIncusHost;
-import be.elevenways.hohenheim.test.live.LiveLane;
-import be.elevenways.hohenheim.test.network.PrivateNetns;
 import be.elevenways.protoblast.diagnostic.FileTrees;
+import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
@@ -70,14 +70,14 @@ class RestoreInputLiveTest {
 
     private static SqlDatasource datasource;
     private static LiveIncusHost remote;
-    private static PrivateNetns netns;
+    private static Boolean savedNftables;
 
     @BeforeAll
     static void setUp() throws Exception {
         remote = LiveIncusHost.requireSshLane();
-        netns = PrivateNetns.installEnforcing();
-        LiveLane.require(LiveLane.Need.NETNS, netns != null,
-            "no private netns: the instance tier refuses to deploy unprotected");
+        // The engines are isolated in the live host's own kernel through its ssh lane, never in a netns here.
+        savedNftables = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.NFTABLES_ENABLED);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NFTABLES_ENABLED, true);
         datasource = APP.database();
         Db.run(datasource, () -> {
             HostFixtures.admitLocal();
@@ -87,8 +87,7 @@ class RestoreInputLiveTest {
 
     @AfterAll
     static void tearDown() {
-        PrivateNetns.uninstall(netns);
-        netns = null;
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NFTABLES_ENABLED, savedNftables);
         if (remote != null) {
             System.out.println("=== cleanup: authorized_keys -> " + remote.releaseAuthorizedKeys());
         }

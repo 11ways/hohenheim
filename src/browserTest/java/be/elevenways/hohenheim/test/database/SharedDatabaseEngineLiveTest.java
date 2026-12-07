@@ -28,7 +28,6 @@ import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.host.LiveBtrfsRoot;
 import be.elevenways.hohenheim.test.host.LiveIncusHost;
 import be.elevenways.hohenheim.test.live.LiveLane;
-import be.elevenways.hohenheim.test.network.PrivateNetns;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -87,7 +86,7 @@ class SharedDatabaseEngineLiveTest {
     private static final String POSTGRES_IMAGE = "postgres:17-alpine";
 
     private static SqlDatasource datasource;
-    private static PrivateNetns netns;
+    private static Boolean savedNftables;
     private static Path backupRoot;
     private static String originalBackupPath;
     private static LiveIncusHost remote;
@@ -103,9 +102,9 @@ class SharedDatabaseEngineLiveTest {
     static void setUp() throws Exception {
         remote = LiveIncusHost.requireSshLane();
         datasource = APP.database();
-        netns = PrivateNetns.installEnforcing();
-        LiveLane.require(LiveLane.Need.NETNS, netns != null,
-            "no private netns: the instance tier refuses to deploy unprotected");
+        // The engines are isolated in the live host's own kernel through its ssh lane, never in a netns here.
+        savedNftables = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.NFTABLES_ENABLED);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NFTABLES_ENABLED, true);
         backupRoot = Files.createTempDirectory("hohenheim-shared-engine-backups");
         originalBackupPath = Zenit.SETTINGS_VALUES.getValue(
             HohenheimSettings.Database.BACKUP_PATH);
@@ -127,8 +126,7 @@ class SharedDatabaseEngineLiveTest {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.BACKUP_PATH,
                 originalBackupPath);
         }
-        PrivateNetns.uninstall(netns);
-        netns = null;
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NFTABLES_ENABLED, savedNftables);
         if (volumes != null) {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, savedVolumeRoot);
             volumes.close();

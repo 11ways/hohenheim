@@ -12,9 +12,13 @@ import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
+import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.sandbox.SandboxKeys;
 import be.elevenways.hohenheim.server.sandbox.SandboxStreamBound;
 import be.elevenways.hohenheim.server.sandbox.Sandboxes;
+import be.elevenways.hohenheim.server.security.TenantNetworkRanges;
+import be.elevenways.hohenheim.server.security.WorkloadNetwork;
+import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.hohenheim.server.util.Json;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HardDeletes;
@@ -22,7 +26,6 @@ import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.docker.TestImages;
 import be.elevenways.hohenheim.test.host.LiveIncusHost;
 import be.elevenways.hohenheim.test.live.LiveLane;
-import be.elevenways.hohenheim.test.network.PrivateNetns;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.testsupport.time.Poll;
@@ -32,6 +35,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
+import be.elevenways.zenit.server.setting.ServerSettings;
 import be.elevenways.zenit.test.support.ServedApp;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -41,6 +45,8 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.DatagramSocket;
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpRequest;
@@ -57,16 +63,22 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * An app's task sandboxes on the REAL Docker daemon of the primary live host, through a running Hohenheim and the
- * app's own key: the key file in the app's own release, what the kernel and the daemon enforce (no network, no app
- * data or Docker socket, nothing written outside /work, links, pipes and devices never read or replaced, a fork bomb,
- * a memory hog, a full /work, a background process outliving its command, a streamed command whose reader stops), the
- * idle sweep and the app's trash, with the latencies printed.
+ * app's own key: the key file in the app's own release, that release's isolation read back from the live host's own
+ * kernel (a public address reached, every private range dropped), what the kernel and the daemon enforce on a sandbox
+ * (no network, no app data or Docker socket, nothing written outside /work, links, pipes and devices never read or
+ * replaced, a fork bomb, a memory hog, a full /work, a background process outliving its command, a streamed command
+ * whose reader stops), the idle sweep and the app's trash, with the latencies printed.
  *
  * AIDEV-NOTE: the sandbox image is the live host's own alpine:3.20, pinned by the digest the daemon reports, so nothing
  * is pulled; every container and volume it makes is the product's (ControllerScope sandbox handles), and the class
  * withdraws them all and checks the daemon holds none of them before it ends. The app's own image is a busybox
  * answerer loaded on the host as a non-root user (TestImages.loadNonRootHttpServer), removed again at the end.
  *
+ * AIDEV-NOTE: the app's release is isolated in the live host's OWN kernel (nftables on, its ssh lane's applier), never
+ * in a private netns on the controller: a rule is only evidence when it is the kernel the app runs under that holds
+ * it. The main URL is this controller's served app on the address the live host reaches it on, a private LAN address,
+ * so the app on a linked server is handed a main URL its own forward chain drops: step 1d asserts that rule, not a
+ * call the policy refuses by design.
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -86,19 +98,27 @@ class SandboxLiveTest {
     private static SqlDatasource datasource;
     private static LiveIncusHost remote;
     private static String savedImages;
+    private static Boolean savedNftables;
+    private static String savedMainUrl;
+    private static String mainUrl;
     private static Integer appId;
     private static String key;
     private static final List<Integer> made = new ArrayList<>();
     private static DockerClient docker;
-    private static PrivateNetns netns;
 
     @BeforeAll
     static void setUp() throws IOException {
         remote = LiveIncusHost.requireSshLane();
-        netns = PrivateNetns.installEnforcing();
-        LiveLane.require(LiveLane.Need.NETNS, netns != null,
-            "no private netns: the app's release refuses to deploy unprotected");
         datasource = APP.database();
+        savedNftables = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.NFTABLES_ENABLED);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NFTABLES_ENABLED, true);
+        String machine = remote.trustTarget().substring(remote.trustTarget().indexOf('@') + 1);
+        try (DatagramSocket probe = new DatagramSocket()) {
+            probe.connect(new InetSocketAddress(machine, 22));
+            mainUrl = "http://" + probe.getLocalAddress().getHostAddress() + ":" + URI.create(APP.baseUrl()).getPort();
+        }
+        savedMainUrl = ServerSettings.VALUES.getValue(ServerSettings.Network.MAIN_URL);
+        ServerSettings.VALUES.setValue(ServerSettings.Network.MAIN_URL, mainUrl);
         String digest = remote.hostCommand("docker", "image", "inspect", "--format", "'{{index .RepoDigests 0}}'",
             IMAGE);
         assertThat(digest).as("the live host holds " + IMAGE + " pinned by digest").contains("@sha256:");
@@ -134,8 +154,8 @@ class SandboxLiveTest {
                 HardDeletes.byId(Models.get(InstanceModel.class), appId);
             });
         }
-        PrivateNetns.uninstall(netns);
-        netns = null;
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NFTABLES_ENABLED, savedNftables);
+        ServerSettings.VALUES.setValue(ServerSettings.Network.MAIN_URL, savedMainUrl);
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sandboxes.ALLOWED_IMAGES, savedImages);
         if (remote != null) {
             for (int sandboxId : made) {
@@ -149,7 +169,27 @@ class SandboxLiveTest {
                     System.out.println("=== cleanup: " + APP_IMAGE + " -> " + kept.getMessage());
                 }
             }
+            System.out.println("=== cleanup: left on the live host ->\n" + leftOnHost());
             System.out.println("=== cleanup: authorized_keys -> " + remote.releaseAuthorizedKeys());
+        }
+    }
+
+    /**
+     * What the live host still holds of this class or of any controller's policy: every hohenheim_ nft line (other
+     * builders' controllers included, the token tells them apart), and this controller's networks and containers and
+     * this class's containers and images.
+     */
+    private static String leftOnHost() {
+        try {
+            String scope = datasource == null ? PREFIX : Db.supply(datasource, () -> ControllerScope.scoped(""));
+            String mine = " -e " + HostShell.quote(scope) + " -e " + HostShell.quote(PREFIX);
+            return "this controller: " + scope + "\n" + remote.hostCommand("sh", "-c", HostShell.quote(
+                "echo '--- nft'; nft list ruleset | grep hohenheim_; echo '--- networks'; docker network ls --format "
+                    + "'{{.Name}}' | grep" + mine + "; echo '--- containers'; docker ps -a --format '{{.Names}}' | grep"
+                    + mine + "; echo '--- images'; docker images --format '{{.Repository}}:{{.Tag}}' | grep" + mine
+                    + "; true"));
+        } catch (IOException | RuntimeException unread) {
+            return "unread: " + unread.getMessage();
         }
     }
 
@@ -204,6 +244,37 @@ class SandboxLiveTest {
         assertThat(held.equals(key)).as("step 1c: the file holds the app's key").isTrue();
         assertThat(call(held, "GET", "/api/v1/sandboxes", null).statusCode())
             .as("step 1c: and the sandbox API admits the key the file holds").isEqualTo(200);
+
+        // 1d. The release is isolated where it runs: from inside it, as its user, a public address answers; the live
+        //     host's own kernel holds the forward chain the product names for the release's network, and its rules
+        //     for the release's subnet are exactly the reply leg, the subnet itself and a drop per private range. The
+        //     main URL the release is handed is a private LAN address, so one of those drops is its.
+        DockerClient.ExecResult outward = docker.exec(release, List.of("sh", "-c",
+            "echo \"url=$HOHENHEIM_URL\"; /bin/busybox wget -S -T 10 -O /dev/null http://1.1.1.1 2>&1 | head -3"));
+        String networkName = remote.hostCommand("docker", "inspect", "--format",
+            "'{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{end}}'", release);
+        WorkloadNetwork network = WorkloadNetwork.fromInspect(docker.inspectNetwork(networkName));
+        String forward = WorkloadNetworkPolicy.forwardChain(WorkloadNetworkPolicy.chainKey(networkName));
+        String chain = remote.hostCommand("nft", "list", "chain", "inet", WorkloadNetworkPolicy.table(), forward);
+        System.out.println("=== step 1d: from inside\n" + outward.stdout() + "--- " + network + "\n" + chain);
+        assertThat(outward.stdout()).as("step 1d: the release holds the main URL").contains("url=" + mainUrl);
+        assertThat(outward.stdout()).as("step 1d: a public address answers the app's own container")
+            .containsPattern("HTTP/1\\.[01] \\d{3} ");
+        assertThat(network.ipv6Subnet()).as("step 1d: the release's network is IPv4 alone").isNull();
+        String subnet = network.ipv4Subnet();
+        List<String> lines = chain.lines().map(String::strip).toList();
+        assertThat(lines).as("step 1d: the live host's kernel holds the release's forward chain, hooked")
+            .contains("chain " + forward + " {", "type filter hook forward priority filter - 10; policy accept;");
+        assertThat(lines.stream().filter(line -> line.startsWith("ct ") || line.startsWith("ip ")).toList())
+            .as("step 1d: THE ASSERTION, the release's own subnet passes and every private range is dropped")
+            .containsExactly("ct state established,related accept",
+                "ip saddr " + subnet + " ip daddr " + subnet + " accept",
+                "ip saddr " + subnet + " ip daddr 169.254.0.0/16 drop",
+                "ip saddr " + subnet + " ip daddr 10.0.0.0/8 drop",
+                "ip saddr " + subnet + " ip daddr 172.16.0.0/12 drop",
+                "ip saddr " + subnet + " ip daddr 192.168.0.0/16 drop");
+        assertThat(TenantNetworkRanges.denies(URI.create(mainUrl).getHost()))
+            .as("step 1d: the main URL's address is in a dropped range").isTrue();
 
         // 2. No network: only the loopback interface, and an address outside does not answer.
         Map<String, Object> net = shell(first, "ls /sys/class/net; wget -q -T 3 -O- http://1.1.1.1 2>&1 || echo NONET");
