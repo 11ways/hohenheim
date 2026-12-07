@@ -71,6 +71,8 @@ import java.util.List;
  * false on every stored row: what an app holds already stays its own; down() drops it first.
  * The extensions a database was made with (lane hh-pg19d, 2026-12-07): managed_databases.extensions, null on every
  * stored row, which keeps the list every database had then (vector); down() drops it.
+ * The name the VPN gives the routing server's device (lane hh-kc2, 2026-12-07): vpn_connections.lan_peer_name, null on
+ * every stored row until a round reads it beside the device's id; down() drops it.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -220,10 +222,15 @@ public final class M024_RemoteFoldersAndRoutedLans extends HohenheimMigration {
         // The extensions a database was made with (lane hh-pg19d, 2026-12-07).
         builder.alterTable("managed_databases", table -> table.addColumn("extensions", ColumnType.STRING,
             column -> column.nullable(true).maxLength(255)));
+        // The name the VPN gives the routing server's device (lane hh-kc2, 2026-12-07).
+        builder.alterTable("vpn_connections", table -> table.addColumn("lan_peer_name", ColumnType.STRING,
+            column -> column.nullable(true).maxLength(255)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // The name the VPN gives the routing server's device (lane hh-kc2, 2026-12-07).
+        builder.alterTable("vpn_connections", table -> table.dropColumn("lan_peer_name"));
         // The extensions a database was made with (lane hh-pg19d, 2026-12-07).
         builder.alterTable("managed_databases", table -> table.dropColumn("extensions"));
         // Task sandboxes of an app (lane hh-sb1, wave SB1, 2026-12-07).

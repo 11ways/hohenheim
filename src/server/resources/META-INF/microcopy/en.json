@@ -25011,6 +25011,7 @@
   "vpn_lan_trouble_not_scoped": {"text": "the forwarding on {$server} could not be limited to the ranges, so the client was taken down again.", "scope": "vpn"},
   "vpn_lan_trouble_not_removed": {"text": "the NetBird client could not be removed from {$server}; its forwarding is already as it was found.", "scope": "vpn"},
   "vpn_lan_trouble_not_joined": {"text": "the client on {$server} came up, but its device is not in Hohenheim's group in the VPN.", "scope": "vpn"},
+  "vpn_lan_trouble_name_taken": {"text": "another network of the VPN's account already holds a resource named {$detail}, and NetBird allows a resource name once per account; remove or rename that resource in NetBird.", "scope": "vpn"},
   "use_vpn_lan_route": {"text": "routing its local network into the VPN", "scope": "host_program"},
   "refused_vpn_lan_route": {"text": "It cannot route its local network into the VPN", "scope": "host_program"},
   "shared_folders_wait": [{"text": "A shared folder waits for a restart", "scope": "app_health"}, {"text": "{$name} waits for a restart to get its shared folders", "scope": "attention_title"}],

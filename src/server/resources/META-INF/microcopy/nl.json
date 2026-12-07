@@ -25011,6 +25011,7 @@
   "vpn_lan_trouble_not_scoped": {"text": "het doorsturen op {$server} kon niet tot de bereiken beperkt worden, dus de client werd weer afgebouwd.", "scope": "vpn"},
   "vpn_lan_trouble_not_removed": {"text": "de NetBird-client kon niet van {$server} verwijderd worden; zijn doorsturen staat al terug zoals het was.", "scope": "vpn"},
   "vpn_lan_trouble_not_joined": {"text": "de client op {$server} startte, maar zijn apparaat staat niet in de groep van Hohenheim in het VPN.", "scope": "vpn"},
+  "vpn_lan_trouble_name_taken": {"text": "een ander netwerk van het VPN-account heeft al een resource met de naam {$detail}, en NetBird staat een resourcenaam maar eenmaal per account toe; u kunt die resource in NetBird verwijderen of hernoemen.", "scope": "vpn"},
   "use_vpn_lan_route": {"text": "zijn lokale netwerk naar het VPN routeren", "scope": "host_program"},
   "refused_vpn_lan_route": {"text": "Hij kan zijn lokale netwerk niet naar het VPN routeren", "scope": "host_program"},
   "shared_folders_wait": [{"text": "Een gedeelde map wacht op een herstart", "scope": "app_health"}, {"text": "{$name} wacht op een herstart voor zijn gedeelde mappen", "scope": "attention_title"}],

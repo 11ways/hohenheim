@@ -199,7 +199,9 @@ public final class VpnLanRoute {
         /** The VPN refused or did not answer. */
         VPN_REFUSED(null),
         /** A group named is not in the VPN. */
-        GROUP_UNKNOWN(null);
+        GROUP_UNKNOWN(null),
+        /** Another network of the VPN's account holds a resource of the name Hohenheim gives one (NetBird's are unique). */
+        NAME_TAKEN(null);
 
         private final @Nullable String said;
 
@@ -385,9 +387,12 @@ public final class VpnLanRoute {
             && Objects.equals(connection.get(VpnConnectionModel.LAN_SERVER), server.get(HostModel.ID));
     }
 
-    /** @return the name a server's client has in the VPN */
+    /**
+     * @return the name a server's client is enrolled with in the VPN, from the name the server is shown by (the install's
+     *     own for its own machine), so two installs of one account never enroll two devices of one name
+     */
     public static @NonNull String peerNameOf(@NonNull Row server) {
-        String slug = SlugText.slugify(String.valueOf((Object) server.get(HostModel.NAME)));
+        String slug = SlugText.slugify(ServerPrograms.nameOf(server));
         String name = "hohenheim-" + (slug.isEmpty() ? String.valueOf((Object) server.get(HostModel.ID)) : slug);
         name = name.length() > 63 ? name.substring(0, 63) : name;
         while (name.endsWith("-")) {
@@ -422,9 +427,12 @@ public final class VpnLanRoute {
                 : Microcopy.list(ranges.stream().map(Microcopy::literal).toList(), ListStyle.CONJUNCTION);
             Row server = Models.get(HostModel.class).findById(chosen);
             boolean on = Objects.equals(host, chosen) && connection.get(VpnConnectionModel.LAN_PEER) != null;
+            // The device is named as the VPN names it: one an older build enrolled keeps the name it was given.
+            String device = Objects.requireNonNullElse(connection.get(VpnConnectionModel.LAN_PEER_NAME),
+                Objects.requireNonNullElse(connection.get(VpnConnectionModel.LAN_PEER), ""));
             lines.add(on && server != null
                 ? HohenheimMicrocopy.VPN.of("vpn_lan_on_line").withArg("server", serverName(chosen))
-                    .withArg("ranges", routed).withArg("peer", peerNameOf(server))
+                    .withArg("ranges", routed).withArg("peer", device)
                 : HohenheimMicrocopy.VPN.of("vpn_lan_pending_line").withArg("server", serverName(chosen))
                     .withArg("ranges", routed));
             List<String> groups = words(connection.get(VpnConnectionModel.LAN_GROUPS), ",");
@@ -508,6 +516,7 @@ public final class VpnLanRoute {
         VpnConnections.keepAlways(connection, VpnConnectionModel.LAN_LEFT, joinedIds(left));
         VpnConnections.keepAlways(connection, VpnConnectionModel.LAN_HOST, null);
         VpnConnections.keepAlways(connection, VpnConnectionModel.LAN_PEER, null);
+        VpnConnections.keepAlways(connection, VpnConnectionModel.LAN_PEER_NAME, null);
         VpnConnections.keepAlways(connection, VpnConnectionModel.LAN_SCOPED, null);
     }
 
@@ -651,7 +660,8 @@ public final class VpnLanRoute {
 
     /**
      * @return whether the chosen server's device is in the VPN: by the id kept, or, while an enrollment's key is out,
-     *     as the device its key put in Hohenheim's group (then kept by its id, and the key deleted)
+     *     as the device its key put in Hohenheim's group (then kept by its id, and the key deleted); the name the VPN
+     *     gives the device is kept beside its id
      */
     private static boolean enrolled(@NonNull NetbirdApi api, @NonNull Row connection, int chosen) {
         if (!Objects.equals(connection.get(VpnConnectionModel.LAN_HOST), chosen)) {
@@ -659,10 +669,12 @@ public final class VpnLanRoute {
         }
         String peer = connection.get(VpnConnectionModel.LAN_PEER);
         if (NetbirdApi.isId(peer)) {
-            if (api.getGone("/peers/" + peer) != null) {
+            if (api.getGone("/peers/" + peer) instanceof Map<?, ?> device) {
+                keepPeerName(connection, device);
                 return true;
             }
             VpnConnections.keepAlways(connection, VpnConnectionModel.LAN_PEER, null);
+            VpnConnections.keepAlways(connection, VpnConnectionModel.LAN_PEER_NAME, null);
         }
         String group = connection.get(VpnConnectionModel.LAN_GROUP);
         if (!NetbirdApi.isId(group) || !(api.getGone("/groups/" + group) instanceof Map<?, ?> standing)) {
@@ -673,6 +685,13 @@ public final class VpnLanRoute {
             return false;
         }
         VpnConnections.keepAlways(connection, VpnConnectionModel.LAN_PEER, peers.getFirst());
+        if (standing.get("peers") instanceof List<?> listed) {
+            for (Object each : listed) {
+                if (each instanceof Map<?, ?> device && peers.getFirst().equals(device.get("id"))) {
+                    keepPeerName(connection, device);
+                }
+            }
+        }
         String key = connection.get(VpnConnectionModel.LAN_SETUP_KEY);
         if (NetbirdApi.isId(key)) {
             api.deleteGone("/setup-keys/" + key);
@@ -681,11 +700,39 @@ public final class VpnLanRoute {
         return true;
     }
 
-    /** Makes what is missing of the chosen server's objects in the VPN, and deletes what no longer reads so. */
+    /** Keeps the name the VPN gives the routing server's device, as a device or its minimum answers it. */
+    private static void keepPeerName(@NonNull Row connection, @NonNull Map<?, ?> device) {
+        if (device.get("name") instanceof String name && !name.isBlank()) {
+            VpnConnections.keepAlways(connection, VpnConnectionModel.LAN_PEER_NAME, name);
+        }
+    }
+
+    /**
+     * Makes what is missing of the chosen server's objects in the VPN, and deletes what no longer reads so; every
+     * stored id a list read left out is first confirmed gone by its own id, before anything is written.
+     */
     private static void keepObjects(@NonNull NetbirdApi api, @NonNull Row connection, @NonNull Row server,
                                     @NonNull List<String> ranges) {
         String named = "Hohenheim " + ServerPrograms.nameOf(server) + " local network";
         VpnWayIns.Lists lists = VpnWayIns.Lists.read(api);
+        String group = connection.get(VpnConnectionModel.LAN_GROUP);
+        String network = connection.get(VpnConnectionModel.LAN_NETWORK);
+        String router = connection.get(VpnConnectionModel.LAN_ROUTER);
+        Map<String, Map<?, ?>> policies = NetbirdApi.byId(lists.policies());
+        requireGone(api, "/groups", List.of(Objects.requireNonNullElse(group, "")), lists.groups().keySet());
+        requireGone(api, "/networks", List.of(Objects.requireNonNullElse(network, "")), lists.networks().keySet());
+        requireGone(api, "/policies", words(connection.get(VpnConnectionModel.LAN_POLICIES), ","),
+            policies.keySet());
+        Map<?, ?> standing = network == null ? null : lists.networks().get(network);
+        Map<String, Map<?, ?>> held = Map.of();
+        if (standing != null) {
+            // A network confirmed gone took its resources and router with it; one that stands has both confirmed.
+            held = NetbirdApi.byId(api.getNetworkResources(network));
+            requireGone(api, "/networks/" + network + "/resources",
+                words(connection.get(VpnConnectionModel.LAN_RESOURCES), ","), held.keySet());
+            requireGone(api, "/networks/" + network + "/routers", List.of(Objects.requireNonNullElse(router, "")),
+                Set.copyOf(NetbirdApi.ids(standing.get("routers"))));
+        }
         List<String> sources = new ArrayList<>();
         for (String name : words(connection.get(VpnConnectionModel.LAN_GROUPS), ",")) {
             String id = groupId(lists.groups(), name);
@@ -694,15 +741,15 @@ public final class VpnLanRoute {
             }
             sources.add(id);
         }
-        String group = connection.get(VpnConnectionModel.LAN_GROUP);
         boolean newGroup = false;
         if (group == null || !lists.groups().containsKey(group)) {
-            group = madeId(api.post("/groups", body("name", named + " router")));
+            // A group deleted by hand is made again with the device already enrolled, or its router would route none.
+            String peer = connection.get(VpnConnectionModel.LAN_PEER);
+            group = madeId(api.post("/groups", body("name", named + " router", "peers",
+                NetbirdApi.isId(peer) ? List.of(peer) : List.of())));
             VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_GROUP, group);
             newGroup = true;
         }
-        String network = connection.get(VpnConnectionModel.LAN_NETWORK);
-        Map<?, ?> standing = network == null ? null : lists.networks().get(network);
         if (standing == null) {
             network = madeId(api.post("/networks", body("name", named, "description",
                 "Kept by Hohenheim: the local network of " + ServerPrograms.nameOf(server)
@@ -710,8 +757,7 @@ public final class VpnLanRoute {
             VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_NETWORK, network);
             standing = Map.of();
         }
-        List<String> resources = keepResources(api, connection, network, standing, ranges);
-        String router = connection.get(VpnConnectionModel.LAN_ROUTER);
+        List<String> resources = keepResources(api, connection, server, network, held, ranges);
         List<String> routers = NetbirdApi.ids(standing.get("routers"));
         if (newGroup || !routers.contains(router)) {
             if (router != null && routers.contains(router)) {
@@ -721,7 +767,22 @@ public final class VpnLanRoute {
                 "metric", 9999, "masquerade", true, "enabled", true)));
             VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_ROUTER, router);
         }
-        keepPolicies(api, lists, connection, named, resources, sources);
+        keepPolicies(api, policies, connection, named, resources, sources);
+    }
+
+    /**
+     * Confirms gone, each by its own id, every stored id the list read at {@code listed} left out (an id that is none,
+     * such as an empty one, is nothing stored).
+     *
+     * @throws NetbirdApi.Refused when one answers after all: the list cannot be trusted, and the round writes nothing
+     */
+    private static void requireGone(@NonNull NetbirdApi api, @NonNull String listed, @NonNull List<String> stored,
+                                    @NonNull Set<String> listedIds) {
+        for (String id : stored) {
+            if (NetbirdApi.isId(id) && !listedIds.contains(id)) {
+                api.requireGone(listed, listed + "/" + id);
+            }
+        }
     }
 
     /**
@@ -748,15 +809,15 @@ public final class VpnLanRoute {
 
     /**
      * Keeps one resource per range in the network, each by the id stored, and deletes one whose range is no longer
-     * asked.
+     * asked; each id is stored as soon as it is made, so a round failing half-way never leaves one unknown.
      *
      * @return the ids of the resources, in the order of the ranges
+     * @throws Met {@link Trouble#NAME_TAKEN} when another network of the account holds the name a resource is given
      */
     private static @NonNull List<String> keepResources(@NonNull NetbirdApi api, @NonNull Row connection,
-                                                       @NonNull String network, @NonNull Map<?, ?> standing,
+                                                       @NonNull Row server, @NonNull String network,
+                                                       @NonNull Map<String, Map<?, ?>> held,
                                                        @NonNull List<String> ranges) {
-        Map<String, Map<?, ?>> held = standing.isEmpty() ? Map.of()
-            : NetbirdApi.byId(api.getList("/networks/" + network + "/resources"));
         Map<String, String> byRange = new LinkedHashMap<>();
         for (String id : words(connection.get(VpnConnectionModel.LAN_RESOURCES), ",")) {
             Map<?, ?> resource = held.get(id);
@@ -774,8 +835,19 @@ public final class VpnLanRoute {
         for (String range : ranges) {
             String id = byRange.get(range);
             if (id == null) {
-                id = madeId(api.post("/networks/" + network + "/resources", body("name", range, "description",
-                    "Kept by Hohenheim", "address", range, "enabled", true, "groups", List.of())));
+                String name = resourceNameOf(range, server);
+                try {
+                    id = madeId(api.post("/networks/" + network + "/resources", body("name", name, "description",
+                        "Kept by Hohenheim", "address", range, "enabled", true, "groups", List.of())));
+                } catch (NetbirdApi.Refused refused) {
+                    if (NetbirdApi.resourceNameTaken(refused)) {
+                        throw new Met(Trouble.NAME_TAKEN, name, refused.detail());
+                    }
+                    throw refused;
+                }
+                byRange.put(range, id);
+                VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_RESOURCES,
+                    joined(List.copyOf(byRange.values())));
             }
             ids.add(id);
         }
@@ -784,14 +856,24 @@ public final class VpnLanRoute {
     }
 
     /**
+     * @return the name a resource of the routing server is made with: NetBird wants it unique across every network of
+     *     the account, so it names the install's server beside the range; a resource is kept by its id and judged by
+     *     its address, never by this name, so one made under an older name stays as it is
+     */
+    static @NonNull String resourceNameOf(@NonNull String range, @NonNull Row server) {
+        return range + " via " + ServerPrograms.nameOf(server);
+    }
+
+    /**
      * Keeps one access policy per resource from the groups named; any of Hohenheim's that no longer reads so is deleted
      * and all are made again, and with no group named none stands.
+     *
+     * @param standing the policies the VPN holds, by id; each of Hohenheim's they leave out is confirmed gone
      */
-    private static void keepPolicies(@NonNull NetbirdApi api, VpnWayIns.@NonNull Lists lists, @NonNull Row connection,
-                                     @NonNull String named, @NonNull List<String> resources,
+    private static void keepPolicies(@NonNull NetbirdApi api, @NonNull Map<String, Map<?, ?>> standing,
+                                     @NonNull Row connection, @NonNull String named, @NonNull List<String> resources,
                                      @NonNull List<String> sources) {
         List<String> ours = words(connection.get(VpnConnectionModel.LAN_POLICIES), ",");
-        Map<String, Map<?, ?>> standing = NetbirdApi.byId(lists.policies());
         Set<String> wanted = new LinkedHashSet<>(resources);
         boolean kept = !sources.isEmpty() && ours.size() == resources.size();
         for (String id : ours) {
@@ -805,6 +887,7 @@ public final class VpnLanRoute {
         for (String id : ours) {
             api.deleteGone("/policies/" + id);
         }
+        VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_POLICIES, null);
         List<String> made = new ArrayList<>();
         if (!sources.isEmpty()) {
             for (String resource : resources) {
@@ -813,9 +896,10 @@ public final class VpnLanRoute {
                     "destinationResource", body("id", resource, "type", "subnet"));
                 made.add(madeId(api.post("/policies", body("name", named, "description", "Kept by Hohenheim",
                     "enabled", true, "rules", List.of(rule)))));
+                // Stored as each is made, so a round failing half-way never leaves one of Hohenheim's unknown.
+                VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_POLICIES, joined(made));
             }
         }
-        VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_POLICIES, made.isEmpty() ? null : joined(made));
     }
 
     /** @return the resource a policy of one enabled rule from exactly these groups leads to, null when it is not so */

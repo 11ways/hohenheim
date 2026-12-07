@@ -48,6 +48,13 @@ public final class NetbirdApi {
     /** What an id of NetBird's may hold: its ids are short letter-and-digit strings (xid). */
     private static final Pattern ID = Pattern.compile("[A-Za-z0-9_-]{1,64}");
 
+    /**
+     * NetBird's refusal of a resource name another resource of the account holds (0.84, InvalidArgument as 422), found
+     * in its message whatever the case: its error writer lower-cases the text.
+     */
+    private static final Pattern RESOURCE_NAME_TAKEN = Pattern.compile("resource with name .+ already exists",
+        Pattern.CASE_INSENSITIVE);
+
     /** Why NetBird did not answer what was asked, each with the words a refusal says it in. */
     public enum Failure {
 
@@ -242,7 +249,7 @@ public final class NetbirdApi {
 
     /** @return the parsed answer of a GET of {@code path} (under {@code /api}) */
     public @Nullable Object get(@NonNull String path) {
-        return this.exchange(HttpMethod.GET, path, null);
+        return this.exchange(HttpMethod.GET, path, null).json();
     }
 
     /**
@@ -250,13 +257,13 @@ public final class NetbirdApi {
      * @throws Refused when NetBird answered no object there
      */
     public @NonNull Map<?, ?> post(@NonNull String path, @NonNull Map<String, Object> body) {
-        if (this.exchange(HttpMethod.POST, path, body) instanceof Map<?, ?> made) return made;
+        if (this.exchange(HttpMethod.POST, path, body).json() instanceof Map<?, ?> made) return made;
         throw new Refused(Failure.NOT_NETBIRD, "POST " + path);
     }
 
     /** @return the parsed answer of a PUT of {@code body} to {@code path} */
     public @Nullable Object put(@NonNull String path, @NonNull Map<String, Object> body) {
-        return this.exchange(HttpMethod.PUT, path, body);
+        return this.exchange(HttpMethod.PUT, path, body).json();
     }
 
     /** Deletes what {@code path} names. */
@@ -275,11 +282,52 @@ public final class NetbirdApi {
 
     /**
      * @return the list a GET of {@code path} answered
-     * @throws Refused when NetBird answered no list there (an object, a blank answer): nothing may be judged from it
+     * @throws Refused when NetBird answered no list there (null, an object, a blank answer): nothing may be judged from
+     *     it
      */
     public @NonNull List<?> getList(@NonNull String path) {
         if (this.get(path) instanceof List<?> list) return list;
         throw new Refused(Failure.NOT_NETBIRD, "GET " + path);
+    }
+
+    /**
+     * @return the resources of a network; JSON {@code null} is none
+     * @throws Refused when NetBird answered no list and no null there
+     */
+    public @NonNull List<?> getNetworkResources(@NonNull String network) {
+        String path = "/networks/" + network + "/resources";
+        Answer answer = this.exchange(HttpMethod.GET, path, null);
+        if (answer.json() instanceof List<?> list) return list;
+        // AIDEV-NOTE: NetBird answers a network without resources as null, a nil Go slice (measured live 2026-12-07).
+        // Only this read takes null as none: on any other list a null would read as "everything gone" and lead the
+        // round to remake or delete what stands. A blank body is no JSON at all and stays refused here too.
+        if (answer.json() == null && !answer.blank()) return List.of();
+        throw new Refused(Failure.NOT_NETBIRD, "GET " + path);
+    }
+
+    /**
+     * Confirms by its id that an object a list left out is gone, before anything is made again in its place: only
+     * NetBird's 404 says so.
+     *
+     * @param listed the list read that left it out, said in the refusal
+     * @throws Refused {@link Failure#NOT_NETBIRD} when the GET answers anything else but a refusal (that list cannot be
+     *     trusted), or the refusal it answered when that is not a 404
+     */
+    public void requireGone(@NonNull String listed, @NonNull String path) {
+        try {
+            this.exchange(HttpMethod.GET, path, null);
+        } catch (Refused refused) {
+            if (refused.failure() == Failure.NOT_FOUND) {
+                return;
+            }
+            throw refused;
+        }
+        throw new Refused(Failure.NOT_NETBIRD, "GET " + listed + " left out " + path);
+    }
+
+    /** @return whether NetBird refused a resource because another resource of the account already holds its name */
+    public static boolean resourceNameTaken(@NonNull Refused refused) {
+        return refused.failure() == Failure.REFUSED && RESOURCE_NAME_TAKEN.matcher(refused.detail()).find();
     }
 
     /** @return how many devices (peers) the VPN knows, the question a test asks */
@@ -287,8 +335,12 @@ public final class NetbirdApi {
         return this.getList("/peers").size();
     }
 
-    private @Nullable Object exchange(@NonNull HttpMethod method, @NonNull String path,
-                                      @Nullable Map<String, Object> body) {
+    /** A 2xx answer: whether its body was blank, and its JSON otherwise (null for JSON {@code null}). */
+    private record Answer(boolean blank, @Nullable Object json) {
+    }
+
+    private @NonNull Answer exchange(@NonNull HttpMethod method, @NonNull String path,
+                                     @Nullable Map<String, Object> body) {
         FetchRequest request = new FetchRequest(method, this.base + path, Map.of(),
             body == null ? null : Json.stringify(body).getBytes(StandardCharsets.UTF_8))
             .withHeader("Authorization", "Token " + this.token)
@@ -304,9 +356,9 @@ public final class NetbirdApi {
         String text = new String(answered.body(), StandardCharsets.UTF_8);
         int status = answered.status();
         if (status >= 200 && status < 300) {
-            if (text.isBlank()) return null;
+            if (text.isBlank()) return new Answer(true, null);
             try {
-                return new Dry().parse(text);
+                return new Answer(false, new Dry().parse(text));
             } catch (RuntimeException unreadable) {
                 throw new Refused(Failure.NOT_NETBIRD, "HTTP " + status);
             }

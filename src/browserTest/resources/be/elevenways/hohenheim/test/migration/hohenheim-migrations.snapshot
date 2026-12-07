@@ -495,7 +495,7 @@ table migration:be.elevenways.hohenheim@2026_12_04_000004
   op data:pin the MongoDB databases and engines that ran the default to mongo:7@1
   op drop_index:site_outages:site_outages_site_id_unique
 table migration:be.elevenways.hohenheim@2026_12_07_000001
-  checksum 24625a483fe9686a9430ba5b62e57502b8a1bd1e350092f5b28684b59fb5b8b2
+  checksum 344a4183dccdfe2f18931a87c0ff1325dec1a1c147db4c3470e7e5d4060bc505
   class be.elevenways.hohenheim.migration.M024_RemoteFoldersAndRoutedLans
   name remote_folders_and_routed_lans
   op add_column:instance_template_volumes:managed|boolean|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
@@ -546,6 +546,7 @@ table migration:be.elevenways.hohenheim@2026_12_07_000001
   op add_column:vpn_connections:lan_left_trouble|string|null=true|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null
   op add_column:vpn_connections:lan_left|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:vpn_connections:lan_network|string|null=true|uniq=false|pk=false|auto=false|def=none|len=100|prec=null,null
+  op add_column:vpn_connections:lan_peer_name|string|null=true|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null
   op add_column:vpn_connections:lan_peer|string|null=true|uniq=false|pk=false|auto=false|def=none|len=100|prec=null,null
   op add_column:vpn_connections:lan_policies|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:vpn_connections:lan_ranges|string|null=true|uniq=false|pk=false|auto=false|def=none|len=500|prec=null,null

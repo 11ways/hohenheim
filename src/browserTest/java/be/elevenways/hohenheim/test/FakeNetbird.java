@@ -15,7 +15,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -27,8 +29,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  * declares for that answer (a group's peers as PeerMinimum, a rule's sources as GroupMinimum, a setup key with its
  * key), refuses any other token with 401, and keeps every request it was sent.
  *
- * AIDEV-NOTE: an error answers {@code {"message": ..., "code": ...}}; NetBird's document declares error statuses
- * but no error body, so that shape is this fake's, never proven against a real NetBird.
+ * AIDEV-NOTE: an error answers {@code {"message": ..., "code": ...}}, as NetBird's ErrorResponse does (its message
+ * lower-cased). Two answers are NetBird's own, measured live on 2026-12-07: a resource name is unique across every
+ * network of the account (a second one refused 422 "resource with name ... already exists"), and a network without
+ * resources answers its resource list as JSON {@code null}, Go's nil slice.
  *
  * AIDEV-NOTE: the same API also answers in plain HTTP on {@link #plainPort()}, for a forked server's TLS relay to
  * reach it: a child JVM trusts only its own outbound fixture's certificates.
@@ -103,7 +107,12 @@ public final class FakeNetbird implements AutoCloseable {
 
     /** Takes a device out of the VPN. */
     public void removePeer(String id) {
-        this.collections.get("/peers").remove(id);
+        remove("/peers", id);
+    }
+
+    /** Deletes this object of a collection, as if an operator deleted it in the VPN's own panel. */
+    public void remove(String collection, String id) {
+        this.collections.get(collection).remove(id);
     }
 
     /** Holds this object in a collection, as if an operator made it in the VPN's own panel. */
@@ -256,11 +265,20 @@ public final class FakeNetbird implements AutoCloseable {
         Map<String, Map<String, Object>> collection = this.collections.get(path);
         if (collection != null) {
             if (method.equals("GET")) {
+                if (collection.isEmpty() && path.startsWith("/networks/") && path.endsWith("/resources")) {
+                    answerNull(exchange);
+                    return;
+                }
                 answer(exchange, 200, new ArrayList<>(collection.values()));
             } else if (method.equals("POST")) {
                 Map<String, Object> asked = asMap(body);
                 if ("bad".equals(asked.get("network"))) {
                     answer(exchange, 400, object("message", "invalid Prefix", "code", 400));
+                    return;
+                }
+                if (path.startsWith("/networks/") && path.endsWith("/resources") && resourceNamed(asked.get("name"))) {
+                    answer(exchange, 422, object("message", ("resource with name " + asked.get("name")
+                        + " already exists").toLowerCase(Locale.ROOT), "code", 422));
                     return;
                 }
                 Map<String, Object> stored = new LinkedHashMap<>();
@@ -272,7 +290,13 @@ public final class FakeNetbird implements AutoCloseable {
                     stored.put("key", "B1B" + id.toUpperCase());
                     stored.put("revoked", false);
                 } else if (path.equals("/groups")) {
-                    stored.put("peers", List.of());
+                    // NetBird answers a group's peers as PeerMinimum.
+                    List<Object> members = new ArrayList<>();
+                    for (Object peer : asked.get("peers") instanceof List<?> given ? given : List.of()) {
+                        Map<String, Object> device = held("/peers", String.valueOf(peer));
+                        members.add(object("id", peer, "name", device == null ? "" : device.get("name")));
+                    }
+                    stored.put("peers", members);
                 } else if (path.equals("/networks")) {
                     stored.put("resources", new ArrayList<>());
                     stored.put("routers", new ArrayList<>());
@@ -321,6 +345,17 @@ public final class FakeNetbird implements AutoCloseable {
         }
     }
 
+    /** @return whether any network of the account holds a resource of this name */
+    private boolean resourceNamed(Object name) {
+        for (Map.Entry<String, Map<String, Map<String, Object>>> collection : this.collections.entrySet()) {
+            if (collection.getKey().startsWith("/networks/") && collection.getKey().endsWith("/resources")
+                    && collection.getValue().values().stream().anyMatch(one -> Objects.equals(one.get("name"), name))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** @return the list of ids a network keeps of the resources or the routers under this collection path */
     @SuppressWarnings("unchecked")
     private List<Object> listOf(String nested) {
@@ -353,6 +388,17 @@ public final class FakeNetbird implements AutoCloseable {
             try (var output = exchange.getResponseBody()) {
                 output.write(bytes);
             }
+        }
+        exchange.close();
+    }
+
+    /** Answers 200 with the JSON literal null, as NetBird does for a list it holds nothing of. */
+    private static void answerNull(HttpExchange exchange) throws IOException {
+        byte[] bytes = "null".getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "application/json");
+        exchange.sendResponseHeaders(200, bytes.length);
+        try (var output = exchange.getResponseBody()) {
+            output.write(bytes);
         }
         exchange.close();
     }

@@ -196,6 +196,10 @@ public class VpnConnectionModel extends Model {
     public static final DateTimeField LAN_LEFT_TROUBLE_AT = SCHEMA.addField(DateTimeField.builder()
         .name("lan_left_trouble_at").build());
 
+    /** The name the VPN gives the routing server's device, read beside its id; an older build's device keeps its own. */
+    public static final StringField LAN_PEER_NAME = SCHEMA.addField(StringField.builder().name("lan_peer_name")
+        .build());
+
     /** @return the columns holding an id of what Hohenheim made in the VPN for the routing server */
     public static @NonNull List<StringField> lanMade() {
         return List.of(LAN_GROUP, LAN_SETUP_KEY, LAN_NETWORK, LAN_ROUTER, LAN_RESOURCES, LAN_POLICIES);
@@ -224,5 +228,5 @@ public class VpnConnectionModel extends Model {
     public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.optional().changes()
         .except(ANSWERED_AT, DEVICES, REFUSED_SINCE, UNANSWERED_SINCE, NAMESERVER_GROUP, LAN_HOST, LAN_LEFT, LAN_PEER,
             LAN_SCOPED, LAN_GROUP, LAN_SETUP_KEY, LAN_NETWORK, LAN_ROUTER, LAN_RESOURCES, LAN_POLICIES, LAN_TROUBLE,
-            LAN_TROUBLE_DETAIL, LAN_TROUBLE_AT, LAN_FAILURES, LAN_LEFT_TROUBLE, LAN_LEFT_TROUBLE_AT));
+            LAN_TROUBLE_DETAIL, LAN_TROUBLE_AT, LAN_FAILURES, LAN_LEFT_TROUBLE, LAN_LEFT_TROUBLE_AT, LAN_PEER_NAME));
 }
