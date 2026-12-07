@@ -1135,11 +1135,14 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                         MicrocopyText.say(alteredWords, LocaleChain.ofTags("nl"))))
                     .as("step 5i-b3: THE ASSERTION, the file and how its copy differs, in words")
                     .satisfiesExactly(
-                        en -> assertThat(en).contains("its copy does not hold what was copied (marker.txt holds other"
-                            + " bytes in the copy at the same size). It stays where it was")
+                        en -> assertThat(en).contains("It stays where it was")
+                            .endsWith("What went wrong: Its copy does not hold what was copied"
+                            + " (marker.txt holds other bytes in the copy at the same size).")
                             .doesNotContain("does not recognise"),
-                        nl -> assertThat(nl).contains("de kopie bevat niet wat gekopieerd werd (marker.txt bevat"
-                            + " andere bytes in de kopie, bij dezelfde grootte)").doesNotContain("niet herkent"));
+                        nl -> assertThat(nl).contains("Ze blijft waar ze was")
+                            .endsWith("Wat er misging: De kopie bevat niet wat gekopieerd werd"
+                            + " (marker.txt bevat andere bytes in de kopie, bij dezelfde grootte).")
+                            .doesNotContain("niet herkent"));
 
 
                 // 5i-c. (B) A kept snapshot of the folder lying inside it (as a ZFS folder keeps its own) would go with

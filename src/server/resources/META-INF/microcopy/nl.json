@@ -25315,7 +25315,7 @@
   "shared_folder_left_not_removed": {"text": "de server verwijderde ze niet; het serverlogboek zegt wat hij antwoordde", "scope": "server_overview"},
   "shared_folder_left_area_gone": {"text": "geen opslaggebied van de server bevat ze nog", "scope": "server_overview"},
   "shared_folder_left_in_use_again": {"text": "een gedeelde map die sindsdien werd gemaakt gebruikt deze map opnieuw, met wat de verwijderde erin had", "scope": "server_overview"},
-  "copy_differs": {"text": "de kopie bevat niet wat gekopieerd werd ({$how})", "scope": "violations"},
+  "copy_differs": {"text": "De kopie bevat niet wat gekopieerd werd ({$how}).", "scope": "violations"},
   "copy_differs_missing": {"text": "de kopie mist {$path}", "scope": "violations"},
   "copy_differs_kind": {"text": "{$path} is van een andere soort in de kopie", "scope": "violations"},
   "copy_differs_size": {"text": "{$path} bevat {$copied :bytes} in de kopie in plaats van {$held :bytes}", "scope": "violations"},

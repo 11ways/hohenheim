@@ -25315,7 +25315,7 @@
   "shared_folder_left_not_removed": {"text": "the server did not remove it; the server log has what it said", "scope": "server_overview"},
   "shared_folder_left_area_gone": {"text": "no storage area of the server holds it any more", "scope": "server_overview"},
   "shared_folder_left_in_use_again": {"text": "a shared folder made since uses this folder again, with what the removed one held", "scope": "server_overview"},
-  "copy_differs": {"text": "its copy does not hold what was copied ({$how})", "scope": "violations"},
+  "copy_differs": {"text": "Its copy does not hold what was copied ({$how}).", "scope": "violations"},
   "copy_differs_missing": {"text": "the copy lacks {$path}", "scope": "violations"},
   "copy_differs_kind": {"text": "{$path} is of another kind in the copy", "scope": "violations"},
   "copy_differs_size": {"text": "{$path} holds {$copied :bytes} in the copy instead of {$held :bytes}", "scope": "violations"},
