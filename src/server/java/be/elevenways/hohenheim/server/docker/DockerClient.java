@@ -1611,6 +1611,20 @@ public class DockerClient {
     }
 
     /**
+     * {@link #putArchiveEntries} with every entry owned by the user the container runs as, which the daemon resolves
+     * from the container's own user database ({@code copyUIDGID}), a user given by name included; a folder the
+     * entries need that is not there the daemon makes as root's 0755.
+     *
+     * AIDEV-NOTE: measured on Daystrom (Docker 29.7.1, 2026-12-07): a file of a root-owned header lands as 1000:1000 in
+     * a container made with user 1000:1000, as 65534:65534 under user nobody, as 0:0 with no user, created or running.
+     */
+    public void putArchiveEntriesAsRunUser(String containerId, String targetDir, ArchiveContent content)
+            throws IOException {
+        putArchiveAt(archivePath(containerId, targetDir) + "&noOverwriteDirNonDir=true&copyUIDGID=1",
+            Tar.Ownerships.AS_ON_DISK, null, content);
+    }
+
+    /**
      * Like {@link #putArchiveFromDirectory}/{@link #putArchiveFiles}, but for a
      * {@code targetDir} that need NOT exist in the image: the tar is extracted at
      * {@code /} with every entry prefixed by the target path, so the daemon creates the

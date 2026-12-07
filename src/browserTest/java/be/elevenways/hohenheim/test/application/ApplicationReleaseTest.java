@@ -543,6 +543,7 @@ class ApplicationReleaseTest {
      * An application's file-delivered secret reaches every release of it as a file, never its environment: the
      * application holds the secret, the release is what runs (InstanceService.stageSecretFiles). A file that changed
      * since the release was made, its sandbox key a grant handed it among them, is a change not live until a deploy.
+     * The file is the user's the image runs as, 0400: its process alone reads it.
      */
     @Test
     void everyReleaseIsHandedItsApplicationsFileSecretsAsFiles() {
@@ -551,7 +552,9 @@ class ApplicationReleaseTest {
             String secret = "file-secret-" + UUID.randomUUID();
             String savedImages = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Sandboxes.ALLOWED_IMAGES);
             try {
-                // 1. An ordinary app's secret delivered as a file, set on the application.
+                // 1. An ordinary app whose image runs as its own user, its secret delivered as a file, set on the
+                //    application.
+                daemon.runsAs("fake/app:v1", "1000:1000");
                 new InstanceVariables().setSecret(applicationId, "SERVICE_TOKEN", secret, VariableDelivery.FILE);
 
                 // 2. Its release is made: the file is in the release's container, the value in no environment.
@@ -559,8 +562,14 @@ class ApplicationReleaseTest {
                 int releaseId = Objects.requireNonNull(ApplicationReleases.ownedServing(applicationId),
                     "step 2: its release").get(InstanceModel.ID);
                 String handle = FakeDockerDaemon.handleOf(releaseId);
-                assertThat(daemon.filesOf(handle).text(VariableDelivery.filePath("SERVICE_TOKEN")))
+                String tokenFile = VariableDelivery.filePath("SERVICE_TOKEN");
+                assertThat(daemon.filesOf(handle).text(tokenFile))
                     .as("step 2: THE ASSERTION, the application's file secret is the release's file").isEqualTo(secret);
+                assertThat(List.of(daemon.filesOf(handle).ownerOf(tokenFile),
+                        Integer.toOctalString(daemon.filesOf(handle).modeOf(tokenFile))))
+                    .as("step 2: THE ASSERTION, the file is the image's user's alone (root's before 2026-12-07, which"
+                        + " that user could not read)")
+                    .containsExactly("1000:1000", "400");
                 assertThat(daemon.envOf(handle)).as("step 2: and in no environment").doesNotContainValue(secret);
                 assertThat(ApplicationReleases.configPending(Models.get(InstanceModel.class).findById(applicationId)))
                     .as("step 2: its changes are live").isFalse();
@@ -599,11 +608,15 @@ class ApplicationReleaseTest {
                 ApplicationReleases.converge(applicationId, Map.of());
                 String grantedHandle = FakeDockerDaemon.handleOf(Objects.requireNonNull(
                     ApplicationReleases.ownedServing(applicationId), "step 4: its release").get(InstanceModel.ID));
-                assertThat(daemon.filesOf(grantedHandle).text(VariableDelivery.filePath(SandboxKeys.KEY_VARIABLE)))
-                    .as("step 4: the deployed release holds the key as its file").isEqualTo(key);
+                String keyFile = VariableDelivery.filePath(SandboxKeys.KEY_VARIABLE);
+                assertThat(List.of(daemon.filesOf(grantedHandle).text(keyFile),
+                        daemon.filesOf(grantedHandle).ownerOf(keyFile)))
+                    .as("step 4: the deployed release holds the key as its file, the image's user's")
+                    .containsExactly(key, "1000:1000");
                 assertThat(ApplicationReleases.configPending(Models.get(InstanceModel.class).findById(applicationId)))
                     .as("step 4: and its changes are live").isFalse();
             } finally {
+                daemon.runsAs("fake/app:v1", null);
                 ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.SANDBOXES,
                     () -> SandboxKeys.withdrawFrom(applicationId));
                 Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sandboxes.ALLOWED_IMAGES, savedImages);

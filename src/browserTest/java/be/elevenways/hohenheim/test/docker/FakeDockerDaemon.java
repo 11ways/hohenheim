@@ -453,11 +453,17 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         return this.consoles.get(handle);
     }
 
-    /** @return the files of the container under this handle, made empty (a root folder) on first use */
+    /**
+     * @return the files of the container under this handle, made empty (a root folder) on first use; it runs as the
+     *         user its image runs as ({@link #runsAs})
+     */
     public @NonNull FakeContainerFiles filesOf(@NonNull String handle) {
         return this.files.computeIfAbsent(handle, key -> {
             Workload workload = this.workloads.get(key);
-            return new FakeContainerFiles(key, workload == null ? Map.of() : workload.labels);
+            return new FakeContainerFiles(key, workload == null ? Map.of() : workload.labels).runsAs(() -> {
+                Workload running = this.workloads.get(key);
+                return running == null ? "0:0" : this.userOf(running.image);
+            });
         });
     }
 
@@ -815,6 +821,16 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         } else {
             this.imageUsers.put(image, user);
         }
+    }
+
+    /** @return the user ("uid:gid") the image runs as, named by its reference or by its digest as a release names it */
+    private @NonNull String userOf(@NonNull String image) {
+        for (Map.Entry<String, String> each : this.imageUsers.entrySet()) {
+            if (each.getKey().equals(image) || digestOf(each.getKey()).equals(image)) {
+                return each.getValue();
+            }
+        }
+        return "0:0";
     }
 
     /**

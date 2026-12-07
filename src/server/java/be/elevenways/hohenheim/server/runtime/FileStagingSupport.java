@@ -15,9 +15,21 @@ import java.util.Map;
  */
 public interface FileStagingSupport {
 
-    /** One rendered file: absolute container path, final content, octal mode string. */
+    /**
+     * One rendered file: absolute container path, final content, octal mode string.
+     *
+     * @param forWorkload whether the file is owned by the user the workload runs as, so a 0400 file is its process's
+     *                    to read (a delivered secret); otherwise it is owned as the place it goes into is (a config
+     *                    file in a folder its image keeps for another user)
+     */
     record StagedFile(@NonNull String containerPath, @NonNull String content,
-                      @NonNull String mode) {}
+                      @NonNull String mode, boolean forWorkload) {
+
+        /** A file owned as the place it goes into is. */
+        public StagedFile(@NonNull String containerPath, @NonNull String content, @NonNull String mode) {
+            this(containerPath, content, mode, false);
+        }
+    }
 
     /**
      * @return whether this driver's workloads take files before they start at all; a driver answering false is

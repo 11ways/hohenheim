@@ -1539,6 +1539,11 @@ public final class DockerInstanceRuntime
      * created-but-never-started container is read alike. A config file once landed root-owned in a volume its
      * workload runs as another user in (found 2026-11-30: an imported proxy's velocity.toml went from 1001 to root,
      * a backend's config/paper-global.yml and its folder were made root's).
+     *
+     * AIDEV-NOTE: a file for the workload (StagedFile.forWorkload, a delivered secret) is owned by the user the
+     * container runs as, which the daemon resolves itself (DockerClient.putArchiveEntriesAsRunUser): owned as its
+     * place it was root's 0400 under /run/secrets, which an image running as its own user could not read (proven on
+     * Daystrom 2026-12-07). One call stages files of one ownership, so its one archive stays all or nothing.
      */
     @Override
     public void stageFiles(@NonNull String handle,
@@ -1546,6 +1551,11 @@ public final class DockerInstanceRuntime
                            @NonNull Map<String, String> ownerLabels) throws IOException {
         if (files.isEmpty()) {
             return;
+        }
+        boolean forWorkload = files.getFirst().forWorkload();
+        if (files.stream().anyMatch(file -> file.forWorkload() != forWorkload)) {
+            throw new IllegalArgumentException("One staging of '" + handle + "' mixes files for the workload with"
+                + " files owned as their place; stage each in its own call");
         }
         // The materialize-on-change path pushes into a container that already exists,
         // so the container must be attributably OURS: a same-named foreign container
@@ -1562,10 +1572,11 @@ public final class DockerInstanceRuntime
             if (segments.isEmpty()) {
                 throw new IOException("Refusing config file path '" + file.containerPath() + "'");
             }
-            // The folders the file needs that are not there, outermost first, and the owner it takes.
+            // The folders the file needs that are not there, outermost first, and the owner it takes; a file for the
+            // workload takes the daemon's, and the daemon makes its missing folders.
             List<String> missing = new ArrayList<>();
             Tar.Owner owner = null;
-            for (int depth = segments.size(); depth >= 0 && owner == null; depth--) {
+            for (int depth = segments.size(); !forWorkload && depth >= 0 && owner == null; depth--) {
                 String path = "/" + String.join("/", segments.subList(0, depth));
                 owner = this.ownerAt(handle, path);
                 if (owner == null && depth > 0 && depth < segments.size()) {
@@ -1582,7 +1593,7 @@ public final class DockerInstanceRuntime
                 owner, missing));
         }
         long now = Now.instant().getEpochSecond();
-        this.docker.putArchiveEntries(handle, "/", null, writer -> {
+        DockerClient.ArchiveContent content = writer -> {
             Set<String> made = new HashSet<>();
             for (Entry entry : entries) {
                 for (String folder : entry.missing()) {
@@ -1593,7 +1604,12 @@ public final class DockerInstanceRuntime
                 writer.addFile(entry.path(), entry.content().length, entry.mode(), now,
                     new java.io.ByteArrayInputStream(entry.content()), entry.owner());
             }
-        });
+        };
+        if (forWorkload) {
+            this.docker.putArchiveEntriesAsRunUser(handle, "/", content);
+        } else {
+            this.docker.putArchiveEntries(handle, "/", null, content);
+        }
     }
 
     @Override

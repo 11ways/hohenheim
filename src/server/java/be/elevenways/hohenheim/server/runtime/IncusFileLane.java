@@ -326,6 +326,10 @@ final class IncusFileLane {
     /**
      * Writes every staged file in one session, each missing folder on its way made first, owned as the folder it goes
      * into, as the Docker lane stages them.
+     *
+     * AIDEV-TODO: a file for the workload (StagedFile.forWorkload, a delivered secret) lands as its folder's too: root's
+     * under /run, which a system container's init runs as, but which a workspace's own user (its runUser) cannot read
+     * at 0400. The Docker lane gives it to the user the container runs as (found 2026-12-07).
      */
     void stage(@NonNull String handle, @NonNull List<FileStagingSupport.StagedFile> staged,
                @NonNull Map<String, String> ownerLabels) throws IOException {

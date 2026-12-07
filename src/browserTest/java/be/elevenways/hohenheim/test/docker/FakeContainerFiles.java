@@ -21,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.function.Supplier;
 
 /**
  * A hermetic container FILESYSTEM behind the Docker Engine API: container inspect, the
@@ -78,6 +79,8 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
     private int execCounter;
     /** Whether the next archive upload lands with its first file that holds anything altered ({@link #alterNextPut}). */
     private boolean alterNextPut;
+    /** The user ("uid:gid") the container runs as, as the daemon resolves it for an archive put with copyUIDGID. */
+    private @NonNull Supplier<String> runUser = () -> "0:0";
 
     public FakeContainerFiles(@NonNull String handle, @NonNull Map<String, String> labels) {
         this.handle = handle;
@@ -99,6 +102,12 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
     /** The body of the last container create, or null when none was asked. */
     public synchronized @Nullable Map<String, Object> lastCreate() {
         return this.createBody;
+    }
+
+    /** The container runs as the user ("uid:gid") this gives, as the daemon resolves it from its image or create. */
+    public synchronized @NonNull FakeContainerFiles runsAs(@NonNull Supplier<String> user) {
+        this.runUser = user;
+        return this;
     }
 
     // -- scripting ------------------------------------------------------------
@@ -417,17 +426,19 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
             byte[] content = catOf(this.execs.get(id));
             this.execs.put(id, List.of("EXIT:" + (content == null ? 1 : 0)));
             return new Connection(raw(200, Map.of("Content-Type", "application/vnd.docker.raw-stream"),
-                frame(1, content == null ? new byte[0] : content)), null);
+                frame(1, content == null ? new byte[0] : content)), null, null);
         }
         if (!path.equals("/containers/" + this.handle + "/archive")) {
             throw new IOException("FakeContainerFiles: unhandled stream " + method + " " + path);
         }
         String archivePath = param(query, "path");
         if ("GET".equals(method)) {
-            return new Connection(readArchive(archivePath), null);
+            return new Connection(readArchive(archivePath), null, null);
         }
         if ("PUT".equals(method)) {
-            return new Connection(null, archivePath);
+            // copyUIDGID: the daemon owns every entry by the user the container runs as, whatever its header says.
+            return new Connection(null, archivePath,
+                "1".equals(param(query, "copyUIDGID")) ? this.runUser.get() : null);
         }
         throw new IOException("FakeContainerFiles: unhandled stream " + method + " " + path);
     }
@@ -488,8 +499,12 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
         return this.directory(path);
     }
 
-    /** Apply a complete chunked tar upload at {@code directory}; the daemon's answer. */
-    private synchronized byte[] extract(String directory, byte[] body) throws IOException {
+    /**
+     * Apply a complete chunked tar upload at {@code directory}; the daemon's answer.
+     *
+     * @param ownedBy the owner ("uid:gid") of every entry in place of its header's, null for the header's
+     */
+    private synchronized byte[] extract(String directory, byte[] body, @Nullable String ownedBy) throws IOException {
         Node target = resolve(directory, true);
         if (target == null || target.kind != Kind.DIRECTORY) {
             return json(404, Map.of("message", "Could not find the file " + directory));
@@ -516,7 +531,7 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
                     this.nodes.put(full, folder);
                 }
                 folder.mode = entry.mode();
-                folder.owner = entry.owner().uid() + ":" + entry.owner().gid();
+                folder.owner = ownedBy != null ? ownedBy : entry.owner().uid() + ":" + entry.owner().gid();
             } else if (entry.kind() == Tar.Kind.FILE) {
                 byte[] content = reader.body().readAllBytes();
                 if (this.alterNextPut && content.length > 0) {
@@ -526,7 +541,7 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
                 ensureParents(full);
                 Node file = new Node(Kind.FILE, content, "", entry.mode());
                 // The daemon applies the header's numeric owner at extraction, as it does the mode.
-                file.owner = entry.owner().uid() + ":" + entry.owner().gid();
+                file.owner = ownedBy != null ? ownedBy : entry.owner().uid() + ":" + entry.owner().gid();
                 this.nodes.put(full, file);
             } else if (entry.kind() == Tar.Kind.SYMLINK) {
                 // The daemon writes a link as the header names it, its target unread.
@@ -553,13 +568,16 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
     private final class Connection implements DockerStreamConnection {
 
         private final @Nullable String uploadDirectory;
+        private final @Nullable String ownedBy;
         private final ByteArrayOutputStream written = new ByteArrayOutputStream();
         private @Nullable ByteArrayInputStream answer;
         private boolean closed;
 
-        Connection(byte @Nullable [] answer, @Nullable String uploadDirectory) {
+        /** @param ownedBy the owner every uploaded entry lands with, null for each header's own */
+        Connection(byte @Nullable [] answer, @Nullable String uploadDirectory, @Nullable String ownedBy) {
             this.answer = answer == null ? null : new ByteArrayInputStream(answer);
             this.uploadDirectory = uploadDirectory;
+            this.ownedBy = ownedBy;
         }
 
         @Override
@@ -587,7 +605,7 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
             this.written.writeBytes(data);
             byte[] body = dechunked(this.written.toByteArray());
             if (body != null) {
-                this.answer = new ByteArrayInputStream(extract(this.uploadDirectory, body));
+                this.answer = new ByteArrayInputStream(extract(this.uploadDirectory, body, this.ownedBy));
                 notifyAll();
             }
         }

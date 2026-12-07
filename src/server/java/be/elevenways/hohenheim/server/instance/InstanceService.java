@@ -1480,7 +1480,7 @@ public final class InstanceService {
         }
         List<FileStagingSupport.StagedFile> staged = new ArrayList<>();
         files.forEach((key, value) -> staged.add(new FileStagingSupport.StagedFile(VariableDelivery.filePath(key),
-            value, "0400")));
+            value, "0400", true)));
         staging.stageFiles(resolved.spec().handle(), staged, resolved.spec().ownerLabels());
     }
 
