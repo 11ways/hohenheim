@@ -112,6 +112,7 @@ public final class AttentionCollector {
             ProxyAttention.unhealthySites(items);
             ProxyAttention.routingProblems(items);
             ProxyAttention.outsideLogRotations(items);
+            ProxyAttention.letsEncryptOff(items);
             InstanceAttention.failedDeployments(items, sitesHeld);
         }
         items.addAll(databases());

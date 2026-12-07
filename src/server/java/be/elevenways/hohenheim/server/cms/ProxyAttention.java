@@ -4,12 +4,15 @@ import be.elevenways.hohenheim.AttentionItem;
 import be.elevenways.hohenheim.AttentionSeverity;
 import be.elevenways.hohenheim.AttentionSubject;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.CertificateModel;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.ProtectedPathModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.ServerMain;
+import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.proxy.OutsideRotation;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.proxy.RoutingProblem;
@@ -107,6 +110,33 @@ public final class ProxyAttention {
     /** @return whether the HTTPS listener runs while its termination failed (passthrough only) */
     private static boolean httpsDegraded(@NonNull ProxyServer proxy) {
         return proxy.getHttpsState() == ProxyServer.State.RUNNING && proxy.getHttpsFailureReason() != null;
+    }
+
+    /**
+     * Let's Encrypt is off here, so no site's certificate is requested on its own: one quiet line on this server's
+     * page naming the setting and the assistant's tool that switch it on. Never changed by this; it only says so.
+     *
+     * AIDEV-NOTE: install-host.sh leaves it off by design where no admin e-mail was given (Let's Encrypt asks one for
+     * its account), and a fresh server then said nothing of it (found 2026-12-07).
+     */
+    public static void letsEncryptOff(@NonNull List<AttentionItem> items) {
+        if (HohenheimSettings.isOn(HohenheimSettings.Ssl.LETSENCRYPT_ENABLED)) {
+            return;
+        }
+        Row server = Models.get(HostModel.class).findById(HostModel.localHostId());
+        if (server == null) {
+            return;
+        }
+        HohenheimSettingsSections section = HohenheimSettingsSections.offering(HohenheimSettings.Ssl.GROUP);
+        items.add(item(AttentionSeverity.INFO, "certificate",
+            HohenheimMicrocopy.ATTENTION_TITLE.of("lets_encrypt_off").withArg("server", ServerPrograms.nameOf(server)),
+            HohenheimMicrocopy.ATTENTION_DETAIL.of("lets_encrypt_off")
+                .withArg("setting", HohenheimSettings.Ssl.LETSENCRYPT_ENABLED.getInputName())
+                .withArg("email", HohenheimSettings.Ssl.LETSENCRYPT_EMAIL.getInputName())
+                .withArg("tool", section.writeTool()),
+            CmsRoutes.settingsAnchor(ADMIN, SettingsPage.DEFAULT_SLUG, section.anchorOf(HohenheimSettings.Ssl.GROUP)),
+            HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_settings"))
+            .about(AttentionSubject.host(server.get(HostModel.ID)), null));
     }
 
     /**

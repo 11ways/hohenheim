@@ -457,10 +457,22 @@ public final class HostAdmission {
                 .withArg("checks", failed.isEmpty() ? List.of(Microcopy.literal("-")) : failed));
         }
         // Admission reads what preflight just stored, never the subject loaded before it ran.
-        Row stored = Models.get(HostModel.class).findById(row.get(HostModel.ID));
+        return admit(Models.get(HostModel.class).findById(row.get(HostModel.ID)));
+    }
+
+    /**
+     * The admit step of {@link #checkAndAdmit}, on the record its passing preflight stored: admission, then the
+     * storage areas its helper keeps folders on registered ({@link StorageAreas#adoptAtAdmission}), the one moment a
+     * server adopts them.
+     *
+     * @return what was done, in words
+     * @throws Violations admission's own refusal ({@link #requireAdmittable})
+     */
+    public static @NonNull Microcopy admit(@NonNull Row stored) {
         requireAdmittable(stored);
         setAdmission(stored, HostModel.ADMISSION_ADMITTED, HohenheimActivityAction.ADMISSION_ADMITTED);
-        return HohenheimMicrocopy.SERVER.of("host_checked_admitted").withArg("name", name);
+        StorageAreas.adoptAtAdmission(stored);
+        return HohenheimMicrocopy.SERVER.of("host_checked_admitted").withArg("name", stored.get(HostModel.NAME));
     }
 
     /** @return whether the host is neither admitted nor cordoned: checking it may admit it */

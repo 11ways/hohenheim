@@ -107,6 +107,22 @@ public final class IncusPools {
         return names;
     }
 
+    /**
+     * Where the daemon's pools keep their data on its machine: each pool's mount under
+     * {@link PrivilegedHelper#INCUS_POOLS}, and the source it was made on where that is a path.
+     */
+    public static @NonNull List<String> paths(@NonNull IncusClient incus) throws IOException {
+        List<String> paths = new ArrayList<>();
+        for (Map<String, Object> pool : incus.storagePools()) {
+            paths.add(PrivilegedHelper.INCUS_POOLS + "/" + Objects.toString(pool.get("name"), ""));
+            if (pool.get("config") instanceof Map<?, ?> config && config.get("source") instanceof String source
+                    && source.startsWith("/")) {
+                paths.add(source);
+            }
+        }
+        return paths;
+    }
+
     /** @throws IOException when the daemon reports no size for the pool, or does not hold it */
     public static @NonNull DiskSpace space(@NonNull IncusClient incus, @NonNull String pool) throws IOException {
         return spaceOf(pool, incus.storagePoolResources(pool));

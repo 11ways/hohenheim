@@ -179,6 +179,11 @@ public enum HohenheimActivityAction implements ActivityAction {
     ADMISSION_UNCORDONED("admission_uncordoned"),
     /** A check passed and admitted the host for the first time. */
     ADMISSION_ADMITTED("admission_admitted"),
+    /**
+     * A storage area the server's helper was installed to keep folders on ({@code install-host.sh --area}), registered
+     * as the server was admitted: by its name and mount point, and whether new database servers go there now.
+     */
+    STORAGE_AREA_ADOPTED("storage_area_adopted"),
     /** A delete that was forced past a failed teardown: the record went, the host may keep leftovers. */
     FORCED("forced"),
     /** A project was given an address or had one taken from it, by the address's host name. */
@@ -263,6 +268,8 @@ public enum HohenheimActivityAction implements ActivityAction {
     public static final String PARTS_KEY = "parts";
     /** How many parts a fact names, which its sentence selects its words by. */
     public static final String COUNT_KEY = "count";
+    /** Whether new database servers go to an area registered as its server was admitted. */
+    public static final String DATABASES_KEY = "databases";
 
     /** Whether a verb is the cause of a workload's ERROR status, and what its row's detail then holds. */
     public enum ErrorCause {
@@ -546,6 +553,8 @@ public enum HohenheimActivityAction implements ActivityAction {
             case DISABLED -> FactShape.of(FactShape.optionalKey(STRANDED_KEY, CoreTypes.BOOLEAN));
             case CLONED -> FactShape.of(FactShape.key(ORIGINAL_KEY, FactShape.RECORD));
             case REPOSITORY_DEPLOYED -> FactShape.of(FactShape.optionalKey(PATH_KEY, CoreTypes.TEXT));
+            case STORAGE_AREA_ADOPTED -> FactShape.of(FactShape.key(NAME_KEY, CoreTypes.TEXT),
+                FactShape.key(PATH_KEY, CoreTypes.TEXT), FactShape.key(DATABASES_KEY, CoreTypes.BOOLEAN));
             case MOVE_SHARED, DYNDNS_TOKEN_MINTED, DYNDNS_TOKEN_REVOKED, ROLLED_BACK, VOLUMES_PURGED, TESTED, APPROVED,
                  UNAPPROVED, BACKUP_DOWNLOADED, APP_UPDATED, ENABLED, HTTPS_FORCED, ADMISSION_CORDONED,
                  ADMISSION_UNCORDONED, ADMISSION_ADMITTED, FORCED, RESTORE_UNDONE -> FactShape.NONE;
@@ -594,7 +603,8 @@ public enum HohenheimActivityAction implements ActivityAction {
             case REQUESTED, REISSUED, RENEWAL_FAILED -> List.of(CertificateModel.MODEL_ID);
             case MEDIA_UPLOADED, MEDIA_DELETED, MEDIA_FETCHED, REMOVED_ORPHAN, REAPED_CONTROLLER_OBJECTS, DRAINED,
                  QUARANTINED, HOST_KEY_PINNED, HOST_KEY_VERIFIED, HOST_KEY_REPINNED, HOST_IDENTITY_ROTATED,
-                 POSTURE_RISK_ACCEPTED, ADMISSION_CORDONED, ADMISSION_UNCORDONED, ADMISSION_ADMITTED ->
+                 POSTURE_RISK_ACCEPTED, ADMISSION_CORDONED, ADMISSION_UNCORDONED, ADMISSION_ADMITTED,
+                 STORAGE_AREA_ADOPTED ->
                 List.of(HostModel.MODEL_ID);
             case FORCED -> List.of(DatabaseModel.MODEL_ID, DatabaseEngineModel.MODEL_ID);
             case PROJECT_ADDRESS_CHANGED, PROJECT_ALLOWANCE_CHANGED, PROJECT_PERSON_CHANGED ->

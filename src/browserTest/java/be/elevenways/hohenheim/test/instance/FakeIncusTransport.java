@@ -99,6 +99,9 @@ public final class FakeIncusTransport implements IncusTransport {
      */
     public final Map<String, Long> rootUsedBytes = new LinkedHashMap<>();
 
+    /** The source each pool was made on, by pool name, as its {@code config.source}; a pool named nowhere has none. */
+    public final Map<String, String> poolSources = new LinkedHashMap<>();
+
     /** The descriptions of the background tasks the daemon runs now (class task in {@code /1.0/operations}). */
     public final List<String> runningTasks = new ArrayList<>();
 
@@ -394,9 +397,9 @@ public final class FakeIncusTransport implements IncusTransport {
         }
         if ("GET".equals(method) && path.equals("/1.0/storage-pools")) {
             List<Map<String, Object>> pools = new ArrayList<>();
-            pools.add(Map.of("name", "default-pool", "driver", "zfs", "status", "Created"));
+            pools.add(pool("default-pool", "zfs"));
             if (this.secondPoolHeld) {
-                pools.add(Map.of("name", SECOND_POOL, "driver", "btrfs", "status", "Created"));
+                pools.add(pool(SECOND_POOL, "btrfs"));
             }
             return sync(pools);
         }
@@ -1038,6 +1041,16 @@ public final class FakeIncusTransport implements IncusTransport {
     /** @return the NIC's type as the daemon derives it: its own nictype, bridged on a managed network */
     private static String nicType(Map<?, ?> nic) {
         return nic.get("nictype") instanceof String type ? type : nic.containsKey("network") ? "bridged" : "";
+    }
+
+    /** @return one pool as the daemon lists it, with its source where {@link #poolSources} names one */
+    private Map<String, Object> pool(String name, String driver) {
+        Map<String, Object> pool = new LinkedHashMap<>(Map.of("name", name, "driver", driver, "status", "Created"));
+        String source = this.poolSources.get(name);
+        if (source != null) {
+            pool.put("config", Map.of("source", source));
+        }
+        return pool;
     }
 
     @Override

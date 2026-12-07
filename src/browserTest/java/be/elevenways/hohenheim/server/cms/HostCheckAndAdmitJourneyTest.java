@@ -10,6 +10,11 @@ import be.elevenways.hohenheim.host.PreflightCheckView;
 import be.elevenways.hohenheim.host.PreflightStatus;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.StorageAreaModel;
+import be.elevenways.hohenheim.server.host.HostAdmission;
+import be.elevenways.hohenheim.test.HardDeletes;
+import be.elevenways.hohenheim.test.instance.FakeIncusSocket;
+import be.elevenways.hohenheim.test.instance.FakeIncusTransport;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.hohenheim.server.cli.HelperLevelCommand;
 import be.elevenways.hohenheim.server.cli.HostInstallerCommand;
 import be.elevenways.hohenheim.server.host.HostFact;
@@ -33,11 +38,18 @@ import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.history.History;
+import be.elevenways.zenit.common.orm.history.HistoryDetailPlace;
+import be.elevenways.zenit.common.orm.history.HistoryText;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.narration.FieldValueText;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.cli.OfflineCommandContext;
+import be.elevenways.zenit.server.microcopy.ShippedCatalogs;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
+import be.elevenways.zenit.test.support.TestAccessContexts;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -281,6 +293,97 @@ class HostCheckAndAdmitJourneyTest extends HohenheimTestBase {
             .containsExactly("shipped " + PrivilegedHelper.VERSION, "installed " + PrivilegedHelper.installedHere(),
                 "argument --helper-only", "argument --volume-root", "argument " + root, "command " + pageWithout);
         assertThat(pageWithout).endsWith(" sudo bash \"$f\" --helper-only --volume-root \"" + root + "\"");
+
+        // 5e. (found 2026-12-07; KC1b R1) As a server is ADMITTED, the areas its helper was installed to keep folders
+        //     on (install-host.sh --area) are registered, as server_area_set registers one: named after the mount
+        //     point's last folder, said in its activity in en and nl with whether new database servers go there.
+        //     Never taken: the helper's first root (the server's first area), a disk pool's mount, and a root that
+        //     is, holds or lies in an Incus pool's mount or source. Red before: a fresh server's areas waited for an
+        //     operator to name each one by hand.
+        List<String> helperRoots = new ArrayList<>();
+        List<String> asked = new ArrayList<>();
+        HostShell.Shells shellsBefore = HostShell.SHELLS.installed();
+        HostShell.SHELLS.install(row -> (script, timeout) -> {
+            asked.add(script);
+            if (script.contains(PrivilegedHelper.Verb.HELPER_ROOTS.token())) {
+                return new HostShell.Result(0, String.join("\n", helperRoots) + "\n");
+            }
+            return script.contains("df -B1") ? new HostShell.Result(0, "Size Avail\n107374182400 53687091200\n")
+                : script.contains("findmnt -no FSTYPE") ? new HostShell.Result(0, "/mnt/kc1-fast\nxfs\nrw,prjquota\n"
+                    + "target=/mnt/kc1-fast\n") : new HostShell.Result(0, "");
+        });
+        FakeIncusSocket incus = FakeIncusSocket.start();
+        incus.daemon.poolSources.put("default-pool", "/data/kc1-src");
+        incus.daemon.poolSources.put(FakeIncusTransport.SECOND_POOL, "/opt/kc1-incus/pool");
+        int serverId = waitingIncusHost("kc1b-admit", incus);
+        try {
+            Row waiting = Models.get(HostModel.class).findById(serverId);
+            String firstRoot = StorageAreas.first(waiting).root();
+            helperRoots.addAll(List.of(firstRoot, "/mnt/kc1-fast", "/srv/pool/tank", PrivilegedHelper.INCUS_POOLS
+                + "/default-pool", "/data/kc1-src/inner", "/opt/kc1-incus"));
+            assertThat(say(HostAdmission.admit(waiting), EN)).as("step 5e: the admit step admits it")
+                .isEqualTo("Host kc1b-admit passed every required check and is admitted");
+            Row admitted = Models.get(HostModel.class).findById(serverId);
+            assertThat(StorageAreas.of(admitted).stream().map(area -> say(area.name(), EN) + " " + area.root())
+                    .toList())
+                .as("step 5e: THE ASSERTION, the first area and the helper's further area under its mount point's"
+                    + " name; no disk pool's mount, no Incus pool's mount, nothing in or over a pool's source")
+                .containsExactly(say(StorageAreas.first(admitted).name(), EN) + " " + firstRoot,
+                    "kc1-fast /mnt/kc1-fast");
+            assertThat(adoptedSaid(serverId, EN)).as("step 5e: said in the server's activity, with the databases")
+                .isEqualTo("Registered the storage area kc1-fast at /mnt/kc1-fast, which its helper keeps folders on;"
+                    + " it offers fast synchronous writes, so new database servers go there");
+            assertThat(adoptedSaid(serverId, NL)).as("step 5e: in Dutch too")
+                .isEqualTo("Het opslaggebied kc1-fast op /mnt/kc1-fast geregistreerd, waarop zijn helper mappen"
+                    + " bijhoudt; het biedt snelle synchrone schrijfacties, dus nieuwe databaseservers komen daar");
+
+            // 5f. (KC1b R1) An ALREADY ADMITTED server adopts nothing after this: its helper keeping folders on an
+            //     unregistered root, it is checked again, its helper asked as a deploy and a stale read ask it
+            //     (askAndStore), and read: no area appears, and the helper is never even asked its roots. Red before:
+            //     every check registered what the helper named, so an area an operator gave up came back.
+            helperRoots.add("/mnt/kc1-late");
+            asked.clear();
+            HostAdmission.checkAndAdmit(admitted);
+            PrivilegedHelperCheck.askAndStore(Models.get(HostModel.class).findById(serverId));
+            McpCalls.readLines(HostModel.MODEL_ID, serverId, TenantConduits.operator());
+            assertThat(StorageAreas.of(Models.get(HostModel.class).findById(serverId)).stream()
+                    .map(StorageAreas.Area::root).toList())
+                .as("step 5f: THE ASSERTION, no area appears on an admitted server").containsExactly(firstRoot,
+                    "/mnt/kc1-fast");
+            assertThat(asked).as("step 5f: nor is its helper asked which roots it keeps")
+                .noneMatch(script -> script.contains(PrivilegedHelper.Verb.HELPER_ROOTS.token()));
+        } finally {
+            HostShell.SHELLS.restoreInstalled(shellsBefore);
+            Models.get(StorageAreaModel.class).find().where(StorageAreaModel.ROOT.eq("/mnt/kc1-fast")).delete();
+            HardDeletes.byId(Models.get(HostModel.class), serverId);
+            incus.close();
+        }
+    }
+
+    /** @return a new Incus server on {@code incus} waiting for admission, its last preflight passing */
+    private static int waitingIncusHost(String name, FakeIncusSocket incus) {
+        Row row = Models.get(HostModel.class).createEmptyRow();
+        row.set(HostModel.NAME, name);
+        row.set(HostModel.RUNTIME, HostModel.RUNTIME_INCUS);
+        row.set(HostModel.MODE, HostModel.MODE_LOCAL);
+        row.set(HostModel.INCUS_URL, incus.url());
+        row.set(HostModel.ADMISSION, HostModel.ADMISSION_BLOCKED);
+        row.set(HostModel.POSTURE, HostModel.POSTURE_SHARED_CONTAINER);
+        Models.get(HostModel.class).save(row);
+        HostFixtures.acknowledgePosture(row);
+        HostPreflight.store(name, new HostPreflight.Report(List.of(
+            new HostPreflight.Check("daemon", HostPreflight.STATUS_PASS, true, "fake daemon"),
+            new HostPreflight.Check(IncusPreflight.KERNEL_LANE_CHECK, HostPreflight.STATUS_PASS, true,
+                "fake kernel-truth lane")),
+            Map.of(HostPreflight.MEM_TOTAL_FACT, 16L * 1024 * 1024 * 1024), true, Now.instant(), null));
+        return Models.get(HostModel.class).findByName(name).get(HostModel.ID);
+    }
+
+    /** @return the server's newest activity line, as its page writes it */
+    private static String adoptedSaid(int serverId, LocaleChain locales) {
+        AccessContext reader = TestAccessContexts.allAllowedReading(locales, ShippedCatalogs.shared());
+        return HistoryText.detail(History.ofRecord(Models.get(HostModel.class), serverId, reader, null, 1).entries()
+            .get(0), reader, null, FieldValueText.standard(), HistoryDetailPlace.ENTRY_PAGE);
     }
 
     /** @return the lines {@code --helper-level} prints against the shared world's database */

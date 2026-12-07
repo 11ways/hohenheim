@@ -390,6 +390,7 @@ class DashboardAttentionJourneyTest extends HohenheimTestBase {
         HostFixtures.LocalHostState captured = HostFixtures.captureLocal();
         ProxyServer previous = ServerMain.getProxyServer();
         Boolean forceHttps = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Proxy.FORCE_HTTPS);
+        Boolean letsEncrypt = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Ssl.LETSENCRYPT_ENABLED);
         ProxyServer proxy = null;
         List<Row> instances = new ArrayList<>();
         List<Row> sites = new ArrayList<>();
@@ -526,6 +527,26 @@ class DashboardAttentionJourneyTest extends HohenheimTestBase {
             assertThat(rootOf(httpsBand, httpsRoot)).as("step 6b: the dashboard's band keeps the root").isNotNull();
             assertThat(causedBy(httpsBand, httpsRoot)).as("step 6b: and no site it keeps from visitors").isEmpty();
 
+            // 6c. Let's Encrypt switched off (a fresh install without an admin e-mail leaves it so): one quiet line
+            //     about this server, on its page, naming the setting and the tool that switch it on; nothing on.
+            List<AttentionItem> acme = new ArrayList<>();
+            ProxyAttention.letsEncryptOff(acme);
+            assertThat(acme).as("step 6c: nothing while it is on").isEmpty();
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.LETSENCRYPT_ENABLED, false);
+            ProxyAttention.letsEncryptOff(acme);
+            AttentionItem off = rootOf(acme, AttentionSubject.host(local));
+            assertThat(off).as("step 6c: one item about this server").isNotNull();
+            assertThat(acme).as("step 6c: and only that one").hasSize(1);
+            assertThat(off.severity()).as("step 6c: a quiet line").isEqualTo(AttentionSeverity.INFO);
+            assertThat(say(off.detail())).as("step 6c: naming the setting and the tool")
+                .contains("lets_encrypt_enabled").contains("lets_encrypt_email").contains("settings_https_set");
+            assertThat(off.detail().resolve(LocaleChain.ofTags("nl"), Zenit.getMessageResolver()))
+                .as("step 6c: in Dutch too").contains("lets_encrypt_enabled").contains("settings_https_set");
+            assertThat(off.target().toUrl()).as("step 6c: opening the HTTPS settings").contains("#");
+            assertThat(Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Ssl.LETSENCRYPT_ENABLED))
+                .as("step 6c: the item changes nothing").isFalse();
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.LETSENCRYPT_ENABLED, true);
+
             // 7. A failing task reads by its worded name, with why its last run failed (never a class name or a
             //    stack trace) and the way to that run, whose page offers Run now.
             if (Models.get(SystemTaskHistoryModel.MODEL_ID) == null) {
@@ -580,6 +601,8 @@ class DashboardAttentionJourneyTest extends HohenheimTestBase {
                 .isEqualTo("/admin/hosts/" + phoenix.get(HostModel.ID) + "/open");
         } finally {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.FORCE_HTTPS, forceHttps);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.LETSENCRYPT_ENABLED,
+                letsEncrypt == null || letsEncrypt);
             ServerMain.adoptProxyServer(previous);
             if (proxy != null) {
                 proxy.stop();

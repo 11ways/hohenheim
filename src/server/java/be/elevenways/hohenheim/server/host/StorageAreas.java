@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.host;
 
+import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.host.VolumeBackend;
@@ -14,6 +15,8 @@ import be.elevenways.hohenheim.model.StorageAreaModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
+import be.elevenways.hohenheim.server.host.pool.DiskPools;
+import be.elevenways.hohenheim.server.incus.IncusClients;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.common.i18n.PlantedNames;
@@ -21,6 +24,8 @@ import be.elevenways.protoblast.common.i18n.LocaleContext;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.history.Change;
+import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.security.AccessContext;
@@ -29,6 +34,7 @@ import be.elevenways.zenit.server.operation.RecordReadLines;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -39,6 +45,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -436,6 +443,102 @@ public final class StorageAreas {
         stamp(row, detection, VolumeOperations.forBackend(detection.backend(), shell).space(wanted));
         model.save(row);
         return areaOf(row);
+    }
+
+    /**
+     * Registers, as a server is admitted, every root its helper keeps folders on that no area of the server holds yet,
+     * as {@code server_area_set} registers one ({@link #register}): named after its mount point's last folder (the
+     * whole mount point where another area is called so), its kind detected there, and said in the server's activity
+     * with whether new database servers go there now. Never throws: a server whose helper or daemon does not answer
+     * adopts nothing, and its admission stands.
+     *
+     * AIDEV-NOTE: {@code install-host.sh --area} confines the helper to an area and registers nothing, so a fresh
+     * server's areas waited for an operator to name each one again by hand (found 2026-12-07). Adopted ONCE, at
+     * admission (HostAdmission.admit), never on a later check, a boot, a deploy or a read: an admitted server adopts
+     * nothing after a deploy, and an area an operator gave up never comes back. The admission runs as the check_host
+     * operation, which holds the server's subject lease (CmsCommands.EXTERNAL), the very lease server_area_set
+     * registers under, so two admissions never register one root twice; the installer's offline --check-local-host
+     * runs before the server serves anything.
+     *
+     * @return the areas registered now
+     */
+    public static @NonNull List<Area> adoptAtAdmission(@NonNull Row server) {
+        String serverName = String.valueOf((Object) server.get(HostModel.NAME));
+        try {
+            HostShell shell = HostShell.forHost(server);
+            PrivilegedHelper.Standing standing = PrivilegedHelper.standing(shell);
+            if (standing != null && !standing.level(PrivilegedHelper.AREAS_SINCE)) {
+                return List.of();
+            }
+            List<String> roots = PrivilegedHelper.roots(shell);
+            if (roots == null) {
+                Blast.log("STORAGE AREAS: the helper of", serverName, "did not say which areas it keeps folders on");
+                return List.of();
+            }
+            List<String> pools = HostModel.isIncus(server) ? IncusPools.paths(IncusClients.forHost(server)) : List.of();
+            return adoptConfined(server, shell, roots, pools);
+        } catch (IOException | RuntimeException unasked) {
+            // Nothing is adopted from a question that was not answered; the admission itself already stands.
+            Blast.log("STORAGE AREAS: no area of", serverName, "adopted at its admission -", unasked.getMessage());
+            return List.of();
+        }
+    }
+
+    /**
+     * {@link #adoptAtAdmission} for the roots its helper answered. Never taken: the helper's first root (the server's
+     * first area), a root lying in, over or at a registered area, a disk pool's mount ({@link DiskPools#MOUNTS}), and
+     * one that is, holds or lies in an Incus pool's mount or source; each is logged, as is one that cannot be
+     * registered (no mount point, a kind without size limits).
+     *
+     * @param roots what the helper said it keeps folders on ({@link PrivilegedHelper#roots}), its first area's first
+     * @param pools where the server's Incus pools keep their data ({@link IncusPools#paths})
+     */
+    private static @NonNull List<Area> adoptConfined(@NonNull Row server, @NonNull HostShell shell,
+                                                     @NonNull List<String> roots, @NonNull List<String> pools) {
+        List<Area> adopted = new ArrayList<>();
+        String serverName = String.valueOf((Object) server.get(HostModel.NAME));
+        for (String root : roots.subList(Math.min(1, roots.size()), roots.size())) {
+            String held = of(server).stream().filter(area -> overlaps(area.root(), root)).map(Area::root).findFirst()
+                .map(other -> "the registered area at " + other)
+                .or(() -> overlaps(DiskPools.MOUNTS, root) ? Optional.of("the disk pools' mounts") : Optional.empty())
+                .or(() -> pools.stream().filter(pool -> overlaps(pool, root)).findFirst()
+                    .map(pool -> "the Incus pool data at " + pool))
+                .orElse(null);
+            if (held != null) {
+                Blast.log("STORAGE AREAS: the helper of", serverName, "keeps folders on", root,
+                    "which is not adopted: it is, holds or lies in", held);
+                continue;
+            }
+            String last = root.substring(root.lastIndexOf('/') + 1);
+            Area area;
+            try {
+                area = registerAdopted(server, last.isEmpty() ? root : last, root, shell);
+            } catch (Violations refused) {
+                Blast.log("STORAGE AREAS: the helper of", serverName, "keeps folders on", root,
+                    "which could not be registered -", refused.getMessage());
+                continue;
+            }
+            Placed databases = place(server, StorageNeed.FAST_WRITES, List.of());
+            History.event(Models.get(HostModel.class), server.get(HostModel.ID), Change.fact(
+                HohenheimActivityAction.STORAGE_AREA_ADOPTED, Map.of(HohenheimActivityAction.NAME_KEY,
+                    PlantedNames.text(area.name(), PlantedNames.caller()), HohenheimActivityAction.PATH_KEY, root,
+                    HohenheimActivityAction.DATABASES_KEY, databases.satisfied() && databases.area().id() == area.id())));
+            adopted.add(area);
+        }
+        return adopted;
+    }
+
+    /** {@link #register} under {@code name}, else under the mount point itself where another area is called so. */
+    private static @NonNull Area registerAdopted(@NonNull Row server, @NonNull String name, @NonNull String root,
+                                                @NonNull HostShell shell) {
+        try {
+            return register(server, name, root, shell);
+        } catch (Violations refused) {
+            if (name.equals(root) || !"storage_area_name_taken".equals(refused.all().getFirst().message().key())) {
+                throw refused;
+            }
+            return register(server, root, root, shell);
+        }
     }
 
     /**
