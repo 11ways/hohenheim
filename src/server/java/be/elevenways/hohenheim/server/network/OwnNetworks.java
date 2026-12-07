@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.model.NetworkMemberModel;
 import be.elevenways.hohenheim.model.NetworkModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.network.NetworkWayOut;
+import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
@@ -41,12 +42,14 @@ import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.ListStyle;
 import be.elevenways.protoblast.common.text.SlugText;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.net.IpRanges;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.context.RemoveFromDatasource;
 import be.elevenways.zenit.common.orm.datasource.context.SaveToDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.QueryBuilder;
 import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
@@ -55,6 +58,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -234,10 +238,113 @@ public final class OwnNetworks {
         return HohenheimMicrocopy.OWN_NETWORK.of("net_card_guest_file").withArg("file", file);
     }
 
-    /** @return what a join's answer says beyond its line: a file of the guest's own Hohenheim changed, null for none */
+    /**
+     * @return what a join's answer says beyond its line: a file of the guest's own Hohenheim changed, and that its card
+     *         comes up only at the app's next start; null for neither
+     */
     public static @Nullable Microcopy joinWords(@NonNull Row member) {
         String file = member.get(NetworkMemberModel.GUEST_FILE_CHANGED);
-        return file == null ? null : guestFileWords(file);
+        Microcopy fileWords = file == null ? null : guestFileWords(file);
+        if (member.get(NetworkMemberModel.CARD_WAITS_SINCE) == null) {
+            return fileWords;
+        }
+        Row network = Models.get(NetworkModel.class).findById(member.get(NetworkMemberModel.NETWORK_ID));
+        Microcopy waits = nextStartWords(network == null ? "" : network.get(NetworkModel.NAME));
+        return fileWords == null ? waits : HohenheimMicrocopy.OWN_NETWORK.of("net_app_added_and")
+            .withArg("added", fileWords).withArg("then", waits);
+    }
+
+    /** @return the words saying an app's card on that network comes up only at its next start */
+    public static @NonNull Microcopy nextStartWords(@NonNull String network) {
+        return HohenheimMicrocopy.OWN_NETWORK.of("net_card_next_start").withArg("network", network);
+    }
+
+    /**
+     * An app's read lines saying each card on a network of its own that its running guest could not bring up when it
+     * joined, which comes up at its next start, until it started since (every start stamps the row that runs, an
+     * application's serving release); a bounded number of queries however many apps are read.
+     *
+     * @return per app key, its waiting cards' lines
+     */
+    public static @NonNull Map<String, List<RecordReadLines.Line>> appLines(@NonNull List<Row> apps,
+                                                                           @NonNull AccessContext access) {
+        if (apps.isEmpty()) return Map.of();
+        List<Row> marked = Models.get(NetworkMemberModel.class).find()
+            .where(NetworkMemberModel.INSTANCE_ID.in(apps.stream().map(app -> (Integer) app.get(InstanceModel.ID))
+                .toList()))
+            .where(NetworkMemberModel.CARD_WAITS_SINCE.isNotNull()).all();
+        if (marked.isEmpty()) return Map.of();
+        Map<Integer, Row> runtimes = ApplicationReleases.runtimeRows(apps);
+        List<Row> waiting = new ArrayList<>();
+        for (Row member : marked) {
+            if (stillWaits(member.get(NetworkMemberModel.CARD_WAITS_SINCE),
+                    runtimes.get((Integer) member.get(NetworkMemberModel.INSTANCE_ID)))) {
+                waiting.add(member);
+            }
+        }
+        if (waiting.isEmpty()) return Map.of();
+        Map<Integer, String> names = new HashMap<>();
+        for (Row network : Models.get(NetworkModel.class).find().where(NetworkModel.ID.in(waiting.stream()
+                .map(member -> (Integer) member.get(NetworkMemberModel.NETWORK_ID)).distinct().toList())).all()) {
+            names.put(network.get(NetworkModel.ID), network.get(NetworkModel.NAME));
+        }
+        String label = access.text(HohenheimMicrocopy.OWN_NETWORK.of("net_read_card_waits"));
+        Map<String, List<RecordReadLines.Line>> lines = new HashMap<>();
+        for (Row member : waiting) {
+            lines.computeIfAbsent(String.valueOf((Object) member.get(NetworkMemberModel.INSTANCE_ID)),
+                key -> new ArrayList<>()).add(new RecordReadLines.Line(label, access.text(nextStartWords(
+                    names.getOrDefault((Integer) member.get(NetworkMemberModel.NETWORK_ID), "")))));
+        }
+        return lines;
+    }
+
+    /**
+     * @param runtime the row every start of the app stamps (ApplicationReleases.runtimeRows), null for none
+     * @return whether a card waiting since then still waits: the app has not started since
+     */
+    private static boolean stillWaits(@NonNull Instant since, @Nullable Row runtime) {
+        Instant started = runtime == null ? null : runtime.get(InstanceModel.STARTED_AT);
+        return started == null || started.isBefore(since);
+    }
+
+    /**
+     * Stamps since when each card a start or deploy of the app set up but its running guest could not bring up waits
+     * for its next start, as a join's set-up does, so the app's read says it until then.
+     */
+    public static void cardsWaiting(int instanceId, @NonNull Collection<NetworkCard> cards,
+                                    @NonNull GuestCardOutcome outcome) {
+        for (NetworkCard card : cards) {
+            if (outcome.upAtNextStart().contains(card.guestName())) {
+                cardWaits(card.networkId(), instanceId, true);
+            }
+        }
+    }
+
+    /**
+     * Says on the member's row whether its card waits for the app's next start: a waiting card keeps the first moment
+     * it waited since the app last started, and a card that came up waits no more.
+     */
+    private static void cardWaits(int networkId, int instanceId, boolean waits) {
+        if (!waits) {
+            memberRows(networkId, instanceId).where(NetworkMemberModel.CARD_WAITS_SINCE.isNotNull())
+                .assign(NetworkMemberModel.CARD_WAITS_SINCE, null).updateAll();
+            return;
+        }
+        Row member = memberRows(networkId, instanceId).first();
+        Instant since = member == null ? null : member.get(NetworkMemberModel.CARD_WAITS_SINCE);
+        if (since != null) {
+            Row app = Models.get(InstanceModel.class).findById(instanceId);
+            if (app != null && stillWaits(since, ApplicationReleases.runtimeRows(List.of(app)).get(instanceId))) {
+                return;
+            }
+        }
+        memberRows(networkId, instanceId).assign(NetworkMemberModel.CARD_WAITS_SINCE, Now.instant()).updateAll();
+    }
+
+    /** @return the query of the app's member row on that network */
+    private static @NonNull QueryBuilder<Row> memberRows(int networkId, int instanceId) {
+        return Models.get(NetworkMemberModel.class).find().where(NetworkMemberModel.NETWORK_ID.eq(networkId))
+            .where(NetworkMemberModel.INSTANCE_ID.eq(instanceId));
     }
 
     // -- what a deploy reads ------------------------------------------------------
@@ -755,7 +862,7 @@ public final class OwnNetworks {
             return;
         }
         try {
-            remember(member, applier().changeCard(instanceId, null, card), state);
+            remember(member, card, applier().changeCard(instanceId, null, card), state);
         } catch (IOException | RuntimeException failed) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("network_member_attach_failed")
                 .withArg("app", appName(instanceId)).withArg("network", state.name())
@@ -775,7 +882,7 @@ public final class OwnNetworks {
         }
         NetworkCard card = state.cardOf(member);
         try {
-            remember(member, applier().changeCard(instanceId, card.withManaged(false), card), state);
+            remember(member, card, applier().changeCard(instanceId, card.withManaged(false), card), state);
         } catch (IOException | RuntimeException failed) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("network_member_manage_failed")
                 .withArg("app", appName(instanceId)).withArg("network", state.name())
@@ -783,15 +890,18 @@ public final class OwnNetworks {
         }
     }
 
-    /** Keeps on the member's row the file of the guest's own its card's set-up changed, for its answer and its read. */
-    private static void remember(OwnNetworkState.@NonNull Member member, @NonNull GuestCardOutcome outcome,
-                                 @NonNull OwnNetworkState state) {
-        if (outcome.guestFileChanged() == null) {
-            return;
+    /**
+     * Keeps on the member's row the file of the guest's own its card's set-up changed, and since when its card waits
+     * for the app's next start when the running guest could not bring it up, for its answer and its reads.
+     */
+    private static void remember(OwnNetworkState.@NonNull Member member, @NonNull NetworkCard card,
+                                 @NonNull GuestCardOutcome outcome, @NonNull OwnNetworkState state) {
+        if (outcome.guestFileChanged() != null) {
+            memberRows(state.networkId(), member.instanceId())
+                .assign(NetworkMemberModel.GUEST_FILE_CHANGED, outcome.guestFileChanged()).updateAll();
         }
-        Models.get(NetworkMemberModel.class).find().where(NetworkMemberModel.NETWORK_ID.eq(state.networkId()))
-            .where(NetworkMemberModel.INSTANCE_ID.eq(member.instanceId()))
-            .assign(NetworkMemberModel.GUEST_FILE_CHANGED, outcome.guestFileChanged()).updateAll();
+        // A card brought up now no longer waits for the app's next start, though an earlier set-up left it waiting.
+        cardWaits(state.networkId(), member.instanceId(), outcome.upAtNextStart().contains(card.guestName()));
     }
 
     /**

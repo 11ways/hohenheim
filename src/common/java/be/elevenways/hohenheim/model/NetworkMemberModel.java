@@ -115,6 +115,13 @@ public class NetworkMemberModel extends Model {
     public static final StringField GUEST_FILE_CHANGED = SCHEMA.addField(StringField.builder()
         .name("guest_file_changed").filterable(false).build());
 
+    /**
+     * Since when the app's card waits for its next start: its running guest had no card of that name to bring up when
+     * it joined; null for a card that came up. Its reads say so while it has not started since (OwnNetworks.appLines).
+     */
+    public static final DateTimeField CARD_WAITS_SINCE = SCHEMA.addField(DateTimeField.builder()
+        .name("card_waits_since").nullable(true).filterable(false).build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 

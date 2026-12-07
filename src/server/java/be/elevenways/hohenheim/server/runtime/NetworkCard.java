@@ -124,13 +124,18 @@ public record NetworkCard(@NonNull String bridge, @NonNull String dockerNetwork,
      *         guest on several networks names each apart and the kernel's 15 characters are never reached
      */
     public @NonNull String guestName() {
+        return GUEST_NAME_PREFIX + Integer.toString(this.networkId(), 36);
+    }
+
+    /** @return the id of the network whose card this is, read off its bridge */
+    public int networkId() {
         Matcher match = BRIDGE.matcher(this.bridge);
         if (!match.matches()) {
             throw new IllegalStateException("not the bridge of a network of one's own: " + this.bridge);
         }
-        String digits = match.group(1).replaceFirst("^0+(?=.)", "");
-        return GUEST_NAME_PREFIX + digits;
+        return Integer.parseInt(match.group(1), 36);
     }
+
     /** @return this card, managed or not as {@code managed} says */
     public @NonNull NetworkCard withManaged(boolean managed) {
         return new NetworkCard(this.bridge, this.dockerNetwork, this.address, this.gateway, this.prefixLength,

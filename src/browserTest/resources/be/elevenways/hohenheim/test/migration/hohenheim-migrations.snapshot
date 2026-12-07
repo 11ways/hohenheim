@@ -495,7 +495,7 @@ table migration:be.elevenways.hohenheim@2026_12_04_000004
   op data:pin the MongoDB databases and engines that ran the default to mongo:7@1
   op drop_index:site_outages:site_outages_site_id_unique
 table migration:be.elevenways.hohenheim@2026_12_07_000001
-  checksum f35a3588ef8b206a574fc4bccc1e43339c8ffb71534ebc6cbafd2e3a449a7d29
+  checksum 826318ad4b282f22f3840d6e49c99188edb5ed24a551d24aae7f7d4cd80ecd73
   class be.elevenways.hohenheim.migration.M024_RemoteFoldersAndRoutedLans
   name remote_folders_and_routed_lans
   op add_column:instance_template_volumes:managed|boolean|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
@@ -503,6 +503,7 @@ table migration:be.elevenways.hohenheim@2026_12_07_000001
   op add_column:instance_volumes:managed|boolean|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:instances:old_volumes|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:managed_databases:left_networks|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:network_members:card_waits_since|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:network_members:confirmed_shared|boolean|null=false|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null
   op add_column:network_members:guest_file_changed|string|null=true|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null
   op add_column:network_members:manages_card|boolean|null=false|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null

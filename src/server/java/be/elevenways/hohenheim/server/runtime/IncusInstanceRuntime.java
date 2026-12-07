@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.incus.IncusNetworkPolicy;
 import be.elevenways.hohenheim.server.incus.IncusReaper;
 import be.elevenways.hohenheim.server.incus.IncusLanParent;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
+import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.util.ArchiveTree;
 import be.elevenways.hohenheim.server.util.StreamRead;
 import be.elevenways.protoblast.common.Blast;
@@ -306,7 +307,7 @@ public final class IncusInstanceRuntime
             // refuses by name rather than reporting a success it did not deliver.
             this.devices.reconcileRootDisk(spec);
             if (cards != null) {
-                this.applyGuestCards(cards, heldCards);
+                this.applyGuestCards(cards, heldCards, OwnerLabels.instanceIdOf(owner));
             }
             return spec.handle();
         }
@@ -384,7 +385,8 @@ public final class IncusInstanceRuntime
         this.devices.verifyRootDiskDeclared(spec);
         IncusGuestCards.Plan cards = this.judgeGuestCardsUndoing(spec.handle(), spec.networkCards());
         if (cards != null) {
-            this.applyGuestCards(cards, this.unmanagedHeld(spec.handle(), spec.networkCards()));
+            this.applyGuestCards(cards, this.unmanagedHeld(spec.handle(), spec.networkCards()),
+                OwnerLabels.instanceIdOf(owner));
         }
         return spec.handle();
     }
@@ -765,10 +767,13 @@ public final class IncusInstanceRuntime
     }
     /**
      * Writes a judged plan into the guest; when it fails, the cards beside its eth0 are put back as the definition held
-     * them before ({@code heldCards}) and the failure thrown, so the machine never holds more than its rows say.
+     * them before ({@code heldCards}) and the failure thrown, so the machine never holds more than its rows say. A
+     * card its running guest could not bring up yet is stamped on its member row, which the app's read then says.
+     *
+     * @param instanceId the app the workload is, null for one no app's row owns
      */
-    private void applyGuestCards(IncusGuestCards.@NonNull Plan plan, @NonNull Map<String, Object> heldCards)
-            throws IOException {
+    private void applyGuestCards(IncusGuestCards.@NonNull Plan plan, @NonNull Map<String, Object> heldCards,
+                                 @Nullable Integer instanceId) throws IOException {
         GuestCardOutcome outcome;
         try {
             outcome = this.guestCards.apply(plan, status(plan.handle()).state() == ContainerState.RUNNING);
@@ -778,6 +783,9 @@ public final class IncusInstanceRuntime
         }
         if (!outcome.upAtNextStart().isEmpty()) {
             Blast.log("GUEST CARDS:", plan.handle(), "cards", outcome.upAtNextStart(), "come up at its next start");
+            if (instanceId != null) {
+                OwnNetworks.cardsWaiting(instanceId, plan.cards(), outcome);
+            }
         }
     }
 
