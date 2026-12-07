@@ -248,6 +248,9 @@ public final class ServerPrograms {
         server("find", "findutils", InstallerStep.DEBIAN);
         // A shared folder of another machine, mounted by the helper's remote-mount arm (mount.nfs is its own program).
         server("mount", "mount", InstallerStep.DEBIAN);
+        // The remote-mount arm's block of /etc/hosts: rewritten only when it changed, read beside the machine's name.
+        server("cmp", "diffutils", InstallerStep.DEBIAN);
+        server("uname", "coreutils", InstallerStep.DEBIAN);
     }
 
     private ServerPrograms() {

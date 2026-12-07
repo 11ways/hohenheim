@@ -322,11 +322,13 @@ class ServerProgramsDriftTest {
                     continue;
                 }
                 if (token.kind() == 'o') {
-                    if (token.value().equals("(") && segment.size() == 1) {
-                        if (segment.getFirst().endsWith("=")) {
+                    // A word after the reserved ones opening the segment (do groups+=( ... )) is what it defines.
+                    List<String> words = segment.subList(leadingReserved(segment), segment.size());
+                    if (token.value().equals("(") && words.size() == 1) {
+                        if (words.getFirst().endsWith("=")) {
                             array = true;
                         } else {
-                            functions.add(segment.getFirst());
+                            functions.add(words.getFirst());
                         }
                         segment = new ArrayList<>();
                         continue;
@@ -347,6 +349,15 @@ class ServerProgramsDriftTest {
             }
         }
 
+        /** @return how many reserved words open the segment */
+        private static int leadingReserved(@NonNull List<String> segment) {
+            int at = 0;
+            while (at < segment.size() && RESERVED.contains(segment.get(at))) {
+                at++;
+            }
+            return at;
+        }
+
         private static void command(@NonNull List<String> segment, @NonNull Set<String> out,
                                     @NonNull Set<String> functions) {
             int at = 0;
@@ -360,7 +371,7 @@ class ServerProgramsDriftTest {
                     return;
                 }
                 int equals = word.indexOf('=');
-                if (equals > 0 && plain(word.substring(0, equals)).matches("[A-Za-z_][A-Za-z0-9_]*")) {
+                if (equals > 0 && plain(word.substring(0, equals)).matches("[A-Za-z_][A-Za-z0-9_]*\\+?")) {
                     at++;
                     continue;
                 }
