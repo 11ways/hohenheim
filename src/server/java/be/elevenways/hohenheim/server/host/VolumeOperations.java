@@ -176,12 +176,11 @@ public interface VolumeOperations {
     long archive(@NonNull String snapshotPath, @NonNull Path target, long maxBytes);
 
     /**
-     * Reads back an archive {@link #archive} wrote, entry by entry: what a move compares its two copies by.
-     *
-     * @return the entries by their names, a directory's trailing slash dropped
+     * Reads back an archive {@link #archive} wrote, entry by entry and file by file: what a move compares its two
+     * copies by.
      */
-    default @NonNull Map<String, Tar.Entry> entriesOf(@NonNull Path archive) throws IOException {
-        return Tar.entriesOf(archive);
+    default Tar.@NonNull Listing listingOf(@NonNull Path archive) throws IOException {
+        return Tar.listingOf(archive);
     }
 
     /**

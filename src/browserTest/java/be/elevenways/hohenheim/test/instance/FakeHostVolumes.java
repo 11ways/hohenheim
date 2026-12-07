@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
 import be.elevenways.hohenheim.server.util.PosixPaths;
 import be.elevenways.hohenheim.server.util.Tar;
+import be.elevenways.protoblast.diagnostic.DigestAlgorithm;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -19,6 +20,7 @@ import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -26,6 +28,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
@@ -85,6 +88,12 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
     /** Consumed by the next snapshot, run before it is taken: a test noting what holds then, or failing it. */
     public static final AtomicReference<Runnable> DURING_SNAPSHOT = new AtomicReference<>();
 
+    /**
+     * Whether the next restore lands its first file that holds anything altered in its first byte, its size as sent:
+     * a copy only a check of what its files hold tells from the original.
+     */
+    public static final AtomicBoolean ALTER_NEXT_RESTORE = new AtomicBoolean();
+
     /** What a fake host's volume storage counts, as btrfs's quota accounting does or does not. */
     public enum Accounting {
         /** It counts every folder. */
@@ -121,6 +130,7 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         DESTROY_FAILS.clear();
         accounting = Accounting.ON;
         DURING_SNAPSHOT.set(null);
+        ALTER_NEXT_RESTORE.set(false);
         return fake;
     }
 
@@ -450,18 +460,20 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
             }
         }
 
-        /** The zip {@link #archive} wrote, read back as entries: each file by its path, its size its own. */
+        /** The zip {@link #archive} wrote, read back as a listing: each file by its path, its size and content its own. */
         @Override
-        public @NonNull Map<String, Tar.Entry> entriesOf(@NonNull Path archive) throws IOException {
+        public Tar.@NonNull Listing listingOf(@NonNull Path archive) throws IOException {
             Map<String, Tar.Entry> entries = new LinkedHashMap<>();
+            Map<String, String> contents = new LinkedHashMap<>();
             try (InputStream in = Files.newInputStream(archive); ZipInputStream zip = new ZipInputStream(in)) {
                 for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
-                    long size = zip.transferTo(OutputStream.nullOutputStream());
-                    entries.put(entry.getName(), new Tar.Entry(entry.getName(), Tar.Kind.FILE, size, "", 0644,
-                        new Tar.Owner(0, 0), 0));
+                    byte[] content = zip.readAllBytes();
+                    entries.put(entry.getName(), new Tar.Entry(entry.getName(), Tar.Kind.FILE, content.length, "",
+                        0644, new Tar.Owner(0, 0), 0));
+                    contents.put(entry.getName(), DigestAlgorithm.SHA_256.hex(content));
                 }
             }
-            return entries;
+            return new Tar.Listing(entries, contents);
         }
 
         @Override
@@ -471,7 +483,11 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
                 for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
                     Path file = directory.resolve(entry.getName()).normalize();
                     Files.createDirectories(file.getParent());
-                    Files.copy(zip, file);
+                    byte[] content = zip.readAllBytes();
+                    if (content.length > 0 && ALTER_NEXT_RESTORE.compareAndSet(true, false)) {
+                        content[0] ^= 1;
+                    }
+                    Files.write(file, content, StandardOpenOption.CREATE_NEW);
                 }
             } catch (IOException e) {
                 throw new UncheckedIOException(e);

@@ -54,7 +54,8 @@ import java.util.function.Supplier;
  * files travel the way a backup's restore always carried them: the daemon's archive of each named volume out of the
  * stopped container, unpacked by the daemon through the new container's bind of the folder, so every numeric owner and
  * mode is the daemon's own; the folder is then read back through the container and checked entry by entry (kind,
- * size, owner, mode) before the named volume goes. A move is no first use: nothing the image ships is laid under the
+ * size, owner, mode) and file by file (its content's SHA-256, {@link Tar.Listing}) before the named volume goes. A
+ * move is no first use: nothing the image ships is laid under the
  * captured files, so a file the app had deleted does not come back (coordinator's ruling of 2026-12-01).
  *
  * @author Jelle De Loecker
@@ -453,10 +454,10 @@ public final class ContainerVolumeMoves {
                         captured.forEach(volume -> tars.put(volume.name(), volume.file()));
                         support.restoreVolumes(spec, logical, tars);
                         // Read back as it streams through the container, nothing of it written: every entry the
-                        // archive held is in its folder as it was, and nothing beside them.
+                        // archive held is in its folder as it was, every file holding the same bytes, and nothing
+                        // beside them.
                         for (Map.Entry<String, String> volume : logical.entrySet()) {
-                            Map<String, Tar.Entry> landed = support.readVolume(spec, volume.getValue(),
-                                Tar::entriesOf);
+                            Tar.Listing landed = support.readVolume(spec, volume.getValue(), Tar::listingOf);
                             long[] checkedTotals = requireSame(stored, volume.getKey(), tars.get(volume.getKey()),
                                 landed);
                             totals[0] += checkedTotals[0];
@@ -639,35 +640,35 @@ public final class ContainerVolumeMoves {
     }
 
     /**
-     * Checks that every entry the named volume held is in its folder as it was (kind, size, owner and mode), and
-     * nothing beside them.
+     * Checks that every entry the named volume held is in its folder as it was ({@link #requireSame(Row, String,
+     * Tar.Listing, Tar.Listing)}).
      *
      * @return the entries checked and the bytes their files hold
-     * @throws IOException naming the first entry that differs, is missing or is extra
+     * @throws IOException naming the first entry that differs, is missing, holds other content or is extra
      */
     private static long[] requireSame(@NonNull Row app, @NonNull String volume, @Nullable Path captured,
-                                      @NonNull Map<String, Tar.Entry> moved) throws IOException {
+                                      Tar.@NonNull Listing moved) throws IOException {
         if (captured == null) {
             throw new IOException("Volume '" + volume + "' was read back but never captured");
         }
-        return requireSame(app, volume, Tar.entriesOf(captured), moved);
+        return requireSame(app, volume, Tar.listingOf(captured), moved);
     }
 
     /**
-     * Checks that every entry one copy of a folder held is in the other as it was (kind, size, owner and mode), and
-     * nothing beside them: what a move of a folder compares before it switches.
+     * Checks that every entry one copy of a folder held is in the other as it was (kind, size, owner and mode), every
+     * file holding the same content, and nothing beside them: what a move of a folder compares before it switches.
      *
      * @return the entries checked and the bytes their files hold
-     * @throws IOException naming the first entry that differs, is missing or is extra
+     * @throws IOException naming the first entry that differs, is missing, holds other content or is extra
      */
-    static long[] requireSame(@NonNull Row app, @NonNull String volume, @NonNull Map<String, Tar.Entry> held,
-                              @NonNull Map<String, Tar.Entry> moved) throws IOException {
-        String difference = Tar.firstDifference(held, moved);
+    static long[] requireSame(@NonNull Row app, @NonNull String volume, Tar.@NonNull Listing held,
+                              Tar.@NonNull Listing moved) throws IOException {
+        String difference = held.firstDifference(moved);
         if (difference != null) {
             throw new IOException("Volume '" + volume + "' of " + app.get(InstanceModel.NAME) + " in its folder: "
                 + difference);
         }
-        return new long[] {held.size(), Tar.fileBytes(held)};
+        return new long[] {held.entries().size(), Tar.fileBytes(held.entries())};
     }
 
     /** Takes the named volumes out of the app's stored settings, as its kind keeps them, nothing else of them. */

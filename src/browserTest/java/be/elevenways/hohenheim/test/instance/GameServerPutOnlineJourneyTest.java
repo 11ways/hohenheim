@@ -1104,6 +1104,25 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 assertThat(MicrocopyText.say(((Violations) cut).all().getFirst().message()))
                     .as("step 5i-b2: whole words, never cut at a colon").doesNotEndWith(":")
                     .contains("It stays where it was");
+                // 5i-b3. A copy whose file holds other bytes at the same size, owner and mode (a disk that wrote other
+                //        bytes): refused on its content, the target folder it made gone, the folder where it was with
+                //        its own bytes, running, its history saying the move did not happen.
+                FakeHostVolumes.ALTER_NEXT_RESTORE.set(true);
+                Throwable altered = catchThrowable(() -> moveFolder(dataRow, "Fast"));
+                assertThat(List.of(((Violations) altered).all().getFirst().message().key(),
+                        FakeHostVolumes.ALTER_NEXT_RESTORE.get(),
+                        Files.exists(storage.directoryOf(PREFIX + "host", fastPath)),
+                        String.valueOf((Object) volumeNamed(appId, "data").get(InstanceVolumeModel.HOST_PATH)),
+                        Files.readString(storage.directoryOf(PREFIX + "host", dataPath).resolve("marker.txt")),
+                        daemon.isRunning(handle),
+                        RecordedChanges.withFact(Models.get(InstanceModel.class), appId,
+                            HohenheimActivityAction.VOLUME_MOVE_FAILED).size(),
+                        heldCopies(storage, dataPath), heldCopies(storage, fastPath)))
+                    .as("step 5i-b3: THE ASSERTION, the altered copy refused, the target gone, the source as it was,"
+                        + " running, a third \"did not happen\" line, no copy it held left")
+                    .containsExactly("volume_area_move_failed", false, false, dataPath, "on zfs", true, 3, List.of(),
+                        List.of());
+
 
                 // 5i-c. (B) A kept snapshot of the folder lying inside it (as a ZFS folder keeps its own) would go with
                 //       the old folder: the move is refused in words before anything stops, unless the caller names

@@ -226,8 +226,8 @@ public final class FolderAreaMoves {
                         destination.restore(target, carried, null);
                         Path landed = staging.resolve("to.tar");
                         archived(ownerId, name, destination, to, target, holdLabel(journal, TO_SIDE), landed, free);
-                        long[] checked = ContainerVolumeMoves.requireSame(owner, name, source.entriesOf(carried),
-                            destination.entriesOf(landed));
+                        long[] checked = ContainerVolumeMoves.requireSame(owner, name, source.listingOf(carried),
+                            destination.listingOf(landed));
                         totals[0] = checked[0];
                         totals[1] = checked[1];
                         InstanceVolumes.switchArea(volume, to, target);
