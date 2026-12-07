@@ -74,8 +74,52 @@ public final class ContainerHardening {
      * A workload kind's declared capability needs on top of the drop-ALL baseline.
      * Everything else in the baseline (no-new-privileges, the pids cap, the escape
      * refusals) is identical for every profile and is deliberately not parameterized.
+     *
+     * @param confinement the confinement this policy stamps on top, null for a workload that is not confined
      */
-    public record Profile(@NonNull String name, @NonNull List<String> capabilities) {}
+    public record Profile(@NonNull String name, @NonNull List<String> capabilities,
+                          @Nullable Confinement confinement) {
+
+        public Profile(@NonNull String name, @NonNull List<String> capabilities) {
+            this(name, capabilities, null);
+        }
+    }
+
+    /**
+     * What a confined workload (an app's task sandbox) is held to beyond the baseline, all of it STAMPED by this policy.
+     *
+     * AIDEV-NOTE: the confined profile owns the keys an ordinary workload may set: a caller passing a network, a mount,
+     * a user, a working directory, ports or groups is refused, and the policy stamps no network at all, a read-only
+     * root, a size-limited noexec /tmp, the one working volume and a numeric non-root user. Only the memory and CPU
+     * caps stay the caller's (the sandbox's own limits), and no swap is stamped beside the memory cap. That is the
+     * "ReadonlyRootfs where the template allows" this class's recorded decision waited for: a sandbox's image is a
+     * tool image run with a keeper command, never a service that chowns its data directory.
+     *
+     * @param uid        the numeric uid and gid every process runs as; never 0
+     * @param tmpMb      the size of /tmp
+     * @param workVolume the named volume mounted as the working folder, the sandbox's own
+     * @param workPath   where the working folder is mounted, also the working directory
+     */
+    public record Confinement(long uid, int tmpMb, @NonNull String workVolume, @NonNull String workPath) {
+
+        public Confinement {
+            if (uid <= 0) {
+                throw new Refused("REFUSED confinement: a confined workload runs as a non-root uid, got " + uid);
+            }
+        }
+    }
+
+    /** The HostConfig keys a confined workload's caller may still set: its own memory and CPU caps. */
+    private static final Set<String> CONFINED_CALLER_KEYS = Set.of(fold("Memory"), fold("NanoCpus"));
+
+    /** The create-body keys a confined workload's caller may set; the policy stamps the rest. */
+    private static final Set<String> CONFINED_BODY_KEYS = Set.of(fold("Image"), fold("Labels"), fold("Cmd"),
+        fold("Entrypoint"), fold("HostConfig"));
+
+    /** The profile of a confined workload: no capability at all, and {@code confinement} stamped. */
+    public static @NonNull Profile confined(@NonNull Confinement confinement) {
+        return new Profile("confined", List.of(), confinement);
+    }
 
     /**
      * A container setting this policy refuses: a Hohenheim defect or a forbidden declaration, never a daemon answer.
@@ -499,6 +543,10 @@ public final class ContainerHardening {
         refuseEscapes(hostConfig, owner);
         NetworkCard connection = requireMembership(hostConfig, profile, owner);
         requireOwnNetworkEndpoint(containerSpec, hostConfig, connection);
+        Confinement confinement = profile.confinement();
+        if (confinement != null) {
+            refuseUnconfined(containerSpec, hostConfig, tighterPidsLimit);
+        }
 
         hostConfig.put("CapDrop", List.of("ALL"));
         if (!profile.capabilities().isEmpty()) {
@@ -513,8 +561,59 @@ public final class ContainerHardening {
         }
         hostConfig.put("PidsLimit", (long) pids);
         hostConfig.put("LogConfig", logConfig());
+        if (confinement != null) {
+            stampConfinement(containerSpec, hostConfig, confinement);
+        }
 
         containerSpec.put("HostConfig", hostConfig);
+    }
+
+    /**
+     * Refuses a confined workload's create body that sets anything but its image, labels, command and its own memory
+     * and CPU caps, or that leaves out its memory cap or its own process cap: the rest is this policy's to stamp.
+     *
+     * AIDEV-NOTE: a confined workload runs what nobody vetted, so its caps are required, never defaulted: a create
+     * without a positive Memory (the no-swap stamp hangs off it) or without its own process cap is refused.
+     */
+    private static void refuseUnconfined(@NonNull Map<String, Object> containerSpec,
+                                         @NonNull Map<String, Object> hostConfig,
+                                         @Nullable Integer tighterPidsLimit) {
+        for (Object key : containerSpec.keySet()) {
+            if (!CONFINED_BODY_KEYS.contains(fold(String.valueOf(key)))) {
+                throw new Refused("REFUSED to create a confined container: " + key + " is stamped by the policy"
+                    + " or not set at all for a confined workload.");
+            }
+        }
+        for (Object key : hostConfig.keySet()) {
+            if (!CONFINED_CALLER_KEYS.contains(fold(String.valueOf(key)))) {
+                throw new Refused("REFUSED to create a confined container: HostConfig." + key + " is stamped by"
+                    + " the policy or not set at all for a confined workload; only Memory and NanoCpus are the"
+                    + " caller's.");
+            }
+        }
+        if (!(caseFolded(hostConfig).get(fold("Memory")) instanceof Number memory) || memory.longValue() <= 0) {
+            throw new Refused("REFUSED to create a confined container: it needs a positive HostConfig.Memory, its"
+                + " memory cap, which also stamps it no swap.");
+        }
+        if (tighterPidsLimit == null || tighterPidsLimit <= 0) {
+            throw new Refused("REFUSED to create a confined container: it needs its own process cap.");
+        }
+    }
+
+    /** Stamps what a confined workload is held to ({@link Confinement}); the caller set none of it. */
+    private static void stampConfinement(@NonNull Map<String, Object> containerSpec,
+                                         @NonNull Map<String, Object> hostConfig,
+                                         @NonNull Confinement confinement) {
+        hostConfig.put("NetworkMode", "none");
+        hostConfig.put("ReadonlyRootfs", true);
+        hostConfig.put("Tmpfs", Map.of("/tmp", "rw,noexec,nosuid,nodev,size=" + confinement.tmpMb() + "m"));
+        hostConfig.put("Mounts", List.of(Map.of("Type", "volume", "Source", confinement.workVolume(),
+            "Target", confinement.workPath(), "ReadOnly", false)));
+        // Memory plus swap equal to the memory: a process past its cap is killed, never paged out to the host's swap.
+        // refuseUnconfined already required the memory cap.
+        hostConfig.put("MemorySwap", ((Number) caseFolded(hostConfig).get(fold("Memory"))).longValue());
+        containerSpec.put("User", confinement.uid() + ":" + confinement.uid());
+        containerSpec.put("WorkingDir", confinement.workPath());
     }
 
     /** @return the configured per-container process cap, never below 1 */

@@ -90,6 +90,9 @@ public final class ApplicationReleases {
     /** Where a release stores the owner-keyed host directories it must mount. */
     public static final String VOLUME_MOUNTS = "volume_mounts";
 
+    /** Where a release stores the digests of the file secrets it was staged with (ReleaseKind declares it). */
+    public static final String FILE_SECRET_DIGESTS = "file_secret_digests";
+
     private ApplicationReleases() {
     }
 
@@ -262,7 +265,8 @@ public final class ApplicationReleases {
         String applicationName = application.get(InstanceModel.NAME);
         int serverId = HostModel.canonicalHostId(application.get(InstanceModel.HOST_ID));
         DockerClient docker = new HostService().clientFor(serverId);
-        String fingerprint = ReleaseEngine.sourceFingerprint(applicationId, settings);
+        ReleaseEngine.SourceIdentity source = ReleaseEngine.sourceIdentity(applicationId, settings);
+        String fingerprint = source.fingerprint();
 
         try {
             return inScope(applicationId, () -> {
@@ -277,8 +281,7 @@ public final class ApplicationReleases {
                 // Unchanged source reuses its immutable release without resolving a new
                 // spec or rebuilding. A stopped workload restarts from that same image.
                 if (fingerprintable && serving != null
-                        && fingerprint.equals(
-                            storedSettings(serving).get("source_fingerprint"))
+                        && source.madeFrom(serving)
                         && serverId == HostModel.canonicalHostId(
                             serving.get(InstanceModel.HOST_ID))) {
                     int servingId = serving.get(InstanceModel.ID);
@@ -299,7 +302,7 @@ public final class ApplicationReleases {
                 // on the ROLLED-BACK release instead of re-releasing the rejected spec --
                 // unless the operator now deliberately asks for that source again.
                 if (!liftRollbackPin && serving != null
-                        && ReleaseEngine.pinnedByRollback(applicationId, fingerprint)) {
+                        && ReleaseEngine.pinnedByRollback(applicationId, source)) {
                     int servingId = serving.get(InstanceModel.ID);
                     if (InstanceModel.STATUS_RUNNING.equals(serving.get(InstanceModel.STATUS))) {
                         InstanceStatus live =
@@ -490,7 +493,8 @@ public final class ApplicationReleases {
             return false;
         }
         String built = trimmed(storedSettings(serving).get("source_fingerprint"));
-        return !built.isEmpty() && !built.equals(configuredFingerprint(application, serving));
+        return !built.isEmpty() && !ReleaseEngine.sourceIdentity(application.get(InstanceModel.ID),
+            configuredSettings(application, serving)).madeFrom(serving);
     }
 
     /**
@@ -499,13 +503,18 @@ public final class ApplicationReleases {
      * volatile and never part of it.
      */
     public static @NonNull String configuredFingerprint(@NonNull Row application, @NonNull Row serving) {
+        return ReleaseEngine.sourceFingerprint(application.get(InstanceModel.ID),
+            configuredSettings(application, serving));
+    }
+
+    /** The resolved settings {@link #configuredFingerprint} fingerprints. */
+    private static @NonNull Map<String, Object> configuredSettings(@NonNull Row application, @NonNull Row serving) {
         Map<String, Object> overrides = new LinkedHashMap<>();
         if (SiteSources.hasRepository(storedSettings(application))) {
             overrides.put("build_context", "");
             overrides.put("commit_sha", storedSettings(serving).get("commit_sha"));
         }
-        int applicationId = application.get(InstanceModel.ID);
-        return ReleaseEngine.sourceFingerprint(applicationId, resolvedSettings(application, overrides));
+        return resolvedSettings(application, overrides);
     }
 
     /**
@@ -845,6 +854,13 @@ public final class ApplicationReleases {
         Map<String, String> env = EnvVars.toMap(settings.get(InstanceKindFields.ENVIRONMENT_VARIABLES));
         if (!env.isEmpty()) {
             desired.put(InstanceKindFields.ENVIRONMENT_VARIABLES, env);
+        }
+
+        // Only digests, and only when it holds any: a new or changed file secret is a changed spec, staged into the
+        // new release; an app without file secrets converges to an unchanged release.
+        Map<String, String> files = ReleaseEngine.fileSecretDigests(applicationId);
+        if (!files.isEmpty()) {
+            desired.put(FILE_SECRET_DIGESTS, files);
         }
 
         // The APPLICATION's volume directories, mounted into every release it generates.

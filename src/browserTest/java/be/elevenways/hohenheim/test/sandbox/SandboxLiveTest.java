@@ -1,0 +1,306 @@
+package be.elevenways.hohenheim.test.sandbox;
+
+import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.SandboxModel;
+import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
+import be.elevenways.hohenheim.server.instance.ApplicationKind;
+import be.elevenways.hohenheim.server.instance.InstanceVariables;
+import be.elevenways.hohenheim.server.sandbox.SandboxKeys;
+import be.elevenways.hohenheim.server.sandbox.Sandboxes;
+import be.elevenways.hohenheim.server.util.Json;
+import be.elevenways.hohenheim.test.ApiSupport;
+import be.elevenways.hohenheim.test.HardDeletes;
+import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.host.LiveIncusHost;
+import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.orm.datasource.Db;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.security.ExecutionIdentity;
+import be.elevenways.zenit.test.support.ServedApp;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * An app's task sandboxes on the REAL Docker daemon of the primary live host, through a running Hohenheim and the
+ * app's own key: what the kernel and the daemon enforce (no network, no app data or Docker socket, nothing written
+ * outside /work, links, pipes and devices never read or replaced, a fork bomb, a memory hog, a full /work, a
+ * background process outliving its command), the idle sweep and the app's trash, with the latencies printed.
+ *
+ * AIDEV-NOTE: the image is the live host's own alpine:3.20, pinned by the digest the daemon reports, so nothing is
+ * pulled; every container and volume it makes is the product's (ControllerScope sandbox handles), and the class
+ * withdraws them all and checks the daemon holds none of them before it ends.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+@Tag("slow") // live lane: needs a real remote Docker daemon; runs via `zenit-dev test --all`
+class SandboxLiveTest {
+
+    @RegisterExtension
+    static final ServedApp APP = HohenheimServedApp.app();
+
+    /** Unique per live class: the authorized_keys sweep is keyed on this name. */
+    private static final String HOST = "sb1b-live-sandbox";
+    private static final String PREFIX = "sb1b-";
+    private static final String IMAGE = "alpine:3.20";
+
+    private static SqlDatasource datasource;
+    private static LiveIncusHost remote;
+    private static String savedImages;
+    private static Integer appId;
+    private static String key;
+    private static final List<Integer> made = new ArrayList<>();
+
+    @BeforeAll
+    static void setUp() throws IOException {
+        remote = LiveIncusHost.requireSshLane();
+        datasource = APP.database();
+        String digest = remote.hostCommand("docker", "image", "inspect", "--format", "'{{index .RepoDigests 0}}'",
+            IMAGE);
+        assertThat(digest).as("the live host holds " + IMAGE + " pinned by digest").contains("@sha256:");
+        savedImages = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Sandboxes.ALLOWED_IMAGES);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sandboxes.ALLOWED_IMAGES,
+            IMAGE + digest.substring(digest.indexOf('@')));
+        Db.run(datasource, () -> {
+            remote.enrollDockerThroughProduct(HOST);
+            appId = app(Models.get(HostModel.class).findByName(HOST).get(HostModel.ID));
+            key = ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.SANDBOXES,
+                () -> new InstanceVariables().heldValue(appId, SandboxKeys.KEY_VARIABLE));
+        });
+    }
+
+    @AfterAll
+    static void tearDown() {
+        if (datasource != null && appId != null) {
+            Db.run(datasource, () -> {
+                boolean gone = ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.SANDBOXES,
+                    () -> SandboxKeys.withdrawFrom(appId));
+                System.out.println("=== cleanup: sandboxes withdrawn -> " + gone);
+                HardDeletes.byId(Models.get(InstanceModel.class), appId);
+            });
+        }
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sandboxes.ALLOWED_IMAGES, savedImages);
+        if (remote != null) {
+            for (int sandboxId : made) {
+                System.out.println("=== cleanup: " + Sandboxes.handleOf(sandboxId) + " on the daemon -> "
+                    + onDaemon(sandboxId));
+            }
+            System.out.println("=== cleanup: authorized_keys -> " + remote.releaseAuthorizedKeys());
+        }
+    }
+
+    @Test
+    void whatTheKernelAndTheDaemonHoldASandboxTo() throws Exception {
+        assertThat(key).as("the app's key, handed at its grant").isNotBlank();
+
+        // 1. Made, then its first command: the latency an app sees, and a command's round trip.
+        Now.Stopwatch toFirst = Now.stopwatch();
+        int first = create(64);
+        Map<String, Object> hello = exec(first, "[\"echo\", \"hi\"]", 30);
+        long createToFirstMs = toFirst.realNanos() / 1_000_000;
+        assertThat(hello).as("step 1: the first command").containsEntry("exit_code", 0).containsEntry("stdout", "hi\n");
+        List<Long> trips = new ArrayList<>();
+        for (int trip = 0; trip < 5; trip++) {
+            Now.Stopwatch round = Now.stopwatch();
+            assertThat(exec(first, "[\"true\"]", 30)).as("step 1: a round trip").containsEntry("exit_code", 0);
+            trips.add(round.realNanos() / 1_000_000);
+        }
+        System.out.println("=== latency: create to first exec " + createToFirstMs + " ms; exec round trips " + trips
+            + " ms");
+
+        // 2. No network: only the loopback interface, and an address outside does not answer.
+        Map<String, Object> net = shell(first, "ls /sys/class/net; wget -q -T 3 -O- http://1.1.1.1 2>&1 || echo NONET");
+        System.out.println("=== step 2: " + net);
+        assertThat(String.valueOf(net.get("stdout"))).as("step 2: loopback alone, nothing reached")
+            .startsWith("lo\n").contains("NONET");
+
+        // 3. No app data, no Docker socket, no app environment, uid 1000.
+        Map<String, Object> reach = shell(first, "ls /var/run/docker.sock /run/docker.sock /run/hohenheim 2>&1; "
+            + "env | cut -d= -f1 | sort | tr '\\n' ' '; echo; id -u");
+        System.out.println("=== step 3: " + reach);
+        assertThat(String.valueOf(reach.get("stdout"))).as("step 3: none of them")
+            .doesNotContain("HOHENHEIM").contains("1000")
+            .doesNotContainPattern("(?m)^/(var/)?run/docker\\.sock$");
+
+        // 4. Nothing is written outside /work; /work is.
+        Map<String, Object> writes = shell(first, "touch /etc/sb1b 2>&1; touch /sb1b 2>&1; touch /usr/sb1b 2>&1; "
+            + "touch /work/ok && echo WORK_OK");
+        System.out.println("=== step 4: " + writes);
+        assertThat(String.valueOf(writes.get("stdout"))).as("step 4: a read-only root, a writable /work")
+            .contains("Read-only file system").contains("WORK_OK");
+
+        // 5. A link (to a file outside, into /proc, to /, to a device), a pipe and a folder are never read and nothing
+        //    is put over them; a pipe answers at once instead of holding the request.
+        shell(first, "ln -s /etc/passwd /work/pw; ln -s /proc/1/environ /work/env; ln -s / /work/root; "
+            + "ln -s /dev/zero /work/zero; mkfifo /work/fifo; mkdir /work/dir; echo hi > /work/plain");
+        for (String path : List.of("pw", "env", "root/etc/passwd", "zero", "fifo", "dir")) {
+            Now.Stopwatch got = Now.stopwatch();
+            HttpResponse<String> answer = call("GET", filesPath(first, path), null);
+            System.out.println("=== step 5: GET " + path + " -> " + answer.statusCode() + " "
+                + ApiSupport.codeOf(answer.body()) + " in " + got.realNanos() / 1_000_000 + " ms");
+            assertThat(answer.statusCode()).as("step 5: GET %s refused (%s)", path, answer.body()).isEqualTo(422);
+        }
+        for (String path : List.of("pw", "dir", "fifo", "root/etc/sb1b", "zero")) {
+            HttpResponse<String> answer = put(first, path, "x");
+            System.out.println("=== step 5: PUT " + path + " -> " + answer.statusCode() + " "
+                + ApiSupport.codeOf(answer.body()));
+            assertThat(answer.statusCode()).as("step 5: PUT %s refused (%s)", path, answer.body()).isEqualTo(422);
+        }
+        Map<String, Object> after = shell(first, "ls -la /work; readlink /work/pw; head -c 20 /etc/passwd");
+        assertThat(String.valueOf(after.get("stdout"))).as("step 5: the link, folder and pipe stay as they were")
+            .contains("/etc/passwd").contains("root:").containsPattern("(?m)^d.* dir$")
+            .containsPattern("(?m)^p.* fifo$");
+        assertThat(put(first, "in.txt", "hello").statusCode()).as("step 5: a plain file goes in").isEqualTo(200);
+        HttpResponse<String> plain = call("GET", filesPath(first, "in.txt"), null);
+        assertThat(plain.body()).as("step 5: and comes out").isEqualTo("hello");
+
+        // 6. A background process does not outlive its command.
+        shell(first, "sleep 299 >/dev/null 2>&1 &");
+        Map<String, Object> left = shell(first, "ps -o args | grep -c '^sleep 299' || true");
+        System.out.println("=== step 6: " + left);
+        assertThat(String.valueOf(left.get("stdout")).trim()).as("step 6: nothing of it is left").isEqualTo("0");
+
+        // 7. Filling /work: the write fails at its size, the sandbox answers on.
+        Map<String, Object> fill = shell(first, "head -c 200000000 /dev/zero > /work/fill; echo rc=$?; "
+            + "du -k /work/fill");
+        System.out.println("=== step 7: " + fill);
+        assertThat(String.valueOf(fill.get("stdout"))).as("step 7: the write stopped short").doesNotContain("rc=0");
+        assertThat(exec(first, "[\"true\"]", 30)).as("step 7: it answers on").containsEntry("exit_code", 0);
+        shell(first, "rm -f /work/fill");
+
+        // 8. A memory hog in a sandbox of its own is killed by its limit, and the answer says so.
+        int hog = create(16);
+        Map<String, Object> hogged = shell(hog, "head -c 400000000 /dev/zero | tail > /dev/null; echo rc=$?");
+        System.out.println("=== step 8: " + hogged);
+        assertThat(hogged).as("step 8: killed by its memory limit").containsEntry("memory_killed", true);
+
+        // 9. A fork bomb ends at the process limit: the command ends, the kill after it starts within its tries (on
+        //    darkshire's Docker 29.8.1 at 64 pids, ten bombs out of ten: on the first try or the third), every process
+        //    of the bomb is gone, and the sandbox answers on.
+        Now.Stopwatch bombed = Now.stopwatch();
+        Map<String, Object> bomb = exec(hog, "[\"sh\", \"-c\", \"b(){ b|b& }; b\"]", 15);
+        System.out.println("=== step 9: " + bomb + " in " + bombed.realNanos() / 1_000_000 + " ms");
+        assertThat(bomb).as("step 9: the bomb's shell returned, its processes were ended, the sandbox stands")
+            .containsEntry("exit_code", 0).containsEntry("destroyed", false);
+        assertThat(exec(hog, "[\"true\"]", 30)).as("step 9: it answers on").containsEntry("exit_code", 0);
+        List<String> remaining = new ArrayList<>(List.of(String.valueOf(exec(hog, "[\"ps\", \"-o\", \"args\"]", 30)
+            .get("stdout")).strip().split("\n")));
+        remaining.removeIf(line -> line.strip().equals("COMMAND") || line.contains("while :")
+            || line.strip().equals("sleep 3600") || line.strip().startsWith("ps "));
+        assertThat(remaining).as("step 9: nothing of the bomb is left, only the keeper").isEmpty();
+
+        // 10. Idle past its time: the sweep removes its container and its folder from the daemon.
+        Db.run(datasource, () -> {
+            Row idle = Models.get(SandboxModel.class).findById(first);
+            idle.set(SandboxModel.LAST_USED_AT, Now.instant().minusSeconds(3600));
+            Models.get(SandboxModel.class).save(idle);
+            ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.SANDBOXES, Sandboxes::sweep);
+        });
+        assertThat(onDaemon(first)).as("step 10: the idle sandbox is gone from the daemon").isEmpty();
+
+        // 11. The app trashed: its key is refused at once and its sandboxes leave the daemon.
+        int last = create(16);
+        Now.Stopwatch trashed = Now.stopwatch();
+        Db.run(datasource, () -> InstanceModel.SOFT_DELETE.trash(Models.get(InstanceModel.class).findById(appId)));
+        long trashMs = trashed.realNanos() / 1_000_000;
+        assertThat(call("GET", "/api/v1/sandboxes", null).statusCode()).as("step 11: the key is refused")
+            .isEqualTo(401);
+        assertThat(onDaemon(last)).as("step 11: its sandbox is gone from the daemon").isEmpty();
+        System.out.println("=== step 11: trash to sandboxes gone " + trashMs + " ms");
+    }
+
+    /** @return the containers and volumes of the sandbox the daemon still holds, one per line */
+    private static String onDaemon(int sandboxId) {
+        try {
+            String handle = Sandboxes.handleOf(sandboxId);
+            return (remote.hostCommand("docker", "ps", "-aq", "--filter", "'name=^" + handle + "$'") + "\n"
+                + remote.hostCommand("docker", "volume", "ls", "-q", "--filter", "name=" + handle + "-work"))
+                .strip();
+        } catch (IOException unreached) {
+            return "unreached: " + unreached.getMessage();
+        }
+    }
+
+    private static int app(int serverId) {
+        Map<String, Object> settings = new LinkedHashMap<>();
+        settings.put("image", "alpine");
+        settings.put("tag", "3.20");
+        settings.put("container_port", 8080);
+        settings.put(ApplicationKind.SANDBOXES.getName(), 2);
+        settings.put(ApplicationKind.SANDBOX_MEMORY_MB.getName(), 256);
+        settings.put(ApplicationKind.SANDBOXES_ALLOWED.getName(), 2);
+        settings.put(ApplicationKind.SANDBOX_MEMORY_ALLOWED_MB.getName(), 256);
+        Row row = Models.get(InstanceModel.class).createEmptyRow();
+        row.set(InstanceModel.NAME, PREFIX + "app");
+        row.set(InstanceModel.KIND, ApplicationKind.ID.toString());
+        row.set(InstanceModel.HOST_ID, serverId);
+        row.set(InstanceModel.SETTINGS, settings);
+        row.set(InstanceModel.STATUS, InstanceModel.STATUS_CREATED);
+        Models.get(InstanceModel.class).save(row);
+        return row.get(InstanceModel.ID);
+    }
+
+    private static int create(int memoryMb) throws Exception {
+        HttpResponse<String> made = call("POST", "/api/v1/sandboxes",
+            "{\"image\": \"" + IMAGE + "\", \"memory_mb\": " + memoryMb + "}");
+        assertThat(made.statusCode()).as("made (%s)", made.body()).isEqualTo(201);
+        int sandboxId = ApiSupport.idOf(made.body());
+        SandboxLiveTest.made.add(sandboxId);
+        return sandboxId;
+    }
+
+    private static Map<String, Object> shell(int sandboxId, String line) throws Exception {
+        return exec(sandboxId, "[\"sh\", \"-c\", " + Json.stringify(line) + "]", 60);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> exec(int sandboxId, String command, int timeoutSeconds) throws Exception {
+        HttpResponse<String> ran = call("POST", "/api/v1/sandboxes/" + sandboxId + "/exec",
+            "{\"command\": " + command + ", \"timeout_seconds\": " + timeoutSeconds + "}");
+        assertThat(ran.statusCode()).as("ran %s (%s)", command, ran.body()).isEqualTo(200);
+        return (Map<String, Object>) Zenit.DRY.parseJsonTree(ran.body());
+    }
+
+    private static HttpResponse<String> put(int sandboxId, String path, String content) throws Exception {
+        return APP.client().send(HttpRequest.newBuilder(URI.create(APP.baseUrl() + filesPath(sandboxId, path)))
+            .timeout(Duration.ofSeconds(120))
+            .header("Authorization", "Bearer " + key)
+            .header("Content-Type", "application/octet-stream")
+            .POST(HttpRequest.BodyPublishers.ofString(content)).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static HttpResponse<String> call(String method, String path, String body) throws Exception {
+        return APP.client().send(HttpRequest.newBuilder(URI.create(APP.baseUrl() + path))
+            .timeout(Duration.ofSeconds(120))
+            .header("Authorization", "Bearer " + key)
+            .header("Content-Type", "application/json")
+            .method(method, body == null ? HttpRequest.BodyPublishers.noBody()
+                : HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static String filesPath(int sandboxId, String path) {
+        return "/api/v1/sandboxes/" + sandboxId + "/files?path=" + URLEncoder.encode(path, StandardCharsets.UTF_8);
+    }
+}

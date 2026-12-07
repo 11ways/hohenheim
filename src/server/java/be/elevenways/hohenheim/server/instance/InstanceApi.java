@@ -534,8 +534,8 @@ public final class InstanceApi {
     }
 
     /**
-     * The enumerated variable view: key, kind, and the value ONLY for plain rows, the wire shape of
-     * {@link InstanceVariables#listed}, which says why a secret's value has no representation here.
+     * The enumerated variable view: key, kind, and the value ONLY for plain rows Hohenheim did not write itself, the
+     * wire shape of {@link InstanceVariables#listed}, which says why a secret's value has no representation here.
      */
     public static @NonNull List<Map<String, Object>> variableProjection(@NonNull List<Row> rows) {
         List<Map<String, Object>> variables = new ArrayList<>();
@@ -543,10 +543,14 @@ public final class InstanceApi {
             Map<String, Object> entry = new LinkedHashMap<>();
             entry.put("key", variable.key());
             entry.put("kind", variable.kind().token());
-            if (variable.kind().isSecret()) {
+            if (variable.kind().isSecret() || variable.systemOwned()) {
                 entry.put("has_value", variable.set());
             } else {
                 entry.put("value", variable.value());
+            }
+            if (variable.systemOwned()) {
+                // Named only on Hohenheim's own row, so every other row's wire shape stays as it was.
+                entry.put("system_owned", true);
             }
             variables.add(entry);
         }

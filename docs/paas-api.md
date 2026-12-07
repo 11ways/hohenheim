@@ -1121,3 +1121,135 @@ into exactly the calls above, driving `hoh` and nothing else. Dry-run by default
 everything the new system cannot express is fail-closed and named in a manifest.
 Procedure, mapping table and manifest shape: `docs/legacy-import.md`. Tests:
 `node --test "tools/*.test.js"`.
+
+## Task sandboxes
+
+An app runs short commands in throwaway containers of its own: a sandbox. It
+calls these routes with its sandbox key, never an account's key.
+
+**Off until two people say yes.** An app gets sandboxes only when its settings
+ask for some (`sandboxes`, `sandbox_memory_mb`, `sandbox_images`) AND an
+operator allows them on the same app (`sandboxes_allowed`,
+`sandbox_memory_allowed_mb`, both 0 by default), AND the installation lists at
+least one image (setting `hohenheim.sandboxes.allowed_images`, one per line,
+each pinned by `@sha256:` digest; a line without a digest is never run). The
+budget is the smaller of each pair; `sandbox_images` narrows the installation
+list by `name:tag` (empty takes the whole list).
+
+**Who writes what.** The two allowance fields are the operator's alone (a
+holder of the operator panel): an app's CONFIG holder, signed in or through an
+API key, is refused them on a create and can never change them; a restore or
+copy to a new app drops them (a move keeps them). The three asks (`sandboxes`,
+`sandbox_memory_mb`, `sandbox_images`) are the app's on its create; on an
+update they are frozen to a tenant like every setting outside the image policy's
+own, so a tenant asks for more by asking its operator, who may change them. The
+installation's sandbox settings (`hohenheim.sandboxes.*`: images, memory, CPU,
+processes, folder sizes, output and file limits, idle time, longest command) are
+admin settings; `file_kb` is at least 1 and at most 16384 (16 MB), because a put
+holds its file in memory, about four copies at worst, for each of an app's 4
+requests in flight.
+
+**One memory figure.** A sandbox is charged its memory plus its `/work` size,
+everywhere: against the app's `sandbox_memory_mb` budget, as its container's
+memory cap and in the answers (`charged_mb`). A sandbox made without
+`memory_mb` takes the installation's memory or what the budget has left beside
+its folder, whichever is less.
+
+**The key and the address.** The moment an operator's write gives the app a
+budget, Hohenheim mints its sandbox key and keeps it as the file secret
+`HOHENHEIM_SANDBOX_KEY`, and keeps Hohenheim's address (the main URL setting)
+as the variable `HOHENHEIM_URL`; a sweep each minute repairs a key that is
+missing or no longer live. The key reaches the app at its NEXT deploy, at
+`/run/secrets/HOHENHEIM_SANDBOX_KEY`, with the address in its environment; a
+file secret's name and a digest of its value are part of what a release is
+made from, so until that deploy the app's health says its changes are not live.
+The key holds `hohenheim.sandboxes.use` alone, so every other route refuses it
+and these routes refuse every other key (401 `sandbox_key_refused`). The moment
+the budget goes or the app is trashed the key is refused; then it is revoked,
+the app's sandboxes are destroyed and both values removed. Send it as
+`Authorization: Bearer <key>`.
+
+**The key is a bearer token.** A request cannot prove which process or release
+of the app sent it: whoever reads the file holds the app's sandboxes, every
+process of every release of the app included, and anybody holding the app's
+CONFIG who deploys a release that prints it. Both values are marked as written
+by Hohenheim itself: a variable list shows them by name (`system_owned: true`)
+without a value, nobody can set or remove them (422 `variable_system_owned`),
+and no backup, copy, restore or move carries them, so a restored or copied app
+starts without a key and gets its own once an operator allows it sandboxes, and
+a moved app gets a new key on its new server. The two names themselves are
+refused for a NEW variable, template question or `environment_variables` entry
+(422 `variable_key_reserved`). A variable of either name an app already held
+before stays the app's own: it is kept, carried and delivered as before, but
+an operator cannot allow that app sandboxes until it is renamed (422
+`sandbox_grant_shadowed` on `settings.sandboxes_allowed`, naming it). Other
+names starting `HOHENHEIM_` are ordinary names. An app that has no key due and
+still holds a value Hohenheim wrote has it removed by the next reconcile, which
+its activity records.
+
+**What a sandbox is.** A container of an allowed image on the app's own server:
+no network, read-only root, its own `/work` (a size-limited folder in memory,
+kept between commands, mounted `nosuid,nodev` but not `noexec`, because
+running what the app put there is what a sandbox is for) and `/tmp`, every
+process as uid 1000, no capabilities, no new privileges, the installation's CPU
+and process limits, and a memory cap of its memory plus its `/work` size (the
+kernel charges `/work`'s pages to it; swap off), so a full `/work` still leaves
+the memory asked.
+None of the app's volumes, database, environment or secrets reach it. A sandbox
+unused for `hohenheim.sandboxes.idle_minutes` is destroyed; so are all of an
+app's sandboxes before it is deleted or moved, and before its server is
+removed. A sandbox whose server will not remove it stays, as `removing`,
+refused to every use and still counted, until a sweep removes it; the delete,
+move or server removal is refused meanwhile (`sandboxes_not_removed`).
+
+| Route | Body / query | Answer |
+| --- | --- | --- |
+| `GET /api/v1/sandboxes` | | `{sandboxes: [...], budget: {sandboxes, memory_mb, charged_mb, work_mb, images}}` |
+| `POST /api/v1/sandboxes` | `{"image": "python:3.13-alpine", "memory_mb": 128}` (memory optional) | 201, the sandbox |
+| `GET /api/v1/sandboxes/{id}` | | the sandbox |
+| `DELETE /api/v1/sandboxes/{id}` | | `{id, status: "destroyed"}`, or `"removing"` when its server kept it |
+| `POST /api/v1/sandboxes/{id}/exec` | `{"command": ["python3", "run.py"], "timeout_seconds": 30, "stream": false}` | `{exit_code, timed_out, memory_killed, destroyed, truncated, stdout_bytes, stderr_bytes, stdout, stderr}` |
+| `POST /api/v1/sandboxes/{id}/files?path=data/in.csv` | the file's bytes | `{id, path, bytes}` |
+| `GET /api/v1/sandboxes/{id}/files?path=out.json` | | the file's bytes |
+
+A sandbox reads as `{id, image, state, memory_mb, charged_mb, cpu_percent, pids,
+work_mb, work_path, last_used_at}`. `command` is a list of words, never a shell line
+(`["sh", "-c", "..."]` when the app wants a shell). `exit_code` is -1 when the
+time ran out (`timed_out: true`; every process of the command was killed, the
+sandbox and `/work` stay). `memory_killed` says the memory limit killed a
+process. Every process a command started ends with it, background ones
+included; a command that filled the process limit (a fork bomb) leaves the
+kill no room to start, so it is tried three times a quarter second apart, and
+when it never starts the sandbox is destroyed and `destroyed` is true. Output
+past `hohenheim.sandboxes.output_kb` is dropped and counted
+(`truncated`). With `"stream": true` the answer is `text/event-stream`; a
+reader that takes no write for 20 seconds is cut and the command's processes
+end with it:
+`stdout` and `stderr` events (`{"text": "..."}`) as the command writes, then one
+`exit` event with the fields above, or one `error` event `{status, code,
+message}`.
+
+Paths are relative to `/work`, without `..`, `.` or empty parts; a file's folder
+must exist. Only a regular file is read or written: a link, a folder or any
+other kind of file at the path is refused (422 `sandbox_path_refused`), never
+followed or replaced. Files past `hohenheim.sandboxes.file_kb` are refused
+either way. One command or file at a time per sandbox, and at most 4 requests
+of one app at once (429 `sandbox_in_flight`). Images that declare a `VOLUME`
+are refused (422 `sandbox_image_not_allowed`).
+
+Refusals answer `{status, code, message}` with that status: 403
+`sandboxes_not_allowed`, 409 `sandbox_budget_reached`, 422
+`sandbox_image_not_allowed`, 409 `sandbox_busy`, 422 `sandbox_input_refused`,
+422 `sandbox_path_refused`, 404 `sandbox_file_missing`, 413
+`sandbox_file_too_large`, 410 `sandbox_gone` (its container stopped; it was
+destroyed), 503 `sandbox_unavailable` (also when the app's server has no room
+for the sandbox's memory right now: "There is no room for a sandbox of N MB
+right now"), 429 `sandbox_in_flight`, 404
+`sandbox_not_found` (also for another app's sandbox). The message is in the
+key's locale and never carries what the server or its daemon said, nor the
+server's name or figures; that goes to Hohenheim's log, which never holds the
+app's command words or paths.
+
+Operators read sandboxes with the assistant's record tools (`list
+kind=sandbox`, `get SB12`) and destroy one with `destroy_sandbox`; there is no
+panel page.

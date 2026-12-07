@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.application.AppImageFollowers;
 import be.elevenways.hohenheim.server.application.ApplicationDeploys;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
+import be.elevenways.hohenheim.server.sandbox.SandboxKeys;
 import be.elevenways.hohenheim.server.application.ApplicationUpstreams;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.instance.VariableDelivery;
@@ -1115,6 +1116,11 @@ public final class InstanceService {
             if (followed != null) {
                 throw Violations.ofForm(followed);
             }
+            // Its task sandboxes are no data: they and the key that reaches them go before anything else of the app,
+            // and a sandbox its server cannot remove now refuses the delete, as its row names the app (RESTRICT).
+            if (!SandboxKeys.withdrawFrom(instanceId)) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("sandboxes_not_removed"));
+            }
             ApplicationReleases.destroyFor(instanceId, policy);
             // App links die with either of their apps, their networks with them (soft delete fires no hook).
             AppLinks.deleteForInstance(instanceId);
@@ -1450,9 +1456,22 @@ public final class InstanceService {
      * AIDEV-NOTE: at create only, never on a restage of a running workload: the app's program reads such a file at its
      * start and removes it (the KDC's launcher does), so a later push would leave a key lying in a running app. The
      * staging lane writes through the daemon's archive copy and logs nothing it carries.
+     *
+     * AIDEV-NOTE: a release stages its application's files under its own (ApplicationReleases.linkOwnerOf): the
+     * application holds the secrets (its sandbox key, a template's FILE question), the release is what runs. Before
+     * 0.10.0 a release staged only its own, an unhandled case rather than a choice: git history shows file delivery
+     * and this method arrived together in a96840402 (2026-12-07, the Kerberos KDC app), whose one consumer is a
+     * container (DockerContainerKind), never a release, and nothing in it decided against an application's files.
+     * The owner's files are staged first, so a release's own file of the same name wins.
      */
     private static void stageSecretFiles(@NonNull Resolved resolved, int instanceId) throws IOException {
-        Map<String, String> files = new InstanceVariables().filesFor(instanceId);
+        InstanceVariables variables = new InstanceVariables();
+        Map<String, String> files = new LinkedHashMap<>();
+        int ownerId = ApplicationReleases.linkOwnerOf(resolved.row());
+        if (ownerId != instanceId) {
+            files.putAll(variables.filesFor(ownerId));
+        }
+        files.putAll(variables.filesFor(instanceId));
         if (files.isEmpty()) {
             return;
         }

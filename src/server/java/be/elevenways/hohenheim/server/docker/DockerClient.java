@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.docker;
 
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.server.runtime.ConsoleStream;
 import be.elevenways.hohenheim.server.util.Http11;
 import be.elevenways.hohenheim.server.util.Json;
 import be.elevenways.hohenheim.server.util.PermissionBits;
@@ -579,6 +580,35 @@ public class DockerClient {
     public void removeVolume(String name, boolean force) throws IOException {
         request("DELETE", DockerPaths.volume(name) + (force ? "?force=true" : ""), null, null,
             timeoutMillis);
+    }
+
+    /**
+     * Create a named volume held in memory and capped at {@code sizeBytes}, owned by {@code uid} alone: a task
+     * sandbox's working folder.
+     *
+     * AIDEV-NOTE: the driver options are a FIXED shape (the local driver's tmpfs with size, uid, gid, mode 0700,
+     * nosuid and nodev), never free-form: a caller choosing the options of the local driver chooses a bind of any host
+     * path ({@code o=bind}), which is root on the host. The size is the kernel's, enforced on every write. nosuid and
+     * nodev take away what a file the folder holds could claim beyond its owner (measured in /proc/mounts on
+     * darkshire's Docker 29.8.1, 2026-12-07); noexec is deliberately NOT set, because running a script or a binary
+     * the app put there is what a sandbox is for, and the container's own confinement bounds what it runs.
+     *
+     * @param uid the owner of the folder's root, never 0
+     */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> createTmpfsVolume(String name, Map<String, String> labels, long sizeBytes, long uid)
+            throws IOException {
+        if (sizeBytes <= 0 || uid <= 0) {
+            throw new IllegalArgumentException("A tmpfs volume needs a positive size and a non-root owner, got "
+                + sizeBytes + " bytes for uid " + uid);
+        }
+        Map<String, Object> spec = new LinkedHashMap<>();
+        spec.put("Name", name);
+        spec.put("Driver", "local");
+        spec.put("DriverOpts", Map.of("type", "tmpfs", "device", "tmpfs",
+            "o", "size=" + sizeBytes + ",uid=" + uid + ",gid=" + uid + ",mode=0700,nosuid,nodev"));
+        spec.put("Labels", labels);
+        return (Map<String, Object>) parseJson(request("POST", "/volumes/create", toJson(spec)).body());
     }
 
     // -----------------------------------------------------------------------
@@ -1188,6 +1218,55 @@ public class DockerClient {
 
         int exitCode = this.execExitCode(execId);
         return new ExecStreamResult(exitCode, demux.stderrText(), demux.stdoutBytes());
+    }
+
+    /** What one framed exec ended with: its exit code, or that its deadline ended it first (exit code -1). */
+    public record FramedExec(int exitCode, boolean timedOut) {}
+
+    /** Takes one exec's output frame by frame, as it arrives. */
+    @FunctionalInterface
+    public interface ExecFrames {
+
+        /** @param stderr whether the bytes are the command's standard error */
+        void accept(boolean stderr, byte @NonNull [] data) throws IOException;
+    }
+
+    /**
+     * Run a command inside a running container, handing its output to {@code frames} as it arrives, ended by an
+     * ABSOLUTE deadline: the task sandbox's exec, where neither the output nor the run time is the caller's to choose.
+     *
+     * AIDEV-NOTE: the deadline closes the stream; the Engine API has no exec kill, so the command may still run in the
+     * container afterwards and ending it is the caller's (a sandbox kills every process of its user). Nothing is kept
+     * here: what the frames hold is the sink's, and it decides what it keeps.
+     *
+     * @param user       the numeric uid the command runs as, null for the container's own
+     * @param workdir    its working directory, null for the container's own
+     * @param deadlineMs how long the command may run in all
+     */
+    public FramedExec execFramed(String containerId, List<String> command, @Nullable String user,
+                                 @Nullable String workdir, long deadlineMs, ExecFrames frames) throws IOException {
+        String execId = this.createExec(containerId, command, List.of(), false, user, workdir);
+        byte[] request = execStartRequest(execId);
+        boolean timedOut;
+        try (ContainerStream stream = ContainerStream.open(streamTransport(), request, timeoutMillis, false, false)) {
+            Watchdog.Deadline deadline = Watchdog.schedule(stream::close, deadlineMs);
+            try {
+                ConsoleStream.Chunk chunk;
+                while ((chunk = stream.next()) != null) {
+                    frames.accept(chunk.stderr(), chunk.data());
+                }
+            } catch (IOException closed) {
+                // The deadline's close surfaces as a failed read: that is the command's time running out, not a
+                // failure; a sink's own failure, or a read failing before the deadline, is one.
+                if (!deadline.expired()) {
+                    throw closed;
+                }
+            } finally {
+                deadline.cancel();
+            }
+            timedOut = deadline.expired();
+        }
+        return new FramedExec(timedOut ? -1 : this.execExitCode(execId), timedOut);
     }
 
     /**

@@ -28,6 +28,7 @@ import be.elevenways.hohenheim.server.dns.DnsNames;
 import be.elevenways.hohenheim.server.dns.DynamicDnsService;
 import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
 import be.elevenways.hohenheim.server.files.SitePicks;
+import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.InstanceImagePolicy;
 import be.elevenways.hohenheim.server.sitetype.ProbeableUpstream;
 import be.elevenways.hohenheim.server.upstream.kinds.AddressUpstreamKind;
@@ -204,44 +205,6 @@ public final class TenantWrites {
             case SYSTEM -> true;
             case CALLER -> admits.test(Objects.requireNonNull(identity.callerContext()));
         };
-    }
-
-    /**
-     * A per-thread NESTABLE scope flag: THE shape of every "this thread runs inside X" marker
-     * this class owns.
-     *
-     * AIDEV-NOTE: one mechanism for both markers ({@link #inAuthorizedOperation},
-     * {@link #inDatabaseAllocation}); they were two copies of the same depth counter. It is
-     * a depth counter, not a boolean, so a nested scope leaving never ends the outer one,
-     * and it restores in a finally, because an unbalanced scope would leave the whole thread
-     * inside it.
-     */
-    private static final class ThreadScope {
-
-        private final ThreadLocal<Integer> depth = ThreadLocal.withInitial(() -> 0);
-
-        void run(@NonNull Runnable body) {
-            this.depth.set(this.depth.get() + 1);
-            try {
-                body.run();
-            } finally {
-                int remaining = this.depth.get() - 1;
-                if (remaining <= 0) {
-                    this.depth.remove();
-                } else {
-                    this.depth.set(remaining);
-                }
-            }
-        }
-
-        boolean isActive() {
-            boolean active = this.depth.get() > 0;
-            if (!active) {
-                // get() planted the initial value; do not leave an entry behind on the thread.
-                this.depth.remove();
-            }
-            return active;
-        }
     }
 
     /** The scope of {@link #inAuthorizedOperation} on this thread. */
@@ -1075,13 +1038,15 @@ public final class TenantWrites {
 
     /**
      * A tenant may not choose an operator-only network mode (a guest on the host's local network) nor a fixed MAC
-     * address (one names a guest on that network) on a create, an update cannot reach either since every settings
-     * member outside the image keys is frozen to a tenant; and no tenant imports a machine from a file on a server
-     * nor changes which file an imported one names, on a create or an update: naming a server's file is host power.
+     * address (one names a guest on that network) on a create, nor grant an app sandboxes (ApplicationKind
+     * OPERATOR_SETTINGS); an update cannot reach any of them since every settings member outside the image keys is
+     * frozen to a tenant; and no tenant imports a machine from a file on a server nor changes which file an imported
+     * one names, on a create or an update: naming a server's file is host power.
      *
      * @param stored the stored record of an update, null for a create
      * @throws Violations {@code vm_network_mode_operator} on {@code settings.network_mode},
-     *         {@code mac_address_operator} on {@code settings.mac_address} and
+     *         {@code mac_address_operator} on {@code settings.mac_address},
+     *         {@code sandbox_allowance_operator} on {@code settings.sandboxes_allowed} and
      *         {@code image_origin_imported_operator} on {@code settings.image_origin}, together
      */
     private static void refuseOperatorGuestSettings(@NonNull Row row, @Nullable Row stored) {
@@ -1103,6 +1068,11 @@ public final class TenantWrites {
             if (GuestStoragePool.operatorOnly(settings)) {
                 refused.addAll(Violations.ofField(InstanceModel.SETTINGS.getName() + "." + GuestStoragePool.SETTING,
                     GuestStoragePool.declaredIn(settings), HohenheimMicrocopy.VIOLATIONS.of("storage_pool_operator")));
+            }
+            if (ApplicationKind.grantsOperatorSettings(settings)) {
+                refused.addAll(Violations.ofField(InstanceModel.SETTINGS.getName() + "."
+                    + ApplicationKind.SANDBOXES_ALLOWED.getName(), settings.get(ApplicationKind.SANDBOXES_ALLOWED
+                    .getName()), HohenheimMicrocopy.VIOLATIONS.of("sandbox_allowance_operator")));
             }
         }
         if (namesFile(settings)) {

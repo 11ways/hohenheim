@@ -112,34 +112,74 @@ public final class InstanceVariables {
             : VariableDelivery.ENVIRONMENT;
     }
 
-    /** Makes {@code value} the one row answering for one declared variable of the app; an empty secret stores none. */
+    /**
+     * Makes {@code value} the one row answering for one declared variable of the app; an empty secret stores none.
+     *
+     * AIDEV-NOTE: an answer over a row the app holds is never refused for its name, and one that would make a NEW row
+     * of a name Hohenheim hands out is refused, by the one held-row rule of every authored write
+     * (SystemVariables.requireAuthorableRow): a question under such a name can no longer be declared
+     * (TemplateDeclarationGuards), so one that exists predates it, and a new app from such a template is refused
+     * before it is made (requireNewAnswers). A row Hohenheim wrote is never answered over.
+     *
+     * @throws Violations {@code variable_system_owned} for a key holding Hohenheim's own row, {@code
+     *         variable_key_reserved} on the question for a new row of a name Hohenheim hands out
+     */
     private static void writeAnswer(@NonNull InstanceVariableModel model, int instanceId, @NonNull String key,
                                     @NonNull VariableTypeHandler handler, @Nullable String value,
                                     @NonNull VariableDelivery delivery) {
-        for (Row existing : model.find()
-                .where(InstanceVariableModel.INSTANCE_ID.eq(instanceId))
-                .where(InstanceVariableModel.KEY.eq(key)).all()) {
-            model.delete(existing.get(InstanceVariableModel.ID));
-        }
+        List<Row> held = model.find()
+            .where(InstanceVariableModel.INSTANCE_ID.eq(instanceId))
+            .where(InstanceVariableModel.KEY.eq(key)).all();
+        refuseMarked(held);
+        SystemVariables.requireAuthorableRow(key, key, held);
+        SystemVariables.judged(() -> {
+            for (Row existing : held) {
+                model.delete(existing.get(InstanceVariableModel.ID));
+            }
 
-        // Optional, non-generating secrets have no stored carrier until supplied by their owning flow.
-        if (handler.isSecretValue() && (value == null || value.isEmpty())) {
-            return;
-        }
+            // Optional, non-generating secrets have no stored carrier until supplied by their owning flow.
+            if (handler.isSecretValue() && (value == null || value.isEmpty())) {
+                return;
+            }
 
-        Row row = model.createEmptyRow();
-        row.set(InstanceVariableModel.INSTANCE_ID, instanceId);
-        row.set(InstanceVariableModel.KEY, key);
-        row.set(InstanceVariableModel.DELIVERY, delivery == VariableDelivery.ENVIRONMENT ? null : delivery.token());
-        if (handler.isSecretValue()) {
-            row.set(InstanceVariableModel.KIND, InstanceVariableModel.KIND_SECRET);
-            row.set(InstanceVariableModel.SECRET_VALUE, value);
-            InstanceConsoles.registerSecret(instanceId, key, value);
-        } else {
-            row.set(InstanceVariableModel.KIND, InstanceVariableModel.KIND_PLAIN);
-            row.set(InstanceVariableModel.PLAIN_VALUE, value);
+            Row row = model.createEmptyRow();
+            row.set(InstanceVariableModel.INSTANCE_ID, instanceId);
+            row.set(InstanceVariableModel.KEY, key);
+            row.set(InstanceVariableModel.DELIVERY, delivery == VariableDelivery.ENVIRONMENT ? null : delivery.token());
+            if (handler.isSecretValue()) {
+                row.set(InstanceVariableModel.KIND, InstanceVariableModel.KIND_SECRET);
+                row.set(InstanceVariableModel.SECRET_VALUE, value);
+                InstanceConsoles.registerSecret(instanceId, key, value);
+            } else {
+                row.set(InstanceVariableModel.KIND, InstanceVariableModel.KIND_PLAIN);
+                row.set(InstanceVariableModel.PLAIN_VALUE, value);
+            }
+            model.save(row);
+        });
+    }
+
+    /**
+     * Refuses a person's write over or removal of a row Hohenheim wrote, before any other judgement of it.
+     *
+     * @throws Violations {@code variable_system_owned}
+     */
+    private static void refuseMarked(@NonNull List<Row> held) {
+        for (Row existing : held) {
+            SystemVariables.requireNotMarked(existing);
         }
-        model.save(row);
+    }
+
+    /**
+     * Refuses, before an app is made from them, template questions under a name Hohenheim hands out: each answer would
+     * be a new authored row of that name.
+     *
+     * @throws Violations {@code variable_key_reserved} on the first such question, naming it
+     */
+    public static void requireNewAnswers(@NonNull List<Row> declaredVariables) {
+        for (Row declared : declaredVariables) {
+            String key = declared.get(InstanceTemplateVariableModel.KEY);
+            SystemVariables.requireAuthorable(String.valueOf(key), key);
+        }
     }
 
     /**
@@ -148,12 +188,13 @@ public final class InstanceVariables {
      * model's owner hook re-checks); existing rows for the same key are replaced so
      * one key never answers twice. Secret values enter the encrypted carrier only.
      *
-     * @throws Violations {@code instance_not_permitted}, {@code variable_key_required},
-     *         {@code variable_kind_unknown}, {@code variable_secret_too_short}, plus the model's carrier/owner invariants
+     * @throws Violations {@code instance_not_permitted}, {@code variable_key_required}, {@code variable_key_reserved},
+     *         {@code variable_system_owned}, {@code variable_kind_unknown}, {@code variable_secret_too_short}, plus the
+     *         model's carrier/owner invariants
      */
     public void setValue(@Nullable Integer instanceId, @Nullable Integer environmentId,
                          @NonNull String key, @NonNull String kind, @NonNull String value) {
-        this.write(instanceId, environmentId, key, kind, value, true, null);
+        this.write(instanceId, environmentId, key, kind, value, Origin.AUTHORED, null);
     }
 
     /**
@@ -164,32 +205,72 @@ public final class InstanceVariables {
      */
     public void setSecret(int instanceId, @NonNull String key, @NonNull String value,
                           @NonNull VariableDelivery delivery) {
-        this.write(instanceId, null, key, VariableKind.SECRET.token(), value, true, delivery);
+        this.write(instanceId, null, key, VariableKind.SECRET.token(), value, Origin.AUTHORED, delivery);
     }
 
     /**
      * {@link #setValue} for a value its author already holds (a generated record's environment, a restored backup):
-     * a secret shorter than the redaction minimum is stored, since refusing it would fail the deploy or the restore.
+     * a secret shorter than the redaction minimum is stored, since refusing it would fail the deploy or the restore,
+     * and a name Hohenheim hands out is stored too, as the record it came from held it as its own.
      */
     void storeValue(@Nullable Integer instanceId, @Nullable Integer environmentId,
                     @NonNull String key, @NonNull String kind, @NonNull String value) {
-        this.write(instanceId, environmentId, key, kind, value, false, null);
+        this.write(instanceId, environmentId, key, kind, value, Origin.CARRIED, null);
     }
 
     /** {@link #storeValue} reaching the app as {@code delivery} says (a restored row's own). */
     void storeValue(@Nullable Integer instanceId, @Nullable Integer environmentId, @NonNull String key,
                     @NonNull String kind, @NonNull String value, @NonNull VariableDelivery delivery) {
-        this.write(instanceId, environmentId, key, kind, value, false, delivery);
+        this.write(instanceId, environmentId, key, kind, value, Origin.CARRIED, delivery);
+    }
+
+    /**
+     * Sets one of Hohenheim's own variables of an app ({@link SystemVariables}), the one lane that writes a row marked
+     * as Hohenheim's; whatever row of its own the key held before is replaced.
+     *
+     * @throws IllegalArgumentException for a name that is not Hohenheim's own
+     * @throws IllegalStateException when the app holds an authored row of the name, which a grant refuses first
+     */
+    public void handSystemValue(int instanceId, @NonNull String key, @NonNull VariableKind kind, @NonNull String value,
+                                @NonNull VariableDelivery delivery) {
+        if (!SystemVariables.isHandedOut(key)) {
+            throw new IllegalArgumentException("not a system-owned variable: " + key);
+        }
+        this.write(instanceId, null, key, kind.token(), value, Origin.SYSTEM, delivery);
+    }
+
+    /** Who a write of {@link #write} comes from, which decides the names and rows it may write over. */
+    private enum Origin {
+        /** A person's (or an operation's) own value: refused under a name Hohenheim hands out. */
+        AUTHORED,
+        /** A value carried from a record that held it as its own (a restore, a generated record's author). */
+        CARRIED,
+        /** Hohenheim's own value: the row is marked as Hohenheim's. */
+        SYSTEM
     }
 
     /** @param delivery how the value reaches the app; null keeps what its key held, else its environment */
     private void write(@Nullable Integer instanceId, @Nullable Integer environmentId,
-                       @NonNull String key, @NonNull String kind, @NonNull String value, boolean authored,
+                       @NonNull String key, @NonNull String kind, @NonNull String value, @NonNull Origin origin,
                        @Nullable VariableDelivery delivery) {
         requireVariableAuthority(instanceId);
         if (key.isBlank()) {
             throw Violations.ofField("key", key,
                 HohenheimMicrocopy.VIOLATIONS.of("variable_key_required"));
+        }
+        InstanceVariableModel model = Models.get(InstanceVariableModel.class);
+        List<Row> held = rowsForKey(model, instanceId, environmentId, key);
+        if (origin == Origin.SYSTEM) {
+            for (Row existing : held) {
+                if (!SystemVariables.isMarked(existing)) {
+                    throw new IllegalStateException("app " + instanceId + " holds its own row of " + key);
+                }
+            }
+        } else {
+            refuseMarked(held);
+        }
+        if (origin == Origin.AUTHORED) {
+            SystemVariables.requireAuthorableRow("key", key, held);
         }
         if ((instanceId == null) == (environmentId == null)) {
             throw Violations.ofField("environment_id", environmentId,
@@ -202,18 +283,16 @@ public final class InstanceVariables {
                     .withArg("kind", kind));
         }
         boolean secret = parsed.isSecret();
-        if (secret && authored) {
+        if (secret && origin == Origin.AUTHORED) {
             InstanceVariableModel.requireRedactableSecret(value);
         }
-        InstanceVariableModel model = Models.get(InstanceVariableModel.class);
         // A value's delivery stays with its key: a secret that never reaches the app's environment is not put there by
         // a later set of its value.
         String delivered = delivery == null || delivery == VariableDelivery.ENVIRONMENT ? null : delivery.token();
-        for (Row existing : rowsForKey(model, instanceId, environmentId, key)) {
+        for (Row existing : held) {
             if (delivery == null) {
                 delivered = existing.get(InstanceVariableModel.DELIVERY);
             }
-            model.delete(existing.get(InstanceVariableModel.ID));
         }
         Row row = model.createEmptyRow();
         row.set(InstanceVariableModel.INSTANCE_ID, instanceId);
@@ -221,6 +300,7 @@ public final class InstanceVariables {
         row.set(InstanceVariableModel.KEY, key);
         row.set(InstanceVariableModel.KIND, parsed.token());
         row.set(InstanceVariableModel.DELIVERY, delivered);
+        row.set(InstanceVariableModel.SYSTEM_OWNED, origin == Origin.SYSTEM);
         if (secret) {
             row.set(InstanceVariableModel.SECRET_VALUE, value);
             if (instanceId != null) {
@@ -230,7 +310,12 @@ public final class InstanceVariables {
         } else {
             row.set(InstanceVariableModel.PLAIN_VALUE, value);
         }
-        model.save(row);
+        SystemVariables.judged(() -> {
+            for (Row existing : held) {
+                model.delete(existing.get(InstanceVariableModel.ID));
+            }
+            model.save(row);
+        });
     }
 
     /**
@@ -272,32 +357,55 @@ public final class InstanceVariables {
     /**
      * Remove one direct value by key from an instance or an environment.
      *
-     * @throws Violations {@code instance_not_permitted}
+     * @throws Violations {@code instance_not_permitted}, {@code variable_system_owned} for Hohenheim's own row
      * @return whether a row existed for the key
      */
     public boolean removeValue(@Nullable Integer instanceId, @Nullable Integer environmentId,
                                @NonNull String key) {
         requireVariableAuthority(instanceId);
         InstanceVariableModel model = Models.get(InstanceVariableModel.class);
-        boolean removed = false;
-        for (Row existing : rowsForKey(model, instanceId, environmentId, key)) {
+        List<Row> held = rowsForKey(model, instanceId, environmentId, key);
+        refuseMarked(held);
+        for (Row existing : held) {
             model.delete(existing.get(InstanceVariableModel.ID));
-            removed = true;
         }
-        return removed;
+        return !held.isEmpty();
     }
 
     /**
      * Removes every value of the instance's own, the continuation of a delete with its data whose destroy gate ran at
-     * the funnel: a deleted app's variables go with it, its secrets among them, and no list names them afterwards.
+     * the funnel: a deleted app's variables go with it, its secrets and Hohenheim's own rows among them, and no list
+     * names them afterwards.
      */
     static void removeAllOwn(int instanceId) {
         InstanceVariableModel model = Models.get(InstanceVariableModel.class);
-        TenantWrites.inAuthorizedOperation(() -> {
+        TenantWrites.inAuthorizedOperation(() -> SystemVariables.judged(() -> {
             for (Row existing : model.findByInstanceId(instanceId)) {
                 model.delete(existing.get(InstanceVariableModel.ID));
             }
-        });
+        }));
+    }
+
+    /**
+     * Removes the rows Hohenheim wrote on the instance itself, trashed instance included, and records each removal on
+     * it: what the system handed it and takes back (the sandbox key and address), with no caller's authority over the
+     * instance. A row the app authored under the same name stays.
+     *
+     * @return how many rows it removed
+     */
+    public static int removeSystemOwned(int instanceId) {
+        InstanceVariableModel model = Models.get(InstanceVariableModel.class);
+        List<Row> marked = model.find().noCache().where(InstanceVariableModel.INSTANCE_ID.eq(instanceId))
+            .where(InstanceVariableModel.SYSTEM_OWNED.eq(true)).all();
+        TenantWrites.inAuthorizedOperation(() -> SystemVariables.judged(() -> {
+            for (Row existing : marked) {
+                model.delete(existing.get(InstanceVariableModel.ID));
+                History.event(Models.get(InstanceModel.class), instanceId, Change.fact(
+                    HohenheimActivityAction.VARIABLE_DELETED, Map.of(HohenheimActivityAction.VARIABLE_KEY,
+                        String.valueOf((Object) existing.get(InstanceVariableModel.KEY)))));
+            }
+        }));
+        return marked.size();
     }
 
     /**
@@ -405,6 +513,19 @@ public final class InstanceVariables {
         return values.get(key);
     }
 
+    /** @return the value of the row Hohenheim wrote under {@code key} on the instance, never an authored one's */
+    public @Nullable String systemValue(int instanceId, @NonNull String key) {
+        List<Row> marked = new ArrayList<>();
+        for (Row row : rowsForKey(Models.get(InstanceVariableModel.class), instanceId, null, key)) {
+            if (SystemVariables.isMarked(row)) {
+                marked.add(row);
+            }
+        }
+        Map<String, String> values = new LinkedHashMap<>();
+        collect(values, marked, delivery -> true);
+        return values.get(key);
+    }
+
     /** @return the value one of the instance's own rows keeps under {@code key} and never delivers; null for none */
     public @Nullable String keptValue(int instanceId, @NonNull String key) {
         Map<String, String> values = new LinkedHashMap<>();
@@ -487,13 +608,16 @@ public final class InstanceVariables {
             // Fail closed: a kind nobody recognizes reads as a SECRET, value withheld.
             VariableKind kind = VariableKind.of(row.get(InstanceVariableModel.KIND));
             String key = String.valueOf((Object) row.get(InstanceVariableModel.KEY));
+            boolean marked = SystemVariables.isMarked(row);
             if (kind.isSecret()) {
                 String stored = row.get(InstanceVariableModel.SECRET_VALUE);
                 variables.add(new InstanceVariableOperations.Variable(key, kind, null,
-                    stored != null && !stored.isEmpty()));
+                    stored != null && !stored.isEmpty(), marked));
             } else {
-                String value = row.get(InstanceVariableModel.PLAIN_VALUE);
-                variables.add(new InstanceVariableOperations.Variable(key, kind, value, value != null));
+                // Hohenheim's own row shows by its name and that fact alone.
+                String value = marked ? null : row.get(InstanceVariableModel.PLAIN_VALUE);
+                boolean set = row.get(InstanceVariableModel.PLAIN_VALUE) != null;
+                variables.add(new InstanceVariableOperations.Variable(key, kind, value, set, marked));
             }
         }
         return variables;
@@ -510,7 +634,9 @@ public final class InstanceVariables {
      */
     public void setPlainValue(int instanceId, @NonNull String key, @NonNull String value) {
         requireVariableAuthority(instanceId);
-        for (Row existing : rowsForKey(Models.get(InstanceVariableModel.class), instanceId, null, key)) {
+        List<Row> held = rowsForKey(Models.get(InstanceVariableModel.class), instanceId, null, key);
+        refuseMarked(held);
+        for (Row existing : held) {
             if (VariableKind.of(existing.get(InstanceVariableModel.KIND)).isSecret()) {
                 throw Violations.ofField("key", key, HohenheimMicrocopy.VIOLATIONS.of("variable_holds_secret"));
             }
@@ -564,8 +690,9 @@ public final class InstanceVariables {
      */
     public void generateSecret(int instanceId, @NonNull String key) {
         requireVariableAuthority(instanceId);
-        for (InstanceVariableOperations.Variable held : listed(rowsForKey(Models.get(InstanceVariableModel.class),
-                instanceId, null, key))) {
+        List<Row> rows = rowsForKey(Models.get(InstanceVariableModel.class), instanceId, null, key);
+        refuseMarked(rows);
+        for (InstanceVariableOperations.Variable held : listed(rows)) {
             if (held.set()) {
                 throw Violations.ofField("key", key, HohenheimMicrocopy.VIOLATIONS.of("variable_holds_value"));
             }

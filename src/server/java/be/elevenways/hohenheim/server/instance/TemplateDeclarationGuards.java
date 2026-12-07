@@ -46,6 +46,9 @@ public final class TemplateDeclarationGuards {
         Integer template = row.afterWrite(InstanceTemplateVariableModel.TEMPLATE_ID, stored);
         String key = row.afterWrite(InstanceTemplateVariableModel.KEY, stored);
         if (template == null || key == null) return;
+        // A NEW question under a name Hohenheim hands out would have the app's answer ride where Hohenheim's goes; one
+        // declared before keeps its name on a save of anything else.
+        if (row.changes(InstanceTemplateVariableModel.KEY, stored)) SystemVariables.requireAuthorable("key", key);
         for (Row sibling : Models.get(InstanceTemplateVariableModel.class).find()
                 .where(InstanceTemplateVariableModel.TEMPLATE_ID.eq(template))
                 .where(InstanceTemplateVariableModel.KEY.eq(key)).all()) {

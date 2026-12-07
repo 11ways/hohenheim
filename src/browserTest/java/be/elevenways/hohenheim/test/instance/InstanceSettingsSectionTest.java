@@ -147,10 +147,10 @@ class InstanceSettingsSectionTest {
             .as("step 3: source and variables lead, the folds follow")
             .containsExactly(HohenheimFormSections.SOURCE, HohenheimFormSections.VARIABLES,
                 HohenheimFormSections.BUILD, HohenheimFormSections.DEPLOYMENT, HohenheimFormSections.RUNTIME,
-                HohenheimFormSections.SERVER_START);
+                HohenheimFormSections.SERVER_START, HohenheimFormSections.SANDBOXES);
         assertThat(ApplicationKind.SETTINGS_SCHEMA.getSections()).extracting(FormSection::startsCollapsed)
             .as("step 3: the two decisions are open, the rest folded")
-            .containsExactly(false, false, true, true, true, true);
+            .containsExactly(false, false, true, true, true, true, true);
         assertThat(sectionMembers(ApplicationKind.SETTINGS_SCHEMA, HohenheimFormSections.SOURCE))
             .as("step 3: the source section carries the repository, the builder, the artifact and deploy-on-push")
             .containsExactly("repository_url", "provider_id", "repository", "branch", "builder", "image", "tag",
@@ -167,6 +167,10 @@ class InstanceSettingsSectionTest {
                 + " deploy and retention")
             .containsExactly("webhook_secret", "poll_interval", "health_path", "pre_deploy_command",
                 "pre_deploy_timeout", "drain_seconds", "keep_releases");
+        assertThat(sectionMembers(ApplicationKind.SETTINGS_SCHEMA, HohenheimFormSections.SANDBOXES))
+            .as("step 3: the sandbox fold holds what the app asks, then what an operator allows it")
+            .containsExactly("sandboxes", "sandbox_memory_mb", "sandbox_images", "sandboxes_allowed",
+                "sandbox_memory_allowed_mb");
 
         // 4. FALSIFICATION: a schema-declared section that does not survive derivation
         //    folds nothing, because the rendered form is built from the DERIVED spec.
@@ -238,7 +242,7 @@ class InstanceSettingsSectionTest {
         assertThat(visibleRun(DatabaseContainerKind.SETTINGS_SCHEMA))
             .containsExactly("engine", "image", "ephemeral");
         assertThat(sectionMembers(ReleaseKind.SETTINGS_SCHEMA, HohenheimFormSections.MANAGED))
-            .containsExactly("built_image_id", "image_ref", "source_fingerprint");
+            .containsExactly("built_image_id", "image_ref", "source_fingerprint", "file_secret_digests");
         assertThat(sectionMembers(StackServiceKind.SETTINGS_SCHEMA, HohenheimFormSections.MANAGED))
             .containsExactly("stack_network", "service_name", "stack_id");
         assertThat(visibleRun(StackServiceKind.SETTINGS_SCHEMA))

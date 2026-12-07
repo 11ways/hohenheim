@@ -6,6 +6,8 @@ import be.elevenways.hohenheim.model.InstanceDeviceModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.PreviewDeploymentModel;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.model.SandboxModel;
+import be.elevenways.hohenheim.server.sandbox.SandboxCapacity;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.instance.InstanceCapacity;
 import be.elevenways.hohenheim.server.instance.InstanceDeviceQuota;
@@ -100,7 +102,10 @@ public enum ChargedModel {
     SITES(SiteModel.class, SiteModel.SCHEMA, SiteQuota.SITES),
 
     /** Managed databases (soft-deleted only while kept with a moved app): one slot per live record. */
-    DATABASES(DatabaseModel.class, DatabaseModel.SCHEMA, DatabaseQuota.DATABASES);
+    DATABASES(DatabaseModel.class, DatabaseModel.SCHEMA, DatabaseQuota.DATABASES),
+
+    /** An app's task sandboxes (hard-deleted only): the memory each holds on its server. */
+    SANDBOXES(SandboxModel.class, SandboxModel.SCHEMA, SandboxCapacity.HOST_MEMORY);
 
     private final @NonNull Class<? extends Model> modelClass;
     private final @NonNull Schema schema;

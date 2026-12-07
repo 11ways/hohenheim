@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.ReleaseOperationModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.ports.PortLedger;
@@ -138,6 +139,47 @@ public final class ReleaseEngine {
      */
     public static @NonNull String sourceFingerprint(int applicationId,
                                                     @NonNull Map<String, Object> settings) {
+        return sourceIdentity(applicationId, settings).fingerprint();
+    }
+
+    /** The source identity of {@code settings}: what a release made of them now records, and what judges one made. */
+    public static @NonNull SourceIdentity sourceIdentity(int applicationId, @NonNull Map<String, Object> settings) {
+        Map<String, String> files = fileSecretDigests(applicationId);
+        return new SourceIdentity(applicationId, settings, files, fingerprint(applicationId, settings, files));
+    }
+
+    /**
+     * The application's source as {@link #sourceIdentity} resolved it, and the fingerprint a release made of it records.
+     *
+     * @param files the application's file secrets by name, each a digest of its value
+     */
+    public record SourceIdentity(int applicationId, @NonNull Map<String, Object> settings,
+                                 @NonNull Map<String, String> files, @NonNull String fingerprint) {
+
+        /** @return whether {@code release} was made from this source, judged as it was made ({@link #filesAsMade}) */
+        public boolean madeFrom(@NonNull Row release) {
+            return this.matches(trimmed(ApplicationReleases.storedSettings(release).get("source_fingerprint")),
+                release);
+        }
+
+        /**
+         * @param recorded the source fingerprint a release recorded; empty matches nothing
+         * @param release  the release that recorded it, which judges its files; null judges them as they are now
+         */
+        boolean matches(@NonNull String recorded, @Nullable Row release) {
+            if (recorded.isEmpty()) {
+                return false;
+            }
+            if (recorded.equals(this.fingerprint)) {
+                return true;
+            }
+            return !this.files.isEmpty() && filesAsMade(this.applicationId, release)
+                && recorded.equals(ReleaseEngine.fingerprint(this.applicationId, this.settings, Map.of()));
+        }
+    }
+
+    private static @NonNull String fingerprint(int applicationId, @NonNull Map<String, Object> settings,
+                                               @NonNull Map<String, String> files) {
         TreeMap<String, Object> canonical = new TreeMap<>();
         settings.forEach((key, value) -> {
             if (value != null && !VOLATILE_SETTINGS.contains(key)) {
@@ -147,7 +189,31 @@ public final class ReleaseEngine {
         StringBuilder text = new StringBuilder("application:").append(applicationId);
         appendCanonical(text, canonical);
         appendDatabaseLinks(text, applicationId);
+        appendFileSecrets(text, files);
         return SecureTokens.sha256Hex(text.toString());
+    }
+
+    /**
+     * Whether a release's files are judged as it was made: it recorded no file digests and none of its application's
+     * variables was written since it was made, so the application's file secrets are left out of comparing it.
+     *
+     * AIDEV-NOTE: the guard that deploying file digests changed no app by itself. A release made before 0.10.0 staged
+     * none of its application's files and recorded neither them nor their digests (its fingerprint left them out), so
+     * its app holding a file secret would otherwise read as changed and be released again unasked. Every write of a
+     * variable makes a new row or stamps updated_at (InstanceVariables.write, deliver's updateAll), so a file written,
+     * rotated or moved onto or off file delivery since is seen; a removal leaves no row, but a file removed from such a
+     * release was never in it. A release made from now on records its digests whenever its application holds files.
+     */
+    static boolean filesAsMade(int applicationId, @Nullable Row release) {
+        if (release == null
+                || ApplicationReleases.storedSettings(release).containsKey(ApplicationReleases.FILE_SECRET_DIGESTS)) {
+            return false;
+        }
+        Instant made = release.get(InstanceModel.CREATED_AT);
+        return made != null && Models.get(InstanceVariableModel.class).find()
+            .where(InstanceVariableModel.INSTANCE_ID.eq(applicationId))
+            .where(InstanceVariableModel.UPDATED_AT.gte(made))
+            .first() == null;
     }
 
     /**
@@ -179,6 +245,40 @@ public final class ReleaseEngine {
             }
             text.append(';');
         }
+    }
+
+    /**
+     * Fold the application's file-delivered secrets into the source identity by name and a digest of each value, never
+     * the value: a file is staged into a release when it is made (InstanceService.stageSecretFiles), so a new or
+     * changed file must read as "the release would change", as an environment value does.
+     *
+     * AIDEV-NOTE: an application holding no file secret adds nothing, so its fingerprint stays what it was before
+     * files were folded in; one that holds some is judged against an older release as it was made (filesAsMade).
+     */
+    private static void appendFileSecrets(StringBuilder text, @NonNull Map<String, String> digests) {
+        if (digests.isEmpty()) {
+            return;
+        }
+        text.append("|files:");
+        digests.forEach((name, digest) -> text.append(name).append('=').append(digest).append(';'));
+    }
+
+    /**
+     * The application's file-delivered secrets by name, each as the keyed digest secret spec values get
+     * ({@link SpecSnapshots#fingerprint}); a release's spec carries them too, so a changed file is a changed spec and
+     * never a fingerprint adopted without a deploy.
+     *
+     * AIDEV-NOTE: keyed, never a plain hash, since a release's spec and its fingerprint are stored and a plain hash of a
+     * short secret is guessable offline. The digest is the field-encryption keyring's ACTIVE key's, so a keyring
+     * rotation reads as every file secret changed and an app holding one gets a new release at its next converge.
+     *
+     * @return sorted by name, empty when it holds none
+     */
+    static @NonNull Map<String, String> fileSecretDigests(int applicationId) {
+        Map<String, String> digests = new TreeMap<>();
+        new InstanceVariables().filesFor(applicationId)
+            .forEach((name, value) -> digests.put(name, SpecSnapshots.fingerprint(value)));
+        return digests;
     }
 
     private static void appendCanonical(StringBuilder text, Object value) {
@@ -213,7 +313,7 @@ public final class ReleaseEngine {
      * rejected exactly this source, so converging back onto it would silently undo the
      * rollback on the next routing reload. Any source change dissolves the pin.
      */
-    public static boolean pinnedByRollback(int applicationId, @NonNull String ownerFingerprint) {
+    public static boolean pinnedByRollback(int applicationId, @NonNull SourceIdentity source) {
         // Post-switch phases count: a rollback that has taken traffic but is still
         // draining MUST already pin, or the routing reload the rollback itself
         // triggers would converge straight back onto the rejected spec and undo it.
@@ -223,9 +323,13 @@ public final class ReleaseEngine {
             .where(ReleaseOperationModel.STATUS.in(ReleaseOperationModel.TRAFFIC_TAKEN_STATUSES))
             .orderBy(ReleaseOperationModel.ID, SortOrder.DESC)
             .first();
-        return latest != null
-            && ReleaseOperationModel.KIND_ROLLBACK.equals(latest.get(ReleaseOperationModel.KIND))
-            && ownerFingerprint.equals(latest.get(ReleaseOperationModel.OWNER_FINGERPRINT));
+        if (latest == null || !ReleaseOperationModel.KIND_ROLLBACK.equals(latest.get(ReleaseOperationModel.KIND))) {
+            return false;
+        }
+        // The rejected release is the one the rollback retired: its files are judged as it was made.
+        Integer rejectedId = latest.get(ReleaseOperationModel.RETIRED_INSTANCE_ID);
+        Row rejected = rejectedId == null ? null : StoredRows.byId(Models.get(InstanceModel.class), rejectedId);
+        return source.matches(trimmed(latest.get(ReleaseOperationModel.OWNER_FINGERPRINT)), rejected);
     }
 
     // -- the operations -------------------------------------------------------
@@ -329,7 +433,7 @@ public final class ReleaseEngine {
                 throw e;
             }
 
-            if (protecting && specEquals(desired, ApplicationReleases.storedSettings(serving))
+            if (protecting && specMadeAs(applicationId, desired, serving)
                     && serverId == HostModel.canonicalHostId(
                         serving.get(InstanceModel.HOST_ID))) {
                 try {
@@ -1515,5 +1619,22 @@ public final class ReleaseEngine {
         a.remove("source_fingerprint");
         b.remove("source_fingerprint");
         return ApplicationReleases.settingsEqual(a, b);
+    }
+
+    /**
+     * Whether {@code serving} was made of the {@code desired} spec, its files judged as it was made ({@link #filesAsMade}):
+     * an older release recorded no file digests, so a spec differing from it only by them is the same spec.
+     */
+    private static boolean specMadeAs(int applicationId, @NonNull Map<String, Object> desired, @NonNull Row serving) {
+        Map<String, Object> made = ApplicationReleases.storedSettings(serving);
+        if (specEquals(desired, made)) {
+            return true;
+        }
+        if (!desired.containsKey(ApplicationReleases.FILE_SECRET_DIGESTS) || !filesAsMade(applicationId, serving)) {
+            return false;
+        }
+        Map<String, Object> withoutFiles = new LinkedHashMap<>(desired);
+        withoutFiles.remove(ApplicationReleases.FILE_SECRET_DIGESTS);
+        return specEquals(withoutFiles, made);
     }
 }

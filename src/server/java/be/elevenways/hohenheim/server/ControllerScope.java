@@ -56,6 +56,11 @@ public final class ControllerScope {
     public static final String KIND_GAMELINK = "gamelink";
     /** An app-to-app link network ({@code applink-<app>-<app reached>}), owned by its link row (AppLinks). */
     public static final String KIND_APPLINK = "applink";
+    /**
+     * An app's task sandbox ({@code sandbox-<sandbox id>}) and its working folder volume ({@code sandbox-<id>-work}),
+     * both owned by the sandbox's row (Sandboxes).
+     */
+    public static final String KIND_SANDBOX = "sandbox";
 
     /** A parsed managed name. */
     public record Scoped(@NonNull String token, @NonNull String kind,

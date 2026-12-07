@@ -24,6 +24,7 @@ import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.MoveWork;
 import be.elevenways.hohenheim.server.instance.UnfinishedDestroys;
+import be.elevenways.hohenheim.server.sandbox.Sandboxes;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
@@ -217,6 +218,12 @@ public final class AppMoves {
             // The move's own steps pass the refusals of an app in a move (MoveWork): that move is this one, the end
             // its destroy writes once the claim is let go included.
             MoveWork.run(appId, () -> instances.holdingClaim(appId, () -> {
+                // Its task sandboxes are no data and do not move: they go first, once a new one is refused (MoveWork),
+                // under the app's lease so a make in flight ends first. One its server kept refuses the move.
+                // Its key stays: the app keeps its budget on its new server.
+                if (!Sandboxes.destroyAllOf(appId)) {
+                    throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("sandboxes_not_removed"));
+                }
                 new AppMoves.Run(call, instances, appId, server.trim()).move();
                 return null;
             }));

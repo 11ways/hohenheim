@@ -1,16 +1,19 @@
 package be.elevenways.hohenheim.test.docker;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
+import be.elevenways.zenit.auth.server.ApiKeyService;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimViolations;
+import be.elevenways.hohenheim.instance.VariableDelivery;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
+import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ArtifactDeploys;
 import be.elevenways.zenit.server.storage.LocalDiskStorageAdapter;
@@ -19,16 +22,19 @@ import be.elevenways.hohenheim.server.docker.DockerStreamConnection;
 import be.elevenways.hohenheim.server.docker.DockerStreamTransport;
 import be.elevenways.hohenheim.server.docker.DockerTransport;
 import be.elevenways.hohenheim.server.docker.ReleaseKind;
+import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
+import be.elevenways.hohenheim.server.runtime.FileStagingSupport;
 import be.elevenways.hohenheim.server.runtime.ImageIdentity;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.test.instance.ForwardingKindHandler;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.server.runtime.VolumeSnapshotSupport;
+import be.elevenways.hohenheim.server.sandbox.SandboxKeys;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.hohenheim.test.RecordedChanges;
@@ -37,10 +43,12 @@ import be.elevenways.protoblast.common.i18n.MessageResolver;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.server.microcopy.ShippedCatalogs;
 import be.elevenways.zenit.server.orm.crypto.EncryptionKeyring;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.orm.crypto.FieldEncryption;
+import be.elevenways.zenit.server.setting.ServerSettings;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -53,6 +61,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -81,6 +90,13 @@ class ApplicationBackupRecoveryTest {
         String priorData = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Storage.DATA_PATH);
         DockerClient.overrideLocalTransportForTest(() -> transport);
         String priorStaging = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Backup.STAGING_PATH);
+        String priorImages = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Sandboxes.ALLOWED_IMAGES);
+        String priorMainUrl = ServerSettings.VALUES.getValue(ServerSettings.Network.MAIN_URL);
+        // The app is allowed sandboxes, so it holds its sandbox key and Hohenheim's address: neither may ride its
+        // backup into the app restored from it.
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sandboxes.ALLOWED_IMAGES,
+            "fake/sandbox:1@sha256:" + "cd34".repeat(16));
+        ServerSettings.VALUES.setValue(ServerSettings.Network.MAIN_URL, "https://backup-recovery.example");
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.DATA_PATH, tmp.resolve("data").toString());
         FieldEncryption.installKeyring(EncryptionKeyring.loadOrCreate(tmp.resolve("ring.keys")));
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.STAGING_PATH, tmp.resolve("staging").toString());
@@ -103,11 +119,22 @@ class ApplicationBackupRecoveryTest {
                     app.set(InstanceModel.KIND, "hohenheim:application");
                     app.set(InstanceModel.HOST_ID, HostModel.localHostId());
                     app.set(InstanceModel.RUNTIME_IMAGE_ID, image.get(RuntimeImageModel.ID));
-                    app.set(InstanceModel.SETTINGS, Map.of());
+                    app.set(InstanceModel.SETTINGS, Map.of(ApplicationKind.SANDBOXES.getName(), 1,
+                        ApplicationKind.SANDBOX_MEMORY_MB.getName(), 128,
+                        ApplicationKind.SANDBOXES_ALLOWED.getName(), 1,
+                        ApplicationKind.SANDBOX_MEMORY_ALLOWED_MB.getName(), 128));
                     Models.get(InstanceModel.class).save(app);
                     int appId = app.get(InstanceModel.ID);
                     new InstanceVariables().setValue(appId, null, "TOKEN",
                         InstanceVariableModel.KIND_SECRET, "secret-survives-host-loss");
+                    ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.SANDBOXES, () -> SandboxKeys.reconcile());
+                    String sandboxKey = systemHeld(appId, SandboxKeys.KEY_VARIABLE);
+                    assertThat(sandboxKey).as("the allowed app holds its sandbox key").isNotBlank();
+                    assertThat(SandboxKeys.appOf(ApiKeyService.presented(sandboxKey)))
+                        .as("the key is the app's own").isNotNull()
+                        .extracting(row -> row.get(InstanceModel.ID)).isEqualTo(appId);
+                    assertThat(systemHeld(appId, SandboxKeys.ADDRESS_VARIABLE)).as("and Hohenheim's address")
+                        .isEqualTo("https://backup-recovery.example");
                     Path jar = tmp.resolve("app.jar");
                     try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(jar))) {
                         zip.putNextEntry(new ZipEntry("app.txt"));
@@ -118,6 +145,8 @@ class ApplicationBackupRecoveryTest {
                     ArtifactDeploys.restoreSource(appId, jar);
                     int servingId = ApplicationReleases.restore(appId, IMAGE, ignored -> {}).instanceId();
                     String servingHandle = FakeDockerDaemon.handleOf(servingId);
+                    assertThat(runtime.staged).as("the app's release is handed the key as its file")
+                        .contains(servingHandle + " " + VariableDelivery.filePath(SandboxKeys.KEY_VARIABLE));
                     var target = new LocalDiskStorageAdapter(tmp.resolve("target"));
                     InstanceBackups backups = new InstanceBackups();
 
@@ -199,6 +228,18 @@ class ApplicationBackupRecoveryTest {
                     assertThat(secret.get(InstanceVariableModel.KIND)).isEqualTo(InstanceVariableModel.KIND_SECRET);
                     assertThat(secret.get(InstanceVariableModel.PLAIN_VALUE)).isNull();
                     assertThat(transport.loaded).isEqualTo(IMAGE_BYTES);
+                    assertThat(Models.get(InstanceVariableModel.class).findByInstanceId(restored.instanceId()))
+                        .as("the restored app holds none of Hohenheim's own variables, its source's key and "
+                            + "address included")
+                        .extracting(row -> (String) row.get(InstanceVariableModel.KEY))
+                        .containsExactly("TOKEN");
+                    assertThat(new InstanceService().resolve(restoredRelease).spec().env())
+                        .as("nor its release's environment the address")
+                        .doesNotContainKey(SandboxKeys.ADDRESS_VARIABLE);
+                    assertThat(runtime.staged).as("nor its release a key file")
+                        .noneMatch(staged -> staged.startsWith(FakeDockerDaemon.handleOf(restoredRelease) + " "));
+                    assertThat(SandboxKeys.appOf(ApiKeyService.presented(sandboxKey)))
+                        .as("the source's key, revoked with its app, reaches no app").isNull();
                     String restoredHandle = FakeDockerDaemon.handleOf(restoredRelease);
                     int stopsBeforeDefaultChange = daemon.callCount("stop:" + restoredHandle);
                     Row changedRuntime = Models.get(RuntimeImageModel.class)
@@ -223,13 +264,28 @@ class ApplicationBackupRecoveryTest {
             FieldEncryption.installKeyring(null);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.STAGING_PATH, priorStaging);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.DATA_PATH, priorData);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sandboxes.ALLOWED_IMAGES, priorImages);
+            ServerSettings.VALUES.setValue(ServerSettings.Network.MAIN_URL, priorMainUrl);
         }
     }
 
-    private static final class SnapshotRuntime implements InstanceRuntime, VolumeSnapshotSupport {
+    /** @return what the app holds under {@code key}, read as the sandbox keys' own reader does */
+    private static String systemHeld(int appId, String key) {
+        return ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.SANDBOXES,
+            () -> new InstanceVariables().heldValue(appId, key));
+    }
+
+    private static final class SnapshotRuntime implements InstanceRuntime, VolumeSnapshotSupport, FileStagingSupport {
         private final InstanceRuntime delegate;
+        /** Every file staged, as {@code "<handle> <container path>"}: never its content. */
+        final List<String> staged = new CopyOnWriteArrayList<>();
         boolean failCapture;
         SnapshotRuntime(InstanceRuntime delegate) { this.delegate = delegate; }
+        public void stageFiles(String handle, List<StagedFile> files, Map<String, String> ownerLabels)
+                throws IOException {
+            files.forEach(file -> staged.add(handle + " " + file.containerPath()));
+            ((FileStagingSupport) delegate).stageFiles(handle, files, ownerLabels);
+        }
         public String create(InstanceSpec spec) throws IOException { return delegate.create(spec); }
         public void start(String handle) throws IOException {
             if (failStart) throw new IOException("scripted restart failure");

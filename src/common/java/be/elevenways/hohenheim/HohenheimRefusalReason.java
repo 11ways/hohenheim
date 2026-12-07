@@ -146,7 +146,55 @@ public enum HohenheimRefusalReason implements DomainRefusal.Explained {
      * memory limit, what the dump needs and where to set it. Nothing was dumped or loaded.
      */
     DATABASE_RESTORE_MEMORY_SHORT("database_restore_memory_short", DomainRefusal.Recovery.NEVER,
-        "The database's engine has too little memory to restore this dump");
+        "The database's engine has too little memory to restore this dump"),
+
+    /** The app has no sandbox budget: its declaration asks none, or no operator allowed it. */
+    SANDBOXES_NOT_ALLOWED("sandboxes_not_allowed", 403, DomainRefusal.Recovery.NEVER, "This app has no sandboxes"),
+
+    /** A new sandbox would take the app past its sandbox count or its sandbox memory; one must be destroyed first. */
+    SANDBOX_BUDGET_REACHED("sandbox_budget_reached", 409, DomainRefusal.Recovery.AFTER_WAIT,
+        "This app's sandbox budget is used up; destroy one of its sandboxes first"),
+
+    /** The image is not on the installation's list of sandbox images, or the app's declaration leaves it out. */
+    SANDBOX_IMAGE_NOT_ALLOWED("sandbox_image_not_allowed", DomainRefusal.Recovery.NEVER,
+        "That image is not allowed for this app's sandboxes"),
+
+    /** A sandbox runs one command at a time; another is running. */
+    SANDBOX_BUSY("sandbox_busy", 409, DomainRefusal.Recovery.AFTER_WAIT, "This sandbox is running another command"),
+
+    /** The command, its time limit or the memory asked is not a shape a sandbox takes: the words say which. */
+    SANDBOX_INPUT_REFUSED("sandbox_input_refused", DomainRefusal.Recovery.NEVER,
+        "The sandbox cannot take this request"),
+
+    /** A file path that does not stay inside the sandbox's working folder. */
+    SANDBOX_PATH_REFUSED("sandbox_path_refused", DomainRefusal.Recovery.NEVER,
+        "That path is not inside the sandbox's working folder"),
+
+    /** The file to read is not in the working folder, is no regular file, or the folder it goes in is missing. */
+    SANDBOX_FILE_MISSING("sandbox_file_missing", 404, DomainRefusal.Recovery.NEVER,
+        "There is no such file in the sandbox's working folder"),
+
+    /** A file larger than a sandbox's file limit, in or out. */
+    SANDBOX_FILE_TOO_LARGE("sandbox_file_too_large", 413, DomainRefusal.Recovery.NEVER,
+        "The file is larger than a sandbox file may be"),
+
+    /** The sandbox's container stopped (its server restarted, its keeper process died): it was destroyed. */
+    SANDBOX_GONE("sandbox_gone", 410, DomainRefusal.Recovery.NEVER, "This sandbox stopped and was destroyed"),
+
+    /** The sandbox's server could not be reached or refused the work; what it said goes to the server log alone. */
+    SANDBOX_UNAVAILABLE("sandbox_unavailable", 503, DomainRefusal.Recovery.AFTER_WAIT,
+        "The sandbox's server could not do this right now"),
+
+    /** The app's key already has as many sandbox requests running as an app may. */
+    SANDBOX_IN_FLIGHT("sandbox_in_flight", 429, DomainRefusal.Recovery.AFTER_WAIT,
+        "This app has too many sandbox requests running at once"),
+
+    /**
+     * The key is no live app's sandbox key (unknown, revoked, its app trashed), also when it was withdrawn while its
+     * request waited for the app's lease.
+     */
+    SANDBOX_KEY_REFUSED("sandbox_key_refused", 401, DomainRefusal.Recovery.NEVER,
+        "Only an app's sandbox key reaches its sandboxes.");
 
     static {
         DomainRefusals.declare(values());

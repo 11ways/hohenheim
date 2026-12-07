@@ -140,7 +140,7 @@ class IncusInstanceRuntimeLiveTest {
             Map<String, Object> settings = new LinkedHashMap<>();
             settings.put("image", IMAGE);
             settings.put("memory_limit_mb", 128);
-            settings.put("environment_variables", Map.of("HOHENHEIM_MARK", "live-proof"));
+            settings.put("environment_variables", Map.of("LIVE_MARK", "live-proof"));
             int id = instanceRecord("incus-journey", settings);
             String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
             InstanceService service = new InstanceService();
@@ -171,7 +171,7 @@ class IncusInstanceRuntimeLiveTest {
                         .isEqualTo(value));
                 assertThat(config.get("limits.memory"))
                     .as("step 2: the memory cap landed").isEqualTo("128MiB");
-                assertThat(config.get("environment.HOHENHEIM_MARK"))
+                assertThat(config.get("environment.LIVE_MARK"))
                     .as("step 2: the env variable landed").isEqualTo("live-proof");
                 assertThat(config.get("security.privileged"))
                     .as("step 2: UNPRIVILEGED by default -- no privileged flag was set")

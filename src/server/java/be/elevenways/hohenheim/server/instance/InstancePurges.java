@@ -20,6 +20,7 @@ import be.elevenways.hohenheim.model.WebhookDeliveryModel;
 import be.elevenways.hohenheim.server.cluster.MoveForwards;
 import be.elevenways.hohenheim.server.database.CarriedDatabases;
 import be.elevenways.hohenheim.server.orm.GeneratedRows;
+import be.elevenways.hohenheim.server.sandbox.SandboxKeys;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.SubjectArity;
@@ -218,6 +219,10 @@ public final class InstancePurges {
 
     private static void purgeRow(@NonNull Row app, @NonNull OperationCall<Row, Void> call) {
         int id = app.get(InstanceModel.ID);
+        // Its trash withdrew its sandboxes; one its server kept then still names it (RESTRICT) and goes first.
+        if (!SandboxKeys.withdrawFrom(id)) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("sandboxes_not_removed"));
+        }
         // The databases a move to another server left with it go first: a delete for good removes them with it.
         List<String> databases;
         try {

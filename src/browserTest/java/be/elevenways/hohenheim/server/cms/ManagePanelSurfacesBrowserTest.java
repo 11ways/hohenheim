@@ -267,11 +267,18 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
     /**
      * The settings other waves added to the template forms' kinds, by variant: guest options, pools, imports, the
      * start order (start_order, start_wait_seconds), a container's swap limit and declared capabilities, a machine's
-     * TPM and its guest drivers, a system container's published ports, and who may reach a machine (only_listed,
-     * listed_ports). The VPN's way in is a new kind with no stored sibling, so its controls are stored facts.
+     * TPM and its guest drivers, a system container's published ports, who may reach a machine (only_listed,
+     * listed_ports), an app's task sandboxes with the operator's allowance, and the file secret digests a release
+     * was staged with. The VPN's way in is a new kind with no stored sibling, so its controls are stored facts.
      */
     private static final Map<String, List<String>> KIND_SETTINGS = Map.of(
-        "hohenheim:application", List.of("start_order at=31" + NUMBER, "start_wait_seconds at=32" + DURATION),
+        "hohenheim:application", List.of("start_order at=31" + NUMBER, "start_wait_seconds at=32" + DURATION,
+            "sandboxes at=33" + NUMBER, "sandbox_memory_mb at=34" + NUMBER,
+            "sandbox_images at=35 kind=zenitforms:control/string input=text required=false readonly=false options="
+                + " binding=",
+            "sandboxes_allowed at=36" + NUMBER, "sandbox_memory_allowed_mb at=37" + NUMBER),
+        "hohenheim:release", List.of("file_secret_digests at=4 kind=zenitforms:form/key-value input=secret"
+            + " required=false readonly=false options= binding="),
         "hohenheim:docker_container", List.of("swap_limit_mb at=18" + NUMBER, "start_order at=19" + NUMBER,
             "start_wait_seconds at=20" + DURATION, "capabilities at=21 kind=zenitforms:form/array input=text"
                 + " required=false readonly=false options=" + String.join(",", ContainerHardening.DECLARABLE.keySet())

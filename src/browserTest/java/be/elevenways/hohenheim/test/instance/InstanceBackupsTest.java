@@ -41,6 +41,7 @@ import be.elevenways.hohenheim.instance.GuestMacAddress;
 import be.elevenways.hohenheim.instance.VariableKind;
 import be.elevenways.hohenheim.server.instance.InstanceCopies;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
+import be.elevenways.hohenheim.server.instance.SystemVariables;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.LandingSupport;
@@ -1046,7 +1047,8 @@ class InstanceBackupsTest {
      * A plain backup carries the instance's declared host-directory volumes with their contents, and a restore
      * declares them on the new record and lands them on the target host's volume storage, counted in the capacity
      * check before anything is created. An instance whose data is its host volumes alone is backed up and snapshotted
-     * LIVE (each volume read from a snapshot taken for the read), and both restore in place as a replace.
+     * LIVE (each volume read from a snapshot taken for the read), and both restore in place as a replace. A variable the
+     * instance authored under a name Hohenheim hands out, from before it handed it out, rides its backup and its copy.
      */
     @Test
     void aPlainBackupCarriesHostVolumesAndARestoreLandsThemOnTheTargetHost() throws Exception {
@@ -1074,6 +1076,13 @@ class InstanceBackupsTest {
                     } catch (IOException e) {
                         throw new UncheckedIOException(e);
                     }
+                    // Its own variable under Hohenheim's address's name, stored before any rule judged the name.
+                    new InstanceVariables().setValue(instanceId, null, "LEGACY_URL", VariableKind.PLAIN.token(),
+                        "https://legacy-machine.example");
+                    Models.get(InstanceVariableModel.class).find()
+                        .where(InstanceVariableModel.INSTANCE_ID.eq(instanceId))
+                        .where(InstanceVariableModel.KEY.eq("LEGACY_URL"))
+                        .assign(InstanceVariableModel.KEY, SystemVariables.URL).updateAll();
 
                     // 1. The backup names the host volume it carries.
                     int backupId = backups.backupNow(instanceId, targetId, target);
@@ -1115,6 +1124,8 @@ class InstanceBackupsTest {
                         .hasContent("kept in home");
                     assertThat(sourceHome.resolve("notes.txt"))
                         .as("step 3: the source keeps its own copy").hasContent("kept in home");
+                    assertThat(legacyUrlOf(newId)).as("step 3: the restore carries the variable the app authored")
+                        .isEqualTo("https://legacy-machine.example");
 
                     // 3b. A copy of the running instance beside it carries the same fact on its own folder.
                     int copiedId = new InstanceCopies().copy(instanceId, "hv-copied").instanceId();
@@ -1124,6 +1135,8 @@ class InstanceBackupsTest {
                                 String.valueOf((Object) folder.get(InstanceVolumeModel.NAME)),
                                 Boolean.TRUE.equals(folder.get(InstanceVolumeModel.MANAGED))))
                             .containsExactly("home", true));
+                    assertThat(legacyUrlOf(copiedId)).as("step 3b: so does the copy")
+                        .isEqualTo("https://legacy-machine.example");
 
                     // 4. An instance whose data is its host volumes alone, saying nothing of how it is held still, is
                     //    stopped for its folders' snapshot instant alone: the snapshot is taken while it stands
@@ -2544,6 +2557,14 @@ class InstanceBackupsTest {
             keys.append(violation.message().key()).append(' ');
         }
         return keys.toString();
+    }
+
+    /** @return the plain value an app holds under Hohenheim's address's name as its own, null when it holds none */
+    private static String legacyUrlOf(int instanceId) {
+        Row row = Models.get(InstanceVariableModel.class).find()
+            .where(InstanceVariableModel.INSTANCE_ID.eq(instanceId))
+            .where(InstanceVariableModel.KEY.eq(SystemVariables.URL)).first();
+        return row == null || SystemVariables.isMarked(row) ? null : row.get(InstanceVariableModel.PLAIN_VALUE);
     }
 
     private static int instanceRecord(String name, int serverId) {

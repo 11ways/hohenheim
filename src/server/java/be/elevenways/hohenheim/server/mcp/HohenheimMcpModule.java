@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.server.HohenheimHostWiring;
 import be.elevenways.hohenheim.server.cms.*;
 import be.elevenways.hohenheim.server.devtunnel.DevNamespaceOperations;
 import be.elevenways.hohenheim.server.devtunnel.DevNamespaces;
+import be.elevenways.hohenheim.server.instance.SystemVariables;
 import be.elevenways.hohenheim.site.SiteOperations;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.ai.server.mcp.host.McpDescribeTool;
@@ -104,7 +105,8 @@ public final class HohenheimMcpModule implements ZenitModule {
         RecordScheduleModel.MODEL_ID, RecordScheduleRunModel.MODEL_ID, SiteAuthProviderModel.MODEL_ID,
         SystemTaskHistoryModel.MODEL_ID, DeliveryModel.MODEL_ID, NotificationInboxModel.MODEL_ID,
         ShareLinkModel.MODEL_ID, WatchedThingModel.MODEL_ID, SiteOutageModel.MODEL_ID, NetworkModel.MODEL_ID,
-        NetworkMemberModel.MODEL_ID, SharedFolderModel.MODEL_ID, SharedFolderUseModel.MODEL_ID);
+        NetworkMemberModel.MODEL_ID, SharedFolderModel.MODEL_ID, SharedFolderUseModel.MODEL_ID,
+        SandboxModel.MODEL_ID);
 
     @Override
     public @NonNull Set<String> initializesAfter() {
@@ -326,12 +328,19 @@ public final class HohenheimMcpModule implements ZenitModule {
         made.put(SiteOutageModel.MODEL_ID, RecordSource.of(SiteOutageModel.REF).assistantNoun("outage")
             .project(SiteOutageModel.DOWN_SINCE, SiteOutageModel.ENDED_AT)
             .baseCriteria(SiteOutageModel.ENDED_AT::isNotNull).orderedDescendingBy(SiteOutageModel.DOWN_SINCE));
+        // An app's task sandboxes, which delete SB4 destroys; list kind=sandbox of=AP12 pages one app's.
+        made.put(SandboxModel.MODEL_ID, RecordSource.of(SandboxModel.REF).project(SandboxModel.IMAGE,
+            SandboxModel.STATE, SandboxModel.MEMORY_MB, SandboxModel.WORK_MB, SandboxModel.LAST_USED_AT,
+            SandboxModel.INSTANCE_ID, SandboxModel.SERVER_ID).search(SandboxModel.IMAGE));
         made.forEach((model, builder) -> builder.permission(HohenheimSources.ADMIN_ACCESS));
         // The /manage Provisioning tab's own scope: an app's own variables, for whoever may view the app. A secret's
-        // value is never projected (a source refuses it); its kind says it is one.
+        // value is never projected (a source refuses it); its kind says it is one. A row Hohenheim wrote itself shows
+        // by its name and that fact alone (SystemVariables.PLAIN_VALUE_READ).
         made.put(InstanceVariableModel.MODEL_ID, RecordSource.of(InstanceVariableModel.REF).project(
             InstanceVariableModel.KEY, InstanceVariableModel.KIND, InstanceVariableModel.PLAIN_VALUE,
-            InstanceVariableModel.INSTANCE_ID)
+            InstanceVariableModel.SYSTEM_OWNED, InstanceVariableModel.INSTANCE_ID)
+            .fieldAccess(field -> InstanceVariableModel.PLAIN_VALUE.getName().equals(field)
+                ? SystemVariables.PLAIN_VALUE_READ : null)
             .search(InstanceVariableModel.KEY).scopedBy(TenantScopes.INSTANCE_VARIABLES));
         // The runs of an app's schedules, for whoever may view the app; its schedules are ManagePanel's own source.
         made.put(RecordScheduleRunModel.MODEL_ID, RecordSource.of(RecordScheduleRunModel.REF).project(

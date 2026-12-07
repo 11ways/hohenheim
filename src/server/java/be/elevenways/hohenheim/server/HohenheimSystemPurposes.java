@@ -76,6 +76,8 @@ public final class HohenheimSystemPurposes {
     public static final @NonNull SystemPurpose CERTIFICATE_HAND_OVER = declare("certificate_hand_over");
     /** A network's way in to the VPN kept as its tick and the VPN connection say (VpnWayIns). */
     public static final @NonNull SystemPurpose VPN_WAY_IN = declare("vpn_way_in");
+    /** An app's task sandboxes: made, run in and destroyed for the app whose key asked, swept when idle or orphaned. */
+    public static final @NonNull SystemPurpose SANDBOXES = declare("sandboxes");
 
     private HohenheimSystemPurposes() {
     }

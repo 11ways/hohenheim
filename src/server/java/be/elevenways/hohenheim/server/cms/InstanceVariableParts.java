@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.instance.VariableKind;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
+import be.elevenways.hohenheim.server.instance.SystemVariables;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.cms.common.resource.ChildList;
 import be.elevenways.zenit.cms.common.resource.HeldRecords;
@@ -114,6 +115,7 @@ public final class InstanceVariableParts {
             .column(ColumnSpec.fromField(InstanceVariableModel.KEY).sortable().build())
             .column(ColumnSpec.fromField(InstanceVariableModel.KIND).sortable(false).build())
             .column(valueColumn())
+            .column(ColumnSpec.fromField(InstanceVariableModel.SYSTEM_OWNED).sortable(false).build())
             .defaultSort(SortSpec.asc(InstanceVariableModel.KEY.getName()))
             .build();
     }
@@ -128,9 +130,9 @@ public final class InstanceVariableParts {
             .sortable(false).build();
     }
 
-    /** @return the stored value of a plain variable; null for a secret or a kind nobody recognizes */
+    /** @return the stored value of a plain variable; null for a secret, a kind nobody recognizes or Hohenheim's own */
     static @Nullable String plainValue(@NonNull Row row) {
-        if (VariableKind.of(row.get(InstanceVariableModel.KIND)).isSecret()) {
+        if (VariableKind.of(row.get(InstanceVariableModel.KIND)).isSecret() || SystemVariables.isMarked(row)) {
             return null;
         }
         Object value = row.get(InstanceVariableModel.PLAIN_VALUE);

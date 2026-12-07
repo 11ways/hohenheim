@@ -423,8 +423,16 @@ public final class InstanceCapacity {
         return budget == null ? Long.MAX_VALUE : bookableMbOn(serverId, budget) + pendingReleaseOn(serverId);
     }
 
+    /** @return whether every violation of a refused write is the host ledger's own capacity refusal */
+    public static boolean isCapacityRefusal(@NonNull Violations refused) {
+        return !refused.isEmpty() && refused.all().stream()
+            .allMatch(violation -> CAPACITY_REACHED.equals(violation.message().key()));
+    }
+
+    private static final String CAPACITY_REACHED = "host_capacity_reached";
+
     private static @NonNull Microcopy capacityReached(int serverId, long neededMb, long freeMb) {
-        return HohenheimMicrocopy.VIOLATIONS.of("host_capacity_reached")
+        return HohenheimMicrocopy.VIOLATIONS.of(CAPACITY_REACHED)
             .withArg("name", HostModel.labelOf(serverId))
             .withArg("needed", ByteUnit.MEGABYTE.bytes(neededMb))
             .withArg("free", ByteUnit.MEGABYTE.bytes(Math.max(0, freeMb)))

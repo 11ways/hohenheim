@@ -495,11 +495,12 @@ table migration:be.elevenways.hohenheim@2026_12_04_000004
   op data:pin the MongoDB databases and engines that ran the default to mongo:7@1
   op drop_index:site_outages:site_outages_site_id_unique
 table migration:be.elevenways.hohenheim@2026_12_07_000001
-  checksum 13deb2e4a2c27db1b13a16f963556f2575b83931c5e66d1d65b8506e615809d0
+  checksum f89174ff7bcee65a2d790cce3e49221db3a3a0dbac21749309f86aabf889480a
   class be.elevenways.hohenheim.migration.M024_RemoteFoldersAndRoutedLans
   name remote_folders_and_routed_lans
   op add_column:instance_template_volumes:managed|boolean|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:instance_variables:delivery|string|null=true|uniq=false|pk=false|auto=false|def=none|len=16|prec=null,null
+  op add_column:instance_variables:system_owned|boolean|null=false|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null
   op add_column:instance_volumes:managed|boolean|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:instances:old_volumes|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:managed_databases:left_networks|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
@@ -555,6 +556,10 @@ table migration:be.elevenways.hohenheim@2026_12_07_000001
   op add_column:vpn_connections:lan_trouble_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:vpn_connections:lan_trouble_detail|string|null=true|uniq=false|pk=false|auto=false|def=none|len=500|prec=null,null
   op add_column:vpn_connections:lan_trouble|string|null=true|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null
+  op add_index:sandbox_accesses:sandbox_accesses_instance_id_unique(instance_id):unique
+  op add_index:sandboxes:sandboxes_instance_id_index(instance_id)
   op add_index:shared_group_releases:shared_group_releases_path(server_id,host_path):unique
   op change_column:shared_folders:group_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op create_table:sandbox_accesses[id|uuid|null=false|uniq=true|pk=true|auto=false|def=none|len=null|prec=null,null,instance_id|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=instances.id:RESTRICT:null,created_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,updated_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null]
+  op create_table:sandboxes[id|integer|null=false|uniq=true|pk=true|auto=true|def=none|len=null|prec=null,null,instance_id|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=instances.id:RESTRICT:null,server_id|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=servers.id:RESTRICT:null,runtime|string|null=false|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null,image|string|null=false|uniq=false|pk=false|auto=false|def=none|len=512|prec=null,null,memory_mb|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,cpu_percent|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,pids|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,work_mb|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,capacity_mb|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,state|string|null=false|uniq=false|pk=false|auto=false|def=none|len=16|prec=null,null,memory_kills|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,last_used_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,created_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,updated_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null]
   op create_table:shared_group_releases[id|integer|null=false|uniq=true|pk=true|auto=true|def=none|len=null|prec=null,null,server_id|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=servers.id:CASCADE:null,host_path|string|null=false|uniq=false|pk=false|auto=false|def=none|len=512|prec=null,null,group_id|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,created_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,updated_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null]

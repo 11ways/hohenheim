@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.GameDomainModel;
 import be.elevenways.hohenheim.model.GameProxyBackendModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
+import be.elevenways.hohenheim.model.SandboxModel;
 import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.model.ReconcileFindingModel;
 import be.elevenways.hohenheim.model.ReleasedRouteClaimModel;
@@ -75,6 +76,8 @@ public final class RoleGatedKindReads {
         operatorsRead(StackServiceModel.REF);
         // A thing watched elsewhere has no panel entry yet: operators read it, as its tools are theirs.
         operatorsRead(WatchedThingModel.REF);
+        // An app's task sandbox has no panel entry: operators read it and destroy it through their tools.
+        operatorsRead(SandboxModel.REF);
         // A zone is read where its records are: a tenant reaches the zones holding his names (TenantScopes.DNS_ZONES).
         scopeReads(DnsZoneModel.REF, TenantScopes.DNS_ZONES);
         scopeReads(BuildHookModel.REF, TenantScopes.BUILD_HOOKS);

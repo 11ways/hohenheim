@@ -41,8 +41,10 @@ import be.elevenways.hohenheim.server.instance.InstanceDeclarations;
 import be.elevenways.hohenheim.server.instance.InstanceImagePin;
 import be.elevenways.hohenheim.server.instance.InstanceImagePolicy;
 import be.elevenways.hohenheim.server.instance.OwnedFileParts;
+import be.elevenways.hohenheim.server.instance.SystemVariables;
 import be.elevenways.hohenheim.server.project.ProjectGuards;
 import be.elevenways.hohenheim.server.quota.ChargedModel;
+import be.elevenways.hohenheim.server.sandbox.SandboxKeys;
 import be.elevenways.zenit.common.ZenitModule;
 
 /**
@@ -234,6 +236,15 @@ public final class HohenheimWriteHooks implements ZenitModule {
         // trash (its engine row follows it, DatabaseInstances), every other removal is a
         // hard delete released by the remove pairing.
         ChargedModel.DATABASES.install();
+        // An app's task sandbox holds its memory on its server like any reservation; its destroy is a hard delete the
+        // remove pairing releases.
+        ChargedModel.SANDBOXES.install();
+        // An app's write that grants, changes or withdraws its sandbox allowance, or trashes it, hands it its key and
+        // Hohenheim's address or takes them with its sandboxes, once that write committed.
+        SandboxKeys.install();
+        // A variable name Hohenheim sets itself (HOHENHEIM_*) is refused on every variable row and app environment a
+        // person, a template or a landing writes.
+        SystemVariables.install();
         // Detaching a database from an INSTANCE revokes the workload's reachability at
         // the daemon in the same breath as the row delete; the instance tier has no
         // release switch to defer the sweep to, so deferring it would fail open.

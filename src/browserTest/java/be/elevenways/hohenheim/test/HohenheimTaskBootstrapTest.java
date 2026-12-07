@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.server.HohenheimSettingsBoot;
 import be.elevenways.hohenheim.server.task.BackupControlPlane;
 import be.elevenways.hohenheim.server.task.BackupDatabases;
 import be.elevenways.hohenheim.server.task.ReconcileEngineIsolation;
+import be.elevenways.hohenheim.server.task.SweepSandboxes;
 import be.elevenways.hohenheim.server.task.CheckDiskPools;
 import be.elevenways.hohenheim.server.task.CheckForeignKeys;
 import be.elevenways.hohenheim.server.task.CleanOldInstanceLogs;
@@ -135,7 +136,8 @@ class HohenheimTaskBootstrapTest {
         VerifyIncusIsolation.class,
         VerifyWorkloadIsolation.class,
         WatchSiteOutages.class,
-        WatchRemoteFolders.class);
+        WatchRemoteFolders.class,
+        SweepSandboxes.class);
 
     private static TaskService service;
 

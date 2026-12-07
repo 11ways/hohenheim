@@ -64,6 +64,11 @@ import java.util.List;
  * A card set up by hand inside its guest (lane hh-w2, 2026-12-07): network_members.card_by_hand, whether a virtual
  * machine's card is its operator's to set up inside it (its agent did not answer, or it runs no Linux), false on every
  * stored row; down() drops it.
+ * Task sandboxes of an app (lane hh-sb1, wave SB1, 2026-12-07): sandboxes, an app's short-lived confined containers,
+ * and sandbox_accesses, the record an app's sandbox key belongs to (one per app), both new tables; down() drops both.
+ * Both RESTRICT the delete of the app or server they name: the product destroys a sandbox's container before its row.
+ * And instance_variables.system_owned, whether Hohenheim itself wrote the row (an app's sandbox key and address),
+ * false on every stored row: what an app holds already stays its own; down() drops it first.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -181,10 +186,43 @@ public final class M024_RemoteFoldersAndRoutedLans extends HohenheimMigration {
         // A card set up by hand inside its guest (lane hh-w2, 2026-12-07).
         builder.alterTable("network_members", table -> table.addColumn("card_by_hand", ColumnType.BOOLEAN,
             column -> column.nullable(false).defaultValue(false)));
+        // Task sandboxes of an app (lane hh-sb1, wave SB1, 2026-12-07).
+        builder.createTable("sandboxes", table -> {
+            table.id();
+            table.addColumn("instance_id", ColumnType.INTEGER,
+                column -> column.nullable(false).references("instances", "id").onDelete(ForeignKeyAction.RESTRICT));
+            table.addColumn("server_id", ColumnType.INTEGER,
+                column -> column.nullable(false).references("servers", "id").onDelete(ForeignKeyAction.RESTRICT));
+            table.addColumn("runtime", ColumnType.STRING, column -> column.nullable(false).maxLength(32));
+            table.addColumn("image", ColumnType.STRING, column -> column.nullable(false).maxLength(512));
+            table.addColumn("memory_mb", ColumnType.INTEGER, column -> column.nullable(false));
+            table.addColumn("cpu_percent", ColumnType.INTEGER, column -> column.nullable(false));
+            table.addColumn("pids", ColumnType.INTEGER, column -> column.nullable(false));
+            table.addColumn("work_mb", ColumnType.INTEGER, column -> column.nullable(false));
+            table.addColumn("capacity_mb", ColumnType.INTEGER, column -> column.nullable(true));
+            table.addColumn("state", ColumnType.STRING, column -> column.nullable(false).maxLength(16));
+            table.addColumn("memory_kills", ColumnType.INTEGER, column -> column.nullable(true));
+            table.addColumn("last_used_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.timestamps();
+            table.addIndex("sandboxes_instance_id_index", List.of("instance_id"));
+        });
+        builder.createTable("sandbox_accesses", table -> {
+            table.addColumn("id", ColumnType.UUID, column -> column.primaryKey());
+            table.addColumn("instance_id", ColumnType.INTEGER,
+                column -> column.nullable(false).references("instances", "id").onDelete(ForeignKeyAction.RESTRICT));
+            table.timestamps();
+            table.unique("sandbox_accesses_instance_id_unique", List.of("instance_id"));
+        });
+        builder.alterTable("instance_variables", table -> table.addColumn("system_owned", ColumnType.BOOLEAN,
+            column -> column.nullable(false).defaultValue(false)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // Task sandboxes of an app (lane hh-sb1, wave SB1, 2026-12-07).
+        builder.alterTable("instance_variables", table -> table.dropColumn("system_owned"));
+        builder.dropTable("sandbox_accesses");
+        builder.dropTable("sandboxes");
         // A card set up by hand inside its guest (lane hh-w2, 2026-12-07).
         builder.alterTable("network_members", table -> table.dropColumn("card_by_hand"));
         // What a server's Kerberos set did with rpcbind (lane hh-w3, wave W3b, 2026-12-07).

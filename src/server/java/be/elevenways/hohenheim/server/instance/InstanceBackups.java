@@ -1273,6 +1273,10 @@ public final class InstanceBackups {
         }
         Map<String, Object> settings = InstanceKindFields.typedNumbers(InstanceModel.SETTINGS, manifest.kind(),
             manifest.restoredSettings(InstanceModel.SETTINGS.resolveSchemaForSiblingValue(manifest.kind())));
+        if (moved == null) {
+            // A restore or a copy is a new app: the operator's sandbox allowance was the word on the one it came from.
+            settings = ApplicationKind.withoutOperatorSettings(settings);
+        }
         int serverId = serverSpelling != null
             ? HostModel.canonicalHostId(serverSpelling)
             : InstancePlacement.chooseForBucket(InstanceQuota.creationBucket(),
@@ -1345,7 +1349,8 @@ public final class InstanceBackups {
                 app -> HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_holder_app")
                     .withArg("name", String.valueOf((Object) app.get(InstanceModel.NAME))));
             instances.getResolvedDatasource().withTransaction(transaction -> {
-                instances.save(record);
+                // Its settings environment is the app's own as it held it (SystemVariables).
+                SystemVariables.judged(() -> instances.save(record));
                 taken[0] = MoveWork.adoptCode(apps, record.get(InstanceModel.ID), moved.code(),
                     app -> app.get(InstanceModel.ID).equals(moved.leftover()), moved.here());
             });
@@ -1501,7 +1506,9 @@ public final class InstanceBackups {
      */
     static void saveLanding(@NonNull Row record) {
         record.set(InstanceModel.LANDING, true);
-        Models.get(InstanceModel.class).save(record);
+        // A restore or copy lands the settings environment its source held as its own, a name Hohenheim hands out
+        // included (SystemVariables): it is no new authored write.
+        SystemVariables.judged(() -> Models.get(InstanceModel.class).save(record));
     }
 
     /** Ends {@link #saveLanding}'s mark and a copy's journal: a restart finds an app from here on, never a half one. */
@@ -1990,9 +1997,9 @@ public final class InstanceBackups {
             overrides.put("artifact_path", artifact.toAbsolutePath().toString());
             overrides.put("commit_sha", servingSettings.get("commit_sha"));
         }
-        String desired = ReleaseEngine.sourceFingerprint(applicationId,
+        ReleaseEngine.SourceIdentity desired = ReleaseEngine.sourceIdentity(applicationId,
             ApplicationReleases.resolvedSettings(owner, overrides));
-        if (artifact == null || !desired.equals(servingSettings.get("source_fingerprint"))) {
+        if (artifact == null || !desired.madeFrom(serving.row())) {
             throw HohenheimViolations.instanceRefusal("instance_backup_failed", owner, new IOException(
                 "Application configuration does not match its serving release. Settle"
                     + " unapplied settings, secrets or runtime defaults before taking a backup;"
@@ -2198,7 +2205,10 @@ public final class InstanceBackups {
         List<VariableEntry> variables = new ArrayList<>();
         for (Row variable : Models.get(InstanceVariableModel.class).findByInstanceId(instanceId)) {
             String key = variable.get(InstanceVariableModel.KEY);
-            if (key == null || key.isBlank()) {
+            // A row Hohenheim wrote (an app's sandbox key and address) belongs to this app on this server alone: a copy
+            // or a restore that carried it would hand the app's bearer key to another app. A row the app authored is
+            // carried whatever its name.
+            if (key == null || key.isBlank() || SystemVariables.isMarked(variable)) {
                 continue;
             }
             // Fail closed: a kind nobody recognizes is carried as a SECRET, never as plain.

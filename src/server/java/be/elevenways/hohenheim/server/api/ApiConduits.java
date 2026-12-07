@@ -85,6 +85,10 @@ public final class ApiConduits {
     /**
      * THE "is this caller an API key" fact: a header-carried key, never an ambient browser
      * session. Every csrfExempt automation endpoint rests on it.
+     *
+     * AIDEV-NOTE: an ACCOUNT key alone: a key a principal standing alone owns (an app's sandbox key, a
+     * KeyedPrincipal of kind APPLICATION) is no ApiKeyPrincipal, so every route behind requireKey refuses it by its
+     * type, whatever its owner was granted; only the sandbox routes admit it (SandboxKeys.appOf).
      */
     public static boolean isApiKey(@NonNull Conduit conduit) {
         return conduit.getAttribute(ConduitAttributes.PRINCIPAL) instanceof ApiKeyPrincipal;
@@ -158,8 +162,12 @@ public final class ApiConduits {
                      DEVICE_REFUSED, SERVER_RESTART_REFUSED, SCREEN_REFUSED, DATABASE_RESTORE_MEMORY_SHORT ->
                     refusal(conduit, Violations.ofForm(refusal.shown()));
                 // No pre-existing wire: core's edge answers its own status and names the certificate it is about; a
-                // move between servers runs on its app's server and answers its refusal in its run.
-                case CERTIFICATE_NAMES_HELD, APP_MOVE_REFUSED -> throw refusal;
+                // move between servers runs on its app's server and answers its refusal in its run; the sandbox
+                // routes answer their own refusals (SandboxApi) and never come here.
+                case CERTIFICATE_NAMES_HELD, APP_MOVE_REFUSED, SANDBOXES_NOT_ALLOWED, SANDBOX_BUDGET_REACHED,
+                     SANDBOX_IMAGE_NOT_ALLOWED, SANDBOX_BUSY, SANDBOX_INPUT_REFUSED, SANDBOX_PATH_REFUSED,
+                     SANDBOX_FILE_MISSING, SANDBOX_FILE_TOO_LARGE, SANDBOX_GONE, SANDBOX_UNAVAILABLE,
+                     SANDBOX_IN_FLIGHT, SANDBOX_KEY_REFUSED -> throw refusal;
             };
         }
         if (reason instanceof ZenitRefusalReason zenit) {

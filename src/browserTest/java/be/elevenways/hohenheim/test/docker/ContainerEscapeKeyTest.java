@@ -466,6 +466,50 @@ class ContainerEscapeKeyTest {
             .as("step 7: STATE -- no folded attachment reached the daemon").isNull();
     }
 
+    /**
+     * The confined profile of a task sandbox, which runs what nobody vetted: its memory cap and its own process cap are
+     * required, never defaulted, and it is stamped no swap, no network and a read-only root over the caller's body.
+     */
+    @Test
+    void theConfinedProfileRequiresAMemoryCapAProcessCapAndNoSwap() throws Exception {
+        RecordingTransport transport = new RecordingTransport();
+        DockerClient docker = new DockerClient(transport);
+        ContainerHardening.Profile confined = ContainerHardening.confined(
+            new ContainerHardening.Confinement(1000, 16, "sandbox-7-work", "/work"));
+        long memory = 96L * 1024 * 1024;
+
+        // 1. The positive anchor: both caps given, the create reaches the daemon with the policy's own stamps.
+        Map<String, Object> capped = spec();
+        capped.put("HostConfig", new LinkedHashMap<>(Map.of("Memory", memory, "NanoCpus", 500_000_000L)));
+        docker.createContainer("confined-capped", capped, confined, 32);
+        assertThat(transport.lastCreateBody).as("step 1: a capped create reaches the daemon").isNotNull()
+            .contains("\"MemorySwap\":" + memory)
+            .contains("\"PidsLimit\":32")
+            .contains("\"NetworkMode\":\"none\"")
+            .contains("\"ReadonlyRootfs\":true")
+            .contains("\"User\":\"1000:1000\"");
+
+        // 2. Each cap left out, or a memory cap of nothing, is refused by name and never reaches the daemon.
+        record Missing(String step, Map<String, Object> hostConfig, Integer pids, String named) {}
+        for (Missing missing : List.of(
+                new Missing("no memory cap", Map.of("NanoCpus", 500_000_000L), 32, "HostConfig.Memory"),
+                new Missing("a memory cap of 0", Map.of("Memory", 0L), 32, "HostConfig.Memory"),
+                new Missing("no process cap", Map.of("Memory", memory), null, "process cap"),
+                new Missing("a process cap of 0", Map.of("Memory", memory), 0, "process cap"),
+                new Missing("a swap of its own", Map.of("Memory", memory, "MemorySwap", -1L), 32,
+                    "HostConfig.MemorySwap"))) {
+            Map<String, Object> body = spec();
+            body.put("HostConfig", new LinkedHashMap<>(missing.hostConfig()));
+            transport.lastCreateBody = null;
+            assertThatThrownBy(() -> docker.createContainer("confined-refused", body, confined, missing.pids()))
+                .as("step 2: " + missing.step() + " is refused")
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(missing.named());
+            assertThat(transport.lastCreateBody).as("step 2: STATE -- " + missing.step() + " never reached the daemon")
+                .isNull();
+        }
+    }
+
     /** Owner labels without a controller identity, which needs no datasource to PARSE. */
     private static Map<String, String> instanceLabels(int instanceId) {
         return Map.of(OwnerLabels.MODEL, InstanceModel.MODEL_ID.toString(),

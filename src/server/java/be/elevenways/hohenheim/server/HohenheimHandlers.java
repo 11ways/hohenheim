@@ -35,6 +35,7 @@ import be.elevenways.hohenheim.server.instance.TemplateVariables;
 import be.elevenways.hohenheim.server.preview.PreviewOperationHandlers;
 import be.elevenways.hohenheim.server.sitetype.SiteRequestHandler;
 import be.elevenways.hohenheim.server.source.GitProviderOperationHandlers;
+import be.elevenways.hohenheim.server.sandbox.SandboxApi;
 import be.elevenways.protoblast.common.util.BlastString;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -90,6 +91,7 @@ public final class HohenheimHandlers {
         SiteControlHandlers.initDevTunnel();
         DevNamespaceOperations.init();
         DevNamespaceApi.init();
+        SandboxApi.init();
         initApi();
         InstanceOperationHandlers.init();
         InstancePurges.init();

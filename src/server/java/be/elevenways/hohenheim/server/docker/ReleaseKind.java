@@ -90,6 +90,15 @@ public final class ReleaseKind implements InstanceKindHandler {
     public static final StringField SOURCE_FINGERPRINT = SETTINGS_SCHEMA.addField(
         StringField.builder().name("source_fingerprint").filterable(false).build());
 
+    /**
+     * The application's file secrets this release was staged with, by name, each a keyed digest of its value.
+     *
+     * AIDEV-NOTE: secret, so the stored spec snapshot keeps only a keyed fingerprint of each digest and a diff names a
+     * changed file without any value or digest (SpecSnapshots).
+     */
+    public static final StringMapField FILE_SECRET_DIGESTS = SETTINGS_SCHEMA.addField(
+        StringMapField.builder(ApplicationReleases.FILE_SECRET_DIGESTS).secret().build());
+
     /** Path the release health gate probes on the published port (default "/"). */
     public static final StringField HEALTH_PATH = SETTINGS_SCHEMA.addField(
         StringField.builder().name("health_path").filterable(false).build());
@@ -141,16 +150,17 @@ public final class ReleaseKind implements InstanceKindHandler {
 
     public static final DoubleField CPU_LIMIT = SETTINGS_SCHEMA.addField(InstanceKindFields.cpuLimit());
 
-    // A release is GENERATED per deploy: what a reader wants is what it runs, and the four
-    // provenance handles the release engine stamped are evidence, not input. They stay in
-    // the form (folding is a display state, never a payload filter) under a header that
-    // says who owns them.
+    // A release is GENERATED per deploy: what a reader wants is what it runs, and the provenance
+    // handles the release engine stamped (the file secret digests among them) are evidence, not
+    // input. They stay in the form (folding is a display state, never a payload filter) under a
+    // header that says who owns them.
     static {
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.LIMITS,
             HohenheimFormSections.limitsNote(),
             List.of(MEMORY_RESERVED_MB.getName(), MEMORY_LIMIT_MB.getName(), CPU_LIMIT.getName())));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.MANAGED,
-            List.of(BUILT_IMAGE_ID.getName(), IMAGE_REF.getName(), SOURCE_FINGERPRINT.getName())));
+            List.of(BUILT_IMAGE_ID.getName(), IMAGE_REF.getName(), SOURCE_FINGERPRINT.getName(),
+                FILE_SECRET_DIGESTS.getName())));
     }
 
     @Override

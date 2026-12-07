@@ -326,7 +326,8 @@ public final class DockerReconciler {
         return findings;
     }
 
-    private static @Nullable String containerSummaryName(Map<?, ?> summary) {
+    /** @return the name of a container as the daemon's list shows it, without its leading slash; null when it has none */
+    public static @Nullable String containerSummaryName(@NonNull Map<?, ?> summary) {
         if (summary.get("Names") instanceof List<?> names && !names.isEmpty()) {
             String name = String.valueOf(names.get(0));
             return name.startsWith("/") ? name.substring(1) : name;
@@ -389,6 +390,10 @@ public final class DockerReconciler {
             if (NetworkModel.MODEL_ID.equals(model)) {
                 // The Docker network laid over a network of one's own lives while its network's row does.
                 return Models.get(NetworkModel.class).findById(key) != null;
+            }
+            if (SandboxModel.MODEL_ID.equals(model)) {
+                // A sandbox's container and its working folder live while its row does (Sandboxes sweeps the rest).
+                return Models.get(SandboxModel.class).findById(key) != null;
             }
             return false;   // a model we cannot resolve is an alarm, not an assumption
         }

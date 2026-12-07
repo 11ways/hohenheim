@@ -116,6 +116,16 @@ public class InstanceVariableModel extends Model {
         .help(HohenheimMicrocopy.HELP.of("variable_delivery"))
         .build());
 
+    /**
+     * Whether Hohenheim itself wrote the row (an app's sandbox key and address), the one fact every door reads to treat
+     * a variable as Hohenheim's own: no person edits or removes it, no capture carries it.
+     *
+     * AIDEV-NOTE: a fact on the row, never a name: a row an app authored before Hohenheim used a name is the app's own
+     * whatever its name (SystemVariables).
+     */
+    public static final BooleanField SYSTEM_OWNED = SCHEMA.addField(BooleanField.builder("system_owned")
+        .defaultValue(false).label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("variable_set_by_hohenheim")).build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 

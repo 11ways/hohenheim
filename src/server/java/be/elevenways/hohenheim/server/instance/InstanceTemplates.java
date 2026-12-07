@@ -438,6 +438,9 @@ public final class InstanceTemplates {
         int templateId = template.get(InstanceTemplateModel.ID);
         // The answers are coerced BEFORE placement: the server's memory question prices the workload on its host.
         Map<String, Object> coerced = variableValues.apply(templateId);
+        // A question under a name Hohenheim hands out makes no new app: its answer would be a new row of that name.
+        List<Row> declaredVariables = declaredVariables(templateId);
+        InstanceVariables.requireNewAnswers(declaredVariables);
         askedMemory(templateId, coerced);
         givenMemory(templateId, memory);
         placeMemory(placedSettings, memoryOf(memoryKey(templateId), coerced), memory);
@@ -490,7 +493,7 @@ public final class InstanceTemplates {
         // at create, and this is what makes the reservation honest afterwards. The shared
         // funnel reads that one derivation; operator creates plant nothing.
         HohenheimAccess.grantCreatorManage(InstanceModel.MODEL_ID, instanceId, ctx);
-        this.variables.writeForInstance(instanceId, declaredVariables(templateId), coerced);
+        this.variables.writeForInstance(instanceId, declaredVariables, coerced);
         completeOrDestroy(instanceId, () -> {
             // Its volumes first: which of the template's files a game package keeps reads where they are mounted.
             copyVolumes(instanceId, templateVolumes);

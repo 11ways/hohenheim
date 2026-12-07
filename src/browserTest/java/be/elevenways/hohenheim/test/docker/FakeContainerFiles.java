@@ -175,6 +175,18 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
         return this.nodes.containsKey(path);
     }
 
+    /** @return what kind of node is at the path, null for nothing */
+    public synchronized @Nullable Kind kindOf(@NonNull String path) {
+        Node node = this.nodes.get(path);
+        return node == null ? null : node.kind;
+    }
+
+    /** @return the bytes of the file at the path, null when absent or not a file */
+    public synchronized byte @Nullable [] bytesOf(@NonNull String path) {
+        Node node = this.nodes.get(path);
+        return node == null || node.kind != Kind.FILE ? null : node.content.clone();
+    }
+
     /** @return what the link at the path names, as it was written; null when no link is there */
     public synchronized @Nullable String linkOf(@NonNull String path) {
         Node node = this.nodes.get(path);

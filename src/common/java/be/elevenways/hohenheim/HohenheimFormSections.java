@@ -85,6 +85,9 @@ public final class HohenheimFormSections {
     /** How a watched web address is asked beyond its address: method, header, slow limit, and whether it is asked. */
     public static final String WATCH_MORE = "watch_more";
 
+    /** What task sandboxes an app asks for, and what an operator allowed it. */
+    public static final String SANDBOXES = "sandboxes";
+
     private HohenheimFormSections() {}
 
     /**

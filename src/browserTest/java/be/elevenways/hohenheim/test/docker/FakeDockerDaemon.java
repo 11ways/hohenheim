@@ -36,6 +36,7 @@ import be.elevenways.hohenheim.server.runtime.VolumeSnapshotSupport;
 import be.elevenways.hohenheim.server.runtime.WorkloadAttribution;
 import be.elevenways.hohenheim.server.runtime.WorkloadLiveness;
 import be.elevenways.hohenheim.server.runtime.SignalSupport;
+import be.elevenways.hohenheim.server.sandbox.Sandboxes;
 import be.elevenways.hohenheim.server.util.ArchiveTree;
 import be.elevenways.hohenheim.server.util.Json;
 import be.elevenways.hohenheim.server.util.StreamRead;
@@ -69,8 +70,11 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.LongConsumer;
+import java.util.function.Consumer;
 
 /**
  * The hermetic Docker daemon of the site tier: ONE in-memory container/volume/image store
@@ -153,6 +157,8 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
     private final Map<String, Map<String, String>> volumes = new LinkedHashMap<>();
     /** image reference -> the container paths it declares as volumes; see {@link #declaresVolumes}. */
     private final Map<String, List<String>> imageVolumes = new ConcurrentHashMap<>();
+    /** volume name -> the driver options its create sent. */
+    private final Map<String, Map<String, String>> volumeOptions = new ConcurrentHashMap<>();
     /** Every anonymous volume a container's create made, in order. */
     private final Set<String> anonymous = new LinkedHashSet<>();
     /** container handle -> the anonymous volumes its create made. */
@@ -188,6 +194,8 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
 
     /** Handles whose stop the daemon refuses; see {@link #refuseStopOf}. */
     private final Set<String> stopFails = new LinkedHashSet<>();
+    /** Handles whose removal the daemon refuses; see {@link #refuseRemovalOf}. */
+    private final Set<String> removalFails = ConcurrentHashMap.newKeySet();
     /** Per container, the port a dead predecessor of its handle still holds (killWorkloadHoldingItsPort). */
     private final Map<String, HttpServer> lingering = new ConcurrentHashMap<>();
     /** Per container, the daemon's refusal of its next start through the API: a host port it cannot bind. */
@@ -241,6 +249,12 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
 
     /** Numbers the exec ids. */
     private final AtomicInteger execIds = new AtomicInteger();
+
+    /** The commands whose exec never ends on its own; see {@link #hangCommand}. */
+    private final Set<List<String>> hangingCommands = ConcurrentHashMap.newKeySet();
+
+    /** Name prefixes of containers that run until stopped; see {@link #keepsRunningWhenNamed}. */
+    private final Set<String> keptRunning = ConcurrentHashMap.newKeySet();
 
     /** Consumed by the next exec start: the answer it gives instead of success. */
     private volatile @Nullable ExecAnswer nextExecAnswer;
@@ -515,6 +529,16 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         this.stopFails.remove(handle);
     }
 
+    /** Refuse every removal of this handle, as a daemon that cannot settle the container answers, until allowed. */
+    public void refuseRemovalOf(@NonNull String handle) {
+        this.removalFails.add(handle);
+    }
+
+    /** Let this handle be removed again. */
+    public void allowRemovalOf(@NonNull String handle) {
+        this.removalFails.remove(handle);
+    }
+
     /**
      * The workload's process EXITS with nobody watching: the container is down and its
      * published port is unbound, and no control-plane path was told.
@@ -609,6 +633,11 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
     /** Whether the daemon still holds a volume under this name. */
     public boolean hasVolume(@NonNull String name) {
         return this.volumes.containsKey(name);
+    }
+
+    /** @return the driver options a volume's create sent, empty when it sent none or there is no such volume */
+    public @NonNull Map<String, String> volumeOptionsOf(@NonNull String name) {
+        return this.volumeOptions.getOrDefault(name, Map.of());
     }
 
     /**
@@ -1027,6 +1056,19 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             }
         }
         return mine;
+    }
+
+    /** Every exec of exactly this command writes what it is answered and then never ends until its reader closes it. */
+    public void hangCommand(@NonNull List<String> command) {
+        this.hangingCommands.add(List.copyOf(command));
+    }
+
+    /**
+     * A container created through the Engine API under a name starting with {@code prefix} runs until it is stopped,
+     * as one whose first process never ends (a task sandbox's keeper), instead of a one-shot.
+     */
+    public void keepsRunningWhenNamed(@NonNull String prefix) {
+        this.keptRunning.add(prefix);
     }
 
     /** Release every real loopback listener this daemon opened. */
@@ -1755,11 +1797,100 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         if (!"POST".equals(parts[0]) || !target.startsWith("/exec/") || !target.endsWith("/start")) {
             throw new IOException("FakeDockerDaemon: unhandled stream " + parts[0] + " " + target);
         }
-        Exec load = this.createdExecs.get(target.substring("/exec/".length(), target.length() - "/start".length()));
+        String execId = target.substring("/exec/".length(), target.length() - "/start".length());
+        Exec load = this.createdExecs.get(execId);
         if (load != null && load.command().size() > 4 && "hohenheim-restore".equals(load.command().get(3))) {
-            return loadStream(load, Long.parseLong(load.command().get(4)), request, connectTimeoutMs);
+            return loadStream(load, Long.parseLong(load.command().get(4)), request, connectTimeoutMs, null);
+        }
+        if (load != null && load.command().size() == 7 && Sandboxes.PUT_NAME.equals(load.command().get(3))) {
+            return sandboxPut(load, request, connectTimeoutMs);
+        }
+        if (load != null && load.command().size() == 7 && Sandboxes.GET_NAME.equals(load.command().get(3))) {
+            this.nextExecAnswer = sandboxGet(load);
+            return buffered(roundTrip(request, connectTimeoutMs));
+        }
+        if (load != null && this.hangingCommands.contains(load.command())) {
+            return hangingStream(roundTrip(request, connectTimeoutMs));
         }
         return buffered(roundTrip(request, connectTimeoutMs));
+    }
+
+    /**
+     * A sandbox's put script run over the container's files as its shell runs it: a missing folder exits 3, a link or
+     * a folder where the file goes exits 4, either after taking the whole input; else the input lands as the file,
+     * owned by the sandbox's user.
+     */
+    private @NonNull DockerStreamConnection sandboxPut(@NonNull Exec put, byte @NonNull [] request,
+                                                       long connectTimeoutMs) {
+        FakeContainerFiles files = this.filesOf(put.handle());
+        String target = put.command().get(5) + "/" + put.command().get(6);
+        int exit = files.kindOf(put.command().get(5)) != FakeContainerFiles.Kind.DIRECTORY ? 3
+            : files.kindOf(target) == null || files.kindOf(target) == FakeContainerFiles.Kind.FILE ? 0 : 4;
+        this.nextExecAnswer = new ExecAnswer(exit, "", "");
+        return loadStream(put, Long.parseLong(put.command().get(4)), request, connectTimeoutMs, exit != 0 ? null
+            : bytes -> files.file(target, bytes).owned(target, Sandboxes.UID + ":" + Sandboxes.UID, 0644));
+    }
+
+    /**
+     * A sandbox's get script run over the container's files: nothing there exits 3, anything but a regular file 4;
+     * else its bytes are the output, which its reader counts against the limit.
+     */
+    private @NonNull ExecAnswer sandboxGet(@NonNull Exec get) {
+        FakeContainerFiles files = this.filesOf(get.handle());
+        String target = get.command().get(5) + "/" + get.command().get(6);
+        FakeContainerFiles.Kind kind = files.kindOf(target);
+        byte[] bytes = files.bytesOf(target);
+        return kind == null ? new ExecAnswer(3, "", "")
+            : bytes == null ? new ExecAnswer(4, "", "")
+            : new ExecAnswer(0, new String(bytes, StandardCharsets.UTF_8), "");
+    }
+
+    /**
+     * The stream of a command that never ends on its own ({@link #hangCommand}): its answer head and its output at
+     * once, then nothing until its reader closes it, as a real exec stream whose process still runs.
+     */
+    private static @NonNull DockerStreamConnection hangingStream(byte @NonNull [] response) {
+        CountDownLatch closed = new CountDownLatch(1);
+        ByteArrayInputStream answer = new ByteArrayInputStream(response);
+        return new DockerStreamConnection() {
+            @Override
+            public int read(byte @NonNull [] buffer, int offset, int length) throws IOException {
+                int read = answer.read(buffer, offset, length);
+                if (read > 0) {
+                    return read;
+                }
+                try {
+                    // Bounded, so a reader that never closes it fails the test instead of hanging the lane.
+                    if (!closed.await(60, TimeUnit.SECONDS)) {
+                        throw new IOException("FakeDockerDaemon: a hanging command's stream was never closed");
+                    }
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("FakeDockerDaemon: interrupted in a hanging command", interrupted);
+                }
+                return -1;
+            }
+
+            @Override
+            public void write(byte @NonNull [] data) throws IOException {
+                throw new IOException("FakeDockerDaemon: a hanging command takes no body");
+            }
+
+            @Override
+            public void close() {
+                closed.countDown();
+            }
+
+            @Override
+            public boolean isReleased() {
+                return closed.getCount() == 0;
+            }
+
+            @Override
+            public @NonNull String diagnostics() {
+                return "";
+            }
+        };
     }
 
     /** A streamed exchange whose whole answer is ready and which takes no body. */
@@ -1800,7 +1931,8 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
      * output once {@code size} bytes arrived, as the client exits only then.
      */
     private @NonNull DockerStreamConnection loadStream(@NonNull Exec load, long size, byte @NonNull [] request,
-                                                       long connectTimeoutMs) {
+                                                       long connectTimeoutMs,
+                                                       @Nullable Consumer<byte[]> landed) {
         ByteArrayOutputStream received = new ByteArrayOutputStream();
         return new DockerStreamConnection() {
             private volatile boolean closed;
@@ -1850,6 +1982,9 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
                 if (!this.recorded) {
                     this.recorded = true;
                     stdins.add(new Stdin(load.handle(), load.command(), received.toByteArray()));
+                    if (landed != null && received.size() >= size) {
+                        landed.accept(received.toByteArray());
+                    }
                 }
             }
 
@@ -1901,7 +2036,10 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             return json(200, listed);
         }
         if ("POST".equals(method) && "/images/create".equals(path)) {
-            String reference = param(query, "fromImage") + ":" + param(query, "tag");
+            String tagOrDigest = param(query, "tag");
+            // A pull by digest names its image as the daemon then knows it: repo@sha256:...
+            String reference = param(query, "fromImage") + (tagOrDigest != null && tagOrDigest.startsWith("sha256:")
+                ? "@" : ":") + tagOrDigest;
             String refused = this.refusedPulls.get(reference);
             if (refused != null) {
                 return json(404, Map.of("message", refused));
@@ -1911,14 +2049,19 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
                 "application/json");
         }
         if ("GET".equals(method) && path.startsWith("/images/") && path.endsWith("/json")) {
-            String reference = path.substring("/images/".length(),
-                path.length() - "/json".length());
+            String asked = path.substring("/images/".length(), path.length() - "/json".length());
+            // A compose-style pin (repo:tag@sha256:...) is the image of its digest, as the daemon reads it.
+            int at = asked.indexOf('@');
+            int colon = at < 0 ? -1 : asked.lastIndexOf(':', at);
+            String reference = colon > asked.lastIndexOf('/', at) ? asked.substring(0, colon) + asked.substring(at)
+                : asked;
             // An image a container of the daemon runs is on the daemon, however that container was made.
-            if (!this.images.contains(reference)
-                    && this.workloads.values().stream().noneMatch(workload -> reference.equals(workload.image))) {
+            if (!this.images.contains(reference) && !this.images.contains(asked)
+                    && this.workloads.values().stream().noneMatch(workload -> asked.equals(workload.image))) {
                 return json(404, Map.of("message", "no such image: " + reference));
             }
-            List<String> declared = this.imageVolumes.getOrDefault(reference, List.of());
+            List<String> declared = this.imageVolumes.getOrDefault(asked,
+                this.imageVolumes.getOrDefault(reference, List.of()));
             Map<String, Object> volumes = new LinkedHashMap<>();
             declared.forEach(declaredPath -> volumes.put(declaredPath, Map.of()));
             return json(200, Map.of("Id", digestOf(reference), "RepoTags", List.of(reference),
@@ -1946,6 +2089,7 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             Map<String, Object> request = parse(body);
             String name = String.valueOf(request.get("Name"));
             this.volumes.put(name, stringLabels(request.get("Labels")));
+            this.volumeOptions.put(name, stringLabels(request.get("DriverOpts")));
             return json(200, Map.of("Name", name, "Mountpoint", "/fake/volumes/" + name));
         }
         if ("GET".equals(method) && "/volumes".equals(path)) {
@@ -1963,6 +2107,7 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         }
         if ("DELETE".equals(method) && path.startsWith("/volumes/")) {
             this.volumes.remove(path.substring("/volumes/".length()));
+            this.volumeOptions.remove(path.substring("/volumes/".length()));
             this.volumeFiles.remove(path.substring("/volumes/".length()));
             return json(204, Map.of());
         }
@@ -2019,6 +2164,7 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
                 env.put(eq < 0 ? entry : entry.substring(0, eq), eq < 0 ? "" : entry.substring(eq + 1));
             }
             created.env = Map.copyOf(env);
+            created.longRunning = this.keptRunning.stream().anyMatch(name::startsWith);
             this.workloads.put(name, created);
             List<String> covered = new ArrayList<>();
             if (request.get("HostConfig") instanceof Map<?, ?> host) {
@@ -2086,6 +2232,9 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         }
         if ("DELETE".equals(method) && path.startsWith("/containers/")) {
             String handle = path.substring("/containers/".length());
+            if (this.removalFails.contains(handle)) {
+                return json(500, Map.of("message", "REFUSED: the daemon will not remove " + handle));
+            }
             Workload workload = this.workloads.remove(handle);
             if (workload == null) {
                 return json(404, Map.of("message", "No such container: " + handle));

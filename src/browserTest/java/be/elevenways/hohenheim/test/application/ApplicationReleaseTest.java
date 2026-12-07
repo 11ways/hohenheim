@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.model.ArtifactSourceModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.OperationStatus;
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.instance.VariableDelivery;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
@@ -20,16 +21,23 @@ import be.elevenways.hohenheim.server.application.ApplicationDeploys;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
+import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.server.application.ApplicationUpstreams;
 import be.elevenways.hohenheim.server.application.InstanceUpstreamHandler;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.server.application.SpecSnapshots;
+import be.elevenways.hohenheim.server.application.SpecDiff;
 import be.elevenways.zenit.server.security.SecureTokens;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.ReleaseKind;
+import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.InstanceCapacity;
+import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
+import be.elevenways.hohenheim.server.sandbox.SandboxKeys;
+import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.KeptOldVolumes;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
@@ -52,6 +60,7 @@ import org.junit.jupiter.api.Test;
 
 import java.net.URI;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -525,6 +534,157 @@ class ApplicationReleaseTest {
             } finally {
                 Models.get(InstanceVolumeModel.class).find()
                     .where(InstanceVolumeModel.INSTANCE_ID.eq(applicationId)).delete();
+                ApplicationReleases.destroyFor(applicationId);
+            }
+        });
+    }
+
+    /**
+     * An application's file-delivered secret reaches every release of it as a file, never its environment: the
+     * application holds the secret, the release is what runs (InstanceService.stageSecretFiles). A file that changed
+     * since the release was made, its sandbox key a grant handed it among them, is a change not live until a deploy.
+     */
+    @Test
+    void everyReleaseIsHandedItsApplicationsFileSecretsAsFiles() {
+        Db.run(datasource, () -> {
+            int applicationId = FakeApps.application("keyholder", "v1");
+            String secret = "file-secret-" + UUID.randomUUID();
+            String savedImages = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Sandboxes.ALLOWED_IMAGES);
+            try {
+                // 1. An ordinary app's secret delivered as a file, set on the application.
+                new InstanceVariables().setSecret(applicationId, "SERVICE_TOKEN", secret, VariableDelivery.FILE);
+
+                // 2. Its release is made: the file is in the release's container, the value in no environment.
+                ApplicationReleases.converge(applicationId, Map.of());
+                int releaseId = Objects.requireNonNull(ApplicationReleases.ownedServing(applicationId),
+                    "step 2: its release").get(InstanceModel.ID);
+                String handle = FakeDockerDaemon.handleOf(releaseId);
+                assertThat(daemon.filesOf(handle).text(VariableDelivery.filePath("SERVICE_TOKEN")))
+                    .as("step 2: THE ASSERTION, the application's file secret is the release's file").isEqualTo(secret);
+                assertThat(daemon.envOf(handle)).as("step 2: and in no environment").doesNotContainValue(secret);
+                assertThat(ApplicationReleases.configPending(Models.get(InstanceModel.class).findById(applicationId)))
+                    .as("step 2: its changes are live").isFalse();
+
+                // 3. The file's value changes and nothing else: its health says its changes are not live, and its
+                //    next deploy makes a release holding the new file.
+                String rotated = "rotated-secret-" + UUID.randomUUID();
+                new InstanceVariables().setSecret(applicationId, "SERVICE_TOKEN", rotated, VariableDelivery.FILE);
+                assertThat(ApplicationReleases.configPending(Models.get(InstanceModel.class).findById(applicationId)))
+                    .as("step 3: THE ASSERTION, a changed file is a change not live").isTrue();
+                ApplicationReleases.converge(applicationId, Map.of());
+                String rotatedHandle = FakeDockerDaemon.handleOf(Objects.requireNonNull(
+                    ApplicationReleases.ownedServing(applicationId), "step 3: its release").get(InstanceModel.ID));
+                assertThat(daemon.filesOf(rotatedHandle).text(VariableDelivery.filePath("SERVICE_TOKEN")))
+                    .as("step 3: the new release holds the new file").isEqualTo(rotated);
+                assertThat(ApplicationReleases.configPending(Models.get(InstanceModel.class).findById(applicationId)))
+                    .as("step 3: its changes are live again").isFalse();
+
+                // 4. An operator allows it sandboxes: its key is its file at once, its health says its changes are
+                //    not live, and its next deploy hands the release the key.
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sandboxes.ALLOWED_IMAGES,
+                    "fake/sandbox:1@sha256:" + "9a8b".repeat(16));
+                Row granted = Models.get(InstanceModel.class).findById(applicationId);
+                Map<String, Object> settings = new LinkedHashMap<>(FakeApps.settingsFor("v1"));
+                settings.put(ApplicationKind.SANDBOXES.getName(), 1);
+                settings.put(ApplicationKind.SANDBOX_MEMORY_MB.getName(), 128);
+                settings.put(ApplicationKind.SANDBOXES_ALLOWED.getName(), 1);
+                settings.put(ApplicationKind.SANDBOX_MEMORY_ALLOWED_MB.getName(), 128);
+                granted.set(InstanceModel.SETTINGS, settings);
+                Models.get(InstanceModel.class).save(granted);
+                String key = ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.SANDBOXES,
+                    () -> new InstanceVariables().heldValue(applicationId, SandboxKeys.KEY_VARIABLE));
+                assertThat(key).as("step 4: its key at once").isNotBlank();
+                assertThat(ApplicationReleases.configPending(Models.get(InstanceModel.class).findById(applicationId)))
+                    .as("step 4: its changes are not live").isTrue();
+                ApplicationReleases.converge(applicationId, Map.of());
+                String grantedHandle = FakeDockerDaemon.handleOf(Objects.requireNonNull(
+                    ApplicationReleases.ownedServing(applicationId), "step 4: its release").get(InstanceModel.ID));
+                assertThat(daemon.filesOf(grantedHandle).text(VariableDelivery.filePath(SandboxKeys.KEY_VARIABLE)))
+                    .as("step 4: the deployed release holds the key as its file").isEqualTo(key);
+                assertThat(ApplicationReleases.configPending(Models.get(InstanceModel.class).findById(applicationId)))
+                    .as("step 4: and its changes are live").isFalse();
+            } finally {
+                ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.SANDBOXES,
+                    () -> SandboxKeys.withdrawFrom(applicationId));
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sandboxes.ALLOWED_IMAGES, savedImages);
+                ApplicationReleases.destroyFor(applicationId);
+            }
+        });
+    }
+
+    /**
+     * An app that already held a file secret under a release made before releases recorded file digests is judged as
+     * that release was made: deploying the digests changes nothing for it, and a file written since is a change. What
+     * a release records of a file is a keyed digest alone.
+     */
+    @Test
+    void aReleaseMadeBeforeFileDigestsIsJudgedAsItWasMade() {
+        Db.run(datasource, () -> {
+            int applicationId = FakeApps.application("heldfiles", "v1");
+            try {
+                // 1. Its release is made as origin made one: no file staged, no digests recorded.
+                ApplicationReleases.converge(applicationId, Map.of());
+                Row made = Objects.requireNonNull(ApplicationReleases.ownedServing(applicationId), "step 1: release");
+                int madeId = made.get(InstanceModel.ID);
+                assertThat(ApplicationReleases.storedSettings(made))
+                    .as("step 1: it records no digests").doesNotContainKey(ApplicationReleases.FILE_SECRET_DIGESTS);
+
+                // 2. The app holds a file secret it held when that release was made (written before it).
+                new InstanceVariables().setSecret(applicationId, "HELD_TOKEN", "held-secret-" + UUID.randomUUID(),
+                    VariableDelivery.FILE);
+                Instant before = made.get(InstanceModel.CREATED_AT).minus(Duration.ofHours(1));
+                Models.get(InstanceVariableModel.class).find()
+                    .where(InstanceVariableModel.INSTANCE_ID.eq(applicationId))
+                    .assign(InstanceVariableModel.CREATED_AT, before)
+                    .assign(InstanceVariableModel.UPDATED_AT, before)
+                    .updateAll();
+
+                // 3. THE ASSERTION: no change is pending, and a converge keeps the same release, nothing restarted.
+                assertThat(ApplicationReleases.configPending(Models.get(InstanceModel.class).findById(applicationId)))
+                    .as("step 3: THE ASSERTION, no change pending").isFalse();
+                assertThat(ApplicationReleases.converge(applicationId, Map.of()).instanceId())
+                    .as("step 3: the same release serves").isEqualTo(madeId);
+
+                // 4. Its file secret is rotated: the change is pending, and the next deploy makes a release that holds
+                //    the file and records its digest.
+                String rotated = "rotated-secret-" + UUID.randomUUID();
+                new InstanceVariables().setSecret(applicationId, "HELD_TOKEN", rotated, VariableDelivery.FILE);
+                assertThat(ApplicationReleases.configPending(Models.get(InstanceModel.class).findById(applicationId)))
+                    .as("step 4: THE ASSERTION, a rotated file is a change").isTrue();
+                int releasedId = ApplicationReleases.converge(applicationId, Map.of()).instanceId();
+                assertThat(releasedId).as("step 4: a new release").isNotEqualTo(madeId);
+                assertThat(daemon.filesOf(FakeDockerDaemon.handleOf(releasedId))
+                        .text(VariableDelivery.filePath("HELD_TOKEN")))
+                    .as("step 4: it holds the rotated file").isEqualTo(rotated);
+                assertThat(ApplicationReleases.storedSettings(Objects.requireNonNull(
+                        ApplicationReleases.ownedServing(applicationId), "step 4: release")))
+                    .as("step 4: and records its digest").containsKey(ApplicationReleases.FILE_SECRET_DIGESTS);
+                assertThat(ApplicationReleases.configPending(Models.get(InstanceModel.class).findById(applicationId)))
+                    .as("step 4: its changes are live").isFalse();
+
+                // 5. Rotated once more and deployed: the stored spec holds the keyed digest, and neither it, nor the
+                //    spec snapshots the two release operations keep, carries the value or a plain hash of it; the diff
+                //    between them names the file as changed and nothing more.
+                String snapshotBefore = latestOp(applicationId).get(ReleaseOperationModel.SPEC_SNAPSHOT);
+                String again = "again-secret-" + UUID.randomUUID();
+                new InstanceVariables().setSecret(applicationId, "HELD_TOKEN", again, VariableDelivery.FILE);
+                ApplicationReleases.converge(applicationId, Map.of());
+                Map<String, Object> stored = ApplicationReleases.storedSettings(Objects.requireNonNull(
+                    ApplicationReleases.ownedServing(applicationId), "step 5: release"));
+                assertThat(stored.get(ApplicationReleases.FILE_SECRET_DIGESTS)).as("step 5: the keyed digest")
+                    .isEqualTo(Map.of("HELD_TOKEN", SpecSnapshots.fingerprint(again)));
+                String snapshotAfter = latestOp(applicationId).get(ReleaseOperationModel.SPEC_SNAPSHOT);
+                for (String recorded : List.of(String.valueOf(stored), snapshotBefore, snapshotAfter)) {
+                    assertThat(recorded).as("step 5: THE ASSERTION, no value nor plain hash of a file")
+                        .doesNotContain(again).doesNotContain(rotated)
+                        .doesNotContain(SecureTokens.sha256Hex(again).substring(0, 12))
+                        .doesNotContain(SecureTokens.sha256Hex(rotated).substring(0, 12));
+                }
+                assertThat(SpecSnapshots.diff(snapshotBefore, snapshotAfter).maps())
+                    .as("step 5: the diff names the file as changed")
+                    .containsExactly(new SpecDiff.Entries(ApplicationReleases.FILE_SECRET_DIGESTS, List.of(),
+                        List.of(), List.of("HELD_TOKEN")));
+            } finally {
                 ApplicationReleases.destroyFor(applicationId);
             }
         });

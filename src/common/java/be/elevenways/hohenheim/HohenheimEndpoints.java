@@ -9,7 +9,10 @@ import be.elevenways.zenit.common.routing.PageEndpoint;
 import be.elevenways.zenit.common.routing.ParameterDefinition;
 import be.elevenways.zenit.common.routing.RateLimitPolicy;
 import be.elevenways.zenit.common.routing.ResponseCachePolicy;
+import be.elevenways.zenit.common.result.ErrorResponse;
 import be.elevenways.zenit.common.routing.WebSocketEndpoint;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Duration;
 
@@ -1763,6 +1766,66 @@ public class HohenheimEndpoints {
         .csrfExempt()
         .rateLimit(ROUTE_WRITE_LIMIT)
         .build();
+
+    // The task sandboxes of an app, called with the app's own sandbox key (docs/paas-api.md, "Task sandboxes"). Every
+    // route authenticates itself: the handler admits an app's sandbox key alone, and a key it cannot verify gets
+    // SANDBOX_KEY_REFUSED in this surface's own shape. A sandbox of another app is not found, never forbidden.
+
+    /** What every sandbox route answers a key it cannot verify (unknown, revoked, its app trashed). */
+    public static final ErrorResponse SANDBOX_KEY_REFUSED = ErrorResponse.of(
+        HohenheimRefusalReason.SANDBOX_KEY_REFUSED.status(), HohenheimRefusalReason.SANDBOX_KEY_REFUSED.code(),
+        HohenheimRefusalReason.SANDBOX_KEY_REFUSED.message());
+
+    public static final ParameterDefinition<Integer> SANDBOX_ID = ParameterDefinition.builder(Integer.class)
+        .name("sandboxId")
+        .stringResolver(Integer::parseInt)
+        .build();
+
+    /** One app's sandbox calls, counted per key: a command is a round trip, a file one more. */
+    private static final RateLimitPolicy SANDBOX_LIMIT = RateLimitPolicy.of(240, Duration.ofMinutes(1))
+        .keyBy(RateLimitPolicy.KeyBy.CREDENTIAL)
+        .named("hh_sandbox");
+
+    public static final Endpoint<Object> API_V1_SANDBOX_LIST = sandboxRoute("api_v1_sandbox_list", HttpMethod.GET,
+        false, null);
+    public static final Endpoint<Object> API_V1_SANDBOX_CREATE = sandboxRoute("api_v1_sandbox_create",
+        HttpMethod.POST, false, null);
+    public static final Endpoint<Object> API_V1_SANDBOX_READ = sandboxRoute("api_v1_sandbox_read", HttpMethod.GET,
+        true, null);
+    public static final Endpoint<Object> API_V1_SANDBOX_DESTROY = sandboxRoute("api_v1_sandbox_destroy",
+        HttpMethod.DELETE, true, null);
+    public static final Endpoint<Object> API_V1_SANDBOX_EXEC = sandboxRoute("api_v1_sandbox_exec", HttpMethod.POST,
+        true, "exec");
+    public static final Endpoint<Object> API_V1_SANDBOX_PUT = sandboxRoute("api_v1_sandbox_put", HttpMethod.POST,
+        true, "files");
+    public static final Endpoint<Object> API_V1_SANDBOX_GET = sandboxRoute("api_v1_sandbox_get", HttpMethod.GET,
+        true, "files");
+
+    /**
+     * THE declaration of a sandbox route: {@code /api/v1/sandboxes}, then the sandbox's id and a verb.
+     *
+     * @param one  whether the path names one sandbox
+     * @param verb the segment after the sandbox's id, null for none
+     */
+    private static @NonNull Endpoint<Object> sandboxRoute(@NonNull String id, @NonNull HttpMethod method, boolean one,
+                                                          @Nullable String verb) {
+        EndpointRoute.Builder path = EndpointRoute.builder().setMethod(method)
+            .addStatic("api").addDelimiter().addStatic("v1").addDelimiter().addStatic("sandboxes");
+        if (one) {
+            path.addDelimiter().addParameter(SANDBOX_ID);
+        }
+        if (verb != null) {
+            path.addDelimiter().addStatic(verb);
+        }
+        return Endpoint.<Object>builder()
+            .identifier(HohenheimIds.id(id))
+            .addRoute(path.build())
+            .authenticatesItself()
+            .refusesUnverifiedKeysWith(SANDBOX_KEY_REFUSED)
+            .cache(ResponseCachePolicy.noStore())
+            .rateLimit(SANDBOX_LIMIT)
+            .build();
+    }
 
     public static void init() {
         // Static fields are initialized when this method is called

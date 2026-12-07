@@ -46,6 +46,7 @@ import be.elevenways.protoblast.common.value.Percent;
 import be.elevenways.zenit.cms.common.action.PanelAction;
 import be.elevenways.zenit.cms.common.panel.NavGroup;
 import be.elevenways.hohenheim.server.incus.IncusTrust;
+import be.elevenways.hohenheim.server.sandbox.Sandboxes;
 import be.elevenways.hohenheim.server.task.ServerHeartbeats;
 import be.elevenways.hohenheim.server.traffic.UsageTrouble;
 import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
@@ -212,6 +213,10 @@ public final class HostParts {
         OperationHandlers.attach(DELETE)
             .availability(Availability.batch((servers, access) -> DeleteImpact.hostsInUse(servers))).handle(call -> {
             IncusTrust.releaseAfterRemoval(call.subject());
+            // Its task sandboxes go through their own destroy first: their rows name it (RESTRICT).
+            if (!Sandboxes.destroyAllOn(call.subject().get(HostModel.ID))) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("sandboxes_not_removed"));
+            }
             // The server's screen link goes with it: a page still open on it stops at once.
             ServerScreenLinks.end(call.subject(), call.subjectAccess());
             Models.get(HostModel.class).delete(call.subject());

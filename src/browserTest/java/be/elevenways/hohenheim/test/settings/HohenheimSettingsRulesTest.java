@@ -14,8 +14,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * A setting's refusal is a zenit SettingsRule judged against the proposed state, never a
  * throwing coercer and never a silent substitution by the reader: the reclaim age must be at
- * least an hour, and the public port window must be an unprivileged range inside 65535 --
- * which PortPublications used to "fix" by quietly using 30000 instead.
+ * least an hour, the public port window must be an unprivileged range inside 65535 --
+ * which PortPublications used to "fix" by quietly using 30000 instead -- and a sandbox's file
+ * limit is bounded.
  */
 class HohenheimSettingsRulesTest {
 
@@ -91,6 +92,21 @@ class HohenheimSettingsRulesTest {
             assertThatCode(() -> Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Networks.NAME_ENDING,
                     "vpn.11ways.be")).as("step 7: DNS labels are an ending").doesNotThrowAnyException();
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Networks.NAME_ENDING, ending);
+
+            // 8. A sandbox's file limit is bounded on write: each of an app's requests in flight holds its file in
+            //    memory, so past 16 MB, or under 1 KB, it is refused by its rule and the limit in force stays.
+            Integer fileKb = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Sandboxes.FILE_KB);
+            for (int invalid : List.of(0, HohenheimSettings.Sandboxes.MAX_FILE_KB + 1)) {
+                assertThatThrownBy(() -> Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sandboxes.FILE_KB, invalid))
+                    .as("step 8: a file limit of %s KB is refused by its rule", invalid)
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining(HohenheimSettings.Sandboxes.FILE_KB_IN_RANGE.getName());
+            }
+            assertThat(Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Sandboxes.FILE_KB))
+                .as("step 8: and the limit in force is unchanged").isEqualTo(fileKb);
+            assertThatCode(() -> Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sandboxes.FILE_KB,
+                    HohenheimSettings.Sandboxes.MAX_FILE_KB)).as("step 8: 16 MB is a limit").doesNotThrowAnyException();
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sandboxes.FILE_KB, fileKb);
         } finally {
             // The group's keys live under "hohenheim" in the framework tree since 2026-09-26.
             Zenit.SETTINGS_VALUES.loadFromMap(Map.of("hohenheim", Map.of(

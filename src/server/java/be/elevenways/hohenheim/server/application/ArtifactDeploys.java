@@ -127,7 +127,7 @@ public final class ArtifactDeploys {
                 String digest = operation.get(ArtifactOperationModel.ARTIFACT_SHA256);
                 Path artifact = own(upload, directoryFor(applicationId).toPath(), digest);
                 Map<String, Object> overrides = facts(artifact, digest);
-                String requestedFingerprint = ReleaseEngine.sourceFingerprint(applicationId,
+                ReleaseEngine.SourceIdentity requested = ReleaseEngine.sourceIdentity(applicationId,
                     ApplicationReleases.resolvedSettings(application, overrides));
                 ApplicationReleases.Release release = DeployAttribution.supply(trigger,
                     () -> ApplicationReleases.converge(applicationId, overrides));
@@ -138,7 +138,7 @@ public final class ArtifactDeploys {
                 // entire requested source, not merely matching executable bytes.
                 if (serving == null || release.instanceId() != serving.get(InstanceModel.ID)
                         || !digest.equals(settings.get("commit_sha"))
-                        || !requestedFingerprint.equals(settings.get("source_fingerprint"))) {
+                        || !requested.madeFrom(serving)) {
                     finish(operation, ArtifactOperationModel.LIFECYCLE.stored(OperationStatus.FAILED),
                         "artifact_release_failed");
                     return;

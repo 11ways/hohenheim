@@ -478,7 +478,7 @@ class ApplicationReleaseContractTest {
                 // 5. The rollback PINS: the operator rejected exactly this source, so an
                 //    unchanged converge must not release the rejected spec back on.
                 assertThat(ReleaseEngine.pinnedByRollback(applicationId,
-                        ReleaseEngine.sourceFingerprint(applicationId,
+                        ReleaseEngine.sourceIdentity(applicationId,
                             ApplicationReleases.resolvedSettings(
                                 ApplicationReleases.requireApplication(applicationId), Map.of()))))
                     .as("step 5: the rejected source is pinned").isTrue();

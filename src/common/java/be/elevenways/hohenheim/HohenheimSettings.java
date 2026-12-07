@@ -2125,4 +2125,122 @@ public class HohenheimSettings {
                 + "a volume larger than this refuses to snapshot instead of filling the snapshot disk")
             .build();
     }
+
+    // --- Sandboxes ---
+    /**
+     * The installation's limits of an app's task sandboxes: which images one may run and how large one is.
+     *
+     * AIDEV-NOTE: every limit here is Hohenheim's, enforced by it and never taken from the app that asks: an app asks
+     * only an image of this list and a memory up to {@link #MEMORY_MB}. The list ships empty, so no app gets a sandbox
+     * until an operator names an image here AND allows the app (ApplicationKind's sandbox allowance).
+     */
+    public abstract class Sandboxes {
+        public static final SettingGroup GROUP = HOHENHEIM.createGroup("sandboxes")
+            .label(Microcopy.of("settings.hohenheim.sandboxes.label"))
+            .describe(Microcopy.of("settings.hohenheim.sandboxes.help"))
+            .icon("box");
+
+        public static final SettingDefinition<String> ALLOWED_IMAGES = GROUP
+            .buildSetting("allowed_images", String.class)
+            .inputName("sandbox_allowed_images")
+            .writePermission(HohenheimSources.ADMIN_SYSTEM)
+            .defaultValue("")
+            .description("The images a sandbox may run, one per line, each pinned by its digest "
+                + "(python:3.13-alpine@sha256:...); a line without a digest is never run")
+            .build();
+
+        public static final SettingDefinition<Integer> MEMORY_MB = GROUP
+            .buildSetting("memory_mb", Integer.class)
+            .inputName("sandbox_memory_mb")
+            .defaultValue(256)
+            .byteSize(ByteUnit.MEGABYTE)
+            .description("The memory of one sandbox, and the most one may ask; past it its process is killed")
+            .build();
+
+        public static final SettingDefinition<Integer> CPU_PERCENT = GROUP
+            .buildSetting("cpu_percent", Integer.class)
+            .inputName("sandbox_cpu_percent")
+            .defaultValue(100)
+            .suffix("%")
+            .description("The CPU one sandbox may use, in percent of one core")
+            .build();
+
+        public static final SettingDefinition<Integer> PIDS = GROUP
+            .buildSetting("pids", Integer.class)
+            .inputName("sandbox_pids")
+            .defaultValue(64)
+            .description("The most processes one sandbox may have at once; it can only tighten "
+                + "hohenheim.security.container_pids_limit")
+            .build();
+
+        public static final SettingDefinition<Integer> WORK_MB = GROUP
+            .buildSetting("work_mb", Integer.class)
+            .inputName("sandbox_work_mb")
+            .defaultValue(64)
+            .byteSize(ByteUnit.MEGABYTE)
+            .description("The size of one sandbox's working folder, held in memory")
+            .build();
+
+        public static final SettingDefinition<Integer> TMP_MB = GROUP
+            .buildSetting("tmp_mb", Integer.class)
+            .inputName("sandbox_tmp_mb")
+            .defaultValue(16)
+            .byteSize(ByteUnit.MEGABYTE)
+            .description("The size of one sandbox's /tmp, held in memory")
+            .build();
+
+        public static final SettingDefinition<Integer> OUTPUT_KB = GROUP
+            .buildSetting("output_kb", Integer.class)
+            .inputName("sandbox_output_kb")
+            .defaultValue(1024)
+            .byteSize(ByteUnit.KILOBYTE)
+            .description("The most output of one command an app is given; the rest is counted and dropped")
+            .build();
+
+        /**
+         * The largest {@link #FILE_KB} an operator may set: a put holds its file in memory as it moves it, about four
+         * copies at worst, for each of an app's requests in flight (SandboxApi.IN_FLIGHT_PER_APP, 4), so 16 MB keeps
+         * one app's files under 256 MB of the server's memory.
+         */
+        public static final int MAX_FILE_KB = 16 * 1024;
+
+        public static final SettingDefinition<Integer> FILE_KB = GROUP
+            .buildSetting("file_kb", Integer.class)
+            .inputName("sandbox_file_kb")
+            .defaultValue(8192)
+            .byteSize(ByteUnit.KILOBYTE)
+            .description("The largest file an app may put into a sandbox or get out of it; at least 1 KB, at most "
+                + "16 MB")
+            .build();
+
+        private static final MicrocopyKey FILE_KB_WORDS = HohenheimMicrocopy.VIOLATIONS.copy()
+            .declareKey(Sandboxes.class, "setting_sandbox_file_kb");
+
+        /** Refuses a file limit outside 1 KB to {@link #MAX_FILE_KB}, judged against the proposed state. */
+        public static final SettingsRule FILE_KB_IN_RANGE = SettingsRule.named("hohenheim_sandboxes_file_kb")
+            .reads(FILE_KB)
+            .check(proposed -> {
+                Integer kb = proposed.get(FILE_KB);
+                return kb == null || kb >= 1 && kb <= MAX_FILE_KB ? null
+                    : "sandboxes.file_kb is " + kb + "; it must be between 1 and " + MAX_FILE_KB;
+            })
+            .says(FILE_KB_WORDS.copy())
+            .addTo(Zenit.SETTINGS_VALUES);
+
+        public static final SettingDefinition<Integer> IDLE_MINUTES = GROUP
+            .buildSetting("idle_minutes", Integer.class)
+            .inputName("sandbox_idle_minutes")
+            .defaultValue(15)
+            .suffix("min")
+            .description("A sandbox unused this long is destroyed")
+            .build();
+
+        public static final SettingDefinition<Integer> TIMEOUT_SECONDS = GROUP
+            .buildSetting("timeout_seconds", Integer.class)
+            .inputName("sandbox_timeout_seconds")
+            .defaultValue(300)
+            .suffix("s")
+            .description("The longest one command may run; an app may ask a shorter time")
+            .build();
+    }
 }

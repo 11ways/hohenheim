@@ -48,12 +48,14 @@ public final class InstanceVariableOperations {
     /**
      * One variable as its list shows it: a secret's value has no representation here.
      *
-     * @param key   the variable's name
-     * @param kind  what it is; an unknown stored kind reads as a secret
-     * @param value a plain variable's value; null for a secret
-     * @param set   whether a value is stored
+     * @param key         the variable's name
+     * @param kind        what it is; an unknown stored kind reads as a secret
+     * @param value       a plain variable's value; null for a secret and for a variable Hohenheim wrote itself
+     * @param set         whether a value is stored
+     * @param systemOwned whether Hohenheim wrote it itself, so nobody edits or removes it
      */
-    public record Variable(@NonNull String key, @NonNull VariableKind kind, @Nullable String value, boolean set) {
+    public record Variable(@NonNull String key, @NonNull VariableKind kind, @Nullable String value, boolean set,
+                           boolean systemOwned) {
     }
 
     /** @param variables the app's own variables, by key */

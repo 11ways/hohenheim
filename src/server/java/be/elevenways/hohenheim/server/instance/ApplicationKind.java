@@ -33,6 +33,7 @@ import be.elevenways.zenit.common.validation.validator.Range;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.util.EnumSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -206,6 +207,76 @@ public final class ApplicationKind implements InstanceKindHandler {
     /** The wait after its release came up before the next app starts ({@link StartOrder}). */
     public static final IntegerField START_WAIT = SETTINGS_SCHEMA.addField(StartOrder.waitField());
 
+    /** The most task sandboxes the app's declaration asks to hold at once; none or 0 asks none. */
+    public static final IntegerField SANDBOXES = SETTINGS_SCHEMA.addField(
+        IntegerField.builder().name("sandboxes").validator(Range.of(0, 50))
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("sandboxes"))
+            .help(HohenheimMicrocopy.HELP.of("sandboxes")).build());
+
+    /** The memory all its sandboxes together may hold, as the declaration asks it. */
+    public static final IntegerField SANDBOX_MEMORY_MB = SETTINGS_SCHEMA.addField(
+        IntegerField.builder().name("sandbox_memory_mb").validator(Range.of(0, 65536)).suffix("MB")
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("sandbox_memory_total_mb"))
+            .help(HohenheimMicrocopy.HELP.of("sandbox_memory_total_mb")).build());
+
+    /**
+     * The images of the installation's list the app's sandboxes may run, one per line, by name and tag; empty: every
+     * image of the list. It can only narrow that list.
+     */
+    public static final StringField SANDBOX_IMAGES = SETTINGS_SCHEMA.addField(
+        StringField.builder().name("sandbox_images")
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("sandbox_images"))
+            .help(HohenheimMicrocopy.HELP.of("sandbox_images")).build());
+
+    /**
+     * The most sandboxes an operator allows the app at once.
+     *
+     * AIDEV-NOTE: the app gets the lower of what it asks and what this allows (SandboxBudget), so a declaration never
+     * grants itself more than the operator's word; empty or 0 allows none, which is how every app ships.
+     */
+    public static final IntegerField SANDBOXES_ALLOWED = SETTINGS_SCHEMA.addField(
+        IntegerField.builder().name("sandboxes_allowed").validator(Range.of(0, 50))
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("sandboxes_allowed"))
+            .help(HohenheimMicrocopy.HELP.of("sandboxes_allowed")).build());
+
+    /** The most memory an operator allows all the app's sandboxes together. */
+    public static final IntegerField SANDBOX_MEMORY_ALLOWED_MB = SETTINGS_SCHEMA.addField(
+        IntegerField.builder().name("sandbox_memory_allowed_mb").validator(Range.of(0, 65536)).suffix("MB")
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("sandbox_memory_allowed_mb"))
+            .help(HohenheimMicrocopy.HELP.of("sandbox_memory_allowed_mb")).build());
+
+    /**
+     * The settings an operator alone writes: the app's sandbox allowance.
+     *
+     * AIDEV-NOTE: a tenant's update cannot move them (TenantWrites freezes every settings member but the image's), a
+     * tenant's create carrying one is refused (TenantWrites.refuseOperatorGuestSettings), and a restore or copy to a
+     * new app drops them (InstanceBackups.restoreOpened): the allowance is the operator's word on one app. A move keeps
+     * them, as it is the same app. "Operator" is a holder of the operator panel (HohenheimAccess.isAdmin); the
+     * installation's sandbox limits and image list are settings of the admin access (HohenheimSettings.Sandboxes).
+     */
+    public static final List<IntegerField> OPERATOR_SETTINGS = List.of(SANDBOXES_ALLOWED, SANDBOX_MEMORY_ALLOWED_MB);
+
+    /** @return whether the settings grant anything only an operator may grant: an operator setting not empty or 0 */
+    public static boolean grantsOperatorSettings(@NonNull Map<String, ?> settings) {
+        for (IntegerField field : OPERATOR_SETTINGS) {
+            Object value = settings.get(field.getName());
+            String text = value == null ? "" : String.valueOf(value).trim();
+            if (!text.isEmpty() && !"0".equals(text)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** @return the settings without the operator's own, a copy when it held any */
+    public static @NonNull Map<String, Object> withoutOperatorSettings(@NonNull Map<String, Object> settings) {
+        Map<String, Object> kept = new LinkedHashMap<>(settings);
+        for (IntegerField field : OPERATOR_SETTINGS) {
+            kept.remove(field.getName());
+        }
+        return kept.size() == settings.size() ? settings : kept;
+    }
+
     // What a reader of a running app comes to change -- its variables per lane, and where the
     // code comes from with how it builds, deploys and previews -- stays open; the build and
     // deploy details and the runtime ceilings all have defaults, so they fold under headers
@@ -236,6 +307,9 @@ public final class ApplicationKind implements InstanceKindHandler {
                 MEMORY_RESERVED_MB.getName(), MEMORY_LIMIT_MB.getName(), CPU_LIMIT.getName(),
                 CONSOLE_KIND.getName(), COMMAND.getName(), WORKDIR.getName())));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.serverStart());
+        SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.SANDBOXES, List.of(
+            SANDBOXES.getName(), SANDBOX_MEMORY_MB.getName(), SANDBOX_IMAGES.getName(), SANDBOXES_ALLOWED.getName(),
+            SANDBOX_MEMORY_ALLOWED_MB.getName())));
     }
 
     /** @return the pre-deploy command's time limit in seconds: the stored value clamped to its bounds, else 300 */
