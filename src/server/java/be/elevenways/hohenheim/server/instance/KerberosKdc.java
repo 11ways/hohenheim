@@ -341,12 +341,14 @@ public final class KerberosKdc {
      * (the newest {@value #KEPT_BEFORE_LOAD} such dumps kept), the dumped KDC's stash kept as the app's secret before
      * the database is replaced, the principals read back and a key taken out of the loaded database (both open only
      * with the right master key) and counted against the dump's, and the stash file removed from the load folder before
-     * the load counts; then the app restarts on it. A load that does not verify, or whose stash file stays in the load
-     * folder, puts the former database, stash and secret back.
+     * the load counts; then the dump is removed from the load folder too, and the app restarts on it. A load that does
+     * not verify, or whose stash file stays in the load folder, puts the former database, stash and secret back; a dump
+     * that stays is said in the answer, the load kept.
      *
      * @throws Violations every refusal in words: an app that is no KDC or does not run, a dump or stash outside its load
-     *                    folder or unreadable, a load or a read-back that failed (the former database then back in
-     *                    place), and a former database that could not be put back (where its dump lies)
+     *                    folder (through a link too) or unreadable, a load or a read-back that failed (the former
+     *                    database then back in place), and a former database that could not be put back (where its
+     *                    dump lies)
      */
     public static KerberosKdcOperations.@NonNull Loaded load(@NonNull Row app,
                                                               KerberosKdcOperations.@NonNull LoadInput input) {
@@ -357,15 +359,20 @@ public final class KerberosKdc {
         InstanceService service = new InstanceService();
         KerberosKdcOperations.Loaded loaded = service.operations().exclusive(appId,
             InstanceOperationLock.Contention.REFUSE, () -> loadHeld(service, appId, dump, stash));
-        Blast.log("KDC: app", appId, "loaded", loaded.principals().size(), "principals from", dump);
+        Blast.log("KDC: app", appId, "loaded", loaded.principals().size(), "principals from", loaded.dump());
         // The restart stages the kept stash from the app's secret: what every later start of it reads.
         service.restart(appId, DeployTrigger.MANUAL);
         return loaded;
     }
 
     private static KerberosKdcOperations.@NonNull Loaded loadHeld(@NonNull InstanceService service, int appId,
-                                                                  @NonNull String dump, @Nullable String stashPath) {
+                                                                  @NonNull String givenDump,
+                                                                  @Nullable String givenStash) {
         Running kdc = Running.of(service.resolve(appId));
+        // Every step below works on the files' real paths, read inside the app: never a link out of the load folder.
+        String dump = kdc.inLoadFolder(KerberosKdcOperations.DUMP.getName(), givenDump);
+        String stashPath = givenStash == null ? null
+            : kdc.inLoadFolder(KerberosKdcOperations.STASH.getName(), givenStash);
         int dumped = kdc.principalsIn(dump);
         byte[] stash = stashPath == null ? null : kdc.stashIn(stashPath);
         String realm = new InstanceVariables().valuesFor(appId).get(REALM_VARIABLE);
@@ -421,7 +428,17 @@ public final class KerberosKdc {
                 variables.unset(appId, MASTER_PASSWORD_VARIABLE);
             }
         }
-        return new KerberosKdcOperations.Loaded(principals, stash != null, before);
+        // The dump holds every principal's keys too: once the load counts it leaves the load folder as well, LAST, after
+        // everything that can still fail, so a load that failed always still has its dump. One that stays is said in
+        // the answer with where it lies; the load it fed is good, so it is never taken back for it.
+        boolean dumpRemoved;
+        try {
+            dumpRemoved = kdc.removed(dump);
+        } catch (Violations failed) {
+            Blast.log("KDC: app", appId, "could not remove the loaded dump", dump, "-", failed.getMessage());
+            dumpRemoved = false;
+        }
+        return new KerberosKdcOperations.Loaded(principals, stash != null, before, dump, dumpRemoved);
     }
 
     // -- the keytab -----------------------------------------------------------------------------------------------------
@@ -472,7 +489,10 @@ public final class KerberosKdc {
 
     // -- inputs ---------------------------------------------------------------------------------------------------------
 
-    /** @return the file's path, refused unless it is a plain absolute path inside the app's load folder */
+    /**
+     * @return the file's path, refused unless it is a plain absolute path inside the app's load folder; its second half,
+     *         {@link Running#inLoadFolder}, follows its links inside the app once the app is reached
+     */
     static @NonNull String loadPath(@NonNull String field, @Nullable String given) {
         String path = given == null ? "" : given.strip();
         boolean inside = path.startsWith(LOAD_PATH + "/") && !path.contains("/../") && !path.endsWith("/..")
@@ -694,6 +714,31 @@ public final class KerberosKdc {
         boolean removed(@NonNull String path) {
             this.run("rm", "-f", "--", path);
             return !this.ok("test", "-e", path);
+        }
+
+        /**
+         * {@link KerberosKdc#loadPath}'s second half, asked inside the app: the file's real path with every link
+         * followed, refused unless it lies inside the load folder's own real path.
+         *
+         * AIDEV-NOTE: {@link #removed} runs rm and {@link #read} reads as root, so a link in the load folder (to a
+         * folder or a file) would reach the rest of the app; the load works on the path this returns, never the given.
+         *
+         * @throws Violations under {@code field}: {@code kdc_load_missing} for no such file, {@code
+         *                    kdc_load_links_outside} naming where a link leads out
+         */
+        @NonNull String inLoadFolder(@NonNull String field, @NonNull String checked) {
+            ExecSupport.ExecOutcome real = this.run("realpath", "-e", "--", LOAD_PATH, checked);
+            List<String> lines = real.succeeded() ? real.outputTail().strip().lines().toList() : List.of();
+            if (lines.size() != 2) {
+                throw Violations.ofField(field, checked, HohenheimMicrocopy.VIOLATIONS.of("kdc_load_missing")
+                    .withArg("path", checked).withArg("folder", LOAD_PATH));
+            }
+            String target = lines.get(1);
+            if (!target.startsWith(lines.get(0) + "/")) {
+                throw Violations.ofField(field, checked, HohenheimMicrocopy.VIOLATIONS.of("kdc_load_links_outside")
+                    .withArg("path", checked).withArg("folder", LOAD_PATH).withArg("target", target));
+            }
+            return target;
         }
 
         /** @return the file's bytes, null when there is none */

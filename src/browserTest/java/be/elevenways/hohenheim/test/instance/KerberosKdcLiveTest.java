@@ -50,6 +50,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -248,10 +249,25 @@ class KerberosKdcLiveTest {
             assertLoadRefused(new KerberosKdcOperations.LoadInput(LOAD + "/foreign.dump", null),
                 "step 4: a foreign database with no stash", handle);
 
+            // 4b. A link in the load folder that leads out of it is refused in words, for the dump and the stash alike,
+            //     before anything is read, held or removed: the file it reaches stays where it was.
+            host("docker exec " + handle + " ln -sfn /etc " + LOAD + "/out");
+            for (KerberosKdcOperations.LoadInput linked : List.of(
+                    new KerberosKdcOperations.LoadInput(LOAD + "/out/hostname", null),
+                    new KerberosKdcOperations.LoadInput(LOAD + "/source.dump", LOAD + "/out/hostname"))) {
+                Violations refused = catchThrowableOfType(Violations.class, () -> KerberosKdc.load(row(), linked));
+                assertThat((Object) refused).as("step 4b: a link out refused, " + linked).isNotNull();
+                assertThat(refused.all().getFirst().message().key()).as("step 4b: THE ASSERTION, as a link out")
+                    .isEqualTo("kdc_load_links_outside");
+            }
+            assertThat(host("docker exec " + handle + " sh -c 'test -s /etc/hostname && echo kept'"))
+                .as("step 4b: the file the link reaches stays").contains("kept");
+            host("docker exec " + handle + " rm " + LOAD + "/out");
+
             // 5. The dump with its stash file: read back, counted and a key taken out with the master key, the stash
             //    kept as the app's secret delivered as a file (never in its environment), the master password gone,
-            //    the database it replaced kept as a dump, the stash file removed from the load folder, and the app
-            //    restarted on the loaded database.
+            //    the database it replaced kept as a dump, the stash file and the dump itself removed from the load
+            //    folder, and the app restarted on the loaded database.
             files.write(FileRoot.app(appId), LOAD + "/source.stash", stash);
             KerberosKdcOperations.Loaded loaded = KerberosKdc.load(row(),
                 new KerberosKdcOperations.LoadInput(LOAD + "/source.dump", LOAD + "/source.stash"));
@@ -260,7 +276,9 @@ class KerberosKdcLiveTest {
             assertThat(loaded.masterKey()).isTrue();
             assertThat(loaded.before()).as("step 5: the replaced database kept as a dump")
                 .startsWith("/var/lib/krb5kdc/backup/before-load-");
-            assertThat(host("docker exec " + handle + " ls " + LOAD)).doesNotContain("source.stash");
+            assertThat(host("docker exec " + handle + " ls " + LOAD)).as("step 5: neither key file stays in the load"
+                + " folder").doesNotContain("source.stash").doesNotContain("source.dump");
+            assertThat(loaded.dumpRemoved()).as("step 5: and the answer says the dump went").isTrue();
             assertThat(variables.heldValue(appId, KerberosKdc.STASH_VARIABLE)).as("step 5: the stash is the app's")
                 .isEqualTo(Base64.getEncoder().encodeToString(stash));
             assertThat(variables.filesFor(appId)).as("step 5: delivered as a file alone")
@@ -343,6 +361,7 @@ class KerberosKdcLiveTest {
             assertThat(host("docker exec " + handle + " grep -c ^princ " + KerberosKdc.STOP_DUMP))
                 .as("step 8: the stop's dump holds every principal").isEqualTo(String.valueOf(dumped));
             assertNoKeyDelivered(handle, "step 8");
+            files.write(FileRoot.app(appId), LOAD + "/source.dump", dump.getBytes(StandardCharsets.UTF_8));
             files.write(FileRoot.app(appId), LOAD + "/wrong.stash", new byte[75]);
             assertLoadRefused(new KerberosKdcOperations.LoadInput(LOAD + "/source.dump", LOAD + "/wrong.stash"),
                 "step 8: a fourth load", handle);

@@ -25294,5 +25294,22 @@
   "copy_differs_mode": {"text": "{$path} has mode {$copied} in the copy instead of {$held}", "scope": "violations"},
   "copy_differs_content": {"text": "{$path} holds other bytes in the copy at the same size", "scope": "violations"},
   "copy_differs_extra": {"text": "the copy holds {$path}, which was never copied", "scope": "violations"},
-  "deploy_failed_volume_carry_differs": {"text": "what its old container held at {$path}, where its image keeps a volume, could not be copied into the volume Hohenheim keeps there now: the copy does not hold what was copied ({$how}), so the old container and that data were left as they were, running again if it ran; deploy it again", "scope": "violations"}
+  "deploy_failed_volume_carry_differs": {"text": "what its old container held at {$path}, where its image keeps a volume, could not be copied into the volume Hohenheim keeps there now: the copy does not hold what was copied ({$how}), so the old container and that data were left as they were, running again if it ran; deploy it again", "scope": "violations"},
+  "kdc_loaded_dump_removed": {"text": "The dump {$path} was removed from the load folder.", "scope": "hohenheim"},
+  "kdc_loaded_dump_left": {"text": "The dump {$path} could not be removed from the load folder and holds every principal's keys: remove it by hand. The load itself stands.", "scope": "hohenheim"},
+  "kerberos_read_keytab_held": {"text": "A host keytab is held (never shown).", "scope": "server"},
+  "kerberos_read_no_keytab": {"text": "No host keytab is held.", "scope": "server"},
+  "sf_read_lives_on": {"text": "{$area}, at {$path}", "scope": "shared_folder"},
+  "sf_read_mount": {"text": "Mount", "scope": "shared_folder"},
+  "sf_read_mounted": {"text": "Mounted: {$machine} answered the look at {$at :datetime}", "scope": "shared_folder"},
+  "sf_read_not_mounted": {"text": "Not mounted at the look at {$at :datetime}", "scope": "shared_folder"},
+  "sf_read_use": {"text": "{$app} at {$path}: {$access}", "scope": "shared_folder"},
+  "sf_read_use_leaving": {"text": "{$app} at {$path}: {$access}; taken away, it keeps it until it restarts", "scope": "shared_folder"},
+  "net_card_next_start": {"text": "Its card on {$network} comes up at its next start: the running guest could not bring it up yet.", "scope": "own_network"},
+  "net_read_card_waits": {"text": "Waiting card", "scope": "own_network"},
+  "runtime_image_build_memory_setting": {"text": "it builds with {$needed :bytes} of memory, the build memory setting, and server '{$server}' can give it only {$free :bytes} now. Lower it with {$tool} {$argument}, or free memory on '{$server}'.", "scope": "violations"},
+  "runtime_image_build_memory_declared": {"text": "it builds with {$needed :bytes} of memory and declares it needs at least {$declared :bytes}, and server '{$server}' can give it only {$free :bytes} now. Lowering the build memory setting ({$tool} {$argument}) does not help, as no setting takes it under the {$declared :bytes} it declares: free memory on '{$server}' or build it on another server.", "scope": "violations"},
+  "kdc_load_missing": {"text": "There is no file {$path} in the app's load folder {$folder}.", "scope": "violations"},
+  "kdc_load_links_outside": {"text": "{$path} leads out of the app's load folder {$folder} through a link, to {$target}, so it is neither read nor removed.", "scope": "violations"},
+  "sf_lives_on_remote_unknown": {"text": "On another machine, of a kind this Hohenheim does not know ({$kind})", "scope": "shared_folder"}
 }

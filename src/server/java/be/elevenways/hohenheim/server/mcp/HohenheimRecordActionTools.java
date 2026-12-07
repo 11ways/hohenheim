@@ -115,6 +115,8 @@ final class HohenheimRecordActionTools {
             response.line(access.text(HohenheimMicrocopy.HOHENHEIM.of("kdc_loaded_before")
                 .withArg("dump", loaded.before())));
         }
+        response.line(access.text(HohenheimMicrocopy.HOHENHEIM.of(loaded.dumpRemoved() ? "kdc_loaded_dump_removed"
+            : "kdc_loaded_dump_left").withArg("path", loaded.dump())));
         return response.line(access.text(HohenheimMicrocopy.HOHENHEIM.of("kdc_loaded_principals")
             .withArg("names", String.join(", ", loaded.principals()))));
     }

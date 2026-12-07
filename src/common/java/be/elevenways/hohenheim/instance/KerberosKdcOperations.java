@@ -87,12 +87,16 @@ public final class KerberosKdcOperations {
     /**
      * What a load answers.
      *
-     * @param principals the principals the loaded database holds, by name
-     * @param masterKey  whether the app took the dumped KDC's master key
-     * @param before     where the dump of the database it replaced lies in the app, null when it held none
+     * @param principals  the principals the loaded database holds, by name
+     * @param masterKey   whether the app took the dumped KDC's master key
+     * @param before      where the dump of the database it replaced lies in the app, null when it held none
+     * @param dump        the loaded dump's path in the app's load folder
+     * @param dumpRemoved whether that dump was removed from the load folder; false leaves a file holding every
+     *                    principal's keys there, which the answer says
      */
     @HawkeyeClass
-    public record Loaded(@NonNull List<String> principals, boolean masterKey, @Nullable String before) {
+    public record Loaded(@NonNull List<String> principals, boolean masterKey, @Nullable String before,
+                         @NonNull String dump, boolean dumpRemoved) {
 
         /** @return the count of principals, as a run records an outcome */
         @Override
