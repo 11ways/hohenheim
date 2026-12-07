@@ -153,12 +153,13 @@ public final class SharedFolderParts {
             List<RecordReadLines.Line> said = new ArrayList<>();
             StorageAreas.Area area = areas.get(folderId);
             if (RemoteFolders.isRemote(folder)) {
-                said.add(new RecordReadLines.Line(livesOnLabel, access.text(livesOn(folder))));
+                said.add(new RecordReadLines.Line(livesOnLabel, access.text(livesOn(folder, areas))));
                 said.add(new RecordReadLines.Line(mountLabel, access.text(mountWords(folder))));
-            } else if (area != null) {
-                said.add(new RecordReadLines.Line(livesOnLabel, access.text(HohenheimMicrocopy.SHARED_FOLDER
-                    .of("sf_read_lives_on").withArg("area", area.words())
-                    .withArg("path", SharedFolders.pathOn(area, folder.get(SharedFolderModel.NAME))))));
+            } else {
+                said.add(new RecordReadLines.Line(livesOnLabel, access.text(area == null
+                    ? livesOn(folder, areas)
+                    : HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_lives_on").withArg("area", area.words())
+                        .withArg("path", SharedFolders.pathOn(area, folder.get(SharedFolderModel.NAME))))));
             }
             for (Row use : usesOf.getOrDefault(folderId, List.of())) {
                 Integer appId = use.get(SharedFolderUseModel.INSTANCE_ID);
@@ -217,11 +218,18 @@ public final class SharedFolderParts {
         return server == null ? "" : String.valueOf((Object) server.get(HostModel.NAME));
     }
 
-    /**
-     * @return where a folder lives, in words: its storage area, or the other machine's folder and how it is mounted; a
-     *         stored kind this version does not know is said as such, never read as a folder on a storage area
-     */
+    /** @return where a folder lives, in words; its server's areas read for it alone */
     static @NonNull Microcopy livesOn(@NonNull Row folder) {
+        return livesOn(folder, SharedFolders.areasOf(List.of(folder)));
+    }
+
+    /**
+     * @param areas the area each folder of its page lives on ({@link SharedFolders#areasOf}), read once for the page
+     * @return where a folder lives, in words: its storage area, or the other machine's folder and how it is mounted; a
+     *         stored kind this version does not know is said as such, never read as a folder on a storage area; a
+     *         folder whose server went or has no area says so
+     */
+    static @NonNull Microcopy livesOn(@NonNull Row folder, @NonNull Map<Integer, StorageAreas.Area> areas) {
         if (RemoteFolders.isRemote(folder)) {
             RemoteFolderKind kind = RemoteFolders.kindOf(folder);
             return kind == null ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_lives_on_remote_unknown")
@@ -229,9 +237,12 @@ public final class SharedFolderParts {
                 : HohenheimMicrocopy.SHARED_FOLDER.of("sf_lives_on_remote").withArg("kind", kind.label())
                     .withArg("source", RemoteFolders.sourceOf(folder));
         }
-        Row server = SharedFolders.serverOf(folder);
-        return server == null ? Microcopy.literal("") : SharedFolders.areaOf(folder, server).words();
+        StorageAreas.Area area = areas.get((Integer) folder.get(SharedFolderModel.ID));
+        return area == null ? HohenheimMicrocopy.SHARED_FOLDER.of(NO_AREA) : area.words();
     }
+
+    /** The words of a folder on this server whose server went or has no storage area: one line, list and page. */
+    static final String NO_AREA = "sf_lives_on_no_area";
 
     /** @return how many apps use each folder of a page, read in one query */
     private static @NonNull Map<Integer, Long> appCounts(@NonNull List<Row> folders) {
@@ -239,11 +250,12 @@ public final class SharedFolderParts {
             folders.stream().map(folder -> (Integer) folder.get(SharedFolderModel.ID)).toList());
     }
 
-    /** The list's computed cells of a page of folders: where each lives and how many apps use it. */
+    /** The list's computed cells of a page of folders: where each lives and how many apps use it, read once a page. */
     static @NonNull CellMapper<Row> cells(@NonNull List<Row> folders) {
         Map<Integer, Long> counts = appCounts(folders);
+        Map<Integer, StorageAreas.Area> areas = SharedFolders.areasOf(folders);
         return (folder, column) -> switch (column.name()) {
-            case LIVES_ON_COLUMN -> livesOn(folder);
+            case LIVES_ON_COLUMN -> livesOn(folder, areas);
             case APPS_COLUMN -> counts.getOrDefault((Integer) folder.get(SharedFolderModel.ID), 0L);
             default -> null;
         };
@@ -263,6 +275,7 @@ public final class SharedFolderParts {
         Integer serverId = server.get(HostModel.ID);
         List<Row> folders = Models.get(SharedFolderModel.class).findOnServer(serverId);
         Map<Integer, Long> counts = appCounts(folders);
+        Map<Integer, StorageAreas.Area> areas = SharedFolders.areasOf(folders);
         List<ServerSharedFoldersView.Folder> rows = new ArrayList<>();
         for (Row folder : folders) {
             Integer folderId = folder.get(SharedFolderModel.ID);
@@ -270,7 +283,7 @@ public final class SharedFolderParts {
                 String.valueOf((Object) folder.get(SharedFolderModel.NAME)),
                 CmsRoutes.subpage(panelSlug, HohenheimSlugs.SHARED_FOLDERS, folderId, HohenheimSlugs.Tab.SUMMARY)
                     .toUrl(),
-                livesOn(folder), counts.getOrDefault(folderId, 0L)));
+                livesOn(folder, areas), counts.getOrDefault(folderId, 0L)));
         }
         String make = HohenheimAccess.isAdmin(access)
             ? CmsRoutes.createUnder(panelSlug, HohenheimSlugs.SHARED_FOLDERS, serverId).toUrl() : "";

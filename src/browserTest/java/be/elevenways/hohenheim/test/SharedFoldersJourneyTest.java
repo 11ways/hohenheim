@@ -1,11 +1,14 @@
 package be.elevenways.hohenheim.test;
 
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.model.SharedGroupReleaseModel;
+import be.elevenways.hohenheim.model.StorageAreaModel;
 import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.cms.SharedFolderParts;
@@ -44,6 +47,10 @@ import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
+import be.elevenways.zenit.cms.common.resource.CellMapper;
+import be.elevenways.zenit.cms.common.resource.PanelResource;
+import be.elevenways.zenit.cms.common.schema.ColumnSpec;
+import be.elevenways.zenit.cms.common.schema.TableSpec;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -54,15 +61,18 @@ import com.microsoft.playwright.Page;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
+import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -426,6 +436,56 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 privilegedUseId, operator))).error()).as("step 3b: taken away").isFalse();
             assertThat(Models.get(SharedFolderUseModel.class).findPair(labId, privilegedId))
                 .as("step 3b: at once, as it does not run").isNull();
+
+            // 3c. The folders' list reads where each lives and how many apps use it in the same statements for one
+            //     folder as for two on two servers: its page's cells read the folders' servers' areas and uses once.
+            PanelResource<Row> foldersList = SharedFolderParts.admin();
+            TableSpec<Row> listed = Objects.requireNonNull(foldersList.list(), "step 3c: the folders' list").table();
+            Row filmsRow = Objects.requireNonNull(Models.get(SharedFolderModel.class).findById(folderId));
+            Row labRow = Objects.requireNonNull(Models.get(SharedFolderModel.class).findById(labId));
+            Function<List<Row>, List<Object>> listCells = rows -> {
+                CellMapper<Row> cells = Objects.requireNonNull(foldersList.reads().readPage(rows, operator));
+                List<Object> read = new ArrayList<>();
+                for (Row each : rows) {
+                    for (ColumnSpec column : listed.columns()) read.add(cells.cell(each, column));
+                }
+                return read;
+            };
+            listCells.apply(List.of(filmsRow, labRow));
+            probe.requireFlat(() -> listCells.apply(List.of(filmsRow)),
+                () -> listCells.apply(List.of(filmsRow, labRow)),
+                "step 3c: THE ASSERTION, the list's cells cost no statement per folder or server");
+            List<Object> labCells = listCells.apply(List.of(labRow));
+            assertThat(labCells.stream().filter(Microcopy.class::isInstance)
+                    .map(cell -> operator.text((Microcopy) cell)).toList())
+                .as("step 3c: the lab folder's row says the area of its own server it lives on")
+                .contains(operator.text(SharedFolders.areaOf(labRow, Objects.requireNonNull(
+                    Models.get(HostModel.class).findById(incusId))).words()));
+            assertThat(labCells).as("step 3c: and that no app uses it now").contains(0L);
+
+            // 3d. A folder whose server has no storage area (a server kept without one, as Merlina's install of
+            //     2026-12-03 did): its list cell, its read and its page say so in one line of the same words, its page
+            //     answers, and its room is said unmeasured rather than "it may fill" nothing. The first area is planted
+            //     again after, as a created server gets it (HostModel.plantFirstArea).
+            HardDeletes.where(Models.get(StorageAreaModel.class), StorageAreaModel.HOST_ID.eq(incusId));
+            String noArea = operator.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_lives_on_no_area"));
+            assertThat(listCells.apply(List.of(labRow)).stream().filter(Microcopy.class::isInstance)
+                    .map(cell -> operator.text((Microcopy) cell)).toList())
+                .as("step 3d: THE ASSERTION, the list cell says it has no area").contains(noArea);
+            assertThat(SharedFolderParts.readLines(List.of(String.valueOf(labId)), operator).get(String.valueOf(labId)))
+                .as("step 3d: its read says the same in one line")
+                .filteredOn(line -> line.value().equals(noArea)).hasSize(1);
+            HttpResponse<String> noAreaPage = adminGet("/admin/shared-folders/" + labId + "/page/summary");
+            assertThat(List.of(noAreaPage.statusCode(), noAreaPage.body().contains(noArea),
+                    noAreaPage.body().contains("No limit: it may fill")))
+                .as("step 3d: THE ASSERTION, its page answers in the same words, no area's room offered")
+                .containsExactly(200, true, false);
+            Row replanted = Models.get(StorageAreaModel.class).createEmptyRow();
+            replanted.set(StorageAreaModel.HOST_ID, incusId);
+            replanted.set(StorageAreaModel.PLANTING_KEY, StorageAreaModel.FIRST);
+            replanted.set(StorageAreaModel.KIND, VolumeBackend.UNCHECKED.token());
+            replanted.set(StorageAreaModel.VOLUME_ROOT, true);
+            Models.get(StorageAreaModel.class).save(replanted);
 
             // 4. The mount map: each app's workload carries the folder at its own place; only the two may mount it,
             //    the reader read only, and only the writer runs in its group.

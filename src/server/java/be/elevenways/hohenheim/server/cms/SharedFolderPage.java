@@ -146,7 +146,11 @@ public final class SharedFolderPage implements RecordTab.Rendered<Row> {
             Long quota = folder.get(SharedFolderModel.QUOTA_BYTES);
             Microcopy holds = used == null ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_holds_unmeasured")
                 : HohenheimMicrocopy.SHARED_FOLDER.of("sf_holds_bytes").withArg("used", used);
-            Microcopy roomLeft = quota == null || quota <= 0
+            // A folder whose server has no area has no area's room to fill: its room is unmeasured, never "it may
+            // fill" the no-area words.
+            Microcopy roomLeft = SharedFolderParts.NO_AREA.equals(livesOn.key())
+                ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_holds_unmeasured")
+                : quota == null || quota <= 0
                 ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_room_area").withArg("area", livesOn)
                 : HohenheimMicrocopy.SHARED_FOLDER.of("sf_room_limit").withArg("left",
                     Math.max(0L, quota - (used == null ? 0L : used))).withArg("size", quota);
