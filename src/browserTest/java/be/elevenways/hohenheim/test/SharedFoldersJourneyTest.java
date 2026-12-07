@@ -12,7 +12,10 @@ import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.host.HostAlerts;
+import be.elevenways.hohenheim.server.host.HostPreflight;
+import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
@@ -248,6 +251,40 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 .as("step 2f: still refused, still named, its directory and number still held")
                 .containsExactly(1, true, stuckGroup);
             FakeHostVolumes.DESTROY_FAILS.clear();
+            //     (SM1) A read of the server just before, whose helper answers that it has none: the read says so and
+            //     stores nothing, so the settling still processes the server. Red before: the read stored "no helper"
+            //     and the settling skipped the server, leaving the folder named and its number held.
+            HostShell.Shells shellsBefore = HostShell.SHELLS.installed();
+            HostShell.Shells realShells = HostShell.SHELLS.require();
+            HostShell noHelper = new HostShell() {
+                @Override
+                public HostShell.Result run(String script, long timeoutSeconds) {
+                    return script.contains(PrivilegedHelper.Verb.HELPER_VERSION.token())
+                        ? new HostShell.Result(0, "0 1") : realShells.of(stuckServer).run(script, timeoutSeconds);
+                }
+
+                @Override
+                public boolean elevated() {
+                    return false;
+                }
+            };
+            // The shared world's own server keeps no answer of its helper, as no Check again asked it here.
+            HostPreflight.storeCheck(Objects.requireNonNull(Models.get(HostModel.class).findById(serverId)),
+                PrivilegedHelperCheck.NAME, null);
+            String helperRead;
+            try {
+                HostShell.SHELLS.install(each -> each != null && Objects.equals(each.get(HostModel.ID), serverId)
+                    ? noHelper : realShells.of(each));
+                helperRead = McpCalls.readLines(HostModel.MODEL_ID, serverId, operator)
+                    .get(PrivilegedHelperCheck.READ_LINE);
+            } finally {
+                HostShell.SHELLS.restoreInstalled(shellsBefore);
+            }
+            assertThat(List.of(String.valueOf(helperRead).startsWith("It has no privileged helper"),
+                    HostPreflight.storedCheckStatus(Objects.requireNonNull(Models.get(HostModel.class)
+                        .findById(serverId)), PrivilegedHelperCheck.NAME) == null))
+                .as("step 2f: THE ASSERTION, the read says what the helper answered and stores nothing: " + helperRead)
+                .containsExactly(true, true);
             SharedFolders.settleLedgers();
             assertThat(List.of(SharedFolders.leftOn(stuckServer).isEmpty(), releaseRecorded(stuckPath),
                     FakeHostVolumes.SHARED_GROUPS.get(serverName).containsKey(stuckPath)))

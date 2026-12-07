@@ -253,25 +253,81 @@ public final class PrivilegedHelperCheck {
      * record raised the first to 16 and left the second at 15 (2026-12-05).
      */
     public static void askAndStore(@NonNull Row server) {
+        ask(server, false);
+    }
+
+    /** What one ask of a machine's helper found for one of its records. */
+    private record Asked(HostPreflight.@Nullable Check check, boolean stored) {
+    }
+
+    /**
+     * Asks the server's helper once and judges every record of its machine by the answer, storing it on each, or with
+     * {@code gainsOnly} only on those whose stored check it does no less than ({@link #doesNoLess}).
+     *
+     * @return what was found for {@code server} itself, null when its helper could not be asked
+     */
+    private static @Nullable Asked ask(@NonNull Row server, boolean gainsOnly) {
         String name = String.valueOf((Object) server.get(HostModel.NAME));
         try {
             PrivilegedHelper.Standing standing = PrivilegedHelper.standing(HostShell.forHost(server));
             String machine = HostShell.machineOf(server);
+            Asked own = null;
             for (Row record : Models.get(HostModel.class).find().noCache().all()) {
-                if (Objects.equals(machine, HostShell.machineOf(record))) {
-                    store(record, standing);
+                if (!Objects.equals(machine, HostShell.machineOf(record))) {
+                    continue;
+                }
+                HostPreflight.Check check = judgedNow(record, standing);
+                boolean stores = !gainsOnly || doesNoLess(check, record);
+                if (stores) {
+                    HostPreflight.storeCheck(record, NAME, check);
+                }
+                if (Objects.equals(record.get(HostModel.ID), server.get(HostModel.ID))) {
+                    own = new Asked(check, stores);
                 }
             }
+            return own != null ? own : new Asked(judgedNow(server, standing), false);
         } catch (RuntimeException unasked) {
             Blast.log("HOSTS: could not ask the privileged helper of", name, "-", unasked.getMessage());
+            return null;
         }
     }
 
-    /** Judges one record of a machine by what the machine's helper answered, and stores it. */
-    private static void store(@NonNull Row server, PrivilegedHelper.@Nullable Standing standing) {
+    /** Judges one record of a machine by what the machine's helper answered. */
+    private static HostPreflight.@Nullable Check judgedNow(@NonNull Row server,
+                                                          PrivilegedHelper.@Nullable Standing standing) {
         int needed = StorageAreas.helperNeeded(server);
-        HostPreflight.storeCheck(server, NAME, judged(server, standing,
-            standing != null && standing.level(needed) ? lacking(HostShell.forHost(server), server) : List.of()));
+        return judged(server, standing,
+            standing != null && standing.level(needed) ? lacking(HostShell.forHost(server), server) : List.of());
+    }
+
+    /**
+     * Whether a fresh answer lets run every verb a record's stored check lets run: a version at least the stored one
+     * ({@link #doesVerb}), passing where it passed. No stored check lets every verb run, as a helper of this Hohenheim's
+     * own version does; a root shell's answer (none) refuses nothing.
+     */
+    private static boolean doesNoLess(HostPreflight.@Nullable Check fresh, @NonNull Row record) {
+        if (fresh == null) {
+            return true;
+        }
+        boolean kept = HostPreflight.storedCheckStatus(record, NAME) != null;
+        int was = kept ? versionOf(HostPreflight.storedFindingArg(record, NAME, "installed")) : PrivilegedHelper.VERSION;
+        boolean passed = !kept || HostPreflight.storedPassed(record, NAME);
+        return (passes(fresh) || !passed) && versionOf(installedOf(fresh)) >= was;
+    }
+
+    /** @return the helper version a check names, null for none (missing, not granted) */
+    private static @Nullable Object installedOf(HostPreflight.@NonNull Check check) {
+        return check.found() == null ? null : check.found().args().get("installed");
+    }
+
+    /** @return a named helper version, 0 for none */
+    private static int versionOf(@Nullable Object installed) {
+        Integer version = RawValues.parsedInt(installed);
+        return version == null ? 0 : version;
+    }
+
+    private static boolean passes(HostPreflight.@NonNull Check check) {
+        return HostPreflight.STATUS_PASS.equals(check.status());
     }
 
     /**
@@ -365,6 +421,11 @@ public final class PrivilegedHelperCheck {
      * not kept past the next heartbeat (S1, Starfleet 2026-12-04: an hour). The read never reads them itself: that is
      * a heartbeat's work, shell calls of up to 20 s that write the drives and may settle a disk pool, never a page's
      * (S2).
+     * AIDEV-NOTE: the read SHOWS what the ask found and STORES it only where it does no less than the stored check
+     * ({@link #doesNoLess}): the same finding, a newer helper, one level now. A read finding less (a missing or older
+     * helper where the stored check let a verb run) never lowers what other flows judge by: a read of the server
+     * before {@code SharedFolders.settleLedgers} made the settling skip it (SF2g, 2026-12-07). Check again, the boot's
+     * ask and a verb's own ask ({@link #askedForVerb}) store whatever they find.
      *
      * @param askHeartbeat asks the heartbeat of a server to run now; whether a run of it is under way
      * @return per server key its lines; a root controller's server says nothing of a helper
@@ -384,7 +445,7 @@ public final class PrivilegedHelperCheck {
             return lines;
         }
         for (Row server : Models.get(HostModel.class).find().where(HostModel.ID.in(ids)).all()) {
-            Row read = server;
+            Microcopy finding = saidOf(server);
             Instant asked = HostPreflight.storedCheckAt(server, NAME);
             boolean wasNotLevel = asked != null && !HostPreflight.storedPassed(server, NAME);
             boolean saidNewer = HostPreflight.storedFindingOf(server, NAME) == PreflightFinding.HELPER_UPDATE_AVAILABLE;
@@ -393,17 +454,19 @@ public final class PrivilegedHelperCheck {
             // asked again for it: a read of a down server would wait on ssh each time.
             boolean readingAgain = false;
             if (asked == null || wasNotLevel || saidNewer || !HostPreflight.measuredRecently(asked)) {
-                askAndStore(server);
-                Row fresh = Models.get(HostModel.class).findById(server.get(HostModel.ID));
-                read = fresh == null ? server : fresh;
-                Integer after = fresh == null ? null
-                    : RawValues.parsedInt(HostPreflight.storedFindingArg(fresh, NAME, "installed"));
-                boolean rose = before != null && after != null && after > before;
-                readingAgain = (wasNotLevel || rose) && fresh != null && HostPreflight.storedPassed(fresh, NAME)
-                    && askHeartbeat.test(fresh);
+                Asked now = ask(server, true);
+                if (now != null) {
+                    HostPreflight.Check check = now.check();
+                    finding = check == null ? null : check.found() != null ? check.found().words()
+                        : Microcopy.literal(check.detail());
+                    Integer after = check == null ? null : RawValues.parsedInt(installedOf(check));
+                    boolean rose = before != null && after != null && after > before;
+                    Row fresh = Models.get(HostModel.class).findById(server.get(HostModel.ID));
+                    readingAgain = (wasNotLevel || rose) && now.stored() && check != null && passes(check)
+                        && fresh != null && askHeartbeat.test(fresh);
+                }
             }
             List<RecordReadLines.Line> said = new ArrayList<>();
-            Microcopy finding = saidOf(read);
             if (finding != null) {
                 said.add(new RecordReadLines.Line(READ_LINE, access.text(finding)));
             }
