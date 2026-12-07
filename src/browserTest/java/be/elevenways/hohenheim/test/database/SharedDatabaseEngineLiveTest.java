@@ -766,6 +766,11 @@ class SharedDatabaseEngineLiveTest {
 
     // -- helpers ----------------------------------------------------------------
 
+    /**
+     * AIDEV-NOTE: every engine of these journeys keeps its data in a Hohenheim folder (a4accd336), which the product
+     * makes only on a quota-capable volume root; before this gate a machine without one failed every journey on the
+     * product's own host_no_volume_quota refusal (darkshire, 2026-12-07) instead of naming the need.
+     */
     private static DockerClient requireDaemon(String image) {
         LiveLane.require(LiveLane.Need.DOCKER_SOCKET, Files.exists(SOCKET),
             "Docker socket not present");
@@ -773,6 +778,7 @@ class SharedDatabaseEngineLiveTest {
         LiveLane.requireImage(docker, image);
         LiveLane.require(LiveLane.Need.NETNS, netns != null,
             "no private netns: the instance tier refuses to deploy unprotected");
+        LiveLane.requireLocalVolumeRoot();
         return docker;
     }
 

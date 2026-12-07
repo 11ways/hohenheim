@@ -884,6 +884,16 @@ public final class LiveIncusHost {
         return ssh(List.of(command)).trim();
     }
 
+    /** @return a plain ssh shell on the host itself, as the volume live tests reach it */
+    public HostShell shell() {
+        return HostFixtures.plainSsh(this.trustTarget);
+    }
+
+    /** @return the host as its ssh lane names it ({@code user@host}) */
+    public String trustTarget() {
+        return this.trustTarget;
+    }
+
     /**
      * The same, with an explicit budget. Exists so a test can PROVE the timeout without
      * waiting out the default one.

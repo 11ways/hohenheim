@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.test.database;
 
 import be.elevenways.hohenheim.HohenheimEndpoints;
+import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.DatabaseDumpModel;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
@@ -17,12 +18,18 @@ import be.elevenways.hohenheim.server.database.DumpSource;
 import be.elevenways.hohenheim.server.database.EngineHost;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.docker.DockerClient;
+import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.host.LiveBtrfsRoot;
+import be.elevenways.hohenheim.test.host.LiveIncusHost;
 import be.elevenways.hohenheim.test.live.LiveLane;
 import be.elevenways.hohenheim.test.network.PrivateNetns;
 import be.elevenways.protoblast.diagnostic.FileTrees;
+import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.test.support.ServedApp;
@@ -48,35 +55,63 @@ import static org.assertj.core.api.Assertions.assertThat;
  * the vector extension its own user can use, dedicated and on a shared server, through a recreate, a backup and a
  * restore; one stored before images were stored keeps running 17 on its own files.
  *
+ * AIDEV-NOTE: the engines run on the live ssh lane's host (daystrom), enrolled as a Docker-over-ssh server, with a
+ * volume root of the class's own on its btrfs filesystem (LiveBtrfsRoot): a persistent database keeps its data in a
+ * Hohenheim folder, which needs a quota-capable root that the controller may write as root. darkshire's own is ext4
+ * under a user without sudo, so it ran only the ephemeral journey (2026-12-07).
+ *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
-@Tag("slow") // live lane: needs a real daemon/host/image; runs via `zenit-dev test --all`
+@Tag("slow") // live lane: needs a real remote Docker host with btrfs; runs via `zenit-dev test --all`
 class PostgresMajorLiveTest {
 
     @RegisterExtension
     static final ServedApp APP = HohenheimServedApp.app();
 
-    private static final Path SOCKET = Path.of(DockerClient.DEFAULT_SOCKET);
+    /** Unique per live class: the authorized_keys sweep is keyed on this name. */
+    private static final String HOST = "pg19-major";
     private static final String OLD_IMAGE = "postgres:17-alpine";
     private static final String PASSWORD = "secret123-major";
     private static final String TENANT_PASSWORD = "secret123-tenant";
     private static final String NEAREST = "SELECT id FROM points ORDER BY v <-> '[3,1,1]' LIMIT 1";
 
     private static PrivateNetns netns;
+    private static LiveIncusHost remote;
+    private static LiveBtrfsRoot volumes;
+    private static String savedVolumeRoot;
+    private static int hostId;
+    private static DockerClient docker;
 
     @BeforeAll
     static void boot() throws Exception {
         HohenheimEndpoints.init();
+        remote = LiveIncusHost.requireSshLane();
         netns = PrivateNetns.installEnforcing();
         LiveLane.require(LiveLane.Need.NETNS, netns != null,
             "no private netns: record-backed provisioning refuses without an enforceable policy");
+        volumes = LiveBtrfsRoot.carve(remote.shell(), remote.trustTarget());
+        savedVolumeRoot = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Storage.VOLUME_ROOT);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, volumes.root());
+        Db.run(APP.database(), () -> {
+            HostFixtures.admitLocal();
+            remote.enrollDockerThroughProduct(HOST);
+            hostId = Models.get(HostModel.class).findByName(HOST).get(HostModel.ID);
+        });
+        docker = new HostService().clientFor(hostId);
     }
 
     @AfterAll
-    static void restorePolicy() {
+    static void tearDown() {
         PrivateNetns.uninstall(netns);
         netns = null;
+        if (volumes != null) {
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, savedVolumeRoot);
+            volumes.close();
+        }
+        if (remote != null) {
+            System.out.println("=== cleanup: authorized_keys -> " + remote.releaseAuthorizedKeys());
+        }
     }
 
     /**
@@ -85,8 +120,6 @@ class PostgresMajorLiveTest {
      */
     @Test
     void anEphemeralDatabaseRunsNineteenWithVectorWhereItsDataIs() throws Exception {
-        LiveLane.require(LiveLane.Need.DOCKER_SOCKET, Files.exists(SOCKET), "Docker socket not present");
-        DockerClient docker = new DockerClient();
         LiveLane.requireImage(docker, OLD_IMAGE);
         LiveLane.requireImage(docker, ManagedDatabase.Engine.POSTGRES.createdImage(null));
 
@@ -94,7 +127,7 @@ class PostgresMajorLiveTest {
         String tag = Long.toString(System.nanoTime(), 36);
         String old = "pg19eold" + tag;
         String fresh = "pg19enew" + tag;
-        String server = HostModel.nameOf(HostModel.localHostId());
+        String server = HOST;
         Path work = Files.createTempDirectory("postgres-major-ephemeral");
         try (DumpTargetFixture target = DumpTargetFixture.install("postgres-major-ephemeral")) {
             // 1. A new database names no image: it stores the default and runs 19, its data directory inside the
@@ -201,12 +234,9 @@ class PostgresMajorLiveTest {
     /** The same life on persistent folders, which needs a quota-capable volume root. */
     @Test
     void aPersistentDatabaseKeepsItsMajorAndItsRows() throws Exception {
-        LiveLane.require(LiveLane.Need.DOCKER_SOCKET, Files.exists(SOCKET), "Docker socket not present");
-        DockerClient docker = new DockerClient();
         String newImage = ManagedDatabase.Engine.POSTGRES.createdImage(null);
         LiveLane.requireImage(docker, OLD_IMAGE);
         LiveLane.requireImage(docker, newImage);
-        LiveLane.requireLocalVolumeRoot();
 
         DatabaseService service = new DatabaseService();
         String tag = Long.toString(System.nanoTime(), 36);
@@ -214,7 +244,7 @@ class PostgresMajorLiveTest {
         String fresh = "pg19new" + tag;
         String copy = fresh + "-copy";
         String oldCopy = old + "-copy";
-        String server = HostModel.nameOf(HostModel.localHostId());
+        String server = HOST;
         Path work = Files.createTempDirectory("postgres-major-live");
         try (DumpTargetFixture target = DumpTargetFixture.install("postgres-major-live")) {
             // 1. A database as one stored before 2026-12-07 is: made on 17, its row naming no image. It resolves to
@@ -321,14 +351,11 @@ class PostgresMajorLiveTest {
     @ParameterizedTest(name = "{0}")
     @EnumSource(value = ManagedDatabase.Engine.class, names = {"POSTGRES", "MYSQL"})
     void twoSharedServersOfOneVersionKeepTheirDatabasesApart(ManagedDatabase.Engine kind) throws Exception {
-        LiveLane.require(LiveLane.Need.DOCKER_SOCKET, Files.exists(SOCKET), "Docker socket not present");
-        DockerClient docker = new DockerClient();
-        LiveLane.requireLocalVolumeRoot();
         LiveLane.requireImage(docker, kind.createdImage(null));
 
         DatabaseService service = new DatabaseService();
         String tag = Long.toString(System.nanoTime(), 36);
-        String server = HostModel.nameOf(HostModel.localHostId());
+        String server = HOST;
         List<Integer> engines = new ArrayList<>();
         List<String> databases = new ArrayList<>();
         List<String> users = new ArrayList<>();
@@ -341,7 +368,7 @@ class PostgresMajorLiveTest {
                 engines.add((Integer) DatabaseWrites.createEngine(Map.of(
                     DatabaseEngineModel.NAME.getName(), kind.token() + "twin" + i + "-" + tag,
                     DatabaseEngineModel.ENGINE.getName(), kind.token(),
-                    DatabaseEngineModel.HOST_ID.getName(), HostModel.localHostId(),
+                    DatabaseEngineModel.HOST_ID.getName(), hostId,
                     DatabaseEngineModel.MEMORY_LIMIT_MB.getName(), 512,
                     DatabaseEngineModel.FOR_EVERYONE.getName(), false)));
                 databases.add("twin" + i + tag);

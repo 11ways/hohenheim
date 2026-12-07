@@ -5,15 +5,11 @@ import be.elevenways.hohenheim.server.host.BtrfsVolumeOperations;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
-import be.elevenways.hohenheim.test.live.LiveLane;
 import be.elevenways.zenit.common.validation.Violations;
-import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-
-import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -44,57 +40,23 @@ class BtrfsVolumeLiveTest {
     private static final String HOST =
         System.getProperty("hohenheim.live.btrfs.host", "root@10.47.1.99");
 
-    /**
-     * A btrfs filesystem on that host to carve the test tree out of.
-     *
-     * AIDEV-NOTE: this is the Incus storage pool's mountpoint on the twins, which is the
-     * only btrfs filesystem they have (their root is ext4). The test creates a sibling
-     * directory of the pool's own subvolumes and never descends into them.
-     */
-    private static final String FILESYSTEM = System.getProperty(
-        "hohenheim.live.btrfs.path", "/var/lib/incus/storage-pools/default");
-
-    private static String base;
+    private static LiveBtrfsRoot carved;
     private static String root;
     private static HostShell shell;
 
     @BeforeAll
     static void setUp() {
         shell = HostFixtures.plainSsh(HOST);
-
-        HostShell.Result reachable = shell.run("echo ok");
-        LiveLane.require(LiveLane.Need.REMOTE_HOST, reachable.ok(),
-            "no ssh to " + HOST + ": " + reachable.text());
-
-        HostShell.Result probe = shell.run("stat -f -c %T " + HostShell.quote(FILESYSTEM)
-            + "; command -v btrfs >/dev/null && echo has-btrfs");
-        boolean usable = probe.ok() && probe.text().contains("btrfs")
-            && probe.text().contains("has-btrfs");
-        LiveLane.require(LiveLane.Need.REMOTE_HOST, usable,
-            FILESYSTEM + " on " + HOST + " is not a btrfs filesystem with btrfs-progs: "
-                + probe.text());
-
-        base = FILESYSTEM + "/hohenheim-livetest-" + UUID.randomUUID();
-        root = base + "/volumes";
-        HostShell.Result made = shell.run("mkdir -p " + HostShell.quote(root));
-        LiveLane.require(LiveLane.Need.REMOTE_HOST, made.ok(),
-            "could not create the test volume root: " + made.text());
+        carved = LiveBtrfsRoot.carve(shell, HOST);
+        root = carved.root();
     }
 
     /** Remove exactly what this test made: its subvolumes first, then its own directory. */
     @AfterAll
     static void tearDown() {
-        if (shell == null || base == null) {
-            return;
+        if (carved != null) {
+            carved.close();
         }
-        // Subvolumes cannot be rmdir'd, so they go by name first; the listing is scoped to
-        // this test's own directory, which is what keeps the pool's subvolumes out of it.
-        shell.run("btrfs subvolume list -o " + HostShell.quote(FILESYSTEM)
-            + " 2>/dev/null | awk '{print $NF}' | grep -F "
-            + HostShell.quote(baseName()) + " | sort -r | while read -r p; do"
-            + " btrfs subvolume delete " + HostShell.quote(FILESYSTEM) + "/\"$p\" >/dev/null;"
-            + " done");
-        shell.run("rm -rf " + HostShell.quote(base));
     }
 
     /**
@@ -192,9 +154,5 @@ class BtrfsVolumeLiveTest {
             .as("a create the kernel refuses surfaces as volume_create_failed")
             .isInstanceOf(Violations.class)
             .hasMessageContaining("volume_create_failed");
-    }
-
-    private static @NonNull String baseName() {
-        return base.substring(base.lastIndexOf('/') + 1);
     }
 }
