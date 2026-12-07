@@ -5923,6 +5923,12 @@ HEAP_MB=$(( HEAP_MB / 64 * 64 ))
 [ "$HEAP_MB" -lt 512 ] && HEAP_MB=512
 [ "$HEAP_MB" -gt 2048 ] && HEAP_MB=2048
 info "MemTotal ${MEM_TOTAL_MB}MB -> -Xmx${HEAP_MB}m"
+# The options of every JVM this installer starts as the service: the unit's Environment below and each offline
+# command (migrations, the local checks, the next steps' commands), one rule for all.
+# AIDEV-NOTE: an offline java without them runs on the JVM default heap, a quarter of RAM; on a 1 GB Debian 13 host
+# (2026-12-07) that ran out of memory in the migration's ClassGraph boot scan and the install ended exit 1.
+JVM_OPTIONS="-Xms128m -Xmx${HEAP_MB}m -XX:MaxMetaspaceSize=256m -XX:+UseSerialGC --sun-misc-unsafe-memory-access=allow -Djava.io.tmpdir=$PREFIX/tmp"
+OFFLINE_JAVA="cd '$PREFIX' && sudo -u '$SERVICE_USER' env JAVA_TOOL_OPTIONS='$JVM_OPTIONS' '$JAVA_BIN' -jar '$JAR_TARGET'"
 info "class-data archive $CDS_ARCHIVE (written at stop, mapped at boot)"
 
 DOCKER_AFTER=""
@@ -5978,7 +5984,7 @@ Restart=always
 RestartSec=5
 SuccessExitStatus=143
 TimeoutStopSec=60
-Environment=\"JAVA_TOOL_OPTIONS=-Xms128m -Xmx${HEAP_MB}m -XX:MaxMetaspaceSize=256m -XX:+UseSerialGC --sun-misc-unsafe-memory-access=allow -Djava.io.tmpdir=$PREFIX/tmp\"
+Environment=\"JAVA_TOOL_OPTIONS=$JVM_OPTIONS\"
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 LimitNOFILE=60000
 NoNewPrivileges=false
@@ -6012,7 +6018,7 @@ if [ ! -f "$DB_PATH" ] || [ "$CHANGED_JAR" = "yes" ] || [ "$DRY_RUN" = "yes" ]; 
         info "stopping $SERVICE_NAME for the migration"
         run systemctl stop "$SERVICE_NAME"
     fi
-    run bash -c "cd '$PREFIX' && sudo -u '$SERVICE_USER' '$JAVA_BIN' -jar '$JAR_TARGET' --run-migrations"
+    run bash -c "$OFFLINE_JAVA --run-migrations"
     MIGRATED="yes"
 else
     skip "database exists and the jar did not change"
@@ -6038,9 +6044,9 @@ if [ "$WITH_DOCKER" != "yes" ]; then
 elif [ "$MIGRATED" != "yes" ]; then
     skip "database existed and the jar did not change: the local host keeps its admission"
 elif [ "$DRY_RUN" = "yes" ]; then
-    run bash -c "cd '$PREFIX' && sudo -u '$SERVICE_USER' '$JAVA_BIN' -jar '$JAR_TARGET' --check-local-host"
+    run bash -c "$OFFLINE_JAVA --check-local-host"
     LOCAL_HOST="planned"
-elif run bash -c "cd '$PREFIX' && sudo -u '$SERVICE_USER' '$JAVA_BIN' -jar '$JAR_TARGET' --check-local-host"; then
+elif run bash -c "$OFFLINE_JAVA --check-local-host"; then
     LOCAL_HOST="admitted"
 else
     LOCAL_HOST="refused"
@@ -6085,9 +6091,9 @@ elif [ "$INCUS_CHANGED" != "yes" ] && [ "$MIGRATED" != "yes" ] && [ "$LAN_BRIDGE
     skip "nothing about Incus or the jar changed: the check of the run that set it up stands"
     LOCAL_INCUS="kept"
 elif [ "$DRY_RUN" = "yes" ]; then
-    run bash -c "cd '$PREFIX' && sudo -u '$SERVICE_USER' '$JAVA_BIN' -jar '$JAR_TARGET' --check-local-incus$LOCAL_INCUS_LAN"
+    run bash -c "$OFFLINE_JAVA --check-local-incus$LOCAL_INCUS_LAN"
     LOCAL_INCUS="planned"
-elif run bash -c "cd '$PREFIX' && sudo -u '$SERVICE_USER' '$JAVA_BIN' -jar '$JAR_TARGET' --check-local-incus$LOCAL_INCUS_LAN"; then
+elif run bash -c "$OFFLINE_JAVA --check-local-incus$LOCAL_INCUS_LAN"; then
     LOCAL_INCUS="passed"
 else
     LOCAL_INCUS="refused"
@@ -6227,9 +6233,9 @@ cat <<NEXT
       Tunnel it if this host has no desktop:  ssh -L $PANEL_PORT:127.0.0.1:$PANEL_PORT root@<host>
       There is no offline command for the FIRST user; --set-password only resets
       an existing one:
-        sudo -u $SERVICE_USER $JAVA_BIN -jar $JAR_TARGET --set-password --email <address>
+        $OFFLINE_JAVA --set-password --email <address>
    2. Verify the build that is installed:
-        cd $PREFIX && sudo -u $SERVICE_USER $JAVA_BIN -jar $JAR_TARGET --build-info
+        $OFFLINE_JAVA --build-info
 $LOCAL_HOST_NEXT
       app_create_from_template's refusal names each host and why it takes no app.
 $SFTP_NEXT

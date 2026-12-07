@@ -44,6 +44,11 @@ expect "health is judged on where the control database is too" "$PLAN" "then rea
 expect "writes the systemd unit" "$PLAN" "write /etc/systemd/system/hohenheim.service"
 expect "the unit boots from a class-data archive beside the jar" "$PLAN" "class-data archive /opt/hohenheim/hohenheim-server.jsa"
 expect "runs migrations" "$PLAN" "--run-migrations"
+# The migration JVM runs on the heap rule the unit gets (a 1 GB host ran out on the JVM default heap).
+HEAP="$(sed -n 's/.*MemTotal [0-9]*MB -> \(-Xmx[0-9]*m\)$/\1/p' <<<"$PLAN")"
+MIGRATION_LINE="$(grep -m1 -F -- '--run-migrations' <<<"$PLAN" || true)"
+expect "the heap rule names its -Xmx" "$HEAP" "-Xmx"
+expect "the migration JVM gets the unit's options" "$MIGRATION_LINE" "env JAVA_TOOL_OPTIONS='-Xms128m $HEAP -XX:MaxMetaspaceSize=256m -XX:+UseSerialGC"
 expect "prints the setup step" "$PLAN" "redirects to /setup"
 expect "no docker without a docker role" "$PLAN" "docker-ce" no
 expect "no volume root without the flag" "$PLAN" "neither --volume-root nor --volume-root-size given"
