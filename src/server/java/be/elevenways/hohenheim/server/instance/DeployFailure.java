@@ -12,7 +12,9 @@ import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.IncusMachineImport;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.hohenheim.server.security.IsolationUnenforceable;
+import be.elevenways.hohenheim.server.util.Tar;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.async.AsyncFailures;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.util.BlastString;
 import be.elevenways.zenit.common.operation.OperationRunModel;
@@ -112,6 +114,11 @@ public enum DeployFailure {
     VOLUME_CARRY_ROOM("deploy_failed_volume_carry_room",
         failure -> failure instanceof DockerInstanceRuntime.CarryFailed carry && carry.room()),
 
+    /** What its old container held where its image keeps a volume was copied, and the copy does not hold it. */
+    VOLUME_CARRY_DIFFERS("deploy_failed_volume_carry_differs",
+        failure -> failure instanceof DockerInstanceRuntime.CarryFailed carry
+            && AsyncFailures.first(carry, Tar.CopyDiffers.class) != null),
+
     /** What its old container held where its image keeps a volume could not be carried into that volume. */
     VOLUME_CARRY_FAILED("deploy_failed_volume_carry",
         failure -> failure instanceof DockerInstanceRuntime.CarryFailed),
@@ -169,8 +176,13 @@ public enum DeployFailure {
                 return words.withArg("exit", exited.exitCode()).withArg("lines", exited.lastLines());
             }
             if (link instanceof DockerInstanceRuntime.CarryFailed carry) {
-                return carry.room() ? words.withArg("path", carry.path()).withArg("needed", carry.needed())
-                    .withArg("available", carry.available()) : words.withArg("path", carry.path());
+                if (carry.room()) {
+                    return words.withArg("path", carry.path()).withArg("needed", carry.needed())
+                        .withArg("available", carry.available());
+                }
+                Tar.CopyDiffers differs = AsyncFailures.first(carry, Tar.CopyDiffers.class);
+                Microcopy carried = words.withArg("path", carry.path());
+                return differs == null ? carried : carried.withArg("how", differs.difference().words());
             }
             if (link instanceof IncusMachineImport.StoreFull full) {
                 return words.withArg("store", full.store()).withArg("argument",

@@ -1,5 +1,7 @@
 package be.elevenways.hohenheim.server.util;
 
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.protoblast.server.io.BulkInputStream;
 import be.elevenways.protoblast.common.util.BlastString;
@@ -867,20 +869,105 @@ public final class Tar {
         /**
          * Compares this listing with a copy's: entry by entry ({@link Tar#firstDifference}), then each file's content.
          *
-         * @return the first entry that is missing, differs, holds other content or is extra, in words; null when they
-         *         are the same
+         * @return the first entry that is missing, differs, holds other content or is extra; null when they are the same
          */
-        public @Nullable String firstDifference(@NonNull Listing copy) {
-            String difference = Tar.firstDifference(this.entries, copy.entries);
+        public @Nullable Difference firstDifference(@NonNull Listing copy) {
+            Difference difference = Tar.firstDifference(this.entries, copy.entries);
             if (difference != null) {
                 return difference;
             }
             for (Map.Entry<String, String> each : this.contents.entrySet()) {
                 if (!each.getValue().equals(copy.contents.get(each.getKey()))) {
-                    return "'" + this.entries.get(each.getKey()).name() + "' holds other content in the copy";
+                    Entry held = this.entries.get(each.getKey());
+                    return new Difference(held.name(), Way.CONTENT, held, copy.entries.get(each.getKey()));
                 }
             }
             return null;
+        }
+    }
+
+    /** How a copy's entry is not what was copied: THE vocabulary a refused copy is said by. */
+    public enum Way {
+
+        /** The copy lacks the entry. */
+        MISSING("copy_differs_missing"),
+
+        /** The entry is another kind in the copy (a file, a folder, a link). */
+        KIND("copy_differs_kind"),
+
+        /** The file holds another number of bytes in the copy. */
+        SIZE("copy_differs_size"),
+
+        /** The entry belongs to another uid:gid in the copy. */
+        OWNER("copy_differs_owner"),
+
+        /** The entry has other permission bits in the copy. */
+        MODE("copy_differs_mode"),
+
+        /** The file holds other bytes at the same size. */
+        CONTENT("copy_differs_content"),
+
+        /** The copy holds an entry the original never held. */
+        EXTRA("copy_differs_extra");
+
+        private final @NonNull String key;
+
+        Way(@NonNull String key) {
+            this.key = key;
+        }
+    }
+
+    /**
+     * The first entry a copy does not hold as it was copied, and how.
+     *
+     * @param path the entry's name as the archive carries it
+     * @param held the entry as it was copied, null when the copy holds one the original never did
+     * @param copy the entry as the copy holds it, null when it is missing there
+     */
+    public record Difference(@NonNull String path, @NonNull Way way, @Nullable Entry held, @Nullable Entry copy) {
+
+        /** @return how the copy differs, in the reader's words: the path, and the sizes, owners or modes it compares */
+        public @NonNull Microcopy words() {
+            Microcopy words = HohenheimMicrocopy.VIOLATIONS.of(this.way.key).withArg("path", this.path);
+            Entry was = this.held;
+            Entry is = this.copy;
+            if (was == null || is == null) {
+                return words;
+            }
+            return switch (this.way) {
+                case SIZE -> words.withArg("held", was.size()).withArg("copied", is.size());
+                case OWNER -> words.withArg("held", was.owner().uid() + ":" + was.owner().gid())
+                    .withArg("copied", is.owner().uid() + ":" + is.owner().gid());
+                case MODE -> words.withArg("held", Integer.toOctalString(was.mode()))
+                    .withArg("copied", Integer.toOctalString(is.mode()));
+                case MISSING, KIND, CONTENT, EXTRA -> words;
+            };
+        }
+
+        /** @return the difference as the server log keeps it, every compared fact of both entries */
+        @Override
+        public @NonNull String toString() {
+            return "'" + this.path + "' " + this.way + " in the copy (" + describe(this.copy) + " instead of "
+                + describe(this.held) + ")";
+        }
+    }
+
+    /**
+     * A copy refused because it does not hold what was copied: the refusal a move or a carry is told by, its
+     * {@link Difference} said in words ({@link Difference#words}) and kept whole in its message for the log.
+     */
+    public static final class CopyDiffers extends IOException {
+
+        private final @NonNull Difference difference;
+
+        public CopyDiffers(@NonNull String copied, @NonNull Difference difference) {
+            super(copied + " does not hold what was copied: " + difference);
+            this.difference = difference;
+        }
+
+        /** @return the first entry the copy does not hold as it was copied */
+        public @NonNull Difference difference() {
+            return this.difference;
         }
     }
 
@@ -901,25 +988,23 @@ public final class Tar {
     /**
      * Compares two listings of one folder entry by entry (kind, size, owner, mode), and that nothing is beside them.
      *
-     * @return the first entry that is missing, differs or is extra, in words; null when they are the same
+     * @return the first entry that is missing, differs or is extra; null when they are the same
      */
-    public static @Nullable String firstDifference(@NonNull Map<String, Entry> held,
-                                                   @NonNull Map<String, Entry> landed) {
+    public static @Nullable Difference firstDifference(@NonNull Map<String, Entry> held,
+                                                       @NonNull Map<String, Entry> landed) {
         for (Map.Entry<String, Entry> each : held.entrySet()) {
             Entry entry = each.getValue();
             Entry copy = landed.get(each.getKey());
-            if (copy == null) {
-                return "'" + entry.name() + "' is missing in the copy";
-            }
-            if (copy.kind() != entry.kind() || copy.size() != entry.size() || !copy.owner().equals(entry.owner())
-                    || copy.mode() != entry.mode()) {
-                return "'" + entry.name() + "' differs in the copy (" + describe(copy) + " instead of "
-                    + describe(entry) + ")";
+            Way way = copy == null ? Way.MISSING : copy.kind() != entry.kind() ? Way.KIND
+                : copy.size() != entry.size() ? Way.SIZE : !copy.owner().equals(entry.owner()) ? Way.OWNER
+                : copy.mode() != entry.mode() ? Way.MODE : null;
+            if (way != null) {
+                return new Difference(entry.name(), way, entry, copy);
             }
         }
-        for (String name : landed.keySet()) {
-            if (!held.containsKey(name)) {
-                return "'" + name + "' is in the copy but never was in what was copied";
+        for (Map.Entry<String, Entry> each : landed.entrySet()) {
+            if (!held.containsKey(each.getKey())) {
+                return new Difference(each.getValue().name(), Way.EXTRA, null, each.getValue());
             }
         }
         return null;
@@ -934,9 +1019,9 @@ public final class Tar {
         return bytes;
     }
 
-    private static @NonNull String describe(@NonNull Entry entry) {
-        return entry.kind() + " " + entry.size() + " bytes, " + entry.owner().uid() + ":" + entry.owner().gid()
-            + " mode " + Integer.toOctalString(entry.mode());
+    private static @NonNull String describe(@Nullable Entry entry) {
+        return entry == null ? "nothing" : entry.kind() + " " + entry.size() + " bytes, " + entry.owner().uid() + ":"
+            + entry.owner().gid() + " mode " + Integer.toOctalString(entry.mode());
     }
 
     /**

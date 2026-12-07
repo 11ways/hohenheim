@@ -963,9 +963,9 @@ public final class DockerInstanceRuntime
                         return passing.listing();
                     });
                     Tar.Listing landed = docker.readArchiveTar(carrier, path, Long.MAX_VALUE, Tar::listingOf);
-                    String difference = passed.firstDifference(landed);
+                    Tar.Difference difference = passed.firstDifference(landed);
                     if (difference != null) {
-                        throw new IOException("the volume copied into does not hold what was copied: " + difference);
+                        throw new Tar.CopyDiffers("the volume copied into", difference);
                     }
                     Blast.log("VOLUMES: carried", passed.entries().size(), "entries,", Tar.fileBytes(passed.entries()),
                         "bytes of", handle, "at", path, "into", into.get(path), ", read back the same, content included");

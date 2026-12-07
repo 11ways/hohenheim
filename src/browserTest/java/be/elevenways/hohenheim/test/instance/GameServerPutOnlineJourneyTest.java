@@ -84,6 +84,7 @@ import be.elevenways.zenit.test.support.TestAccessContexts;
 import be.elevenways.hohenheim.test.docker.FakeContainerFiles;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
@@ -1106,7 +1107,8 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                     .contains("It stays where it was");
                 // 5i-b3. A copy whose file holds other bytes at the same size, owner and mode (a disk that wrote other
                 //        bytes): refused on its content, the target folder it made gone, the folder where it was with
-                //        its own bytes, running, its history saying the move did not happen.
+                //        its own bytes, running, its history saying the move did not happen; the refusal names the file
+                //        and how its copy differs, in English and in Dutch, never "a cause Hohenheim does not recognise".
                 FakeHostVolumes.ALTER_NEXT_RESTORE.set(true);
                 Throwable altered = catchThrowable(() -> moveFolder(dataRow, "Fast"));
                 assertThat(List.of(((Violations) altered).all().getFirst().message().key(),
@@ -1122,6 +1124,16 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                         + " running, a third \"did not happen\" line, no copy it held left")
                     .containsExactly("volume_area_move_failed", false, false, dataPath, "on zfs", true, 3, List.of(),
                         List.of());
+                Microcopy alteredWords = ((Violations) altered).all().getFirst().message();
+                assertThat(List.of(MicrocopyText.say(alteredWords),
+                        MicrocopyText.say(alteredWords, LocaleChain.ofTags("nl"))))
+                    .as("step 5i-b3: THE ASSERTION, the file and how its copy differs, in words")
+                    .satisfiesExactly(
+                        en -> assertThat(en).contains("its copy does not hold what was copied (marker.txt holds other"
+                            + " bytes in the copy at the same size). It stays where it was")
+                            .doesNotContain("does not recognise"),
+                        nl -> assertThat(nl).contains("de kopie bevat niet wat gekopieerd werd (marker.txt bevat"
+                            + " andere bytes in de kopie, bij dezelfde grootte)").doesNotContain("niet herkent"));
 
 
                 // 5i-c. (B) A kept snapshot of the folder lying inside it (as a ZFS folder keeps its own) would go with

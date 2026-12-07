@@ -66,6 +66,7 @@ import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.protoblast.diagnostic.DigestAlgorithm;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.hohenheim.server.util.Http11;
+import be.elevenways.hohenheim.server.util.Tar;
 import be.elevenways.hohenheim.server.util.UtcStamp;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.async.AsyncFailures;
@@ -2797,8 +2798,8 @@ public final class InstanceBackups {
     }
 
     /**
-     * Why a capture failed, in words an assistant can act on: the staging disk's room it outgrew, a full disk, else the
-     * file lanes' own cause ({@link FileFailure}).
+     * Why a capture failed, in words an assistant can act on: the staging disk's room it outgrew, a full disk, a copy
+     * that does not hold what was copied ({@link Tar.CopyDiffers}), else the file lanes' own cause ({@link FileFailure}).
      */
     static @NonNull Microcopy captureWords(@NonNull Row owner, @NonNull Throwable failure) {
         if (failure instanceof Violations refused && !refused.isEmpty()) {
@@ -2806,6 +2807,10 @@ public final class InstanceBackups {
         }
         if (AsyncFailures.first(failure, Http11.BodyCapExceededException.class) != null) {
             return pastRoom(owner);
+        }
+        Tar.CopyDiffers differs = AsyncFailures.first(failure, Tar.CopyDiffers.class);
+        if (differs != null) {
+            return HohenheimMicrocopy.VIOLATIONS.of("copy_differs").withArg("how", differs.difference().words());
         }
         return FileFailure.of(failure).words();
     }

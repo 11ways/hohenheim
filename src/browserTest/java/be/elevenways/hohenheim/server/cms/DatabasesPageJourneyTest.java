@@ -774,6 +774,9 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
                 assertThat(refused.text()).as("step 5c: THE ASSERTION, refused in words naming the path").contains(
                     "/etc/postgresql").contains("could not be copied into the volume Hohenheim keeps there now");
             }
+            assertThat(altered.text()).as("step 5c: THE ASSERTION, the altered copy says which file and how")
+                .contains("the copy does not hold what was copied (postgresql/carried.conf holds other bytes in the"
+                    + " copy at the same size)").doesNotContain("see the server log");
             assertThat(List.of(uncarried.error(), altered.error(), daemon.exists(handle),
                     daemon.anonymousVolumesOf(handle).equals(anonymousConfig),
                     String.valueOf(daemon.filesOf(handle).text("/etc/postgresql/carried.conf")),

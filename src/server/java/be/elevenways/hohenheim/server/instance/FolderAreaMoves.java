@@ -259,6 +259,8 @@ public final class FolderAreaMoves {
                 });
         } catch (IOException | RuntimeException failed) {
             endJournal(journal);
+            Blast.log("FILES: the folder move of", name, "of instance", ownerId, "to", to.root(), "failed -",
+                HohenheimViolations.reasonOf(failed));
             if (!switched[0]) {
                 // The heading of the move's history says it did not happen, never the move's past tense (R18 D2).
                 History.event(Models.get(InstanceModel.class), ownerId, Change.fact(

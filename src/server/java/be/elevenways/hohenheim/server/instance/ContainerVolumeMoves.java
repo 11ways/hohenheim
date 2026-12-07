@@ -659,14 +659,14 @@ public final class ContainerVolumeMoves {
      * file holding the same content, and nothing beside them: what a move of a folder compares before it switches.
      *
      * @return the entries checked and the bytes their files hold
-     * @throws IOException naming the first entry that differs, is missing, holds other content or is extra
+     * @throws Tar.CopyDiffers naming the first entry that differs, is missing, holds other content or is extra
      */
     static long[] requireSame(@NonNull Row app, @NonNull String volume, Tar.@NonNull Listing held,
                               Tar.@NonNull Listing moved) throws IOException {
-        String difference = held.firstDifference(moved);
+        Tar.Difference difference = held.firstDifference(moved);
         if (difference != null) {
-            throw new IOException("Volume '" + volume + "' of " + app.get(InstanceModel.NAME) + " in its folder: "
-                + difference);
+            throw new Tar.CopyDiffers("Volume '" + volume + "' of " + app.get(InstanceModel.NAME) + " in its folder",
+                difference);
         }
         return new long[] {held.entries().size(), Tar.fileBytes(held.entries())};
     }
