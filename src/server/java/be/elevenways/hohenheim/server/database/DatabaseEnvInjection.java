@@ -1,8 +1,10 @@
 package be.elevenways.hohenheim.server.database;
 
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -193,6 +195,24 @@ public final class DatabaseEnvInjection {
 
     /** Where a dedicated Mongo record's root user lives. */
     public static final String MONGO_ROOT_AUTH_DATABASE = "admin";
+
+    /**
+     * Where the database's user signs in, as its read and its page say it: a Mongo user lives in {@link
+     * #authDatabaseOf}, which an address built by hand must name as {@code authSource}, as the injected one does.
+     *
+     * @return the words, null for an engine whose user needs no such word
+     */
+    public static @Nullable Microcopy signsInAt(@NonNull Row database) {
+        ManagedDatabase.Engine engine = ManagedDatabase.Engine.forToken(database.get(DatabaseModel.ENGINE));
+        if (engine == null) {
+            return null;
+        }
+        return switch (engine) {
+            case MONGO -> HohenheimMicrocopy.DATABASE_OVERVIEW.of("signs_in_value")
+                .withArg("database", authDatabaseOf(database));
+            case MYSQL, POSTGRES, REDIS -> null;
+        };
+    }
 
     private static void unresolved(Owner owner, int ownerId, @Nullable Integer databaseId,
                                    @Nullable String name, String reason) {

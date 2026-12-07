@@ -362,6 +362,15 @@ class SharedDatabaseEngineLiveTest {
             assertThat(containerEnv(docker, workloadHandle).get("DB_HOST"))
                 .as("step 1: the workload is injected with the DEDICATED container")
                 .isEqualTo(dedicatedHandle);
+            // 1a. The injected address works AS GIVEN: mongosh dials exactly the DATABASE_URL the workload holds,
+            //     which names authSource=admin, where a dedicated record's user lives, and writes and reads with it.
+            String dedicatedUrl = containerEnv(docker, workloadHandle).get("DATABASE_URL");
+            assertThat(dedicatedUrl).as("step 1a: the dedicated URL names where its user lives")
+                .endsWith("/" + database + "?authSource=admin");
+            assertThat(mongoAt(docker, dedicatedHandle, dedicatedUrl, "db.injected.insertOne({n: 1});"
+                    + " print('injected=' + db.getName() + ':' + db.injected.countDocuments({}));"))
+                .as("step 1a: the injected value signs in and writes on its database as given")
+                .contains("injected=" + database + ":1");
 
             // 1b. A SQUATTER: a shared record on the host's engine that already owns the
             //     very user name the dedicated record carries. The move must not
@@ -510,6 +519,10 @@ class SharedDatabaseEngineLiveTest {
                 .as("step 5: and its URL authenticates on its own database")
                 .endsWith("?authSource=" + database)
                 .contains("@" + engine + ":27017/" + database);
+            assertThat(mongoAt(docker, engine, env.get("DATABASE_URL"),
+                    "print('injected=' + db.getName() + ':' + db.moved.countDocuments({}));"))
+                .as("step 5: and that very value signs in and reads the moved documents as given")
+                .contains("injected=" + database + ":3");
 
             // 6. The OLD runtime is gone -- instance row and container -- while its data
             //    FOLDER deliberately survives as the operator's rollback.
@@ -852,6 +865,13 @@ class SharedDatabaseEngineLiveTest {
             + "?authSource=" + authDatabase;
         DockerClient.ExecResult result = docker.exec(handle,
             List.of("mongosh", uri, "--quiet", "--eval", script), List.of());
+        return result.stdout() + result.stderr();
+    }
+
+    /** A mongosh conversation INSIDE the container over exactly {@code uri}, as a workload was given it. */
+    private static String mongoAt(DockerClient docker, String handle, String uri, String script) throws IOException {
+        DockerClient.ExecResult result = docker.exec(handle, List.of("mongosh", uri, "--quiet", "--eval", script),
+            List.of());
         return result.stdout() + result.stderr();
     }
 

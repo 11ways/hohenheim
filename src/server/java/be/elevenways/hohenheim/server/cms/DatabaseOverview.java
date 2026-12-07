@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
+import be.elevenways.hohenheim.server.database.DatabaseEnvInjection;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
@@ -125,6 +126,11 @@ final class DatabaseOverview {
             .resolve(locales, resolver), database.get(DatabaseModel.DB_NAME)));
         facts.add(WidgetFact.of(HohenheimMicrocopy.DATABASE_TAB.of("user")
             .resolve(locales, resolver), database.get(DatabaseModel.DB_USER)));
+        // A Mongo user signs in at a database of its own choosing, which an address built by hand must name.
+        Microcopy signsIn = DatabaseEnvInjection.signsInAt(database);
+        if (signsIn != null) {
+            facts.add(WidgetFact.of(text("signs_in", locales, resolver), signsIn.resolve(locales, resolver)));
+        }
         if (id != null && DatabaseConnectionCard.passwordReadableBy(database, access)) {
             facts.add(WidgetFact.link(HohenheimMicrocopy.DATABASE_TAB.of("password").resolve(locales, resolver),
                 HohenheimMicrocopy.DATABASE_OVERVIEW.of("password_where")
