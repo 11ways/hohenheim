@@ -1,21 +1,31 @@
 package be.elevenways.hohenheim.test.sandbox;
 
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.instance.VariableDelivery;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SandboxModel;
+import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
+import be.elevenways.hohenheim.server.application.ApplicationReleases;
+import be.elevenways.hohenheim.server.docker.DockerClient;
+import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.sandbox.SandboxKeys;
+import be.elevenways.hohenheim.server.sandbox.SandboxStreamBound;
 import be.elevenways.hohenheim.server.sandbox.Sandboxes;
 import be.elevenways.hohenheim.server.util.Json;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.docker.TestImages;
 import be.elevenways.hohenheim.test.host.LiveIncusHost;
+import be.elevenways.hohenheim.test.live.LiveLane;
+import be.elevenways.hohenheim.test.network.PrivateNetns;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -30,6 +40,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpRequest;
@@ -40,18 +51,21 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * An app's task sandboxes on the REAL Docker daemon of the primary live host, through a running Hohenheim and the
- * app's own key: what the kernel and the daemon enforce (no network, no app data or Docker socket, nothing written
- * outside /work, links, pipes and devices never read or replaced, a fork bomb, a memory hog, a full /work, a
- * background process outliving its command), the idle sweep and the app's trash, with the latencies printed.
+ * app's own key: the key file in the app's own release, what the kernel and the daemon enforce (no network, no app
+ * data or Docker socket, nothing written outside /work, links, pipes and devices never read or replaced, a fork bomb,
+ * a memory hog, a full /work, a background process outliving its command, a streamed command whose reader stops), the
+ * idle sweep and the app's trash, with the latencies printed.
  *
- * AIDEV-NOTE: the image is the live host's own alpine:3.20, pinned by the digest the daemon reports, so nothing is
- * pulled; every container and volume it makes is the product's (ControllerScope sandbox handles), and the class
- * withdraws them all and checks the daemon holds none of them before it ends.
+ * AIDEV-NOTE: the sandbox image is the live host's own alpine:3.20, pinned by the digest the daemon reports, so nothing
+ * is pulled; every container and volume it makes is the product's (ControllerScope sandbox handles), and the class
+ * withdraws them all and checks the daemon holds none of them before it ends. The app's own image is a busybox
+ * answerer loaded on the host as a non-root user (TestImages.loadNonRootHttpServer), removed again at the end.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -66,6 +80,8 @@ class SandboxLiveTest {
     private static final String HOST = "sb1b-live-sandbox";
     private static final String PREFIX = "sb1b-";
     private static final String IMAGE = "alpine:3.20";
+    private static final String APP_IMAGE = PREFIX + "live-app:latest";
+    private static final int APP_UID = 1000;
 
     private static SqlDatasource datasource;
     private static LiveIncusHost remote;
@@ -73,10 +89,15 @@ class SandboxLiveTest {
     private static Integer appId;
     private static String key;
     private static final List<Integer> made = new ArrayList<>();
+    private static DockerClient docker;
+    private static PrivateNetns netns;
 
     @BeforeAll
     static void setUp() throws IOException {
         remote = LiveIncusHost.requireSshLane();
+        netns = PrivateNetns.installEnforcing();
+        LiveLane.require(LiveLane.Need.NETNS, netns != null,
+            "no private netns: the app's release refuses to deploy unprotected");
         datasource = APP.database();
         String digest = remote.hostCommand("docker", "image", "inspect", "--format", "'{{index .RepoDigests 0}}'",
             IMAGE);
@@ -84,9 +105,15 @@ class SandboxLiveTest {
         savedImages = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Sandboxes.ALLOWED_IMAGES);
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sandboxes.ALLOWED_IMAGES,
             IMAGE + digest.substring(digest.indexOf('@')));
-        Db.run(datasource, () -> {
+        int serverId = Db.supply(datasource, () -> {
             remote.enrollDockerThroughProduct(HOST);
-            appId = app(Models.get(HostModel.class).findByName(HOST).get(HostModel.ID));
+            return Models.get(HostModel.class).findByName(HOST).get(HostModel.ID);
+        });
+        docker = new HostService().clientFor(serverId);
+        LiveLane.requireImage(docker, TestImages.ALPINE);
+        TestImages.loadNonRootHttpServer(docker, APP_IMAGE, APP_UID, "sb1b-app");
+        Db.run(datasource, () -> {
+            appId = app(serverId);
             key = ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.SANDBOXES,
                 () -> new InstanceVariables().heldValue(appId, SandboxKeys.KEY_VARIABLE));
         });
@@ -99,14 +126,28 @@ class SandboxLiveTest {
                 boolean gone = ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.SANDBOXES,
                     () -> SandboxKeys.withdrawFrom(appId));
                 System.out.println("=== cleanup: sandboxes withdrawn -> " + gone);
+                try {
+                    ApplicationReleases.destroyFor(appId);
+                } catch (RuntimeException alreadyGone) {
+                    System.out.println("=== cleanup: releases -> " + alreadyGone.getMessage());
+                }
                 HardDeletes.byId(Models.get(InstanceModel.class), appId);
             });
         }
+        PrivateNetns.uninstall(netns);
+        netns = null;
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sandboxes.ALLOWED_IMAGES, savedImages);
         if (remote != null) {
             for (int sandboxId : made) {
                 System.out.println("=== cleanup: " + Sandboxes.handleOf(sandboxId) + " on the daemon -> "
                     + onDaemon(sandboxId));
+            }
+            if (docker != null) {
+                try {
+                    docker.removeImage(APP_IMAGE, true);
+                } catch (IOException kept) {
+                    System.out.println("=== cleanup: " + APP_IMAGE + " -> " + kept.getMessage());
+                }
             }
             System.out.println("=== cleanup: authorized_keys -> " + remote.releaseAuthorizedKeys());
         }
@@ -141,6 +182,28 @@ class SandboxLiveTest {
         assertThat(confined).as("step 1b: THE ASSERTION, the daemon's own limits are the row's")
             .isEqualTo(ByteUnit.MEGABYTE.bytes(Sandboxes.chargedMb(booked)) + " "
                 + booked.get(SandboxModel.PIDS) + " none true");
+
+        // 1c. The app's own release, its image running as its own user, holds the key as a file of that user's alone,
+        //    read from inside the running container as that user; the key it holds is the one the sandbox API admits.
+        Db.run(datasource, () -> ApplicationReleases.converge(appId, Map.of()));
+        int releaseId = Db.supply(datasource, () -> Objects.requireNonNull(ApplicationReleases.ownedServing(appId),
+            "step 1c: the app's release").get(InstanceModel.ID));
+        String release = ControllerScope.handle(ControllerScope.KIND_INSTANCE, releaseId);
+        String keyFile = VariableDelivery.filePath(SandboxKeys.KEY_VARIABLE);
+        DockerClient.ExecResult owner = docker.exec(release, List.of("sh", "-c",
+            "id -u; id -g; stat -c '%u %g %a' \"$1\"", "sb1b-probe", keyFile));
+        System.out.println("=== step 1c: " + owner.stdout().strip().replace('\n', ' ') + " " + owner.stderr().strip());
+        List<String> seen = List.of(owner.stdout().strip().split("\n"));
+        assertThat(seen).as("step 1c: the user, its group and the key file's owner and mode").hasSize(3);
+        assertThat(List.of(seen.get(0), seen.get(2)))
+            .as("step 1c: THE ASSERTION, the app runs as its image's user and the key file is that user's, 0400")
+            .containsExactly(String.valueOf(APP_UID), APP_UID + " " + seen.get(1) + " 400");
+        DockerClient.ExecResult read = docker.exec(release, List.of("cat", keyFile));
+        assertThat(read.exitCode()).as("step 1c: that user reads it: %s", read.stderr()).isZero();
+        String held = read.stdout().strip();
+        assertThat(held.equals(key)).as("step 1c: the file holds the app's key").isTrue();
+        assertThat(call(held, "GET", "/api/v1/sandboxes", null).statusCode())
+            .as("step 1c: and the sandbox API admits the key the file holds").isEqualTo(200);
 
         // 2. No network: only the loopback interface, and an address outside does not answer.
         Map<String, Object> net = shell(first, "ls /sys/class/net; wget -q -T 3 -O- http://1.1.1.1 2>&1 || echo NONET");
@@ -202,9 +265,11 @@ class SandboxLiveTest {
         assertThat(exec(first, "[\"true\"]", 30)).as("step 7: it answers on").containsEntry("exit_code", 0);
         shell(first, "rm -f /work/fill");
 
-        // 8. A memory hog in a sandbox of its own is killed by its limit, and the answer says so.
+        // 8. A memory hog in a sandbox of its own is killed by its limit, and the answer says so. The kernel kills the
+        //    pipe's largest process, tail or the shell; pipefail makes the command's own exit the kill's either way
+        //    (seen on Daystrom 2026-12-07: tail killed, the shell answering on with 0).
         int hog = create(16);
-        Map<String, Object> hogged = shell(hog, "head -c 400000000 /dev/zero | tail > /dev/null; echo rc=$?");
+        Map<String, Object> hogged = shell(hog, "set -o pipefail; head -c 400000000 /dev/zero | tail > /dev/null");
         System.out.println("=== step 8: " + hogged);
         assertThat(hogged).as("step 8: killed by its memory limit").containsEntry("memory_killed", true);
 
@@ -222,6 +287,46 @@ class SandboxLiveTest {
         remaining.removeIf(line -> line.strip().equals("COMMAND") || line.contains("while :")
             || line.strip().equals("sleep 3600") || line.strip().startsWith("ps "));
         assertThat(remaining).as("step 9: nothing of the bomb is left, only the keeper").isEmpty();
+
+        // 9b. A streamed command whose reader stops reading is cut at the write bound and its processes end with it:
+        //     the reader never sees its exit, the daemon holds nothing of it, and the sandbox answers on. The output
+        //     limit is raised so the writes outrun the reader's window rather than stopping at the limit.
+        Integer savedOutput = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Sandboxes.OUTPUT_KB);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sandboxes.OUTPUT_KB, 256 * 1024);
+        SandboxStreamBound bound = SandboxStreamBound.lowered(Duration.ofSeconds(2));
+        try {
+            HttpResponse<InputStream> stalled = APP.client().send(request("POST",
+                    "/api/v1/sandboxes/" + hog + "/exec", key,
+                    "{\"command\": [\"yes\", \"sb1b-stream\"], \"timeout_seconds\": 120, \"stream\": true}"),
+                HttpResponse.BodyHandlers.ofInputStream());
+            assertThat(stalled.statusCode()).as("step 9b: the stream answers").isEqualTo(200);
+            try (InputStream events = stalled.body()) {
+                assertThat(new String(events.readNBytes(4096), StandardCharsets.UTF_8))
+                    .as("step 9b: the command's output streams").contains("sb1b-stream");
+                String handle = Sandboxes.handleOf(hog);
+                assertThat(processesOf(handle)).as("step 9b anchor: the daemon lists the command while it streams")
+                    .contains("yes sb1b-stream");
+                Now.Stopwatch cut = Now.stopwatch();
+                Poll.until("step 9b: the stalled stream's command ends on the daemon", Duration.ofSeconds(60), () -> {
+                    String listed = processesOf(handle);
+                    return listed.contains("COMMAND") && !listed.contains("yes sb1b-stream");
+                });
+                System.out.println("=== step 9b: reader stopped to command gone " + cut.realNanos() / 1_000_000
+                    + " ms");
+                String rest;
+                try {
+                    rest = new String(events.readAllBytes(), StandardCharsets.UTF_8);
+                } catch (IOException closed) {
+                    rest = "";
+                }
+                assertThat(rest).as("step 9b: THE ASSERTION, the cut stream never told an exit")
+                    .doesNotContain("event: exit");
+            }
+        } finally {
+            bound.close();
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sandboxes.OUTPUT_KB, savedOutput);
+        }
+        assertThat(exec(hog, "[\"true\"]", 30)).as("step 9b: the sandbox answers on").containsEntry("exit_code", 0);
 
         // 10. Idle past its time: the sweep removes its container and its folder from the daemon.
         Db.run(datasource, () -> {
@@ -243,6 +348,15 @@ class SandboxLiveTest {
         System.out.println("=== step 11: trash to sandboxes gone " + trashMs + " ms");
     }
 
+    /** @return the sandbox's processes as the daemon lists them, one command line per line */
+    private static String processesOf(String handle) {
+        try {
+            return remote.hostCommand("docker", "exec", handle, "ps", "-o", "args");
+        } catch (IOException unreached) {
+            return "unreached: " + unreached.getMessage();
+        }
+    }
+
     /** @return the containers and volumes of the sandbox the daemon still holds, one per line */
     private static String onDaemon(int sandboxId) {
         try {
@@ -257,8 +371,8 @@ class SandboxLiveTest {
 
     private static int app(int serverId) {
         Map<String, Object> settings = new LinkedHashMap<>();
-        settings.put("image", "alpine");
-        settings.put("tag", "3.20");
+        settings.put("image", PREFIX + "live-app");
+        settings.put("tag", "latest");
         settings.put("container_port", 8080);
         settings.put(ApplicationKind.SANDBOXES.getName(), 2);
         settings.put(ApplicationKind.SANDBOX_MEMORY_MB.getName(), 256);
@@ -304,12 +418,21 @@ class SandboxLiveTest {
     }
 
     private static HttpResponse<String> call(String method, String path, String body) throws Exception {
-        return APP.client().send(HttpRequest.newBuilder(URI.create(APP.baseUrl() + path))
+        return call(key, method, path, body);
+    }
+
+    private static HttpResponse<String> call(String bearer, String method, String path, String body)
+            throws Exception {
+        return APP.client().send(request(method, path, bearer, body), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static HttpRequest request(String method, String path, String bearer, String body) {
+        return HttpRequest.newBuilder(URI.create(APP.baseUrl() + path))
             .timeout(Duration.ofSeconds(120))
-            .header("Authorization", "Bearer " + key)
+            .header("Authorization", "Bearer " + bearer)
             .header("Content-Type", "application/json")
             .method(method, body == null ? HttpRequest.BodyPublishers.noBody()
-                : HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+                : HttpRequest.BodyPublishers.ofString(body)).build();
     }
 
     private static String filesPath(int sandboxId, String path) {

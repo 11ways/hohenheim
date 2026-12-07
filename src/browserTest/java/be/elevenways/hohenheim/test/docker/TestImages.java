@@ -109,6 +109,22 @@ public final class TestImages {
      */
     public static String loadResponder(DockerClient docker, String tag, String statusLine,
                                        String body) throws IOException {
+        return loadResponder(docker, tag, statusLine, body, null);
+    }
+
+    /**
+     * {@link #loadHttpServer} running as the NON-ROOT {@code uid} (its config's User), every entry of its layer owned
+     * by that uid: an app whose image keeps its own user.
+     *
+     * @return the loaded image's content-addressed id
+     */
+    public static String loadNonRootHttpServer(DockerClient docker, String tag, int uid, String body)
+            throws IOException {
+        return loadResponder(docker, tag, "HTTP/1.1 200 OK", body, uid);
+    }
+
+    private static String loadResponder(DockerClient docker, String tag, String statusLine, String body,
+                                        Integer uid) throws IOException {
         Path work = Files.createTempDirectory("hohenheim-test-image");
         try {
             Path layerRoot = borrowBusybox(docker, work);
@@ -116,7 +132,7 @@ public final class TestImages {
 
             return buildAndLoad(docker, work, layerRoot, tag,
                 "[\"/bin/busybox\",\"nc\",\"-lk\",\"-p\",\"8080\",\"-e\",\"" + RESPONDER_SCRIPT + "\"]",
-                statusLine + " " + body, null, List.of());
+                statusLine + " " + body + (uid == null ? "" : " non-root " + uid), uid, List.of());
         } finally {
             deleteRecursively(work);
         }
