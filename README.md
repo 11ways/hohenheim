@@ -598,15 +598,21 @@ of the same line (the same repository and major version, such as
 `pgvector/pgvector:0.8.7-pg19` for `pgvector/pgvector:pg19`), from the next
 recreate. Anything else means destroy and recreate. A new database or database
 server stores the image it runs: the one named, else the engine's current default
-(PostgreSQL: `pgvector/pgvector:pg19`, PostgreSQL 19 with the `vector` extension
-made in every new database by the engine's root user, which owns it; the
-database's own user, never a superuser, uses it). A record stored before images
+(PostgreSQL: `pgvector/pgvector:pg19`, PostgreSQL 19 with the `vector` and
+`pg_trgm` extensions made in every new database by the engine's root user, which
+owns them, wherever the image offers them; the database's own user, never a
+superuser, uses them, and an app's own `CREATE EXTENSION IF NOT EXISTS pg_trgm`
+is a notice). A database stores the extensions it was made with, and its deploys
+never add another: one stored before they were stored keeps `vector` alone. A
+record stored before images
 were stored runs the image it always ran (`postgres:17-alpine` for PostgreSQL),
 so no database changes major version by itself: a move or a restore lands only on
 the same line, and going to another version is a backup, a new database of that
-image and a restore. Hohenheim's PostgreSQL dumps leave out the extensions it
-makes itself where `pg_dump` can (17 and on), and every load blanks the
-statements about them that an older dump still holds. A load refuses, before
+image and a restore. Hohenheim's PostgreSQL dumps leave out `vector`, which only a
+superuser can make, where `pg_dump` can (17 and on), and every load blanks the
+statements about the extensions it makes itself that a dump still holds, but for
+`CREATE EXTENSION IF NOT EXISTS pg_trgm`, which a database's own user may run:
+it makes `pg_trgm` in a database made without it. A load refuses, before
 anything changes, a dump that drops such an extension in one statement with
 others, a statement whose first words come more than 64 KiB in, and a dump that
 sets `standard_conforming_strings` otherwise than on.

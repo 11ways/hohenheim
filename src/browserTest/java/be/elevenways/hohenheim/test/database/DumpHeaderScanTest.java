@@ -30,7 +30,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * splits it and names the first statement that would break the one transaction its load runs in, drop the extensions
  * Hohenheim makes beside others, hold a statement's head past its limit or read strings otherwise than it does, while
  * pg_dump's own output passes, and the load's own stream fails on each alike; the same reading blanks the statements
- * about the extensions Hohenheim makes itself, bare or quoted, keeping every other byte and the dump's length.
+ * about the extensions Hohenheim makes itself, bare or quoted, keeping every other byte and the dump's length, but
+ * lets a trusted one's CREATE EXTENSION IF NOT EXISTS run.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -180,6 +181,10 @@ class DumpHeaderScanTest {
             Arguments.of("a drop of another extension first, then vector quoted",
                 "SELECT 1;\nDROP EXTENSION hstore,\n  \"vector\" CASCADE;\n",
                 "Dump drops vector together with hstore in the statement on line 2;", "database_dump_extensions_mixed"),
+            Arguments.of("a drop of pg_trgm first, then another extension",
+                "DROP EXTENSION IF EXISTS pg_trgm, hstore;\n",
+                "Dump drops pg_trgm together with hstore in the statement on line 1;",
+                "database_dump_extensions_mixed"),
             Arguments.of("standard_conforming_strings off", "SET standard_conforming_strings = off;\n",
                 "Dump sets standard_conforming_strings otherwise than on, on line 1;",
                 "database_dump_strings_not_standard"),
@@ -229,8 +234,18 @@ class DumpHeaderScanTest {
                 "DROP EXTENSION IF EXISTS vector;\nCREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;\n"
                     + "COMMENT ON EXTENSION vector IS 'vector data type';\nCREATE TABLE t (v vector(2));\n",
                 "CREATE TABLE t (v vector(2));"),
-            Arguments.of("another extension runs", "CREATE EXTENSION IF NOT EXISTS pg_trgm;\nCREATE EXTENSION vector;\n",
-                "CREATE EXTENSION IF NOT EXISTS pg_trgm;"),
+            Arguments.of("another extension runs", "CREATE EXTENSION IF NOT EXISTS hstore;\nCREATE EXTENSION vector;\n",
+                "CREATE EXTENSION IF NOT EXISTS hstore;"),
+            Arguments.of("an older pg_dump's --clean statements about pg_trgm: its create runs, the rest is blanked",
+                "DROP EXTENSION IF EXISTS pg_trgm;\nCREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;\n"
+                    + "COMMENT ON EXTENSION pg_trgm IS 'text similarity';\n"
+                    + "CREATE INDEX i ON t USING gin (w public.gin_trgm_ops);\n",
+                "CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;"
+                    + " CREATE INDEX i ON t USING gin (w public.gin_trgm_ops);"),
+            Arguments.of("a create of pg_trgm that is no IF NOT EXISTS is blanked",
+                "CREATE EXTENSION pg_trgm;\nSELECT 1;\n", "SELECT 1;"),
+            Arguments.of("a drop of vector and pg_trgm alone is blanked whole",
+                "DROP EXTENSION IF EXISTS vector, pg_trgm;\nSELECT 1;\n", "SELECT 1;"),
             Arguments.of("ALTER, any case, the comment after it kept", "alter extension VECTOR update; -- x\nSELECT 1;\n",
                 "-- x SELECT 1;"),
             Arguments.of("a comment inside it goes with it", "-- head\nCREATE /* c */ EXTENSION vector;\nSELECT 1;\n",
@@ -248,8 +263,8 @@ class DumpHeaderScanTest {
                 "CREATE EXTENSION \"Vector\";\n", "CREATE EXTENSION \"Vector\";"),
             Arguments.of("a drop of it alone, quoted, with CASCADE", "DROP EXTENSION IF EXISTS \"vector\" CASCADE;\n"
                 + "SELECT 1;\n", "SELECT 1;"),
-            Arguments.of("a drop of other extensions only runs", "DROP EXTENSION IF EXISTS hstore, pg_trgm;\n",
-                "DROP EXTENSION IF EXISTS hstore, pg_trgm;"));
+            Arguments.of("a drop of other extensions only runs", "DROP EXTENSION IF EXISTS hstore, citext;\n",
+                "DROP EXTENSION IF EXISTS hstore, citext;"));
     }
 
     @ParameterizedTest(name = "{0}")

@@ -350,6 +350,15 @@ public class DatabaseModel extends Model {
         .filterable(false)
         .build());
 
+    /**
+     * The extensions its engine's root made in it at create, space-separated, as ManagedDatabase.Engine#extensionsOf
+     * reads them; null on a record stored before they were stored, which keeps the list every database had then.
+     */
+    public static final StringField EXTENSIONS = SCHEMA.addField(StringField.builder()
+        .name("extensions")
+        .filterable(false)
+        .build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
     public static final DateTimeField DELETED_AT = SCHEMA.addField(DateTimeField.builder().name("deleted_at").build());

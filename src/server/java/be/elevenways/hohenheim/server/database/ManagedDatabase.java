@@ -90,6 +90,15 @@ public class ManagedDatabase {
         "--skip-triggers", "--skip-extended-insert", "--order-by-primary");
 
     /**
+     * An extension Hohenheim makes in every new database of an engine ({@link Engine#newDatabaseExtensions}).
+     *
+     * @param name    its name, lower case, as CREATE EXTENSION reads it
+     * @param trusted whether a database's own user, no superuser, may create it (its control file's trusted)
+     */
+    public record ProvidedExtension(@NonNull String name, boolean trusted) {
+    }
+
+    /**
      * Supported engines with their stored token, the image a stored row naming none runs, the image a new one stores,
      * port, data path, footprint, and env mapping.
      *
@@ -142,7 +151,7 @@ public class ManagedDatabase {
          *
          * AIDEV-NOTE: PostgreSQL's default is the pgvector project's image (Jelle, 2026-12-07: "we always need the
          * pgvector addon"), floating within major 19 as postgres:17-alpine floated within 17; every new database gets
-         * the extension ({@link #newDatabaseExtensions}).
+         * the extensions ({@link #newDatabaseExtensions}).
          */
         public @NonNull String createdImage(@Nullable String asked) {
             String image = asked == null ? "" : asked.trim();
@@ -288,7 +297,7 @@ public class ManagedDatabase {
 
         /**
          * The extensions every new database of this engine gets where its image offers them, made at create so an
-         * app never has to.
+         * app never has to; a record stores them ({@link #storedExtensions}) and its deploys make what it stores.
          *
          * AIDEV-NOTE: measured 2026-12-07 on pgvector/pgvector:pg19 (pgvector 0.8.7): vector is NOT a trusted
          * extension (its control file says no trusted), so a database owner cannot create it ("Must be superuser").
@@ -300,39 +309,85 @@ public class ManagedDatabase {
          */
         public @NonNull List<String> newDatabaseExtensions() {
             return switch (this) {
-                case POSTGRES -> POSTGRES_EXTENSIONS;
+                case POSTGRES -> POSTGRES_EXTENSIONS.stream().map(ProvidedExtension::name).toList();
                 case MYSQL, MONGO, REDIS -> List.of();
             };
         }
 
+        /** @return what a new record stores as the extensions its database is made with ({@link #extensionsOf}) */
+        public @NonNull String storedExtensions() {
+            return String.join(" ", this.newDatabaseExtensions());
+        }
+
         /**
-         * The command making {@link #newDatabaseExtensions} in one database where the image offers them and the
-         * database lacks them, run as and owned by the engine's root; it exits {@link #EXTENSIONS_UNASKED_EXIT} when
-         * the engine could not be asked which it offers.
+         * The extensions Hohenheim makes in a record's database: the ones it stores, else the ones every database of
+         * this engine was made with before records stored them.
          *
-         * @return the command, or null for an engine that makes none
+         * AIDEV-NOTE: the unstored list is FROZEN, as {@link #imageOf}'s unnamed image is: a database that exists is
+         * never given an extension it was not made with (pg_trgm, added 2026-12-07, is offered by postgres:17-alpine,
+         * so an unfrozen list would add it to every existing 17 database at its next deploy). A stored name Hohenheim
+         * does not provide is never made.
+         *
+         * @param stored the record's stored list, space-separated, null for a record stored before the list was
          */
-        public @Nullable List<String> extensionsCommand(@NonNull String rootUser, @NonNull String database) {
+        public @NonNull List<String> extensionsOf(@Nullable String stored) {
+            if (stored == null) {
+                return switch (this) {
+                    case POSTGRES -> UNSTORED_POSTGRES_EXTENSIONS;
+                    case MYSQL, MONGO, REDIS -> List.of();
+                };
+            }
+            List<String> provided = this.newDatabaseExtensions();
+            List<String> made = new ArrayList<>();
+            for (String name : stored.trim().split("\\s+")) {
+                if (provided.contains(name) && !made.contains(name)) {
+                    made.add(name);
+                }
+            }
+            return List.copyOf(made);
+        }
+
+        /**
+         * The command making {@code extensions} in one database where the image offers them and the database lacks
+         * them, run as and owned by the engine's root; it exits {@link #EXTENSIONS_UNASKED_EXIT} when the engine could
+         * not be asked which it offers.
+         *
+         * @param extensions the database's own ({@link #extensionsOf})
+         * @return the command, or null for an engine or a database that makes none
+         */
+        public @Nullable List<String> extensionsCommand(@NonNull String rootUser, @NonNull String database,
+                                                        @NonNull List<String> extensions) {
             return switch (this) {
-                case POSTGRES -> List.of("sh", "-c", POSTGRES_EXTENSIONS_SCRIPT, "hohenheim-extensions", rootUser,
-                    database);
+                case POSTGRES -> {
+                    if (extensions.isEmpty()) {
+                        yield null;
+                    }
+                    List<String> command = new ArrayList<>(List.of("sh", "-c", POSTGRES_EXTENSIONS_SCRIPT,
+                        "hohenheim-extensions", rootUser, database));
+                    command.addAll(extensions);
+                    yield List.copyOf(command);
+                }
                 case MYSQL, MONGO, REDIS -> null;
             };
         }
 
         /**
          * A dump as this engine's load reads it: for PostgreSQL every statement about an extension Hohenheim itself
-         * makes ({@link #newDatabaseExtensions}) blanked ({@link PsqlInputScan#blanking}), the same number of bytes.
+         * makes ({@link #newDatabaseExtensions}) blanked ({@link PsqlInputScan#blanking}), the same number of bytes,
+         * but for a trusted one's CREATE EXTENSION IF NOT EXISTS, which runs.
          *
          * AIDEV-NOTE: measured 2026-12-07 on pgvector/pgvector:pg19 as a database's own user: CREATE EXTENSION IF NOT
          * EXISTS vector passes on a database that has it, while COMMENT ON EXTENSION and DROP EXTENSION fail ("must be
-         * owner of extension vector"). pg_dump 17 and on writes none of them with --exclude-extension (dumpCommand);
-         * pg_dump 16 and older, and a dump made elsewhere, write CREATE and COMMENT, and DROP as well with --clean. The
-         * database a load goes into has the extension already where its image offers it.
+         * owner of extension vector"); pg_trgm the same ("must be owner of extension pg_trgm"). pg_dump 17 and on
+         * writes no statement about an untrusted one with --exclude-extension (dumpCommand); pg_dump 16 and older,
+         * and a dump made elsewhere, write CREATE and COMMENT, and DROP as well with --clean. A database made before
+         * pg_trgm was provided lacks it, unless its own user made it: a dump's CREATE EXTENSION IF NOT EXISTS pg_trgm
+         * runs, so its own user makes it there (trusted, measured on postgres:17-alpine and pgvector/pgvector:pg19)
+         * and it is a notice where the root made it.
          */
         public @NonNull InputStream loadInput(@NonNull InputStream dump) {
             return switch (this) {
-                case POSTGRES -> PsqlInputScan.blanking(dump, Set.copyOf(POSTGRES_EXTENSIONS));
+                case POSTGRES -> PsqlInputScan.blanking(dump, POSTGRES_EXTENSIONS);
                 case MYSQL, MONGO, REDIS -> dump;
             };
         }
@@ -686,18 +741,24 @@ public class ManagedDatabase {
          * before it is created, as mysqldump's default DROP TABLE IF EXISTS and mongorestore's --drop already do. Into
          * an empty database the drops are no-ops. An object created after the dump was taken is not in it and stays.
          *
-         * AIDEV-NOTE: the extensions Hohenheim makes in every database ({@link #newDatabaseExtensions}) are left out
+         * AIDEV-NOTE: the extensions Hohenheim makes in every database that no load's own user can make
+         * ({@link ProvidedExtension#trusted} false) are left out
          * where this pg_dump can (--exclude-extension, pg_dump 17 and on, measured: postgres:16-alpine's pg_dump has
          * no such option, postgres:17-alpine's and pgvector/pgvector:pg19's have). A pg_dump 16 or older still writes
          * DROP EXTENSION IF EXISTS, CREATE EXTENSION IF NOT EXISTS and COMMENT ON EXTENSION for them; every load blanks
          * those statements ({@link #loadInput}), so either dump loads into a database that has the extension already.
+         * A trusted one stays in the dump: its CREATE EXTENSION IF NOT EXISTS makes it in a database made without it.
          */
         List<String> dumpCommand(String user, String database) {
             return switch (this) {
                 case POSTGRES -> {
                     List<String> command = new ArrayList<>(List.of("sh", "-c", POSTGRES_DUMP_SCRIPT, "hohenheim-dump",
                         user, database));
-                    command.addAll(POSTGRES_EXTENSIONS);
+                    for (ProvidedExtension each : POSTGRES_EXTENSIONS) {
+                        if (!each.trusted()) {
+                            command.add(each.name());
+                        }
+                    }
                     yield List.copyOf(command);
                 }
                 case MYSQL -> {
@@ -927,7 +988,7 @@ public class ManagedDatabase {
          */
         public @Nullable PsqlInputScan loadScan() {
             return switch (this) {
-                case POSTGRES -> new PsqlInputScan(Set.copyOf(POSTGRES_EXTENSIONS));
+                case POSTGRES -> new PsqlInputScan(POSTGRES_EXTENSIONS);
                 case MYSQL, MONGO, REDIS -> null;
             };
         }
@@ -1254,21 +1315,27 @@ public class ManagedDatabase {
         /**
          * The command that creates (or, when it already exists, re-credentials) ONE
          * logical database plus a user owning exactly it, run as the engine's root inside
-         * the engine container. Idempotent: a second run with the same values changes
-         * nothing.
+         * the engine container, then makes the database's extensions where they lack. Idempotent: a second run with
+         * the same values changes nothing.
          *
+         * @param extensions the record's own ({@link #extensionsOf}); an engine making none ignores them
          * @throws UnsupportedOperationException for an engine without logical databases
          * @throws IllegalArgumentException when a value fails {@link #isLogicalIdentifier}
          */
-        public List<String> createLogicalCommand(String rootUser, String database, String user) {
+        public List<String> createLogicalCommand(String rootUser, String database, String user,
+                                                 @NonNull List<String> extensions) {
             requireLogical(rootUser, database, user);
             return switch (this) {
                 case MONGO -> List.of("sh", "-c", MONGO_CREATE_SCRIPT, "hohenheim-create",
                     String.valueOf(port), rootUser, database, user);
                 case MYSQL -> List.of("sh", "-c", MYSQL_CREATE_SCRIPT, "hohenheim-create",
                     rootUser, database, user, mysqlGrantPattern(database));
-                case POSTGRES -> List.of("sh", "-c", POSTGRES_CREATE_SCRIPT, "hohenheim-create",
-                    rootUser, database, user);
+                case POSTGRES -> {
+                    List<String> command = new ArrayList<>(List.of("sh", "-c", POSTGRES_CREATE_SCRIPT,
+                        "hohenheim-create", rootUser, database, user));
+                    command.addAll(extensions);
+                    yield List.copyOf(command);
+                }
                 case REDIS -> throw noLogical();
             };
         }
@@ -1717,8 +1784,18 @@ public class ManagedDatabase {
             + " definer <> '$3@%') + (SELECT COUNT(*) FROM information_schema.events WHERE event_schema"
             + " = '$2' AND definer <> '$3@%')\"";
 
-        /** THE extensions every new PostgreSQL database gets where its image offers them. */
-        static final List<String> POSTGRES_EXTENSIONS = List.of("vector");
+        /**
+         * THE extensions every new PostgreSQL database gets where its image offers them, in the order they are made.
+         *
+         * AIDEV-NOTE: pg_trgm since 2026-12-07 (QuirkyQuarters' first migration creates it). Measured that day: both
+         * pgvector/pgvector:pg19 and postgres:17-alpine offer pg_trgm 1.6 and their pg_trgm.control says trusted =
+         * true; only the pgvector image offers vector, whose control file names no trust.
+         */
+        static final List<ProvidedExtension> POSTGRES_EXTENSIONS = List.of(new ProvidedExtension("vector", false),
+            new ProvidedExtension("pg_trgm", true));
+
+        /** What every PostgreSQL database stored before records stored their extensions was made with: FROZEN. */
+        static final List<String> UNSTORED_POSTGRES_EXTENSIONS = List.of("vector");
 
         /**
          * sh -c body; $1 user, $2 database, then the extensions to leave out where this pg_dump can; the password via
@@ -1734,23 +1811,34 @@ public class ManagedDatabase {
         public static final int EXTENSIONS_UNASKED_EXIT = 64;
 
         /**
-         * sh body; $1 root user, $2 database. Each of {@link #POSTGRES_EXTENSIONS} the image offers and the database
-         * lacks is made by the root, which then owns it; one question per deploy when there is nothing to make.
+         * sh body; $1 root user, $2 database, then the extensions to make. Each the image offers and the database
+         * lacks is made by the root, which then owns it; one question per extension and deploy when there is nothing
+         * to make. The first make that fails ends the script with psql's exit.
          *
          * AIDEV-NOTE: no tenant role is ever made a superuser, not even for one transaction: on a shared engine that
          * role would be superuser of an engine other tenants' databases live on, and a failure between two statements
          * would leave it so. The database's own user uses the extension without owning it (measured, see
          * newDatabaseExtensions).
          */
-        static final String POSTGRES_EXTENSIONS_SCRIPT = "for e in " + String.join(" ", POSTGRES_EXTENSIONS)
-            + "; do\n"
-            + "a=$(psql -v ON_ERROR_STOP=1 -U \"$1\" -d \"$2\" -tAc \"SELECT (SELECT count(*) FROM"
-            + " pg_available_extensions WHERE name = '$e') || ':' || (SELECT count(*) FROM pg_extension"
-            + " WHERE extname = '$e')\") || exit " + EXTENSIONS_UNASKED_EXIT + "\n"
-            + "if [ \"$a\" = 1:0 ]; then\n"
-            + "psql -v ON_ERROR_STOP=1 -U \"$1\" -d \"$2\" -c \"CREATE EXTENSION IF NOT EXISTS \\\"$e\\\"\"\n"
-            + "fi\n"
-            + "done\n";
+        static final String POSTGRES_EXTENSIONS_SCRIPT = extensionsLoop(2);
+
+        /**
+         * @param fixed how many positional parameters come before the extensions' names, the first two the root user
+         *              and the database
+         * @return the sh body making the extensions {@link #POSTGRES_EXTENSIONS_SCRIPT} describes
+         */
+        private static String extensionsLoop(int fixed) {
+            return "r=\"$1\"; d=\"$2\"; shift " + fixed + "\n"
+                + "for e do\n"
+                + "a=$(psql -v ON_ERROR_STOP=1 -U \"$r\" -d \"$d\" -tAc \"SELECT (SELECT count(*) FROM"
+                + " pg_available_extensions WHERE name = '$e') || ':' || (SELECT count(*) FROM pg_extension"
+                + " WHERE extname = '$e')\") || exit " + EXTENSIONS_UNASKED_EXIT + "\n"
+                + "if [ \"$a\" = 1:0 ]; then\n"
+                + "psql -v ON_ERROR_STOP=1 -U \"$r\" -d \"$d\" -c \"CREATE EXTENSION IF NOT EXISTS \\\"$e\\\"\""
+                + " || exit $?\n"
+                + "fi\n"
+                + "done\n";
+        }
 
         /**
          * sh -c body; $1 root user, $2 database, $3 user; PGPASSWORD + LOGICAL_PASSWORD via env. The role statement
@@ -1770,7 +1858,7 @@ public class ManagedDatabase {
             + " \"CREATE DATABASE \\\"$2\\\" OWNER \\\"$3\\\"\"; fi\n"
             + "psql -v ON_ERROR_STOP=1 -U \"$1\" -d postgres -c \"REVOKE ALL ON DATABASE \\\"$2\\\""
             + " FROM PUBLIC\"\n"
-            + POSTGRES_EXTENSIONS_SCRIPT;
+            + extensionsLoop(3);
 
         /**
          * sh -c body; $1 root user. Revokes PUBLIC's CONNECT and TEMPORARY on every database

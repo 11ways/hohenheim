@@ -105,7 +105,7 @@ class DatabaseServerMovesTest {
             DatabaseService service = new DatabaseService();
             DatabaseServerMoves moves = new DatabaseServerMoves(service);
             List<String> presence = MYSQL.logicalPresenceCommand("root", "shopdb", "shopuser");
-            List<String> create = MYSQL.createLogicalCommand("root", "shopdb", "shopuser");
+            List<String> create = MYSQL.createLogicalCommand("root", "shopdb", "shopuser", List.of());
             List<String> drop = MYSQL.dropLogicalCommand("root", "shopdb", "shopuser", true);
 
             // 1. Its backup, the move's first step, has nowhere to go: refused by name, as a restore over it is.
@@ -431,7 +431,8 @@ class DatabaseServerMovesTest {
                     && "hohenheim-restore".equals(execution.command().get(3)) ? List.of("restore")
                     : execution.command())
                 .as("step 3: on that server: the probe, the create, the load, the fingerprint and the ownership")
-                .endsWith(presence, MYSQL.createLogicalCommand("root", "shopdb", "shopuser"), List.of("restore"),
+                .endsWith(presence, MYSQL.createLogicalCommand("root", "shopdb", "shopuser", List.of()),
+                    List.of("restore"),
                     fingerprint, MYSQL.foreignOwnershipCommand("root", "shopdb", "shopuser"));
 
             // 4. A move back lands over the leftover the move away left there: its database went into the trash with

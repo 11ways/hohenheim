@@ -10,6 +10,8 @@ import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
 
@@ -30,7 +32,8 @@ import java.util.Set;
  *
  * AIDEV-NOTE: the same lexer BLANKS what a load must not run ({@link #blanking}): a statement about an extension
  * Hohenheim itself makes (CREATE, DROP, ALTER EXTENSION and COMMENT ON EXTENSION naming it, bare or in double quotes)
- * is written as spaces, its line breaks kept, so the dump keeps its length, which the load counts before it streams. A
+ * is written as spaces (but a trusted one's CREATE EXTENSION IF NOT EXISTS, which its own user may run), its line
+ * breaks kept, so the dump keeps its length, which the load counts before it streams. A
  * statement is held from its first byte until its first words tell; DROP EXTENSION names a list, so it is held to its
  * end, and one naming such an extension beside another is refused, since blanking part of it would change the byte
  * count. A head held past {@link #HOLD_LIMIT} is refused, never let run. Both scans judge alike: the restore's first
@@ -106,6 +109,8 @@ public final class PsqlInputScan extends OutputStream {
 
     /** The extensions whose statements are blanked, lower case; empty for a scan that only refuses. */
     private final @NonNull Set<String> blanked;
+    /** Of {@link #blanked}, those whose CREATE EXTENSION IF NOT EXISTS runs: a load's own user may make them. */
+    private final @NonNull Set<String> trusted;
     /** Where a blanking scan writes the dump as the load reads it; null for a scan that only refuses. */
     private final @Nullable ByteArrayOutputStream out;
     private final ByteArrayOutputStream held = new ByteArrayOutputStream();
@@ -147,25 +152,35 @@ public final class PsqlInputScan extends OutputStream {
     /**
      * A scan that only refuses.
      *
-     * @param extensions the extensions' names a load blanks, lower case: a statement naming them beside others is
-     *                   refused
+     * @param extensions the extensions a load blanks: a statement naming them beside others is refused
      */
-    public PsqlInputScan(@NonNull Set<String> extensions) {
+    public PsqlInputScan(@NonNull Collection<ManagedDatabase.ProvidedExtension> extensions) {
         this(null, extensions);
     }
 
-    private PsqlInputScan(@Nullable ByteArrayOutputStream out, @NonNull Set<String> blanked) {
+    private PsqlInputScan(@Nullable ByteArrayOutputStream out,
+                          @NonNull Collection<ManagedDatabase.ProvidedExtension> extensions) {
         this.out = out;
-        this.blanked = blanked;
+        Set<String> names = new HashSet<>();
+        Set<String> made = new HashSet<>();
+        for (ManagedDatabase.ProvidedExtension each : extensions) {
+            names.add(each.name());
+            if (each.trusted()) {
+                made.add(each.name());
+            }
+        }
+        this.blanked = Set.copyOf(names);
+        this.trusted = Set.copyOf(made);
     }
 
     /**
-     * The dump as a load runs it: every statement about one of {@code extensions} blanked, the bytes as many.
+     * The dump as a load runs it: every statement about one of {@code extensions} blanked, the bytes as many, but a
+     * trusted one's CREATE EXTENSION IF NOT EXISTS, which runs.
      *
-     * @param extensions the extensions' names, lower case
      * @return the stream, which fails with the scan's {@link RestoreFailure} where the dump is refused
      */
-    public static @NonNull InputStream blanking(@NonNull InputStream dump, @NonNull Set<String> extensions) {
+    public static @NonNull InputStream blanking(@NonNull InputStream dump,
+                                                @NonNull Collection<ManagedDatabase.ProvidedExtension> extensions) {
         ByteArrayOutputStream ready = new ByteArrayOutputStream();
         PsqlInputScan scan = new PsqlInputScan(ready, extensions);
         return new InputStream() {
@@ -315,7 +330,11 @@ public final class PsqlInputScan extends OutputStream {
 
     /**
      * Judges a held statement by its words so far: blanked once they name an extension Hohenheim makes, let run once
-     * they cannot; a DROP EXTENSION is judged whole at its end ({@link #judgeWhole}).
+     * they cannot or once they are a CREATE EXTENSION IF NOT EXISTS of a trusted one; a DROP EXTENSION is judged whole
+     * at its end ({@link #judgeWhole}).
+     *
+     * AIDEV-NOTE: a trusted extension's create runs so that a database made before Hohenheim provided it gets it
+     * from a dump, made by its own user as before; where the root made it, it is a notice (measured 2026-12-07).
      */
     private void judgeHead(@NonNull HeadWord word) {
         this.headWords.add(word);
@@ -323,8 +342,17 @@ public final class PsqlInputScan extends OutputStream {
         if (name == NOT_EXTENSION) {
             this.release(false);
         } else if (name < this.headWords.size() && !this.headWords.getFirst().is("DROP")) {
-            this.release(this.blanked.contains(this.headWords.get(name).name()));
+            String extension = this.headWords.get(name).name();
+            this.release(this.blanked.contains(extension)
+                && !(this.trusted.contains(extension) && this.createsIfAbsent(name)));
         }
+    }
+
+    /** @return whether the held head is CREATE EXTENSION IF NOT EXISTS, its name at {@code name} */
+    private boolean createsIfAbsent(int name) {
+        List<HeadWord> words = this.headWords;
+        return name == 5 && words.getFirst().is("CREATE") && words.get(2).is("IF") && words.get(3).is("NOT")
+            && words.get(4).is("EXISTS");
     }
 
     /**

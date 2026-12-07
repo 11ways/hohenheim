@@ -211,8 +211,11 @@ class DatabasePasswordChangeJourneyTest extends HohenheimHttpTestBase {
                 .as("step 2: generated like a create's (24 url-safe characters)").matches("[A-Za-z0-9_-]{24}");
             List<FakeDockerDaemon.Exec> execs = this.daemon.execsOn(handle);
             assertThat(execs).as("step 2: one command ran inside the engine").hasSize(1);
-            assertThat(execs.get(0).command()).as("step 2: the provisioning re-credential command")
-                .isEqualTo(ManagedDatabase.Engine.POSTGRES.createLogicalCommand("root", "shopdb", "shopuser"));
+            assertThat(execs.get(0).command())
+                .as("step 2: the provisioning re-credential command, making no extension its stored record was not"
+                    + " made with (one stored before the list was stored: vector alone)")
+                .isEqualTo(ManagedDatabase.Engine.POSTGRES.createLogicalCommand("root", "shopdb", "shopuser",
+                    List.of("vector")));
             assertThat(execs.get(0).env()).as("step 2: as root, with the NEW password in its environment")
                 .isEqualTo(ManagedDatabase.Engine.POSTGRES.logicalEnv(ROOT_PASSWORD, rotated));
             assertThat(String.join(" ", execs.get(0).command())).as("step 2: never on the command line")

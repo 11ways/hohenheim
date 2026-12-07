@@ -330,7 +330,8 @@ public class DatabaseService extends DatasourceScoped {
             Row stored = recordId == null ? null : model().findById(recordId);
             Row current = stored != null ? settlePending(stored).row() : row;
             runLogical(host, handle, host.engine().createLogicalCommand(host.rootUser(),
-                current.get(DatabaseModel.DB_NAME), current.get(DatabaseModel.DB_USER)),
+                current.get(DatabaseModel.DB_NAME), current.get(DatabaseModel.DB_USER),
+                host.engine().extensionsOf(current.get(DatabaseModel.EXTENSIONS))),
                 host.engine().logicalEnv(host.rootPassword(), current.get(DatabaseModel.DB_PASSWORD)),
                 "create logical database '" + current.get(DatabaseModel.DB_NAME) + "'");
             if (recordId != null && current.get(DatabaseModel.PENDING_PASSWORD) != null) {
@@ -480,7 +481,7 @@ public class DatabaseService extends DatasourceScoped {
             handle = handleOf(row, host);
             if (shared) {
                 command = host.engine().createLogicalCommand(host.rootUser(), row.get(DatabaseModel.DB_NAME),
-                    row.get(DatabaseModel.DB_USER));
+                    row.get(DatabaseModel.DB_USER), host.engine().extensionsOf(row.get(DatabaseModel.EXTENSIONS)));
                 env = host.engine().logicalEnv(host.rootPassword(), password);
             } else {
                 command = host.engine().rotateOwnCommand(host.rootUser());
@@ -907,15 +908,20 @@ public class DatabaseService extends DatasourceScoped {
     /**
      * {@link #insertRecord} of a database a move brought from another server: its stored credentials held to the
      * rule for stored ones ({@link #requireLogicalIdentifiers}), never to a new password's minimum.
+     *
+     * @param extensions the extensions it was made with where it comes from, as stored there (null: stored before
+     *                   records stored them)
      */
     Row insertCarried(String name, ManagedDatabase.Engine engine, @Nullable String image, String user,
                       String password, String database, boolean ephemeral, String serverName,
-                      ResourceLimits limits, @NonNull String placement, @Nullable Integer engineId) {
+                      ResourceLimits limits, @NonNull String placement, @Nullable Integer engineId,
+                      @Nullable String extensions) {
         return query(() -> {
             Row[] inserted = new Row[1];
             model().getResolvedDatasource().withTransaction(transaction -> inserted[0] =
                 insertInTransaction(name, engine, image, user, password, database, ephemeral,
-                    serverName, limits, DatabaseModel.STATUS_PROVISIONING, placement, engineId, true, row -> { }));
+                    serverName, limits, DatabaseModel.STATUS_PROVISIONING, placement, engineId, true,
+                    row -> row.set(DatabaseModel.EXTENSIONS, extensions)));
             return inserted[0];
         });
     }
@@ -981,6 +987,11 @@ public class DatabaseService extends DatasourceScoped {
         row.set(DatabaseModel.PLACEMENT, resolvedPlacement);
         row.set(DatabaseModel.ENGINE_ID, engineRow == null ? null
             : engineRow.get(DatabaseEngineModel.ID));
+        // A new database stores the extensions it is made with, so a later list never adds one to it; a carried one
+        // keeps its own ({@link #insertCarried}).
+        if (!carried) {
+            row.set(DatabaseModel.EXTENSIONS, engine.storedExtensions());
+        }
         own.accept(row);
         model.save(row);
         return row;
@@ -2546,7 +2557,8 @@ public class DatabaseService extends DatasourceScoped {
             requireLogicalAbsent(target, handle, database, user);
             fact.made();
             try {
-                runLogical(target, handle, target.engine().createLogicalCommand(target.rootUser(), database, user),
+                runLogical(target, handle, target.engine().createLogicalCommand(target.rootUser(), database, user,
+                        target.engine().extensionsOf(current.get(DatabaseModel.EXTENSIONS))),
                     target.engine().logicalEnv(target.rootPassword(), password),
                     "create logical database '" + database + "'");
             } catch (IOException | RuntimeException | Error failed) {

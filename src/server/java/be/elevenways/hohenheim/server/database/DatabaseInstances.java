@@ -613,9 +613,10 @@ public final class DatabaseInstances {
     }
 
     /**
-     * Makes the engine's {@link ManagedDatabase.Engine#newDatabaseExtensions} in a dedicated engine's one database,
-     * where its image offers them and the database lacks them; every deploy asks once, which makes nothing once they
-     * are there or where the image offers none (a PostgreSQL 17 made before).
+     * Makes the extensions a dedicated engine's database was made with ({@link ManagedDatabase.Engine#extensionsOf}
+     * of its record) where its image offers them and the database lacks them; every deploy asks once, which makes
+     * nothing once they are there or where the image offers none. A database that exists is never given one it was
+     * not made with.
      *
      * AIDEV-NOTE: an engine that cannot be asked which extensions it offers does not fail its deploy: the database
      * serves without them, as every database made before them did. Only a make that was asked for and failed does.
@@ -624,7 +625,10 @@ public final class DatabaseInstances {
      */
     private static void makeExtensions(@NonNull DockerClient docker, @NonNull String handle, @NonNull EngineHost host)
             throws IOException {
-        List<String> command = host.engine().extensionsCommand(host.rootUser(), host.initDatabase());
+        // A dedicated host's owner is its database record (EngineHost#dedicated); a record gone makes nothing.
+        Row database = Models.get(DatabaseModel.class).findById(host.ownerId());
+        List<String> command = database == null ? null : host.engine().extensionsCommand(host.rootUser(),
+            host.initDatabase(), host.engine().extensionsOf(database.get(DatabaseModel.EXTENSIONS)));
         if (command == null) {
             return;
         }

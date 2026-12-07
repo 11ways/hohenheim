@@ -69,6 +69,8 @@ import java.util.List;
  * Both RESTRICT the delete of the app or server they name: the product destroys a sandbox's container before its row.
  * And instance_variables.system_owned, whether Hohenheim itself wrote the row (an app's sandbox key and address),
  * false on every stored row: what an app holds already stays its own; down() drops it first.
+ * The extensions a database was made with (lane hh-pg19d, 2026-12-07): managed_databases.extensions, null on every
+ * stored row, which keeps the list every database had then (vector); down() drops it.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -215,10 +217,15 @@ public final class M024_RemoteFoldersAndRoutedLans extends HohenheimMigration {
         });
         builder.alterTable("instance_variables", table -> table.addColumn("system_owned", ColumnType.BOOLEAN,
             column -> column.nullable(false).defaultValue(false)));
+        // The extensions a database was made with (lane hh-pg19d, 2026-12-07).
+        builder.alterTable("managed_databases", table -> table.addColumn("extensions", ColumnType.STRING,
+            column -> column.nullable(true).maxLength(255)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // The extensions a database was made with (lane hh-pg19d, 2026-12-07).
+        builder.alterTable("managed_databases", table -> table.dropColumn("extensions"));
         // Task sandboxes of an app (lane hh-sb1, wave SB1, 2026-12-07).
         builder.alterTable("instance_variables", table -> table.dropColumn("system_owned"));
         builder.dropTable("sandbox_accesses");

@@ -561,7 +561,7 @@ class SharedDatabaseEngineTest {
 
         // 1. Create: an `sh -c` body whose positional arguments are the port, the root
         //    user, the database and the new user -- and nothing else.
-        List<String> create = mongo.createLogicalCommand("root", "tenantdb", "tenantuser");
+        List<String> create = mongo.createLogicalCommand("root", "tenantdb", "tenantuser", List.of());
         assertThat(create.get(0)).as("step 1: the command is a shell body").isEqualTo("sh");
         assertThat(create.get(1)).isEqualTo("-c");
         assertThat(create.get(3))
@@ -603,13 +603,14 @@ class SharedDatabaseEngineTest {
         //    name rather than producing a command that would do the wrong thing, and fingerprints its keyspace.
         for (ManagedDatabase.Engine engine : ManagedDatabase.Engine.values()) {
             if (engine.supportsLogicalDatabases()) {
-                assertThat(engine.createLogicalCommand("root", "tenantdb", "tenantuser"))
+                assertThat(engine.createLogicalCommand("root", "tenantdb", "tenantuser",
+                        engine.newDatabaseExtensions()))
                     .as("step 4 (%s): has a create command", engine).isNotEmpty();
                 assertThat(engine.fingerprintCommand("root", "tenantdb"))
                     .as("step 4 (%s): and a fingerprint command", engine).isNotEmpty();
                 continue;
             }
-            assertThatThrownBy(() -> engine.createLogicalCommand("root", "tenantdb", "u"))
+            assertThatThrownBy(() -> engine.createLogicalCommand("root", "tenantdb", "u", List.of()))
                 .as("step 4 (%s): refuses to create a logical database", engine)
                 .isInstanceOf(UnsupportedOperationException.class);
             assertThatThrownBy(() -> engine.dropLogicalCommand("root", "tenantdb", "u", true))
@@ -623,7 +624,7 @@ class SharedDatabaseEngineTest {
 
         // 5. A value that could break out of the script is refused at command BUILD time
         //    as well, not only at the create form -- the script is never handed a quote.
-        assertThatThrownBy(() -> mongo.createLogicalCommand("root", "tenant'db", "tenantuser"))
+        assertThatThrownBy(() -> mongo.createLogicalCommand("root", "tenant'db", "tenantuser", List.of()))
             .as("step 5: a quoted database name never reaches a shell body")
             .isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining("logical-database identifier");
@@ -665,7 +666,8 @@ class SharedDatabaseEngineTest {
         for (ManagedDatabase.Engine engine : List.of(ManagedDatabase.Engine.POSTGRES, ManagedDatabase.Engine.MYSQL,
                 ManagedDatabase.Engine.MONGO)) {
             Path log = Files.createDirectories(dir.resolve("create-" + engine.token()));
-            runStubbed(bin, log, engine.createLogicalCommand("root", "tenantdb", "tenantuser"),
+            runStubbed(bin, log, engine.createLogicalCommand("root", "tenantdb", "tenantuser",
+                    engine.newDatabaseExtensions()),
                 engine.logicalEnv(root, password), "step 1 (" + engine + ")");
             String argv = Files.readString(log.resolve("argv"));
             assertThat(argv).as("step 1 (%s): through its client", engine).contains(clients.get(engine) + " ")
@@ -1020,7 +1022,8 @@ class SharedDatabaseEngineTest {
 
         // 1. Postgres: a new logical database is closed to PUBLIC the moment it exists, and
         //    the repair command closes every database of the engine (existing ones too).
-        assertThat(String.join(" ", postgres.createLogicalCommand("root", "shop_db", "shop_user")))
+        assertThat(String.join(" ", postgres.createLogicalCommand("root", "shop_db", "shop_user",
+                postgres.newDatabaseExtensions())))
             .as("step 1: the create script revokes PUBLIC on the new database")
             .contains("REVOKE ALL ON DATABASE");
         List<String> pgIsolate = postgres.isolationCommand("root", "shop_db", "shop_user");
@@ -1035,7 +1038,7 @@ class SharedDatabaseEngineTest {
 
         // 2. MySQL: the grant names the ESCAPED pattern, and the create/repair script revokes
         //    a grant on the unescaped (wildcard) spelling first.
-        List<String> myCreate = mysql.createLogicalCommand("root", "shop_db", "shop_user");
+        List<String> myCreate = mysql.createLogicalCommand("root", "shop_db", "shop_user", List.of());
         assertThat(myCreate)
             .as("step 2: the escaped grant pattern is its own positional argument")
             .endsWith("root", "shop_db", "shop_user", "shop\\_db");

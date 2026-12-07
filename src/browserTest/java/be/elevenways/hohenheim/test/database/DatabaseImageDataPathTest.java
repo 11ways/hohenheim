@@ -21,6 +21,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.util.Arrays;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -31,7 +32,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * its tag names (measured: 17 at /var/lib/postgresql/data, 18 and on below /var/lib/postgresql), an image whose major
  * cannot be told keeps the old path for an existing row, which still deploys there, and is refused for a new one, and
  * its line is its repository, major and Alpine flavour; the other engines keep one path whatever their image, and their
- * line is the image itself.
+ * line is the image itself. What a row was made with stays what its deploys make: the extensions it stores.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -125,5 +126,71 @@ class DatabaseImageDataPathTest {
             FakeDockerDaemon.restore();
             daemon.close();
         }
+    }
+
+    /**
+     * A dedicated PostgreSQL database's deploys make the extensions its record was made with, never one more: a new
+     * record stores today's list, a record stored before the list was stored keeps vector alone, and a stored name
+     * Hohenheim does not provide is never made. On the fake daemon: the decision is the command the deploy runs.
+     */
+    @Test
+    void aDatabaseIsGivenOnlyTheExtensionsItWasMadeWith() throws Exception {
+        FakeDockerDaemon daemon = new FakeDockerDaemon();
+        daemon.install();
+        daemon.installDatabaseKind();
+        DatabaseService service = new DatabaseService();
+        ManagedDatabase.Engine postgres = ManagedDatabase.Engine.POSTGRES;
+        String name = "made-extensions";
+        try {
+            Db.run(APP.database(), () -> {
+                HostFixtures.admitLocal();
+                HostFixtures.makeLocalPlaceable(16L * 1024);
+            });
+
+            // 1. A new database stores vector and pg_trgm, and its deploy makes both as its engine's root.
+            service.insertRecord(name, postgres, null, "app", "secret123", "appdb", true,
+                HostService.LOCAL_HOST_NAME, ResourceLimits.none(), DatabaseModel.STATUS_PROVISIONING,
+                DatabaseModel.PLACEMENT_DEDICATED, null);
+            Row row = Models.get(DatabaseModel.class).findByName(name);
+            DatabaseInstances.deploy(row, ResourceLimits.none());
+            String handle = DatabaseInstances.handleOf(row.get(DatabaseModel.ID));
+            assertThat(List.of(String.valueOf((Object) row.get(DatabaseModel.EXTENSIONS)), lastMake(daemon, handle)))
+                .as("step 1: THE ASSERTION, both stored and both made")
+                .containsExactly("vector pg_trgm", postgres.extensionsCommand("app", "appdb", List.of("vector",
+                    "pg_trgm")));
+
+            // 2. The same database as one stored before the list was: its next deploy makes vector alone, so a
+            //    database that exists is never given pg_trgm.
+            for (List<Object> each : List.<List<Object>>of(Arrays.asList(null, List.of("vector")),
+                    List.of("pg_trgm hstore", List.of("pg_trgm")))) {
+                Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.eq(name))
+                    .assign(DatabaseModel.EXTENSIONS, each.get(0)).bypassBehaviours().updateAll();
+                DatabaseInstances.deploy(Models.get(DatabaseModel.class).findByName(name), ResourceLimits.none());
+                @SuppressWarnings("unchecked")
+                List<String> made = (List<String>) each.get(1);
+                assertThat(lastMake(daemon, handle))
+                    .as("step 2: THE ASSERTION, stored %s makes %s", each.get(0), made)
+                    .isEqualTo(postgres.extensionsCommand("app", "appdb", made));
+            }
+        } finally {
+            Row left = Models.get(DatabaseModel.class).findByName(name);
+            if (left != null) {
+                DatabaseInstances.destroyFor(EngineHost.dedicated(left), true);
+                HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.eq(name));
+            }
+            FakeDockerDaemon.restore();
+            daemon.close();
+        }
+    }
+
+    /** @return the last extensions command run inside the container, null when none ran */
+    private static List<String> lastMake(FakeDockerDaemon daemon, String handle) {
+        List<String> last = null;
+        for (FakeDockerDaemon.Exec exec : daemon.execsOn(handle)) {
+            if (exec.command().contains("hohenheim-extensions")) {
+                last = exec.command();
+            }
+        }
+        return last;
     }
 }

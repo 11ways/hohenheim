@@ -134,6 +134,8 @@ public final class CarriedDatabases {
         wire.put("engine", ManagedDatabase.engineOf(database).token());
         // The image it runs, a shared one its server's (EngineHost#serving): the landing keeps it on that image line.
         wire.put("image", EngineHost.serving(database).resolvedImage());
+        // The extensions it was made with (null: stored before records stored them): never one more where it lands.
+        wire.put("extensions", database.get(DatabaseModel.EXTENSIONS));
         wire.put("placement", DatabaseModel.isShared(database) ? DatabaseModel.PLACEMENT_SHARED
             : DatabaseModel.PLACEMENT_DEDICATED);
         wire.put("db_name", database.get(DatabaseModel.DB_NAME));
@@ -645,6 +647,7 @@ public final class CarriedDatabases {
         shape.set(DatabaseModel.NAME, carried.name());
         shape.set(DatabaseModel.DB_NAME, carried.databaseName());
         shape.set(DatabaseModel.DB_USER, carried.user());
+        shape.set(DatabaseModel.EXTENSIONS, carried.extensions());
         shape.set(DatabaseModel.DB_PASSWORD, carried.password());
         int[] made = {0};
         // The verified dump, read again as the load streams it.
@@ -703,7 +706,7 @@ public final class CarriedDatabases {
             Row row = service.insertCarried(carried.name(), carried.engine(), image, carried.user(),
                 carried.password(), carried.databaseName(), carried.ephemeral(), HostModel.nameOf(serverId),
                 carried.limits(), carried.shared() ? DatabaseModel.PLACEMENT_SHARED
-                    : DatabaseModel.PLACEMENT_DEDICATED, engineId);
+                    : DatabaseModel.PLACEMENT_DEDICATED, engineId, carried.extensions());
             id[0] = row.get(DatabaseModel.ID);
             if (carried.code() != null) {
                 DatabaseModel.CODE.adopt(model, String.valueOf(id[0]), carried.code());
@@ -877,6 +880,11 @@ public final class CarriedDatabases {
 
         @Nullable String image() {
             return this.wire.get("image") instanceof String image && !image.isBlank() ? image : null;
+        }
+
+        /** @return the extensions it was made with as stored where it comes from, null as stored before they were */
+        @Nullable String extensions() {
+            return this.wire.get("extensions") instanceof String extensions ? extensions : null;
         }
 
         boolean shared() {

@@ -52,8 +52,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * A PostgreSQL database runs the major version it was made with, on a real engine: a new one runs PostgreSQL 19 with
- * the vector extension its own user can use, dedicated and on a shared server, through a recreate, a backup and a
- * restore; one stored before images were stored keeps running 17 on its own files.
+ * the vector and pg_trgm extensions its own user can use, dedicated and on a shared server, through a recreate, a
+ * backup and a restore; one stored before images were stored keeps running 17 on its own files, and one stored before
+ * extensions were stored is never given one at its deploys.
  *
  * AIDEV-NOTE: the engines run on the live ssh lane's host (daystrom), enrolled as a Docker-over-ssh server, with a
  * volume root of the class's own on its btrfs filesystem (LiveBtrfsRoot): a persistent database keeps its data in a
@@ -75,6 +76,13 @@ class PostgresMajorLiveTest {
     private static final String PASSWORD = "secret123-major";
     private static final String TENANT_PASSWORD = "secret123-tenant";
     private static final String NEAREST = "SELECT id FROM points ORDER BY v <-> '[3,1,1]' LIMIT 1";
+    /** QuirkyQuarters' first migration, exactly. */
+    private static final String QQ_TRGM = "CREATE EXTENSION IF NOT EXISTS pg_trgm";
+    private static final String TRIGRAMS = "CREATE TABLE words (w text); INSERT INTO words VALUES ('hohenheim'),"
+        + " ('hohenhein'), ('kumulus'); CREATE INDEX ON words USING gin (w gin_trgm_ops);"
+        + " CREATE INDEX ON words USING gist (w gist_trgm_ops);";
+    private static final String SIMILAR = "SELECT string_agg(w, ' ' ORDER BY w) FROM words WHERE w % 'hohenheim'"
+        + " AND similarity(w, 'hohenheim') > 0.5";
 
     private static PrivateNetns netns;
     private static LiveIncusHost remote;
@@ -143,21 +151,26 @@ class PostgresMajorLiveTest {
                 .containsExactly("pgvector/pgvector:pg19", 19, "/var/lib/postgresql/19/docker",
                     List.of("/var/lib/postgresql"), List.of());
 
-            // 2. Its own user owns the vector extension and uses it.
+            // 2. Its own user owns both extensions and uses them: a nearest neighbour, and QuirkyQuarters' own
+            //    statement, a notice, then a trigram index and a similarity search.
             psql(docker, fresh, "appuser", "appdb", PASSWORD, "CREATE TABLE points (id integer, v vector(3));"
                 + " INSERT INTO points VALUES (1, '[1,2,3]'), (2, '[3,2,1]');"
                 + " CREATE INDEX ON points USING hnsw (v vector_l2_ops);");
+            psql(docker, fresh, "appuser", "appdb", PASSWORD, QQ_TRGM + "; " + TRIGRAMS);
             assertThat(List.of(psql(docker, fresh, "appuser", "appdb", PASSWORD, NEAREST),
-                    extensionOwner(docker, fresh, "appuser", "appdb", PASSWORD)))
-                .as("step 2: THE ASSERTION, the nearest neighbour, the extension the database user's")
-                .containsExactly("2", "appuser");
+                    extensionOwner(docker, fresh, "appuser", "appdb", PASSWORD, "vector"),
+                    extensionOwner(docker, fresh, "appuser", "appdb", PASSWORD, "pg_trgm"),
+                    psql(docker, fresh, "appuser", "appdb", PASSWORD, SIMILAR)))
+                .as("step 2: THE ASSERTION, the nearest neighbour, both extensions the database user's, the similar"
+                    + " words")
+                .containsExactly("2", "appuser", "appuser", "hohenheim hohenhein");
 
             // 2b. A tenant beside it, made by the shared servers' own script: its own login, never a superuser. The
             //     extension is made by the server's root, which owns it; the tenant uses it, and a dump made
             //     elsewhere that drops, creates and comments on it loads as the tenant through the product's load.
             ManagedDatabase.Engine postgres = ManagedDatabase.Engine.POSTGRES;
             DockerClient.ExecResult made = docker.exec(EngineHandles.of(fresh),
-                postgres.createLogicalCommand("appuser", "tenantdb", "tenantuser"),
+                postgres.createLogicalCommand("appuser", "tenantdb", "tenantuser", postgres.newDatabaseExtensions()),
                 postgres.logicalEnv(PASSWORD, TENANT_PASSWORD), DockerClient.LONG_OP_TIMEOUT_MS);
             assertThat(made.exitCode()).withFailMessage("tenant create failed: %s", made.stderr()).isZero();
             Path elsewhere = work.resolve("elsewhere.sql");
@@ -169,40 +182,54 @@ class PostgresMajorLiveTest {
                 + "CREATE INDEX ON elsewhere USING hnsw (v vector_l2_ops);\n");
             new ManagedDatabase(docker).restoreFromFile(EngineHandles.of(fresh), postgres, "tenantuser",
                 TENANT_PASSWORD, "tenantdb", DumpSource.file(elsewhere), null);
+            psql(docker, fresh, "tenantuser", "tenantdb", TENANT_PASSWORD, QQ_TRGM + "; " + TRIGRAMS);
             assertThat(List.of(
                     psql(docker, fresh, "tenantuser", "tenantdb", TENANT_PASSWORD,
                         "SELECT rolsuper FROM pg_roles WHERE rolname = current_user"),
-                    extensionOwner(docker, fresh, "tenantuser", "tenantdb", TENANT_PASSWORD),
+                    extensionOwner(docker, fresh, "tenantuser", "tenantdb", TENANT_PASSWORD, "vector"),
+                    extensionOwner(docker, fresh, "tenantuser", "tenantdb", TENANT_PASSWORD, "pg_trgm"),
                     psql(docker, fresh, "tenantuser", "tenantdb", TENANT_PASSWORD,
-                        "SELECT id FROM elsewhere ORDER BY v <-> '[3,1,1]' LIMIT 1")))
-                .as("step 2b: THE ASSERTION, no superuser, the root's extension, the dump loaded and searched")
-                .containsExactly("f", "appuser", "2");
+                        "SELECT id FROM elsewhere ORDER BY v <-> '[3,1,1]' LIMIT 1"),
+                    psql(docker, fresh, "tenantuser", "tenantdb", TENANT_PASSWORD, SIMILAR)))
+                .as("step 2b: THE ASSERTION, no superuser, the root's extensions, the dump loaded and searched,"
+                    + " QuirkyQuarters' statement a notice and its trigram index made")
+                .containsExactly("f", "appuser", "appuser", "2", "hohenheim hohenhein");
 
-            // 3. Backed up without the extension, the rows moved on, restored in place: the vector rows are back.
+            // 3. Backed up without vector but with pg_trgm's own create, the rows moved on, restored in place: the
+            //    vector rows and the trigram search are back.
             Row dump = DatabaseBackups.backUp(service, fresh);
-            assertThat(DumpTargetFixture.restoredText(dump)).as("step 3: the dump leaves the extension out")
-                .doesNotContain("EXTENSION");
+            String dumped = DumpTargetFixture.restoredText(dump);
+            assertThat(List.of(dumped.contains("EXTENSION IF NOT EXISTS vector"),
+                    dumped.contains("CREATE EXTENSION IF NOT EXISTS pg_trgm")))
+                .as("step 3: the dump leaves vector out and keeps pg_trgm's create").containsExactly(false, true);
             psql(docker, fresh, "appuser", "appdb", PASSWORD, "DELETE FROM points WHERE id = 2;");
             DatabaseRestores.restoreInPlace(service, dump.get(DatabaseDumpModel.ID));
-            assertThat(psql(docker, fresh, "appuser", "appdb", PASSWORD, NEAREST))
-                .as("step 3: THE ASSERTION, restored").isEqualTo("2");
+            assertThat(List.of(psql(docker, fresh, "appuser", "appdb", PASSWORD, NEAREST),
+                    psql(docker, fresh, "appuser", "appdb", PASSWORD, SIMILAR)))
+                .as("step 3: THE ASSERTION, restored").containsExactly("2", "hohenheim hohenhein");
 
-            // 4. A database as one stored before 2026-12-07 is, its row naming no image: made again by its deploy, it
-            //    still runs 17 in 17's data directory, and a dump of it loads into the 19 one.
+            // 4. A database made on 17 by name gets pg_trgm, which that image offers, and not vector, which it does
+            //    not. As one stored before 2026-12-07 is, its row naming no image and no extensions and its database
+            //    without pg_trgm: made again by its deploy, it still runs 17 in 17's data directory, is given no
+            //    extension, and a dump of it loads into the 19 one.
             service.create(old, ManagedDatabase.Engine.POSTGRES, OLD_IMAGE, "appuser", PASSWORD, "appdb", true,
                 server, ResourceLimits.none(), DatabaseModel.PLACEMENT_DEDICATED);
+            assertThat(extensions(docker, old, PASSWORD)).as("step 4: THE ASSERTION, made where its image offers it")
+                .isEqualTo("pg_trgm");
+            psql(docker, old, "appuser", "appdb", PASSWORD, "DROP EXTENSION pg_trgm;");
             Row oldRow = Models.get(DatabaseModel.class).findByName(old);
             Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.eq(oldRow.get(DatabaseModel.ID)))
-                .assign(DatabaseModel.IMAGE, null).bypassBehaviours().updateAll();
+                .assign(DatabaseModel.IMAGE, null).assign(DatabaseModel.EXTENSIONS, null).bypassBehaviours()
+                .updateAll();
             oldRow = Models.get(DatabaseModel.class).findByName(old);
             DatabaseInstances.deploy(oldRow, ResourceLimits.none());
             psql(docker, old, "appuser", "appdb", PASSWORD,
                 "CREATE TABLE kept (x integer); INSERT INTO kept VALUES (17);");
             assertThat(List.<Object>of(major(docker, old, "appuser", "appdb", PASSWORD),
                     psql(docker, old, "appuser", "appdb", PASSWORD, "SHOW data_directory"),
-                    tmpfsOf(docker, EngineHandles.of(old))))
-                .as("step 4: THE ASSERTION, the old row still runs 17 where 17 keeps its data")
-                .containsExactly(17, "/var/lib/postgresql/data", List.of("/var/lib/postgresql/data"));
+                    tmpfsOf(docker, EngineHandles.of(old)), extensions(docker, old, PASSWORD)))
+                .as("step 4: THE ASSERTION, the old row still runs 17 where 17 keeps its data, given no extension")
+                .containsExactly(17, "/var/lib/postgresql/data", List.of("/var/lib/postgresql/data"), "");
             Path oldDump = work.resolve("old.sql");
             Files.writeString(oldDump, DumpTargetFixture.restoredText(DatabaseBackups.backUp(service, old)));
             service.restoreFromFile(fresh, oldDump);
@@ -247,15 +274,16 @@ class PostgresMajorLiveTest {
         String server = HOST;
         Path work = Files.createTempDirectory("postgres-major-live");
         try (DumpTargetFixture target = DumpTargetFixture.install("postgres-major-live")) {
-            // 1. A database as one stored before 2026-12-07 is: made on 17, its row naming no image. It resolves to
-            //    17 and its data folder is 17's.
+            // 1. A database as one stored before 2026-12-07 is: made on 17, its row naming no image and no extensions
+            //    and its database without pg_trgm. It resolves to 17 and its data folder is 17's.
             service.create(old, ManagedDatabase.Engine.POSTGRES, OLD_IMAGE, "appuser", PASSWORD, "appdb", false,
                 server, ResourceLimits.none(), DatabaseModel.PLACEMENT_DEDICATED);
             Row oldRow = Models.get(DatabaseModel.class).findByName(old);
             Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.eq(oldRow.get(DatabaseModel.ID)))
-                .assign(DatabaseModel.IMAGE, null).bypassBehaviours().updateAll();
+                .assign(DatabaseModel.IMAGE, null).assign(DatabaseModel.EXTENSIONS, null).bypassBehaviours()
+                .updateAll();
             psql(docker, old, "appuser", "appdb", PASSWORD,
-                "CREATE TABLE kept (x integer); INSERT INTO kept VALUES (17);");
+                "DROP EXTENSION pg_trgm; CREATE TABLE kept (x integer); INSERT INTO kept VALUES (17);");
             oldRow = Models.get(DatabaseModel.class).findByName(old);
             assertThat(List.of(EngineHost.dedicated(oldRow).resolvedImage(), dataFolderOf(oldRow)))
                 .as("step 1: a row naming no image runs 17 on 17's folder")
@@ -275,7 +303,7 @@ class PostgresMajorLiveTest {
                 + " INSERT INTO points VALUES (1, '[1,2,3]'), (2, '[3,2,1]');"
                 + " CREATE INDEX ON points USING hnsw (v vector_l2_ops);");
             assertThat(List.of(psql(docker, fresh, "appuser", "appdb", PASSWORD, NEAREST),
-                    extensionOwner(docker, fresh, "appuser", "appdb", PASSWORD)))
+                    extensionOwner(docker, fresh, "appuser", "appdb", PASSWORD, "vector")))
                 .as("step 2: the nearest neighbour, and the extension is the database user's")
                 .containsExactly("2", "appuser");
 
@@ -292,14 +320,16 @@ class PostgresMajorLiveTest {
                 .containsExactly("2", List.of());
             assertThat(List.<Object>of(major(docker, old, "appuser", "appdb", PASSWORD),
                     psql(docker, old, "appuser", "appdb", PASSWORD, "SELECT x FROM kept"),
-                    String.valueOf((Object) Models.get(DatabaseModel.class).findByName(old).get(DatabaseModel.IMAGE))))
-                .as("step 3: THE ASSERTION, the old database still runs 17 with its rows, naming no image")
-                .containsExactly(17, "17", "null");
+                    String.valueOf((Object) Models.get(DatabaseModel.class).findByName(old).get(DatabaseModel.IMAGE)),
+                    extensions(docker, old, PASSWORD)))
+                .as("step 3: THE ASSERTION, the old database still runs 17 with its rows, naming no image, given no"
+                    + " extension")
+                .containsExactly(17, "17", "null", "");
 
             // 4. Backed up and restored into a new database: the same image, the vector rows, the extension there.
             Row dump = DatabaseBackups.backUp(service, fresh);
-            assertThat(DumpTargetFixture.restoredText(dump)).as("step 4: the dump leaves the extension out")
-                .doesNotContain("EXTENSION");
+            assertThat(DumpTargetFixture.restoredText(dump)).as("step 4: the dump leaves vector out")
+                .doesNotContain("EXTENSION IF NOT EXISTS vector");
             Row created = DatabaseRestores.restoreToNew(service, dump.get(DatabaseDumpModel.ID), copy).record();
             String copyPassword = Models.get(DatabaseModel.class).findByName(copy).get(DatabaseModel.DB_PASSWORD);
             assertThat(List.of(String.valueOf((Object) created.get(DatabaseModel.IMAGE)),
@@ -412,12 +442,18 @@ class PostgresMajorLiveTest {
                     + "CREATE TABLE points (id integer, v vector(3));\n"
                     + "INSERT INTO points VALUES (1, '[1,2,3]'), (2, '[3,2,1]');\n");
                 service.restoreFromFile(databases.get(0), elsewhere);
+                sql(docker, kind, databases.get(0), users.get(0), passwords.get(0), QQ_TRGM + "; " + TRIGRAMS);
                 assertThat(List.of(sql(docker, kind, databases.get(0), users.get(0), passwords.get(0), NEAREST),
-                        extensionOwner(docker, databases.get(0), users.get(0), users.get(0), passwords.get(0)),
+                        extensionOwner(docker, databases.get(0), users.get(0), users.get(0), passwords.get(0),
+                            "vector"),
+                        extensionOwner(docker, databases.get(0), users.get(0), users.get(0), passwords.get(0),
+                            "pg_trgm"),
+                        sql(docker, kind, databases.get(0), users.get(0), passwords.get(0), SIMILAR),
                         sql(docker, kind, databases.get(0), users.get(0), passwords.get(0),
                             "SELECT rolsuper FROM pg_roles WHERE rolname = current_user")))
-                    .as("step 3: THE ASSERTION, the dump loaded and searched, the root's extension, no superuser")
-                    .containsExactly("2", "root", "f");
+                    .as("step 3: THE ASSERTION, the dump loaded and searched, the root's extensions, QuirkyQuarters'"
+                        + " statement a notice and its trigram index made, no superuser")
+                    .containsExactly("2", "root", "root", "hohenheim hohenhein", "f");
             }
 
             // 4. The first deleted with its data: the second still answers, both servers stay.
@@ -482,11 +518,18 @@ class PostgresMajorLiveTest {
         return Integer.parseInt(psql(docker, database, user, db, password, "SHOW server_version_num")) / 10_000;
     }
 
-    /** @return the role owning the vector extension in the database */
+    /** @return the role owning the extension in the database */
     private static String extensionOwner(DockerClient docker, String database, String user, String db,
-                                         String password) throws IOException {
+                                         String password, String extension) throws IOException {
         return psql(docker, database, user, db, password,
-            "SELECT extowner::regrole FROM pg_extension WHERE extname = 'vector'");
+            "SELECT extowner::regrole FROM pg_extension WHERE extname = '" + extension + "'");
+    }
+
+    /** @return the extensions of a dedicated database's own database, plpgsql aside, by name */
+    private static String extensions(DockerClient docker, String database, String password) throws IOException {
+        return psql(docker, database, "appuser", "appdb", password,
+            "SELECT coalesce(string_agg(extname, ' ' ORDER BY extname), '') FROM pg_extension"
+                + " WHERE extname <> 'plpgsql'");
     }
 
     /** @return the destinations of the container's mounts that are the daemon's volumes */

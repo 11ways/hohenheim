@@ -227,9 +227,10 @@ class DatabaseMoveClaimTest {
                 DatabaseModel.PLACEMENT_DEDICATED, null);
             DatabaseModel databases = Models.get(DatabaseModel.class);
             int recordId = databases.findByName(LANDING).get(DatabaseModel.ID);
-            // Stored as rows were before images were stored: no image, so it runs PostgreSQL 17.
+            // Stored as rows were before images and extensions were stored: no image, so it runs PostgreSQL 17, and
+            // none but vector is made for it.
             databases.find().where(DatabaseModel.ID.eq(recordId)).assign(DatabaseModel.IMAGE, null)
-                .bypassBehaviours().updateAll();
+                .assign(DatabaseModel.EXTENSIONS, null).bypassBehaviours().updateAll();
             daemon.seedRunning(EngineHandles.plant(recordId, LANDING, "postgres", InstanceModel.STATUS_RUNNING));
             DatabaseEngineModel engines = Models.get(DatabaseEngineModel.class);
             // An older shared engine of the created image, 19: the row naming no image runs 17 and never lands there.
@@ -265,7 +266,7 @@ class DatabaseMoveClaimTest {
             List<FakeDockerDaemon.Exec> first = daemon.execsOn(shared);
             assertThat(first).extracting(FakeDockerDaemon.Exec::command)
                 .as("step 1: the probe, the create, and the drop of what it created last")
-                .startsWith(presence, postgres.createLogicalCommand("root", "landdb", "app"))
+                .startsWith(presence, postgres.createLogicalCommand("root", "landdb", "app", List.of("vector")))
                 .endsWith(drop);
             assertThat(first.get(first.size() - 1).env()).as("step 1: the drop runs as the engine's root")
                 .isEqualTo(postgres.logicalEnv(ROOT_PASSWORD, null));
