@@ -46,6 +46,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -735,19 +736,43 @@ class SharedDatabaseEngineLiveTest {
             assertThat(DatabaseEngines.reconcileIsolation(mysqlEngineId))
                 .as("step 3e: and so does mysql's").isEmpty();
 
-            // 3g. The empty-target probe a move asks first: "absent" for no such database, a count for one that
-            //     exists, and a schema of its own (Postgres) or a table (MySQL) counts as an object.
+            // 3g. The empty count: "absent" for no such database, else how many objects of its own it holds. A new
+            //     postgres database holds the pg_trgm its engine's root made in it (the image offers no vector), which
+            //     is the engine's and counts as nothing; a tenant's table counts once (its row and array types are
+            //     part of it), a schema of its own once, and an extension the tenant made itself with every object it
+            //     holds. The move's ownership check passes over the root's pg_trgm the same way.
             assertThat(objects(docker, pgHandle, postgresEngine, "nosuchdb")).as("step 3g: postgres, absent")
                 .isEqualTo("absent");
             assertThat(objects(docker, myHandle, mysqlEngine, "nosuchdb")).as("step 3g: mysql, absent")
                 .isEqualTo("absent");
+            assertThat(asTenant(docker, pgHandle, "pgother", password,
+                    "SELECT string_agg(extname, ' ' ORDER BY extname) FROM pg_extension WHERE extname <> 'plpgsql'"))
+                .as("step 3g anchor: the new database holds the extension its engine's root made").isEqualTo("pg_trgm");
             assertThat(objects(docker, pgHandle, postgresEngine, "pgother"))
                 .as("step 3g: a new postgres database holds nothing of its own").isEqualTo("0");
-            DockerClient.ExecResult schema = docker.exec(pgHandle, List.of("psql", "-v", "ON_ERROR_STOP=1",
-                "-U", "pgother", "-d", "pgother", "-c", "CREATE SCHEMA extra"), List.of("PGPASSWORD=" + password));
-            assertThat(schema.exitCode()).as("step 3g: the owner adds a schema: %s", schema.stderr()).isZero();
+            asTenant(docker, pgHandle, "pgother", password, "CREATE TABLE tenant_table (id INT)");
             assertThat(objects(docker, pgHandle, postgresEngine, "pgother"))
-                .as("step 3g: a schema alone makes it non-empty").isEqualTo("1");
+                .as("step 3g: one table of its own counts exactly once").isEqualTo("1");
+            assertThat(asRoot(docker, pgHandle, postgresEngine,
+                    host -> host.engine().foreignOwnershipCommand(host.rootUser(), "pgother", "pgother")))
+                .as("step 3g: the ownership check finds nothing of another role, the root's pg_trgm aside")
+                .isEqualTo("0");
+            asTenant(docker, pgHandle, "pgother", password, "CREATE SCHEMA extra");
+            assertThat(objects(docker, pgHandle, postgresEngine, "pgother"))
+                .as("step 3g: a schema of its own counts once").isEqualTo("2");
+            asTenant(docker, pgHandle, "pgother", password, "CREATE EXTENSION hstore");
+            // Its row and the members the catalog lists for it, but an array type, which is part of its element type
+            // (measured on postgres:17-alpine, 2026-12-07: hstore's _hstore and _ghstore are listed members too).
+            String hstore = asTenant(docker, pgHandle, "pgother", password, "SELECT 1 + count(*) FROM pg_depend"
+                + " WHERE refclassid = 'pg_extension'::regclass AND deptype = 'e' AND refobjid = (SELECT oid FROM"
+                + " pg_extension WHERE extname = 'hstore') AND classid IN ('pg_class'::regclass, 'pg_proc'::regclass,"
+                + " 'pg_type'::regclass, 'pg_namespace'::regclass) AND NOT (classid = 'pg_type'::regclass AND objid IN"
+                + " (SELECT typarray FROM pg_type))");
+            System.out.println("=== step 3g: hstore, its row and members but array types " + hstore);
+            assertThat(Integer.parseInt(hstore)).as("step 3g anchor: hstore holds routines and types").isGreaterThan(2);
+            assertThat(objects(docker, pgHandle, postgresEngine, "pgother"))
+                .as("step 3g: an extension the tenant made counts with every object it holds")
+                .isEqualTo(String.valueOf(2 + Integer.parseInt(hstore)));
             assertThat(objects(docker, myHandle, mysqlEngine, "my_wild"))
                 .as("step 3g: a mysql database with a table is non-empty").isNotEqualTo("0").matches("[0-9]+");
 
@@ -893,14 +918,29 @@ class SharedDatabaseEngineLiveTest {
         return result.stdout();
     }
 
-    /** The PRODUCT's own empty-target probe, trimmed, run where the move runs it. */
+    /** The PRODUCT's own empty count, trimmed, run where the product runs it. */
     private static String objects(DockerClient docker, String handle, Row engineRow, String database)
             throws IOException {
+        return asRoot(docker, handle, engineRow, host -> host.engine().logicalObjectsCommand(host.rootUser(),
+            database));
+    }
+
+    /** @return what a product command run as the engine's root printed, trimmed; it must succeed */
+    private static String asRoot(DockerClient docker, String handle, Row engineRow,
+                                 Function<EngineHost, List<String>> command) throws IOException {
         EngineHost host = EngineHost.ofEngine(engineRow);
-        DockerClient.ExecResult result = docker.exec(handle,
-            host.engine().logicalObjectsCommand(host.rootUser(), database),
+        DockerClient.ExecResult result = docker.exec(handle, command.apply(host),
             host.engine().logicalEnv(host.rootPassword(), null));
-        assertThat(result.exitCode()).as("the objects probe must succeed: %s", result.stderr()).isZero();
+        assertThat(result.exitCode()).as("the engine's root command must succeed: %s", result.stderr()).isZero();
+        return result.stdout().trim();
+    }
+
+    /** @return what one statement as a postgres database's own user printed, trimmed; it must succeed */
+    private static String asTenant(DockerClient docker, String handle, String user, String password, String sql)
+            throws IOException {
+        DockerClient.ExecResult result = docker.exec(handle, List.of("psql", "-v", "ON_ERROR_STOP=1", "-U", user,
+            "-d", user, "-tAc", sql), List.of("PGPASSWORD=" + password));
+        assertThat(result.exitCode()).as("%s as %s: %s", sql, user, result.stderr()).isZero();
         return result.stdout().trim();
     }
 

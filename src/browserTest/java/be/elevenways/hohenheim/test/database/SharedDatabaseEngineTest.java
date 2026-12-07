@@ -1010,8 +1010,9 @@ class SharedDatabaseEngineTest {
      * TENANT ISOLATION on a shared engine, as the commands spell it: Postgres revokes
      * PUBLIC's connect (on create and engine-wide as the repair), MySQL grants on the ESCAPED
      * database pattern ({@code _} is a GRANT wildcard) and revokes a wildcard grant left from
-     * before, dumps carry no owner, a shared restore runs under the record's own role, and
-     * the ownership check exists wherever objects have owners. Live proof is
+     * before, dumps carry no owner, a shared restore runs under the record's own role, the
+     * ownership check exists wherever objects have owners, and what a database holds of its own
+     * leaves out what the extensions Hohenheim provides hold. Live proof is
      * {@code SharedDatabaseEngineLiveTest}; this pins the spelling daemon-free.
      */
     @Test
@@ -1112,6 +1113,28 @@ class SharedDatabaseEngineTest {
             .satisfies(command -> assertThat(command.get(2)).contains("--nsInclude=\"$from.*\"",
                 "--nsFrom=\"$from.*\"", "--nsTo=\"$3.*\"", "from=\"${5:-$3}\""))
             .endsWith("root", "shop_db", "", "elsewhere");
+
+        // 8. What a Postgres database holds of its own, as the empty count and the ownership check both read it: never
+        //    an object internal to another (an array type, a row type), nor a member of an extension Hohenheim
+        //    provides, named from its one list, in every catalog read; the provided extensions' own rows are left out
+        //    of the count while every other extension a tenant made still counts.
+        String counted = postgres.logicalObjectsCommand("root", "shop_db").get(2);
+        String owned = postgres.foreignOwnershipCommand("root", "shop_db", "shop_user").get(2);
+        String provided = String.join(", ", postgres.newDatabaseExtensions().stream()
+            .map(name -> "'" + name + "'").toList());
+        for (String script : List.of(counted, owned)) {
+            assertThat(script).as("step 8: THE ASSERTION -- internal objects and provided members are not the tenant's")
+                .contains("d.deptype = 'i' OR d.deptype = 'e' AND d.refclassid = 'pg_extension'::regclass",
+                    "x.extname IN (" + provided + ")")
+                .contains("d.classid = 'pg_class'::regclass AND d.objid = c.oid",
+                    "d.classid = 'pg_proc'::regclass AND d.objid = p.oid",
+                    "d.classid = 'pg_type'::regclass AND d.objid = t.oid",
+                    "d.classid = 'pg_namespace'::regclass AND d.objid = n.oid");
+        }
+        assertThat(provided).as("step 8: the list read is the one every new database is made with")
+            .isEqualTo("'vector', 'pg_trgm'");
+        assertThat(counted).as("step 8: the provided extensions' rows are not counted, every other one is")
+            .contains("FROM pg_extension WHERE extname <> 'plpgsql' AND extname NOT IN (" + provided + ")");
     }
 
     // -- helpers ------------------------------------------------------------------

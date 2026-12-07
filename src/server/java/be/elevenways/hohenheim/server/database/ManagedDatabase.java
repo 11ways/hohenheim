@@ -1457,10 +1457,11 @@ public class ManagedDatabase {
         }
 
         /**
-         * The command printing how many objects one logical database holds, or {@code absent} when it does not exist:
-         * relations, routines, types, schemas, large objects, extensions, event triggers, foreign servers and
-         * publications (Postgres), tables, views, routines, events and triggers (MySQL), collections (Mongo, where a
-         * database without one does not exist).
+         * The command printing how many objects of its own one logical database holds, or {@code absent} when it does
+         * not exist: relations, routines, types, schemas, large objects, extensions, event triggers, foreign servers
+         * and publications (Postgres, never what an extension Hohenheim provides holds: {@link #POSTGRES_OWN_OBJECT}),
+         * tables, views, routines, events and triggers (MySQL), collections (Mongo, where a database without one does
+         * not exist).
          */
         public List<String> logicalObjectsCommand(String rootUser, String database) {
             requireLogical(rootUser, database, rootUser);
@@ -1888,21 +1889,49 @@ public class ManagedDatabase {
         static final String POSTGRES_OWN_NAMESPACE = "n.nspname NOT IN ('pg_catalog', 'information_schema')"
             + " AND n.nspname NOT LIKE 'pg\\_%'";
 
+        /** The names of {@link #POSTGRES_EXTENSIONS} as an SQL list. */
+        private static final String POSTGRES_PROVIDED_NAMES = String.join(", ", POSTGRES_EXTENSIONS.stream()
+            .map(extension -> "'" + extension.name() + "'").toList());
+
         /**
-         * sh -c body; $1 root user, $2 database, $3 user. Prints how many relations,
-         * functions, types and schemas of the database the user does NOT own; prints
-         * nothing when the role does not exist.
+         * The SQL condition, a format pattern of the object's catalog and the expression of its oid, that keeps an
+         * object a database holds of its own: never one internal to another (an implicit array type, a relation's
+         * row type), nor a member of an extension Hohenheim provides ({@link #POSTGRES_EXTENSIONS}).
+         *
+         * AIDEV-NOTE: a provided extension is the engine's, made by its root in every new database (pg_trgm alone made
+         * a new database on postgres:17-alpine count 34 objects, Daystrom 2026-12-07): it and its members count as
+         * nothing, also where the tenant made it itself (pg_trgm is trusted, so a database's owner can). An extension
+         * Hohenheim does not provide (hstore) counts, members and all, as the tenant's, but for its array types: an
+         * implicit array type is internal to its element and counts as part of it, also where the catalog lists it as
+         * an extension's member too (hstore's _hstore and _ghstore on postgres:17-alpine, 2026-12-07).
+         */
+        static final String POSTGRES_OWN_OBJECT = "NOT EXISTS (SELECT FROM pg_depend d WHERE"
+            + " d.classid = '%s'::regclass AND d.objid = %s AND (d.deptype = 'i' OR d.deptype = 'e'"
+            + " AND d.refclassid = 'pg_extension'::regclass AND d.refobjid IN (SELECT x.oid FROM pg_extension x"
+            + " WHERE x.extname IN (" + POSTGRES_PROVIDED_NAMES + "))))";
+
+        /** {@link #POSTGRES_OWN_OBJECT} of relation {@code c}, routine {@code p}, type {@code t} and schema {@code n}. */
+        private static final String POSTGRES_OWN_RELATION = POSTGRES_OWN_OBJECT.formatted("pg_class", "c.oid");
+        private static final String POSTGRES_OWN_ROUTINE = POSTGRES_OWN_OBJECT.formatted("pg_proc", "p.oid");
+        private static final String POSTGRES_OWN_TYPE = POSTGRES_OWN_OBJECT.formatted("pg_type", "t.oid");
+        private static final String POSTGRES_OWN_SCHEMA = POSTGRES_OWN_OBJECT.formatted("pg_namespace", "n.oid");
+
+        /**
+         * sh -c body; $1 root user, $2 database, $3 user. Prints how many relations, functions, types and schemas of
+         * its own ({@link #POSTGRES_OWN_OBJECT}) the user does NOT own; prints nothing when the role does not exist.
          */
         static final String POSTGRES_FOREIGN_OWNER_SCRIPT = "exec psql -v ON_ERROR_STOP=1 -U \"$1\" -d \"$2\" -tAc"
             + " \"SELECT (SELECT count(*) FROM"
             + " pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE " + POSTGRES_OWN_NAMESPACE
+            + " AND " + POSTGRES_OWN_RELATION
             + " AND c.relowner <> r.oid) + (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace"
-            + " WHERE " + POSTGRES_OWN_NAMESPACE + " AND p.proowner <> r.oid) + (SELECT count(*) FROM pg_type t JOIN"
-            + " pg_namespace n ON n.oid = t.typnamespace WHERE " + POSTGRES_OWN_NAMESPACE
+            + " WHERE " + POSTGRES_OWN_NAMESPACE + " AND " + POSTGRES_OWN_ROUTINE
+            + " AND p.proowner <> r.oid) + (SELECT count(*) FROM pg_type t JOIN"
+            + " pg_namespace n ON n.oid = t.typnamespace WHERE " + POSTGRES_OWN_NAMESPACE + " AND " + POSTGRES_OWN_TYPE
             + " AND t.typowner <> r.oid) + (SELECT count(*) FROM"
             + " pg_namespace n WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'public')"
-            + " AND n.nspname NOT LIKE 'pg\\_%' AND n.nspowner <> r.oid) FROM pg_roles r WHERE"
-            + " r.rolname = '$3'\"";
+            + " AND n.nspname NOT LIKE 'pg\\_%' AND " + POSTGRES_OWN_SCHEMA + " AND n.nspowner <> r.oid)"
+            + " FROM pg_roles r WHERE r.rolname = '$3'\"";
 
         /** sh -c body; $1 root user, $2 database, $3 user, $4 drop data (1/0). */
         static final String POSTGRES_DROP_SCRIPT = "set -e;"
@@ -1934,22 +1963,25 @@ public class ManagedDatabase {
             + " fi";
 
         /**
-         * sh -c body; $1 root user, $2 database. Prints how many objects of its own the database holds beyond what a
-         * new one carries (the public schema, plpgsql), or {@code absent} when it does not exist.
+         * sh -c body; $1 root user, $2 database. Prints how many objects of its own ({@link #POSTGRES_OWN_OBJECT})
+         * the database holds beyond what a new one carries (the public schema, plpgsql and the extensions Hohenheim
+         * provides), or {@code absent} when it does not exist.
          */
         static final String POSTGRES_OBJECTS_SCRIPT = "set -e;"
             + " if [ \"$(psql -v ON_ERROR_STOP=1 -U \"$1\" -d postgres -tAc"
             + " \"SELECT 1 FROM pg_database WHERE datname = '$2'\")\" != 1 ]; then echo absent; else"
             + " exec psql -v ON_ERROR_STOP=1 -U \"$1\" -d \"$2\" -tAc \"SELECT"
             + " (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE "
-            + POSTGRES_OWN_NAMESPACE + ")"
+            + POSTGRES_OWN_NAMESPACE + " AND " + POSTGRES_OWN_RELATION + ")"
             + " + (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE "
-            + POSTGRES_OWN_NAMESPACE + ")"
+            + POSTGRES_OWN_NAMESPACE + " AND " + POSTGRES_OWN_ROUTINE + ")"
             + " + (SELECT count(*) FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE "
-            + POSTGRES_OWN_NAMESPACE + ")"
-            + " + (SELECT count(*) FROM pg_namespace n WHERE " + POSTGRES_OWN_NAMESPACE + " AND n.nspname <> 'public')"
+            + POSTGRES_OWN_NAMESPACE + " AND " + POSTGRES_OWN_TYPE + ")"
+            + " + (SELECT count(*) FROM pg_namespace n WHERE " + POSTGRES_OWN_NAMESPACE + " AND n.nspname <> 'public'"
+            + " AND " + POSTGRES_OWN_SCHEMA + ")"
             + " + (SELECT count(*) FROM pg_largeobject_metadata)"
-            + " + (SELECT count(*) FROM pg_extension WHERE extname <> 'plpgsql')"
+            + " + (SELECT count(*) FROM pg_extension WHERE extname <> 'plpgsql' AND extname NOT IN ("
+            + POSTGRES_PROVIDED_NAMES + "))"
             + " + (SELECT count(*) FROM pg_event_trigger)"
             + " + (SELECT count(*) FROM pg_foreign_server)"
             + " + (SELECT count(*) FROM pg_publication)\"; fi";
