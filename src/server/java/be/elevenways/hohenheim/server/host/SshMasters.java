@@ -4,10 +4,12 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.HostTrustSlot;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.ControllerIdentity;
+import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.diagnostic.DigestAlgorithm;
 import be.elevenways.protoblast.server.process.ProcessOutcome;
 import be.elevenways.protoblast.server.process.Subprocess;
+import be.elevenways.protoblast.server.process.Termination;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -26,6 +28,7 @@ import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -50,6 +53,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * whoever reaches the socket runs commands on the host. Where that folder is not this user's alone, or the socket's
  * path would pass the kernel's limit, calls connect each on their own, as they did before.
  *
+ * AIDEV-NOTE: a master that accepts on its socket and answers nothing (wedged) holds every call that shares it: measured
+ * on darkshire 2026-12-07 (OpenSSH 10.4, a master to daystrom stopped with SIGTSTP), a shared call, "ssh -O check" and
+ * "ssh -O exit" each waited until their timeout (8, 8 and 15 s), and once its socket was unlinked the next call made a
+ * new master at the same path while the stopped one lived on. So a shared call that ran out of its time fails at its
+ * own cap as any call does, is never run again, and has its master judged ({@link #timedOut}): one that answers a check
+ * is left, one that does not is ended.
+ *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -57,6 +67,25 @@ public final class SshMasters {
 
     /** How long a master stays after its last session ended. */
     static final Duration PERSIST = Duration.ofSeconds(60);
+
+    /**
+     * The longest a call may be allowed and still share a master: an ordinary Docker call's deadline
+     * (DockerClient.DEFAULT_TIMEOUT_MS). A call allowed longer may hold its session for minutes, so it connects on its
+     * own and never takes one of the sessions sshd lets a master open (MaxSessions, ten by default).
+     */
+    static final Duration SHORT_CALL = Duration.ofSeconds(60);
+
+    /**
+     * The most a call may hand its remote command on stdin and still share a master (1 MiB): a keytab, a ruleset or a
+     * Docker API request goes in a moment, while a larger payload holds its session as long as it takes to send.
+     */
+    static final long SHARED_STDIN_MAX = 1024L * 1024;
+
+    /** How long a master is given to answer a check after a call through it ran out of its time. */
+    private static final Duration CHECK_TIMEOUT = Duration.ofSeconds(3);
+
+    /** The sockets whose master is being judged now, so two calls that ran out together judge it once. */
+    private static final Set<Path> JUDGING = ConcurrentHashMap.newKeySet();
 
     /** How often a master asks the host whether it is still there; three silent asks end it. */
     private static final Duration ALIVE_INTERVAL = Duration.ofSeconds(15);
@@ -103,6 +132,99 @@ public final class SshMasters {
             "-o", "ControlPersist=" + PERSIST.toSeconds(),
             "-o", "ServerAliveInterval=" + ALIVE_INTERVAL.toSeconds(),
             "-o", "ServerAliveCountMax=3");
+    }
+
+    /**
+     * THE rule of which calls share their host's master: by how long a call may hold its session and how much it
+     * streams, never by what it carries. A multiplexed session is a channel of the same authenticated, encrypted
+     * connection as one of its own, so a keytab or a ruleset on stdin is no less private there; what must not share is
+     * a call that may hold one of the master's sessions for minutes (MaxSessions).
+     *
+     * @param cap        what the call is allowed
+     * @param stdinBytes what it hands its remote command on stdin, 0 for nothing
+     * @return whether it shares: allowed at most {@link #SHORT_CALL} and handing at most {@link #SHARED_STDIN_MAX}
+     */
+    public static boolean shares(@NonNull Duration cap, long stdinBytes) {
+        return cap.compareTo(SHORT_CALL) <= 0 && stdinBytes <= SHARED_STDIN_MAX;
+    }
+
+    /**
+     * Judges the master a call went through once that call ran out of its time, in the background, so the call fails
+     * at its own cap: a master that answers a check within {@link #CHECK_TIMEOUT} is left (the command itself was slow),
+     * one that does not is ended ({@link #endWedged}). Nothing for a call that shared no master. The call itself is
+     * never run again: what it did on the host is not known.
+     *
+     * @param argv the call's ssh argv, as it ran
+     */
+    public static void timedOut(@NonNull List<String> argv) {
+        Path socket = socketIn(argv);
+        if (socket == null || !JUDGING.add(socket)) {
+            return;
+        }
+        HandlerSupport.inBackgroundLogged("SSH: judging the master at " + socket, () -> {
+            try {
+                judge(socket);
+            } finally {
+                JUDGING.remove(socket);
+            }
+        });
+    }
+
+    /** @return the master socket an ssh argv shares ({@link #options}), null for one that shares none */
+    static @Nullable Path socketIn(@NonNull List<String> argv) {
+        for (int index = 0; index + 1 < argv.size(); index++) {
+            String option = argv.get(index + 1);
+            if ("-o".equals(argv.get(index)) && option.startsWith("ControlPath=")) {
+                return Path.of(option.substring("ControlPath=".length()));
+            }
+        }
+        return null;
+    }
+
+    /** Ends the master at {@code socket} when it does not answer a check in time; a master that answers is left. */
+    static void judge(@NonNull Path socket) {
+        ProcessOutcome checked = Subprocess.of(ServerPrograms.SSH.command(), "-o", "ControlPath=" + socket,
+                "-O", "check", "--", "hohenheim-master")
+            .stderrLimit(4096).timeout(CHECK_TIMEOUT).stopGrace(Duration.ZERO).run();
+        if (checked.termination() == Termination.TIMED_OUT) {
+            endWedged(socket);
+        }
+    }
+
+    /**
+     * Ends a master that does not answer: its socket unlinked first, so the next call makes a new master there, then
+     * its process killed, found by the title ssh gives a master ({@code ssh: <socket> [mux]}), as asking it to end
+     * waits on it like every other call.
+     *
+     * AIDEV-NOTE: killed, not asked: a master that answers nothing does not act on a request to end, and a stopped one
+     * (the measured case) takes no signal but SIGKILL. Its masters are found before the unlink, so a new master the
+     * next call makes at the same path is never one of them.
+     */
+    static void endWedged(@NonNull Path socket) {
+        String title = "ssh: " + socket + " [mux]";
+        String user = System.getProperty("user.name");
+        List<ProcessHandle> masters = ProcessHandle.allProcesses()
+            .filter(process -> process.info().user().map(user::equals).orElse(false))
+            .filter(process -> title.equals(titleOf(process.pid())))
+            .toList();
+        try {
+            Files.deleteIfExists(socket);
+        } catch (IOException unlinked) {
+            Blast.log("SSH: could not unlink the socket of the master at", socket, "-", unlinked.getMessage());
+        }
+        masters.forEach(ProcessHandle::destroyForcibly);
+        Blast.log("SSH: the master at", socket, "answered no check after a call ran out of its time; ended",
+            masters.size(), "process(es), the next call makes a new one");
+    }
+
+    /** @return the process's command line as the kernel shows it, its NULs as spaces, trimmed; null where unreadable */
+    private static @Nullable String titleOf(long pid) {
+        try {
+            return new String(Files.readAllBytes(Path.of("/proc", String.valueOf(pid), "cmdline")),
+                StandardCharsets.UTF_8).replace('\0', ' ').trim();
+        } catch (IOException | RuntimeException unreadable) {
+            return null;
+        }
     }
 
     /**

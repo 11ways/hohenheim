@@ -210,7 +210,7 @@ public interface HostShell {
 
         @Override
         public @NonNull Result run(@NonNull String script, long timeoutSeconds) {
-            List<String> argv = argvFor(script);
+            List<String> argv = argvFor(script, Duration.ofSeconds(timeoutSeconds), 0);
             if (argv.isEmpty()) {
                 return new Result(1, "no ssh lane could be built for this host");
             }
@@ -220,7 +220,7 @@ public interface HostShell {
             // decorative -- readAllBytes blocks until the pipe closes, so a snippet that never
             // finished was waited on forever; a runtime-image build runs for minutes through
             // here, which is where that would have shown up as a thread nobody can free.
-            return outcomeOf(Subprocess.of(argv)
+            return outcomeOf(argv, Subprocess.of(argv)
                 .mergeStderr()
                 .collectStdout(MAX_OUTPUT_CHARS), timeoutSeconds, false);
         }
@@ -228,12 +228,12 @@ public interface HostShell {
         @Override
         public @NonNull Result runReading(@NonNull String script, @NonNull Path target, long maxBytes,
                                           long timeoutSeconds) {
-            List<String> argv = argvFor(script);
+            List<String> argv = argvFor(script, null, 0);
             if (argv.isEmpty()) {
                 return new Result(1, "no ssh lane could be built for this host");
             }
             try (OutputStream sink = new CappedSink(Files.newOutputStream(target), maxBytes)) {
-                return outcomeOf(Subprocess.of(argv)
+                return outcomeOf(argv, Subprocess.of(argv)
                     .stdoutTo(sink)
                     .stderrLimit(MAX_OUTPUT_CHARS), timeoutSeconds, true);
             } catch (IOException failed) {
@@ -243,12 +243,12 @@ public interface HostShell {
 
         @Override
         public @NonNull Result runFeeding(@NonNull String script, @NonNull Path source, long timeoutSeconds) {
-            List<String> argv = argvFor(script);
+            List<String> argv = argvFor(script, null, 0);
             if (argv.isEmpty()) {
                 return new Result(1, "no ssh lane could be built for this host");
             }
             try (InputStream input = Files.newInputStream(source)) {
-                return outcomeOf(Subprocess.of(argv)
+                return outcomeOf(argv, Subprocess.of(argv)
                     .stdin(input)
                     .mergeStderr()
                     .collectStdout(MAX_OUTPUT_CHARS), timeoutSeconds, false);
@@ -259,19 +259,20 @@ public interface HostShell {
 
         @Override
         public @NonNull Result runGiving(@NonNull String script, @NonNull String input, long timeoutSeconds) {
-            List<String> argv = argvFor(script);
+            byte[] given = input.getBytes(StandardCharsets.UTF_8);
+            List<String> argv = argvFor(script, Duration.ofSeconds(timeoutSeconds), given.length);
             if (argv.isEmpty()) {
                 return new Result(1, "no ssh lane could be built for this host");
             }
-            return outcomeOf(Subprocess.of(argv)
-                .stdin(input.getBytes(StandardCharsets.UTF_8))
+            return outcomeOf(argv, Subprocess.of(argv)
+                .stdin(given)
                 .mergeStderr()
                 .collectStdout(MAX_OUTPUT_CHARS), timeoutSeconds, false);
         }
 
         @Override
         public @Nullable RunningProcess start(@NonNull String script, @NonNull Duration timeout) {
-            List<String> argv = argvFor(script);
+            List<String> argv = argvFor(script, null, 0);
             if (argv.isEmpty()) {
                 return null;
             }
@@ -289,21 +290,36 @@ public interface HostShell {
             }
         }
 
-        private @NonNull List<String> argvFor(@NonNull String script) {
+        /**
+         * AIDEV-NOTE: a snippet shares the host's ssh connection as Docker calls do when SshMasters.shares lets it: by
+         * how long it may hold its session and how much it hands on stdin, never by what it carries (a keytab or a
+         * ruleset rides the same encrypted connection either way). One allowed minutes (a runtime image's build, a
+         * pool's change), more than SshMasters.SHARED_STDIN_MAX on stdin, a payload streamed in or out and a relay
+         * each connect on their own, so none holds one of the sessions sshd lets a master open. The privileged helper
+         * goes through here, so its arms follow the same rule by their caps and inputs.
+         *
+         * @param cap        what the snippet is allowed, null for a streamed payload or a relay, which never shares
+         * @param stdinBytes what it is handed on stdin as a whole
+         */
+        private @NonNull List<String> argvFor(@NonNull String script, @Nullable Duration cap, long stdinBytes) {
             return this.server != null && machineOf(this.server) != null
-                ? sshArgv(this.server, script)
+                ? sshArgv(this.server, script, cap, stdinBytes)
                 : List.of("sh", "-c", script);
         }
 
-        /** @param stderrText whether the result's text is stderr (stdout carried a payload) */
-        private static @NonNull Result outcomeOf(@NonNull Subprocess process, long timeoutSeconds,
-                                                 boolean stderrText) {
+        /**
+         * @param argv       what ran: a shared call that ran out of its time has its master judged (SshMasters.timedOut)
+         * @param stderrText whether the result's text is stderr (stdout carried a payload)
+         */
+        private static @NonNull Result outcomeOf(@NonNull List<String> argv, @NonNull Subprocess process,
+                                                 long timeoutSeconds, boolean stderrText) {
             try {
                 ProcessOutcome result = process
                     .timeout(Duration.ofSeconds(timeoutSeconds))
                     .stopGrace(Duration.ZERO)
                     .runChecked();
                 if (result.termination() == Termination.TIMED_OUT) {
+                    SshMasters.timedOut(argv);
                     return new Result(1, "the host command timed out");
                 }
                 if (result.failure() != null) {
@@ -318,10 +334,12 @@ public interface HostShell {
             }
         }
 
-        private static @NonNull List<String> sshArgv(@NonNull Row server,
-                                                     @NonNull String script) {
+        private static @NonNull List<String> sshArgv(@NonNull Row server, @NonNull String script,
+                                                     @Nullable Duration cap, long stdinBytes) {
             try {
-                return HostKeys.sshArgv(server, List.of("sh", "-c", quote(script)));
+                List<String> command = List.of("sh", "-c", quote(script));
+                return cap == null ? HostKeys.sshArgv(server, command)
+                    : HostKeys.sshArgv(server, command, cap, stdinBytes);
             } catch (RuntimeException refusal) {
                 // An unpinned host cannot be reached at all; that refusal is the verdict.
                 Blast.log("HostShell: cannot reach host", server.get(HostModel.NAME),

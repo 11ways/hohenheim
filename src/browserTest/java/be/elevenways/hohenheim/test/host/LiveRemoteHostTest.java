@@ -8,13 +8,17 @@ import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.docker.ProcessDockerTransport;
 import be.elevenways.hohenheim.server.host.HostAdmission;
 import be.elevenways.hohenheim.server.host.HostKeys;
 import be.elevenways.hohenheim.server.host.HostPreflight;
+import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PreflightFinding;
+import be.elevenways.hohenheim.server.instance.RestoreCapacity;
+import be.elevenways.hohenheim.server.security.NftRunner;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -204,6 +208,78 @@ class LiveRemoteHostTest {
                     .isEqualTo(remoteId).doesNotStartWith("unreadable");
                 assertThat(masterPid(master)).as("step 5b: THE ASSERTION, a new master took its place")
                     .isNotEmpty().isNotEqualTo(before);
+
+                // 5c. Every other short call shares that connection too, and a call allowed minutes keeps its own: a
+                //     host shell snippet, the privileged helper's nft over ssh and a restore's free-room read each made
+                //     the master after the one before was ended. Measured: snippets per second over a connection of
+                //     their own (allowed two minutes) and shared (allowed the default twenty seconds).
+                Row reachedRow = model.findByName(HOST);
+                HostShell shell = HostShell.forHost(reachedRow);
+                assertThat(ssh(master, "exit").succeeded()).as("step 5c: the master asked to end").isTrue();
+                HostShell.Result own = shell.run("echo own", 120);
+                assertThat(List.of(own.text(), masterPid(master)))
+                    .as("step 5c: THE ASSERTION, a snippet allowed two minutes answers over a connection of its own")
+                    .containsExactly("own", "");
+                HostShell.Result shortSnippet = shell.run("echo short");
+                assertThat(List.of(shortSnippet.text(), masterPid(master).isEmpty()))
+                    .as("step 5c: THE ASSERTION, a short snippet answers and leaves the master it made")
+                    .containsExactly("short", false);
+                long ownSnippets = snippetsPerSecond(shell, 120);
+                long sharedSnippets = snippetsPerSecond(shell, HostShell.TIMEOUT_SECONDS);
+                System.out.println("=== step 5c: host shell snippets per second (x100): own connection " + ownSnippets
+                    + ", shared " + sharedSnippets);
+                assertThat(ssh(master, "exit").succeeded()).as("step 5c: the master asked to end").isTrue();
+                NftRunner nft = NftRunner.forHost(reachedRow);
+                String table = "hohenheim_preflight_" + Long.toHexString(System.nanoTime());
+                NftRunner.Result added = nft.run(List.of("-f", "-"), "add table inet " + table + "\n");
+                String nftMaster = masterPid(master);
+                nft.run(List.of("delete", "table", "inet", table), null);
+                assertThat(List.of(added.ok(), nftMaster.isEmpty()))
+                    .as("step 5c: THE ASSERTION, the helper's nft over ssh applied through a master (%s)",
+                        added.failureText())
+                    .containsExactly(true, false);
+                assertThat(ssh(master, "exit").succeeded()).as("step 5c: the master asked to end").isTrue();
+                long room = freeRoom(reachedRow);
+                assertThat(List.of(room > 0, masterPid(master).isEmpty()))
+                    .as("step 5c: THE ASSERTION, a restore's free-room read answered through a master (%s bytes)", room)
+                    .containsExactly(true, false);
+
+                // 5d. (W3b review 8) A master that takes calls and answers none (wedged) holds a shared call only until
+                //     that call's own cap: the call fails then and is not run again, its master answers no check and is
+                //     ended (its socket unlinked), and the next call makes a new master that answers. The wedged master
+                //     is a socket that accepts and never speaks, as a stopped master's does (SshMasters).
+                assertThat(ssh(master, "exit").succeeded()).as("step 5d: the master asked to end").isTrue();
+                try (ServerSocketChannel wedged = ServerSocketChannel.open(StandardProtocolFamily.UNIX)) {
+                    wedged.bind(UnixDomainSocketAddress.of(socket));
+                    Now.Stopwatch held = Now.stopwatch();
+                    HostShell.Result stuck = shell.run("echo wedged", 3);
+                    long heldMillis = held.elapsedNanos() / 1_000_000;
+                    assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(20)))
+                        .as("step 5d: the master judged").isTrue();
+                    System.out.println("=== step 5d: a call through a wedged master failed after " + heldMillis + " ms");
+                    assertThat(List.of(stuck.text(), heldMillis >= 2_500 && heldMillis < 6_000, Files.exists(socket)))
+                        .as("step 5d: THE ASSERTION, the call failed at its 3 s cap (%s ms) and the wedged master's"
+                            + " socket is gone", heldMillis)
+                        .containsExactly("the host command timed out", true, false);
+                } catch (IOException unbound) {
+                    throw new UncheckedIOException(unbound);
+                }
+                assertThat(List.of(shell.run("echo after").text(), masterPid(master).isEmpty()))
+                    .as("step 5d: THE ASSERTION, the next call answers through a new master")
+                    .containsExactly("after", false);
+
+                // 5e. (W3b review 7) Sharing goes by duration and streaming, never by secrecy: a short call handing more
+                //     than SshMasters.SHARED_STDIN_MAX (1 MiB) on stdin opens its own connection, one handing a little
+                //     shares the master.
+                assertThat(ssh(master, "exit").succeeded()).as("step 5e: the master asked to end").isTrue();
+                HostShell.Result large = shell.runGiving("wc -c", "x".repeat(2 * 1024 * 1024),
+                    HostShell.TIMEOUT_SECONDS);
+                String largeMaster = masterPid(master);
+                HostShell.Result small = shell.runGiving("wc -c", "x".repeat(1024), HostShell.TIMEOUT_SECONDS);
+                assertThat(List.of(large.text().trim(), largeMaster.isEmpty(), small.text().trim(),
+                        masterPid(master).isEmpty()))
+                    .as("step 5e: THE ASSERTION, 2 MiB on stdin over its own connection, 1 KiB through a master")
+                    .containsExactly("2097152", true, "1024", false);
 
                 // 6. The pin now names a DIFFERENT real ed25519 key. The connection must
                 //    fail CLOSED, and the failure must classify as host_key_changed --
@@ -445,6 +521,25 @@ class LiveRemoteHostTest {
             daemonId(client);
         }
         return 20L * 100 * 1_000_000_000L / Math.max(1, watch.elapsedNanos());
+    }
+
+    /** @return the snippets a host shell answered per second, times 100, over 20 in a row each allowed {@code cap} */
+    private static long snippetsPerSecond(HostShell shell, long cap) {
+        Now.Stopwatch watch = Now.stopwatch();
+        for (int call = 0; call < 20; call++) {
+            assertThat(shell.run("true", cap).ok()).as("a snippet allowed %s s answered", cap).isTrue();
+        }
+        return 20L * 100 * 1_000_000_000L / Math.max(1, watch.elapsedNanos());
+    }
+
+    /** @return a restore's free-room read of the host's Docker disk, its Docker call over a connection of its own */
+    private static long freeRoom(Row host) {
+        try {
+            return RestoreCapacity.dockerAvailableBytes(HOST, new DockerClient(new ProcessDockerTransport(
+                HostKeys.sshArgv(host, ProcessDockerTransport.DIAL_STDIO))));
+        } catch (IOException unread) {
+            throw new UncheckedIOException(unread);
+        }
     }
 
     /**

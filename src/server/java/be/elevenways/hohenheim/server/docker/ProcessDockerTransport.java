@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.docker;
 
 import be.elevenways.hohenheim.server.host.ServerPrograms;
+import be.elevenways.hohenheim.server.host.SshMasters;
 import be.elevenways.hohenheim.server.util.Watchdog;
 import be.elevenways.protoblast.server.process.ProcessOutcome;
 import be.elevenways.protoblast.server.process.RunningProcess;
@@ -30,7 +31,7 @@ public class ProcessDockerTransport implements DockerTransport, DockerStreamTran
 
     private final List<String> command;
 
-    /** The command a stream, or a call allowed past {@link DockerClient#DEFAULT_TIMEOUT_MS}, runs on its own. */
+    /** The command a stream, or a call allowed longer than a shared call may be (SshMasters.shares), runs on its own. */
     private final List<String> own;
 
     public ProcessDockerTransport(List<String> command) {
@@ -69,7 +70,8 @@ public class ProcessDockerTransport implements DockerTransport, DockerStreamTran
     @Override
     public byte[] roundTrip(byte[] request, long timeoutMs, long maxResponseBytes) throws IOException {
         // stdout and stderr kept separate: stderr is the diagnostic HostProbe classifies.
-        RunningProcess process = start(Subprocess.of(timeoutMs > DockerClient.DEFAULT_TIMEOUT_MS ? own : command)
+        List<String> argv = SshMasters.shares(Duration.ofMillis(timeoutMs), request.length) ? command : own;
+        RunningProcess process = start(Subprocess.of(argv)
             .timeout(Duration.ofMillis(timeoutMs))
             .stderrLimit(STDERR_TAIL_BYTES));
         boolean done = false;
@@ -87,6 +89,7 @@ public class ProcessDockerTransport implements DockerTransport, DockerStreamTran
             ProcessOutcome outcome = settle(process);
             done = true;
             if (outcome.termination() == Termination.TIMED_OUT) {
+                SshMasters.timedOut(argv);
                 throw new SocketTimeoutException("Docker transport timed out after " + timeoutMs + "ms");
             }
             if (response.length == 0) {
@@ -102,6 +105,7 @@ public class ProcessDockerTransport implements DockerTransport, DockerStreamTran
             return response;
         } catch (IOException e) {
             if (!done && settle(process).termination() == Termination.TIMED_OUT) {
+                SshMasters.timedOut(argv);
                 throw new SocketTimeoutException("Docker transport timed out after " + timeoutMs + "ms");
             }
             throw e;

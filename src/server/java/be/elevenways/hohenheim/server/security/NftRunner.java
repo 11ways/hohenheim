@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.server.host.HostKeys;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
+import be.elevenways.hohenheim.server.host.SshMasters;
 import be.elevenways.protoblast.server.process.ProcessOutcome;
 import be.elevenways.protoblast.server.process.Subprocess;
 import be.elevenways.protoblast.server.process.Termination;
@@ -94,7 +95,10 @@ public interface NftRunner {
                     // ONE remote argument: ssh hands it to the remote shell as written.
                     String remote = PrivilegedHelper.snippet(call.verb(), call.minimum(), legacy.toString(),
                         call.args().toArray(String[]::new));
-                    return Result.of(HostKeys.sshArgv(server, List.of(remote)),
+                    // A short call that hands a ruleset of at most SshMasters.SHARED_STDIN_MAX shares the host's ssh
+                    // connection (SshMasters.shares): the helper's nft verbs answer within SSH_TIMEOUT_SECONDS or fail.
+                    return Result.of(HostKeys.sshArgv(server, List.of(remote), Duration.ofSeconds(SSH_TIMEOUT_SECONDS),
+                            call.stdin() == null ? 0 : call.stdin().getBytes(StandardCharsets.UTF_8).length),
                         call.stdin(), SSH_TIMEOUT_SECONDS);
                 }
 
@@ -185,6 +189,8 @@ public interface NftRunner {
             String stdout = run.stdout().text();
             String stderr = run.stderr().text();
             if (run.termination() == Termination.TIMED_OUT) {
+                // A shared call's master is judged: one that answers nothing is ended (SshMasters.timedOut).
+                SshMasters.timedOut(argv);
                 return new Result(-1, stdout, "timed out after " + timeoutSeconds + "s"
                     + (stderr.isBlank() ? "" : ": " + stderr.trim()));
             }

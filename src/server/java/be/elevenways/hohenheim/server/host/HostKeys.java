@@ -127,6 +127,18 @@ public final class HostKeys {
         return sshArgv(server, remoteCommand, true);
     }
 
+    /**
+     * {@link #sshArgv} for one call allowed {@code cap} that hands its remote command {@code stdinBytes}: one that
+     * shares by {@link SshMasters#shares} takes the host's connection like {@link #sharedSshArgv}, any other, which may
+     * hold its session for minutes, opens its own.
+     *
+     * @throws HostTrustException when the host is unpinned or has no client identity
+     */
+    public static @NonNull List<String> sshArgv(@NonNull Row server, @NonNull List<String> remoteCommand,
+                                                @NonNull Duration cap, long stdinBytes) {
+        return sshArgv(server, remoteCommand, SshMasters.shares(cap, stdinBytes));
+    }
+
     private static @NonNull List<String> sshArgv(@NonNull Row server, @NonNull List<String> remoteCommand,
                                                  boolean shared) {
         String name = String.valueOf((Object) server.get(HostModel.NAME));

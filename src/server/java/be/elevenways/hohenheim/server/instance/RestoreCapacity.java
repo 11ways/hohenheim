@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.host.HostDisk;
 import be.elevenways.hohenheim.server.host.HostKeys;
 import be.elevenways.hohenheim.server.host.IncusPools;
+import be.elevenways.hohenheim.server.host.SshMasters;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.protoblast.server.process.ProcessOutcome;
 import be.elevenways.protoblast.server.process.Subprocess;
@@ -217,8 +218,9 @@ public final class RestoreCapacity {
     }
 
     private static long remoteAvailable(Row server, String dockerRoot) throws IOException {
+        // A short read, so it shares the host's ssh connection (SshMasters) with every other short call to it.
         List<String> argv = HostKeys.sshArgv(server,
-            List.of("df", "-B1", "--output=avail", dockerRoot));
+            List.of("df", "-B1", "--output=avail", dockerRoot), Duration.ofMillis(REMOTE_DF_TIMEOUT_MILLIS), 0);
         // AIDEV-NOTE: Subprocess waits with the deadline; the inline read-then-wait this
         // replaced blocked on the pipe until ssh exited, so the 30s bound never applied.
         ProcessOutcome result = Subprocess.of(argv)
@@ -228,6 +230,7 @@ public final class RestoreCapacity {
             .stopGrace(Duration.ZERO)
             .runChecked();
         if (result.termination() == Termination.TIMED_OUT) {
+            SshMasters.timedOut(argv);
             throw new IOException("Remote df timed out");
         }
         if (!result.succeeded()) {
