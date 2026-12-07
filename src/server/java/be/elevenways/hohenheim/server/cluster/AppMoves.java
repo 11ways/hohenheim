@@ -614,7 +614,8 @@ public final class AppMoves {
                 // Its source's reach travels as this server gives it (OperatorTrustedWrites.carriedMark).
                 moved.put(InstanceModel.TARGET_TRUSTED.getName(),
                     OperatorTrustedWrites.carriedMark(InstanceModel.class, this.app));
-                Map<String, Path> dumps = this.databases.dump(folder.resolve("databases"), moved);
+                Map<String, Path> dumps = this.databases.dump(folder.resolve("databases"), moved,
+                    keys.archive(ticket));
                 new InstanceBackups().captureForMove(this.appId, (manifest, files) -> {
                     Map<String, Path> carried = new LinkedHashMap<>(files);
                     carried.putAll(dumps);

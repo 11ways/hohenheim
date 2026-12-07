@@ -844,8 +844,9 @@ final class AppMoveReceiver {
                                 AppMoves.expectedFor(CarriedDatabases.bytesOf(carried)));
                         }
                         try {
-                            CarriedDatabases.land(moved, CarriedDatabases.inArchive(opened, work), appId,
-                                transfer.ticket.serverId, leftover, work.resolve("aside"), databases);
+                            CarriedDatabases.land(moved, CarriedDatabases.inArchive(opened, work),
+                                transfer.keys.archive(transfer.ticketText), appId, transfer.ticket.serverId, leftover,
+                                work.resolve("aside"), databases);
                         } catch (IOException failed) {
                             throw new UncheckedIOException(failed);
                         }

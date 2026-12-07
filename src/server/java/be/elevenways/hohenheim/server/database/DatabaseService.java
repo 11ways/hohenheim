@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.host.HostLeases;
 import be.elevenways.hohenheim.server.auth.TenantWrites;
+import be.elevenways.hohenheim.server.backup.BackupKeys;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.docker.InstanceDatabaseNetworks;
@@ -54,6 +55,7 @@ import be.elevenways.zenit.common.orm.query.KeyedRows;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.orm.crypto.FieldEncryption;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -1895,7 +1897,7 @@ public class DatabaseService extends DatasourceScoped {
      * fingerprint compared on both sides, and only then the record flipped, the old
      * instance destroyed (its data volume KEPT as a second rollback) and the workloads
      * deployed. The dump stays under {@code <backup_path>/moves/<name>/} where the
-     * nightly prune never looks.
+     * nightly prune never looks, sealed under this server's keyring as a stored backup is.
      *
      * @throws IOException naming the step that failed; nothing was switched
      */
@@ -2002,9 +2004,10 @@ public class DatabaseService extends DatasourceScoped {
                         return null;
                     });
 
-                    // 2. Dump the dedicated engine; the file is the rollback.
+                    // 2. Dump the dedicated engine; the file is the rollback. Sealed: no plain dump of it on the disk.
+                    BackupKeys keys = BackupKeys.of(FieldEncryption.requireKeyring());
                     Path dump = dumpToFile(current, old, backupRoot.resolve("moves").resolve(name), UtcStamp.now(),
-                        ManagedDatabase.DumpBound.SETTING, DumpForm.PLAIN);
+                        ManagedDatabase.DumpBound.SETTING, DumpForm.sealed(keys));
                     String before = fingerprint(old, handleOf(current, old), database);
 
                     // 3. The shared engine, up. Its reservation may exceed the host budget by what
@@ -2038,7 +2041,8 @@ public class DatabaseService extends DatasourceScoped {
                     // 4-5. Land it (a name or user already there is refused, never taken over), then switch the record,
                     //      stamping its old dedicated engine as the copy this move still retires; a password change
                     //      waiting on the claim then finds it shared.
-                    landLogical(current, target, user, DumpSource.file(dump), before, MadeFact.IN_PROCESS, () -> {
+                    landLogical(current, target, user, DumpSource.written(dump, keys), before, MadeFact.IN_PROCESS,
+                            () -> {
                         exec(() -> {
                             Row fresh = model().findById(recordId);
                             fresh.set(DatabaseModel.PLACEMENT, DatabaseModel.PLACEMENT_SHARED);

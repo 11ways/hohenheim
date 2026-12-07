@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.backup.BackupArchive;
+import be.elevenways.hohenheim.server.backup.BackupKeys;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
@@ -39,6 +40,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import javax.crypto.spec.SecretKeySpec;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -67,6 +69,9 @@ class CarriedDatabasesLiveTest {
 
     @RegisterExtension
     static final ServedApp APP = HohenheimServedApp.app();
+
+    /** The keys a move's archive is written under, which its dumps are sealed under too. */
+    private static final BackupKeys MOVE_KEYS = BackupKeys.single("move-pxd", new SecretKeySpec(new byte[32], "AES"));
 
     private static final String MONGO_IMAGE = "mongo:7";
     /** The office's source engine is 8.0: its dumps restore only into 8. */
@@ -324,7 +329,7 @@ class CarriedDatabasesLiveTest {
             System.out.println("=== " + row + ": measured " + outgoing.bytes() + " bytes");
             List<Map<String, Object>> plan = outgoing.plan();
             Map<String, Object> moved = new LinkedHashMap<>();
-            Map<String, Path> dumps = outgoing.holding(() -> outgoing.dump(folder.resolve("out"), moved));
+            Map<String, Path> dumps = outgoing.holding(() -> outgoing.dump(folder.resolve("out"), moved, MOVE_KEYS));
             System.out.println("=== " + row + ": dumped at fingerprint " + String.valueOf(CarriedDatabases.listed(
                 moved.get(CarriedDatabases.DATABASES)).get(0).get("fingerprint")).replace('\n', '|'));
             CarriedDatabases.Dumps fromArchive = file -> Files.copy(dumps.get(BackupArchive.MOVED_PREFIX + file),
@@ -348,7 +353,7 @@ class CarriedDatabasesLiveTest {
             int arrival = appRecord("pxd-shop-arrival-" + kind + STAMP);
             apps.add(arrival);
             CarriedDatabases.Landing landing = new CarriedDatabases.Landing();
-            CarriedDatabases.land(moved, fromArchive, arrival, HostModel.localHostId(), null,
+            CarriedDatabases.land(moved, fromArchive, MOVE_KEYS, arrival, HostModel.localHostId(), null,
                 folder.resolve("aside"), landing);
             int landedId = landing.made().get(0);
             Row landed = Models.get(DatabaseModel.class).findById(landedId);
@@ -398,7 +403,8 @@ class CarriedDatabasesLiveTest {
             int mismatched = appRecord("pxd-shop-mismatch-" + kind + STAMP);
             apps.add(mismatched);
             CarriedDatabases.Landing failing = new CarriedDatabases.Landing();
-            Throwable differs = catchThrowable(() -> CarriedDatabases.land(tampered(moved), fromArchive, mismatched,
+            Throwable differs = catchThrowable(() -> CarriedDatabases.land(tampered(moved), fromArchive, MOVE_KEYS,
+                mismatched,
                 HostModel.localHostId(), null, folder.resolve("aside"), failing));
             System.out.println("=== " + row + ": the mismatched landing said: " + differs);
             assertThat(differs).as("step 6: refused by its fingerprint").hasMessageContaining("fingerprint");
@@ -420,7 +426,7 @@ class CarriedDatabasesLiveTest {
             int leftoverApp = appRecord("pxd-shop-leftover-" + kind + STAMP);
             apps.add(leftoverApp);
             CarriedDatabases.Landing kept = new CarriedDatabases.Landing();
-            CarriedDatabases.land(moved, fromArchive, leftoverApp, HostModel.localHostId(), null,
+            CarriedDatabases.land(moved, fromArchive, MOVE_KEYS, leftoverApp, HostModel.localHostId(), null,
                 folder.resolve("aside"), kept);
             write(row, handleOf(kept.made().get(0)), login, 4);
             Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(leftoverApp))
@@ -430,7 +436,7 @@ class CarriedDatabasesLiveTest {
             int back = appRecord("pxd-shop-back-" + kind + STAMP);
             apps.add(back);
             CarriedDatabases.Landing overLeftover = new CarriedDatabases.Landing();
-            assertThat(catchThrowable(() -> CarriedDatabases.land(tampered(moved), fromArchive, back,
+            assertThat(catchThrowable(() -> CarriedDatabases.land(tampered(moved), fromArchive, MOVE_KEYS, back,
                 HostModel.localHostId(), leftover, folder.resolve("aside"), overLeftover)))
                 .as("step 7: the landing over the leftover fails").hasMessageContaining("fingerprint");
             takenBack(back);
@@ -456,7 +462,7 @@ class CarriedDatabasesLiveTest {
             int again = appRecord("pxd-shop-again-" + kind + STAMP);
             apps.add(again);
             CarriedDatabases.Landing overAgain = new CarriedDatabases.Landing();
-            CarriedDatabases.land(moved, fromArchive, again, HostModel.localHostId(), leftover,
+            CarriedDatabases.land(moved, fromArchive, MOVE_KEYS, again, HostModel.localHostId(), leftover,
                 folder.resolve("aside"), overAgain);
             assertThat(List.of(String.valueOf(Models.get(DatabaseModel.class).find().withTrashed()
                     .noCache().where(DatabaseModel.ID.eq(givenBackId)).first() == null),

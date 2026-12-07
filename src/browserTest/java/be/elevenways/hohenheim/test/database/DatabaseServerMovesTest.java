@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.backup.BackupArchive;
+import be.elevenways.hohenheim.server.backup.BackupKeys;
 import be.elevenways.hohenheim.server.database.CarriedDatabases;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.DatabaseRestores;
@@ -36,6 +37,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -45,6 +47,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
+import javax.crypto.spec.SecretKeySpec;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -71,6 +74,9 @@ class DatabaseServerMovesTest {
     private static final String ROOT_PASSWORD = "Dsm.root-password-000001";
     private static final String PASSWORD = "Dsm.app-password-0000001";
     private static final ManagedDatabase.Engine MYSQL = ManagedDatabase.Engine.MYSQL;
+
+    /** The keys a move's archive is written under: the move's own, never the field keyring of either server. */
+    private static final BackupKeys MOVE_KEYS = BackupKeys.single("move-dsm", new SecretKeySpec(new byte[32], "AES"));
 
     /**
      * A shared MySQL database moves with its app from one server's shared MySQL server to the other's, every refusal
@@ -344,12 +350,17 @@ class DatabaseServerMovesTest {
                 .as("step 1: the plan names it, with no password")
                 .containsExactly(code, "cd-shop", DatabaseModel.PLACEMENT_SHARED, "shopuser", "SHOP", false);
             Map<String, Object> moved = new LinkedHashMap<>();
-            Map<String, Path> dumps = outgoing.holding(() -> outgoing.dump(folder, moved));
+            Map<String, Path> dumps = outgoing.holding(() -> outgoing.dump(folder, moved, MOVE_KEYS));
             moved.put(CarriedDatabases.DATABASE_SERVER, "cd-my-dst");
             List<Map<String, Object>> carried = CarriedDatabases.listed(moved.get(CarriedDatabases.DATABASES));
             assertThat(List.of(carried.get(0).get("fingerprint"), carried.get(0).get("db_password"), dumps.size()))
                 .as("step 1: dumped once, with its fingerprint and its password inside the archive's part")
                 .containsExactly("hohenheim-fingerprint\nshopdb.orders 3 9f2c", PASSWORD, 1);
+            Path carriedDump = dumps.values().iterator().next();
+            assertThat(List.of(carriedDump.getFileName().toString().endsWith(".sql.hdb"),
+                    new String(Files.readAllBytes(carriedDump), StandardCharsets.ISO_8859_1).contains("CREATE TABLE")))
+                .as("step 1: the dump is sealed under the move's keys, no plain dump of the database on the disk")
+                .containsExactly(true, false);
             CarriedDatabases.Dumps fromArchive = file -> Files.copy(
                 dumps.get(BackupArchive.MOVED_PREFIX + file), folder.resolve("landing-" + file),
                 StandardCopyOption.REPLACE_EXISTING);
@@ -381,7 +392,7 @@ class DatabaseServerMovesTest {
             // 3. It lands before the arriving app starts: made, loaded, compared and attached, under what it had.
             int arrival = appRecord("cd-arrival", dst);
             CarriedDatabases.Landing landing = new CarriedDatabases.Landing();
-            CarriedDatabases.land(moved, fromArchive, arrival, dst, null, folder.resolve("aside"), landing);
+            CarriedDatabases.land(moved, fromArchive, MOVE_KEYS, arrival, dst, null, folder.resolve("aside"), landing);
             List<Integer> landed = landing.made();
             Row there = Models.get(DatabaseModel.class).findById(landed.get(0));
             assertThat(List.of(String.valueOf((Object) there.get(DatabaseModel.NAME)),
@@ -420,7 +431,8 @@ class DatabaseServerMovesTest {
             CarriedDatabases.requireReceivable(plan, dst, "cd-my-dst", leftover, "cd-app");
             int again = appRecord("cd-again", dst);
             CarriedDatabases.Landing landingAgain = new CarriedDatabases.Landing();
-            CarriedDatabases.land(moved, fromArchive, again, dst, leftover, folder.resolve("aside"), landingAgain);
+            CarriedDatabases.land(moved, fromArchive, MOVE_KEYS, again, dst, leftover, folder.resolve("aside"),
+                landingAgain);
             List<Integer> landedAgain = landingAgain.made();
             assertThat(List.of(StoredRows.byId(databases, landed.get(0)) == null,
                     RecordCodes.codeUnjudged(DatabaseModel.MODEL_ID, String.valueOf(landedAgain.get(0)))))
@@ -438,7 +450,7 @@ class DatabaseServerMovesTest {
             daemon.answerCommand(dstHandle, fingerprint, 0, "hohenheim-fingerprint\nshopdb.orders 2 0000", "");
             int failing = appRecord("cd-failing", dst);
             CarriedDatabases.Landing landingFailing = new CarriedDatabases.Landing();
-            assertThat(catchThrowable(() -> CarriedDatabases.land(moved, fromArchive, failing, dst, null,
+            assertThat(catchThrowable(() -> CarriedDatabases.land(moved, fromArchive, MOVE_KEYS, failing, dst, null,
                 folder.resolve("aside"), landingFailing))).as("step 5: a load that does not compare fails the landing")
                 .isInstanceOf(IOException.class).hasMessageContaining("fingerprint");
             assertThat(List.of(landingFailing.made().isEmpty(),

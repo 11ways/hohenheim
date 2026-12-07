@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.auth.TenantWrites;
 import be.elevenways.hohenheim.server.backup.BackupArchive;
+import be.elevenways.hohenheim.server.backup.BackupKeys;
 import be.elevenways.hohenheim.server.backup.BackupManifest;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
@@ -23,6 +24,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.RecordCodes;
+import be.elevenways.zenit.server.orm.crypto.FieldEncryption;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -154,21 +156,22 @@ public final class CarriedDatabases {
     }
 
     /**
-     * Dumps one database into {@code folder} with the content fingerprint it was dumped at, putting that fingerprint,
-     * its password and the dump's file name into {@code carried}; the caller holds its content lease.
+     * Dumps one database into {@code folder}, sealed under {@code keys}, with the content fingerprint it was dumped at,
+     * putting that fingerprint, its password and the dump's file name into {@code carried}; the caller holds its
+     * content lease.
      *
-     * @return the dump
+     * @return the sealed dump, which only {@link DumpSource#written} reads again
      */
     private static @NonNull Path dumpCarried(@NonNull DatabaseService service, @NonNull Row database,
                                              @NonNull Map<String, Object> carried, @NonNull Path folder,
-                                             @NonNull String baseName) throws IOException {
+                                             @NonNull String baseName, @NonNull BackupKeys keys) throws IOException {
         Files.createDirectories(folder);
         return service.underCredentialClaim(database, InstanceOperationLock.Contention.QUEUE, (current, host) -> {
             String handle = service.handleOf(current, host);
             carried.put("fingerprint", service.fingerprint(host, handle, current.get(DatabaseModel.DB_NAME)));
             carried.put("db_password", current.get(DatabaseModel.DB_PASSWORD));
             Path dump = service.dumpToFile(current, host, folder, baseName, ManagedDatabase.DumpBound.SETTING,
-                DumpForm.PLAIN);
+                DumpForm.sealed(keys));
             carried.put("file", dump.getFileName().toString());
             return dump;
         });
@@ -219,15 +222,16 @@ public final class CarriedDatabases {
         }
 
         /**
-         * Dumps every database into {@code folder} once the app stopped, each with the content fingerprint it was
-         * dumped at, under the leases {@link #holding} took.
+         * Dumps every database into {@code folder} once the app stopped, each sealed under the move's own keys with
+         * the content fingerprint it was dumped at, under the leases {@link #holding} took.
          *
          * @param moved the archive's moved part, which takes the databases with their credentials and their files
+         * @param keys  the keys the move's archive is written under, which the server it lands on holds too
          * @return the dumps by their archive entry name, to be put in the archive beside the app
          * @throws IOException naming the database whose dump failed
          */
-        public @NonNull Map<String, Path> dump(@NonNull Path folder, @NonNull Map<String, Object> moved)
-                throws IOException {
+        public @NonNull Map<String, Path> dump(@NonNull Path folder, @NonNull Map<String, Object> moved,
+                                               @NonNull BackupKeys keys) throws IOException {
             DatabaseService service = new DatabaseService();
             Map<String, Path> files = new LinkedHashMap<>();
             List<Map<String, Object>> databases = new ArrayList<>();
@@ -235,7 +239,7 @@ public final class CarriedDatabases {
             int index = 0;
             for (Leaving leaving : this.leaving) {
                 Map<String, Object> carried = leaving.plan();
-                Path dump = dumpCarried(service, leaving.database(), carried, folder, "database-" + index++);
+                Path dump = dumpCarried(service, leaving.database(), carried, folder, "database-" + index++, keys);
                 BackupManifest.PayloadEntry payload = new BackupManifest.PayloadEntry(
                     dump.getFileName().toString(), BackupArchive.sha256Of(dump), Files.size(dump));
                 files.put(BackupArchive.MOVED_PREFIX + payload.file(), dump);
@@ -423,13 +427,15 @@ public final class CarriedDatabases {
      * engine), loaded, compared by content fingerprint and attached to the app, under the code and credentials it had.
      *
      * @param moved   the archive's moved part
+     * @param keys    the keys the move's archive was written under: a dump of a server before sealed dumps is plain
      * @param aside   where the leftover's databases are dumped while set aside; the caller removes it after the landing
      * @param landing takes each database made, before anything of it can fail, and each set aside: what
      *                {@link #takeBack(Landing)} undoes
      * @throws IOException naming the database and the step that failed
      */
-    public static void land(@NonNull Map<String, Object> moved, @NonNull Dumps dumps, int appId, int serverId,
-                            @Nullable Row leftover, @NonNull Path aside, @NonNull Landing landing) throws IOException {
+    public static void land(@NonNull Map<String, Object> moved, @NonNull Dumps dumps, @NonNull BackupKeys keys,
+                            int appId, int serverId, @Nullable Row leftover, @NonNull Path aside,
+                            @NonNull Landing landing) throws IOException {
         List<Map<String, Object>> databases = listed(moved.get(DATABASES));
         if (databases.isEmpty()) {
             return;
@@ -456,10 +462,11 @@ public final class CarriedDatabases {
             Carried carried = Carried.of(database);
             Path dump = dumps.open(carried.file());
             try {
+                DumpSource source = DumpSource.written(dump, keys);
                 if (carried.shared()) {
-                    landShared(service, carried, owner, serverId, chosen, dump, landing.made);
+                    landShared(service, carried, owner, serverId, chosen, source, landing.made);
                 } else {
-                    landDedicated(service, carried, owner, serverId, dump, landing.made);
+                    landDedicated(service, carried, owner, serverId, source, landing.made);
                 }
             } finally {
                 Files.deleteIfExists(dump);
@@ -512,7 +519,7 @@ public final class CarriedDatabases {
         Path dump;
         try {
             dump = DatabaseContentLock.exclusive(id, InstanceOperationLock.Contention.QUEUE,
-                () -> dumpCarried(service, former, wire, folder, baseName));
+                () -> dumpCarried(service, former, wire, folder, baseName, ownKeys()));
         } catch (IOException | RuntimeException failed) {
             if (!ran) {
                 stopOwn(former, String.valueOf((Object) former.get(DatabaseModel.NAME)));
@@ -586,12 +593,13 @@ public final class CarriedDatabases {
         }
         List<Integer> made = new ArrayList<>();
         try {
+            DumpSource source = DumpSource.written(aside.dump(), ownKeys());
             if (carried.shared()) {
                 Row engine = aside.engineId() == null ? null
                     : Models.get(DatabaseEngineModel.class).findById(aside.engineId());
-                landShared(service, carried, aside.owner(), aside.serverId(), engine, aside.dump(), made);
+                landShared(service, carried, aside.owner(), aside.serverId(), engine, source, made);
             } else {
-                landDedicated(service, carried, aside.owner(), aside.serverId(), aside.dump(), made);
+                landDedicated(service, carried, aside.owner(), aside.serverId(), source, made);
             }
         } catch (IOException | RuntimeException failed) {
             takeBack(made);
@@ -612,9 +620,14 @@ public final class CarriedDatabases {
         }
     }
 
+    /** The keys a leftover's database is set aside under: this server's own, which no other server reads. */
+    private static @NonNull BackupKeys ownKeys() {
+        return BackupKeys.of(FieldEncryption.requireKeyring());
+    }
+
     /** A logical database on the chosen shared database server: THE landing a move onto a shared server makes. */
     private static void landShared(@NonNull DatabaseService service, @NonNull Carried carried, int owner, int serverId,
-                                   @Nullable Row chosen, @NonNull Path dump, @NonNull List<Integer> landed)
+                                   @Nullable Row chosen, @NonNull DumpSource source, @NonNull List<Integer> landed)
             throws IOException {
         Row engine;
         try {
@@ -632,7 +645,7 @@ public final class CarriedDatabases {
         shape.set(DatabaseModel.DB_USER, carried.user());
         shape.set(DatabaseModel.DB_PASSWORD, carried.password());
         int[] made = {0};
-        DumpSource source = DumpSource.file(dump);
+        // The verified dump, read again as the load streams it.
         service.landLogical(shape, target, carried.user(), source, carried.fingerprint(), new DatabaseService.MadeFact() {
             @Override
             public void made() {
@@ -655,7 +668,7 @@ public final class CarriedDatabases {
 
     /** Its own engine, of the same engine and image: made, served, loaded through the restore lane and compared. */
     private static void landDedicated(@NonNull DatabaseService service, @NonNull Carried carried, int owner,
-                                      int serverId, @NonNull Path dump, @NonNull List<Integer> landed)
+                                      int serverId, @NonNull DumpSource source, @NonNull List<Integer> landed)
             throws IOException {
         int id = attachNew(service, carried, owner, serverId, carried.image(), null);
         landed.add(id);
@@ -664,7 +677,7 @@ public final class CarriedDatabases {
         DatabaseContentLock.exclusive(id, InstanceOperationLock.Contention.QUEUE, () -> service.underCredentialClaim(
             Objects.requireNonNull(Models.get(DatabaseModel.class).findById(id)),
             InstanceOperationLock.Contention.QUEUE, (current, host) -> {
-                service.loadInto(current, host, DumpSource.file(dump));
+                service.loadInto(current, host, source);
                 String after = service.fingerprint(host, service.handleOf(current, host), carried.databaseName());
                 if (!carried.fingerprint().equals(after)) {
                     throw new IOException("Content fingerprint of database '" + carried.name() + "' differs after"
