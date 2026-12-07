@@ -138,7 +138,8 @@ class HostsPageJourneyTest extends HohenheimHttpTestBase {
             Row reading = server(cordoned);
             HostReadings.record(reading, new HostReadings.Usage(0.92, 4, null, null, null, 16 * gib, 8 * gib, 8 * gib,
                 0, 0, 0, null, null, null, null, null, null, List.of(new HostReadings.Filesystem("/", 100 * gib,
-                    30 * gib), new HostReadings.Filesystem("/srv/data", 200 * gib, 180 * gib)), Now.instant()));
+                    30 * gib), new HostReadings.Filesystem("/srv/data", 200 * gib, 180 * gib)), List.of(),
+                Now.instant()));
             Models.get(HostModel.class).save(reading);
             UsageCell processor = HostParts.processorCellOf(server(cordoned));
             assertThat(List.of(processor.measured(), processor.percent())).as("step 4b: 0.92 of 4 cores busy")

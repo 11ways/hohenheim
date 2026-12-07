@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
 import be.elevenways.hohenheim.server.traffic.UsageLevel;
 import be.elevenways.hohenheim.server.traffic.UsageTrouble;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.data.DataBuckets;
 import be.elevenways.zenit.common.edit.FormSpec;
@@ -475,6 +476,9 @@ public final class UsageReads {
                     HohenheimMicrocopy.HOHENHEIM.of("usage_read_filesystem").withArg("used", filesystem.usedBytes())
                         .withArg("size", filesystem.sizeBytes()))));
             }
+            for (HostReadings.BtrfsFilesystem btrfs : usage.btrfs()) {
+                said.add(new RecordReadLines.Line(BTRFS_LINE + btrfs.device(), access.text(btrfsWords(btrfs))));
+            }
             said.addAll(appLines);
             said.add(new RecordReadLines.Line("usage measured", access.text(HohenheimMicrocopy.HOHENHEIM
                 .of("usage_read_measured").withArg("at", usage.measuredAt()))));
@@ -488,6 +492,19 @@ public final class UsageReads {
 
     /** The word starting an app's read line, its name after it. */
     public static final String APP_LINE = "app ";
+
+    /** The words starting a btrfs filesystem's read line, its device after them. */
+    public static final String BTRFS_LINE = "btrfs filesystem ";
+
+    /** @return where a btrfs filesystem is mounted and how what is written to it is compressed */
+    private static @NonNull Microcopy btrfsWords(HostReadings.@NonNull BtrfsFilesystem btrfs) {
+        Microcopy mounts = Microcopy.list(btrfs.mounts().stream().map(Microcopy::literal).toList());
+        if (btrfs.compression() == null) {
+            return HohenheimMicrocopy.HOHENHEIM.of("usage_read_btrfs_uncompressed").withArg("mounts", mounts);
+        }
+        return HohenheimMicrocopy.HOHENHEIM.of(btrfs.forced() ? "usage_read_btrfs_forced" : "usage_read_btrfs")
+            .withArg("mounts", mounts).withArg("compression", Microcopy.literal(btrfs.compression()));
+    }
 
 
     private static double average(@Nullable LevelTotals level) {

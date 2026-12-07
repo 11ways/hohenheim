@@ -44,6 +44,7 @@ INCUS_POOLS=()
 LAN_BRIDGE_RAW=""
 LAN_BRIDGE_DNS_NAME=""
 INCUS_IMAGES_RAW=""
+BTRFS_COMPRESS=""
 # How long a new LAN bridge may go unconfirmed before the timer puts the old network configuration back, and the switch
 # unit's own limit, well below it: the switch (with its confirmation) has always ended before the revert can start.
 LAN_BRIDGE_REVERT_SECONDS="120"
@@ -217,6 +218,14 @@ Options:
                             manages is refused in words, and so is any stanza depending on the NIC (VLAN,
                             bond). A re-run with the bridge there changes nothing; a re-run while a revert
                             is armed confirms it or says it is pending; --dry-run prints the change
+  --btrfs-compress <algo[:level]>
+                            compress what is written from now on to every btrfs filesystem this run makes
+                            or is given for Hohenheim (the volume root, a btrfs --area, the filesystem an
+                            --incus-pool lies on): zstd:<1-15>, lzo or zlib:<1-9> (zstd and zlib alone are
+                            level 3). Each fstab line mounting such a filesystem gets compress=<algo[:level]>
+                            (an existing compress= or compress-force= replaced, nothing else changed) and it
+                            is remounted with it now. What is written already stays as written: nothing is
+                            rewritten (no btrfs filesystem defragment)
   --incus-images-volume [<pool>=]<GB>
                             keep Incus's images and backups on custom volumes of this pool (default: the
                             first --incus-pool), each limited to <GB> gigabytes, instead of the root
@@ -270,6 +279,7 @@ while [ $# -gt 0 ]; do
         --lan-bridge-dns-name) LAN_BRIDGE_DNS_NAME="${2:-}"; shift 2 ;;
         --incus-images-volume) INCUS_IMAGES_RAW="${2:-}"; shift 2 ;;
         --sftp) SFTP_ON="yes"; shift ;;
+        --btrfs-compress) BTRFS_COMPRESS="${2:-}"; shift 2 ;;
         --swap) SWAP_SIZE="${2:-}"; shift 2 ;;
         --panel-port) PANEL_PORT="${2:-}"; shift 2 ;;
         --panel-bind) PANEL_BIND="${2:-}"; shift 2 ;;
@@ -406,6 +416,19 @@ if [ -n "$LAN_BRIDGE_DNS_NAME" ]; then
     [ -n "$LAN_BRIDGE_RAW" ] || fail "--lan-bridge-dns-name is used only with --lan-bridge"
     [[ "$LAN_BRIDGE_DNS_NAME" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,252})$ ]] \
         || fail "--lan-bridge-dns-name '$LAN_BRIDGE_DNS_NAME' is not a host name (A-Z a-z 0-9 . -)"
+fi
+
+# --btrfs-compress <algo[:level]>, judged once and kept as the kernel writes it in /proc/mounts: zstd and zlib without
+# a level are its level 3, so a re-run compares like with like.
+if [ -n "$BTRFS_COMPRESS" ]; then
+    [ "$HELPER_ONLY" = "no" ] || fail "--btrfs-compress is not used with --helper-only: a run that installs the host sets it"
+    case "$BTRFS_COMPRESS" in
+        zstd|zlib) BTRFS_COMPRESS="$BTRFS_COMPRESS:3" ;;
+    esac
+    case "$BTRFS_COMPRESS" in
+        zstd:[1-9]|zstd:1[0-5]|zlib:[1-9]|lzo) ;;
+        *) fail "--btrfs-compress takes zstd:<1-15>, lzo or zlib:<1-9>, got '$BTRFS_COMPRESS'; nothing was changed" ;;
+    esac
 fi
 
 if [ "$VOLUME_ROOT_GB" != "" ]; then
@@ -5516,6 +5539,147 @@ else
     fi
 fi
 
+# --- 8b. btrfs compression --------------------------------------------------
+
+# AIDEV-NOTE: compression is a setting of a whole btrfs FILESYSTEM, not of one mount: the kernel keeps it per
+# filesystem and, at boot, takes it from the filesystem's FIRST mount only (a later subvolume line's compress= is
+# ignored: Debian 13, kernel 6.12, 2026-12-07). So every fstab line mounting the filesystem gets the same compress=,
+# found by the filesystem's UUID, and the remount of one of its mounts changes all of them at once. On a line only
+# compress= changes (a compress-force= or a bare compress gives way to it). Compression applies to what is written
+# from now on; nothing here rewrites what is there (never a btrfs filesystem defragment).
+
+# The UUID of the filesystem an fstab source names (UUID=, LABEL=, PARTUUID=, a device or a loop file), empty when it
+# cannot be read.
+fstab_source_uuid() {
+    case "$1" in
+        UUID=*) printf '%s' "${1#UUID=}" ;;
+        *=*) blkid -o value -s UUID -t "$1" 2>/dev/null | head -n 1 || true ;;
+        *) blkid -o value -s UUID "$1" 2>/dev/null || true ;;
+    esac
+}
+
+# Sets FSTAB_NEW to /etc/fstab with compress=$2 on every btrfs line of the filesystem whose UUID is $1, FSTAB_LINES to
+# how many lines mount it and FSTAB_SAID to each line it changes, as "<mount point>: <options before> -> <after>".
+fstab_compressed() {
+    local uuid="$1" value="$2" line lead source middle gap was rest target kept option parts re
+    re='^([[:space:]]*)([^#[:space:]][^[:space:]]*)([[:space:]]+[^[:space:]]+[[:space:]]+btrfs)(([[:space:]]+)([^[:space:]]+))?(.*)$'
+    FSTAB_NEW=""
+    FSTAB_LINES=0
+    FSTAB_SAID=()
+    while IFS= read -r line || [ -n "$line" ]; do
+        if [[ "$line" =~ $re ]]; then
+            lead="${BASH_REMATCH[1]}"; source="${BASH_REMATCH[2]}"; middle="${BASH_REMATCH[3]}"
+            gap="${BASH_REMATCH[5]:- }"; was="${BASH_REMATCH[6]}"; rest="${BASH_REMATCH[7]}"
+            if [ "$(fstab_source_uuid "$source")" = "$uuid" ]; then
+                FSTAB_LINES=$((FSTAB_LINES + 1))
+                kept=""
+                IFS=',' read -r -a parts <<< "$was"
+                for option in ${parts[@]+"${parts[@]}"}; do
+                    case "$option" in
+                        compress|compress=*|compress-force|compress-force=*) ;;
+                        *) kept="${kept:+$kept,}$option" ;;
+                    esac
+                done
+                kept="${kept:+$kept,}compress=$value"
+                if [ "$kept" != "$was" ]; then
+                    read -r target _ <<< "$middle"
+                    FSTAB_SAID+=("$target: ${was:-no options} -> $kept")
+                    line="$lead$source$middle$gap$kept$rest"
+                fi
+            fi
+        fi
+        FSTAB_NEW="$FSTAB_NEW$line"$'\n'
+    done < /etc/fstab
+}
+
+step "btrfs compression"
+COMPRESS_PROBLEMS=()
+if [ -z "$BTRFS_COMPRESS" ]; then
+    skip "no --btrfs-compress given: every btrfs filesystem keeps the compression it is mounted with"
+else
+    # Every place this install keeps Hohenheim's data: the volume root, each area, each Incus pool on a path.
+    compress_places=()
+    if [ -n "$VOLUME_ROOT_GB" ] || [ "$VOLUME_ROOT_GIVEN" = "yes" ]; then
+        compress_places+=("$VOLUME_MOUNT")
+    fi
+    compress_places+=(${AREA_DIRS[@]+"${AREA_DIRS[@]}"})
+    for pool_place in ${INCUS_POOL_PLACES[@]+"${INCUS_POOL_PLACES[@]}"}; do
+        case "$pool_place" in
+            /*) compress_places+=("$pool_place") ;;
+        esac
+    done
+    [ "${#compress_places[@]}" -gt 0 ] \
+        || skip "no volume root, --area or --incus-pool on a path given: no btrfs filesystem of Hohenheim's to compress"
+    # Each filesystem once, by its UUID, with the places it holds and one of its mount points.
+    compress_uuids=()
+    declare -A compress_holds=() compress_mount=()
+    for place in ${compress_places[@]+"${compress_places[@]}"}; do
+        if [ "$DRY_RUN" = "yes" ] && [ -n "$VOLUME_ROOT_GB" ] && [ "$place" = "$VOLUME_MOUNT" ] \
+                && ! mountpoint -q "$place" 2>/dev/null; then
+            printf '   PLAN: compress=%s on the fstab line of %s, then mount -o remount,compress=%s %s\n' \
+                "$BTRFS_COMPRESS" "$VOLUME_IMAGE" "$BTRFS_COMPRESS" "$place"
+            continue
+        fi
+        on="$(existing_ancestor "$place")"
+        place_type="$(fs_type "$on")"
+        if [ "$place_type" != btrfs ]; then
+            skip "$place is on ${place_type:-no readable} filesystem, not btrfs: --btrfs-compress leaves it as it is"
+            continue
+        fi
+        place_uuid="$(findmnt -n -o UUID --target "$on" 2>/dev/null | head -n 1 || true)"
+        place_uuid="${place_uuid//[[:space:]]/}"
+        if [ -z "$place_uuid" ]; then
+            place_uuid="$(btrfs filesystem show "$on" 2>/dev/null | sed -n 's/.*uuid: *\([0-9a-f-]*\).*/\1/p' \
+                | head -n 1 || true)"
+        fi
+        if [ -z "$place_uuid" ]; then
+            COMPRESS_PROBLEMS+=("the btrfs filesystem of $place names no UUID (findmnt -o UUID, btrfs filesystem show), so its fstab lines cannot be found; its compression was left as it is")
+            continue
+        fi
+        if [ -z "${compress_mount[$place_uuid]+set}" ]; then
+            compress_uuids+=("$place_uuid")
+            compress_mount[$place_uuid]="$(findmnt -n -o TARGET --target "$on" | head -n 1)"
+            compress_holds[$place_uuid]="$place"
+        else
+            compress_holds[$place_uuid]="${compress_holds[$place_uuid]}, $place"
+        fi
+    done
+    for compress_uuid in ${compress_uuids[@]+"${compress_uuids[@]}"}; do
+        compress_target="${compress_mount[$compress_uuid]}"
+        info "btrfs filesystem $compress_uuid (holds ${compress_holds[$compress_uuid]}): compress=$BTRFS_COMPRESS"
+        fstab_compressed "$compress_uuid" "$BTRFS_COMPRESS"
+        if [ "$FSTAB_LINES" -eq 0 ]; then
+            COMPRESS_PROBLEMS+=("no /etc/fstab line mounts btrfs filesystem $compress_uuid (mounted at $compress_target), so it would mount without compression at the next boot; add compress=$BTRFS_COMPRESS to whatever mounts it")
+        elif [ "${#FSTAB_SAID[@]}" -eq 0 ]; then
+            skip "its $FSTAB_LINES /etc/fstab line(s) carry compress=$BTRFS_COMPRESS already"
+        else
+            for said in "${FSTAB_SAID[@]}"; do
+                info "/etc/fstab, the line mounting $said"
+            done
+            write_file /etc/fstab "$(stat -c %a /etc/fstab)" "$(stat -c %u:%g /etc/fstab)" "$FSTAB_NEW"
+            # systemd builds its mount units from fstab: they follow the new lines at once, not at the next boot.
+            run systemctl daemon-reload
+        fi
+        compress_options=",$(findmnt -n -o OPTIONS --mountpoint "$compress_target" | head -n 1),"
+        if [[ "$compress_options" == *",compress=$BTRFS_COMPRESS,"* ]]; then
+            skip "$compress_target is mounted with compress=$BTRFS_COMPRESS already"
+            continue
+        fi
+        run mount -o "remount,compress=$BTRFS_COMPRESS" "$compress_target"
+        if [ "$DRY_RUN" = "no" ]; then
+            compress_options=",$(findmnt -n -o OPTIONS --mountpoint "$compress_target" | head -n 1),"
+            if [[ "$compress_options" != *",compress=$BTRFS_COMPRESS,"* ]]; then
+                COMPRESS_PROBLEMS+=("$compress_target was remounted, yet /proc/mounts names no compress=$BTRFS_COMPRESS for it (options: ${compress_options//,/ })")
+                continue
+            fi
+        fi
+        info "remounted $compress_target with compress=$BTRFS_COMPRESS: every mount of this filesystem compresses what is written from now on; what it holds already stays as written (nothing is rewritten, no defragment)"
+    done
+    for problem in ${COMPRESS_PROBLEMS[@]+"${COMPRESS_PROBLEMS[@]}"}; do
+        printf 'ERROR: btrfs compression: %s\n' "$problem" >&2
+    done
+fi
+
 # --- 9. settings files ------------------------------------------------------
 
 step "Settings files"
@@ -6081,4 +6245,8 @@ fi
 # The Incus checks of section 5b end the run non-zero, after everything else was done and said.
 if [ "${#INCUS_PROBLEMS[@]}" -gt 0 ]; then
     fail "this machine's Incus is not as asked: section Incus and step 7 above say what"
+fi
+# The compression checks of section 8b end the run non-zero too, after everything else was done and said.
+if [ "${#COMPRESS_PROBLEMS[@]}" -gt 0 ]; then
+    fail "btrfs compression is not as asked: section btrfs compression above says what"
 fi

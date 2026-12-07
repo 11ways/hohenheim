@@ -418,7 +418,8 @@ public final class HostFixtures {
      *
      * @param arcBytes the ZFS cache's size; its least is 1000000000, so above that it counts as cache
      * @param sensors  the temp section's lines: chip, then milli-degrees now, at its limit and critical, or -
-     * @param disks    the disk section's lines: bytes, bytes used, mount
+     * @param disks    the disk section's lines: bytes, bytes used, mount; the btrfs section lists one filesystem
+     *                 mounted twice with zstd:1 (one mount point holding a space), one forced to lzo, one uncompressed
      */
     public static String minuteOutput(long user, long system, long idle, long iowait, long availableKb,
                                       long swapFreeKb, long arcBytes, long received, long sent, String uptime,
@@ -439,6 +440,10 @@ public final class HostFixtures {
             + "@@hh net\nenp1s0 " + received + " " + sent + "\n"
             + "@@hh uptime\n" + uptime + " 300000.00\n"
             + "@@hh temp\n" + sensors
+            + "@@hh btrfs\n/dev/sdb rw,relatime,compress=zstd:1,space_cache=v2,subvolid=256,subvol=/@volumes "
+            + "/srv/my\\040data\n/dev/sdb rw,relatime,compress=zstd:1,space_cache=v2,subvolid=257,subvol=/@incus "
+            + "/srv/hohenheim-incus\n/dev/sdc rw,relatime,compress-force=lzo /srv/forced\n"
+            + "/dev/loop0 rw,relatime,space_cache=v2 /srv/plain\n"
             + "@@hh disk\n   1B-blocks        Used Mounted on\n" + disks
             + "@@hh end\n";
     }

@@ -131,7 +131,7 @@ public final class UsageCounting {
             reading.memory().swapTotalBytes(), reading.memory().swapUsedBytes(), receivedPerSecond, sentPerSecond,
             uptime == null ? null : at.minusSeconds(uptime), sensor == null ? null : sensor.celsius(),
             sensor == null ? null : sensor.highest(), sensor == null ? null : sensor.critical(),
-            reading.filesystems(), at);
+            reading.filesystems(), reading.btrfs(), at);
     }
 
     /**

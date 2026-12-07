@@ -81,7 +81,8 @@ class ServerUsageJourneyTest extends HohenheimHttpTestBase {
             // 1. One minute's output parses into its parts: the processor's counters and cores, the 5-minute load,
             //    the waiting shares, memory with the ZFS cache above its least counted as cache, the real cards, the
             //    sensors and each filesystem once, a mount holding a space whole, the df header and a repeated
-            //    mount left out.
+            //    mount left out; and each mounted btrfs filesystem once with every mount point of it and the
+            //    compression its writes get (compress=, compress-force=, none), a mount point's \040 a space again.
             HostReadings.Reading before = Objects.requireNonNull(HostReadings.parse(HostFixtures.minuteOutput(1_000,
                 500, 8_000, 200, 8_192_000, 1_000_000, 500_000, "86400.55")));
             assertThat(before).as("step 1: every part").isEqualTo(new HostReadings.Reading(
@@ -92,7 +93,11 @@ class ServerUsageJourneyTest extends HohenheimHttpTestBase {
                 List.of(new HostReadings.Sensor("k10temp", 45.25, null, null),
                     new HostReadings.Sensor("nvme", 38.85, 84.85, 89.85)),
                 List.of(new HostReadings.Filesystem("/", 100_000_000_000L, 40_000_000_000L),
-                    new HostReadings.Filesystem("/srv/my data", 200_000_000_000L, 50_000_000_000L))));
+                    new HostReadings.Filesystem("/srv/my data", 200_000_000_000L, 50_000_000_000L)),
+                List.of(new HostReadings.BtrfsFilesystem("/dev/sdb", List.of("/srv/my data", "/srv/hohenheim-incus"),
+                        "zstd:1", false),
+                    new HostReadings.BtrfsFilesystem("/dev/sdc", List.of("/srv/forced"), "lzo", true),
+                    new HostReadings.BtrfsFilesystem("/dev/loop0", List.of("/srv/plain"), null, false))));
             assertThat(List.of(before.usedBytes(), before.cacheBytes(), before.memory().swapUsedBytes()))
                 .as("step 1: in use, cache (the kernel's and the ZFS cache's), swap in use")
                 .containsExactly(6_388_608_000L, 8_291_456_000L, 524_288_000L);
@@ -206,7 +211,8 @@ class ServerUsageJourneyTest extends HohenheimHttpTestBase {
             assertThat(year.error()).as("step 6: " + year.text()).isTrue();
             assertThat(year.text()).as("step 6: the refusal names it").contains("period");
 
-            // 7. The server's read lines say what it is doing as last read, and each app's last minute.
+            // 7. The server's read lines say what it is doing as last read, and each app's last minute; each btrfs
+            //    filesystem where it is mounted and how what is written to it is compressed, read only.
             McpHttpSession.Answer read = admin.call("read", Map.of("codes", List.of(serverCode)));
             assertThat(read.error()).as("step 7: " + read.text()).isFalse();
             assertThat(read.text()).as("step 7: its read lines")
@@ -214,7 +220,12 @@ class ServerUsageJourneyTest extends HohenheimHttpTestBase {
                 .contains("load: 1.25 over the last 5 minutes").contains("temperature: 45.3 degrees Celsius")
                 .contains("filesystem /: ").contains("filesystem /srv/my data: ")
                 .contains("app usage-busy-" + tag + ": 1 cores busy and ")
-                .contains("app usage-big-" + tag + ": 0.5 cores busy and ");
+                .contains("app usage-big-" + tag + ": 0.5 cores busy and ")
+                .contains("btrfs filesystem /dev/sdb: mounted at /srv/my data and /srv/hohenheim-incus; what is "
+                    + "written from now on is compressed with zstd:1 where that saves room")
+                .contains("btrfs filesystem /dev/sdc: mounted at /srv/forced; everything written from now on is "
+                    + "compressed with lzo (compress-force)")
+                .contains("btrfs filesystem /dev/loop0: mounted at /srv/plain; it compresses nothing it writes");
 
             // 8. A customer who manages the busy app reads it, and is refused the server.
             UUID customer = ApiSupport.user("usage-" + tag + "@hohenheim.local", "Usage customer");

@@ -114,6 +114,21 @@ else
     expect "an unsafe volume root is named" "$OUT" "must be a plain absolute path"
 fi
 
+# 2c. --btrfs-compress: the loop volume root this run makes is planned with it, zstd alone as the kernel's level 3; a
+#     value the kernel does not take is refused before anything changes; without the flag nothing is compressed.
+PLAN="$(plan_of --roles instances --volume-root-size 4 --btrfs-compress zstd)"
+expect "the loop volume root's fstab line and mount get compress=zstd:3" "$PLAN" "PLAN: compress=zstd:3 on the fstab line of /opt/hohenheim/volumes.btrfs, then mount -o remount,compress=zstd:3 /opt/hohenheim/data/volumes"
+expect "nothing is rewritten" "$PLAN" "defragment" no
+PLAN="$(plan_of --roles proxy)"
+expect "without the flag no filesystem is touched" "$PLAN" "no --btrfs-compress given"
+for bad in zstd:16 zstd:0 lzo:1 zlib:10 brotli "zstd:1,ssd"; do
+    if OUT="$(bash "$SCRIPT" --dry-run --jar "$JAR" --roles proxy --btrfs-compress "$bad" 2>&1)"; then
+        no "--btrfs-compress $bad is refused"
+    else
+        expect "--btrfs-compress $bad is refused in words" "$OUT" "--btrfs-compress takes zstd:<1-15>, lzo or zlib:<1-9>, got '$bad'"
+    fi
+done
+
 # 2b. The control-plane database location: a fresh install names zenit's database.url,
 #     an existing host is never re-pointed (its retired hohenheim.dry database.path stays
 #     the honoured fallback once the server moves it into local.dry).

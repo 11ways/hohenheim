@@ -33,7 +33,8 @@ log names each one it ignored); it only adds what the jar does not carry.
         --main-url https://panel.example.com \
         --admin-email hostmaster@example.com \
         [--with-docker] [--volume-root <dir> | --volume-root-size 8 [--volume-root <dir>]] \
-        [--sftp] [--swap 2G] [--panel-port 3000] [--panel-bind 127.0.0.1] [--prefix /opt/hohenheim]
+        [--sftp] [--swap 2G] [--panel-port 3000] [--panel-bind 127.0.0.1] [--prefix /opt/hohenheim] \
+        [--btrfs-compress zstd:1]
 
 On a machine without a source checkout the installer comes out of the jar. A fresh Debian has no Java yet (the
 installer itself installs it), so read it out of the jar as the zip it is rather than with
@@ -205,6 +206,19 @@ What each step does, in order:
    `0755`, re-asserted on every run: every directory below it is created and
    handed out by the helper, and a root the service user owned would let it swap
    an entry between the helper's check and its act.
+8b. **btrfs compression** -- with `--btrfs-compress <algo[:level]>` (`zstd:1` to `zstd:15`, `lzo`, `zlib:1` to
+   `zlib:9`; `zstd` and `zlib` alone are level 3; anything else is refused before anything changes): every btrfs
+   filesystem holding the volume root, a btrfs `--area` or an `--incus-pool` place gets `compress=<algo[:level]>` on
+   EVERY `/etc/fstab` line that mounts it (found by the filesystem's UUID), an existing `compress=`,
+   `compress-force=` or bare `compress` replaced and nothing else on the line changed, then a `systemctl
+   daemon-reload` and `mount -o remount,compress=...` of one of its mounts, read back from `/proc/mounts`. Every line,
+   because compression is a setting of the whole filesystem: the kernel takes it from the filesystem's first mount at
+   boot, so a subvolume line without it mounted first would leave the volume root uncompressed after a restart (on
+   the one-btrfs layout above that includes `/`'s line). A re-run with the same value changes nothing; another value
+   replaces it. Compression applies to what is written from now on: what the filesystem holds stays as written, and
+   the installer never runs `btrfs filesystem defragment` (which would rewrite it, and unshare every snapshot's
+   blocks). A filesystem no fstab line mounts, or a remount `/proc/mounts` does not confirm, is said and ends the run
+   non-zero. A server's read shows each mounted btrfs filesystem's compression as its minute reading last saw it.
 9. **Settings** -- seeds `settings/local.dry` (0600, secrets): Hohenheim's role
    and security declaration under `hohenheim`, and `network.main_url` from
    `--main-url`, the base of every link that leaves the site (mails, inbox

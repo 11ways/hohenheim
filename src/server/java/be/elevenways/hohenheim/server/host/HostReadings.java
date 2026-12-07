@@ -23,7 +23,8 @@ import java.util.regex.Pattern;
 
 /**
  * What a server is doing, read from its own kernel in one shell round trip a minute: processor counters, cores,
- * load, pressure, memory, network counters of its real cards, uptime, temperatures and the filesystems that matter;
+ * load, pressure, memory, network counters of its real cards, uptime, temperatures, the filesystems that matter and
+ * every mounted btrfs filesystem's compression;
  * the memory part is stored as the {@link HostFact#MEM_AVAILABLE}, {@link HostFact#SWAP_TOTAL} and
  * {@link HostFact#SWAP_FREE} facts beside its memory total, and the figures worked out of two readings
  * ({@link Usage}, by {@code UsageCounting}) as one structured value under {@link #USAGE_KEY}.
@@ -63,6 +64,9 @@ public final class HostReadings {
 
     /** A df row of the script's column order: size, used, then the mount, which may hold spaces. */
     private static final Pattern DISK_ROW = Pattern.compile("(\\d+)\\s+(\\d+)\\s+(\\S.*)");
+
+    /** An octal escape of the kernel's mount table: a space in a mount point is {@code \040}. */
+    private static final Pattern MOUNT_ESCAPE = Pattern.compile("\\\\([0-7]{3})");
 
     /**
      * The memory as the kernel tells it.
@@ -112,6 +116,27 @@ public final class HostReadings {
     }
 
     /**
+     * One mounted btrfs filesystem as the kernel's mount table names it, with the compression its writes get.
+     *
+     * AIDEV-NOTE: compression is a setting of the whole filesystem (the kernel keeps it per filesystem, so every mount
+     * of it, a subvolume's included, says the same); it applies to what is written from then on, never to what the
+     * filesystem holds already. Hohenheim only reads it: the installer's --btrfs-compress sets it.
+     *
+     * @param device      the device the mount table names it by ({@code /dev/sdb}, {@code /dev/loop0})
+     * @param mounts      every place it is mounted, in the mount table's order
+     * @param compression the algorithm and level of its {@code compress=} or {@code compress-force=} as the kernel
+     *                    says it ({@code zstd:1}, {@code lzo}), null when it compresses nothing
+     * @param forced      whether it is {@code compress-force}: every write compressed, not only what compresses well
+     */
+    public record BtrfsFilesystem(@NonNull String device, @NonNull List<String> mounts, @Nullable String compression,
+                                  boolean forced) {
+
+        public BtrfsFilesystem {
+            mounts = List.copyOf(mounts);
+        }
+    }
+
+    /**
      * One minute's reading.
      *
      * @param freeBytes      {@code MemFree}: memory holding nothing at all
@@ -127,12 +152,14 @@ public final class HostReadings {
     public record Reading(@NonNull Memory memory, long freeBytes, long zfsCacheBytes, @Nullable Counters processor,
                           int cores, @Nullable Double load, @Nullable Double waitingDisk,
                           @Nullable Double waitingMemory, @Nullable Long uptimeSeconds, @NonNull List<Card> cards,
-                          @NonNull List<Sensor> sensors, @NonNull List<Filesystem> filesystems) {
+                          @NonNull List<Sensor> sensors, @NonNull List<Filesystem> filesystems,
+                          @NonNull List<BtrfsFilesystem> btrfs) {
 
         public Reading {
             cards = List.copyOf(cards);
             sensors = List.copyOf(sensors);
             filesystems = List.copyOf(filesystems);
+            btrfs = List.copyOf(btrfs);
         }
 
         /** @return memory in use: the total less what is available, the ZFS cache counted as cache, never below 0 */
@@ -173,6 +200,7 @@ public final class HostReadings {
      * @param temperature    the processor's temperature, null without a sensor
      * @param temperatureHighest the limit that sensor itself reports ({@code temp*_max}), null without one
      * @param temperatureCritical its critical limit ({@code temp*_crit}), null without one
+     * @param btrfs          every mounted btrfs filesystem with its compression, as the kernel's mount table says it
      * @param measuredAt     when it was read
      */
     public record Usage(@Nullable Double processorCores, int cores, @Nullable Double load,
@@ -181,10 +209,11 @@ public final class HostReadings {
                         @Nullable Long receivedPerSecond, @Nullable Long sentPerSecond, @Nullable Instant upSince,
                         @Nullable Double temperature, @Nullable Double temperatureHighest,
                         @Nullable Double temperatureCritical, @NonNull List<Filesystem> filesystems,
-                        @NonNull Instant measuredAt) {
+                        @NonNull List<BtrfsFilesystem> btrfs, @NonNull Instant measuredAt) {
 
         public Usage {
             filesystems = List.copyOf(filesystems);
+            btrfs = List.copyOf(btrfs);
         }
 
         /** @return the filesystem with the largest share of its size in use, null when none was read */
@@ -223,6 +252,16 @@ public final class HostReadings {
                     "used", filesystem.usedBytes()));
             }
             map.put("filesystems", disks);
+            List<Map<String, Object>> compressed = new ArrayList<>();
+            for (BtrfsFilesystem filesystem : this.btrfs) {
+                Map<String, Object> one = new LinkedHashMap<>();
+                one.put("device", filesystem.device());
+                one.put("mounts", filesystem.mounts());
+                put(one, "compression", filesystem.compression());
+                one.put("forced", filesystem.forced());
+                compressed.add(one);
+            }
+            map.put("btrfs", compressed);
             map.put("at", this.measuredAt.toString());
             return map;
         }
@@ -240,6 +279,17 @@ public final class HostReadings {
                     }
                 }
             }
+            List<BtrfsFilesystem> btrfs = new ArrayList<>();
+            if (map.get("btrfs") instanceof List<?> stored) {
+                for (Object entry : stored) {
+                    if (entry instanceof Map<?, ?> one && one.get("device") instanceof String device
+                        && one.get("mounts") instanceof List<?> mounts) {
+                        btrfs.add(new BtrfsFilesystem(device, mounts.stream().map(String::valueOf).toList(),
+                            one.get("compression") instanceof String compression ? compression : null,
+                            Boolean.TRUE.equals(one.get("forced"))));
+                    }
+                }
+            }
             Long received = map.get("received_per_second") instanceof Number number ? number.longValue() : null;
             Long sent = map.get("sent_per_second") instanceof Number number ? number.longValue() : null;
             return new Usage(decimal(map.get("processor_cores")), (int) whole(map.get("cores")),
@@ -247,7 +297,8 @@ public final class HostReadings {
                 whole(map.get("total")), whole(map.get("used")), whole(map.get("available")),
                 whole(map.get("cache")), whole(map.get("swap_total")), whole(map.get("swap_used")), received, sent,
                 instant(map.get("up_since")), decimal(map.get("temperature")),
-                decimal(map.get("temperature_highest")), decimal(map.get("temperature_critical")), filesystems, at);
+                decimal(map.get("temperature_highest")), decimal(map.get("temperature_critical")), filesystems, btrfs,
+                at);
         }
     }
 
@@ -308,6 +359,7 @@ public final class HostReadings {
             + "echo '" + MARK + "temp'; for f in /sys/class/hwmon/hwmon*/temp*_input; do [ -e \"$f\" ] || continue; "
             + "b=${f%_input}; echo \"$(cat \"${f%/*}/name\" 2>/dev/null || echo -) $(cat \"$f\") "
             + "$(cat \"${b}_max\" 2>/dev/null || echo -) $(cat \"${b}_crit\" 2>/dev/null || echo -)\"; done; "
+            + "echo '" + MARK + "btrfs'; awk '$3 == \"btrfs\" { print $1, $4, $2 }' /proc/mounts 2>/dev/null; "
             + "echo '" + MARK + "disk'; timeout " + DISK_SECONDS + " df -B1 --output=size,used,target --" + quoted
             + " 2>/dev/null; echo '" + MARK + "end'";
     }
@@ -437,7 +489,52 @@ public final class HostReadings {
         }
         return new Reading(memory, free, zfsCache, processor, cores, load,
             pressure(parts.get("pressure_io")), pressure(parts.get("pressure_memory")), uptime, cards, sensors,
-            filesystems);
+            filesystems, btrfs(parts.getOrDefault("btrfs", List.of())));
+    }
+
+    /**
+     * @return each btrfs filesystem in the btrfs part's lines (device, options, mount point), once per device with
+     *     every mount point of it, its compression read off the first
+     */
+    static @NonNull List<BtrfsFilesystem> btrfs(@NonNull List<String> lines) {
+        Map<String, List<String>> mounts = new LinkedHashMap<>();
+        Map<String, String> options = new HashMap<>();
+        for (String line : lines) {
+            // The mount point is last and taken whole: the kernel writes a space in it as \040, decoded here.
+            String[] fields = line.split(" ", 3);
+            if (fields.length < 3) {
+                continue;
+            }
+            String device = unescaped(fields[0]);
+            mounts.computeIfAbsent(device, ignored -> new ArrayList<>()).add(unescaped(fields[2]));
+            options.putIfAbsent(device, fields[1]);
+        }
+        List<BtrfsFilesystem> filesystems = new ArrayList<>();
+        for (Map.Entry<String, List<String>> entry : mounts.entrySet()) {
+            String compression = null;
+            boolean forced = false;
+            for (String option : options.get(entry.getKey()).split(",")) {
+                if (option.startsWith("compress=")) {
+                    compression = option.substring("compress=".length());
+                } else if (option.startsWith("compress-force=")) {
+                    compression = option.substring("compress-force=".length());
+                    forced = true;
+                }
+            }
+            filesystems.add(new BtrfsFilesystem(entry.getKey(), entry.getValue(), compression, forced));
+        }
+        return filesystems;
+    }
+
+    /** @return a mount table field with its octal escapes ({@code \040} for a space) turned back into characters */
+    private static @NonNull String unescaped(@NonNull String field) {
+        Matcher escape = MOUNT_ESCAPE.matcher(field);
+        StringBuilder plain = new StringBuilder();
+        while (escape.find()) {
+            escape.appendReplacement(plain, Matcher.quoteReplacement(
+                String.valueOf((char) Integer.parseInt(escape.group(1), 8))));
+        }
+        return escape.appendTail(plain).toString();
     }
 
     /** Records a memory reading on the row, stamped {@code at}, without saving it. */
