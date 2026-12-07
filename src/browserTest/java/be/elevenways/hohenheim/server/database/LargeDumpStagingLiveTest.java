@@ -319,7 +319,10 @@ class LargeDumpStagingLiveTest {
             System.out.println("BK2 MEASURE: a load cut at byte " + whole / 2 + " of " + whole + " refused in "
                 + seconds(cutStart) + " s: " + cut);
             assertThat(cut).as("step 9: refused naming its input").isInstanceOf(IOException.class)
-                .hasMessageContaining("could not be read to its end");
+                .hasMessageContaining("Docker exec input failed while the command was reading it");
+            assertThat(RestoreFailure.wordsOf(cut)).as("step 9: in the words of a backup that failed its check")
+                .isNotNull().satisfies(words -> assertThat(words.key())
+                    .isEqualTo("database_restore_backup_failed_check"));
             assertThat(seconds(cutStart)).as("step 9: at once, never after the stall watchdog").isLessThan(60.0);
             assertThat(psql(there, pgId, password, "SELECT count(*) || ' ' || min(n) FROM things"))
                 .as("step 9: THE ASSERTION, the database as it was, the row after the dump included")

@@ -28,6 +28,7 @@ import be.elevenways.hohenheim.server.database.DumpOverCap;
 import be.elevenways.hohenheim.server.database.DatabaseRestores;
 import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
+import be.elevenways.hohenheim.server.database.RestoreFailure;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.protoblast.diagnostic.FileTrees;
@@ -322,8 +323,10 @@ class DatabaseDumpTargetTest {
                     .as("step 6a: THE ASSERTION, refused by its tag").isInstanceOfSatisfying(DomainRefusal.class,
                         refusal -> {
                             assertThat(refusal.is(HohenheimRefusalReason.DATABASE_DUMP_UNUSABLE)).isTrue();
-                            assertThat(String.valueOf(refusal.words().args().get("reason")))
-                                .contains("fails authentication");
+                            assertThat(RestoreFailure.wordsOf(refusal)).as("step 6a: in the words of a failed check")
+                                .isNotNull().satisfies(words -> assertThat(words.key())
+                                    .isEqualTo("database_dump_failed_check"));
+                            assertThat(refusal.getMessage()).contains("fails authentication");
                         });
                 assertThat(service.loaded()).as("step 6a: nothing reached the engine").isEqualTo(loadedBefore);
                 assertThat(Models.get(DatabaseDumpModel.class).find().count()).as("step 6a: no pre-restore dump")

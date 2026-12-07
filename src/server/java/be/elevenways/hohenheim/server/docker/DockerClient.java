@@ -1206,46 +1206,27 @@ public class DockerClient {
      *
      * AIDEV-NOTE: the watchdog ends a STALL ({@link #LONG_OP_TIMEOUT_MS} with neither a chunk taken on stdin nor a
      * frame of output on either stream), never a load that keeps moving: a 16 GB dump loads for far longer than ten
-     * minutes. The watchdog's close ends the chunk stream, so the stall is judged once the stream ended. An input that
-     * cannot be READ to its end (a source failing part way) closes the stream at once, so the command sees its input
-     * end there rather than wait out the watchdog, and the call throws that failure whatever the command's exit: what
-     * was loaded is short of the input (a PostgreSQL load commits only from its trailer, so it loads nothing). A WRITE
-     * that fails is the command's doing (it exited early), answered by its exit code as before.
+     * minutes. An input that cannot be READ to its end (a source failing part way) closes the stream at once, so the
+     * command sees its input end there rather than wait out the watchdog. The call returns only once the feeder ended
+     * ({@link StdinFeed#awaitEnd}, no deadline: the closed stream ends a feeder blocked on a write) and THROWS unless
+     * the feeder handed every byte of {@code in} on: the input's failure, else the command's exit and error output
+     * when it stopped taking its input first. Only a command fed to its end answers with its exit code.
      *
-     * @return the exit code, with stdout and stderr each kept to 64 KiB of text
-     * @throws IOException naming the input's failure when the input could not be read to its end
+     * @return the exit code of a command fed to its end, with stdout and stderr each kept to 64 KiB of text
+     * @throws IOException naming the input's failure when it failed while it was read, or the command's exit when it
+     *                     stopped taking its input before the end
      */
-    @SuppressWarnings("unchecked")
     public ExecResult execWithStdin(String containerId, List<String> command, List<String> env,
                                     InputStream in) throws IOException {
         String execId = this.createExec(containerId, command, env, true, null, null);
         byte[] request = execStartRequest(execId);
         ByteArrayOutputStream stdout = new ByteArrayOutputStream();
         ByteArrayOutputStream stderr = new ByteArrayOutputStream();
-        IOException[] feedFailure = new IOException[1];
-        IOException[] inputFailure = new IOException[1];
+        StdinFeed feed = new StdinFeed();
         try (ContainerStream stream = ContainerStream.open(streamTransport(), request,
                 timeoutMillis, true, false)) {
             Watchdog.Deadline watchdog = Watchdog.idle(stream::close, LONG_OP_TIMEOUT_MS);
-            Thread feeder = STDIN_FEEDERS.startBlockingThread(() -> {
-                byte[] chunk = new byte[64 * 1024];
-                try {
-                    int read;
-                    while ((read = readInput(in, chunk, inputFailure)) != -1) {
-                        if (read == chunk.length) {
-                            stream.writeStdin(chunk);
-                        } else if (read > 0) {
-                            stream.writeStdin(java.util.Arrays.copyOf(chunk, read));
-                        }
-                        watchdog.touch();
-                    }
-                } catch (IOException e) {
-                    feedFailure[0] = e;
-                    if (inputFailure[0] != null) {
-                        stream.close();
-                    }
-                }
-            });
+            Thread feeder = STDIN_FEEDERS.startBlockingThread(() -> feed.run(in, stream, watchdog));
             try {
                 ContainerStream.Chunk chunk;
                 while ((chunk = stream.next()) != null) {
@@ -1255,45 +1236,89 @@ public class DockerClient {
             } finally {
                 watchdog.cancel();
                 stream.close();
-                try {
-                    feeder.join(10_000);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
+                feed.awaitEnd(feeder);
             }
-            if (watchdog.expired() && inputFailure[0] == null) {
+            if (watchdog.expired() && feed.inputFailure == null) {
                 throw stalled(null);
             }
         }
-
-        if (inputFailure[0] != null) {
-            throw new IOException("Docker exec input could not be read to its end; the command was given less: "
-                + inputFailure[0].getMessage(), inputFailure[0]);
+        if (feed.failure instanceof Error error) {
+            throw error;
+        }
+        if (feed.inputFailure != null) {
+            throw new IOException("Docker exec input failed while the command was reading it, so the command was"
+                + " stopped before the end of its input: " + feed.inputFailure.getMessage(), feed.inputFailure);
         }
         int exitCode = this.execExitCode(execId);
-        if (exitCode == 0 && feedFailure[0] != null) {
-            // The process claims success while the input never fully arrived: a truncated
-            // restore that exited 0 is the one shape this lane must never report as done.
-            throw new IOException("Docker exec stdin feed failed before the input ended: "
-                + feedFailure[0].getMessage(), feedFailure[0]);
+        String out = new String(stdout.toByteArray(), StandardCharsets.UTF_8);
+        String err = new String(stderr.toByteArray(), StandardCharsets.UTF_8);
+        if (!feed.fedToEnd) {
+            // A command that stopped reading, whatever it exits with, did not take the whole input.
+            throw new IOException("Docker exec stopped taking its input before its end (exit " + exitCode + "): "
+                + err.trim(), feed.failure);
         }
-        return new ExecResult(exitCode,
-            new String(stdout.toByteArray(), StandardCharsets.UTF_8),
-            new String(stderr.toByteArray(), StandardCharsets.UTF_8));
+        return new ExecResult(exitCode, out, err);
     }
 
     /**
-     * One read of an exec's input, a failure of which is recorded as the input's own.
+     * One {@link #execWithStdin} feeder: what it handed on, and why it stopped.
      *
-     * @throws IOException the read's failure, also kept in {@code failure}
+     * AIDEV-NOTE: the fields are read only after {@link #awaitEnd} joined the feeder, which orders them.
      */
-    private static int readInput(InputStream in, byte[] chunk, IOException[] failure) throws IOException {
-        try {
-            return in.read(chunk);
-        } catch (IOException | RuntimeException e) {
-            IOException failed = e instanceof IOException io ? io : new IOException(e.getMessage(), e);
-            failure[0] = failed;
-            throw failed;
+    private static final class StdinFeed {
+
+        /** Set only once the input's every byte was written. */
+        private boolean fedToEnd;
+
+        /** The input's own failure while it was read, which no exit code may answer. */
+        private @Nullable IOException inputFailure;
+
+        /** Whatever ended the feed early: the input's failure, a write the command refused, anything thrown. */
+        private @Nullable Throwable failure;
+
+        void run(InputStream in, ContainerStream stream, Watchdog.Deadline watchdog) {
+            byte[] chunk = new byte[64 * 1024];
+            try {
+                while (true) {
+                    int read;
+                    try {
+                        read = in.read(chunk);
+                    } catch (IOException | RuntimeException failed) {
+                        this.inputFailure = failed instanceof IOException io ? io
+                            : new IOException(failed.getMessage(), failed);
+                        throw failed;
+                    }
+                    if (read == -1) {
+                        break;
+                    }
+                    if (read == chunk.length) {
+                        stream.writeStdin(chunk);
+                    } else if (read > 0) {
+                        stream.writeStdin(java.util.Arrays.copyOf(chunk, read));
+                    }
+                    watchdog.touch();
+                }
+                this.fedToEnd = true;
+            } catch (Throwable stopped) {
+                this.failure = stopped;
+                // The command sees its input end here rather than wait out the watchdog.
+                stream.close();
+            }
+        }
+
+        /** Waits for the feeder to end, however long; an interrupt meanwhile is kept for the caller. */
+        void awaitEnd(Thread feeder) {
+            boolean interrupted = false;
+            while (feeder.isAlive()) {
+                try {
+                    feeder.join();
+                } catch (InterruptedException again) {
+                    interrupted = true;
+                }
+            }
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 

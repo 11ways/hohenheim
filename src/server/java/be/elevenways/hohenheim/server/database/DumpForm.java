@@ -1,9 +1,9 @@
 package be.elevenways.hohenheim.server.database;
 
 import be.elevenways.hohenheim.server.backup.BackupCipher;
+import be.elevenways.hohenheim.server.backup.BackupKeys;
 import be.elevenways.protoblast.diagnostic.AtomicFiles;
 import be.elevenways.zenit.server.io.DurableFiles;
-import be.elevenways.zenit.server.orm.crypto.EncryptionKeyring;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.io.FilterOutputStream;
@@ -13,8 +13,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 /**
- * What a managed database's dump becomes on its disk: the engine's own dump as it came ({@link #PLAIN}, a download, a
- * move, a carried database), or compressed and encrypted in the same pass ({@link #sealed}, a backup a storage keeps).
+ * What a managed database's dump becomes on its disk: the engine's own dump as it came ({@link #PLAIN}, a download
+ * the operator takes away), or compressed and encrypted in the same pass ({@link #sealed}: a backup a storage keeps, a
+ * move's dump, a carried database's), which only a restore's {@link DumpSource.Sealed} reads again.
  *
  * AIDEV-NOTE: {@link #writeFile} is THE file write of every dump: the engine's bytes go through the form, then the cap
  * and the disk's reserve, which therefore judge the bytes that land (compressed, for a sealed dump), never the engine's;
@@ -28,9 +29,9 @@ public sealed interface DumpForm {
     /** The engine's dump as it came. */
     @NonNull DumpForm PLAIN = new Plain();
 
-    /** @return the compressed, encrypted form a stored backup takes ({@link DatabaseBackups#MAGIC_DEFLATED}) */
-    static @NonNull DumpForm sealed(@NonNull EncryptionKeyring keyring) {
-        return new Sealed(keyring);
+    /** @return the compressed, encrypted form under {@code keys} ({@link DatabaseBackups#MAGIC_DEFLATED}) */
+    static @NonNull DumpForm sealed(@NonNull BackupKeys keys) {
+        return new Sealed(keys);
     }
 
     /** @return what the form adds after the engine's dump extension in a file's name */
@@ -79,7 +80,7 @@ public sealed interface DumpForm {
     }
 
     /** {@link #sealed}. */
-    record Sealed(@NonNull EncryptionKeyring keyring) implements DumpForm {
+    record Sealed(@NonNull BackupKeys keys) implements DumpForm {
 
         @Override
         public @NonNull String suffix() {
@@ -90,7 +91,7 @@ public sealed interface DumpForm {
         public void encode(@NonNull OutputStream file, @NonNull String handle, BackupCipher.@NonNull Plaintext dump)
                 throws IOException {
             BackupCipher.encryptDeflatedTo(DatabaseBackups.MAGIC_DEFLATED, file, "the dump of " + handle,
-                this.keyring, dump);
+                this.keys, dump);
         }
     }
 

@@ -619,14 +619,25 @@ public class ManagedDatabase {
          *
          * AIDEV-NOTE: only PostgreSQL loads in one transaction. MySQL commits every DROP and CREATE TABLE on its own
          * and mongorestore --drop replaces collection by collection, so each table or collection the load reached is
-         * dropped first and may stay empty or partly loaded; a redis restore swaps its RDB before the restart that can
-         * still fail.
+         * dropped first and may stay empty or partly loaded. A redis restore swaps its whole RDB file, so it holds
+         * either its previous data or the whole backup; its failure says which (RestoreFailure).
          */
         public @NonNull FailedLoad failedLoad() {
             return switch (this) {
                 case POSTGRES -> FailedLoad.ROLLED_BACK;
                 case MYSQL, MONGO -> FailedLoad.DROPPED_AS_LOADED;
-                case REDIS -> FailedLoad.MIXED;
+                case REDIS -> FailedLoad.SWAPPED_WHOLE;
+            };
+        }
+
+        /**
+         * @return a scan of a dump as a restore's first pass streams it, for what this engine's load cannot hold
+         *         ({@link PsqlInputScan}), null when nothing in its dump can break its load
+         */
+        public @Nullable PsqlInputScan loadScan() {
+            return switch (this) {
+                case POSTGRES -> new PsqlInputScan();
+                case MYSQL, MONGO, REDIS -> null;
             };
         }
 
@@ -1750,8 +1761,11 @@ public class ManagedDatabase {
         /** Each table or collection the load reached was dropped first and may be empty or partly loaded. */
         DROPPED_AS_LOADED("database_restore_failed_dropped_detail", true),
 
-        /** Possibly a mix of the backup and the previous contents. */
-        MIXED("database_restore_failed_mixed_detail", true);
+        /** Possibly a mix of the backup and the previous contents: an engine this build does not know. */
+        MIXED("database_restore_failed_mixed_detail", true),
+
+        /** Its previous data or the whole backup, as the failure's own words say. */
+        SWAPPED_WHOLE("database_restore_failed_swap_detail", true);
 
         private final @NonNull String wordsKey;
         private final boolean namesPreRestoreDump;
@@ -1954,13 +1968,8 @@ public class ManagedDatabase {
      */
     public void restore(String handle, Engine engine, String user, String password,
                         String database, String dump) throws IOException {
-        Path tempFile = Files.createTempFile("hohenheim-restore", "." + engine.dumpExtension());
-        try {
-            Files.writeString(tempFile, dump, StandardCharsets.UTF_8);
-            restoreFromFile(handle, engine, user, password, database, DumpSource.file(tempFile), null);
-        } finally {
-            Files.deleteIfExists(tempFile);
-        }
+        restoreFromFile(handle, engine, user, password, database,
+            DumpSource.held(dump.getBytes(StandardCharsets.UTF_8)), null);
     }
 
     /**
@@ -2056,42 +2065,191 @@ public class ManagedDatabase {
         }
     }
 
-    // AIDEV-NOTE: Redis only reads its RDB at startup, so there is no live restore. Instead the
-    // dump is streamed into /tmp of the container as a one-entry archive (the archive API cannot
-    // write into mounts), copied into the data volume via exec, and the server is restarted around
-    // it: SHUTDOWN NOSAVE stops the container without saving over the new file, and the restart
-    // loads it. A source that fails while it streams fails the archive before the copy, so the
-    // data volume is as it was. A scheduled bgsave between the copy and the shutdown could still
-    // overwrite it; that window is milliseconds and a retry recovers.
+    /** The name the backup is written under beside the data, which Redis never reads. */
+    static final String RDB_INCOMING = "dump.rdb.new";
+
+    /** The name the data Redis had is kept under while it starts on the backup. */
+    static final String RDB_ASIDE = "dump.rdb.before-restore";
+
+    /** The RDB the stock image loads at its start: its {@code dbfilename} in its {@code dir}. */
+    static final String RDB_CURRENT = "dump.rdb";
+
+    /**
+     * sh -c body; $1 the RDB's bytes, $2 the data directory, the RDB on stdin: written beside the data as
+     * {@link #RDB_INCOMING}, owner-only and the redis user's, removed again unless it holds exactly $1 bytes.
+     */
+    static final String REDIS_INTAKE_SCRIPT = "f=\"$2/" + RDB_INCOMING + "\"\n"
+        + "rm -f \"$f\" || exit 1\n"
+        + "umask 077\n"
+        + "head -c \"$1\" > \"$f\" || { rm -f \"$f\"; exit 1; }\n"
+        + "n=$(wc -c < \"$f\")\n"
+        + "if [ \"$n\" -ne \"$1\" ]; then rm -f \"$f\"; printf 'hohenheim: took %s of %s bytes\\n' \"$n\" \"$1\" >&2;"
+        + " exit 1; fi\n"
+        + "if [ \"$(id -u)\" = 0 ] && id redis >/dev/null 2>&1; then chown redis \"$f\""
+        + " || { rm -f \"$f\"; exit 1; }; fi";
+
+    /**
+     * sh -c body; $1 port, $2 the data directory; REDISCLI_AUTH via env. Switches autosave off (keeping what it was),
+     * refuses while a background save runs, renames the data aside and the backup into its place, undoing each step
+     * when a later one fails. Prints {@code aside} or {@code fresh} (no data file was there), then the autosave
+     * setting it had. Exit 3: an earlier restore's {@link #RDB_ASIDE} is still there; nothing was touched.
+     */
+    static final String REDIS_SWAP_SCRIPT = "d=\"$2\"\n"
+        + "if [ -e \"$d/" + RDB_ASIDE + "\" ]; then rm -f \"$d/" + RDB_INCOMING + "\"; exit 3; fi\n"
+        + "undo() { redis-cli -p \"$1\" --no-auth-warning CONFIG SET save \"$prev\" >/dev/null 2>&1;"
+        + " rm -f \"$d/" + RDB_INCOMING + "\"; }\n"
+        + "prev=$(redis-cli -p \"$1\" --no-auth-warning CONFIG GET save 2>&1)\n"
+        + "case \"$prev\" in save*) prev=$(printf '%s\\n' \"$prev\" | sed -n 2p) ;;"
+        + " *) printf 'hohenheim: CONFIG GET save answered %s\\n' \"$prev\" >&2; rm -f \"$d/" + RDB_INCOMING + "\";"
+        + " exit 1 ;; esac\n"
+        + "out=$(redis-cli -p \"$1\" --no-auth-warning CONFIG SET save '' 2>&1)\n"
+        + "[ \"$out\" = OK ] || { printf 'hohenheim: autosave stayed on: %s\\n' \"$out\" >&2; undo \"$1\"; exit 1; }\n"
+        + "case \"$(redis-cli -p \"$1\" --no-auth-warning INFO persistence 2>&1)\" in *rdb_bgsave_in_progress:1*)"
+        + " undo \"$1\"; echo 'hohenheim: a background save is running' >&2; exit 1 ;; esac\n"
+        + "state=fresh\n"
+        + "if [ -e \"$d/" + RDB_CURRENT + "\" ]; then mv -f \"$d/" + RDB_CURRENT + "\" \"$d/" + RDB_ASIDE + "\""
+        + " || { undo \"$1\"; exit 1; }; state=aside; fi\n"
+        + "if ! mv -f \"$d/" + RDB_INCOMING + "\" \"$d/" + RDB_CURRENT + "\"; then"
+        + " if [ \"$state\" = aside ]; then mv -f \"$d/" + RDB_ASIDE + "\" \"$d/" + RDB_CURRENT + "\"; fi;"
+        + " undo \"$1\"; exit 1; fi\n"
+        + "printf '%s\\n%s\\n' \"$state\" \"$prev\"";
+
+    /**
+     * sh -c body; $1 port, $2 the data directory, $3 what {@link #REDIS_SWAP_SCRIPT} printed first, $4 the autosave
+     * setting it kept; REDISCLI_AUTH via env. Puts the data Redis had back in place and its autosave on again.
+     */
+    static final String REDIS_PUT_BACK_SCRIPT = "d=\"$2\"\n"
+        + "if [ \"$3\" = aside ]; then mv -f \"$d/" + RDB_ASIDE + "\" \"$d/" + RDB_CURRENT + "\" || exit 1;"
+        + " else rm -f \"$d/" + RDB_CURRENT + "\" || exit 1; fi\n"
+        + "out=$(redis-cli -p \"$1\" --no-auth-warning CONFIG SET save \"$4\" 2>&1)\n"
+        + "[ \"$out\" = OK ] || { printf 'hohenheim: autosave not set back: %s\\n' \"$out\" >&2; exit 1; }";
+
+    /**
+     * Restores an RDB: Redis reads one only at its start, so the backup is streamed into the data volume beside the
+     * data, renamed into place with the data renamed aside, and the server restarted around it.
+     *
+     * AIDEV-NOTE: nothing of the backup lands outside the data volume (no plaintext RDB in the container's /tmp), and
+     * {@link #RDB_INCOMING} holds it only once all of it arrived: the source yields its last bytes only after its own
+     * end was checked ({@link ExactLengthInput}: a sealed one's tag), so a backup that fails anywhere is removed before
+     * anything is renamed and Redis keeps its data. Autosave is off from the swap until the restart (a scheduled
+     * BGSAVE would write over the backup), SHUTDOWN NOSAVE is judged by the container stopping, and a Redis that did
+     * not stop gets its data and autosave back. Only once the restarted Redis serves the backup is the data it had
+     * ({@link #RDB_ASIDE}) removed; a Redis that does not start on the backup keeps it there, named in the failure.
+     *
+     * @throws RestoreFailure naming whether Redis kept its data, holds the backup, or keeps its data aside
+     */
     private void restoreRedis(String handle, String user, String password, String database,
                               DumpSource source) throws IOException {
         requireRdbMagic(source, source.describe());
+        String data = Engine.REDIS.dataPath;
+        requirePersistentData(handle, data);
+        String port = String.valueOf(Engine.REDIS.port);
+        List<String> auth = Engine.REDIS.readyEnv(password);
 
-        requirePersistentData(handle, Engine.REDIS.dataPath);
-
-        String fileName = "hohenheim-restore.rdb";
-        long size = source.size();
+        // 1. The backup into the data volume beside the data, under a name Redis never reads.
+        DockerClient.ExecResult intake;
         try (InputStream in = source.open()) {
-            docker.putArchiveEntries(handle, "/tmp", null,
-                writer -> writer.addFile(fileName, size, 0600, Now.instant().getEpochSecond(), in));
+            intake = docker.execWithStdin(handle, List.of("sh", "-c", REDIS_INTAKE_SCRIPT, "hohenheim-restore",
+                Long.toString(source.size()), data), List.of(), in);
+        } catch (IOException | RuntimeException failed) {
+            this.removeIncoming(handle, data);
+            throw RestoreFailure.redisNotTaken(handle, failed);
+        }
+        if (intake.exitCode() != 0) {
+            this.removeIncoming(handle, data);
+            throw RestoreFailure.redisNotTaken(handle, new IOException("the RDB was not written beside the data (exit "
+                + intake.exitCode() + "): " + intake.stderr().trim()));
         }
 
-        // "dump.rdb" in the data dir is the stock image's dbfilename/dir.
-        DockerClient.ExecResult copy = docker.exec(handle,
-            List.of("cp", "/tmp/" + fileName, Engine.REDIS.dataPath + "/dump.rdb"), List.of(),
-            DockerClient.LONG_OP_TIMEOUT_MS);
-        if (copy.exitCode() != 0) {
-            throw new IOException("redis restore of '" + handle + "' failed copying the RDB into place: "
-                + copy.stderr().trim());
+        // 2. Autosave off, the data aside, the backup in its place.
+        DockerClient.ExecResult swap;
+        try {
+            swap = docker.exec(handle, List.of("sh", "-c", REDIS_SWAP_SCRIPT, "hohenheim-restore-swap", port, data),
+                auth, DockerClient.LONG_OP_TIMEOUT_MS);
+        } catch (IOException | RuntimeException unanswered) {
+            // Whether the swap ran is unknown: the backup's file goes, the data files stay as they are.
+            this.removeIncoming(handle, data);
+            throw unanswered;
+        }
+        if (swap.exitCode() == 3) {
+            throw RestoreFailure.redisAsideRemains(handle, data + "/" + RDB_ASIDE, data + "/" + RDB_CURRENT);
+        }
+        if (swap.exitCode() != 0) {
+            throw RestoreFailure.redisNotTaken(handle, new IOException("the RDB was not renamed into place (exit "
+                + swap.exitCode() + "): " + swap.stderr().trim()));
+        }
+        String[] swapped = swap.stdout().split("\n", -1);
+        String state = swapped[0].trim();
+        String autosave = swapped.length > 1 ? swapped[1].trim() : "";
+
+        // 3. Down without a save, judged by the container stopping: redis-cli's own answer to SHUTDOWN is unreliable.
+        String said;
+        try {
+            DockerClient.ExecResult shutdown = docker.exec(handle,
+                List.of("redis-cli", "-p", port, "--no-auth-warning", "SHUTDOWN", "NOSAVE"), auth);
+            said = (shutdown.stdout() + shutdown.stderr()).trim();
+        } catch (IOException gone) {
+            // The server took its container down before the exec answered.
+            said = "";
+        }
+        try {
+            waitForStopped(handle, 10_000);
+        } catch (IOException running) {
+            this.putBack(handle, port, data, state, autosave, auth, running);
+            throw RestoreFailure.redisNotTaken(handle, new IOException("SHUTDOWN NOSAVE left the server running"
+                + (said.isEmpty() ? "" : " (" + said + ")"), running));
         }
 
-        // The server exits without replying, so the exec result is unreliable; the stopped-state
-        // poll below is the real confirmation.
-        docker.exec(handle, List.of("redis-cli", "SHUTDOWN", "NOSAVE"),
-            Engine.REDIS.readyEnv(password));
-        waitForStopped(handle, 10_000);
-        docker.startContainer(handle);
-        awaitReady(docker, handle, Engine.REDIS, user, password, database, 60_000);
+        // 4. Up on the backup.
+        try {
+            docker.startContainer(handle);
+            awaitReady(docker, handle, Engine.REDIS, user, password, database, 60_000);
+        } catch (IOException | RuntimeException failed) {
+            throw "aside".equals(state)
+                ? RestoreFailure.redisKeptAside(handle, data + "/" + RDB_ASIDE, data + "/" + RDB_CURRENT, failed)
+                : RestoreFailure.redisNotStarted(handle, failed);
+        }
+
+        // 5. The data it had goes once it serves the backup.
+        if ("aside".equals(state)) {
+            try {
+                DockerClient.ExecResult dropped = docker.exec(handle, List.of("rm", "-f", data + "/" + RDB_ASIDE),
+                    List.of());
+                if (dropped.exitCode() != 0) {
+                    Blast.log("DB: redis", handle, "serves the restored RDB but kept", RDB_ASIDE, "-",
+                        dropped.stderr().trim());
+                }
+            } catch (IOException kept) {
+                Blast.log("DB: redis", handle, "serves the restored RDB but kept", RDB_ASIDE, "-", kept.getMessage());
+            }
+        }
+    }
+
+    /** Removes a backup's {@link #RDB_INCOMING} a failed restore left; one that cannot be removed is logged. */
+    private void removeIncoming(String handle, String data) {
+        try {
+            DockerClient.ExecResult removed = docker.exec(handle, List.of("rm", "-f", data + "/" + RDB_INCOMING),
+                List.of());
+            if (removed.exitCode() != 0) {
+                Blast.log("DB: redis", handle, "kept", RDB_INCOMING, "of a failed restore -", removed.stderr().trim());
+            }
+        } catch (IOException | RuntimeException kept) {
+            Blast.log("DB: redis", handle, "kept", RDB_INCOMING, "of a failed restore -", kept.getMessage());
+        }
+    }
+
+    /** Puts a running Redis's data and autosave back after a restore that did not stop it; a failure is suppressed. */
+    private void putBack(String handle, String port, String data, String state, String autosave, List<String> auth,
+                         IOException failure) {
+        try {
+            DockerClient.ExecResult back = docker.exec(handle, List.of("sh", "-c", REDIS_PUT_BACK_SCRIPT,
+                "hohenheim-restore-put-back", port, data, state, autosave), auth);
+            if (back.exitCode() != 0) {
+                failure.addSuppressed(new IOException("its data was not put back: " + back.stderr().trim()));
+            }
+        } catch (IOException | RuntimeException notBack) {
+            failure.addSuppressed(notBack);
+        }
     }
 
     /** Reject restore-by-restart when the data dir is a tmpfs mount (wiped on restart). */

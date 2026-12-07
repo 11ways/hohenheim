@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.model.Retention;
 import be.elevenways.hohenheim.server.BootSettle;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.backup.BackupCipher;
+import be.elevenways.hohenheim.server.backup.BackupKeys;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.hohenheim.server.backup.UploadLedger;
 import be.elevenways.hohenheim.server.host.HostShell;
@@ -41,20 +42,16 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.file.FileStore;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.security.DigestInputStream;
-import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -293,7 +290,7 @@ public final class DatabaseBackups {
             Path sealed;
             try {
                 sealed = service.backupToFile(name, staging, stamp, contention,
-                    DumpForm.sealed(FieldEncryption.requireKeyring()));
+                    DumpForm.sealed(BackupKeys.of(FieldEncryption.requireKeyring())));
             } catch (ManagedDatabase.DumpEnded ended) {
                 throw dumpEnded(database, ended);
             }
@@ -541,21 +538,22 @@ public final class DatabaseBackups {
 
     /**
      * Downloads a complete dump's artifact into {@code workDir} and verifies it whole without writing a byte of its
-     * plaintext: one read hashes it against its row, decrypts it to its GCM tag and inflates it to the end of its
-     * compressed stream (a dump written before compression is only decrypted: its magic says which), counting the plain
-     * bytes a load is handed. A dump written in one pass and one compressed from a plain file before are the same
-     * {@code HDB2} artifact.
+     * plaintext ({@link DumpSource.Sealed#verified}): one read hashes it against its row, decrypts it to its GCM tag,
+     * inflates it to the end of its compressed stream and hands its plain bytes to the engine's load scan
+     * ({@link ManagedDatabase.Engine#loadScan}), counting the plain bytes a load is handed. A dump written in one pass
+     * and one compressed from a plain file before are the same {@code HDB2} artifact.
      *
      * AIDEV-NOTE: the FIRST of a restore's two passes; the second streams the artifact again, decrypted and inflated,
-     * into the engine's client ({@link DumpSource.Sealed}). Nothing of a corrupt or tampered artifact reaches an engine:
-     * this pass ends at its tag before a restore opens it again. A checksum that does not match is the refusal even when
-     * the decryption failed first, so a changed artifact is named as one. Only the artifact is staged, judged against
-     * the staging disk's room before it is fetched.
+     * into the engine's client ({@link DumpSource.Sealed}), and checks the tag again at its end before its last bytes
+     * are handed on ({@link ExactLengthInput}). Nothing of a corrupt or tampered artifact reaches an engine: this pass
+     * ends at its tag before a restore opens it again. Only the artifact is staged, judged against the staging disk's
+     * room before it is fetched. A caller runs it before it takes the database's content lock.
      *
      * @return the verified dump, read from the artifact in {@code workDir}; the caller deletes {@code workDir}
-     * @throws DumpOverCap naming the staging folder when its disk has no room for the artifact and the reserve
-     * @throws IOException naming why the dump cannot be used: not complete, missing on its target, its checksum,
-     *                     its magic, its GCM tag or its compressed stream not matching
+     * @throws DumpOverCap     naming the staging folder when its disk has no room for the artifact and the reserve
+     * @throws RestoreFailure  naming its checksum, GCM tag or compressed stream that did not hold, or a statement its
+     *                         engine's load cannot hold
+     * @throws IOException     naming why the dump cannot be used: not complete, missing on its target, its magic
      */
     public static DumpSource.@NonNull Sealed openVerified(@NonNull Row dump, @NonNull Path workDir)
             throws IOException {
@@ -571,6 +569,7 @@ public final class DatabaseBackups {
                 + " is unavailable: " + HohenheimViolations.reasonOf(unavailable), unavailable);
         }
         Files.createDirectories(workDir);
+        restrictToOwner(workDir);
         Path encrypted = workDir.resolve("dump" + ENCRYPTED_SUFFIX);
         if (!BackupStorages.exists(target, key)) {
             throw new IOException("The stored dump " + key + " is missing on its backup target");
@@ -580,31 +579,16 @@ public final class DatabaseBackups {
             recordedBytes == null ? 0 : recordedBytes);
         BackupStorages.retrieve(target, key, encrypted);
         DurableFiles.restrictToOwner(encrypted);
-        boolean deflated = !Arrays.equals(BackupCipher.readMagic(encrypted, MAGIC_PLAIN.length), MAGIC_PLAIN);
-        MessageDigest digest = SecureTokens.sha256();
-        long plainBytes = 0;
-        IOException unreadable = null;
-        try (InputStream hashed = new DigestInputStream(Files.newInputStream(encrypted), digest)) {
-            try {
-                // Anything but HDB1 must be the compressed form: a foreign magic is refused by the cipher, naming it.
-                // Not closed here: closing it would close the hashed stream before the rest of it is hashed.
-                InputStream plain = DumpSource.Sealed.plaintextOf(hashed, deflated, key,
-                    FieldEncryption.requireKeyring());
-                plainBytes = plain.transferTo(OutputStream.nullOutputStream());
-            } catch (IOException refused) {
-                unreadable = refused;
-            }
-            hashed.transferTo(OutputStream.nullOutputStream());
+        ManagedDatabase.Engine engine = ManagedDatabase.Engine.forToken(dump.get(DatabaseDumpModel.ENGINE));
+        PsqlInputScan scan = engine == null ? null : engine.loadScan();
+        DumpSource.Sealed verified = DumpSource.Sealed.verified(encrypted,
+            BackupKeys.of(FieldEncryption.requireKeyring()), dump.get(DatabaseDumpModel.SHA256),
+            scan == null ? OutputStream.nullOutputStream() : scan);
+        RestoreFailure refused = scan == null ? null : scan.refusal();
+        if (refused != null) {
+            throw refused;
         }
-        String sha = SecureTokens.hex(digest.digest());
-        if (!sha.equals(dump.get(DatabaseDumpModel.SHA256))) {
-            throw new IOException("The stored dump " + key + " does not match its recorded checksum (recorded sha256 "
-                + dump.get(DatabaseDumpModel.SHA256) + ", found " + sha + "); it is refused whole");
-        }
-        if (unreadable != null) {
-            throw unreadable;
-        }
-        return new DumpSource.Sealed(encrypted, deflated, FieldEncryption.requireKeyring(), plainBytes);
+        return verified;
     }
 
     /**

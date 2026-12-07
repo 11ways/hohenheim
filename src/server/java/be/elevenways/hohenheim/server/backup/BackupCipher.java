@@ -101,11 +101,11 @@ public final class BackupCipher {
      *                     it; what reached {@code out} is then no artifact, and the caller discards it
      */
     public static void encryptDeflatedTo(byte @NonNull [] magic, @NonNull OutputStream out, @NonNull String source,
-                                         @NonNull EncryptionKeyring keyring, @NonNull Plaintext plaintext)
+                                         @NonNull BackupKeys keys, @NonNull Plaintext plaintext)
             throws IOException {
         Deflater deflater = new Deflater(Deflater.DEFAULT_COMPRESSION);
         try {
-            writeEncrypted(magic, out, source, BackupKeys.of(keyring), sink -> {
+            writeEncrypted(magic, out, source, keys, sink -> {
                 DeflaterOutputStream deflating = new DeflaterOutputStream(sink, deflater, CHUNK_BYTES);
                 plaintext.writeTo(new KeptOpen(deflating));
                 deflating.finish();
@@ -216,7 +216,14 @@ public final class BackupCipher {
     public static @NonNull InputStream decrypting(byte @NonNull [] magic, @NonNull InputStream encrypted,
                                                  @NonNull String source, @NonNull EncryptionKeyring keyring)
             throws IOException {
-        return new Decrypting(opened(magic, encrypted, BackupKeys.of(keyring)), encrypted, source,
+        return decrypting(magic, encrypted, source, BackupKeys.of(keyring));
+    }
+
+    /** {@link #decrypting(byte[], InputStream, String, EncryptionKeyring)} under {@code keys}. */
+    public static @NonNull InputStream decrypting(byte @NonNull [] magic, @NonNull InputStream encrypted,
+                                                 @NonNull String source, @NonNull BackupKeys keys)
+            throws IOException {
+        return new Decrypting(opened(magic, encrypted, keys), encrypted, source,
             MAX_PLAINTEXT_BYTES + GCM_TAG_BITS / 8);
     }
 
@@ -228,9 +235,9 @@ public final class BackupCipher {
      *                     before the ciphertext does or the ciphertext before it
      */
     public static @NonNull InputStream decryptingInflated(byte @NonNull [] magic, @NonNull InputStream encrypted,
-                                                         @NonNull String source, @NonNull EncryptionKeyring keyring)
+                                                         @NonNull String source, @NonNull BackupKeys keys)
             throws IOException {
-        return new Inflating(decrypting(magic, encrypted, source, keyring));
+        return new Inflating(decrypting(magic, encrypted, source, keys));
     }
 
     /**
@@ -346,7 +353,7 @@ public final class BackupCipher {
      * The inflated side of {@link #decryptingInflated}: its end is the compressed stream's, and only once the
      * ciphertext ended there too (its tag verified) with nothing between them.
      */
-    private static final class Inflating extends InputStream {
+    private static final class Inflating extends BulkInputStream {
 
         private final @NonNull InputStream decrypted;
         private final @NonNull Inflater inflater = new Inflater();
@@ -356,13 +363,6 @@ public final class BackupCipher {
         Inflating(@NonNull InputStream decrypted) {
             this.decrypted = decrypted;
             this.inflating = new InflaterInputStream(decrypted, this.inflater, CHUNK_BYTES);
-        }
-
-        @Override
-        public int read() throws IOException {
-            byte[] one = new byte[1];
-            int count = this.read(one, 0, 1);
-            return count < 0 ? -1 : one[0] & 0xFF;
         }
 
         @Override

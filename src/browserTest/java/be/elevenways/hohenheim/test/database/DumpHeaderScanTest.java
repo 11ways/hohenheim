@@ -2,7 +2,12 @@ package be.elevenways.hohenheim.test.database;
 
 import be.elevenways.hohenheim.server.database.DumpSource;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
+import be.elevenways.hohenheim.server.database.PsqlInputScan;
+import be.elevenways.hohenheim.server.database.RestoreFailure;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.IOException;
 import java.io.Writer;
@@ -11,6 +16,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -18,7 +24,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * What a dump says about the databases it holds is read from its head alone: the header scan that refuses a text dump
  * creating or connecting to a database of its own stops at the first table or data, never mistakes a data row for a
- * statement and holds no unbounded line; an archive's databases are read from its prelude.
+ * statement and holds no unbounded line; an archive's databases are read from its prelude. A PostgreSQL load's scan
+ * reads the whole dump as psql splits it and names the first statement that would break the one transaction its load
+ * runs in, while pg_dump's own output passes.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -124,5 +132,62 @@ class DumpHeaderScanTest {
         } finally {
             Files.deleteIfExists(file);
         }
+    }
+
+    /** A pg_dump-shaped dump whose strings, comments, function bodies and COPY rows hold every refused word. */
+    private static final String PG_DUMP_SHAPED = "\\restrict k3y\n"
+        + "SET statement_timeout = 0;\n"
+        + "SELECT pg_catalog.set_config('search_path', '', false);\n"
+        + "CREATE FUNCTION public.f() RETURNS integer LANGUAGE plpgsql AS $_$\nBEGIN\n  COMMIT;\n  RETURN 1;\n"
+        + "END\n$_$;\n"
+        + "CREATE OR REPLACE PROCEDURE public.p() LANGUAGE sql\nBEGIN ATOMIC\n  SELECT 1;\n  SELECT CASE WHEN true"
+        + " THEN 1 END;\nEND;\n"
+        + "CREATE TABLE public.t (a text, b text);\n"
+        + "COPY public.t (a, b) FROM stdin;\nCOMMIT;\t\\.x\nBEGIN\t\\\\c other\n\\.\n"
+        + "SELECT 'ROLLBACK; it''s', E'\\' END;', \"COMMIT\".x FROM (SELECT 1 AS x) AS \"COMMIT\";\n"
+        + "-- COMMIT;\n/* ROLLBACK; /* nested END; */ BEGIN; */\n"
+        + "PREPARE q AS SELECT $1::int;\n"
+        + "\\unrestrict k3y\n";
+
+    /** Every row: a plain SQL dump, and what its load's scan refuses in it ({@code null}: nothing). */
+    static Stream<Arguments> loadScanRows() {
+        return Stream.of(
+            Arguments.of("pg_dump's own output, every refused word quoted, commented, in a body or a COPY row",
+                PG_DUMP_SHAPED, null),
+            Arguments.of("a COMMIT of its own", "SELECT 1;\nCOMMIT;\n", "Dump runs COMMIT on line 2,"),
+            Arguments.of("a BEGIN in lower case, indented", "  begin;\nSELECT 1;\n", "Dump runs BEGIN on line 1,"),
+            Arguments.of("END after a comment", "/* note */ END;\n", "Dump runs END on line 1,"),
+            Arguments.of("START TRANSACTION", "SELECT 1;\nSTART TRANSACTION;\n", "Dump runs START on line 2,"),
+            Arguments.of("PREPARE TRANSACTION", "PREPARE TRANSACTION 'x';\n", "Dump runs PREPARE TRANSACTION on"
+                + " line 1,"),
+            Arguments.of("a ROLLBACK once the COPY data ended", "COPY t FROM stdin;\n1\n\\.\nROLLBACK;\n",
+                "Dump runs ROLLBACK on line 4,"),
+            Arguments.of("ABORT after a dollar quote holding a COMMIT", "SELECT $tag$ COMMIT; $tag$;\nABORT;\n",
+                "Dump runs ABORT on line 2,"),
+            Arguments.of("\\c to another database", "SELECT 1;\n\\c other\n", "Dump runs \\c on line 2,"),
+            Arguments.of("\\connect", "\\connect other\n", "Dump runs \\connect on line 1,"),
+            Arguments.of("a shell escape", "SELECT 1;\n\\! touch /tmp/x\n", "Dump runs \\! on line 2,"),
+            Arguments.of("\\. outside COPY data", "SELECT 1;\n\\.\n", "Dump runs \\. on line 2,"));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("loadScanRows")
+    void aPostgresLoadScanRefusesWhatBreaksItsOneTransaction(String row, String dump, String refused) {
+        PsqlInputScan scan = POSTGRES.loadScan();
+        assertThat(scan).as("PostgreSQL's load scans its dump").isNotNull();
+        byte[] bytes = dump.getBytes(StandardCharsets.UTF_8);
+        // Fed in two-byte pieces: a word, a quote or a line split across writes reads the same.
+        for (int at = 0; at < bytes.length; at += 2) {
+            scan.write(bytes, at, Math.min(2, bytes.length - at));
+        }
+        RestoreFailure refusal = scan.refusal();
+        if (refused == null) {
+            assertThat(refusal).as(row).isNull();
+        } else {
+            assertThat(refusal).as(row).isNotNull();
+            assertThat(refusal.getMessage()).as(row).startsWith(refused);
+            assertThat(refusal.words().key()).as(row).isEqualTo("database_dump_own_transaction");
+        }
+        assertThat(MYSQL.loadScan()).as("MySQL's load has no transaction of its own to break").isNull();
     }
 }
