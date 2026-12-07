@@ -16,11 +16,13 @@ import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.ai.server.error.ErrorMessages;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.model.Schema;
+import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.security.KnownValueRedactor;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -166,6 +168,12 @@ public final class ConsoleRedaction {
      * before the words are written as one line, so an escape of the line (a quote, a backslash, a control character)
      * never hides a secret from the redaction.
      *
+     * AIDEV-NOTE: raw failure text (a daemon's, an engine's, an exception's message) enters words ONLY as a
+     * {@link Microcopy#literal}, and a literal is redacted twice: by the known values of {@code secrets}, then by
+     * {@link ErrorMessages#redacted}'s pattern net for what merely looks like a credential (a URL's user-info, a
+     * password= or token value, a key-shaped string), which also cuts it at its first stack frame. Plain text arguments
+     * are names, codes and paths Hohenheim chose, so they pass the known values alone.
+     *
      * AIDEV-NOTE: fails closed: an argument of a kind that is neither text nor words (a number, a day) is kept only when
      * its own text quotes no secret; otherwise the words cannot be redacted and null is returned.
      *
@@ -173,7 +181,7 @@ public final class ConsoleRedaction {
      */
     public static @Nullable Microcopy redactWords(@NonNull Microcopy words, @NonNull Secrets secrets) {
         if (words.isLiteral()) {
-            return Microcopy.literal(Objects.requireNonNull(redactWhole(words.key(), secrets)));
+            return Microcopy.literal(Objects.requireNonNull(ErrorMessages.redacted(redactWhole(words.key(), secrets))));
         }
         if (words.isComposed() || words.isList()) {
             List<Microcopy> redacted = new ArrayList<>();
@@ -213,6 +221,37 @@ public final class ConsoleRedaction {
             }
         }
         return redacted;
+    }
+
+    /**
+     * THE stored line of failure words a record or a history fact keeps: every argument redacted ({@link #redactWords}),
+     * then one line of unresolved words ({@link StoredRefusalWords#line}), which each reader reads in its own language
+     * ({@link HohenheimViolations#storedMessage}).
+     *
+     * @param otherwise the words stored instead where {@code words} do not survive their redaction as words
+     * @return the line
+     */
+    public static @NonNull String storedLine(@NonNull Microcopy words, @NonNull Secrets secrets,
+                                             @NonNull Microcopy otherwise) {
+        Microcopy redacted = redactWords(words, secrets);
+        String line = redacted == null ? null : StoredRefusalWords.line(redacted);
+        if (line != null && StoredRefusalWords.read(line) != null) {
+            return line;
+        }
+        return Objects.requireNonNull(StoredRefusalWords.line(otherwise), "the fallback words store as words");
+    }
+
+    /**
+     * {@link #storedLine} of {@code around} naming {@code failure} as its {@code reason}: the failure's own words
+     * ({@link HohenheimViolations#wordsOf}, its raw text a literal), or {@link DeployFailure#UNKNOWN}'s where they do
+     * not survive their redaction as words; the caller logs the failure's detail.
+     *
+     * @return the line
+     */
+    public static @NonNull String storedLine(@NonNull Microcopy around, @NonNull Throwable failure,
+                                             @NonNull Secrets secrets) {
+        return storedLine(around.withArg("reason", HohenheimViolations.wordsOf(failure)), secrets,
+            around.withArg("reason", DeployFailure.UNKNOWN.said(Map.of())));
     }
 
     /**

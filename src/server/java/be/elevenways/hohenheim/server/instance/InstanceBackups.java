@@ -293,9 +293,13 @@ public final class InstanceBackups {
             }
         } catch (RuntimeException failed) {
             if (attempt.began || !(failed instanceof Violations || failed instanceof DomainRefusal)) {
+                // Kept as words, each reader reading them in their own language; raw text only redacted, as a literal.
+                Blast.log("BACKUP: the backup of instance", instanceId, "failed -",
+                    ConsoleRedaction.reasonOf(InstanceModel.MODEL_ID, instanceId, failed));
                 History.event(Models.get(InstanceModel.class), instanceId,
                     Change.fact(HohenheimActivityAction.BACKUP_FAILED, Map.of(HohenheimActivityAction.REASON_KEY,
-                        String.valueOf(HohenheimViolations.reasonOf(failed)))));
+                        ConsoleRedaction.storedLine(HohenheimViolations.wordsOf(failed),
+                            ConsoleRedaction.secretsOf(instanceId), DeployFailure.UNKNOWN.said(Map.of())))));
             }
             throw failed;
         }

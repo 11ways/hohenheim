@@ -1,6 +1,8 @@
 package be.elevenways.hohenheim.test;
 
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.BackupStatus;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.DatabaseDumpModel;
@@ -27,6 +29,9 @@ import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.hohenheim.test.database.DumpTargetFixture;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
+import be.elevenways.protoblast.common.i18n.LocaleChain;
+import be.elevenways.protoblast.common.i18n.MessageResolvers;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.ai.server.mcp.host.McpCoverage;
@@ -37,12 +42,14 @@ import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.auth.cms.SubjectTag;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.cms.test.support.PanelResourceCalls;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.edit.FormEntry;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.server.operation.RecordCodes;
+import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.server.storage.LocalFolderStorageKind;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import org.junit.jupiter.api.Test;
@@ -484,9 +491,32 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
             assertThat((String) onFailed.get(DatabaseModel.STATUS))
                 .as("step 4c: THE ASSERTION, the database is failed, never provisioning").isEqualTo(
                     DatabaseModel.STATUS_FAILED);
-            assertThat((String) onFailed.get(DatabaseModel.FAILURE_REASON)).as("step 4c: with its server's reason")
+            String storedReason = onFailed.get(DatabaseModel.FAILURE_REASON);
+            Microcopy kept = StoredRefusalWords.read(storedReason);
+            assertThat(kept).as("step 4c: THE ASSERTION, its reason is kept as words, never one language's text")
+                .isNotNull();
+            assertThat(kept.key()).as("step 4c: the words of its server not starting")
+                .isEqualTo("database_engine_not_started");
+            assertThat(HohenheimViolations.storedText(storedReason)).as("step 4c: with its server's reason")
                 .startsWith("Its database server '" + PREFIX + "engine-" + tag + "' did not start: ")
                 .doesNotContain("1 violation(s)");
+            assertThat(kept.resolve(LocaleChain.ofTags("nl"), MessageResolvers.getDefault()))
+                .as("step 4c: which a Dutch reader reads in Dutch")
+                .startsWith("Haar databaseserver '" + PREFIX + "engine-" + tag + "' startte niet: ");
+            assertThat(StoredRefusalWords.read(failedServer.get(DatabaseEngineModel.FAILURE_REASON)))
+                .as("step 4c: and so is the server's own reason").isNotNull();
+            // 4d. Its record form, which shows that reason, saved with a change of its own: the reason it keeps is the
+            //     stored line, never the words its reader was shown.
+            PanelResourceCalls.Answer saved = PanelResourceCalls.saveRecordForm("admin", HohenheimSlugs.DATABASES,
+                projectDatabaseId, null, Map.of(DatabaseModel.DUMPS_KEPT.getInputName(), "3"),
+                TenantConduits.operator());
+            Row savedFailed = row(DatabaseModel.MODEL_ID, projectDatabaseId);
+            assertThat(List.of(saved.status() < 400,
+                    String.valueOf((Object) savedFailed.get(DatabaseModel.DUMPS_KEPT)),
+                    String.valueOf((Object) savedFailed.get(DatabaseModel.FAILURE_REASON))))
+                .as("step 4d: THE ASSERTION, saved, its change stored and its failure reason as it was (%s)",
+                    saved.result())
+                .containsExactly(true, "3", storedReason);
             McpHttpSession.Answer failedGone = admin.call("delete", Map.of("code", projectDatabase));
             assertThat(failedGone.error()).as("step 4c: a failed database is deleted: " + failedGone.text()).isFalse();
             assertThat(Models.get(DatabaseModel.class).findById(projectDatabaseId)).as("step 4c: it is gone").isNull();

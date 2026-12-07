@@ -6,11 +6,13 @@ import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.HohenheimCapabilities;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.instance.InstanceService.Resolved;
 import be.elevenways.hohenheim.server.runtime.AppUpdateSupport;
 import be.elevenways.hohenheim.server.runtime.InstallSupport;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -91,7 +93,8 @@ public final class InstanceAppUpdates {
             InstallSupport.InstallOutcome outcome = support.runAppUpdate(resolved.spec(),
                 script, env, UPDATE_TIMEOUT_MS);
             if (!outcome.succeeded()) {
-                recordFailure(instanceId, "exit " + outcome.exitCode());
+                recordFailure(instanceId, HohenheimMicrocopy.VIOLATIONS.of("app_update_exit")
+                    .withArg("exit", outcome.exitCode()));
                 throw HohenheimViolations.instanceRefusal("app_update_failed", resolved.row(),
                     new IOException("exit " + outcome.exitCode() + "\n" + outcome.outputTail()));
             }
@@ -100,15 +103,19 @@ public final class InstanceAppUpdates {
             Blast.log("INSTANCE: app update completed for", resolved.spec().handle());
             return outcome.outputTail();
         } catch (IOException error) {
-            recordFailure(instanceId, String.valueOf(error.getMessage()));
+            Blast.log("INSTANCE: app update failed for", resolved.spec().handle(), "-",
+                ConsoleRedaction.reasonOf(InstanceModel.MODEL_ID, instanceId, error));
+            recordFailure(instanceId, HohenheimViolations.wordsOf(error));
             throw HohenheimViolations.instanceRefusal("app_update_failed", resolved.row(), error);
         }
     }
 
-    /** Records the failed update on the instance with the failure's own words. */
-    private static void recordFailure(int instanceId, @NonNull String reason) {
+    /** Records the failed update on the instance in words, raw text only redacted. */
+    private static void recordFailure(int instanceId, @NonNull Microcopy reason) {
         History.event(Models.get(InstanceModel.class), instanceId,
-            Change.fact(HohenheimActivityAction.APP_UPDATE_FAILED, Map.of(HohenheimActivityAction.REASON_KEY, reason)));
+            Change.fact(HohenheimActivityAction.APP_UPDATE_FAILED, Map.of(HohenheimActivityAction.REASON_KEY,
+                ConsoleRedaction.storedLine(reason, ConsoleRedaction.secretsOf(instanceId),
+                    DeployFailure.UNKNOWN.said(Map.of())))));
     }
 
     /**

@@ -267,23 +267,21 @@ public enum DeployFailure {
     }
 
     /**
-     * Why a deploy failed as a record keeps it (a managed database's, its server's or a stack deployment's): the words
-     * of a refusal in its chain, else {@link #reasonOf}, else, for a failure nothing here recognises, its own text.
+     * Why a deploy failed as a record keeps it (a managed database's, its server's): the words of a refusal in its
+     * chain, else {@link #reasonOf}, else, for a failure nothing here recognises, its own text as a literal.
      *
      * AIDEV-NOTE: the last branch keeps what such a record always kept (a readiness timeout of an engine that runs, a
      * logical command's exit), since a stored reason has no run whose code the server log could be named under.
      *
-     * @return the reason in the installation's default content locale
+     * @return the words, unresolved
      */
-    public static @NonNull String storedReason(@NonNull Throwable failure) {
+    public static @NonNull Microcopy storedReason(@NonNull Throwable failure) {
         List<Throwable> chain = chainOf(failure);
-        for (Throwable link : chain) {
-            if (link instanceof Violations refused && !refused.isEmpty()) {
-                return HohenheimViolations.reasonOf(refused);
-            }
+        Microcopy refused = refusalIn(chain);
+        if (refused != null) {
+            return refused;
         }
-        return of(chain) == UNKNOWN ? HohenheimViolations.reasonOf(failure)
-            : HohenheimViolations.textOf(reasonOf(failure));
+        return of(chain) == UNKNOWN ? Microcopy.literal(HohenheimViolations.reasonOf(failure)) : reasonOf(failure);
     }
 
     /**
@@ -293,13 +291,19 @@ public enum DeployFailure {
      * @return the words, unresolved
      */
     public static @NonNull Microcopy storedWords(@NonNull Throwable failure) {
-        for (Throwable link : chainOf(failure)) {
+        Microcopy refused = refusalIn(chainOf(failure));
+        return refused != null ? refused : reasonOf(failure);
+    }
+
+    /** @return the words of the first refusal in the chain, null for none */
+    private static @Nullable Microcopy refusalIn(@NonNull List<Throwable> chain) {
+        for (Throwable link : chain) {
             Microcopy refused = link instanceof Violations ? StoredRefusalWords.wordsOf(link) : null;
             if (refused != null) {
                 return refused;
             }
         }
-        return reasonOf(failure);
+        return null;
     }
 
     /** @return this member's words with these arguments by name, for a failure that never was a throwable */

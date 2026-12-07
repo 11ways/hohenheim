@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -181,7 +182,7 @@ public final class DatabaseEngines {
                 DatabaseInstances.deploy(host);
                 setStatus(engineId, DatabaseModel.STATUS_ACTIVE, null);
             } catch (IOException e) {
-                setStatus(engineId, DatabaseModel.STATUS_FAILED, DeployFailure.storedReason(e));
+                failed(engineId, DeployFailure.storedReason(e));
                 throw e;
             }
             reconcileIsolationLogged(engineId);
@@ -268,7 +269,7 @@ public final class DatabaseEngines {
                 setStatus(engineId, DatabaseModel.STATUS_ACTIVE, null);
             } catch (IOException | RuntimeException e) {
                 // Whatever ended it, the failed status says why: a refusal in its own words, read on the server's page.
-                setStatus(engineId, DatabaseModel.STATUS_FAILED, DeployFailure.storedReason(e));
+                failed(engineId, DeployFailure.storedReason(e));
                 throw e;
             }
             reconcileIsolationLogged(engineId);
@@ -358,7 +359,11 @@ public final class DatabaseEngines {
         try {
             DatabaseInstances.destroyFor(EngineHost.ofEngine(row), removeData, policy);
         } catch (IOException e) {
-            setStatus(engineId, DatabaseModel.STATUS_DESTROY_FAILED, e.getMessage());
+            stamp(engineId, DatabaseModel.STATUS_DESTROY_FAILED, ConsoleRedaction.storedLine(
+                HohenheimMicrocopy.VIOLATIONS.of("database_destroy_unverified"), e,
+                ConsoleRedaction.secretsOfOwner(DatabaseEngineModel.MODEL_ID, engineId)));
+            Blast.log("DB-ENGINE: the removal of engine", engineId, "could not be confirmed -",
+                ConsoleRedaction.reasonOf(DatabaseEngineModel.MODEL_ID, engineId, e));
             throw new IOException("Destroy of engine '" + row.get(DatabaseEngineModel.NAME)
                 + "' could not verify its teardown (record kept): " + e.getMessage(), e);
         }
@@ -399,11 +404,24 @@ public final class DatabaseEngines {
      * operator's change landing meanwhile (for_everyone false, making the server one project's) went back unsaid.
      */
     public static void setStatus(int engineId, @NonNull String status, @Nullable String reason) {
+        stamp(engineId, status, ConsoleRedaction.redactedReason(DatabaseEngineModel.MODEL_ID, engineId, reason));
+    }
+
+    /**
+     * {@link #setStatus} to failed with its reason kept as words ({@link ConsoleRedaction#storedLine}, each argument
+     * redacted through the engine's secrets), which every reader reads in its own language.
+     */
+    public static void failed(int engineId, @NonNull Microcopy failure) {
+        stamp(engineId, DatabaseModel.STATUS_FAILED, ConsoleRedaction.storedLine(failure,
+            ConsoleRedaction.secretsOfOwner(DatabaseEngineModel.MODEL_ID, engineId),
+            DeployFailure.UNKNOWN.said(Map.of())));
+    }
+
+    private static void stamp(int engineId, @NonNull String status, @Nullable String stored) {
         model().find()
             .where(DatabaseEngineModel.ID.eq(engineId))
             .assign(DatabaseEngineModel.STATUS, status)
-            .assign(DatabaseEngineModel.FAILURE_REASON,
-                ConsoleRedaction.redactedReason(DatabaseEngineModel.MODEL_ID, engineId, reason))
+            .assign(DatabaseEngineModel.FAILURE_REASON, stored)
             .updateAll();
     }
 
@@ -411,6 +429,10 @@ public final class DatabaseEngines {
      * Settles a database server's status once its engine's data moved onto its folder: a failed one is active again,
      * its reason gone, when the move started the engine on that folder, or when what failed it was that its data had
      * not moved (R10 Q4: DE109 read failed, "still keeps its volumes", after its move).
+     *
+     * AIDEV-NOTE: active after a move that did not start the engine is right: a record's status is its lifecycle
+     * alone, and every reader takes whether it serves from its engine's instance (DatabaseVerdict), which still reads
+     * down after an error (GameServerPutOnlineJourneyTest step 9b).
      *
      * @param started whether the move started the engine again
      */

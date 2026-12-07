@@ -278,7 +278,8 @@ public final class DatabaseApi {
             // its engine's. The CLI prints this rather than deriving it.
             putMemoryCeiling(entry, database);
             entry.put(InstanceKindFields.CPU_LIMIT, database.get(DatabaseModel.CPU_LIMIT));
-            entry.put("failure_reason", Objects.toString(database.get(DatabaseModel.FAILURE_REASON), ""));
+            entry.put("failure_reason",
+                Objects.toString(DatabaseService.storedText(database.get(DatabaseModel.FAILURE_REASON)), ""));
         }
         return entry;
     }
@@ -327,7 +328,8 @@ public final class DatabaseApi {
         entry.put(InstanceKindFields.CPU_LIMIT, engine.get(DatabaseEngineModel.CPU_LIMIT));
         entry.put("databases", engineId == null ? 0 : DatabaseEngines.databasesOn(engineId).size());
         entry.put("status", String.valueOf((Object) engine.get(DatabaseEngineModel.STATUS)));
-        entry.put("failure_reason", Objects.toString(engine.get(DatabaseEngineModel.FAILURE_REASON), ""));
+        entry.put("failure_reason",
+            Objects.toString(DatabaseService.storedText(engine.get(DatabaseEngineModel.FAILURE_REASON)), ""));
         return entry;
     }
 }

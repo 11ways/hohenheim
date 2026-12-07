@@ -1105,6 +1105,12 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 assertThat(MicrocopyText.say(((Violations) cut).all().getFirst().message()))
                     .as("step 5i-b2: whole words, never cut at a colon").doesNotEndWith(":")
                     .contains("It stays where it was");
+                Microcopy keptWhy = StoredRefusalWords.read(String.valueOf(RecordedChanges.withFact(
+                        Models.get(InstanceModel.class), appId, HohenheimActivityAction.VOLUME_MOVE_FAILED).getLast()
+                    .fact(HohenheimActivityAction.VOLUME_MOVE_FAILED).get(HohenheimActivityAction.REASON_KEY)));
+                assertThat(keptWhy == null ? null : keptWhy.key())
+                    .as("step 5i-b2: its history keeps why as the refusal's words, never one language's text")
+                    .isEqualTo("volume_restore_failed");
                 // 5i-b3. A copy whose file holds other bytes at the same size, owner and mode (a disk that wrote other
                 //        bytes): refused on its content, the target folder it made gone, the folder where it was with
                 //        its own bytes, running, its history saying the move did not happen; the refusal names the file
@@ -1471,10 +1477,16 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             //     yet), and a move the daemon refuses: answered in a sentence naming the server by its name and code,
             //     never its engine's app name or the daemon's own text; its named volume stays. Red on eb5e8894:
             //     "Moving the volumes of dbengine-... failed, its Docker named volumes kept: the daemon refuses ...".
-            DatabaseEngines.setStatus(serverId, DatabaseModel.STATUS_FAILED, StoredRefusalWords.line(
-                HohenheimMicrocopy.VIOLATIONS.of("database_server_volumes_not_moved")
-                    .withArg("name", PREFIX + "kept-server").withArg("code", serverCode)
-                    .withArg("operation", "Move volumes")));
+            //     Its failed status is the one its own redeploy writes, refused for its data not moved yet.
+            Throwable notMoved = catchThrowable(() -> DatabaseEngines.redeploy(serverId));
+            assertThat(notMoved).as("step 9b: its redeploy is refused before its data moved").isNotNull();
+            Row refusedServer = Models.get(DatabaseEngineModel.class).findById(serverId);
+            Microcopy notMovedWords = StoredRefusalWords.read(refusedServer.get(DatabaseEngineModel.FAILURE_REASON));
+            assertThat(List.of(String.valueOf((Object) refusedServer.get(DatabaseEngineModel.STATUS)),
+                    notMovedWords == null ? "null" : notMovedWords.key(), statusOf(serverEngine)))
+                .as("step 9b: before the move, failed for its data not moved, its engine down after an error")
+                .containsExactly(DatabaseModel.STATUS_FAILED, "database_server_volumes_not_moved",
+                    InstanceModel.STATUS_ERROR);
             daemon.failNextCreate(new IOException("the daemon refuses this create"));
             Throwable failedMove = catchThrowable(() -> OperationPipeline.invoke(OperationRequest.of(
                     DatabaseParts.MOVE_ENGINE_VOLUMES, CmsPlacementSurface.ADMIN_ACTION)
@@ -1498,10 +1510,14 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 .as("step 9: its named volume gone, its files on its folder").containsExactly(false, "17\n");
             Row settled = Models.get(DatabaseEngineModel.class).findById(serverId);
             assertThat(List.of(String.valueOf((Object) settled.get(DatabaseEngineModel.STATUS)),
-                    String.valueOf((Object) settled.get(DatabaseEngineModel.FAILURE_REASON))))
+                    String.valueOf((Object) settled.get(DatabaseEngineModel.FAILURE_REASON)), statusOf(serverEngine)))
                 .as("step 9: THE ASSERTION (R10 Q4), moved, its failed status and its stale reason are gone; red on"
-                    + " eb5e8894")
-                .containsExactly(DatabaseModel.STATUS_ACTIVE, "null");
+                    + " eb5e8894. ACTIVE is its lifecycle alone: its engine, not started by the move, stays down")
+                .containsExactly(DatabaseModel.STATUS_ACTIVE, "null", InstanceModel.STATUS_ERROR);
+            assertThat(McpCalls.readLines(DatabaseEngineModel.MODEL_ID, serverId, TenantConduits.operator())
+                    .get(DatabaseParts.STATUS_LINE))
+                .as("step 9b: after the move, its read says it is down after an error, never running")
+                .startsWith(MicrocopyText.say(HohenheimMicrocopy.DATABASE_STATUS.of("stopped_after_error")));
             assertThat(McpCalls.readLines(DatabaseEngineModel.MODEL_ID, serverId, TenantConduits.operator())
                     .get("volume " + DatabaseContainerKind.DATA_FOLDER))
                 .as("step 9: THE ASSERTION (P4), moved, its read shows its folder and that it is overwritten in place")

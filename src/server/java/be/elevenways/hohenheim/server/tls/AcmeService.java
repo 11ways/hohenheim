@@ -27,6 +27,7 @@ import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.net.Hostnames;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
+import be.elevenways.hohenheim.server.instance.ConsoleRedaction;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.protoblast.common.Blast;
@@ -1431,8 +1432,12 @@ public class AcmeService {
     private static void notifyRenewalFailure(Row certRow, String niceName, String message) {
         Integer errorCount = certRow.get(CertificateModel.ERROR_COUNT);
         if (errorCount == null || errorCount != 1) return;
+        // The admin's sentence for the failure, as the history keeps it: keyed words each recipient reads in their own
+        // language, never the CA's raw text, which stays in RENEWAL_ERROR and the log.
+        Microcopy said = ConsoleRedaction.redactWords(RenewalFailure.sentenceFor(message),
+            ConsoleRedaction.Secrets.NONE);
         Microcopy body = HohenheimMicrocopy.ALERT.of("cert_renewal_failed_body")
-            .withArg("reason", message == null ? "-" : message);
+            .withArg("reason", said != null ? said : AcmeProblem.sentenceFor(null));
         Instant expiresOn = certRow.get(CertificateModel.EXPIRES_ON);
         String names = certRow.get(CertificateModel.DOMAIN_NAMES_TEXT);
         if (expiresOn != null && names != null && !names.isBlank()) {
@@ -1480,8 +1485,12 @@ public class AcmeService {
         certRow.set(CertificateModel.RENEWAL_FAILED_AT, now);
         Object id = certRow.get(CertificateModel.ID);
         if (id != null) {
+            // The CA's own text stays in RENEWAL_ERROR and the log; the history keeps the admin's sentence as words,
+            // which name no secret of Hohenheim's.
             History.event(Models.get(CertificateModel.class), id, Change.fact(HohenheimActivityAction.RENEWAL_FAILED,
-                Map.of(HohenheimActivityAction.REASON_KEY, String.valueOf(message))));
+                Map.of(HohenheimActivityAction.REASON_KEY, ConsoleRedaction.storedLine(
+                    RenewalFailure.sentenceFor(message), ConsoleRedaction.Secrets.NONE,
+                    AcmeProblem.sentenceFor(null)))));
         }
     }
 

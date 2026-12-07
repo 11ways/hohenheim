@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.database;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.zenit.common.orm.model.DoomedRows;
@@ -400,7 +401,7 @@ public final class InstanceDatabaseLinks {
             return HohenheimMicrocopy.VIOLATIONS.of("database_not_ready")
                 .withFilter("state", DatabaseModel.STATUS_FAILED)
                 .withArg("name", name)
-                .withArg("reason", failure);
+                .withArg("reason", HohenheimViolations.storedMessage(failure));
         }
         return HohenheimMicrocopy.VIOLATIONS.of("database_not_ready")
             .withArg("name", name)

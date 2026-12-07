@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.test.instance;
 
 import be.elevenways.hohenheim.HohenheimActivityAction;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
@@ -15,6 +16,7 @@ import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.security.Secret;
 import be.elevenways.protoblast.common.net.Turns;
 import be.elevenways.zenit.test.support.ServedApp;
@@ -85,9 +87,16 @@ class HungWorkloadsTest {
             // 4. The third silent sweep in a row restarts it, once, and says so in its history.
             assertThat(watch.sweep()).as("step 4: three silent sweeps in a row restart it").contains(app);
             assertThat(restarted).as("step 4: through the restart lane, once").containsOnlyOnce(app);
-            assertThat(RecordedChanges.withFact(Models.get(InstanceModel.class), app,
-                    HohenheimActivityAction.RESTARTED_UNANSWERED))
-                .as("step 4: the history names why").hasSize(1);
+            List<RecordedChanges.Recorded> restarts = RecordedChanges.withFact(Models.get(InstanceModel.class), app,
+                HohenheimActivityAction.RESTARTED_UNANSWERED);
+            assertThat(restarts).as("step 4: the history names why").hasSize(1);
+            String why = String.valueOf(restarts.getFirst().fact(HohenheimActivityAction.RESTARTED_UNANSWERED)
+                .get(HohenheimActivityAction.REASON_KEY));
+            assertThat(List.of(String.valueOf(StoredRefusalWords.read(why) == null ? null
+                    : StoredRefusalWords.read(why).key()), HohenheimViolations.storedText(why)))
+                .as("step 4: THE ASSERTION, as keyed words, never one language's text")
+                .containsExactly("workload_no_http_answer",
+                    "It accepts connections but gave no HTTP answer within 5 seconds");
             assertThat(watch.sweep()).as("step 4: the count starts over after a restart").doesNotContain(app);
 
             // 5. A workload that keeps hanging after its restarts is left alone: a restart is evidently no cure.

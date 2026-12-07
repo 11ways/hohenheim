@@ -40,6 +40,7 @@ import be.elevenways.hohenheim.server.util.UtcStamp;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
@@ -76,6 +77,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.function.Function;
 
 /**
@@ -249,7 +251,7 @@ public class DatabaseService extends DatasourceScoped {
             return connection;
         } catch (IOException | RuntimeException e) {
             // A refusal (a server that did not start) fails the record as an IOException does: never left provisioning.
-            setStatus(recordId, DatabaseModel.STATUS_FAILED, DeployFailure.storedReason(e));
+            failed(recordId, DeployFailure.storedReason(e));
             throw e;
         }
     }
@@ -498,11 +500,8 @@ public class DatabaseService extends DatasourceScoped {
         try {
             runLogical(host, handle, command, env, what);
         } catch (IOException | RuntimeException failed) {
-            throw drifted(recordId, row, secrets, "Changing the password of '" + name + "' failed after the engine was"
-                + " asked to take it (" + ConsoleRedaction.redactWhole(HohenheimViolations.reasonOf(failed), secrets)
-                + "); the engine may now hold the new password, which the record keeps as pending: retrying the"
-                + " rotation, or the next use of the credential (a dump, a restore, a move), asks the engine which"
-                + " password it admits and stores the pending one if the engine took it");
+            throw drifted(recordId, row, secrets, HohenheimMicrocopy.VIOLATIONS.of("database_password_drifted")
+                .withArg("name", name), failed);
         }
         try {
             TenantWrites.inAuthorizedOperation(() -> exec(() -> model().getResolvedDatasource().withTransaction(
@@ -515,14 +514,10 @@ public class DatabaseService extends DatasourceScoped {
             try {
                 runLogical(host, handle, command, undo, "set the password of '" + name + "' back");
             } catch (IOException | RuntimeException notUndone) {
-                throw drifted(recordId, row, secrets, "The engine of '" + name + "' took the new password but storing"
-                    + " it failed (" + why + "), and setting the engine back failed too ("
-                    + ConsoleRedaction.redactWhole(HohenheimViolations.reasonOf(notUndone), secrets) + "): the"
-                    + " engine holds the new password while the record keeps the old one"
-                    + (shared ? "" : " and so does the engine instance's stored environment, so restarting the"
-                        + " database is unsafe")
-                    + " until the record stores it. The record keeps it as pending: retrying the rotation, or the next"
-                    + " use of the credential (a dump, a restore, a move), finds the engine admitting it and stores it");
+                Blast.log("DB: storing the new password of", name, "failed -", why);
+                throw drifted(recordId, row, secrets, HohenheimMicrocopy.VIOLATIONS.of(shared
+                    ? "database_password_unstored" : "database_password_unstored_own").withArg("name", name),
+                    notUndone);
             }
             clearPending(recordId, secrets);
             throw new IOException("Changing the password of '" + name + "' failed while storing it (" + why
@@ -664,20 +659,24 @@ public class DatabaseService extends DatasourceScoped {
     }
 
     /**
-     * Stamp a password change's drift on the record as its failure reason ({@link CredentialStamp}) and hand back the
-     * refusal saying it; a stamp that fails too is logged, never masking the refusal.
+     * Stamp a password change's drift on the record as its failure reason ({@link CredentialStamp}), {@code failure}
+     * its reason, and hand back the refusal saying it; a stamp that fails too is logged, never masking the refusal.
+     *
+     * @param around the drift's words, naming the failure as their {@code reason}
      */
     private IOException drifted(int recordId, @NonNull Row row, ConsoleRedaction.@NonNull Secrets secrets,
-                                @NonNull String reason) {
-        String stamped = CredentialStamp.of(reason);
+                                @NonNull Microcopy around, @NonNull Throwable failure) {
+        Blast.log("DB: the password change of", row.get(DatabaseModel.NAME), "drifted -",
+            ConsoleRedaction.redactWhole(HohenheimViolations.reasonOf(failure), secrets));
+        String stamped = CredentialStamp.of(around, failure, secrets);
         try {
-            TenantWrites.inAuthorizedOperation(() -> setStatus(recordId,
-                Objects.toString(row.get(DatabaseModel.STATUS), DatabaseModel.STATUS_ACTIVE), stamped));
+            TenantWrites.inAuthorizedOperation(() -> query(() -> stamp(recordId,
+                Objects.toString(row.get(DatabaseModel.STATUS), DatabaseModel.STATUS_ACTIVE), stamped)));
         } catch (RuntimeException unstamped) {
             Blast.log("DB: the password drift of", row.get(DatabaseModel.NAME), "could not be stamped either -",
                 ConsoleRedaction.redactWhole(HohenheimViolations.reasonOf(unstamped), secrets));
         }
-        return new IOException(stamped);
+        return new IOException(HohenheimViolations.storedText(stamped));
     }
 
     /**
@@ -685,25 +684,38 @@ public class DatabaseService extends DatasourceScoped {
      * a redis engine left without a password it could start with): the only failure reasons a credential that settles
      * clears, so a provisioning or destroy failure stamped beside one survives a password change.
      *
-     * AIDEV-NOTE: a stamp is recognised by its lead, which every credential stamp starts with and no other writer of
-     * {@link DatabaseModel#FAILURE_REASON} spells; redaction never reaches it, since it names no secret.
+     * AIDEV-NOTE: a stamp is recognised by its words' key ({@link #KEYS}); one stored before 2026-12-07 was English
+     * text, recognised by the {@link #LEAD} every such stamp started with and no other writer of
+     * {@link DatabaseModel#FAILURE_REASON} spelled.
      */
     static final class CredentialStamp {
 
-        /** What every credential stamp starts with. */
+        /** What every credential stamp stored as text started with. */
         static final String LEAD = "Password not settled: ";
+
+        /** The keys of a credential stamp's words. */
+        static final Set<String> KEYS = Set.of("database_password_drifted", "database_password_unstored",
+            "database_password_unstored_own", "database_redis_password_missing");
 
         private CredentialStamp() {
         }
 
-        /** @return {@code reason} as a credential stamp */
-        static @NonNull String of(@NonNull String reason) {
-            return LEAD + reason;
+        /** @return {@code around}, a {@link #KEYS} member's words, naming {@code failure}, as a stored line */
+        static @NonNull String of(@NonNull Microcopy around, @NonNull Throwable failure,
+                                  ConsoleRedaction.@NonNull Secrets secrets) {
+            if (!KEYS.contains(around.key())) {
+                throw new IllegalArgumentException("no credential stamp: " + around.key());
+            }
+            return ConsoleRedaction.storedLine(around, failure, secrets);
         }
 
         /** @return whether a stored failure reason is a credential stamp */
         static boolean is(@Nullable String failureReason) {
-            return failureReason != null && failureReason.startsWith(LEAD);
+            if (failureReason == null) {
+                return false;
+            }
+            Microcopy words = StoredRefusalWords.read(failureReason);
+            return words != null ? KEYS.contains(words.key()) : failureReason.startsWith(LEAD);
         }
 
         /** Clear the record's failure reason when it is a credential stamp; any other is left as it is. */
@@ -1079,9 +1091,9 @@ public class DatabaseService extends DatasourceScoped {
                 });
             } catch (IOException | DomainRefusal refused) {
                 // The lease stayed taken for the whole queue wait: the record must not stay "provisioning" for good.
-                String reason = stampProvisioning(recordId, DatabaseModel.STATUS_FAILED,
-                    DeployFailure.storedReason(refused));
-                Blast.log("DB: provisioning of database record", recordId, "never got its turn -", reason);
+                String reason = stampProvisioning(() -> failed(recordId, DeployFailure.storedReason(refused)));
+                Blast.log("DB: provisioning of database record", recordId, "never got its turn -",
+                    HohenheimViolations.storedText(reason));
             }
         });
     }
@@ -1104,14 +1116,14 @@ public class DatabaseService extends DatasourceScoped {
         String name = row.get(DatabaseModel.NAME);
         try {
             provisionRuntime(row);
-            stampProvisioning(recordId, DatabaseModel.STATUS_ACTIVE, null);
+            stampProvisioning(() -> setStatus(recordId, DatabaseModel.STATUS_ACTIVE, null));
         } catch (Exception | Error e) {
             // TERMINAL and visible: the status is what the list badge, the detail
             // page and DatabaseAttention.failedDatabases read; the reason rides the
             // record so the operator learns WHY without the journal. An Error marks the record failed too (a record
             // left "provisioning" is wedged for good), then propagates: the pool decides what an Error means.
-            String reason = stampProvisioning(recordId, DatabaseModel.STATUS_FAILED, DeployFailure.storedReason(e));
-            Blast.log("DB: provisioning failed for", name, "-", reason);
+            String reason = stampProvisioning(() -> failed(recordId, DeployFailure.storedReason(e)));
+            Blast.log("DB: provisioning failed for", name, "-", HohenheimViolations.storedText(reason));
             if (e instanceof Error error) {
                 throw error;
             }
@@ -1218,18 +1230,17 @@ public class DatabaseService extends DatasourceScoped {
         } catch (IOException | RuntimeException failed) {
             ConsoleRedaction.Secrets secrets = query(() -> ConsoleRedaction.secretsOfOwner(DatabaseModel.MODEL_ID,
                 recordId)).and(new ConsoleRedaction.Secrets(Set.of(generated), true));
-            String reason = CredentialStamp.of("The redis engine of '" + name + "' has no password in its stored"
-                + " environment, so it cannot start again, and giving it one failed ("
-                + ConsoleRedaction.redactWhole(HohenheimViolations.reasonOf(failed), secrets) + "). Change its"
-                + " password once the engine runs, or give the record one by hand");
+            String reason = CredentialStamp.of(HohenheimMicrocopy.VIOLATIONS.of("database_redis_password_missing")
+                .withArg("name", name), failed, secrets);
             try {
-                TenantWrites.inAuthorizedOperation(() -> setStatus(recordId,
-                    Objects.toString(row.get(DatabaseModel.STATUS), DatabaseModel.STATUS_ACTIVE), reason));
+                TenantWrites.inAuthorizedOperation(() -> query(() -> stamp(recordId,
+                    Objects.toString(row.get(DatabaseModel.STATUS), DatabaseModel.STATUS_ACTIVE), reason)));
             } catch (RuntimeException unstamped) {
                 Blast.log("DB: the failed redis password repair of", name, "could not be stamped either -",
                     ConsoleRedaction.redactWhole(HohenheimViolations.reasonOf(unstamped), secrets));
             }
-            Blast.log("DB:", reason);
+            Blast.log("DB: the redis engine of", name, "has no password and giving it one failed -",
+                ConsoleRedaction.redactWhole(HohenheimViolations.reasonOf(failed), secrets));
             return false;
         }
     }
@@ -1285,15 +1296,30 @@ public class DatabaseService extends DatasourceScoped {
      * @return the reason as stored (redacted); null for none
      */
     private @Nullable String setStatus(int recordId, String status, @Nullable String failureReason) {
-        return query(() -> {
-            String stored = ConsoleRedaction.redactedReason(DatabaseModel.MODEL_ID, recordId, failureReason);
-            model().find()
-                .where(DatabaseModel.ID.eq(recordId))
-                .assign(DatabaseModel.STATUS, status)
-                .assign(DatabaseModel.FAILURE_REASON, stored)
-                .updateAll();
-            return stored;
-        });
+        return query(() -> stamp(recordId, status,
+            ConsoleRedaction.redactedReason(DatabaseModel.MODEL_ID, recordId, failureReason)));
+    }
+
+    /**
+     * {@link #setStatus} to failed with its reason kept as words ({@link ConsoleRedaction#storedLine}, each argument
+     * redacted through the record's secrets), which every reader reads in its own language
+     * ({@link HohenheimViolations#storedMessage}).
+     *
+     * @return the reason as stored
+     */
+    private @NonNull String failed(int recordId, @NonNull Microcopy failure) {
+        return query(() -> stamp(recordId, DatabaseModel.STATUS_FAILED, ConsoleRedaction.storedLine(failure,
+            ConsoleRedaction.secretsOfOwner(DatabaseModel.MODEL_ID, recordId), DeployFailure.UNKNOWN.said(Map.of()))));
+    }
+
+    /** @return {@code stored}, written with the status in one update */
+    private @Nullable String stamp(int recordId, @NonNull String status, @Nullable String stored) {
+        model().find()
+            .where(DatabaseModel.ID.eq(recordId))
+            .assign(DatabaseModel.STATUS, status)
+            .assign(DatabaseModel.FAILURE_REASON, stored)
+            .updateAll();
+        return stored;
     }
 
     /**
@@ -1312,17 +1338,17 @@ public class DatabaseService extends DatasourceScoped {
     }
 
     /**
-     * {@link #setStatus} as the provisioning job's own outcome: the system's work of {@code DATABASE_PROVISION}, never
-     * an action of whoever asked for the database, whose own history row is the create.
+     * A status stamp ({@link #setStatus}, {@link #failed}) as the provisioning job's own outcome: the system's work of
+     * {@code DATABASE_PROVISION}, never an action of whoever asked for the database, whose own history row is the
+     * create.
      *
      * AIDEV-NOTE: the job runs as system work ON BEHALF of the asking person (submit), so its writes keep that person
      * as their actor; the stamp alone is detached from them, or a create on a linked server read "changed" there.
      *
      * @return the reason as stored (redacted); null for none
      */
-    private @Nullable String stampProvisioning(int recordId, String status, @Nullable String failureReason) {
-        return ExecutionIdentity.supplyDetachedAsSystem(HohenheimSystemPurposes.DATABASE_PROVISION,
-            () -> setStatus(recordId, status, failureReason));
+    private @Nullable String stampProvisioning(@NonNull Supplier<@Nullable String> stamp) {
+        return ExecutionIdentity.supplyDetachedAsSystem(HohenheimSystemPurposes.DATABASE_PROVISION, stamp::get);
     }
 
     /** All persisted database records. */
@@ -1369,6 +1395,11 @@ public class DatabaseService extends DatasourceScoped {
         return detailOf(row);
     }
 
+    /** @return a stored failure reason in the installation's words ({@link HohenheimViolations#storedText}), or null */
+    static @Nullable String storedText(@Nullable String stored) {
+        return stored == null || stored.isBlank() ? stored : HohenheimViolations.storedText(stored);
+    }
+
     /** Full detail for an already-loaded database row, including live container status. */
     public Detail detailOf(Row row) {
         ManagedDatabase.Engine engine = engineOf(row);
@@ -1384,7 +1415,7 @@ public class DatabaseService extends DatasourceScoped {
             Boolean.TRUE.equals(row.get(DatabaseModel.EPHEMERAL)),
             hostNameOf(row),
             statusOf(row),
-            row.get(DatabaseModel.FAILURE_REASON),
+            storedText(row.get(DatabaseModel.FAILURE_REASON)),
             live.running(),
             live.state(),
             live.port(),
@@ -1800,7 +1831,11 @@ public class DatabaseService extends DatasourceScoped {
                 // operation whose destroy gate already ran above; a tenant-originated
                 // caller must not see its refusal rewritten as "status is frozen".
                 TenantWrites.inAuthorizedOperation(
-                    () -> setStatus(recordId, DatabaseModel.STATUS_DESTROY_FAILED, e.getMessage()));
+                    () -> query(() -> stamp(recordId, DatabaseModel.STATUS_DESTROY_FAILED,
+                        ConsoleRedaction.storedLine(HohenheimMicrocopy.VIOLATIONS.of("database_destroy_unverified"), e,
+                            ConsoleRedaction.secretsOfOwner(DatabaseModel.MODEL_ID, recordId)))));
+                Blast.log("DB: the removal of", name, "could not be confirmed -",
+                    ConsoleRedaction.reasonOf(DatabaseModel.MODEL_ID, recordId, e));
                 throw new IOException("Destroy of '" + name + "' could not verify its teardown"
                     + " (record kept): " + e.getMessage(), e);
             }
@@ -2108,16 +2143,17 @@ public class DatabaseService extends DatasourceScoped {
             // a 5.3 GB archive) skipped this block entirely and left the record
             // "provisioning" and its workload stopped, with no line in any log. The
             // compensation runs for every failure; the Error is rethrown as itself.
-            String reason = query(() -> ConsoleRedaction.redactWhole(HohenheimViolations.reasonOf(failed),
-                ConsoleRedaction.secretsOfOwner(DatabaseModel.MODEL_ID, recordId).and(targetEngine[0] < 0
-                    ? ConsoleRedaction.Secrets.NONE
-                    : ConsoleRedaction.secretsOfOwner(DatabaseEngineModel.MODEL_ID, targetEngine[0]))));
+            ConsoleRedaction.Secrets secrets = query(() -> ConsoleRedaction.secretsOfOwner(DatabaseModel.MODEL_ID,
+                recordId).and(targetEngine[0] < 0 ? ConsoleRedaction.Secrets.NONE
+                    : ConsoleRedaction.secretsOfOwner(DatabaseEngineModel.MODEL_ID, targetEngine[0])));
+            String reason = ConsoleRedaction.redactWhole(HohenheimViolations.reasonOf(failed), secrets);
             Blast.log("DB-MOVE: moving", name, "failed -", reason);
             // The record goes back to ACTIVE before its consumers are redeployed: a deploy
             // resolves the injected credentials off the record and REFUSES a database that
             // is not active (database_not_ready), so the other order left every workload
             // stopped after a refused move -- observed live on 2026-09-02 (invulassistent).
-            setStatus(recordId, DatabaseModel.STATUS_ACTIVE, "Move to a shared engine failed: " + reason);
+            query(() -> stamp(recordId, DatabaseModel.STATUS_ACTIVE, ConsoleRedaction.storedLine(
+                HohenheimMicrocopy.VIOLATIONS.of("database_move_shared_failed"), failed, secrets)));
             for (int instanceId : stopped) {
                 try {
                     exec(() -> new InstanceService().deploy(instanceId));

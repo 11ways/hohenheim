@@ -2,7 +2,6 @@ package be.elevenways.hohenheim.server.application;
 
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
-import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -12,6 +11,8 @@ import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.auth.TenantWrites;
 import be.elevenways.hohenheim.server.cms.DeleteImpact;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
+import be.elevenways.hohenheim.server.instance.ConsoleRedaction;
+import be.elevenways.hohenheim.server.instance.DeployFailure;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.InstanceImagePolicy;
 import be.elevenways.hohenheim.server.instance.InstanceService;
@@ -353,7 +354,9 @@ public final class AppImageFollowers {
             if (InstanceModel.STATUS_RUNNING.equals(status) || InstanceModel.STATUS_STARTING.equals(status)) {
                 History.event(Models.get(InstanceModel.class), instanceId, Change.fact(
                     HohenheimActivityAction.APP_FOLLOW_REFUSED, Map.of(HohenheimActivityAction.APP_KEY, appName(),
-                        HohenheimActivityAction.REASON_KEY, HohenheimViolations.reasonOf(refused))));
+                        HohenheimActivityAction.REASON_KEY, ConsoleRedaction.storedLine(
+                            DeployFailure.storedWords(refused), ConsoleRedaction.secretsOf(instanceId),
+                            DeployFailure.UNKNOWN.said(Map.of())))));
             }
         }
 

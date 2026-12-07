@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.AttentionItem;
 import be.elevenways.hohenheim.AttentionSeverity;
 import be.elevenways.hohenheim.AttentionSubject;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.*;
@@ -96,7 +97,8 @@ public final class DatabaseAttention {
             }
             items.add(item(AttentionSeverity.WARNING, "database",
                 HohenheimMicrocopy.ATTENTION_TITLE.of("database").withArg("name", rolledBackNames.apply(row)),
-                HohenheimMicrocopy.ATTENTION_DETAIL.of("database_operation_failed").withArg("reason", reason),
+                HohenheimMicrocopy.ATTENTION_DETAIL.of("database_operation_failed")
+                    .withArg("reason", HohenheimViolations.storedMessage(reason)),
                 CmsRoutes.detail(ADMIN, HohenheimSlugs.DATABASES, row.get(DatabaseModel.ID)),
                 HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_database")));
         }
@@ -314,7 +316,7 @@ public final class DatabaseAttention {
                 reason == null || reason.isBlank()
                     ? HohenheimMicrocopy.ATTENTION_DETAIL.of("provisioning_failed")
                     : HohenheimMicrocopy.ATTENTION_DETAIL.of("engine_provisioning_failed_reason")
-                        .withArg("reason", reason),
+                        .withArg("reason", HohenheimViolations.storedMessage(reason)),
                 CmsRoutes.detail(ADMIN, HohenheimSlugs.DATABASE_ENGINES,
                     row.get(DatabaseEngineModel.ID)),
                 HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_engine")));

@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.activity.OperationSentences;
 import be.elevenways.hohenheim.StateBadge;
 import be.elevenways.hohenheim.StateLineCell;
@@ -985,9 +986,17 @@ public final class DatabaseParts {
                 if (mapped.containsKey(DatabaseModel.NAME.getName())) {
                     mapped.put(DatabaseModel.NAME.getName(), TenantDatabases.shownName(database));
                 }
+                worded(mapped, DatabaseModel.FAILURE_REASON);
                 for (String entry : asked) mapped.put(entry, null);
                 return mapped;
             }));
+    }
+
+    /** Puts a stored failure reason in its reader's words ({@link HohenheimViolations#storedMessage}), not as stored. */
+    private static void worded(@NonNull Map<String, Object> values, @NonNull Field<String, ?> failureReason) {
+        if (values.get(failureReason.getName()) instanceof String stored && !stored.isBlank()) {
+            values.put(failureReason.getName(), HohenheimViolations.storedMessage(stored));
+        }
     }
 
     /**
@@ -1352,7 +1361,7 @@ public final class DatabaseParts {
         for (Row database : databases) {
             DatabaseVerdict verdict = verdicts.apply(database);
             reasons.add(verdict.serves() ? null
-                : verdict.reason() == null ? plain : withReason.withArg("cause", verdict.reason()));
+                : verdict.reason() == null ? plain : withReason.withArg("reason", verdict.asSentence()));
         }
         return reasons;
     }
@@ -1692,6 +1701,7 @@ public final class DatabaseParts {
                 Map<String, Object> mapped = new LinkedHashMap<>(values);
                 Row owner = ProjectAllowances.ownersOf(List.of(engine)).get(engine.get(DatabaseEngineModel.ID));
                 mapped.put(DatabaseRecordWrites.ONLY_FOR.getName(), owner == null ? null : owner.get(ProjectModel.ID));
+                worded(mapped, DatabaseEngineModel.FAILURE_REASON);
                 return mapped;
             }))
             .list(ResourceList.rows(table).chrome(CmsSupport.WIDE_LIST).facets().ruleFilters()

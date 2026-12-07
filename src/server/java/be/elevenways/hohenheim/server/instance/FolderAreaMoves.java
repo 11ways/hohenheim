@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.server.auth.TenantWrites;
+import be.elevenways.hohenheim.server.files.FileFailure;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
 import be.elevenways.hohenheim.server.instance.InstanceService.Resolved;
@@ -261,11 +262,14 @@ public final class FolderAreaMoves {
             endJournal(journal);
             Blast.log("FILES: the folder move of", name, "of instance", ownerId, "to", to.root(), "failed -",
                 HohenheimViolations.reasonOf(failed));
+            Microcopy why = InstanceBackups.captureWords(owner, failed);
             if (!switched[0]) {
-                // The heading of the move's history says it did not happen, never the move's past tense (R18 D2).
+                // The heading of the move's history says it did not happen, never the move's past tense (R18 D2); its
+                // reason is kept as words, each reader reading it in their own language.
                 History.event(Models.get(InstanceModel.class), ownerId, Change.fact(
                     HohenheimActivityAction.VOLUME_MOVE_FAILED, Map.of(HohenheimActivityAction.VOLUME_KEY, name,
-                        HohenheimActivityAction.REASON_KEY, String.valueOf(HohenheimViolations.reasonOf(failed)))));
+                        HohenheimActivityAction.REASON_KEY, ConsoleRedaction.storedLine(why,
+                            ConsoleRedaction.secretsOf(ownerId), FileFailure.UNNAMED.words()))));
             }
             // Every refusal of a move that did not happen is said as one: the folder named, where it stays, and why
             // in words, never a step's bare text cut where its process ended (rehearsal R18B P4: "... on the Btrfs
@@ -273,7 +277,7 @@ public final class FolderAreaMoves {
             Violations refused = Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of(switched[0]
                     ? "volume_area_moved_not_started" : "volume_area_move_failed")
                 .withArg("name", name).withArg("area", to.words())
-                .withArg("reason", InstanceBackups.captureWords(owner, failed)));
+                .withArg("reason", why));
             refused.initCause(failed);
             throw refused;
         } finally {

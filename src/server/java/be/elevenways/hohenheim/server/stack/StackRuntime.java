@@ -701,7 +701,7 @@ public class StackRuntime {
             // and the returned failure never hold the raw reason, which may quote a service's credential. A failure
             // DeployFailure recognises (a carry refused, a port taken) is stored in its words, never its own text.
             String safeFailure = scoped(() -> ConsoleRedaction.redactedReason(StackModel.MODEL_ID, stackId,
-                DeployFailure.storedReason(e)));
+                HohenheimViolations.textOf(DeployFailure.storedReason(e))));
             log.append("FAILED: ").append(safeFailure).append('\n');
             setStatus(stackId, StackModel.STATUS_FAILED);
             scoped(() -> {

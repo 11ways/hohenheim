@@ -2,7 +2,10 @@ package be.elevenways.hohenheim.test.host;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
+import be.elevenways.hohenheim.HohenheimActivityAction;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.hohenheim.server.host.HostAdmission;
 import be.elevenways.hohenheim.server.host.HostKeys;
 import be.elevenways.hohenheim.server.host.HostPins;
@@ -14,10 +17,12 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
+import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -90,6 +95,14 @@ class HostQuarantineStickinessTest {
             assertThat((String) quarantined.get(HostModel.QUARANTINE_REASON))
                 .as("step 2: with the reason kept beside it")
                 .contains("identification has changed");
+            String recordedWhy = String.valueOf(RecordedChanges.withFact(model, quarantined.get(HostModel.ID),
+                HohenheimActivityAction.QUARANTINED).getFirst().fact(HohenheimActivityAction.QUARANTINED)
+                .get(HohenheimActivityAction.REASON_KEY));
+            assertThat(List.of(String.valueOf(StoredRefusalWords.read(recordedWhy) == null ? null
+                    : StoredRefusalWords.read(recordedWhy).key()), HohenheimViolations.storedText(recordedWhy)))
+                .as("step 2: THE ASSERTION, its history keeps the answer as words around the redacted text")
+                .containsExactly("probe_answered",
+                    "What its connection answered: remote host identification has changed");
             assertThat(HostTrustSlot.SSH.offeredOf(quarantined))
                 .as("step 2: and nothing was offered -- nobody rescanned").isEmpty();
             assertThat(HostPins.isQuarantined(quarantined, HostTrustSlot.SSH))

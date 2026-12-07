@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.AttentionItem;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
@@ -36,6 +37,7 @@ import be.elevenways.hohenheim.test.TestAccessContexts;
 import be.elevenways.hohenheim.test.database.EngineHandles;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.testsupport.thread.Racers;
 import be.elevenways.protoblast.testsupport.time.Poll;
@@ -53,6 +55,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.datasource.context.SaveToDatasource;
 import be.elevenways.zenit.common.orm.model.GlobalModelHooks;
 import be.elevenways.zenit.common.orm.model.ModelHook;
+import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.KnownValueRedactor;
 import be.elevenways.zenit.common.security.Secret;
@@ -327,9 +330,15 @@ class DatabasePasswordChangeJourneyTest extends HohenheimHttpTestBase {
                 .as("step 9: the record keeps the password it named").isEqualTo(typed);
             assertThat((String) drifted.get(DatabaseModel.STATUS)).as("step 9: still active")
                 .isEqualTo(DatabaseModel.STATUS_ACTIVE);
-            assertThat((String) drifted.get(DatabaseModel.FAILURE_REASON)).as("step 9: the drift is stamped")
+            assertThat(HohenheimViolations.storedText(drifted.get(DatabaseModel.FAILURE_REASON)))
+                .as("step 9: the drift is stamped")
                 .contains("may now hold the new password").contains("which the record keeps as pending")
                 .as("step 9: redacted too").doesNotContain(unstored);
+            assertThat((String) drifted.get(DatabaseModel.FAILURE_REASON)).as("step 9: its stored line holds no secret")
+                .doesNotContain(unstored);
+            assertThat(StoredRefusalWords.read(drifted.get(DatabaseModel.FAILURE_REASON)))
+                .as("step 9: stored as words, never one language's").isNotNull()
+                .extracting(Microcopy::key).isEqualTo("database_password_drifted");
             assertThat((String) drifted.get(DatabaseModel.PENDING_PASSWORD))
                 .as("step 9: the record keeps the new password as pending").isEqualTo(unstored);
             assertThat(driftItems(PREFIX + "shop")).as("step 9: the dashboard raises it as a failed operation")
@@ -608,8 +617,11 @@ class DatabasePasswordChangeJourneyTest extends HohenheimHttpTestBase {
                     .as("step 6: and the new one as pending").isEqualTo(stranded);
                 assertThat((String) stamped.get(DatabaseModel.STATUS)).as("step 6: still active")
                     .isEqualTo(DatabaseModel.STATUS_ACTIVE);
-                assertThat((String) stamped.get(DatabaseModel.FAILURE_REASON)).as("step 6: the drift is stamped")
+                assertThat(HohenheimViolations.storedText(stamped.get(DatabaseModel.FAILURE_REASON)))
+                    .as("step 6: the drift is stamped")
                     .contains("restarting the database is unsafe").contains("The record keeps it as pending")
+                    .doesNotContain(stranded);
+                assertThat((String) stamped.get(DatabaseModel.FAILURE_REASON)).as("step 6: holding no secret")
                     .doesNotContain(stranded);
                 assertThat(driftItems(PREFIX + "own-postgres")).as("step 6: the dashboard raises it").hasSize(1);
                 assertThat(new InstanceVariables().valuesFor(postgresEngine))
@@ -868,7 +880,8 @@ class DatabasePasswordChangeJourneyTest extends HohenheimHttpTestBase {
             PlantedRedis refused = plantedRedis(cleanup, "refused", "", true);
             this.daemon.refuseNextExec(1, "ERR unknown command 'CONFIG'");
             assertThat(service.repairRedisPassword(refused.databaseId())).as("step 4: not repaired").isFalse();
-            assertThat((String) databases.findById(refused.databaseId()).get(DatabaseModel.FAILURE_REASON))
+            assertThat(HohenheimViolations.storedText(databases.findById(refused.databaseId())
+                    .get(DatabaseModel.FAILURE_REASON)))
                 .as("step 4: the record says why").contains("has no password in its stored environment")
                 .contains("cannot start again");
             assertThat(driftItems(PREFIX + "refused")).as("step 4: the dashboard raises it").hasSize(1);

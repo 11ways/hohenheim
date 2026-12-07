@@ -1,6 +1,8 @@
 package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.HohenheimActivityAction;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
@@ -10,6 +12,7 @@ import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ApplicationUpstreams;
 import be.elevenways.hohenheim.server.upstream.kinds.InstanceUpstreamKind;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.history.Change;
@@ -174,7 +177,7 @@ public final class HungWorkloads {
         }
         int serverId = HostModel.canonicalHostId(instance.get(InstanceModel.HOST_ID));
         // Probed holding no claim: a remote probe takes seconds, and a person's operation must not be refused for it.
-        String failure = unanswered(this.probes.apply(serverId), port);
+        Microcopy failure = unanswered(this.probes.apply(serverId), port);
         if (failure == null) {
             MISSES.remove(key);
             return false;
@@ -189,7 +192,7 @@ public final class HungWorkloads {
         return restarted[0];
     }
 
-    private boolean restartUnderClaim(int instanceId, @NonNull String failure) {
+    private boolean restartUnderClaim(int instanceId, @NonNull Microcopy failure) {
         String key = key(instanceId);
         Row instance = Models.get(InstanceModel.class).findById(instanceId);
         if (instance == null || !restartable(instance)) {
@@ -203,10 +206,12 @@ public final class HungWorkloads {
             InstanceConsoles.alertCrashLoop(instanceId, name);
             return false;
         }
-        Blast.log("HUNG WORKLOADS:", name, "accepts connections but answers nothing -", failure, "- restarting");
+        Blast.log("HUNG WORKLOADS:", name, "accepts connections but answers nothing -",
+            HohenheimViolations.textOf(failure), "- restarting");
         History.event(Models.get(InstanceModel.class), instanceId,
             Change.fact(HohenheimActivityAction.RESTARTED_UNANSWERED,
-                Map.of(HohenheimActivityAction.REASON_KEY, failure)));
+                Map.of(HohenheimActivityAction.REASON_KEY, ConsoleRedaction.storedLine(failure,
+                    ConsoleRedaction.secretsOf(instanceId), DeployFailure.UNKNOWN.said(Map.of())))));
         this.restart.restart(instanceId,
             HostModel.canonicalHostId(instance.get(InstanceModel.HOST_ID)), name);
         return true;
@@ -234,12 +239,13 @@ public final class HungWorkloads {
     }
 
     /** @return why the port connects but answers no HTTP, null when it answers, refuses or could not be asked */
-    private static @Nullable String unanswered(@NonNull PublishedPortProbe lane, int port) {
+    private static @Nullable Microcopy unanswered(@NonNull PublishedPortProbe lane, int port) {
         if (!lane.accepts(port)) {
             return null;
         }
         try {
-            return lane.httpStatus(port, PROBE_PATH) > 0 ? null : "no HTTP answer within 5 seconds";
+            return lane.httpStatus(port, PROBE_PATH) > 0 ? null : HohenheimMicrocopy.VIOLATIONS
+                .of("workload_no_http_answer").withArg("seconds", PublishedPortProbe.HTTP_WAIT.toSeconds());
         } catch (IOException couldNotAsk) {
             return null;
         } catch (InterruptedException interrupted) {

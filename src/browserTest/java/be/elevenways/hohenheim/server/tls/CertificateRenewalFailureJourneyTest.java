@@ -1,12 +1,22 @@
 package be.elevenways.hohenheim.server.tls;
 
+import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.server.ServerMain;
+import be.elevenways.hohenheim.server.notification.Alerts;
+import be.elevenways.hohenheim.server.notification.NotificationEvents;
+import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
+import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.hohenheim.test.TlsCertificateTest;
+import be.elevenways.protoblast.common.i18n.LocaleChain;
+import be.elevenways.protoblast.common.i18n.MessageResolvers;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.common.orm.activity.FactShape;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
-import be.elevenways.hohenheim.server.proxy.ProxyServer;
+import be.elevenways.zenit.common.refusal.StoredRefusalWords;
+import be.elevenways.zenit.notifications.server.NotificationInboxModel;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -15,6 +25,8 @@ import org.junit.jupiter.api.Test;
 import java.net.http.HttpResponse;
 import java.security.KeyPair;
 import java.time.Instant;
+import java.util.List;
+import java.util.Objects;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -111,6 +123,40 @@ class CertificateRenewalFailureJourneyTest extends HohenheimTestBase {
             .as("step 2: the certificate it still holds keeps being served until it expires").isTrue();
         assertThat(CertificateCoverage.workingNames(null))
             .as("step 2: without a proxy's store, the stored rows count it as working by the same rule").contains(HOST);
+
+        // 2b. Its history keeps why as words, never one language's text: the fact's stored reason revives as the
+        //     admin's sentence, which an English and a Dutch reader each read in their own language; a fact stored
+        //     before as plain text reads as it was stored.
+        List<RecordedChanges.Recorded> failures = RecordedChanges.withFact(certificates, this.certId,
+            HohenheimActivityAction.RENEWAL_FAILED);
+        assertThat(failures).as("step 2b: the failure is in the certificate's history").hasSize(1);
+        String storedReason = String.valueOf(failures.getFirst().fact(HohenheimActivityAction.RENEWAL_FAILED)
+            .get(HohenheimActivityAction.REASON_KEY));
+        assertThat(StoredRefusalWords.read(storedReason)).as("step 2b: THE ASSERTION, stored as words").isNotNull();
+        FactShape.Key reason = Objects.requireNonNull(
+            HohenheimActivityAction.RENEWAL_FAILED.shape().key(HohenheimActivityAction.REASON_KEY));
+        assertThat(((Microcopy) reason.worded(storedReason)).resolve(LocaleChain.ofTags("en"),
+                MessageResolvers.getDefault()))
+            .as("step 2b: an English reader reads the admin's sentence").startsWith("This installation does not serve "
+                + HOST);
+        assertThat(((Microcopy) reason.worded(storedReason)).resolve(LocaleChain.ofTags("nl"),
+                MessageResolvers.getDefault()))
+            .as("step 2b: a Dutch reader reads it in Dutch").startsWith("Deze installatie bedient " + HOST);
+        assertThat(String.valueOf(reason.worded("acme: urn:ietf:params:acme:error:dns")))
+            .as("step 2b: a reason stored as text before reads as stored")
+            .isEqualTo("acme: urn:ietf:params:acme:error:dns");
+
+        // 2c. Its first failure alerts the administrators in the same keyed words, never the CA's raw text, which
+        //     stays on the certificate.
+        String rawError = certificates.findById(this.certId).get(CertificateModel.RENEWAL_ERROR);
+        List<Row> alerted = Models.get(NotificationInboxModel.class).find()
+            .where(NotificationInboxModel.REPEAT_KEY.eq(NotificationEvents.CERT_RENEWAL_FAILED.token() + ":"
+                + Alerts.about(CertificateModel.MODEL_ID, this.certId))).all();
+        assertThat(alerted).as("step 2c: the first failure reached an administrator's inbox").isNotEmpty();
+        assertThat((String) alerted.getFirst().get(NotificationInboxModel.BODY))
+            .as("step 2c: THE ASSERTION, the alert says the admin's sentence")
+            .contains("This installation does not serve " + HOST)
+            .as("step 2c: never the CA's raw text").doesNotContain(rawError);
 
         // 3. The list says why in plain words, and when.
         navigateToApp("/admin/certificates");

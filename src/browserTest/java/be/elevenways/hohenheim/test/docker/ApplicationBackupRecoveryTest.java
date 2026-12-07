@@ -168,8 +168,8 @@ class ApplicationBackupRecoveryTest {
                         .hasSize(1);
                     assertThat(RecordedChanges.withFact(Models.get(InstanceModel.class), appId,
                             HohenheimActivityAction.BACKUP_FAILED).stream()
-                        .map(recorded -> String.valueOf(recorded.fact(HohenheimActivityAction.BACKUP_FAILED)
-                            .get(HohenheimActivityAction.REASON_KEY))))
+                        .map(recorded -> HohenheimViolations.storedText(String.valueOf(recorded.fact(
+                            HohenheimActivityAction.BACKUP_FAILED).get(HohenheimActivityAction.REASON_KEY)))))
                         .as("the history names the failure with its reason")
                         .anyMatch(reason -> reason.contains("could not be started again after the capture: "));
                     runtime.failStart = false;

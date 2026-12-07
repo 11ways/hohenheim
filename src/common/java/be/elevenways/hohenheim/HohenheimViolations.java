@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim;
 
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.protoblast.common.async.AsyncFailures;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.MessageResolvers;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -89,6 +90,18 @@ public final class HohenheimViolations {
             return text.toString();
         }
         return cause.getMessage() != null ? cause.getMessage() : cause.toString();
+    }
+
+    /**
+     * A failure as words to store: the words of the first refusal in its chain, else its text ({@link #reasonOf}) as a
+     * literal, which a stored line redacts by known value and by pattern (ConsoleRedaction.storedLine).
+     *
+     * @return the words, unresolved
+     */
+    public static @NonNull Microcopy wordsOf(@NonNull Throwable failure) {
+        Violations refused = AsyncFailures.first(failure, Violations.class);
+        Microcopy words = StoredRefusalWords.wordsOf(refused != null ? refused : failure);
+        return words != null ? words : Microcopy.literal(reasonOf(failure));
     }
 
     /**

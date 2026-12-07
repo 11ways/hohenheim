@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.AttentionSeverity;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.StateLineCell;
 import be.elevenways.hohenheim.WordedState;
 import be.elevenways.hohenheim.host.HostState;
@@ -39,12 +40,30 @@ import java.util.function.Function;
  * engine instance's status column, which InstanceStatusReconciler stores from what the daemon answered, so this reads
  * STORED state only and dials nothing per render. A host whose last probe failed makes that status unverified.
  *
- * @param state  what the record does
- * @param reason why it does not serve, in words; null when it serves or the state says it all
+ * @param state    what the record does
+ * @param reason   why it does not serve, in words; null when it serves or the state says it all
+ * @param sentence whether the reason is a sentence of its own (a stored failure, a detail ending in its period), never
+ *                 a clause another text closes
  * @author Jelle De Loecker
  * @since  0.10.0
  */
-record DatabaseVerdict(@NonNull State state, @Nullable Microcopy reason) {
+record DatabaseVerdict(@NonNull State state, @Nullable Microcopy reason, boolean sentence) {
+
+    /** A verdict whose reason, if any, is a clause ("Its database server is not running"). */
+    DatabaseVerdict(@NonNull State state, @Nullable Microcopy reason) {
+        this(state, reason, false);
+    }
+
+    /**
+     * @return the reason as a sentence a text can name after its own ("It cannot move now. {$reason}"): a clause
+     *         closed with its period, a sentence as it is; null for none
+     */
+    @Nullable Microcopy asSentence() {
+        if (this.reason == null || this.sentence) {
+            return this.reason;
+        }
+        return HohenheimMicrocopy.ATTENTION_DETAIL.of("database_reason_sentence").withArg("cause", this.reason);
+    }
 
     /**
      * The states a database (or engine) record is read in, each with its words, badge and attention title.
@@ -277,11 +296,13 @@ record DatabaseVerdict(@NonNull State state, @Nullable Microcopy reason) {
         if (DatabaseModel.STATUS_FAILED.equals(status)) {
             return new DatabaseVerdict(State.SETUP_FAILED, failure == null || failure.isBlank()
                 ? HohenheimMicrocopy.ATTENTION_DETAIL.of("provisioning_failed")
-                    : HohenheimMicrocopy.ATTENTION_DETAIL.of("provisioning_failed_reason").withArg("reason", failure));
+                    : HohenheimMicrocopy.ATTENTION_DETAIL.of("provisioning_failed_reason")
+                        .withArg("reason", HohenheimViolations.storedMessage(failure)),
+                failure != null && !failure.isBlank());
         }
         if (DatabaseModel.STATUS_DESTROY_FAILED.equals(status)) {
             return new DatabaseVerdict(State.REMOVE_FAILED, failure == null || failure.isBlank() ? null
-                : Microcopy.literal(failure));
+                : HohenheimViolations.storedMessage(failure), true);
         }
         if (!DatabaseModel.STATUS_ACTIVE.equals(status)) {
             // An unknown stored token claims nothing about a serving engine: fail closed.
@@ -309,7 +330,8 @@ record DatabaseVerdict(@NonNull State state, @Nullable Microcopy reason) {
             // process's word (InstanceStatusReconciler.comingBack): its engine is coming back, never running.
             case STARTING, RUNNING, CAPTURING, RESTORING, MIGRATING ->
                 InstanceStatusReconciler.comingBack(instance)
-                    ? new DatabaseVerdict(State.COMING_BACK, HohenheimMicrocopy.APP_HEALTH.of("coming_back_detail"))
+                    ? new DatabaseVerdict(State.COMING_BACK, HohenheimMicrocopy.APP_HEALTH.of("coming_back_detail"),
+                        true)
                 : instance.get(InstanceModel.WORKLOAD_KILLED_AT) != null
                     ? new DatabaseVerdict(State.OUT_OF_MEMORY, HohenheimMicrocopy.ATTENTION_DETAIL.of(
                         own ? "database_self_killed" : "database_engine_killed"))

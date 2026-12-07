@@ -10,13 +10,11 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
-import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Instant;
 import java.util.Map;
-import java.util.Objects;
 
 /**
  * Persists stack deploy history. Record-keeping must never take a deploy down
@@ -51,7 +49,7 @@ final class StackDeploymentRecords {
      * and log, both redacted whole through the stack's secrets (ConsoleRedaction.secretsOfOwner), because a service's
      * daemon or orchestration text can quote one of its credentials.
      *
-     * AIDEV-NOTE: the failure is stored as its WORDS ({@link StoredRefusalWords#line}, a DeployFailure member's or a
+     * AIDEV-NOTE: the failure is stored as its WORDS ({@link ConsoleRedaction#storedLine}, a DeployFailure member's or a
      * refusal's, with their arguments), so every reader reads it in its own language (StackFailures.wordsOf); a row of
      * before 2026-12-07 keeps the English text it was stored with. Words that do not survive their redaction as words
      * are stored as DeployFailure.UNKNOWN's, whose log keeps the redacted text.
@@ -75,7 +73,8 @@ final class StackDeploymentRecords {
             row.set(StackDeploymentModel.STATUS,
                 success ? StackDeploymentModel.LIFECYCLE.stored(OperationStatus.SUCCEEDED)
                     : StackDeploymentModel.LIFECYCLE.stored(OperationStatus.FAILED));
-            row.set(StackDeploymentModel.ERROR, failure == null ? null : stored(failure, secrets));
+            row.set(StackDeploymentModel.ERROR, failure == null ? null
+                : ConsoleRedaction.storedLine(failure, secrets, DeployFailure.UNKNOWN.said(Map.of())));
             row.set(StackDeploymentModel.LOG, ConsoleRedaction.redactWhole(log, secrets));
             if (specSnapshot != null) {
                 row.set(StackDeploymentModel.SPEC, specSnapshot);
@@ -93,19 +92,6 @@ final class StackDeploymentRecords {
         } catch (RuntimeException e) {
             Blast.log("STACK: could not record deployment outcome", recordId, "-", e.getMessage());
         }
-    }
-
-    /**
-     * @return the words as one stored line, each argument value redacted through the stack's secrets before the line
-     *         is written; UNKNOWN's where they cannot be redacted or written
-     */
-    private static @NonNull String stored(@NonNull Microcopy failure, ConsoleRedaction.@NonNull Secrets secrets) {
-        Microcopy redacted = ConsoleRedaction.redactWords(failure, secrets);
-        String line = redacted == null ? null : StoredRefusalWords.line(redacted);
-        if (line != null && StoredRefusalWords.read(line) != null) {
-            return line;
-        }
-        return Objects.requireNonNull(StoredRefusalWords.line(DeployFailure.UNKNOWN.said(Map.of())));
     }
 
     /**

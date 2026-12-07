@@ -47,6 +47,9 @@ import java.util.function.Predicate;
  */
 public interface PublishedPortProbe {
 
+    /** How long an HTTP probe waits for the port's answer, on every lane. */
+    Duration HTTP_WAIT = Duration.ofSeconds(5);
+
     /** @return whether a TCP connect to the port on the workload host's loopback succeeds */
     boolean accepts(int port);
 
@@ -187,7 +190,7 @@ public interface PublishedPortProbe {
             try {
                 HttpResponse<Void> response = this.client.send(
                     HttpRequest.newBuilder(targetOf(port, path))
-                        .timeout(Duration.ofSeconds(5)).GET().build(),
+                        .timeout(HTTP_WAIT).GET().build(),
                     HttpResponse.BodyHandlers.discarding());
                 return response.statusCode();
             } catch (HttpTimeoutException silent) {
@@ -263,7 +266,7 @@ public interface PublishedPortProbe {
             try {
                 result = this.shell.run(
                     ServerPrograms.CURL.command() + " --silent --output /dev/null --write-out '%{http_code}'"
-                        + " --connect-timeout 2 --max-time 5 -- "
+                        + " --connect-timeout 2 --max-time " + HTTP_WAIT.toSeconds() + " -- "
                         + HostShell.quote(targetOf(port, path).toString()), 10);
             } catch (RuntimeException unanswerable) {
                 throw new IOException("the host could not run the probe: " + unanswerable.getMessage(), unanswerable);

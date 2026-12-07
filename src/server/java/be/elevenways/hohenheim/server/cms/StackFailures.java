@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.zenit.common.text.Texts;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.OperationStatus;
 import be.elevenways.hohenheim.model.StackDeploymentModel;
 import be.elevenways.hohenheim.model.StackModel;
@@ -8,7 +9,6 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.key.IdentifierKey;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
-import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.routing.RouteScope;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -42,16 +42,12 @@ final class StackFailures {
     }
 
     /**
-     * A deployment row's failure as its reader reads it: the words it was stored as (StackDeploymentRecords), or the
-     * English text a row of before 2026-12-07 holds; null for none.
+     * A deployment row's failure as its reader reads it ({@link HohenheimViolations#storedMessage}): the words it was
+     * stored as (StackDeploymentRecords), or the English text a row of before 2026-12-07 holds; null for none.
      */
     static @Nullable Microcopy wordsOf(@Nullable String stored) {
         String failure = Texts.blankAsNull(stored);
-        if (failure == null) {
-            return null;
-        }
-        Microcopy words = StoredRefusalWords.read(failure);
-        return words != null ? words : Microcopy.literal(failure);
+        return failure == null ? null : HohenheimViolations.storedMessage(failure);
     }
 
     /**

@@ -4,6 +4,8 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
+import be.elevenways.hohenheim.HohenheimViolations;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.hohenheim.AttentionItem;
 import be.elevenways.hohenheim.server.cms.AttentionCollector;
 import be.elevenways.hohenheim.test.live.LiveLane;
@@ -284,7 +286,7 @@ class DatabaseServiceTest {
                     assertThat(String.valueOf(item.title().args().get("name")))
                         .isEqualTo(doomed);
                     assertThat(item.detail()).isNotNull();
-                    assertThat(String.valueOf(item.detail().args().get("reason")))
+                    assertThat(HohenheimViolations.textOf((Microcopy) item.detail().args().get("reason")))
                         .isEqualTo(failed.failureReason());
                 });
         } finally {

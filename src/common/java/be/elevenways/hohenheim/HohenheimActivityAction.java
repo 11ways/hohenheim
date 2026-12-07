@@ -217,7 +217,7 @@ public enum HohenheimActivityAction implements ActivityAction {
     public static final String OBJECTS_KEY = "objects";
     public static final String TEMPLATE_KEY = "template";
     public static final String VOLUME_KEY = "volume";
-    /** The failure's own words, an opaque literal a source wrote. */
+    /** Why it failed: the stored line of its words ({@link #reasonKey}), or a row's text of before 2026-12-07. */
     public static final String REASON_KEY = "reason";
     public static final String VIA_KEY = "via";
     public static final String REF_KEY = "ref";
@@ -493,14 +493,11 @@ public enum HohenheimActivityAction implements ActivityAction {
             case TEMPLATE_CAPTURED -> FactShape.of(FactShape.key(TEMPLATE_KEY, FactShape.RECORD));
             case VOLUME_DECLARED, VOLUME_REDECLARED, VOLUME_MOVE_UNDONE ->
                 FactShape.of(FactShape.key(VOLUME_KEY, CoreTypes.TEXT));
-            case APP_UPDATE_FAILED, BACKUP_FAILED, RENEWAL_FAILED, RESTARTED_UNANSWERED ->
-                FactShape.of(FactShape.optionalKey(REASON_KEY, CoreTypes.TEXT));
-            case VOLUME_MOVE_FAILED -> FactShape.of(FactShape.key(VOLUME_KEY, CoreTypes.TEXT),
-                FactShape.optionalKey(REASON_KEY, CoreTypes.TEXT));
-            case QUARANTINED -> FactShape.of(FactShape.optionalKey(REASON_KEY, CoreTypes.TEXT));
+            case APP_UPDATE_FAILED, BACKUP_FAILED, RENEWAL_FAILED, RESTARTED_UNANSWERED -> FactShape.of(reasonKey());
+            case VOLUME_MOVE_FAILED -> FactShape.of(FactShape.key(VOLUME_KEY, CoreTypes.TEXT), reasonKey());
+            case QUARANTINED -> FactShape.of(reasonKey());
             case FOLLOWED_APP -> FactShape.of(FactShape.key(APP_KEY, CoreTypes.TEXT));
-            case APP_FOLLOW_REFUSED -> FactShape.of(FactShape.key(APP_KEY, CoreTypes.TEXT),
-                FactShape.optionalKey(REASON_KEY, CoreTypes.TEXT));
+            case APP_FOLLOW_REFUSED -> FactShape.of(FactShape.key(APP_KEY, CoreTypes.TEXT), reasonKey());
             case HOST_KEY_PINNED, HOST_KEY_VERIFIED -> FactShape.of(FactShape.key(LANE_KEY, CoreTypes.TEXT),
                 FactShape.key(FINGERPRINT_KEY, CoreTypes.TEXT));
             case HOST_KEY_REPINNED -> FactShape.of(FactShape.key(LANE_KEY, CoreTypes.TEXT),
@@ -570,6 +567,11 @@ public enum HohenheimActivityAction implements ActivityAction {
             InstanceStatus status = InstanceStatus.forToken(token);
             return status == null ? null : status.label();
         });
+    }
+
+    /** @return the optional key a failure keeps its reason under, read in each reader's words where it was stored so */
+    private static FactShape.@NonNull Key reasonKey() {
+        return FactShape.optionalWordedKey(REASON_KEY, HohenheimViolations::storedMessage);
     }
 
     /**

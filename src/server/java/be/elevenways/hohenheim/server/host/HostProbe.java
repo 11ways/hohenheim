@@ -14,6 +14,8 @@ import be.elevenways.protoblast.common.util.BlastString;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
+import be.elevenways.hohenheim.server.instance.ConsoleRedaction;
+import be.elevenways.hohenheim.server.instance.DeployFailure;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -299,8 +301,14 @@ public final class HostProbe {
         // The failure itself is no change (its fields are not captured) and reaches operators through the transition
         // alert and the attention list; a quarantine it stamps is a security event, recorded as the system's.
         if (quarantines) {
+            // Its connection's own text is kept only as a literal argument, redacted by pattern: a host has no secret
+            // of its own a known-value redaction could read (ConsoleRedaction.secretsOfOwner has no rule for it).
             Map<String, Object> reason = outcome.detail() == null ? Map.of()
-                : Map.of(HohenheimActivityAction.REASON_KEY, outcome.detail());
+                : Map.of(HohenheimActivityAction.REASON_KEY, ConsoleRedaction.storedLine(
+                    HohenheimMicrocopy.VIOLATIONS.of("probe_answered").withArg("reason",
+                        Microcopy.literal(outcome.detail())), ConsoleRedaction.Secrets.NONE,
+                    HohenheimMicrocopy.VIOLATIONS.of("probe_answered").withArg("reason",
+                        DeployFailure.UNKNOWN.said(Map.of()))));
             ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.HOST_PROBE, () -> Models.get(HostModel.class)
                 .save(server, Change.fact(HohenheimActivityAction.QUARANTINED, reason)));
         } else {

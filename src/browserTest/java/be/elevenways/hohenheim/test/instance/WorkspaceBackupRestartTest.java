@@ -161,8 +161,8 @@ class WorkspaceBackupRestartTest {
             // 5. ... and in the history, where a scheduled backup's failure is read.
             assertThat(RecordedChanges.withFact(Models.get(InstanceModel.class), id,
                     HohenheimActivityAction.BACKUP_FAILED).stream()
-                .map(recorded -> String.valueOf(recorded.fact(HohenheimActivityAction.BACKUP_FAILED)
-                    .get(HohenheimActivityAction.REASON_KEY))))
+                .map(recorded -> HohenheimViolations.storedText(String.valueOf(recorded.fact(
+                    HohenheimActivityAction.BACKUP_FAILED).get(HohenheimActivityAction.REASON_KEY)))))
                 .as("step 5: the history names the failed restart with its reason")
                 .anyMatch(reason -> reason.contains("could not be started again after the capture: ")
                     && reason.contains("Hohenheim does not recognise the reason")
