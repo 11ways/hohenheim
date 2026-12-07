@@ -25450,5 +25450,22 @@
   "settings.hohenheim.sandboxes.timeout_seconds.help": "The longest one command may run. An app may ask for a shorter time; past it the command's processes are killed.",
   "variable_system_owned": {"text": "'{$key}' is set by Hohenheim itself; nobody can change or remove it.", "scope": "violations"},
   "sandbox_grant_shadowed": {"text": "This app has a variable of its own named '{$key}', the name Hohenheim gives an app with sandboxes; rename that variable first.", "scope": "violations"},
-  "variable_set_by_hohenheim": {"text": "Set by Hohenheim", "scope": "hohenheim_field"}
+  "variable_set_by_hohenheim": {"text": "Set by Hohenheim", "scope": "hohenheim_field"},
+  "root_disk_counting": {"text": "The pool {$pool} has counted nothing on this app's root disk yet, so its size limit would count nothing; it is counting it now. On a large disk that takes a few minutes.", "scope": "instance"},
+  "root_disk_still_counting": {"text": "The pool {$pool} is still counting this app's root disk.", "scope": "instance"},
+  "root_disk_counted": {"text": "The pool {$pool} counts {$used :bytes} on this app's root disk.", "scope": "instance"},
+  "root_disk_df_shows_pool": {"text": "Limited to {$size :bytes}. Inside the app, df shows the whole pool, not this limit; the limit counts the compressed bytes the disk takes on the pool.", "scope": "instance"},
+  "deploy_failed_root_disk_uncounted": {"text": ".match {$cause :string}\nhelper_older {{the privileged helper of this server is older than the count of the pool {$pool} needs, and this app's root disk reads nothing there, so its size limit would count nothing. Bring the helper level with the installer ({$command}), then deploy again}}\nhelper_missing {{no privileged helper is installed on this server to ask the pool {$pool} to count, and this app's root disk reads nothing there, so its size limit would count nothing. Install it with the installer ({$command}), then deploy again}}\nno_lane {{Hohenheim reaches this server's Incus over https without an ssh lane, so it cannot ask the pool {$pool} to count, and this app's root disk reads nothing there, so its size limit would count nothing. Give the server an ssh lane, or run {$command} on the server as root, then deploy again}}\n* {{the pool {$pool} could not count what this app's root disk holds (it said: {$state}), so its size limit would count nothing. Run {$command} on the server as root, then deploy again}}", "scope": "violations"},
+  "nothing_to_install": {"text": "Nothing is missing on {$server} that Hohenheim can install there.", "scope": "host_program"},
+  "signs_in": {"text": "Signs in at", "scope": "database_overview"},
+  "signs_in_value": {"text": "Database {$database}: an address built by hand adds ?authSource={$database}, as the address apps are given does", "scope": "database_overview"},
+  "storage_area_adopted": [
+    {"text": "Storage area registered", "scope": "hohenheim", "target": "history_fact"},
+    {"text": ".match {$databases :string}\ntrue {{Registered the storage area {$name} at {$path}, which its helper keeps folders on; it offers fast synchronous writes, so new database servers go there}}\n* {{Registered the storage area {$name} at {$path}, which its helper keeps folders on}}", "scope": "hohenheim", "target": "history_fact", "has_name": "true"},
+    {"text": "{$subject} registered, as it was admitted, a storage area its helper keeps folders on", "scope": "hohenheim", "target": "happened"}
+  ],
+  "lets_encrypt_off": [
+    {"text": "Let's Encrypt is off on {$server}", "scope": "attention_title"},
+    {"text": "No new address gets a certificate by itself. Give an e-mail address ({$email}) and switch {$setting} on in the HTTPS settings, or with the assistant's {$tool} tool.", "scope": "attention_detail"}
+  ]
 }

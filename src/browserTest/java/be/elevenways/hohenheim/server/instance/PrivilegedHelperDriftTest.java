@@ -99,7 +99,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("26 de2ba96280ded57db82cf20a622ea2252011c861d38d8cff4b09ff5b7c53ec47");
+            .isEqualTo("27 542daa30bc53400f6b13c1968ee7298cb09b435b6ab6845620fe7db1f98ad0e5");
 
         // 7. The SMART read is one text: the helper's smart-health arm runs exactly the lines a root controller runs
         //    itself, so the two cannot drift apart (one waking sleeping drives, one dropping smartctl's status).
@@ -374,5 +374,15 @@ class PrivilegedHelperDriftTest {
                     .contains("\"kerberos_rpcbind_why_" + reason.replace('-', '_') + "\": {\"text\": ");
             }
         }
+
+        // 21. (found 2026-12-07) The root-disk count of an Incus btrfs pool is one text on both sides: the helper's
+        //     incus-quota arm takes the pool and the action, then runs exactly PrivilegedHelper.INCUS_QUOTA_LINES, which
+        //     a root controller runs itself. It is optional and new in 27, so no server's helper is behind for it.
+        assertThat(List.of(PrivilegedHelper.Verb.INCUS_QUOTA.since(), PrivilegedHelper.Verb.INCUS_QUOTA.optional()))
+            .as("step 21: new in 27 and optional").containsExactly(27, true);
+        assertThat(PrivilegedHelper.needed()).as("step 21: so it raises what a server needs not").isLessThan(27);
+        assertThat(body).as("step 21: the arm runs the one text after its two arguments")
+            .contains("\n    incus-quota)\n")
+            .contains("\n        pool=\"$1\"\n        action=\"$2\"\n        " + PrivilegedHelper.INCUS_QUOTA_LINES + "\n");
     }
 }

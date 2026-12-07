@@ -395,6 +395,13 @@ public final class InstanceOperationHandlers {
             // The devices of its server it holds, each by its code with its state, to whoever reads the app.
             HostDevices.appLines(apps, access).forEach((key, more) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));
+            // What a container's root disk limit means inside it, where its pool is a btrfs one: df shows the pool.
+            List<Row> poolRoots = apps.stream().filter(app -> {
+                InstanceKindHandler handler = InstanceKinds.handlerOf(app);
+                return handler != null && handler.rootIsPoolFolder();
+            }).toList();
+            IncusPools.rootDiskLines(poolRoots, access).forEach((key, line) ->
+                lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
             // The storage pool a guest's disks are on, to an operator: only an operator chooses it (IncusPools). And
             // the ISOs in its drives: only an operator puts one in (InstanceDevices.attachCdrom).
             if (admin) {

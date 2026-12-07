@@ -9,6 +9,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import be.elevenways.hohenheim.instance.GuestDrivers;
 import be.elevenways.hohenheim.instance.DeviceType;
+import be.elevenways.protoblast.common.async.ProgressSink;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.zenit.common.text.Texts;
 
@@ -157,7 +158,11 @@ final class IncusDeviceLane {
     }
 
     @Nullable Integer rootDiskGb(@NonNull InstanceSpec spec) throws IOException {
-        Map<String, Object> instance = this.incus.instance(spec.handle());
+        return rootSizeOf(this.incus.instance(spec.handle()));
+    }
+
+    /** @return the size the instance's own root device declares, null where it declares none */
+    private static @Nullable Integer rootSizeOf(@NonNull Map<String, Object> instance) {
         if (instance.get("devices") instanceof Map<?, ?> devices
                 && devices.get(ROOT_DEVICE) instanceof Map<?, ?> root) {
             return IncusDefinitions.parseSizeGb(root.get("size"));
@@ -200,6 +205,17 @@ final class IncusDeviceLane {
     }
 
     void resizeRootDisk(@NonNull InstanceSpec spec, int sizeGb) throws IOException {
+        resizeRootDisk(spec, sizeGb, ProgressSink.SILENT);
+    }
+
+    /**
+     * Grow the stopped workload's root disk, then have its pool count what it holds before this returns.
+     *
+     * AIDEV-NOTE: on a btrfs pool the size is a quota group limit, and a first size on an existing container read 0
+     * used until the pool's quota groups were counted again (Kumulus 2026-12-07, {@link IncusRootDiskCount}).
+     */
+    private void resizeRootDisk(@NonNull InstanceSpec spec, int sizeGb, @NonNull ProgressSink progress)
+            throws IOException {
         ContainerState state = this.runtime.status(spec.handle()).state();
         if (state != ContainerState.STOPPED) {
             // The load-bearing guard, not a convenience: a running grow is ACCEPTED and
@@ -232,14 +248,20 @@ final class IncusDeviceLane {
             throw new IOException("Resize of the root disk of '" + spec.handle() + "' to "
                 + sizeGb + "GiB did not take: the daemon reports " + actual + "GiB");
         }
+        count(progress).settle(spec.handle(), pool != null ? pool : poolFor(spec), this.type);
+    }
+
+    /** @return the count of a root disk's pool this lane's deploy waits for, telling {@code progress} */
+    private @NonNull IncusRootDiskCount count(@NonNull ProgressSink progress) {
+        return new IncusRootDiskCount(this.incus, this.runtime.serverName(), progress, IncusRootDiskCount.BUDGET);
     }
 
     /**
      * Bring an EXISTING workload's root disk to its declared size, or refuse by name.
      *
-     * A declaration that already matches costs one read and does nothing; a declaration
-     * that is absent leaves the daemon alone entirely (the knob is opt-in, and clearing
-     * it must not silently shrink anything).
+     * A declaration that already matches costs the instance read and, for a container, one read of its root's usage
+     * (a count a failed deploy left undone is retried there: IncusRootDiskCount.settleUnread); a declaration that is
+     * absent leaves the daemon alone entirely (the knob is opt-in, and clearing it must not silently shrink anything).
      *
      * AIDEV-NOTE: known limitation, and it belongs to the daemon rather than to us. If
      * something OUTSIDE this product grows a RUNNING instance's root device, Incus 7.3
@@ -249,16 +271,21 @@ final class IncusDeviceLane {
      * what keeps the product from creating that state; it cannot repair one it did not
      * create. The only detection is inside the guest.
      */
-    void reconcileRootDisk(@NonNull InstanceSpec spec) throws IOException {
+    void reconcileRootDisk(@NonNull InstanceSpec spec, @NonNull ProgressSink progress) throws IOException {
         Integer declared = spec.rootDiskGb();
         if (declared == null) {
             return;
         }
-        Integer current = rootDiskGb(spec);
+        Map<String, Object> instance = this.incus.instance(spec.handle());
+        Integer current = rootSizeOf(instance);
         if (current != null && current.equals(declared)) {
+            if (this.type == IncusWorkloadType.CONTAINER) {
+                String pool = poolOf(instance, ROOT_DEVICE);
+                count(progress).settleUnread(spec.handle(), pool != null ? pool : poolFor(spec), this.type);
+            }
             return;
         }
-        resizeRootDisk(spec, declared);
+        resizeRootDisk(spec, declared, progress);
     }
 
     // -- extra devices -------------------------------------------------------------

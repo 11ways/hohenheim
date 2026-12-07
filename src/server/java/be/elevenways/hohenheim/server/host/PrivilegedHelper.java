@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 26;
+    public static final int VERSION = 27;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -169,6 +169,38 @@ public final class PrivilegedHelper {
         + " if [ -z \"$d\" ] || [ \"$(lsblk -dnr -o SERIAL \"/dev/$d\")\" != \"$serial\" ]; then"
         + " echo 'hohenheim-helper: refused: not exactly one whole disk has that serial' >&2; exit 77; fi;"
         + " smartctl -t \"$kind\" \"/dev/$d\"";
+
+    /** Where Incus mounts each of its storage pools, {@code <root>/<pool>}: where {@link Verb#INCUS_QUOTA} acts. */
+    public static final String INCUS_POOLS = "/var/lib/incus/storage-pools";
+
+    /**
+     * The lines the helper's {@code incus-quota} arm runs with {@code pool} and {@code action} set, the very text a
+     * root shell runs after setting them: {@code state} prints {@code running yes|no} and {@code consistent
+     * yes|no|off|unknown} of the btrfs pool Incus mounts at {@link #INCUS_POOLS}{@code /<pool>}, {@code rescan} starts
+     * the count of its quota groups again and prints {@code started}. A pool whose folder is not itself the mount point
+     * of a btrfs filesystem is refused.
+     *
+     * AIDEV-NOTE: the words matched are btrfs-progs' own, read on daystrom 2026-12-07 (v7.1): "rescan operation
+     * running", "no rescan operation in progress", "WARNING: qgroup data inconsistent, rescan recommended" (stderr)
+     * and "quotas not enabled". Each answer is captured whole before it is matched, never piped into an early-exiting
+     * grep, as the helper runs under {@code set -o pipefail}. Fail closed: only a {@code qgroup show} that succeeded
+     * without the inconsistency warning is {@code yes}; a read that failed for any other reason is {@code unknown},
+     * which the controller counts as not counted. The mount is asked with {@code --mountpoint}, so a plain folder on a
+     * btrfs root filesystem is no pool.
+     */
+    public static final String INCUS_QUOTA_LINES = "case \"$pool\" in ''|.*|-*|*[!A-Za-z0-9_.-]*) echo"
+        + " 'hohenheim-helper: refused: not a plain pool name' >&2; exit 77 ;; esac; m=\"" + INCUS_POOLS + "/$pool\";"
+        + " if [ -L \"$m\" ] || [ \"$(findmnt -n -f -o FSTYPE --mountpoint \"$m\" 2>/dev/null || true)\" != btrfs ];"
+        + " then echo 'hohenheim-helper: refused: not a mounted btrfs pool of Incus' >&2; exit 77; fi;"
+        + " case \"$action\" in state) r=\"$(btrfs quota rescan -s \"$m\" 2>&1 || true)\";"
+        + " case \"$r\" in *'operation running'*) echo 'running yes' ;; *) echo 'running no' ;; esac;"
+        + " if q=\"$(btrfs qgroup show \"$m\" 2>&1)\"; then case \"$q\" in *'not enabled'*) echo 'consistent off' ;;"
+        + " *inconsistent*) echo 'consistent no' ;; *) echo 'consistent yes' ;; esac; else case \"$q\" in"
+        + " *'not enabled'*) echo 'consistent off' ;; *) echo 'consistent unknown' ;; esac; fi ;;"
+        + " rescan) if ! btrfs quota rescan \"$m\" >/dev/null 2>&1; then"
+        + " case \"$(btrfs quota rescan -s \"$m\" 2>&1 || true)\" in *'operation running'*) ;; *) echo"
+        + " 'hohenheim-helper: refused: the count of the pool did not start' >&2; exit 77 ;; esac; fi; echo started ;;"
+        + " *) echo 'hohenheim-helper: refused: a quota action is state or rescan' >&2; exit 77 ;; esac";
 
     /** The helper's verbs; the token is the first argument it is called with. */
     public enum Verb {
@@ -401,7 +433,14 @@ public final class PrivilegedHelper {
          * {@code <name> <uid> <principal>}: the ticket of a Kerberos folder's principal in the server's ticket cache of
          * that number, which rpc.gssd hands the NFS client, from the keytab on stdin, renewed halfway (since 24).
          */
-        REMOTE_TICKET("remote-ticket", 24, false, true);
+        REMOTE_TICKET("remote-ticket", 24, false, true),
+
+        /**
+         * {@code <pool> state|rescan}: whether the btrfs pool Incus mounts under {@link #INCUS_POOLS} counts its
+         * quota groups now, or start that count again ({@link #INCUS_QUOTA_LINES}). Asked only after a root disk is
+         * given a size on such a pool, so an older helper fails that deploy in words and lacks nothing else (since 27).
+         */
+        INCUS_QUOTA("incus-quota", 27, false, true);
 
         private final String token;
         private final int since;

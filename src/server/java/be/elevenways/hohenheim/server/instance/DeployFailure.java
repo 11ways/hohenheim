@@ -113,6 +113,12 @@ public enum DeployFailure {
     /** The daemon's images store filled up while it took an imported machine's file in; nothing of it stayed. */
     IMPORT_STORE_FULL("deploy_failed_import_store", failure -> failure instanceof IncusMachineImport.StoreFull),
 
+    /**
+     * A container's root disk was given a size on a btrfs pool, and the pool did not count what it holds in time: the
+     * words name the command an operator runs on the server (IncusRootDiskCount).
+     */
+    ROOT_DISK_UNCOUNTED("deploy_failed_root_disk_uncounted", failure -> false),
+
     /** Something Hohenheim did not make holds the container name the workload needs; it was left as it is. */
     NAME_HELD("deploy_failed_name_held", failure -> failure instanceof OwnerLabels.NotOurs),
 

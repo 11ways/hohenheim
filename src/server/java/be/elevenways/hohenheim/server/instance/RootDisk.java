@@ -29,6 +29,11 @@ import java.util.Map;
  * subvolume with a qgroup limit (a 2500MB write into a 2GiB root stopped at exactly
  * 2.00GiB); Docker's overlayfs on ext4 ACCEPTS {@code --storage-opt size=2G} and
  * then lets 2.5GB be written into it, enforcing nothing.
+ *
+ * MEASURED on Kumulus 2026-12-07: a btrfs root limit counts the compressed bytes on disk, not the sizes du adds; and
+ * a first size given to an existing container read 0 used until a manual {@code btrfs quota rescan} (1 minute) made
+ * its quota group read 93.10 GiB. A resize on such a pool now waits for that count (IncusRootDiskCount), and
+ * {@code df} inside the container shows the pool, not the limit (IncusPools.rootDiskLines).
  */
 public final class RootDisk {
 

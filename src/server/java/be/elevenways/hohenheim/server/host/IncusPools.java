@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusClients;
+import be.elevenways.hohenheim.server.instance.RootDisk;
 import be.elevenways.hohenheim.server.runtime.IncusDefinitions;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -295,5 +296,62 @@ public final class IncusPools {
             Blast.log("INCUS POOLS: no default pool read on", serverName, "-", unanswered.getMessage());
             return HohenheimMicrocopy.STORAGE_AREA.of("guest_pool_unread");
         }
+    }
+
+    /** The name of an app read's line saying what its root disk's limit means inside it. */
+    public static final String ROOT_DISK_LINE = "root disk";
+
+    /**
+     * What an app's read says of its root disk where its pool is a btrfs one: the size, and that {@code df} inside
+     * the guest shows the pool, not that limit; the pools of each server read once.
+     *
+     * @param apps the apps whose root is a folder of their pool (a system container), each with its declared size
+     * @return per key of such an app on a btrfs pool, its line; a server that does not answer says nothing
+     */
+    public static @NonNull Map<String, RecordReadLines.Line> rootDiskLines(@NonNull List<Row> apps,
+                                                                          @NonNull AccessContext access) {
+        Map<String, RecordReadLines.Line> lines = new LinkedHashMap<>();
+        Map<Integer, Map<String, String>> drivers = new LinkedHashMap<>();
+        for (Row app : apps) {
+            Integer hostId = RawValues.parsedInt((Object) app.get(InstanceModel.HOST_ID));
+            Map<String, Object> settings = RawValues.map(app.get(InstanceModel.SETTINGS));
+            Integer sizeGb = RootDisk.declaredGb(settings);
+            if (hostId == null || sizeGb == null) {
+                continue;
+            }
+            Map<String, String> pools = drivers.computeIfAbsent(hostId, IncusPools::driversOf);
+            String declared = GuestStoragePool.declaredIn(settings);
+            if (BTRFS.equals(pools.get(declared != null ? declared : DEFAULT_POOL))) {
+                lines.put(String.valueOf((Object) app.get(InstanceModel.ID)), new RecordReadLines.Line(ROOT_DISK_LINE,
+                    access.text(HohenheimMicrocopy.INSTANCE.of("root_disk_df_shows_pool")
+                        .withArg("size", ByteUnit.GIGABYTE.bytes(sizeGb)))));
+            }
+        }
+        return lines;
+    }
+
+    /** The driver of a pool whose root limits are quota groups, which a guest's {@code df} does not show. */
+    public static final String BTRFS = "btrfs";
+
+    /** The key {@link #driversOf} files the server's default pool's driver under too. */
+    private static final String DEFAULT_POOL = "";
+
+    /** @return per pool name of the server its driver, the default pool's under {@link #DEFAULT_POOL} as well */
+    private static @NonNull Map<String, String> driversOf(int serverId) {
+        Map<String, String> drivers = new LinkedHashMap<>();
+        Row server = Models.get(HostModel.class).findById(serverId);
+        if (server == null || !HostModel.isIncus(server)) {
+            return drivers;
+        }
+        try {
+            IncusClient incus = IncusClients.forHost(server).capped(READ_TIMEOUT_MS);
+            for (Pool pool : listed(incus)) {
+                drivers.put(pool.name(), pool.driver());
+            }
+            drivers.put(DEFAULT_POOL, drivers.get(IncusDefinitions.managedPoolName(incus)));
+        } catch (IOException | RuntimeException unanswered) {
+            Blast.log("INCUS POOLS: no pools read on", server.get(HostModel.NAME), "-", unanswered.getMessage());
+        }
+        return drivers;
     }
 }

@@ -1359,8 +1359,22 @@ public class IncusClient {
      * @return null when the daemon reports no usage
      */
     public @Nullable Long customVolumeUsedBytes(@NonNull String pool, @NonNull String volume) throws IOException {
-        Map<String, Object> state = syncMetadata("GET", "/1.0/storage-pools/" + pool + "/volumes/custom/" + volume
-            + "/state", null, DEFAULT_TIMEOUT_MS);
+        return volumeUsedBytes(pool, "custom", volume);
+    }
+
+    /**
+     * What one volume of a pool holds now ({@code GET .../volumes/<type>/<name>/state}), an instance's own root
+     * volume (type {@code container} or {@code virtual-machine}) as well as a custom one.
+     *
+     * AIDEV-NOTE: on btrfs this is the quota group's count, so it reads 0 for a root whose quota group was made after
+     * its data and not counted since (Kumulus 2026-12-07, IncusRootDiskCount).
+     *
+     * @return null when the daemon reports no usage
+     */
+    public @Nullable Long volumeUsedBytes(@NonNull String pool, @NonNull String type, @NonNull String volume)
+            throws IOException {
+        Map<String, Object> state = syncMetadata("GET", "/1.0/storage-pools/" + pool + "/volumes/" + type + "/"
+            + volume + "/state", null, DEFAULT_TIMEOUT_MS);
         return state.get("usage") instanceof Map<?, ?> usage && usage.get("used") instanceof Number used
             ? used.longValue() : null;
     }

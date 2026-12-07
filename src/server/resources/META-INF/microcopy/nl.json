@@ -25450,5 +25450,22 @@
   "settings.hohenheim.sandboxes.timeout_seconds.help": "Het langst dat een commando mag lopen. Een app mag een kortere tijd vragen; daarna worden de processen van het commando gestopt.",
   "variable_system_owned": {"text": "'{$key}' wordt door Hohenheim zelf gezet; niemand kan het wijzigen of verwijderen.", "scope": "violations"},
   "sandbox_grant_shadowed": {"text": "Deze app heeft een eigen variabele '{$key}', de naam die Hohenheim een app met sandboxen geeft; geef die variabele eerst een andere naam.", "scope": "violations"},
-  "variable_set_by_hohenheim": {"text": "Gezet door Hohenheim", "scope": "hohenheim_field"}
+  "variable_set_by_hohenheim": {"text": "Gezet door Hohenheim", "scope": "hohenheim_field"},
+  "root_disk_counting": {"text": "De pool {$pool} heeft nog niets geteld op de hoofdschijf van deze app, dus zou de groottegrens niets tellen; hij telt die nu. Op een grote schijf duurt dat enkele minuten.", "scope": "instance"},
+  "root_disk_still_counting": {"text": "De pool {$pool} telt de hoofdschijf van deze app nog.", "scope": "instance"},
+  "root_disk_counted": {"text": "De pool {$pool} telt {$used :bytes} op de hoofdschijf van deze app.", "scope": "instance"},
+  "root_disk_df_shows_pool": {"text": "Beperkt tot {$size :bytes}. In de app toont df de hele pool, niet deze grens; de grens telt de gecomprimeerde bytes die de schijf op de pool inneemt.", "scope": "instance"},
+  "deploy_failed_root_disk_uncounted": {"text": ".match {$cause :string}\nhelper_older {{de bevoorrechte helper van deze server is ouder dan het tellen van de pool {$pool} vraagt, en de hoofdschijf van deze app leest daar niets, dus zou de groottegrens niets tellen. Breng de helper bij met het installatieprogramma ({$command}) en rol daarna opnieuw uit}}\nhelper_missing {{op deze server staat geen bevoorrechte helper om de pool {$pool} te laten tellen, en de hoofdschijf van deze app leest daar niets, dus zou de groottegrens niets tellen. Installeer hem met het installatieprogramma ({$command}) en rol daarna opnieuw uit}}\nno_lane {{Hohenheim bereikt Incus van deze server over https zonder SSH-verbinding, dus kan het de pool {$pool} niet laten tellen, en de hoofdschijf van deze app leest daar niets, dus zou de groottegrens niets tellen. Geef de server een SSH-verbinding, of voer {$command} als root uit op de server, en rol daarna opnieuw uit}}\n* {{de pool {$pool} kon niet tellen wat de hoofdschijf van deze app bevat (hij zei: {$state}), dus zou de groottegrens niets tellen. Voer {$command} als root uit op de server en rol daarna opnieuw uit}}", "scope": "violations"},
+  "nothing_to_install": {"text": "Op {$server} ontbreekt niets dat Hohenheim daar kan installeren.", "scope": "host_program"},
+  "signs_in": {"text": "Meldt zich aan bij", "scope": "database_overview"},
+  "signs_in_value": {"text": "Database {$database}: een adres dat u zelf opbouwt, voegt ?authSource={$database} toe, zoals het adres dat apps krijgen", "scope": "database_overview"},
+  "storage_area_adopted": [
+    {"text": "Opslaggebied geregistreerd", "scope": "hohenheim", "target": "history_fact"},
+    {"text": ".match {$databases :string}\ntrue {{Het opslaggebied {$name} op {$path} geregistreerd, waarop zijn helper mappen bijhoudt; het biedt snelle synchrone schrijfacties, dus nieuwe databaseservers komen daar}}\n* {{Het opslaggebied {$name} op {$path} geregistreerd, waarop zijn helper mappen bijhoudt}}", "scope": "hohenheim", "target": "history_fact", "has_name": "true"},
+    {"text": "{$subject} registreerde, bij zijn toelating, een opslaggebied waarop zijn helper mappen bijhoudt", "scope": "hohenheim", "target": "happened"}
+  ],
+  "lets_encrypt_off": [
+    {"text": "Let's Encrypt staat uit op {$server}", "scope": "attention_title"},
+    {"text": "Een nieuw adres krijgt niet vanzelf een certificaat. Geef een e-mailadres op ({$email}) en zet {$setting} aan in de HTTPS-instellingen, of met de tool {$tool} van de assistent.", "scope": "attention_detail"}
+  ]
 }

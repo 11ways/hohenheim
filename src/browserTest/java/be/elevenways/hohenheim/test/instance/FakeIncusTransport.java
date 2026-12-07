@@ -92,6 +92,13 @@ public final class FakeIncusTransport implements IncusTransport {
     /** What each custom volume holds, by "pool/volume", as its {@code /state} reports it. */
     public final Map<String, Long> volumeUsedBytes = new LinkedHashMap<>();
 
+    /**
+     * What each instance's root volume holds, by "pool/container/name" or "pool/virtual-machine/name", as its
+     * {@code /state} reports it; an instance named nowhere here reads no {@code used} at all, as Incus 7.1 answers a
+     * btrfs root whose pool counts no quota (measured on daystrom 2026-12-07).
+     */
+    public final Map<String, Long> rootUsedBytes = new LinkedHashMap<>();
+
     /** The descriptions of the background tasks the daemon runs now (class task in {@code /1.0/operations}). */
     public final List<String> runningTasks = new ArrayList<>();
 
@@ -412,6 +419,11 @@ public final class FakeIncusTransport implements IncusTransport {
             }
             if ("GET".equals(method) && below.startsWith("/volumes/custom/") && below.endsWith("/backups")) {
                 return sync(List.of());
+            }
+            if ("GET".equals(method) && below.matches("/volumes/(container|virtual-machine)/[^/]+/state")) {
+                String typed = below.substring("/volumes/".length(), below.length() - "/state".length());
+                Long used = this.rootUsedBytes.get(pool + "/" + typed);
+                return sync(Map.of("usage", used == null ? Map.of() : Map.of("used", used, "total", 0L)));
             }
             if ("GET".equals(method) && below.startsWith("/volumes/custom/") && below.endsWith("/state")) {
                 String name = below.substring("/volumes/custom/".length(), below.length() - "/state".length());

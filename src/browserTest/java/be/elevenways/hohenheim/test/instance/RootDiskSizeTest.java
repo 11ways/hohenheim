@@ -7,8 +7,13 @@ import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
+import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.incus.ControllerPresence;
 import be.elevenways.hohenheim.server.incus.IncusClient;
+import be.elevenways.hohenheim.server.instance.DeployFailure;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.SystemContainerKind;
 import be.elevenways.hohenheim.server.instance.VmKind;
@@ -16,25 +21,33 @@ import be.elevenways.hohenheim.server.instance.RootDisk;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
+import be.elevenways.hohenheim.server.runtime.IncusRootDiskCount;
 import be.elevenways.hohenheim.server.runtime.IncusWorkloadType;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.security.NftRunner;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
+import be.elevenways.protoblast.common.async.ForwardingProgressSink;
+import be.elevenways.protoblast.common.async.ProgressSink;
+import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.quota.Quotas;
 import be.elevenways.zenit.common.validation.Violations;
+import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static be.elevenways.hohenheim.test.MicrocopyText.say;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
@@ -129,6 +142,176 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
         assertThat(asMap(asMap(daemon.instances.get(PREFIX + "vm").get("devices")).get("root")))
             .as("step 4a: grown, its boot priority and pool kept")
             .containsEntry("size", "25GiB").containsEntry("boot.priority", "10").containsEntry("pool", "default-pool");
+
+        // 4c. (found 2026-12-07) A container root on a btrfs pool given its first size must be COUNTED before the
+        //     deploy says done: Kumulus' first size read 0 bytes with 93 GiB in it until a manual rescan. A root that
+        //     reads nothing on a pool that says it is inconsistent is counted again through the controller's own root
+        //     shell (the helper's incus-quota lines), the run told so, and the root then reads what it holds.
+        String ct = PREFIX + "ct";
+        List<String> scripts = new ArrayList<>();
+        String[] said = {"running no\nconsistent no\n"};
+        boolean[] counts = {true};
+        HostShell.Shells shellsBefore = HostShell.SHELLS.installed();
+        HostShell.SHELLS.install(row -> (script, timeout) -> {
+            scripts.add(script);
+            if (script.contains("action=rescan")) {
+                if (counts[0]) {
+                    said[0] = "running no\nconsistent yes\n";
+                    daemon.rootUsedBytes.put(FakeIncusTransport.SECOND_POOL + "/container/" + ct, 629_661_696L);
+                }
+                return new HostShell.Result(0, "started\n");
+            }
+            return new HostShell.Result(0, script.contains("action=state") ? said[0] : "");
+        });
+        Row https = Models.get(HostModel.class).createEmptyRow();
+        try {
+            List<String> told = new ArrayList<>();
+            ProgressSink run = new ForwardingProgressSink() {
+                @Override
+                public @NonNull ProgressSink progressTarget() {
+                    return ProgressSink.SILENT;
+                }
+
+                @Override
+                public void reportProgressMessage(@NonNull String message) {
+                    told.add(message);
+                }
+            };
+            IncusClient client = new IncusClient(daemon);
+            IncusRootDiskCount count = new IncusRootDiskCount(client, null, run, Duration.ofSeconds(2));
+            count.settle(ct, FakeIncusTransport.SECOND_POOL, IncusWorkloadType.CONTAINER);
+            assertThat(rescans(scripts)).as("step 4c: THE ASSERTION, the pool was asked to count once").isEqualTo(1);
+            assertThat(scripts).as("step 4c: through the helper's own lines, in the pool's folder")
+                .allSatisfy(script -> assertThat(script).contains(PrivilegedHelper.INCUS_QUOTA_LINES)
+                    .contains("pool='" + FakeIncusTransport.SECOND_POOL + "'"));
+            assertThat(told).as("step 4c: the run is told it counts, then what it counted")
+                .containsExactly("The pool ssd-pool has counted nothing on this app's root disk yet, so its size limit"
+                    + " would count nothing; it is counting it now. On a large disk that takes a few minutes.",
+                    "The pool ssd-pool counts 600.5 MB on this app's root disk.");
+            assertThat(client.volumeUsedBytes(FakeIncusTransport.SECOND_POOL, "container", ct))
+                .as("step 4c: and the root reads what it holds").isEqualTo(629_661_696L);
+
+            // A root that reads what it holds on a consistent pool is left alone: no count, nothing told.
+            scripts.clear();
+            told.clear();
+            count.settle(ct, FakeIncusTransport.SECOND_POOL, IncusWorkloadType.CONTAINER);
+            assertThat(List.of(scripts.size(), told.size())).as("step 4c: a counted root asks the state alone")
+                .containsExactly(1, 0);
+            // Nor is a zfs pool's root, or a machine's: only a container's root is a btrfs quota group.
+            scripts.clear();
+            count.settle(ct, "default-pool", IncusWorkloadType.CONTAINER);
+            count.settle(ct, FakeIncusTransport.SECOND_POOL, IncusWorkloadType.VIRTUAL_MACHINE);
+            assertThat(scripts).as("step 4c: a zfs pool or a machine asks nothing").isEmpty();
+
+            // 4e. (KC1b R3) A later deploy of a root already at its declared size asks the daemon one question, the
+            //     root's usage: one that reads data asks the helper nothing (no ssh per deploy), one that reads
+            //     nothing (a count an earlier deploy left failed) is counted then.
+            count.settleUnread(ct, FakeIncusTransport.SECOND_POOL, IncusWorkloadType.CONTAINER);
+            assertThat(scripts).as("step 4e: a root that reads data asks the helper nothing").isEmpty();
+            daemon.rootUsedBytes.clear();
+            told.clear();
+            count.settleUnread(ct, FakeIncusTransport.SECOND_POOL, IncusWorkloadType.CONTAINER);
+            assertThat(List.of(rescans(scripts), told.size())).as("step 4e: THE ASSERTION, one that reads nothing is"
+                + " counted by the next deploy, the run told so").containsExactly(1L, 2);
+
+            // 4f. (KC1b R4) A pool whose quota read failed ("unknown") is not counted: a root reading data on it is
+            //     still counted again, never passed as consistent.
+            scripts.clear();
+            said[0] = "running no\nconsistent unknown\n";
+            count.settle(ct, FakeIncusTransport.SECOND_POOL, IncusWorkloadType.CONTAINER);
+            assertThat(rescans(scripts)).as("step 4f: THE ASSERTION, an unknown read is counted again").isEqualTo(1);
+
+            // 4g. (KC1b R2) A count that ends with the pool idle and still inconsistent is started ONCE more, never
+            //     per poll; then the deploy fails in words naming the pool's state as read and the command.
+            String command = "btrfs quota rescan -w /var/lib/incus/storage-pools/ssd-pool";
+            scripts.clear();
+            daemon.rootUsedBytes.clear();
+            counts[0] = false;
+            said[0] = "running no\nconsistent no\n";
+            Throwable stuck = catchThrowable(() -> count.settle(ct, FakeIncusTransport.SECOND_POOL,
+                IncusWorkloadType.CONTAINER));
+            assertThat(rescans(scripts)).as("step 4g: THE ASSERTION, two counts at most").isEqualTo(2);
+            assertThat(DeployFailure.of(stuck)).as("step 4g: an uncounted root")
+                .isEqualTo(DeployFailure.ROOT_DISK_UNCOUNTED);
+            assertThat(say(DeployFailure.reasonOf(stuck))).as("step 4g: in words naming the state and the command")
+                .isEqualTo("the pool ssd-pool could not count what this app's root disk holds (it said: running no,"
+                    + " consistent no), so its size limit would count nothing. Run " + command + " on the server as"
+                    + " root, then deploy again");
+
+            // 4d. A count that does not end within its budget fails the deploy the same way; a pool whose quotas are
+            //     off fails too, never passes silently.
+            scripts.clear();
+            said[0] = "running yes\nconsistent no\n";
+            Throwable late = catchThrowable(() -> new IncusRootDiskCount(client, null, run, Duration.ZERO)
+                .settle(ct, FakeIncusTransport.SECOND_POOL, IncusWorkloadType.CONTAINER));
+            assertThat(late).as("step 4d: THE ASSERTION, the deploy fails as an uncounted root")
+                .isInstanceOf(DeployFailure.Named.class);
+            assertThat(rescans(scripts)).as("step 4d: a count already running is waited for, not started").isZero();
+            assertThat(say(DeployFailure.reasonOf(late))).as("step 4d: in words naming the command")
+                .isEqualTo("the pool ssd-pool could not count what this app's root disk holds (it said: running yes,"
+                    + " consistent no), so its size limit would count nothing. Run " + command + " on the server as"
+                    + " root, then deploy again");
+            assertThat(DeployFailure.reasonOf(late).resolve(LocaleChain.ofTags("nl"), Zenit.getMessageResolver()))
+                .as("step 4d: and in Dutch").contains(command).contains("running yes, consistent no");
+            said[0] = "running no\nconsistent off\n";
+            assertThat(DeployFailure.of(catchThrowable(() -> count.settle(ct, FakeIncusTransport.SECOND_POOL,
+                    IncusWorkloadType.CONTAINER))))
+                .as("step 4d: quotas off").isEqualTo(DeployFailure.ROOT_DISK_UNCOUNTED);
+
+            // 4h. (KC1b R5) Where the pool cannot be asked, a root that reads data is left as it was, silently; one
+            //     that reads nothing fails naming the real cause: a helper older than the count or none (the
+            //     installer's command), or a daemon reached over https without an ssh lane.
+            Row local = Models.get(HostModel.class).findById(HostModel.localHostId());
+            String level = PrivilegedHelperCheck.levelCommand(local);
+            for (String answer : List.of(PrivilegedHelper.TOO_OLD, PrivilegedHelper.MISSING)) {
+                HostShell.SHELLS.install(row -> unelevated(answer));
+                daemon.rootUsedBytes.put(FakeIncusTransport.SECOND_POOL + "/container/" + ct, 629_661_696L);
+                told.clear();
+                count.settle(ct, FakeIncusTransport.SECOND_POOL, IncusWorkloadType.CONTAINER);
+                assertThat(told).as("step 4h: a root reading data under a helper that cannot count is left silent")
+                    .isEmpty();
+                daemon.rootUsedBytes.clear();
+                Throwable unasked = catchThrowable(() -> count.settle(ct, FakeIncusTransport.SECOND_POOL,
+                    IncusWorkloadType.CONTAINER));
+                assertThat(say(DeployFailure.reasonOf(unasked))).as("step 4h: THE ASSERTION, named as the helper")
+                    .startsWith(answer.equals(PrivilegedHelper.TOO_OLD)
+                        ? "the privileged helper of this server is older than the count of the pool ssd-pool needs"
+                        : "no privileged helper is installed on this server to ask the pool ssd-pool to count")
+                    .contains("(" + level + ")");
+            }
+            https.set(HostModel.NAME, PREFIX + "https");
+            https.set(HostModel.RUNTIME, HostModel.RUNTIME_INCUS);
+            https.set(HostModel.MODE, HostModel.MODE_LOCAL);
+            https.set(HostModel.INCUS_URL, "https://" + PREFIX + "https.invalid:8443");
+            Models.get(HostModel.class).save(https);
+            IncusRootDiskCount overHttps = new IncusRootDiskCount(client, PREFIX + "https", run, Duration.ofSeconds(2));
+            Throwable laneless = catchThrowable(() -> overHttps.settle(ct, FakeIncusTransport.SECOND_POOL,
+                IncusWorkloadType.CONTAINER));
+            assertThat(say(DeployFailure.reasonOf(laneless))).as("step 4h: THE ASSERTION, named as the missing lane")
+                .isEqualTo("Hohenheim reaches this server's Incus over https without an ssh lane, so it cannot ask the"
+                    + " pool ssd-pool to count, and this app's root disk reads nothing there, so its size limit would"
+                    + " count nothing. Give the server an ssh lane, or run " + command + " on the server as root,"
+                    + " then deploy again");
+            daemon.rootUsedBytes.put(FakeIncusTransport.SECOND_POOL + "/container/" + ct, 629_661_696L);
+            overHttps.settle(ct, FakeIncusTransport.SECOND_POOL, IncusWorkloadType.CONTAINER);
+
+            // Every cause has words of its own in both catalogs: a cause the sentence does not match falls to the
+            //     count's words, which this row tells apart.
+            for (String language : List.of("en", "nl")) {
+                List<String> sentences = new ArrayList<>();
+                for (IncusRootDiskCount.Cause cause : IncusRootDiskCount.Cause.values()) {
+                    sentences.add(DeployFailure.reasonOf(new DeployFailure.Named(DeployFailure.ROOT_DISK_UNCOUNTED,
+                        "drift", Map.of("pool", "p", "command", "c", "cause", cause.token(), "state", "s")))
+                        .resolve(LocaleChain.ofTags(language), Zenit.getMessageResolver()));
+                }
+                assertThat(sentences).as("step 4h: each cause its own words in " + language).doesNotHaveDuplicates();
+            }
+        } finally {
+            HostShell.SHELLS.restoreInstalled(shellsBefore);
+            if (https.get(HostModel.ID) != null) {
+                HardDeletes.byId(Models.get(HostModel.class), https.get(HostModel.ID));
+            }
+        }
 
         // 4b. The deploy left this controller ATTRIBUTABLE on the shared daemon: the
         //     presence marker rides the same deploy that mints the isolation ACL, so an
@@ -322,6 +505,26 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
     private static Map<String, Object> asMap(Object value) {
         assertThat(value).as("a map on the daemon").isInstanceOf(Map.class);
         return (Map<String, Object>) value;
+    }
+
+    /** @return how many of the scripts started a count of the pool */
+    private static long rescans(List<String> scripts) {
+        return scripts.stream().filter(script -> script.contains("action=rescan")).count();
+    }
+
+    /** @return a shell of a controller that is no root, whose helper answers every call with {@code answer} */
+    private static HostShell unelevated(String answer) {
+        return new HostShell() {
+            @Override
+            public @NonNull Result run(@NonNull String script, long timeoutSeconds) {
+                return new Result(1, answer + "\n");
+            }
+
+            @Override
+            public boolean elevated() {
+                return false;
+            }
+        };
     }
 
     private static String violationKeyOf(Throwable thrown) {

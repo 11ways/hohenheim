@@ -1996,7 +1996,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=26
+HELPER_VERSION=27
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -2853,6 +2853,7 @@ usage() {
     printf '       hohenheim-helper remote-mount <name> mount|read nfs|smb <machine> <folder> <version> <options|-> [<account>] | unmount\n' >&2
     printf '       hohenheim-helper remote-kerberos set <realm> <domain> <kdc>[,<kdc>...] [take-over] < base64 keytab | read | clear\n' >&2
     printf '       hohenheim-helper remote-ticket <name> <uid> <principal> [host-user] < base64 keytab\n' >&2
+    printf '       hohenheim-helper incus-quota <pool> state|rescan\n' >&2
     exit 64
 }
 
@@ -5553,6 +5554,15 @@ case "$verb" in
             clear) kerberos_clear ;;
         esac
         kerberos_facts
+        ;;
+    incus-quota)
+        # Whether the btrfs pool Incus mounts at /var/lib/incus/storage-pools/<pool> counts its quota groups now, or
+        # start that count again: a root disk given its first size can read nothing until it ran (Kumulus 2026-12-07).
+        # The line after the arguments is PrivilegedHelper.INCUS_QUOTA_LINES (PrivilegedHelperDriftTest binds the two).
+        [ $# -eq 2 ] || usage
+        pool="$1"
+        action="$2"
+        case "$pool" in ''|.*|-*|*[!A-Za-z0-9_.-]*) echo 'hohenheim-helper: refused: not a plain pool name' >&2; exit 77 ;; esac; m="/var/lib/incus/storage-pools/$pool"; if [ -L "$m" ] || [ "$(findmnt -n -f -o FSTYPE --mountpoint "$m" 2>/dev/null || true)" != btrfs ]; then echo 'hohenheim-helper: refused: not a mounted btrfs pool of Incus' >&2; exit 77; fi; case "$action" in state) r="$(btrfs quota rescan -s "$m" 2>&1 || true)"; case "$r" in *'operation running'*) echo 'running yes' ;; *) echo 'running no' ;; esac; if q="$(btrfs qgroup show "$m" 2>&1)"; then case "$q" in *'not enabled'*) echo 'consistent off' ;; *inconsistent*) echo 'consistent no' ;; *) echo 'consistent yes' ;; esac; else case "$q" in *'not enabled'*) echo 'consistent off' ;; *) echo 'consistent unknown' ;; esac; fi ;; rescan) if ! btrfs quota rescan "$m" >/dev/null 2>&1; then case "$(btrfs quota rescan -s "$m" 2>&1 || true)" in *'operation running'*) ;; *) echo 'hohenheim-helper: refused: the count of the pool did not start' >&2; exit 77 ;; esac; fi; echo started ;; *) echo 'hohenheim-helper: refused: a quota action is state or rescan' >&2; exit 77 ;; esac
         ;;
     remote-ticket)
         # The ticket of principal $3 for number $2 of this machine, which rpc.gssd hands the NFS client for that

@@ -528,6 +528,14 @@ public interface InstanceKindHandler extends InstanceKindInfo {
     }
 
     /**
+     * Whether the guest's own root is a folder of its pool rather than a disk of its own: on a btrfs pool its size is
+     * a quota group limit, and {@code df} inside the guest shows the pool's room, not that limit (IncusPools).
+     */
+    default boolean rootIsPoolFolder() {
+        return false;
+    }
+
+    /**
      * Refuses a host without a quota-capable volume root for a record that declares a folder: the placement rule of a
      * kind whose records mount folders only when they declare one.
      *

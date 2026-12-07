@@ -331,6 +331,11 @@ public final class SystemContainerKind implements InstanceKindHandler {
         return true;
     }
 
+    @Override
+    public boolean rootIsPoolFolder() {
+        return true;
+    }
+
     /**
      * One that declares no folder places on any Incus host, one that declares one needs a quota-capable root, one
      * on the local network a host that can put it there ({@link IncusSpecs#requireLanPlaceable}), and every one a

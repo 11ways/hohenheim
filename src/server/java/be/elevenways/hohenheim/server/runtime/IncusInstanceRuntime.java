@@ -305,8 +305,9 @@ public final class IncusInstanceRuntime
             // A root-size change on an EXISTING workload is never folded into the
             // converge PUT: a running grow is accepted and not performed (see
             // RootDiskSizeSupport), so it goes through the stopped-only path, which
-            // refuses by name rather than reporting a success it did not deliver.
-            this.devices.reconcileRootDisk(spec);
+            // refuses by name rather than reporting a success it did not deliver. On a
+            // btrfs pool that path also waits for the pool to count the disk (IncusRootDiskCount).
+            this.devices.reconcileRootDisk(spec, progress);
             if (cards != null) {
                 this.applyGuestCards(cards, heldCards, OwnerLabels.instanceIdOf(owner));
             }

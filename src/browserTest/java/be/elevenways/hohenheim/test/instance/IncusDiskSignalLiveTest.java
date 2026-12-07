@@ -2,22 +2,29 @@ package be.elevenways.hohenheim.test.instance;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
+import be.elevenways.zenit.test.support.TestAccessContexts;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.AttentionItem;
+import be.elevenways.hohenheim.instance.GuestStoragePool;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.cms.InstanceAttention;
+import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.IncusPools;
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.RootDisk;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.server.task.ObserveInstanceDisk;
 import be.elevenways.hohenheim.test.host.LiveIncusHost;
+import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.server.microcopy.ShippedCatalogs;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -27,6 +34,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.Tag;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -183,6 +192,85 @@ class IncusDiskSignalLiveTest {
                     // best effort
                 }
                 remote.forceDelete(handle);
+            }
+        });
+    }
+
+    /**
+     * (found 2026-12-07) A first root size on an existing container of a btrfs pool whose quota groups do not count:
+     * Kumulus' read 0 bytes with 93 GiB in it until a manual rescan. The deploy has the pool count it again and says
+     * done only once it did.
+     */
+    @Test
+    void aFirstRootSizeOnABtrfsPoolIsCountedBeforeTheDeploySaysDone() {
+        Db.run(datasource, () -> {
+            String pool = "kc1-btrfs";
+            String mount = PrivilegedHelper.INCUS_POOLS + "/" + pool;
+            remote.enrollSshLaneThroughProduct(HOST);
+            Map<String, Object> settings = new LinkedHashMap<>();
+            settings.put("image", IMAGE);
+            settings.put(GuestStoragePool.SETTING, pool);
+            int id = instanceRecord("kc1-root-count", settings);
+            String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
+            InstanceService service = new InstanceService();
+            try {
+                remote.hostCommand("incus", "storage", "create", pool, "btrfs", "size=6GiB");
+
+                // 1. A container without a root size on its own btrfs pool, holding 600 MB that do not compress.
+                assertThat(service.deploy(id).state()).as("step 1: deployed without a size")
+                    .isEqualTo(ContainerState.RUNNING);
+                assertThat(remote.exec(handle, "head -c 629145600 /dev/urandom > /root/filler; sync; echo written"))
+                    .as("step 1: 600 MB written").contains("written");
+                service.stop(id);
+
+                // 2. The pool's quota groups say they are inconsistent, as Kumulus' did (a quota group assigned
+                //    without a rescan is how daystrom gets there).
+                assertThat(remote.hostCommand("sh", "-c", HostShell.quote("M=" + mount + "; btrfs quota enable $M"
+                        + " && btrfs quota rescan -w $M >/dev/null && id=$(btrfs subvolume show $M/containers/"
+                        + handle + " | awk '/Subvolume ID:/{print $3}') && btrfs qgroup create 1/100 $M"
+                        + " && btrfs qgroup assign --no-rescan 0/$id 1/100 $M; btrfs qgroup show $M 2>&1 | head -2")))
+                    .as("step 2: the pool does not count").contains("inconsistent");
+
+                // 3. THE ASSERTION: the first size's deploy leaves the pool counted and the root reading what it
+                //    holds, never 0 (Kumulus) and never an inconsistent figure.
+                Row row = Models.get(InstanceModel.class).findById(id);
+                Map<String, Object> sized = new LinkedHashMap<>(settings);
+                sized.put(RootDisk.SETTING, 3);
+                row.set(InstanceModel.SETTINGS, sized);
+                Models.get(InstanceModel.class).save(row);
+                assertThat(service.deploy(id).state()).as("step 3: deployed with its first size")
+                    .isEqualTo(ContainerState.RUNNING);
+                assertThat(remote.hostCommand("sh", "-c", HostShell.quote("btrfs qgroup show " + mount
+                        + " 2>&1 | head -2; btrfs quota rescan -s " + mount)))
+                    .as("step 3: the pool counts, and no count runs any more")
+                    .doesNotContain("inconsistent").contains("no rescan operation in progress");
+                Matcher used = Pattern.compile("\"used\":\\s*(\\d+)").matcher(remote.query("/1.0/storage-pools/"
+                    + pool + "/volumes/container/" + handle + "/state"));
+                assertThat(used.find()).as("step 3: the root reads a figure").isTrue();
+                assertThat(Long.parseLong(used.group(1))).as("step 3: what it holds")
+                    .isGreaterThan(600L * 1000 * 1000);
+
+                // 4. Its read says inside the app df shows the whole pool, not this limit.
+                assertThat(IncusPools.rootDiskLines(List.of(stored(id)), TestAccessContexts.allAllowedReading(
+                        LocaleChain.ofTags("en"), ShippedCatalogs.shared()))
+                    .get(String.valueOf(id)).value())
+                    .as("step 4: the root disk read says what df shows")
+                    .isEqualTo("Limited to 3 GB. Inside the app, df shows the whole pool, not this limit; the limit"
+                        + " counts the compressed bytes the disk takes on the pool.");
+            } catch (IOException daemon) {
+                throw new RuntimeException(daemon);
+            } finally {
+                try {
+                    service.destroy(id);
+                } catch (RuntimeException ignored) {
+                    // best effort
+                }
+                remote.forceDelete(handle);
+                try {
+                    remote.hostCommand("incus", "storage", "delete", pool);
+                } catch (IOException ignored) {
+                    // best effort; the next run's create says so
+                }
             }
         });
     }
