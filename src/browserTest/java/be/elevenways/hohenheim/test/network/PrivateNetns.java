@@ -120,10 +120,17 @@ public final class PrivateNetns implements AutoCloseable {
      * @return one of REACHABLE, BLOCKED (no answer at all) or REFUSED (the peer answered)
      */
     public String probe(long pid, String address, int port) {
+        return probeFrom(pid, "", address, port);
+    }
+
+    /** {@link #probe} from one source address of the namespace, empty for the kernel's choice. */
+    public String probeFrom(long pid, String source, String address, int port) {
         NftRunner.Result result = inNested(pid, "python3", "-c",
             "import socket,sys\n"
             + "s = socket.socket(socket.AF_INET6 if ':' in sys.argv[1] else socket.AF_INET)\n"
             + "s.settimeout(3)\n"
+            + "if sys.argv[3]:\n"
+            + "    s.bind((sys.argv[3], 0))\n"
             + "try:\n"
             + "    s.connect((sys.argv[1], int(sys.argv[2])))\n"
             + "    print('REACHABLE')\n"
@@ -131,9 +138,14 @@ public final class PrivateNetns implements AutoCloseable {
             + "    print('BLOCKED')\n"
             + "except OSError as e:\n"
             + "    print('REFUSED:' + e.__class__.__name__)\n",
-            address, String.valueOf(port));
+            address, String.valueOf(port), source);
         String answer = result.stdout().trim();
         return answer.isEmpty() ? "ERROR:" + result.failureText() : answer;
+    }
+
+    /** @return whether an address answers one ping (ICMP or ICMPv6 echo) from a nested namespace within 2 seconds */
+    public boolean pings(long pid, String address) {
+        return inNested(pid, "ping", "-c", "1", "-W", "2", address).ok();
     }
 
     /** Start a background TCP listener inside a nested namespace and leave it running. */

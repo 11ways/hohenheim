@@ -160,30 +160,30 @@ final class NftChains {
      * rendering of it.
      *
      * @param refusal the caller's refusal prefix, e.g. {@code REFUSED to deploy 'x'}
-     * @throws IOException when the chain is absent, unhooked, unreadable, or incomplete
+     * @throws UnverifiedChain when the chain is absent, unhooked, unreadable, or incomplete
      */
     void verify(@NonNull String refusal, @NonNull String chain, @NonNull String hook,
-                @NonNull List<String> expected) throws IOException {
+                @NonNull List<String> expected) throws UnverifiedChain {
         List<String> present;
         try {
             present = read(chain);
         } catch (IOException unreadable) {
-            throw new IOException(refusal + ": nft accepted the policy but the " + hook
+            throw new UnverifiedChain(refusal + ": nft accepted the policy but the " + hook
                 + " chain '" + chain + "' cannot be read back: " + unreadable.getMessage());
         }
         if (present == null) {
-            throw new IOException(refusal + ": nft accepted the policy but the " + hook
+            throw new UnverifiedChain(refusal + ": nft accepted the policy but the " + hook
                 + " chain '" + chain + "' does not exist in the kernel. Something on this"
                 + " host is flushing our table.");
         }
         if (!hooked(present, hook)) {
-            throw new IOException(refusal + ": chain '" + chain + "' exists but is not hooked"
+            throw new UnverifiedChain(refusal + ": chain '" + chain + "' exists but is not hooked"
                 + " into " + hook + "; it would filter nothing. Kernel state: "
                 + String.join(" | ", present));
         }
         for (String rule : expected) {
             if (!present.contains(rule)) {
-                throw new IOException(refusal + ": nft reported success but the kernel does not"
+                throw new UnverifiedChain(refusal + ": nft reported success but the kernel does not"
                     + " carry the rule '" + rule + "' in chain '" + chain + "'. Something on"
                     + " this host is flushing our table. Kernel state: "
                     + String.join(" | ", present));

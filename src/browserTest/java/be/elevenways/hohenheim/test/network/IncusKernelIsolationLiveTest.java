@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.server.host.HostAdmission;
 import be.elevenways.hohenheim.server.host.HostKeys;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.hohenheim.server.task.VerifyIncusIsolation;
 import be.elevenways.hohenheim.test.host.LiveIncusHost;
 import be.elevenways.zenit.common.orm.datasource.Db;
@@ -26,6 +27,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -70,6 +72,14 @@ class IncusKernelIsolationLiveTest {
     static final ServedApp APP = HohenheimServedApp.app();
 
     private static final String HOST = "live-incus-kernel";
+
+    /** A stand-in public address of the server, on a dummy interface the journey adds and removes. */
+    private static final String STAND_IN = "198.51.100.77";
+
+    private static final String STAND_IN_LINK = "hh-livepub0";
+
+    /** The ports step 5b asks a guest to open on each address of its server. */
+    private static final List<Integer> PROBED = List.of(22, 53, 80, 443, 2022, 3000, 8443);
     private static final String IMAGE = "alpine/3.22";
 
     private static SqlDatasource datasource;
@@ -238,6 +248,58 @@ class IncusKernelIsolationLiveTest {
                 assertThat(canReach(handleA, "1.1.1.1"))
                     .as("step 5: A still reaches the internet, so its NIC is alive")
                     .isTrue();
+
+                // 5b. What A reaches of its SERVER itself, on every address the server holds: the bridge's names, the
+                //     proxy's public ports on a public address, and nothing else -- not ssh, SFTP, the panel or the
+                //     Incus API, on the bridge, the local network, a public address (a stand-in on a dummy interface)
+                //     or the server's global IPv6 address. Before this rule the ACL let every port of a public address
+                //     through (daystrom 2026-12-08).
+                String bridge = hostCmd("incus", "profile", "device", "get", "default", IncusNetworkPolicy.NIC,
+                    "network").trim();
+                String gateway = hostCmd("incus", "network", "get", bridge, "ipv4.address").trim().split("/")[0];
+                String lan = hostCmd("sh", "-c", "'ip -o -4 route get 1.1.1.1'").replaceAll(".* src (\\S+).*", "$1")
+                    .trim();
+                String global = hostCmd("sh", "-c", "'ip -o -6 addr show scope global -deprecated -tentative"
+                    + " | grep -v \" f[cd]\" | head -1'").replaceAll(".* inet6 ([0-9a-f:]+)/.*", "$1").trim();
+                hostCmd("sh", "-c", "'ip link add " + STAND_IN_LINK + " type dummy && ip addr add " + STAND_IN
+                    + "/32 dev " + STAND_IN_LINK + " && ip link set " + STAND_IN_LINK + " up'");
+                try {
+                    evidence("step 5b: THE GUEST'S OWN SERVER (" + bridge + " " + gateway + ", " + lan + ", " + STAND_IN
+                        + ", " + global + ")");
+                    assertThat(openPorts(handleA, gateway)).as("step 5b: the bridge answers names alone")
+                        .containsExactly(53);
+                    assertThat(openPorts(handleA, lan)).as("step 5b: the server's local address answers nothing")
+                        .isEmpty();
+                    assertThat(openPorts(handleA, STAND_IN))
+                        .as("step 5b: THE ASSERTION, a public address answers the proxy's ports alone")
+                        .containsExactly(80, 443);
+                    // A guest may ping its own server, as before the rule: guests test their network that way. The
+                    // bridge's own addresses are private, which the isolation ACL rejects before any chain (measured
+                    // on daystrom 2026-12-08, with and without the chain), so the ping is of a public address.
+                    assertThat(canReach(handleA, STAND_IN)).as("step 5b: a public address answers a ping").isTrue();
+                    assertThat(canReach(handleA, gateway)).as("step 5b: the bridge's own does not, by the ACL")
+                        .isFalse();
+                    if (!global.isBlank() && global.indexOf(':') > 0) {
+                        assertThat(openPorts(handleA, global))
+                            .as("step 5b: and so does the server's global IPv6 address %s", global)
+                            .containsExactly(80, 443);
+                        assertThat(canReach(handleA, global)).as("step 5b: which answers a ping too").isTrue();
+                    }
+
+                    // 5c. A reboot forgets the chain while the guests come back: the guest reaches ssh again until
+                    //     the production sweep writes it back, naming the guest it repaired.
+                    hostCmd("nft", "delete", "chain", "inet", WorkloadNetworkPolicy.table(),
+                        WorkloadNetworkPolicy.inputChain(WorkloadNetworkPolicy.chainKey("incus-" + bridge)));
+                    assertThat(openPorts(handleA, STAND_IN)).as("step 5c: without the chain, ssh answers")
+                        .contains(22, 80, 443);
+                    assertThat(sweepOutcome().repaired())
+                        .as("step 5c: the sweep writes it back, naming the first guest on the bridge it judged")
+                        .containsAnyOf(handleA, handleB);
+                    assertThat(openPorts(handleA, STAND_IN)).as("step 5c: and the proxy's ports are all again")
+                        .containsExactly(80, 443);
+                } finally {
+                    hostCmd("sh", "-c", "'ip link del " + STAND_IN_LINK + " 2>/dev/null || true'");
+                }
 
                 // 6. THE DIVERGENCE, produced as the daemon produces it: A's chains are
                 //    gone from the kernel while every daemon-side fact stays perfect.
@@ -470,6 +532,23 @@ class IncusKernelIsolationLiveTest {
         String out = remoteExec(from, "ping -c 2 -W 2 " + address
             + " >/dev/null 2>&1 && echo REACHED || echo BLOCKED");
         return out.contains("REACHED");
+    }
+
+    /** @return the {@link #PROBED} ports a TCP connection from the workload to the address is accepted on */
+    private static List<Integer> openPorts(String from, String address) {
+        StringBuilder script = new StringBuilder();
+        for (int port : PROBED) {
+            script.append("timeout 3 nc -w 2 ").append(address).append(' ').append(port)
+                .append(" </dev/null >/dev/null 2>&1 && echo ").append(port).append("; ");
+        }
+        List<Integer> open = new ArrayList<>();
+        // The last port's refusal must not be the script's exit status, which the exec lane reads as a failure.
+        for (String line : remoteExec(from, script.append("true").toString()).split("\\s+")) {
+            if (!line.isBlank()) {
+                open.add(Integer.parseInt(line.trim()));
+            }
+        }
+        return open;
     }
 
     private static String remoteExec(String handle, String command) {

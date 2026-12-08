@@ -74,6 +74,8 @@ public final class IsolationFindings {
     private final List<String> unconfirmed = new ArrayList<>();
     /** The same findings in words, one sentence each, for the run's shown failure. */
     private final List<Microcopy> said = new ArrayList<>();
+    /** Troubles standing as an earlier run said them: in this run's reports, never alerted again. */
+    private final List<String> carried = new ArrayList<>();
 
     /** @param sweep the operator-facing name of the sweep, e.g. "Workload isolation" */
     public IsolationFindings(@NonNull String sweep) {
@@ -109,6 +111,16 @@ public final class IsolationFindings {
         this.said.add(why == null ? HohenheimMicrocopy.ISOLATION_FINDING.of("unconfirmed").withArg("subject", subject)
             : HohenheimMicrocopy.ISOLATION_FINDING.of("unconfirmed_because").withArg("subject", subject)
                 .withArg("reason", why));
+    }
+
+    /**
+     * Troubles that stand unchanged since an earlier run raised them: reported with this run and never alerted or
+     * failed again, so a lasting trouble is one alert, not one every five minutes.
+     */
+    public void carried(@NonNull String subject, @NonNull List<String> detail) {
+        for (String line : detail) {
+            this.carried.add(subject + ": " + line);
+        }
     }
 
     /** @return why a host cannot be checked: per-workload enforcement is switched off over this many networks */
@@ -212,6 +224,9 @@ public final class IsolationFindings {
             ctx.report(line);
         }
         for (String line : this.unconfirmed) {
+            ctx.report(line);
+        }
+        for (String line : this.carried) {
             ctx.report(line);
         }
         publish();

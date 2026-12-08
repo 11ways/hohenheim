@@ -484,7 +484,7 @@ public final class IncusDefinitions {
      * The managed network the default profile's NIC inherits (incusbr0). The device
      * override must name it, or Incus refuses a NIC with an ACL but no network.
      */
-    static @NonNull String managedNetworkName(@NonNull IncusClient incus) throws IOException {
+    public static @NonNull String managedNetworkName(@NonNull IncusClient incus) throws IOException {
         Object devices = incus.profile("default").get("devices");
         if (devices instanceof Map<?, ?> map && map.get(IncusNetworkPolicy.NIC) instanceof Map<?, ?> nic
                 && nic.get("network") instanceof String network && !network.isBlank()) {

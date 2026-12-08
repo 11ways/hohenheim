@@ -301,6 +301,46 @@ class WorkloadNetworkPolicyTest {
             withDoor.apply(network, Egress.OPEN);
             assertThat(netns.probe(tenant, doorAddress, doorPort)).as("step 4: and the repair drops it again")
                 .isEqualTo("BLOCKED");
+
+            // 5. The same rule keyed on a daemon's bridge, as an Incus guest gets it (IncusKernelIsolation): the
+            //    proxy's public ports on both families, the bridge's own name server and a ping of it, never the
+            //    private service on a public address, the gateway's web ports, or anything arriving on the bridge
+            //    from an address outside its subnet.
+            withDoor.remove(network.name());
+            netns.listenInHost(53);
+            String outside = "192.0.2.50";
+            netns.setupNested(tenant, "ip", "addr", "add", outside + "/32", "dev", "vt1");
+            netns.setup("ip", "route", "add", outside + "/32", "dev", "vt0");
+            assertThat(netns.probeFrom(tenant, outside, publicHost, HOST_SERVICE_PORT))
+                .as("step 5: before the rule, a source outside the subnet reaches the private service")
+                .isEqualTo("REACHABLE");
+            for (String gateway : List.of(TENANT_GATEWAY, "fd00:31:5::1")) {
+                assertThat(netns.pings(tenant, gateway)).as("step 5: before the rule, %s answers a ping", gateway)
+                    .isTrue();
+            }
+            policy.applyBridgeInput(network, "vt0");
+            assertThat(policy.isEnforcedBridgeInput(network, "vt0"))
+                .as("step 5: the kernel read-back recognizes the bridge's rule").isTrue();
+            for (String host : List.of(publicHost, publicHostV6)) {
+                assertThat(netns.probe(tenant, host, 443))
+                    .as("step 5: a guest on the bridge reaches the public %s:443", host).isEqualTo("REACHABLE");
+                assertThat(netns.probe(tenant, host, HOST_SERVICE_PORT))
+                    .as("step 5: and not the private service on %s", host).isEqualTo("BLOCKED");
+            }
+            assertThat(netns.probe(tenant, TENANT_GATEWAY, 53))
+                .as("step 5: the bridge's own name server answers").isEqualTo("REACHABLE");
+            assertThat(netns.probe(tenant, TENANT_GATEWAY, 80))
+                .as("step 5: its web ports do not").isEqualTo("BLOCKED");
+            for (String gateway : List.of(TENANT_GATEWAY, "fd00:31:5::1")) {
+                assertThat(netns.pings(tenant, gateway))
+                    .as("step 5: a guest may ping its own server at %s, as before the rule", gateway).isTrue();
+            }
+            assertThat(netns.probeFrom(tenant, outside, publicHost, HOST_SERVICE_PORT))
+                .as("step 5: THE ASSERTION, a source outside the bridge's subnet reaches nothing").isEqualTo("BLOCKED");
+            assertThat(netns.probeFrom(tenant, outside, TENANT_GATEWAY, 53))
+                .as("step 5: but names are answered whatever the source, as Incus's own bridge chain admits them")
+                .isEqualTo("REACHABLE");
+            policy.remove(network.name());
         }
     }
 

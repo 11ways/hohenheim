@@ -3,18 +3,34 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.HostTrustSlot;
 import be.elevenways.hohenheim.instance.GuestNetworkMode;
 import be.elevenways.hohenheim.server.host.HostAdmission;
+import be.elevenways.hohenheim.server.runtime.IncusDefinitions;
 import be.elevenways.hohenheim.server.runtime.NetworkCard;
+import be.elevenways.hohenheim.server.security.IpLiterals;
 import be.elevenways.hohenheim.server.security.NftRunner;
+import be.elevenways.hohenheim.server.security.PublicPorts;
 import be.elevenways.hohenheim.server.security.TenantNetworkRanges;
+import be.elevenways.hohenheim.server.security.WorkloadNetwork;
+import be.elevenways.hohenheim.server.security.UnverifiedChain;
+import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
+import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.time.Backoff;
+import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.common.net.IpRanges;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 /**
  * KERNEL-truth verification of the Incus tier's isolation: what {@code nft} on the
@@ -64,6 +80,25 @@ import java.util.Map;
  * admit REQUIREMENT for any posture other than trusted_only, proven by the preflight
  * probe actually transacting on the daemon host's kernel -- a locally addressed daemon
  * satisfies it through {@link NftRunner.Sudo} and needs no ssh at all.
+ *
+ * AIDEV-NOTE: the same lane writes and reads the one thing the ACL cannot say: what a guest may reach of its server
+ * ITSELF ({@link #enforceHostInput}). The ACL rejects the private ranges, so a guest reached every port of its server's
+ * PUBLIC addresses (ssh, the panel, SFTP, the Incus API; measured on daystrom 2026-12-08); the bridge's input chain
+ * ({@link WorkloadNetworkPolicy#bridgeInputRules}) holds the rule Docker apps keep. Its gate is this lane, never
+ * {@code security.nftables_enabled}: the Incus tier's kernel requirement is the lane (HostAdmission.requireKernelTruth),
+ * and a host whose kernel cannot be read stays unverifiable, as for the ACL. The chain is written only on the bridges
+ * this controller manages (the default profile's network and its own extra bridge), and there for the whole bridge.
+ *
+ * AIDEV-NOTE: a chain that cannot be read, written or verified NEVER stops a guest and never refuses a start: before
+ * the chain every guest reached its server's ports, so a guest running without it is no worse off than before, while
+ * a stopped guest is an outage of Hohenheim's own doubt. Its trouble is logged once per change of the step that failed,
+ * tried again after {@link #HOST_INPUT_RETRY}'s wait, and said exactly once: by the first sweep whose report carries
+ * it, wherever it was met (a start, a release, a sweep cut short); every bridge is judged once per verifier.
+ *
+ * AIDEV-NOTE: every controller sharing a daemon writes its own chain for the same bridge in its own table, and a
+ * packet must pass all of them: the strictest wins, which is why a chain goes once no guest of this controller sits
+ * on its bridge any more ({@link #releaseHostInput}, at a destroy and at every sweep, so a release that could not run
+ * heals).
  */
 public final class IncusKernelIsolation {
 
@@ -84,8 +119,34 @@ public final class IncusKernelIsolation {
      */
     public static final String REAPPLY_KEY = "security.acls.default.egress.logged";
 
+    /**
+     * The wait after a bridge's chain could not be read, written or verified, by the failures in a row: the first is
+     * under the sweep's five minutes, so the next sweep tries again.
+     */
+    static final Backoff HOST_INPUT_RETRY = Backoff.exponential(Duration.ofMinutes(4), 2, Duration.ofHours(1));
+
+    /** The troubles of the servers' input chains, by daemon and subject, shared by every verifier of this process. */
+    private static final Map<TroubleKey, HostInputTrouble> HOST_INPUT_TROUBLES = new ConcurrentHashMap<>();
+
+    /** The instance path prefix an ACL's {@code used_by} names a guest with. */
+    private static final String INSTANCES_PATH = "/1.0/instances/";
+
     private final @NonNull IncusClient incus;
     private final @Nullable NftRunner runner;
+    private final @NonNull Supplier<PublicPorts> ports;
+
+    /** The daemon this verifier talks to, the key its bridges' troubles are kept under. */
+    private final @NonNull String daemon;
+
+    /** This verifier's verdict per bridge, so one pass judges each bridge once whatever the result. */
+    private final @NonNull Map<String, BridgeInput> hostInputJudged = new LinkedHashMap<>();
+
+    /** The troubles this verifier handed out with a workload's {@link HostInput}, which {@link #unsaidHostInput} skips. */
+    private final @NonNull Set<TroubleKey> hostInputReturned = new LinkedHashSet<>();
+
+    /** The bridges this controller manages on the daemon, read once per verifier; null when that read failed. */
+    private @Nullable List<String> managed;
+    private boolean managedRead;
 
     /**
      * AIDEV-NOTE: TEST SEAM and the only one, the {@code WorkloadNetworkPolicy
@@ -99,8 +160,16 @@ public final class IncusKernelIsolation {
     private static volatile @Nullable NftRunner runnerOverride;
 
     public IncusKernelIsolation(@NonNull IncusClient incus, @Nullable NftRunner runner) {
+        this(incus, runner, PublicPorts::web);
+    }
+
+    /** @param ports the public ports of the daemon's machine, what its guests may reach of it */
+    public IncusKernelIsolation(@NonNull IncusClient incus, @Nullable NftRunner runner,
+                                @NonNull Supplier<PublicPorts> ports) {
         this.incus = incus;
         this.runner = runner;
+        this.ports = ports;
+        this.daemon = incus.transport().describe();
     }
 
     /** @param runner the nft lane every verifier uses, or null to restore production */
@@ -114,7 +183,9 @@ public final class IncusKernelIsolation {
      * @throws IllegalArgumentException when the record does not declare the incus runtime
      */
     public static @NonNull IncusKernelIsolation forHost(@NonNull Row server) {
-        return new IncusKernelIsolation(IncusClients.forHost(server), runnerFor(server));
+        // The proxy's own machine serves its stream ports too; a daemon over https is another machine (PublicPorts).
+        return new IncusKernelIsolation(IncusClients.forHost(server), runnerFor(server),
+            IncusEndpoint.of(server).https() ? PublicPorts::web : PublicPorts::ofProxyHost);
     }
 
     /**
@@ -335,6 +406,462 @@ public final class IncusKernelIsolation {
                     + "': it has no NIC device to re-apply.");
             }
         });
+    }
+
+    // -- what a guest may reach of its server --------------------------------------------
+
+    /** What one workload's {@link #enforceHostInput} found: the bridges whose chain it wrote, and its troubles. */
+    public record HostInput(@NonNull List<String> written, @NonNull List<InputTrouble> troubles) {
+    }
+
+    /** Which step of a server's input chain failed: a trouble's identity, so new words alone are no news. */
+    private enum Stage {
+        MANAGED, INSTANCE, NETWORK, READ, WRITE, VERIFY, IN_USE, REMOVE, PUT_BACK
+    }
+
+    /** Whose trouble: one daemon and one subject on it (a bridge, a bridge's release, a guest, its managed bridges). */
+    private record TroubleKey(@NonNull String daemon, @NonNull String subject) {
+    }
+
+    /** One trouble of a server's input chain as a verifier met it. */
+    public static final class InputTrouble {
+
+        private final @NonNull TroubleKey key;
+        private final @NonNull Stage stage;
+        private final @NonNull String text;
+        private final boolean unsaid;
+        private final boolean stands;
+
+        private InputTrouble(@NonNull TroubleKey key, @NonNull Stage stage, @NonNull String text, boolean unsaid,
+                             boolean stands) {
+            this.key = key;
+            this.stage = stage;
+            this.text = text;
+            this.unsaid = unsaid;
+            this.stands = stands;
+        }
+
+        public @NonNull String text() {
+            return this.text;
+        }
+
+        /** @return whether no sweep's report has carried it yet */
+        public boolean unsaid() {
+            return this.unsaid;
+        }
+
+        /** @return whether it still stands; one that holds again is said once as carried, never as an alert */
+        public boolean stands() {
+            return this.stands;
+        }
+
+        /** Marks it said, because a sweep's report carried it: no later sweep says it again until its step changes. */
+        public void reported() {
+            HOST_INPUT_TROUBLES.computeIfPresent(this.key, (key, state) -> state.reported(this.stage) ? null : state);
+        }
+    }
+
+    /** One bridge's verdict of one verifier: whether its chain was written, and its trouble. */
+    private record BridgeInput(boolean written, @Nullable InputTrouble trouble) {
+    }
+
+    /** One subject's failures in a row: the step that failed, its last words, whether a report said it, the wait. */
+    private static final class HostInputTrouble {
+
+        private final Backoff.Attempts attempts = HOST_INPUT_RETRY.attempts();
+        private @Nullable Stage stage;
+        private @NonNull String text = "";
+        private @Nullable Stage reported;
+        private boolean healed;
+        private Now.@NonNull Stopwatch since = Now.stopwatch();
+        private @NonNull Duration wait = Duration.ZERO;
+
+        /**
+         * @param waits whether the next judge of its bridge waits for its turn; a release's trouble never does
+         * @return whether the step that failed is another than before
+         */
+        synchronized boolean failed(@NonNull Stage stage, @NonNull String text, boolean waits) {
+            boolean changed = stage != this.stage;
+            this.stage = stage;
+            this.text = text;
+            if (waits) {
+                this.wait = this.attempts.next(null);
+                this.since = Now.stopwatch();
+            }
+            return changed;
+        }
+
+        /** @return whether it must stay until a report said it, because none did before it healed */
+        synchronized boolean heal() {
+            this.healed = true;
+            return this.reported != this.stage;
+        }
+
+        /** @return whether it may go: it healed, and now it is said */
+        synchronized boolean reported(@NonNull Stage stage) {
+            if (stage == this.stage) {
+                this.reported = stage;
+            }
+            return this.healed;
+        }
+
+        synchronized boolean healed() {
+            return this.healed;
+        }
+
+        synchronized boolean unsaid() {
+            return this.healed || this.reported != this.stage;
+        }
+
+        synchronized boolean due() {
+            return this.since.elapsedNanos() >= this.wait.toNanos();
+        }
+
+        synchronized @NonNull InputTrouble view(@NonNull TroubleKey key) {
+            Stage failed = this.stage == null ? Stage.READ : this.stage;
+            return new InputTrouble(key, failed, this.healed ? this.text + "; since then it holds again" : this.text,
+                unsaid(), !this.healed);
+        }
+    }
+
+    /**
+     * Makes the input chain of every managed bridge the workload's isolated NICs sit on carry exactly the rule of what
+     * a guest may reach of its server, read from the kernel and written where it diverges (a reboot forgets it); each
+     * bridge is judged once per verifier, and one in trouble only once its wait passed.
+     *
+     * AIDEV-NOTE: never throws, and nothing it finds is grounds to stop the workload or refuse its start (the class
+     * note). A trouble is kept until a sweep's report says it ({@link InputTrouble#reported}), so one met at a start,
+     * whose caller says nothing, is said by the next sweep.
+     *
+     * @return the bridges whose chain had to be written, and what could not be read, written or verified
+     */
+    public @NonNull HostInput enforceHostInput(@NonNull String handle) {
+        List<String> written = new ArrayList<>();
+        List<InputTrouble> troubles = new ArrayList<>();
+        List<String> bridges = managedBridges(troubles);
+        if (bridges == null) {
+            return new HostInput(List.of(), returned(troubles));
+        }
+        TroubleKey guest = new TroubleKey(this.daemon, "guest " + handle);
+        List<String> sits;
+        try {
+            sits = bridgesOf(this.incus.instance(handle), bridges);
+            cleared(guest, "which bridges '" + handle + "' sits on is read again");
+        } catch (IOException | RuntimeException unread) {
+            troubles.add(troubled(guest, Stage.INSTANCE, "could not read which bridges '" + handle + "' sits on, so"
+                + " the input chain of its server was not judged for it; it runs on: " + unread.getMessage(), false));
+            return new HostInput(List.of(), returned(troubles));
+        }
+        for (String bridge : sits) {
+            if (this.hostInputJudged.containsKey(bridge)) {
+                continue;
+            }
+            BridgeInput verdict = judgeBridge(bridge);
+            this.hostInputJudged.put(bridge, verdict);
+            if (verdict.written()) {
+                written.add(bridge);
+            }
+            if (verdict.trouble() != null) {
+                troubles.add(verdict.trouble());
+            }
+        }
+        return new HostInput(List.copyOf(written), returned(troubles));
+    }
+
+    /** @return the troubles, remembered as handed out with a workload's verdict */
+    private @NonNull List<InputTrouble> returned(@NonNull List<InputTrouble> troubles) {
+        for (InputTrouble trouble : troubles) {
+            this.hostInputReturned.add(trouble.key);
+        }
+        return List.copyOf(troubles);
+    }
+
+    /** @return one bridge's verdict: its chain read, written where it diverges and verified, or why not */
+    private @NonNull BridgeInput judgeBridge(@NonNull String bridge) {
+        TroubleKey key = new TroubleKey(this.daemon, bridge);
+        HostInputTrouble known = HOST_INPUT_TROUBLES.get(key);
+        if (known != null && !known.healed() && !known.due()) {
+            return new BridgeInput(false, known.view(key));
+        }
+        Stage stage = Stage.NETWORK;
+        try {
+            WorkloadNetwork network = guestNetwork(bridge);
+            stage = Stage.READ;
+            WorkloadNetworkPolicy policy = hostPolicy(bridge);
+            boolean write = !policy.isEnforcedBridgeInput(network, bridge);
+            if (write) {
+                stage = Stage.WRITE;
+                policy.applyBridgeInput(network, bridge);
+            }
+            cleared(key, "the input chain of " + bridge + " holds again");
+            return new BridgeInput(write, null);
+        } catch (IOException | RuntimeException failed) {
+            String said = "the input chain of bridge '" + bridge + "' could not be " + (failed instanceof UnverifiedChain
+                ? "verified" : stage == Stage.WRITE ? "written" : "read") + ", so its guests reach their server as they"
+                + " did before it; they run on, and it is tried again: " + failed.getMessage();
+            return new BridgeInput(false, troubled(key, failed instanceof UnverifiedChain ? Stage.VERIFY : stage, said,
+                true));
+        }
+    }
+
+    /**
+     * Records one more failure in a row of the subject, logged only when the step that failed is another than before.
+     *
+     * @param waits whether the next judge of a bridge waits for its turn ({@link HostInputTrouble#failed})
+     * @return the trouble as it stands now
+     */
+    private @NonNull InputTrouble troubled(@NonNull TroubleKey key, @NonNull Stage stage, @NonNull String said,
+                                           boolean waits) {
+        boolean[] changed = new boolean[1];
+        HostInputTrouble state = HOST_INPUT_TROUBLES.compute(key, (ignored, known) -> {
+            HostInputTrouble now = known == null || known.healed() ? new HostInputTrouble() : known;
+            changed[0] = now.failed(stage, said, waits);
+            return now;
+        });
+        if (changed[0]) {
+            Blast.log("INCUS HOST INPUT: on", this.daemon, "-", said);
+        }
+        return state.view(key);
+    }
+
+    /** Ends the subject's failures, said in the log once when there were any; kept until a report said them. */
+    private void cleared(@NonNull TroubleKey key, @NonNull String said) {
+        HostInputTrouble known = HOST_INPUT_TROUBLES.get(key);
+        if (known == null || known.healed()) {
+            return;
+        }
+        HOST_INPUT_TROUBLES.computeIfPresent(key, (ignored, state) -> state.heal() ? state : null);
+        Blast.log("INCUS HOST INPUT: on", this.daemon, "-", said);
+    }
+
+    /**
+     * The troubles of this daemon's input chains no sweep's report has said yet and no workload's verdict of this
+     * verifier carried: met at a start, a release or a sweep cut short, or healed before they were said.
+     *
+     * @return them, for the caller's report to say and mark ({@link InputTrouble#reported})
+     */
+    public @NonNull List<InputTrouble> unsaidHostInput() {
+        List<InputTrouble> unsaid = new ArrayList<>();
+        HOST_INPUT_TROUBLES.forEach((key, state) -> {
+            if (key.daemon().equals(this.daemon) && !this.hostInputReturned.contains(key) && state.unsaid()) {
+                unsaid.add(state.view(key));
+            }
+        });
+        return List.copyOf(unsaid);
+    }
+
+    /** @return the bridges this controller manages on the daemon, read once per verifier; null when they cannot be */
+    private @Nullable List<String> managedBridges(@NonNull List<InputTrouble> troubles) {
+        if (this.managedRead) {
+            return this.managed;
+        }
+        this.managedRead = true;
+        TroubleKey key = new TroubleKey(this.daemon, "*");
+        try {
+            this.managed = managedBridgeNames();
+            cleared(key, "the managed bridges are read again");
+        } catch (IOException | RuntimeException unread) {
+            troubles.add(troubled(key, Stage.MANAGED, "the bridges this server manages could not be read, so no input"
+                + " chain of its server was judged or released; its guests run on: " + unread.getMessage(), false));
+        }
+        return this.managed;
+    }
+
+    /** @return the default profile's network and this controller's extra bridge: the only bridges a chain is for */
+    private @NonNull List<String> managedBridgeNames() throws IOException {
+        Set<String> names = new LinkedHashSet<>();
+        names.add(IncusDefinitions.managedNetworkName(this.incus));
+        names.add(IncusNetworkPolicy.extraNetwork());
+        return List.copyOf(names);
+    }
+
+    /**
+     * Removes this controller's input chain of every managed bridge this verifier judged no guest on, once the daemon
+     * says no guest holding this controller's isolation ACL sits on it any more: at a destroy, and at every sweep, so
+     * a release that could not run (its server's row gone, its lane untrusted) heals.
+     *
+     * AIDEV-NOTE: never throws, and one bridge at a time: removed, the daemon read again, and written back when a guest
+     * sits on it by then (no lock is shared with a start) or that read fails. A chain that could not be written back
+     * is a trouble of its bridge, which the next sweep writes without waiting; every trouble is kept for the next
+     * sweep's report to say once ({@link #unsaidHostInput}).
+     *
+     * @return the bridges whose chain went
+     */
+    public @NonNull List<String> releaseHostInput() {
+        if (this.runner == null) {
+            return List.of();
+        }
+        List<String> managedNow = managedBridges(new ArrayList<>());
+        if (managedNow == null) {
+            return List.of();
+        }
+        Set<String> inUse = null;
+        List<String> gone = new ArrayList<>();
+        for (String bridge : managedNow) {
+            TroubleKey release = new TroubleKey(this.daemon, "release " + bridge);
+            String releasedAgain = "the input chain of " + bridge + " is released again";
+            if (this.hostInputJudged.containsKey(bridge)) {
+                cleared(release, releasedAgain);
+                continue;
+            }
+            String name = guestNetworkName(bridge);
+            Stage stage = Stage.READ;
+            WorkloadNetworkPolicy policy;
+            try {
+                policy = hostPolicy(bridge);
+                if (!policy.hasBridgeInput(name)) {
+                    cleared(release, releasedAgain);
+                    continue;
+                }
+                stage = Stage.IN_USE;
+                if (inUse == null) {
+                    inUse = bridgesInUse(managedNow);
+                }
+                if (inUse.contains(bridge)) {
+                    cleared(release, releasedAgain);
+                    continue;
+                }
+                stage = Stage.REMOVE;
+                policy.remove(name);
+            } catch (IOException | RuntimeException failed) {
+                String what = stage == Stage.READ ? "whether bridge '" + bridge + "' holds an input chain of this"
+                    + " server could not be read" : stage == Stage.IN_USE ? "which guests sit on bridge '" + bridge
+                    + "' could not be read" : "the input chain of bridge '" + bridge + "', on which no guest of this"
+                    + " server sits, could not be removed";
+                troubled(release, stage, what + ", so it is not released: a chain there stays, and it is tried again"
+                    + " at the next sweep: " + failed.getMessage(), false);
+                continue;
+            }
+            boolean back;
+            try {
+                back = bridgesInUse(managedNow).contains(bridge);
+                cleared(release, releasedAgain);
+            } catch (IOException | RuntimeException unread) {
+                back = true;
+                troubled(release, Stage.IN_USE, "after the input chain of bridge '" + bridge + "' went, its guests could"
+                    + " not be read again, so it is written back, and its release is tried again at the next sweep: "
+                    + unread.getMessage(), false);
+            }
+            if (!back) {
+                gone.add(bridge);
+                continue;
+            }
+            try {
+                policy.applyBridgeInput(guestNetwork(bridge), bridge);
+                Blast.log("INCUS HOST INPUT: on", this.daemon, "- the input chain of", bridge, "is written back");
+            } catch (IOException | RuntimeException unwritten) {
+                troubled(new TroubleKey(this.daemon, bridge), Stage.PUT_BACK, "the input chain of bridge '" + bridge
+                    + "' went with a release while a guest may sit on it again, and could not be written back, so its"
+                    + " guests reach their server as they did before it; they run on, and the next sweep writes it: "
+                    + unwritten.getMessage(), false);
+            }
+        }
+        if (!gone.isEmpty()) {
+            Blast.log("INCUS HOST INPUT: on", this.daemon, "- no guest of this server sits on", gone,
+                "any more; their input chains went");
+        }
+        return List.copyOf(gone);
+    }
+
+    /**
+     * @return the managed bridges the guests holding this controller's isolation ACL sit on, read from the daemon;
+     *         every one when the ACL's users cannot be read
+     */
+    private @NonNull Set<String> bridgesInUse(@NonNull List<String> managedNow) throws IOException {
+        Map<String, Object> acl = this.incus.networkAcl(IncusNetworkPolicy.aclName());
+        if (acl == null) {
+            return Set.of();
+        }
+        Set<String> inUse = new LinkedHashSet<>();
+        for (Object user : ControllerPresence.usedBy(acl)) {
+            String path = String.valueOf(user);
+            if (ControllerPresence.UNREADABLE_USED_BY.equals(path)) {
+                return Set.copyOf(managedNow);
+            }
+            if (!path.startsWith(INSTANCES_PATH)) {
+                continue;
+            }
+            String name = path.substring(INSTANCES_PATH.length());
+            int query = name.indexOf('?');
+            Map<String, Object> instance;
+            try {
+                instance = this.incus.instance(query < 0 ? name : name.substring(0, query));
+            } catch (IncusClient.ApiException absent) {
+                if (absent.isNotFound()) {
+                    continue;
+                }
+                throw absent;
+            }
+            inUse.addAll(bridgesOf(instance, managedNow));
+        }
+        return inUse;
+    }
+
+    /** @return the applier of the daemon host's own kernel, through this verifier's lane */
+    private @NonNull WorkloadNetworkPolicy hostPolicy(@NonNull String what) throws IOException {
+        NftRunner nft = this.runner;
+        if (nft == null) {
+            throw new IOException("REFUSED to let '" + what + "' reach its server: this Incus host declares no TRUSTED"
+                + " ssh admin lane, so hohenheim cannot write the daemon host's nftables");
+        }
+        return new WorkloadNetworkPolicy(nft, () -> true, this.ports);
+    }
+
+    /**
+     * @return the bridge's subnets and gateway as the daemon reads them back
+     * @throws IOException when the daemon holds no such network, or it hands out no IPv4 subnet
+     */
+    private @NonNull WorkloadNetwork guestNetwork(@NonNull String bridge) throws IOException {
+        Map<String, Object> network = this.incus.network(bridge);
+        Map<?, ?> config = network != null && network.get("config") instanceof Map<?, ?> map ? map : Map.of();
+        String v4 = subnetOf(config.get("ipv4.address"));
+        String gateway = config.get("ipv4.address") instanceof String text ? text.split("/")[0] : null;
+        if (v4 == null || gateway == null) {
+            throw new IOException("REFUSED to let the guests of '" + bridge + "' reach their server: the daemon reads"
+                + " no IPv4 subnet for that network (ipv4.address=" + config.get("ipv4.address") + ")");
+        }
+        return new WorkloadNetwork(guestNetworkName(bridge), v4, gateway, subnetOf(config.get("ipv6.address")));
+    }
+
+    /** @return the policy name a bridge's input chain is keyed on, apart from every Docker network's */
+    private static @NonNull String guestNetworkName(@NonNull String bridge) {
+        return "incus-" + bridge;
+    }
+
+    /** @return the managed bridges the isolated NICs of an instance sit on, in device order; another bridge has none */
+    static @NonNull List<String> bridgesOf(@NonNull Map<?, ?> instance, @NonNull Collection<String> managedNow) {
+        Set<String> bridges = new LinkedHashSet<>();
+        if (instance.get("devices") instanceof Map<?, ?> devices) {
+            for (String nic : isolatedNics(instance)) {
+                if (devices.get(nic) instanceof Map<?, ?> device && device.get("network") instanceof String network
+                        && managedNow.contains(network)) {
+                    bridges.add(network);
+                }
+            }
+        }
+        return List.copyOf(bridges);
+    }
+
+    /** @return the subnet of an {@code <address>/<prefix>} the daemon holds, null for none ("none", absent) */
+    static @Nullable String subnetOf(@Nullable Object address) {
+        if (!(address instanceof String text) || text.indexOf('/') < 0) {
+            return null;
+        }
+        int slash = text.indexOf('/');
+        byte[] bytes = IpRanges.parseLiteral(text.substring(0, slash));
+        int prefix;
+        try {
+            prefix = Integer.parseInt(text.substring(slash + 1));
+        } catch (NumberFormatException unprefixed) {
+            return null;
+        }
+        if (bytes == null || prefix < 0 || prefix > bytes.length * 8) {
+            return null;
+        }
+        for (int bit = prefix; bit < bytes.length * 8; bit++) {
+            bytes[bit / 8] &= (byte) ~(0x80 >>> (bit % 8));
+        }
+        return IpLiterals.cidr(new IpRanges.Range(bytes, prefix));
     }
 
     /**

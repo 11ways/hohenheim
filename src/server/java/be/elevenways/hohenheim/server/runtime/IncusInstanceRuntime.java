@@ -1246,7 +1246,8 @@ public final class IncusInstanceRuntime
      * tenant reset -- {@code VerifyIncusIsolation} is. What it does close is the case
      * where the hole is ALREADY open when we start a workload into it. A workload whose
      * isolation cannot be restored is stopped again before this method returns: it does
-     * not stay reachable while an operator reads a log line.
+     * not stay reachable while an operator reads a log line. What it may reach of its server
+     * itself is written after, and its trouble never stops it (IncusKernelIsolation's note).
      */
     private void requireKernelIsolation(@NonNull String handle) throws IOException {
         String name = this.serverName;
@@ -1269,6 +1270,9 @@ public final class IncusInstanceRuntime
             stop(handle, 10);
             throw unisolated;
         }
+        // What it may reach of its server itself, which the ACL cannot say: a trouble is logged there and kept for the
+        // next sweep's report to say, and the start proceeds.
+        kernel.enforceHostInput(handle);
     }
 
     @Override
@@ -1341,8 +1345,27 @@ public final class IncusInstanceRuntime
                 Blast.log("INCUS SHARED OBJECTS:", where, "released", released.removed(), ", refused",
                     released.refused());
             }
+            releaseHostInput(where);
         } catch (RuntimeException unreleased) {
             Blast.log("INCUS SHARED OBJECTS: could not release on", where, "-", unreleased.getMessage());
+        }
+    }
+
+    /**
+     * Removes this controller's input chains of the daemon's managed bridges no guest of its own sits on any more;
+     * best-effort, as the release is: what stays is removed, and what went wrong said, by the next sweep.
+     */
+    private void releaseHostInput(@NonNull String where) {
+        String name = this.serverName;
+        Row server = name == null ? null : Models.get(HostModel.class).findByName(name);
+        if (server == null) {
+            return;
+        }
+        try {
+            IncusKernelIsolation.forHost(server).releaseHostInput();
+        } catch (RuntimeException unreached) {
+            Blast.log("INCUS SHARED OBJECTS: the input chains of the bridges on", where, "stay until the next sweep -",
+                unreached.getMessage());
         }
     }
 

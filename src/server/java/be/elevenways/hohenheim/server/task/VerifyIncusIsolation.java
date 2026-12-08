@@ -25,6 +25,10 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.function.IntConsumer;
+import java.util.function.Supplier;
 
 /**
  * The reconciler that closes the Incus kernel-isolation window: every running Incus
@@ -58,10 +62,23 @@ import java.util.Map;
  */
 public class VerifyIncusIsolation extends ScheduledTask {
 
-    /** One host's outcome; every list names workloads, never a bare count. */
+    /**
+     * One host's outcome; every list names workloads, never a bare count.
+     *
+     * @param held   troubles standing as an earlier sweep said them: carried in the run's reports, never alerted again
+     * @param unsaid the troubles of its server's input chain this outcome says for the first time, which the report
+     *               marks said
+     */
     public record HostOutcome(@NonNull String server, boolean verifiable,
                               @NonNull List<String> enforced, @NonNull List<String> repaired,
-                              @NonNull List<String> stopped, @NonNull List<String> errors) {
+                              @NonNull List<String> stopped, @NonNull List<String> errors,
+                              @NonNull List<String> held, @NonNull List<IncusKernelIsolation.InputTrouble> unsaid) {
+
+        public HostOutcome(@NonNull String server, boolean verifiable, @NonNull List<String> enforced,
+                           @NonNull List<String> repaired, @NonNull List<String> stopped,
+                           @NonNull List<String> errors) {
+            this(server, verifiable, enforced, repaired, stopped, errors, List.of(), List.of());
+        }
     }
 
     @Override
@@ -117,6 +134,9 @@ public class VerifyIncusIsolation extends ScheduledTask {
             findings.host("INCUS ISOLATION:", " (no nft lane to the daemon's host)",
                 IsolationFindings.noFirewallLane(), outcome.server(), outcome.verifiable(), outcome.enforced(),
                 outcome.repaired(), "STOPPED", outcome.stopped(), outcome.errors());
+            findings.carried(outcome.server(), outcome.held());
+            // Said now: "already said" is this report's, never whoever first met the trouble.
+            outcome.unsaid().forEach(IncusKernelIsolation.InputTrouble::reported);
         }
         return findings;
     }
@@ -132,6 +152,18 @@ public class VerifyIncusIsolation extends ScheduledTask {
      * differently is how one of them ends up wrong without anyone noticing.
      */
     public static @NonNull List<HostOutcome> sweep() {
+        return sweep(IncusKernelIsolation::forHost, id -> new InstanceService().stop(id));
+    }
+
+    /**
+     * {@link #sweep()} with its verifier per host and its stop of a workload given.
+     *
+     * AIDEV-NOTE: nothing thrown while one workload, bridge or host is judged ends the sweep: it is said in that
+     * host's outcome and the rest are judged, the networks' and the reach sweeps included (an {@link Error} is not
+     * caught). Before 2026-12-08 one host's fault skipped every later host and both network sweeps.
+     */
+    static @NonNull List<HostOutcome> sweep(@NonNull Function<Row, IncusKernelIsolation> verifiers,
+                                            @NonNull IntConsumer stop) {
         Map<Integer, List<Row>> byServer = new LinkedHashMap<>();
         for (Row instance : Models.get(InstanceModel.class).find()
                 .where(InstanceModel.STATUS.in(InstanceModel.LIVE_GUEST_STATUSES))
@@ -146,22 +178,29 @@ public class VerifyIncusIsolation extends ScheduledTask {
         List<HostOutcome> outcomes = new ArrayList<>();
         IsolationFindings.StopCut cut = new IsolationFindings.StopCut(IsolationFindings::serverStopping);
         for (Map.Entry<Integer, List<Row>> entry : byServer.entrySet()) {
-            Row server = Models.get(HostModel.class).findById(entry.getKey());
-            if (server == null || !HostModel.isIncus(server)) {
-                continue;
+            String name = HostModel.nameOf(entry.getKey());
+            try {
+                Row server = Models.get(HostModel.class).findById(entry.getKey());
+                if (server == null || !HostModel.isIncus(server)) {
+                    continue;
+                }
+                outcomes.add(sweepHost(server, entry.getValue(), cut, verifiers, stop));
+            } catch (RuntimeException failed) {
+                outcomes.add(new HostOutcome(name, false, List.of(), List.of(), List.of(),
+                    List.of("the sweep of this server failed, its workloads run on: " + failed.getMessage())));
             }
-            outcomes.add(sweepHost(server, entry.getValue(), cut));
             if (cut.happened()) {
-                Blast.log(SWEEP, "stopped judging at", HostModel.nameOf(entry.getKey()),
-                    "- this server is stopping; what it did before is said");
+                Blast.log(SWEEP, "stopped judging at", name, "- this server is stopping; what it did before is said");
                 break;
             }
         }
-        // Networks of one's own carry the rules of their ONE state on their machine's kernel, which a restart forgets,
-        // and so does every app's who-may-reach-it (PortReach), Docker apps' included: one sweep of both.
         if (!cut.happened()) {
-            List<OwnNetworks.Swept> swept = new ArrayList<>(OwnNetworks.sweep(id -> new InstanceService().stop(id)));
-            swept.addAll(PortReach.sweep(id -> new InstanceService().stop(id)));
+            healIdleHosts(byServer.keySet(), verifiers, outcomes);
+            // Networks of one's own carry the rules of their ONE state on their machine's kernel, which a restart
+            // forgets, and so does every app's who-may-reach-it (PortReach), Docker apps' included: one sweep of both.
+            List<OwnNetworks.Swept> swept = new ArrayList<>(guarded("networks of one's own",
+                () -> OwnNetworks.sweep(stop), outcomes));
+            swept.addAll(guarded("who may reach each app", () -> PortReach.sweep(stop), outcomes));
             for (OwnNetworks.Swept network : swept) {
                 outcomes.add(new HostOutcome("network " + network.network(), network.verifiable(), network.enforced(),
                     network.repaired(), network.stopped(), network.errors()));
@@ -170,17 +209,79 @@ public class VerifyIncusIsolation extends ScheduledTask {
         return List.copyOf(outcomes);
     }
 
+    /** @return one network sweep's outcomes, or none and its failure said as an outcome of its own */
+    private static @NonNull List<OwnNetworks.Swept> guarded(@NonNull String what,
+                                                           @NonNull Supplier<List<OwnNetworks.Swept>> sweep,
+                                                           @NonNull List<HostOutcome> outcomes) {
+        try {
+            return sweep.get();
+        } catch (RuntimeException failed) {
+            outcomes.add(new HostOutcome(what, false, List.of(), List.of(), List.of(),
+                List.of("could not be swept: " + failed.getMessage())));
+            return List.of();
+        }
+    }
+
+    /**
+     * Removes the input chains this controller left on the Incus servers it has no live workload on, where a release
+     * could not run, and says each server's input-chain troubles no report said yet; a server whose kernel cannot be
+     * reached keeps them.
+     */
+    private static void healIdleHosts(@NonNull Set<Integer> swept,
+                                      @NonNull Function<Row, IncusKernelIsolation> verifiers,
+                                      @NonNull List<HostOutcome> outcomes) {
+        for (Row server : Models.get(HostModel.class).find().all()) {
+            try {
+                Object id = server.get(HostModel.ID);
+                if (!HostModel.isIncus(server) || id instanceof Number number && swept.contains(number.intValue())) {
+                    continue;
+                }
+                IncusKernelIsolation isolation = verifiers.apply(server);
+                if (!isolation.available()) {
+                    continue;
+                }
+                isolation.releaseHostInput();
+                List<String> errors = new ArrayList<>();
+                List<String> held = new ArrayList<>();
+                List<IncusKernelIsolation.InputTrouble> unsaid = new ArrayList<>();
+                sort(isolation.unsaidHostInput(), errors, held, unsaid);
+                if (!unsaid.isEmpty()) {
+                    outcomes.add(new HostOutcome(String.valueOf((Object) server.get(HostModel.NAME)), true, List.of(),
+                        List.of(), List.of(), List.copyOf(errors), List.copyOf(held), List.copyOf(unsaid)));
+                }
+            } catch (RuntimeException unreachable) {
+                // A server without a client or a trusted lane holds nothing this sweep can reach.
+            }
+        }
+    }
+
+    /**
+     * Sorts troubles of a server's input chain: one no report said yet is an error, or carried once when it holds
+     * again; one said before is carried.
+     */
+    private static void sort(@NonNull List<IncusKernelIsolation.InputTrouble> troubles, @NonNull List<String> errors,
+                             @NonNull List<String> held, @NonNull List<IncusKernelIsolation.InputTrouble> unsaid) {
+        for (IncusKernelIsolation.InputTrouble trouble : troubles) {
+            (trouble.unsaid() && trouble.stands() ? errors : held).add(trouble.text());
+            if (trouble.unsaid()) {
+                unsaid.add(trouble);
+            }
+        }
+    }
+
     /**
      * @param cut whether this server's own stop cut the sweep short: a kernel read or a repair failing after it began
      *            drops that verdict and judges no further workload, and what was done before is kept
      *            ({@link VerifyWorkloadIsolation#sweep}'s note)
      */
     private static @NonNull HostOutcome sweepHost(@NonNull Row server, @NonNull List<Row> instances,
-                                                  IsolationFindings.@NonNull StopCut cut) {
+                                                  IsolationFindings.@NonNull StopCut cut,
+                                                  @NonNull Function<Row, IncusKernelIsolation> verifiers,
+                                                  @NonNull IntConsumer stop) {
         String name = String.valueOf((Object) server.get(HostModel.NAME));
         IncusKernelIsolation isolation;
         try {
-            isolation = IncusKernelIsolation.forHost(server);
+            isolation = verifiers.apply(server);
         } catch (RuntimeException unreachable) {
             return new HostOutcome(name, false, List.of(), List.of(), List.of(),
                 List.of(String.valueOf(unreachable.getMessage())));
@@ -193,51 +294,89 @@ public class VerifyIncusIsolation extends ScheduledTask {
         List<String> repaired = new ArrayList<>();
         List<String> stopped = new ArrayList<>();
         List<String> errors = new ArrayList<>();
+        List<String> held = new ArrayList<>();
+        List<IncusKernelIsolation.InputTrouble> unsaid = new ArrayList<>();
         for (Row instance : instances) {
-            int id = ((Number) instance.get(InstanceModel.ID)).intValue();
-            String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
-            boolean diverged;
+            String handle = "workload " + instance.get(InstanceModel.ID);
             try {
-                diverged = !isolation.inspect(handle).enforced();
-            } catch (IncusKernelIsolation.NoLiveInterface unnamed) {
-                // NOT an unreadable kernel: the daemon ANSWERED, and its answer is
-                // impossible for a workload it is running. Left in the errors bucket this
-                // was indistinguishable from a host refusing to answer -- no repair, no
-                // stop, and no way for anyone to tell the two apart -- while the guest can
-                // still be on the wire through a tap whose NAME the daemon merely lost.
-                // It joins the ordinary repair-then-contain walk below; enforce() reloads
-                // the device, and a workload still unnameable afterwards is stopped.
-                diverged = true;
-            } catch (IOException unreadable) {
-                if (cut.cuts()) {
+                int id = ((Number) instance.get(InstanceModel.ID)).intValue();
+                handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
+                if (!judge(isolation, id, handle, enforced, repaired, stopped, errors, held, unsaid, cut, stop)) {
                     break;
                 }
-                errors.add(handle + ": " + unreadable.getMessage());
-                continue;
+            } catch (RuntimeException failed) {
+                // One workload's fault never ends the judging of the others; the workload runs on.
+                errors.add(handle + ": could not be judged: " + failed.getMessage());
             }
-            if (!diverged) {
-                enforced.add(handle);
-                continue;
+        }
+        if (!cut.happened()) {
+            // A cut sweep says none: what it met stays unsaid for the next one.
+            isolation.releaseHostInput();
+            sort(isolation.unsaidHostInput(), errors, held, unsaid);
+        }
+        return new HostOutcome(name, true, List.copyOf(enforced), List.copyOf(repaired),
+            List.copyOf(stopped), List.copyOf(errors), List.copyOf(held), List.copyOf(unsaid));
+    }
+
+    /**
+     * Judges one workload: its ACL's kernel rules, repaired or it is stopped, then what it may reach of its server
+     * itself (IncusKernelIsolation.enforceHostInput), whose trouble never stops it and is an error only until a report
+     * said it; said, it is held.
+     *
+     * @return false when this server's stop cut the sweep short and no further workload is judged
+     */
+    private static boolean judge(@NonNull IncusKernelIsolation isolation, int id, @NonNull String handle,
+                                 @NonNull List<String> enforced, @NonNull List<String> repaired,
+                                 @NonNull List<String> stopped, @NonNull List<String> errors,
+                                 @NonNull List<String> held, @NonNull List<IncusKernelIsolation.InputTrouble> unsaid,
+                                 IsolationFindings.@NonNull StopCut cut, @NonNull IntConsumer stop) {
+        boolean diverged;
+        try {
+            diverged = !isolation.inspect(handle).enforced();
+        } catch (IncusKernelIsolation.NoLiveInterface unnamed) {
+            // NOT an unreadable kernel: the daemon ANSWERED, and its answer is
+            // impossible for a workload it is running. Left in the errors bucket this
+            // was indistinguishable from a host refusing to answer -- no repair, no
+            // stop, and no way for anyone to tell the two apart -- while the guest can
+            // still be on the wire through a tap whose NAME the daemon merely lost.
+            // It joins the ordinary repair-then-contain walk below; enforce() reloads
+            // the device, and a workload still unnameable afterwards is stopped.
+            diverged = true;
+        } catch (IOException unreadable) {
+            if (cut.cuts()) {
+                return false;
             }
+            errors.add(handle + ": " + unreadable.getMessage());
+            return true;
+        }
+        if (diverged) {
             try {
                 isolation.enforce(handle);
                 repaired.add(handle);
             } catch (IOException unrepairable) {
                 if (cut.cuts()) {
-                    break;
+                    return false;
                 }
                 // The declared refusal: unisolated and unrepairable means not reachable.
                 errors.add(handle + ": " + unrepairable.getMessage());
                 try {
-                    new InstanceService().stop(id);
+                    stop.accept(id);
                     stopped.add(handle);
                 } catch (RuntimeException stopFailed) {
                     errors.add(handle + ": could not stop an unisolated workload: "
                         + stopFailed.getMessage());
                 }
+                return true;
             }
         }
-        return new HostOutcome(name, true, List.copyOf(enforced), List.copyOf(repaired),
-            List.copyOf(stopped), List.copyOf(errors));
+        IncusKernelIsolation.HostInput input = isolation.enforceHostInput(handle);
+        if (!input.troubles().isEmpty() && cut.cuts()) {
+            return false;
+        }
+        sort(input.troubles(), errors, held, unsaid);
+        if (!diverged) {
+            (input.written().isEmpty() ? enforced : repaired).add(handle);
+        }
+        return true;
     }
 }

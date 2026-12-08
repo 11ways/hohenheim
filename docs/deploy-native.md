@@ -633,6 +633,32 @@ without it the Docker isolation sweep reports every workload unverifiable by
 design. The admin listener defaults to `127.0.0.1:3000` (`network.port` and
 `network.bind_address` in `settings/local.dry` to change either).
 
+### What an Incus guest may reach of its own server
+
+A guest on a bridge Hohenheim manages (the default profile's network, `incusbr0`, and the controller's own extra
+bridge `hhx-<token>`) reaches of its server only what Incus's own bridge chain admits (DNS, DHCP, DHCPv6, ICMP errors,
+router and neighbour discovery, MLD reports), a ping of its public addresses, and the proxy's public ports on a public
+address: on the proxy's own server its web and stream ports, on a remote server the web ports, which that server's own
+install serves. On a server two controllers share, each writes its own chain and the strictest wins, which is why both
+admit the same web ports. A bridge made by hand, or another profile's, gets no chain.
+
+The rule is the bridge's input chain (`inp_incus_<bridge>` in `hohenheim_net_<token>`), so while any Hohenheim guest
+sits on a managed bridge it binds every guest on that bridge, one made by hand with `incus launch` included, until the
+last Hohenheim guest leaves it and the chain goes. Such a guest can still reach of its server its names (DNS) and
+addresses (DHCP, DHCPv6, router discovery), a ping of any of its addresses, and the proxy's web ports on a public
+address; it loses ssh, the panel, SFTP, the Incus API, NTP, mDNS and every other port of the server, as Hohenheim's
+own guests do, whose isolation ACL also refuses them a ping of the server's private addresses (the bridge's included).
+
+A chain that cannot be read, written or verified never stops a guest and never refuses a start: the isolation sweep
+says it among its errors once, wherever it was first met (a sweep, a guest's start, a release), and again only when
+another step fails (its words alone changing are no news); it carries it in its reports while it stands (no second
+alert), the log says it once per change, and it is tried again from the next sweep on. A release removes a bridge's
+chain, reads the daemon again and writes the chain back when a guest sits on the bridge by then; a chain it could
+not write back is said and written by the next sweep. After a
+reboot the chain is gone until a sweep writes it back: the local controller's sweep runs at its own start (it is a
+boot-and-cron task), so a local guest has its server's ports from the daemon's autostart until the controller is up;
+a remote server's guests have them for up to five minutes after that server came back.
+
 ### SSH brute-force bans (the fail2ban replacement)
 
 `security.ssh_watch_enabled` (firewall role only) makes the controller follow

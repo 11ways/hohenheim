@@ -7,10 +7,14 @@ import be.elevenways.zenit.notifications.server.NotificationDispatcher;
 import be.elevenways.zenit.notifications.server.Notifications;
 import be.elevenways.zenit.test.support.OutboundFixture;
 import be.elevenways.hohenheim.AttentionItem;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.NotificationChannelModel;
+import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.cms.AttentionCollector;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusKernelIsolation;
+import be.elevenways.hohenheim.server.incus.IncusNetworkPolicy;
 import be.elevenways.hohenheim.server.incus.IncusTransport;
 import be.elevenways.hohenheim.server.incus.IncusWebSocket;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
@@ -33,11 +37,14 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -265,7 +272,316 @@ class IsolationVisibilityTest {
             .isEqualTo(1);
     }
 
+    /**
+     * What a guest may reach of its own server is written on the bridge's input chain; a chain that cannot be read,
+     * written or verified stops no guest, is an error and an alert once, by the first sweep whose report carries it
+     * wherever it was met, and again only when the step that failed changes; it is tried again only after its wait,
+     * a release removes, re-reads and writes back one bridge at a time, and nothing one guest throws ends the judging
+     * of the others.
+     */
+    @Test
+    void aServersInputChainInTroubleStopsNoGuestAndIsSaidOncePerBridge() {
+        List<Integer> stops = new ArrayList<>();
+        List<Integer> made = new ArrayList<>();
+        AtomicReference<String> readWords = new AtomicReference<>("could not reach the kernel");
+        Map<String, ChainServer> servers = new LinkedHashMap<>();
+        // One server per way the chain fails, one whose first guest the daemon answers with a fault, and two without a
+        // live guest whose extra bridge still holds a chain of this controller: one with no guest on it, one with one.
+        // Only the failing servers' guests sit on a managed bridge, so the others' only findings are their own.
+        for (String mode : List.of("read", "write", "verify")) {
+            servers.put("chain-" + mode, chainServer("chain-" + mode, mode, "incusbr0", 2, made, readWords));
+        }
+        servers.put("chain-throws", chainServer("chain-throws", "write", null, 2, made, readWords));
+        servers.put("chain-stale", chainServer("chain-stale", "stale", null, 0, made, readWords));
+        servers.put("chain-held", chainServer("chain-held", "held", null, 0, made, readWords));
+        servers.get("chain-throws").daemon().broken = servers.get("chain-throws").handles().getFirst();
+        // The held server's isolation ACL is used by a guest of this controller on the extra bridge (stopped, so
+        // the sweep has no live guest of it to judge).
+        servers.get("chain-held").daemon().aclUser = "held-guest";
+        servers.get("chain-held").daemon().aclUserBridge = IncusNetworkPolicy.extraNetwork();
+        // A fresh verifier per server and sweep, as production's; a server this journey did not make (another
+        // class's row) answers as one without a kernel lane.
+        Function<Row, IncusKernelIsolation> verifierOf = server -> {
+            ChainServer known = servers.get(String.valueOf((Object) server.get(HostModel.NAME)));
+            return known != null ? known.verifier() : new IncusKernelIsolation(new FakeDaemon(null), null);
+        };
+        List<String> failing = List.of("chain-read", "chain-write", "chain-verify");
+
+        try {
+            // 1. THE ASSERTION: the chain's read, write and verify fail on three servers; both guests of each run on,
+            //    the daemon was asked for no stop or reload, and each server says its bridge's trouble exactly once.
+            Map<String, VerifyIncusIsolation.HostOutcome> first = outcomesOf(VerifyIncusIsolation.sweep(verifierOf,
+                stops::add));
+            assertThat(stops).as("step 1: no guest is stopped for its server's input chain").isEmpty();
+            for (String host : failing) {
+                VerifyIncusIsolation.HostOutcome outcome = first.get(host);
+                assertThat(outcome.verifiable()).as("step 1: %s was judged", host).isTrue();
+                assertThat(outcome.enforced()).as("step 1: %s's guests keep their isolation verdict", host)
+                    .containsExactlyElementsOf(servers.get(host).handles());
+                assertThat(outcome.stopped()).as("step 1: %s stops nothing", host).isEmpty();
+                assertThat(outcome.errors()).as("step 1: %s says its bridge once for its two guests", host)
+                    .filteredOn(error -> error.contains("bridge 'incusbr0'")).singleElement().asString()
+                    .contains("run on");
+                assertThat(servers.get(host).daemon().reloads).as("step 1: %s's guests were not reloaded", host)
+                    .isZero();
+            }
+            // A kernel that cannot be read fails the release of the unused extra bridge too: said once, on its own.
+            assertThat(first.get("chain-read").errors()).as("step 1: the unreadable kernel's release is said too")
+                .hasSize(2).anySatisfy(error -> assertThat(error).contains(IncusNetworkPolicy.extraNetwork())
+                    .contains("so it is not released"));
+            String readTrouble = first.get("chain-read").errors().getFirst();
+            assertThat(first.get("chain-read").errors().getFirst()).as("step 1: the read's own words")
+                .contains("could not be read").contains("could not reach the kernel");
+            assertThat(first.get("chain-write").errors().getFirst()).as("step 1: the write's own words")
+                .contains("could not be written").contains("nft rejected");
+            assertThat(first.get("chain-verify").errors().getFirst()).as("step 1: the verify's own words")
+                .contains("could not be verified").contains("does not exist in the kernel");
+            assertThat(servers.get("chain-read").calls().get()).as("step 1: the bridge was tried once for two guests")
+                .isEqualTo(1);
+            assertThat(alertsOf(first, failing)).as("step 1: the three troubles reach an operator in one alert")
+                .isEqualTo(1);
+
+            // 2. A guest whose daemon answer throws is said and the other guest of its server is judged; the servers
+            //    after it were judged too (step 1), so nothing one guest threw ended the sweep.
+            VerifyIncusIsolation.HostOutcome throwing = first.get("chain-throws");
+            assertThat(throwing.errors()).as("step 2: the faulting guest is said, by name")
+                .singleElement().asString()
+                .startsWith(servers.get("chain-throws").handles().getFirst() + ": could not be judged");
+            assertThat(throwing.enforced()).as("step 2: and its neighbour is judged")
+                .containsExactly(servers.get("chain-throws").handles().get(1));
+
+            // 3. The next sweep, before the wait passed, tries no chain again: each trouble stands as it was said, so
+            //    it is carried in the run's reports and raises no second alert.
+            Map<String, VerifyIncusIsolation.HostOutcome> second = outcomesOf(VerifyIncusIsolation.sweep(verifierOf,
+                stops::add));
+            assertThat(servers.get("chain-read").calls().get()).as("step 3: not tried again inside its wait")
+                .isEqualTo(1);
+            assertThat(second.get("chain-read").errors()).as("step 3: no new error").isEmpty();
+            assertThat(second.get("chain-read").held()).as("step 3: the trouble is carried as it was said")
+                .containsExactly(readTrouble);
+            assertThat(alertsOf(second, failing)).as("step 3: and raises no second alert").isZero();
+            assertThat(stops).as("step 3: and still nothing stopped").isEmpty();
+
+            // 4. Past the wait, the next sweep tries the bridge again, once; the same words are no news.
+            Duration offset = Now.offset();
+            Map<String, VerifyIncusIsolation.HostOutcome> retried = sweepAt(offset.plus(Duration.ofMinutes(5)),
+                verifierOf, stops);
+            assertThat(servers.get("chain-read").calls().get()).as("step 4: tried again after its wait").isEqualTo(2);
+            assertThat(retried.get("chain-read").held()).as("step 4: the same trouble is carried")
+                .containsExactly(readTrouble);
+            assertThat(alertsOf(retried, failing)).as("step 4: and raises no alert").isZero();
+            assertThat(stops).as("step 4: stopping nothing").isEmpty();
+
+            // 4b. Past the next wait the same step fails in other words: the words are shown, and that is no news.
+            readWords.set("the kernel lane timed out after 12 s");
+            Map<String, VerifyIncusIsolation.HostOutcome> reworded = sweepAt(offset.plus(Duration.ofMinutes(10)),
+                verifierOf, stops);
+            assertThat(servers.get("chain-read").calls().get()).as("step 4b: tried once more").isEqualTo(3);
+            assertThat(reworded.get("chain-read").errors()).as("step 4b: new words of the same step are no error")
+                .isEmpty();
+            assertThat(reworded.get("chain-read").held()).as("step 4b: they are carried, in their own words")
+                .singleElement().asString().contains("the kernel lane timed out after 12 s");
+            assertThat(alertsOf(reworded, failing)).as("step 4b: and raise no alert").isZero();
+
+            // 4c. Another step failing is news: the read answers now and the write is refused, one error, one alert.
+            servers.get("chain-read").mode().set("write");
+            Map<String, VerifyIncusIsolation.HostOutcome> changed = sweepAt(offset.plus(Duration.ofHours(3)),
+                verifierOf, stops);
+            assertThat(changed.get("chain-read").errors()).as("step 4c: the write's trouble is an error")
+                .singleElement().asString().contains("could not be written");
+            assertThat(alertsOf(changed, failing)).as("step 4c: one alert for the change").isEqualTo(1);
+            assertThat(stops).as("step 4c: stopping nothing").isEmpty();
+
+            // 5. A chain of this controller on a server where no guest of its own sits on that bridge any more, left
+            //    by a release that could not run, is removed by the sweep; one a guest still sits on stays.
+            assertThat(servers.get("chain-stale").deleted()).as("step 5: the stale chain is removed")
+                .singleElement().asString().contains(IncusNetworkPolicy.EXTRA_NETWORK_PREFIX);
+            assertThat(servers.get("chain-held").deleted()).as("step 5: the held one stays").isEmpty();
+
+            // 6. A trouble first met at a guest's START (IncusInstanceRuntime.requireKernelIsolation, which says
+            //    nothing and starts the guest) is said by the next sweep: one error, one alert; the sweep after it
+            //    carries it.
+            ChainServer starting = chainServer("chain-start", "read", "incusbr0", 1, made, readWords);
+            servers.put("chain-start", starting);
+            IncusKernelIsolation.HostInput atStart = starting.verifier()
+                .enforceHostInput(starting.handles().getFirst());
+            assertThat(atStart.troubles()).as("step 6: the start meets the trouble, unsaid").singleElement()
+                .satisfies(trouble -> assertThat(trouble.unsaid()).isTrue());
+            Map<String, VerifyIncusIsolation.HostOutcome> afterStart = outcomesOf(VerifyIncusIsolation.sweep(
+                verifierOf, stops::add));
+            assertThat(afterStart.get("chain-start").errors()).as("step 6: THE ASSERTION, the sweep says it")
+                .filteredOn(error -> error.contains("bridge 'incusbr0'")).singleElement().asString()
+                .contains("run on");
+            assertThat(alertsOf(afterStart, List.of("chain-start"))).as("step 6: in one alert").isEqualTo(1);
+            Map<String, VerifyIncusIsolation.HostOutcome> carried = outcomesOf(VerifyIncusIsolation.sweep(verifierOf,
+                stops::add));
+            assertThat(carried.get("chain-start").errors()).as("step 6: the next sweep raises no error").isEmpty();
+            assertThat(carried.get("chain-start").held()).as("step 6: it carries the trouble").hasSize(1);
+            assertThat(alertsOf(carried, List.of("chain-start"))).as("step 6: and no alert").isZero();
+            assertThat(stops).as("step 6: and the guest runs on").isEmpty();
+
+            // 7. A release that fails (the kernel refuses the delete) on a server without a live guest: one error,
+            //    one alert; the next sweep fails the same way and says nothing again.
+            servers.put("chain-release", chainServer("chain-release", "undeletable", null, 0, made, readWords));
+            Map<String, VerifyIncusIsolation.HostOutcome> released = outcomesOf(VerifyIncusIsolation.sweep(verifierOf,
+                stops::add));
+            assertThat(released.get("chain-release").errors()).as("step 7: the failed release is said")
+                .singleElement().asString().contains("could not be removed").contains("the helper refused");
+            assertThat(alertsOf(released, List.of("chain-release"))).as("step 7: in one alert").isEqualTo(1);
+            Map<String, VerifyIncusIsolation.HostOutcome> releasedAgain = outcomesOf(VerifyIncusIsolation.sweep(
+                verifierOf, stops::add));
+            assertThat(releasedAgain).as("step 7: the same failure is not said again").doesNotContainKey(
+                "chain-release");
+
+            // 8. A release whose bridge a guest sits on again once its chain went writes it back, and what could not
+            //    be written back (the daemon reads no subnet for it) is a trouble of that bridge, said once.
+            ChainServer back = chainServer("chain-back", "back", null, 0, made, readWords);
+            back.daemon().aclUser = "back-guest";
+            back.daemon().aclUserBridge = IncusNetworkPolicy.extraNetwork();
+            back.daemon().aclSilentReads = 1;
+            servers.put("chain-back", back);
+            Map<String, VerifyIncusIsolation.HostOutcome> wentBack = outcomesOf(VerifyIncusIsolation.sweep(verifierOf,
+                stops::add));
+            assertThat(back.deleted()).as("step 8: the chain went first").hasSize(1);
+            assertThat(wentBack.get("chain-back").errors()).as("step 8: THE ASSERTION, the lost chain is said")
+                .singleElement().asString().contains("could not be written back")
+                .contains("bridge '" + IncusNetworkPolicy.extraNetwork() + "'");
+            assertThat(alertsOf(wentBack, List.of("chain-back"))).as("step 8: in one alert").isEqualTo(1);
+            assertThat(stops).as("step 8: stopping nothing").isEmpty();
+        } finally {
+            // Stopped, as HostEvidenceTest leaves its rows: no later sweep of this database judges them.
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(made))
+                .assign(InstanceModel.STATUS, InstanceModel.STATUS_STOPPED).updateAll();
+        }
+    }
+
     // === helpers ==========================================================
+
+    /** One server of the input-chain journey: its fake daemon, its kernel's failing way and its running guests. */
+    private record ChainServer(FakeDaemon daemon, NftRunner kernel, AtomicReference<String> mode, AtomicInteger calls,
+                               List<String> deleted, List<String> handles) {
+
+        /** @return a fresh verifier of it, as production builds one per server and sweep */
+        IncusKernelIsolation verifier() {
+            return new IncusKernelIsolation(this.daemon, this.kernel);
+        }
+    }
+
+    /** @return a new Incus server row with its guests running on it, whose kernel fails the chain the mode's way */
+    private static ChainServer chainServer(String host, String mode, String bridge, int guests, List<Integer> made,
+                                           AtomicReference<String> readWords) {
+        FakeDaemon daemon = new FakeDaemon(LIVE_TAP, "fake daemon of " + host);
+        daemon.bridge = bridge;
+        AtomicReference<String> kernelMode = new AtomicReference<>(mode);
+        AtomicInteger calls = new AtomicInteger();
+        List<String> deleted = new ArrayList<>();
+        int serverId = hostRow(host);
+        List<String> handles = new ArrayList<>();
+        for (int guest = 1; guest <= guests; guest++) {
+            int id = runningGuest(host + "-" + guest, serverId);
+            made.add(id);
+            handles.add(ControllerScope.handle(ControllerScope.KIND_INSTANCE, id));
+        }
+        return new ChainServer(daemon, chainKernel(kernelMode, calls, deleted, readWords), kernelMode, calls, deleted,
+            handles);
+    }
+
+    /**
+     * A kernel isolating {@link #LIVE_TAP} whose input chains fail the way its mode says: "read" cannot list a chain
+     * (in the words given), "write" lists none and refuses the write, "verify" takes the write and still lists none;
+     * "stale", "held" and "back" hold a chain of the extra bridge until it is deleted, each deletion counted, and
+     * "undeletable" holds one whose delete it refuses.
+     */
+    private static NftRunner chainKernel(AtomicReference<String> modeOf, AtomicInteger bridgeCalls,
+                                         List<String> deletions, AtomicReference<String> readWords) {
+        NftRunner acl = enforcingKernel();
+        return (args, stdin) -> {
+            if (args.contains("bridge") && args.contains("incus")) {
+                return acl.run(args, stdin);
+            }
+            String mode = modeOf.get();
+            String asked = String.join(" ", args);
+            if (asked.contains("incusbr0") || stdin != null && stdin.contains("incusbr0")) {
+                bridgeCalls.incrementAndGet();
+            }
+            if (mode.equals("read")) {
+                return new NftRunner.Result(1, "", readWords.get());
+            }
+            if (stdin != null && stdin.contains("delete chain")) {
+                if (mode.equals("undeletable")) {
+                    return new NftRunner.Result(1, "", "the helper refused the delete");
+                }
+                stdin.lines().filter(line -> line.startsWith("delete chain") && line.contains(" inp_"))
+                    .forEach(deletions::add);
+                return new NftRunner.Result(0, "", "");
+            }
+            if (stdin != null) {
+                return mode.equals("write") ? new NftRunner.Result(1, "", "the helper refused")
+                    : new NftRunner.Result(0, "", "");
+            }
+            // The input chain alone, as the chain's write makes it on a bridge.
+            boolean held = List.of("stale", "held", "back", "undeletable").contains(mode) && asked.contains("list chain")
+                && asked.contains(" inp_") && asked.contains(IncusNetworkPolicy.EXTRA_NETWORK_PREFIX)
+                && deletions.isEmpty();
+            return held ? new NftRunner.Result(0, "table inet t {\n\tchain c {\n\t\ttype filter hook input priority"
+                + " -10; policy accept;\n\t}\n}\n", "") : new NftRunner.Result(1, "", "Error: No such file or directory");
+        };
+    }
+
+    /** @return the outcomes of one sweep run with the clock moved on by the offset, by server name */
+    private static Map<String, VerifyIncusIsolation.HostOutcome> sweepAt(Duration offset,
+                                                                        Function<Row, IncusKernelIsolation> verifierOf,
+                                                                        List<Integer> stops) {
+        Duration before = Now.offset();
+        try {
+            Now.setOffset(offset);
+            return outcomesOf(VerifyIncusIsolation.sweep(verifierOf, stops::add));
+        } finally {
+            Now.setOffset(before);
+        }
+    }
+
+    /** @return how many alerts publishing the named servers' outcomes of one sweep sent, which marks them said */
+    private static int alertsOf(Map<String, VerifyIncusIsolation.HostOutcome> outcomes, List<String> hosts) {
+        int before = DELIVERIES.get();
+        try {
+            VerifyIncusIsolation.report(hosts.stream().map(outcomes::get).toList()).publish();
+        } catch (IsolationFindings.IsolationUnresolved failedTheRun) {
+            // A run with an error fails, as it should; what is counted here is the alerts it sent.
+        }
+        return DELIVERIES.get() - before;
+    }
+
+    /** @return the outcomes of one sweep by server name */
+    private static Map<String, VerifyIncusIsolation.HostOutcome> outcomesOf(List<VerifyIncusIsolation.HostOutcome> all) {
+        Map<String, VerifyIncusIsolation.HostOutcome> byName = new LinkedHashMap<>();
+        all.forEach(outcome -> byName.put(outcome.server(), outcome));
+        return byName;
+    }
+
+    /** @return the id of a new Incus server row, addressed over https and never dialled: its verifier is a fake */
+    private static int hostRow(String name) {
+        HostModel model = Models.get(HostModel.class);
+        Row host = model.createEmptyRow();
+        host.set(HostModel.NAME, name);
+        host.set(HostModel.RUNTIME, HostModel.RUNTIME_INCUS);
+        host.set(HostModel.MODE, HostModel.MODE_LOCAL);
+        host.set(HostModel.INCUS_URL, "https://192.0.2.78:8443");
+        host.set(HostModel.POSTURE, HostModel.POSTURE_VM_ISOLATED);
+        model.save(host);
+        return model.findByName(name).get(HostModel.ID);
+    }
+
+    /** @return the id of a new running workload record on the server */
+    private static int runningGuest(String name, int serverId) {
+        InstanceModel model = Models.get(InstanceModel.class);
+        Row row = model.createEmptyRow();
+        row.set(InstanceModel.NAME, name);
+        row.set(InstanceModel.HOST_ID, serverId);
+        row.set(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING);
+        model.save(row);
+        return model.find().where(InstanceModel.NAME.eq(name)).first().get(InstanceModel.ID);
+    }
 
     /** A kernel whose ruleset isolates {@link #LIVE_TAP} correctly. */
     private static NftRunner enforcingKernel() {
@@ -293,15 +609,40 @@ class IsolationVisibilityTest {
         private String tapAfterReload;
         private int reloads;
 
+        /** The managed bridge its NIC sits on, null for a NIC on none. */
+        private String bridge;
+
+        /** The workload whose definition this daemon answers with a fault, null for none. */
+        private String broken;
+
+        /** The one workload this daemon names as using the isolation ACL, and the bridge its NIC sits on. */
+        private String aclUser;
+        private String aclUserBridge;
+
+        /** How many reads of the isolation ACL still name nobody before it names {@link #aclUser}. */
+        private int aclSilentReads;
+
         private FakeDaemon(String tap) {
-            super(new UnusedTransport());
+            this(tap, "fake incus daemon");
+        }
+
+        /** @param name how its transport describes itself, the key its bridges' troubles are kept under */
+        private FakeDaemon(String tap, String name) {
+            super(new UnusedTransport(name));
             this.tap = tap;
         }
 
         @Override
         public Map<String, Object> instance(String name) {
+            if (name.equals(this.broken)) {
+                throw new IllegalStateException("the daemon's answer for " + name + " could not be parsed");
+            }
             Map<String, Object> nic = new LinkedHashMap<>();
             nic.put("type", "nic");
+            String network = name.equals(this.aclUser) ? this.aclUserBridge : this.bridge;
+            if (network != null) {
+                nic.put("network", network);
+            }
             Map<String, Object> devices = new LinkedHashMap<>();
             devices.put("eth0", nic);
             Map<String, Object> config = new LinkedHashMap<>();
@@ -312,6 +653,26 @@ class IsolationVisibilityTest {
             instance.put("devices", devices);
             instance.put("config", config);
             return instance;
+        }
+
+        @Override
+        public Map<String, Object> profile(String name) {
+            return Map.of("devices", Map.of("eth0", Map.of("type", "nic", "network", "incusbr0")));
+        }
+
+        @Override
+        public Map<String, Object> network(String name) {
+            return !"incusbr0".equals(name) ? null : Map.of("config",
+                Map.of("ipv4.address", "10.175.163.1/24", "ipv6.address", "fd42:50aa:18b4:6d29::1/64"));
+        }
+
+        @Override
+        public Map<String, Object> networkAcl(String name) {
+            if (this.aclSilentReads > 0) {
+                this.aclSilentReads--;
+                return null;
+            }
+            return this.aclUser == null ? null : Map.of("used_by", List.of("/1.0/instances/" + this.aclUser));
         }
 
         /**
@@ -335,6 +696,12 @@ class IsolationVisibilityTest {
 
     /** The wire this fake never uses: it answers in Java, above the transport. */
     private static final class UnusedTransport implements IncusTransport {
+
+        private final String name;
+
+        private UnusedTransport(String name) {
+            this.name = name;
+        }
 
         @Override
         public Http11.Raw exchange(String method, String pathAndQuery, String jsonBody,
@@ -362,7 +729,7 @@ class IsolationVisibilityTest {
 
         @Override
         public String describe() {
-            return "fake incus daemon";
+            return this.name;
         }
     }
 

@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.server.task.ReapIncusControllers;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
+import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.hohenheim.test.live.LiveLane;
 import be.elevenways.protoblast.server.process.ProcessOutcome;
 import be.elevenways.protoblast.server.process.Subprocess;
@@ -364,7 +365,8 @@ public final class LiveIncusHost {
             ControllerScope.scoped(""),
             IncusNetworkPolicy.aclName(),
             IncusNetworkPolicy.extraNetwork(),
-            ControllerPresence.aclName()));
+            ControllerPresence.aclName(),
+            WorkloadNetworkPolicy.table()));
     }
 
     /**
@@ -372,7 +374,7 @@ public final class LiveIncusHost {
      * mints there starts with, and its three shared objects.
      */
     private record SharedObjects(IncusClient incus, String prefix, String isolationAcl, String bridge,
-                                 String presence) {}
+                                 String presence, String table) {}
 
     /**
      * Hand back EVERYTHING this controller left on every enrolled daemon: first any instance and custom volume a
@@ -399,6 +401,14 @@ public final class LiveIncusHost {
             parts.add("released " + released.removed());
             if (!released.refused().isEmpty()) {
                 parts.add("NOT released " + released.refused());
+            }
+            // The input chains its guests' bridges carried (IncusKernelIsolation.enforceHostInput) live in this
+            // controller's own table on the host; a run cut short never reached the product's release of them.
+            try {
+                hostCommand("nft delete table inet " + shared.table() + " 2>/dev/null || true");
+                parts.add("table " + shared.table() + " gone");
+            } catch (IOException kept) {
+                parts.add("table " + shared.table() + " NOT removed: " + kept.getMessage());
             }
             outcomes.add(String.join(", ", parts));
         }

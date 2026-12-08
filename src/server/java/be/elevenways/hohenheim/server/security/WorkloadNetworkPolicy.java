@@ -473,6 +473,49 @@ public final class WorkloadNetworkPolicy {
         return this.bridgeChains.carriesExactly(listedChain(key), "forward", forward);
     }
 
+    // -- what a guest on a daemon's own bridge may reach of its server ---------------
+
+    /**
+     * Apply (or re-apply) the input rules of one bridge an Incus daemon hands its guests out of, keyed on the bridge
+     * and its subnets ({@link #bridgeInputRules}), VERIFIED read back; no forward chain, which the guests' NIC ACL is.
+     *
+     * @param network the bridge's subnets and gateway as the daemon reads them
+     * @throws IOException when enforcement is off, nft refuses, or the chain reads back without a rule
+     */
+    public void applyBridgeInput(@NonNull WorkloadNetwork network, @NonNull String bridge) throws IOException {
+        requireEnabled(network.name());
+        writeChains(this.chains, "REFUSED to let the guests of '" + bridge + "' reach their server",
+            List.of(new Chain(inputChain(chainKey(network.name())), "input", "priority -10",
+                bridgeInputRules(network, bridge))));
+    }
+
+    /** @return whether a bridge's input chain carries exactly {@link #bridgeInputRules}, read from the kernel */
+    public boolean isEnforcedBridgeInput(@NonNull WorkloadNetwork network, @NonNull String bridge) throws IOException {
+        requireEnabled(network.name());
+        return this.chains.carriesExactly(inputChain(chainKey(network.name())), "input",
+            bridgeInputRules(network, bridge));
+    }
+
+    /** @return whether a bridge's input chain exists in the kernel at all, whatever it carries */
+    public boolean hasBridgeInput(@NonNull String networkName) throws IOException {
+        return this.chains.exists(inputChain(chainKey(networkName)));
+    }
+
+    /**
+     * The input rules of a daemon's bridge: THE rule of what a workload may reach of its own server
+     * ({@link #inputRules(WorkloadNetwork, Egress, PublicPorts, InetSocketAddress, String)}), as {@link Egress#OPEN}.
+     *
+     * AIDEV-NOTE: OPEN for the whole bridge, because guests of either egress share it: a guest declaring
+     * {@link Egress#NONE} drops at its own NIC (the ACL's default egress action, which Incus applies in the bridge
+     * family's input hook too), before this chain sees it (measured on daystrom 2026-12-08: such a guest reached no port
+     * of its server's public address).
+     */
+    public @NonNull List<String> bridgeInputRules(@NonNull WorkloadNetwork network, @NonNull String bridge) {
+        Function<WorkloadNetwork, @Nullable InetSocketAddress> reach = this.passDoors != null ? this.passDoors
+            : this.doors.get();
+        return inputRules(network, Egress.OPEN, this.publicPorts.get(), reach.apply(network), bridge);
+    }
+
     /**
      * Remove an app's reach and listed chains, and each table once nothing is left in it; like {@link #remove}, a
      * removal never asks for enforcement, so an app stays deletable when it is off.
@@ -679,43 +722,86 @@ public final class WorkloadNetworkPolicy {
      */
     static @NonNull List<String> inputRules(@NonNull WorkloadNetwork network, @NonNull Egress egress,
                                            @NonNull PublicPorts ports, @Nullable InetSocketAddress door) {
+        return inputRules(network, egress, ports, door, null);
+    }
+
+    /**
+     * THE rule of what a tenant workload may reach of its own server, for a Docker app's network and an Incus daemon's
+     * bridge alike: the reply leg, the sandbox door, the names and addresses the daemon's bridge serves itself, the
+     * proxy's public ports on a public destination, and nothing else.
+     *
+     * AIDEV-NOTE: the input hook IS "destination local to the host": every address the server holds (bridge, local
+     * network, public, tailnet, IPv4 and IPv6) reaches it, so no address is listed. A bridge's rules are keyed on its
+     * interface as well as its subnets and end in a drop of everything else arriving on it, so a guest sending from an
+     * address outside its subnet (link-local, spoofed) reaches nothing either. The bridge's own services are exactly
+     * what Incus's own input chain admits on it ({@code inet incus in.<bridge>}, read on daystrom 2026-12-08): DNS on
+     * any of the host's addresses, DHCP, DHCPv6, the ICMP errors, router and neighbour discovery and MLD reports, each
+     * keyed on the interface alone as Incus keys them, so a guest's link-local source passes; and ping (echo requests
+     * on both families), which Incus's own chain passes by its accept policy and guests test their network with. A
+     * Docker network has none, its resolver living inside the container.
+     * @param bridge the interface of a daemon's bridge the network is, null for a Docker network
+     */
+    static @NonNull List<String> inputRules(@NonNull WorkloadNetwork network, @NonNull Egress egress,
+                                           @NonNull PublicPorts ports, @Nullable InetSocketAddress door,
+                                           @Nullable String bridge) {
+        String on = bridge == null ? "" : "iifname \"" + bridge + "\" ";
+        String v4 = on + "ip saddr " + network.ipv4Subnet();
+        String v6Subnet = network.ipv6Subnet();
+        String v6 = v6Subnet == null ? null : on + "ip6 saddr " + v6Subnet;
         List<String> rules = new ArrayList<>();
         rules.add("ct state established,related accept");
         if (door != null && door.getAddress() != null && door.getAddress().getAddress().length == 4) {
-            rules.add("ip saddr " + network.ipv4Subnet() + " ip daddr " + door.getAddress().getHostAddress()
+            rules.add(v4 + " ip daddr " + door.getAddress().getHostAddress()
                 + " tcp dport " + door.getPort() + " accept");
         }
-        String v6 = network.ipv6Subnet();
-        if (egress == Egress.OPEN) {
-            rules.add("ip saddr " + network.ipv4Subnet() + " ip daddr " + network.ipv4Subnet()
-                + " drop");
+        if (bridge != null) {
+            for (String transport : List.of("tcp", "udp")) {
+                rules.add(on + transport + " dport 53 accept");
+            }
+            for (String type : List.of("destination-unreachable", "time-exceeded", "parameter-problem",
+                    "echo-request")) {
+                rules.add(on + "icmp type " + type + " accept");
+            }
+            rules.add(on + "udp dport 67 accept");
             if (v6 != null) {
-                rules.add("ip6 saddr " + v6 + " ip6 daddr " + v6 + " drop");
+                for (String type : List.of("destination-unreachable", "packet-too-big", "time-exceeded",
+                        "parameter-problem", "echo-request", "nd-router-solicit", "nd-neighbor-solicit",
+                        "nd-neighbor-advert", "mld2-listener-report")) {
+                    rules.add(on + "icmpv6 type " + type + " accept");
+                }
+                rules.add(on + "udp dport 547 accept");
+            }
+        }
+        if (egress == Egress.OPEN) {
+            rules.add(v4 + " ip daddr " + network.ipv4Subnet() + " drop");
+            if (v6 != null) {
+                rules.add(v6 + " ip6 daddr " + v6Subnet + " drop");
             }
             // Refuse private, loopback, unspecified, shared, benchmarking and multicast
             // destinations before the public-port exception, including the OWN gateway.
             for (String range : TenantNetworkRanges.HOST_DENIED_V4) {
-                rules.add("ip saddr " + network.ipv4Subnet() + " ip daddr " + range + " drop");
+                rules.add(v4 + " ip daddr " + range + " drop");
             }
-            publicPortAccepts(rules, network, "tcp", ports.tcp());
-            publicPortAccepts(rules, network, "udp", ports.udp());
+            publicPortAccepts(rules, v4, v6, "tcp", ports.tcp());
+            publicPortAccepts(rules, v4, v6, "udp", ports.udp());
         }
-        rules.add("ip saddr " + network.ipv4Subnet() + " drop");
+        rules.add(v4 + " drop");
         if (v6 != null) {
-            rules.add("ip6 saddr " + v6 + " drop");
+            rules.add(v6 + " drop");
+        }
+        if (bridge != null) {
+            rules.add(on + "drop");
         }
         return List.copyOf(rules);
     }
 
     /** One accept per port of one transport, IPv4 then IPv6 towards global unicast only. */
-    private static void publicPortAccepts(@NonNull List<String> rules, @NonNull WorkloadNetwork network,
+    private static void publicPortAccepts(@NonNull List<String> rules, @NonNull String v4, @Nullable String v6,
                                           @NonNull String transport, @NonNull List<Integer> ports) {
-        String v6 = network.ipv6Subnet();
         for (Integer port : ports) {
-            rules.add("ip saddr " + network.ipv4Subnet() + " " + transport + " dport " + port + " accept");
+            rules.add(v4 + " " + transport + " dport " + port + " accept");
             if (v6 != null) {
-                rules.add("ip6 saddr " + v6 + " ip6 daddr 2000::/3 " + transport + " dport " + port
-                    + " accept");
+                rules.add(v6 + " ip6 daddr 2000::/3 " + transport + " dport " + port + " accept");
             }
         }
     }
