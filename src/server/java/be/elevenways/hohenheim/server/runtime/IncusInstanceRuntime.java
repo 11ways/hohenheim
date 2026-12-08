@@ -27,6 +27,7 @@ import be.elevenways.zenit.server.operation.OperationTold;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -319,8 +320,9 @@ public final class IncusInstanceRuntime
             // A root-size change on an EXISTING workload is never folded into the
             // converge PUT: a running grow is accepted and not performed (see
             // RootDiskSizeSupport), so it goes through the stopped-only path, which
-            // refuses by name rather than reporting a success it did not deliver. On a
-            // btrfs pool that path also waits for the pool to count the disk (IncusRootDiskCount).
+            // refuses by name rather than reporting a success it did not deliver. A
+            // container's root on a btrfs pool is judged there instead, and what a deploy
+            // cannot do to it is said on the run, never thrown (IncusRootLimit).
             this.devices.reconcileRootDisk(spec, progress);
             if (cards != null) {
                 this.applyGuestCards(cards, heldCards, OwnerLabels.instanceIdOf(owner));
@@ -499,8 +501,9 @@ public final class IncusInstanceRuntime
     }
 
     @Override
-    public void resizeRootDisk(@NonNull InstanceSpec spec, int sizeGb) throws IOException {
-        this.devices.resizeRootDisk(spec, sizeGb);
+    public void changeRootDisk(@NonNull InstanceSpec spec, int sizeGb, @Nullable Integer keptGb,
+                               @NonNull Duration bound) throws IOException {
+        this.devices.changeRootDisk(spec, sizeGb, keptGb, bound);
     }
 
     // -- ceilings ---------------------------------------------------------------
@@ -1655,6 +1658,12 @@ public final class IncusInstanceRuntime
     }
 
     @Override
+    public @Nullable Integer snapshotRootDiskGb(@NonNull InstanceSpec spec, @NonNull String snapshotName)
+            throws IOException {
+        return this.archive.snapshotRootDiskGb(spec, snapshotName);
+    }
+
+    @Override
     public void deleteSnapshot(@NonNull InstanceSpec spec, @NonNull String snapshotName)
             throws IOException {
         this.archive.deleteSnapshot(spec, snapshotName);
@@ -1859,6 +1868,15 @@ public final class IncusInstanceRuntime
      */
     void requirePlaceable(@NonNull InstanceSpec spec, @NonNull Collection<String> landing) throws IOException {
         this.devices.requirePlaceable(spec, landing);
+    }
+
+    /**
+     * Refuse a backup landed as the container {@code landed} that the root's size standing after its replace would not
+     * hold ({@link IncusDeviceLane#requireRootHolds}).
+     */
+    void requireRootHolds(@NonNull InstanceSpec spec, @NonNull Map<String, Object> before, @NonNull String landed)
+            throws IOException {
+        this.devices.requireRootHolds(spec, before, landed);
     }
 
     // -- PtySupport -------------------------------------------------------------

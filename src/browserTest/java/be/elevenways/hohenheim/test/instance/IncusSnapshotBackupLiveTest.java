@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.server.quota.OwnerBudget;
 import be.elevenways.hohenheim.instance.InstanceOperations;
@@ -16,8 +17,10 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.diagnostic.AtomicFiles;
 import be.elevenways.protoblast.testsupport.time.Poll;
+import be.elevenways.zenit.server.operation.OperationTold;
 import be.elevenways.zenit.server.storage.LocalDiskStorageAdapter;
 import be.elevenways.zenit.server.storage.StorageAdapter;
 import be.elevenways.hohenheim.server.docker.HostService;
@@ -27,6 +30,7 @@ import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceSnapshots;
+import be.elevenways.hohenheim.server.instance.RootDisk;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -486,6 +490,66 @@ class IncusSnapshotBackupLiveTest {
                     .as("step 13: THE ASSERTION, put back at boot: running, its content and MAC, said undone")
                     .containsExactly(InstanceModel.STATUS_RUNNING, "crash-v2", mac, 1);
                 assertNoRestoreLeftovers(handle, "step 13");
+
+                // 14. (G2c, second review) A backup taken at a larger root size and put back in place after the size
+                //     was lowered is judged before anything is replaced: what its stand-in holds on the pool against
+                //     the size the guest keeps, refused in words naming both and the smallest that would hold, the
+                //     guest running on as it was; with the size raised first it is put back. Read on the pool itself.
+                remote.enrollSshLaneThroughProduct(HOST);
+                String pool = host("incus", "profile", "device", "get", "default", "root", "pool").trim();
+                saveRootGb(id, 2);
+                assertThat(limitOnPool(handle, pool, "step 14 at 2 GiB")).as("step 14: 2 GiB on the pool")
+                    .isEqualTo("2147483648");
+                exec(handle, "head -c 157286400 /dev/urandom > /root/filler; sync; echo written");
+                int sizedBackupId = backups.backupNow(id);
+                exec(handle, "rm -f /root/filler; sync; echo freed");
+                saveRootGb(id, 1);
+                Throwable lowered = catchThrowable(() -> backups.restoreInPlace(sizedBackupId, () -> { }));
+                System.out.println("=== step 14 refusal: " + lowered);
+                assertThat(lowered).as("step 14: THE ASSERTION, refused in words naming both figures and the smallest")
+                    .isInstanceOfSatisfying(Violations.class, violations -> assertThat(HohenheimViolations.reasonOf(
+                        violations)).contains("What is put back holds ").contains("this app's root disk of 1 GB")
+                        .contains("raise its size to 2 GB at the least first"));
+                assertThat(List.of(service.liveStatus(id).state().toString(),
+                        exec(handle, "test -e /root/filler && echo there || echo gone"),
+                        limitOnPool(handle, pool, "step 14 after the refusal")))
+                    .as("step 14: the guest runs on as it was, its limit kept")
+                    .containsExactly(ContainerState.RUNNING.toString(), "gone", "1073741824");
+                assertNoRestoreLeftovers(handle, "step 14");
+                saveRootGb(id, 2);
+                backups.restoreInPlace(sizedBackupId, () -> { });
+                assertThat(List.of(exec(handle, "test -e /root/filler && echo there || echo gone"),
+                        limitOnPool(handle, pool, "step 14 after the raised restore")))
+                    .as("step 14: raised first, the backup is put back under its size")
+                    .containsExactly("there", "2147483648");
+
+                // 15. A native snapshot taken at 2 GiB and put back after the size was lowered to 1 GiB brings its own
+                //     size back with its content (measured on daystrom 2026-12-08), so its content never lands under a
+                //     lower limit; (third review) the record follows what Incus then holds, through the ledger, the
+                //     restore saying so, and the deploy after it finds the two agreeing.
+                int sizedSnapshot = snapshots.create(id, null);
+                exec(handle, "rm -f /root/filler; sync; echo freed");
+                saveRootGb(id, 1);
+                List<Microcopy> said = OperationTold.around(() -> {
+                    snapshots.restore(sizedSnapshot);
+                    return null;
+                }).told();
+                System.out.println("=== step 15 said: " + said.stream().map(HohenheimViolations::textOf).toList());
+                assertThat(List.of(host("incus", "config", "device", "get", handle, "root", "size").trim(),
+                        limitOnPool(handle, pool, "step 15 after the snapshot's restore"),
+                        String.valueOf(RootDisk.declaredGb(InstanceModel.settingsOf(
+                            Models.get(InstanceModel.class).findById(id))))))
+                    .as("step 15: THE ASSERTION, the snapshot's own size is back with its content, the record too")
+                    .containsExactly("2GiB", "2147483648", "2");
+                assertThat(said.stream().map(HohenheimViolations::textOf).toList())
+                    .as("step 15: the restore says the size changed").anySatisfy(line -> assertThat(line)
+                        .contains("brought back the root disk size it was taken with, 2 GB"));
+                assertThat(service.deploy(id).state()).as("step 15: its deploy runs it")
+                    .isEqualTo(ContainerState.RUNNING);
+                assertThat(List.of(exec(handle, "test -e /root/filler && echo there || echo gone"),
+                        limitOnPool(handle, pool, "step 15 after the deploy")))
+                    .as("step 15: on the snapshot's content, the size kept").containsExactly("there", "2147483648");
+                snapshots.delete(sizedSnapshot);
             } finally {
                 destroyQuietly(service, id);
                 cleanupAtDaemon(handle);
@@ -543,6 +607,24 @@ class IncusSnapshotBackupLiveTest {
         } catch (IOException e) {
             throw new RuntimeException(e);
         }
+    }
+
+    /** @return the root's limit on its btrfs pool, read on the host ({@link LiveIncusHost#rootLimitOnPool}) */
+    private static String limitOnPool(String handle, String pool, String when) {
+        try {
+            return remote.rootLimitOnPool(handle, pool, when);
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    /** Saves the guest's root size through the model, as the panel and the assistant's tools write it. */
+    private static void saveRootGb(int id, int rootGb) {
+        Row row = Models.get(InstanceModel.class).findById(id);
+        Map<String, Object> settings = new LinkedHashMap<>(InstanceModel.settingsOf(row));
+        settings.put(RootDisk.SETTING, rootGb);
+        row.set(InstanceModel.SETTINGS, settings);
+        Models.get(InstanceModel.class).save(row);
     }
 
     private static String query(String path) {

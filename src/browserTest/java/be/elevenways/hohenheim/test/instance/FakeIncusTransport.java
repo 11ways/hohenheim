@@ -6,12 +6,14 @@ import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
 import be.elevenways.hohenheim.server.util.Http11;
 import be.elevenways.hohenheim.server.util.Json;
 import be.elevenways.protoblast.common.dry.Dry;
+import be.elevenways.protoblast.testsupport.thread.ThreadWaits;
 
 import java.io.ByteArrayOutputStream;
 import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.io.OutputStream;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -281,6 +283,39 @@ public final class FakeIncusTransport implements IncusTransport {
 
     /** Makes the next graceful stop fail, as the daemon fails one whose guest did not power off within its timeout. */
     public volatile boolean refuseNextGracefulStop;
+
+    /** Every root size a create or a definition write gave an instance, as {@code "<name> <size>"}, in order. */
+    public final List<String> rootSizesWritten = new ArrayList<>();
+
+    /**
+     * Makes the next definition write of an instance take this long before the daemon answers: one past the call's
+     * own timeout fails it as a real socket does, the definition not taken.
+     */
+    public volatile long slowNextEditMs;
+
+    /**
+     * Makes the next wait for an operation take this long before the daemon answers: one past the call's own timeout
+     * fails it as a real socket does, the operation's work already done.
+     */
+    public volatile long slowNextOperationWaitMs;
+
+    /** Makes the next definition write of an instance fail as an interrupted call does, nothing taken. */
+    public volatile boolean interruptNextEdit;
+
+    /**
+     * Makes the next definition write of an instance be taken and then fail as an interrupted call does, as a thread
+     * interrupted while it waited for the daemon's answer leaves it.
+     */
+    public volatile boolean interruptAfterNextEdit;
+
+    /**
+     * The daemon's snapshots of instances, as {@code "<instance>/<snapshot>"} to the definition each holds; a restore
+     * of one brings its devices back, its root size included (measured on daystrom 2026-12-08, Incus 7.3).
+     */
+    public final Map<String, Map<String, Object>> snapshotDefinitions = new LinkedHashMap<>();
+
+    /** Makes the next read of a snapshot after this many more fail as a daemon error; -1 for none. */
+    public volatile int failSnapshotReadAfter = -1;
 
     /** How many addresses this daemon minted for a NIC whose definition made it forget its own. */
     private int mintedMacs;
@@ -559,6 +594,7 @@ public final class FakeIncusTransport implements IncusTransport {
             stored.put("ephemeral", false);
             stored.put("description", "");
             this.instances.put(String.valueOf(body.get("name")), stored);
+            noteRootSize(String.valueOf(body.get("name")), stored);
             if (this.dropNextCreate) {
                 this.dropNextCreate = false;
                 throw new IOException("the connection to the daemon was reset");
@@ -601,6 +637,20 @@ public final class FakeIncusTransport implements IncusTransport {
                 this.loseNextInstanceEdit = false;
                 throw new IOException("the connection to the daemon was reset");
             }
+            if (this.interruptNextEdit) {
+                this.interruptNextEdit = false;
+                throw new InterruptedIOException("the call to the daemon was interrupted");
+            }
+            long slow = this.slowNextEditMs;
+            if (slow > 0) {
+                this.slowNextEditMs = 0;
+                // A socket that does not answer blocks its caller, holding whatever it holds: a latch nothing opens,
+                // never a pace, which refuses inside a write transaction as a real read never does.
+                ThreadWaits.opened(new CountDownLatch(1), Duration.ofMillis(Math.min(slow, timeoutMs)));
+                if (slow > timeoutMs) {
+                    throw new SocketTimeoutException("the daemon did not answer within " + timeoutMs + " ms");
+                }
+            }
             // MERGE, never replace: a real daemon's PUT rewrites the MUTABLE definition
             // (config, devices, profiles, description) and leaves the immutable identity
             // -- notably `type` -- exactly where it was. Replacing the stored map dropped
@@ -616,6 +666,13 @@ public final class FakeIncusTransport implements IncusTransport {
                         + " \"stop\" operation");
                 }
                 this.restoresTaken.add(name + "@" + body.get("restore"));
+                Map<String, Object> snapshot = this.snapshotDefinitions.get(name + "/" + body.get("restore"));
+                if (snapshot != null && this.instances.get(name) != null) {
+                    Map<String, Object> restored = new LinkedHashMap<>(this.instances.get(name));
+                    restored.put("devices", parse(Json.stringify(snapshot.get("devices"))));
+                    this.instances.put(name, restored);
+                    noteRootSize(name, restored);
+                }
                 return async();
             }
             String refused = this.refusedInstanceEdits.poll();
@@ -630,6 +687,12 @@ public final class FakeIncusTransport implements IncusTransport {
             stored.putAll(body);
             keepNicAddress(before, stored);
             this.instances.put(name, stored);
+            noteRootSize(name, body);
+            noteRootCleared(name, before, body);
+            if (this.interruptAfterNextEdit) {
+                this.interruptAfterNextEdit = false;
+                throw new InterruptedIOException("the wait for the daemon's answer was interrupted");
+            }
             return async();
         }
         if ("GET".equals(method) && path.startsWith("/1.0/instances/")
@@ -646,6 +709,18 @@ public final class FakeIncusTransport implements IncusTransport {
             }
             return sync(state);
         }
+        if ("GET".equals(method) && path.matches("/1\\.0/instances/[^/]+/snapshots/[^/]+")) {
+            String key = path.substring("/1.0/instances/".length()).replace("/snapshots/", "/");
+            Map<String, Object> snapshot = this.snapshotDefinitions.get(key);
+            int after = this.failSnapshotReadAfter;
+            if (after >= 0) {
+                this.failSnapshotReadAfter = after - 1;
+                if (after == 0) {
+                    return error(500, "the snapshot " + key + " could not be read");
+                }
+            }
+            return snapshot == null ? notFound("Snapshot not found") : sync(snapshot);
+        }
         if ("GET".equals(method) && path.startsWith("/1.0/instances/")
                 && !path.contains("/state") && !path.contains("/exec")) {
             String name = path.substring("/1.0/instances/".length());
@@ -657,6 +732,14 @@ public final class FakeIncusTransport implements IncusTransport {
         }
         if ("GET".equals(method) && path.matches("/1\\.0/operations/.+/wait")) {
             String operation = path.substring(0, path.length() - "/wait".length());
+            long slowWait = this.slowNextOperationWaitMs;
+            if (slowWait > 0) {
+                this.slowNextOperationWaitMs = 0;
+                ThreadWaits.opened(new CountDownLatch(1), Duration.ofMillis(Math.min(slowWait, timeoutMs)));
+                if (slowWait > timeoutMs) {
+                    throw new SocketTimeoutException("the daemon did not answer within " + timeoutMs + " ms");
+                }
+            }
             String failed = this.failedOperations.get(operation);
             Map<String, Object> operationResult = new LinkedHashMap<>();
             operationResult.put("status_code", failed == null ? 200 : 400);
@@ -1071,6 +1154,27 @@ public final class FakeIncusTransport implements IncusTransport {
     @Override
     public String describe() {
         return "fake-incus-transport";
+    }
+
+    /** Notes the root size a create or definition write carries, for a test that models the pool's limit. */
+    private void noteRootSize(String name, Map<String, Object> written) {
+        if (written.get("devices") instanceof Map<?, ?> devices && devices.get("root") instanceof Map<?, ?> root
+                && root.get("size") != null) {
+            synchronized (this.rootSizesWritten) {
+                this.rootSizesWritten.add(name + " " + root.get("size"));
+            }
+        }
+    }
+
+    /** Notes a definition write that took the size off a root that had one, as {@code <name> none}. */
+    private void noteRootCleared(String name, Map<String, Object> before, Map<String, Object> written) {
+        if (before.get("devices") instanceof Map<?, ?> held && held.get("root") instanceof Map<?, ?> was
+                && was.get("size") != null && written.get("devices") instanceof Map<?, ?> devices
+                && devices.get("root") instanceof Map<?, ?> root && root.get("size") == null) {
+            synchronized (this.rootSizesWritten) {
+                this.rootSizesWritten.add(name + " none");
+            }
+        }
     }
 }
 

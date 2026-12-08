@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 29;
+    public static final int VERSION = 30;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -128,6 +128,15 @@ public final class PrivilegedHelper {
      * folder that had no project yet, so no XFS area ever got one through it (Merlina, 2026-12-04).
      */
     public static final int XFS_SINCE = 5;
+
+    /**
+     * The lowest helper version whose {@link Verb#INCUS_QUOTA} reads a container's root disk on a btrfs pool of Incus
+     * ({@code root <container>}): the pool's count, the root's limit on the pool and what it references, in one call.
+     * Every write of a container root's size on a btrfs pool is judged by it (the save, a stopped container's deploy,
+     * a repair); an older helper refuses a save in its too-old words before anything is written, and a deploy keeps
+     * the root as it is and says why.
+     */
+    public static final int ROOT_LIMIT_SINCE = 30;
 
     /** What a shell prints, to stderr, for a verb the installed helper does not answer yet. */
     public static final String TOO_OLD = "The privileged helper installed on this server is older than this Hohenheim"
@@ -203,8 +212,11 @@ public final class PrivilegedHelper {
      * Incus mounts at {@link #INCUS_POOLS}{@code /<pool>}, or of the btrfs filesystem a storage area's root
      * ({@code pool} starting with {@code /}) lies on; {@code rescan} starts the count of its quota groups again and
      * prints {@code started}; {@code sync} waits, two minutes at most, until every subvolume deleted there is cleaned
-     * and prints {@code synced}. A pool whose folder is not itself the mount point of a btrfs filesystem, a root that is
-     * none of the areas given, or one not on btrfs, is refused.
+     * and prints {@code synced}; {@code root} (since {@link #ROOT_LIMIT_SINCE}, a pool only) prints what {@code state}
+     * prints, then the quota group of the container {@code name} names: {@code referenced <bytes>} and
+     * {@code limit <bytes>|none}, or {@code figures none} where the pool shows none (quotas off, no quota group). A
+     * pool whose folder is not itself the mount point of a btrfs filesystem, a root that is none of the areas given,
+     * or one not on btrfs, is refused.
      *
      * AIDEV-NOTE: the words matched are btrfs-progs' own, read on daystrom 2026-12-07 (v7.1): "rescan operation
      * running", "no rescan operation in progress", "WARNING: qgroup data inconsistent, rescan recommended" (stderr)
@@ -220,6 +232,18 @@ public final class PrivilegedHelper {
      * operation in progress" (exit 0) and {@code qgroup show} "quotas not enabled" (exit 1), so running no, consistent
      * off; mid-rescan {@code -s} says "rescan operation running (current key N)" and a second rescan "Operation now in
      * progress" (exit 1), which the rescan arm reads as started.
+     * AIDEV-NOTE: {@code root} reads the pool itself because Incus does not: measured on daystrom 2026-12-08 (Incus 7.3),
+     * the instance state's {@code disk.root.total} repeats its own config after the quota group's limit was cleared,
+     * and the volume state's {@code used} is the EXCLUSIVE bytes (12 MB of a fresh Debian container) while the limit
+     * counts the REFERENCED ones (418 MiB), so a lowering judged by Incus's figure would wedge the guest. The
+     * container's folder must be a subvolume root (inode 256), so a plain folder never answers for the pool's own group.
+     * The pool's count is printed in the same call because a limit judged on an inconsistent or running count may be
+     * judged on figures that are not what the root holds (review of 2026-12-08). The pool's filesystem is synced
+     * before the figures are read, and a sync that fails prints {@code figures none}: measured on daystrom 2026-12-08,
+     * a root an Incus refresh had just written 611 MiB into read 267 MiB referenced until {@code btrfs filesystem
+     * sync}, which a restore's judgement right after its stand-in landed would have trusted (second review). The sync
+     * is bounded at 10 seconds, well inside a save's bound, and one that does not end reads as {@code figures none},
+     * never as figures (third review).
      */
     public static final String INCUS_QUOTA_LINES = "case \"$pool\" in /*) k=''; for r in \"$@\"; do"
         + " [ \"$r\" != \"$pool\" ] || k=yes; done; if [ -z \"$k\" ]; then echo \"hohenheim-helper: refused: '$pool' is"
@@ -229,18 +253,28 @@ public final class PrivilegedHelper {
         + " name' >&2; exit 77 ;; *) m=\"" + INCUS_POOLS + "/$pool\"; if [ -L \"$m\" ] || [ \"$(findmnt -n -f -o"
         + " FSTYPE --mountpoint \"$m\" 2>/dev/null || true)\" != btrfs ]; then echo 'hohenheim-helper: refused: not a"
         + " mounted btrfs pool of Incus' >&2; exit 77; fi ;; esac;"
-        + " case \"$action\" in state) r=\"$(btrfs quota rescan -s \"$m\" 2>&1 || true)\";"
+        + " case \"$action\" in root) case \"$pool\" in /*) echo 'hohenheim-helper: refused: a root disk is read on a"
+        + " pool of Incus' >&2; exit 77 ;; esac; case \"${name:-}\" in ''|.*|-*|*[!A-Za-z0-9-]*) echo"
+        + " 'hohenheim-helper: refused: not a plain container name' >&2; exit 77 ;; esac; v=\"$m/containers/$name\";"
+        + " if [ -L \"$v\" ] || [ \"$(stat -c %i \"$v\" 2>/dev/null || true)\" != 256 ]; then echo"
+        + " 'hohenheim-helper: refused: no root disk of that container on the pool' >&2; exit 77; fi ;; esac;"
+        + " case \"$action\" in state|root) r=\"$(btrfs quota rescan -s \"$m\" 2>&1 || true)\";"
         + " case \"$r\" in *'operation running'*) echo 'running yes' ;; *'no rescan operation in progress'*) echo"
         + " 'running no' ;; *) echo 'running unknown' ;; esac;"
         + " if q=\"$(btrfs qgroup show \"$m\" 2>&1)\"; then case \"$q\" in *'not enabled'*) echo 'consistent off' ;;"
         + " *inconsistent*) echo 'consistent no' ;; *) echo 'consistent yes' ;; esac; else case \"$q\" in"
-        + " *'not enabled'*) echo 'consistent off' ;; *) echo 'consistent unknown' ;; esac; fi ;;"
+        + " *'not enabled'*) echo 'consistent off' ;; *) echo 'consistent unknown' ;; esac; fi ;; esac;"
+        + " case \"$action\" in state) ;;"
         + " rescan) if ! btrfs quota rescan \"$m\" >/dev/null 2>&1; then"
         + " case \"$(btrfs quota rescan -s \"$m\" 2>&1 || true)\" in *'operation running'*) ;; *) echo"
         + " 'hohenheim-helper: refused: the count of the pool did not start' >&2; exit 77 ;; esac; fi; echo started ;;"
         + " sync) if ! timeout 120 btrfs subvolume sync \"$m\" >/dev/null 2>&1; then echo 'hohenheim-helper: refused:"
         + " what was deleted there was not cleaned within 120 seconds' >&2; exit 77; fi; echo synced ;;"
-        + " *) echo 'hohenheim-helper: refused: a quota action is state, rescan or sync' >&2; exit 77 ;; esac";
+        + " root) if timeout 10 btrfs filesystem sync \"$m\" >/dev/null 2>&1"
+        + " && q=\"$(btrfs qgroup show -rf --raw \"$v\" 2>&1)\"; then printf '%s\\n' \"$q\" | awk"
+        + " '$1 ~ /^0\\/[0-9]+$/ { print \"referenced \" $2; print \"limit \" $4; f = 1 } END { if (!f) exit 1 }'"
+        + " || echo 'figures none'; else echo 'figures none'; fi ;;"
+        + " *) echo 'hohenheim-helper: refused: a quota action is state, rescan, sync or root' >&2; exit 77 ;; esac";
 
     /** The helper's verbs; the token is the first argument it is called with. */
     public enum Verb {
@@ -479,11 +513,13 @@ public final class PrivilegedHelper {
         REMOTE_TICKET("remote-ticket", 24, false, true),
 
         /**
-         * {@code <pool>|<area root> state|rescan|sync}: whether the btrfs pool Incus mounts under
+         * {@code <pool>|<area root> state|rescan|sync}, or {@code <pool> root <container>}: whether the btrfs pool
+         * Incus mounts under
          * {@link #INCUS_POOLS}, or the filesystem of a storage area of its machine, counts its quota groups now, start
          * that count again, or wait until what was deleted there is cleaned ({@link #INCUS_QUOTA_LINES}). A pool's
          * state and rescan are since 27; an area's root and sync since {@link #QUOTA_AREAS_SINCE}, which a caller asks
-         * for by that version, so an older helper refuses them in words and lacks nothing else.
+         * for by that version, so an older helper refuses them in words and lacks nothing else; a container's root
+         * limit since {@link #ROOT_LIMIT_SINCE}, asked by that version too.
          */
         INCUS_QUOTA("incus-quota", 27, false, true);
 

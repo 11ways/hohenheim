@@ -42,6 +42,7 @@ import be.elevenways.hohenheim.server.instance.InstanceDeclarations;
 import be.elevenways.hohenheim.server.instance.InstanceImagePin;
 import be.elevenways.hohenheim.server.instance.InstanceImagePolicy;
 import be.elevenways.hohenheim.server.instance.OwnedFileParts;
+import be.elevenways.hohenheim.server.instance.RootDiskChanges;
 import be.elevenways.hohenheim.server.instance.SystemVariables;
 import be.elevenways.hohenheim.server.project.ProjectGuards;
 import be.elevenways.hohenheim.server.quota.ChargedModel;
@@ -256,5 +257,8 @@ public final class HohenheimWriteHooks implements ZenitModule {
         // A host whose pin, client key or target a write changes, or that is removed, has the shared ssh connection
         // those credentials authenticated ended in the same write, on every lane.
         SshMasters.install();
+        // A root disk size saved on an existing system container reaches it in the same save, verified on its pool,
+        // or the save is refused; a lowering is judged against what its root holds (RootDiskChanges).
+        RootDiskChanges.install();
     }
 }

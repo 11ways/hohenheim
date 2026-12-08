@@ -1,9 +1,15 @@
 package be.elevenways.hohenheim.server.runtime;
 
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.net.SocketTimeoutException;
+import java.time.Duration;
 
 /**
  * Capability: a per-workload ROOT disk quota the daemon really enforces -- the
@@ -25,24 +31,57 @@ public interface RootDiskSizeSupport {
      * declares none (inheriting the profile/image default).
      *
      * AIDEV-NOTE: this reads the daemon's DECLARED value, which on Incus 7.3 is not the
-     * same fact as the volume's real size -- see {@link #resizeRootDisk} for the
+     * same fact as the volume's real size -- see {@link #changeRootDisk} for the
      * measurement. Never quote it as proof a resize landed while the workload ran.
      */
     @Nullable Integer rootDiskGb(@NonNull InstanceSpec spec) throws IOException;
 
     /**
-     * Grow the workload's root disk to {@code sizeGb}.
+     * The longest a saved root size's change on the daemon takes, its read, write and read-back together: a save holds
+     * its write transaction across it ({@link #changeRootDisk}).
+     */
+    Duration SAVE_BOUND = Duration.ofSeconds(20);
+
+    /**
+     * Brings a root size an operator just saved to an existing workload: where it is a limit on its pool, written and
+     * verified in the save in every state, or refused with the root as it was; what waits for the next deploy (a VM,
+     * a root on another pool) is judged now where it can be. This and the deploy are the only ways a size reaches an
+     * existing workload.
      *
      * MEASURED on Incus 7.3 + btrfs (daystrom, 2026-08-07): growing a RUNNING VM's root
      * device returns success and updates the daemon's config while the backing volume
      * and the guest's block device stay at the old size -- and because Incus then keys
      * the work off that config value, the correct retry to the same size while stopped
-     * is silently skipped, so the lie is permanent. Every implementation must therefore
-     * refuse unless the workload is stopped.
+     * is silently skipped, so the lie is permanent. So a VM's size waits for its stopped
+     * deploy. A system container's root on a btrfs pool is a quota group limit, which
+     * moves at once while it runs, raised or lowered (daystrom, 2026-12-08), and is never
+     * given less than it references; its limit is then read on the pool, never trusted
+     * from the daemon's echo of its own config.
      *
-     * @throws IOException when the workload is not stopped, when the request would
-     *                     shrink the volume (block volumes cannot shrink), or when the
-     *                     daemon refuses -- its own message verbatim
+     * @param keptGb the size the record keeps should the save be refused, null for none
+     * @param bound  the longest the change may take; an undo of a change that failed takes one more
+     * @throws be.elevenways.zenit.common.validation.Violations the refusal, the root as it was or what it holds said
+     * @throws IOException when the daemon cannot be asked; an {@link #interrupted} one only for a real interrupt
      */
-    void resizeRootDisk(@NonNull InstanceSpec spec, int sizeGb) throws IOException;
+    void changeRootDisk(@NonNull InstanceSpec spec, int sizeGb, @Nullable Integer keptGb, @NonNull Duration bound)
+        throws IOException;
+
+    /**
+     * @return whether {@code failure} is an interrupt of the thread, which a caller passes on with the thread's flag
+     *         restored, never words: a call that ran out of its time is none
+     *
+     * AIDEV-NOTE: SocketTimeoutException IS an InterruptedIOException, so a bare catch of the latter rethrew every
+     * daemon that did not answer within the bound out of the change and past its undo (found by RootDiskSizeTest
+     * step 10, 2026-12-08).
+     */
+    static boolean interrupted(@NonNull IOException failure) {
+        return failure instanceof InterruptedIOException && !(failure instanceof SocketTimeoutException);
+    }
+
+    /** @return a root's size in words: a size, none, or what could not be read */
+    static @NonNull Microcopy sizeOf(@Nullable Integer sizeGb, boolean read) {
+        Microcopy words = HohenheimMicrocopy.VIOLATIONS.of("root_disk_size_of")
+            .withArg("set", !read ? "unknown" : sizeGb == null ? "no" : "yes");
+        return sizeGb == null ? words : words.withArg("size", ByteUnit.GIGABYTE.bytes(sizeGb));
+    }
 }

@@ -21,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.function.LongSupplier;
 
 /**
  * Minimal Incus REST client over an {@link IncusTransport}. Incus wraps every answer
@@ -154,19 +155,33 @@ public class IncusClient {
      * cut a stream off midway and leave the daemon holding half of it.
      */
     public @NonNull IncusClient capped(long timeoutMs) {
+        return bounded(() -> timeoutMs);
+    }
+
+    /**
+     * A client of the same daemon whose every request waits at most what is LEFT of {@code deadline} when it is sent,
+     * so a run of calls (a read, a conditional write and its retries, the wait for its operation) ends within one
+     * deadline instead of each taking a cap of its own; a stream refuses by name, as {@link #capped}'s does.
+     */
+    public @NonNull IncusClient until(Now.@NonNull Deadline deadline) {
+        return bounded(() -> deadline.callBudget().toMillis());
+    }
+
+    /** @return a client of the same daemon whose every request waits at most what {@code cap} says as it is sent */
+    private @NonNull IncusClient bounded(@NonNull LongSupplier cap) {
         IncusTransport inner = this.transport;
         return new IncusClient(new IncusTransport() {
             @Override
             public Http11.@NonNull Raw exchange(@NonNull String method, @NonNull String pathAndQuery,
                                                 @Nullable String jsonBody, long requested) throws IOException {
-                return inner.exchange(method, pathAndQuery, jsonBody, Math.min(requested, timeoutMs));
+                return inner.exchange(method, pathAndQuery, jsonBody, Math.min(requested, cap.getAsLong()));
             }
 
             @Override
             public Http11.@NonNull Raw exchange(@NonNull String method, @NonNull String pathAndQuery,
                                                 @Nullable String jsonBody, @NonNull Map<String, String> headers,
                                                 long requested) throws IOException {
-                return inner.exchange(method, pathAndQuery, jsonBody, headers, Math.min(requested, timeoutMs));
+                return inner.exchange(method, pathAndQuery, jsonBody, headers, Math.min(requested, cap.getAsLong()));
             }
 
             @Override

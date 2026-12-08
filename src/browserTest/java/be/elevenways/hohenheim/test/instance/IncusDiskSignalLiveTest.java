@@ -5,6 +5,7 @@ import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.zenit.test.support.TestAccessContexts;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.AttentionItem;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.instance.GuestStoragePool;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -24,7 +25,9 @@ import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.microcopy.ShippedCatalogs;
+import be.elevenways.zenit.server.operation.OperationTold;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -39,6 +42,7 @@ import java.util.regex.Pattern;
 import org.junit.jupiter.api.Tag;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * The OBSERVED-disk signal against a REAL Incus daemon: a workload with an ENFORCED root
@@ -231,13 +235,30 @@ class IncusDiskSignalLiveTest {
                         + " && btrfs qgroup assign --no-rescan 0/$id 1/100 $M; btrfs qgroup show $M 2>&1 | head -2")))
                     .as("step 2: the pool does not count").contains("inconsistent");
 
-                // 3. THE ASSERTION: the first size's deploy leaves the pool counted and the root reading what it
-                //    holds, never 0 (Kumulus) and never an inconsistent figure.
+                // 3. THE ASSERTION (fourth review of 2026-12-08): a first size saved while the pool does not count is
+                //    written at once on the stopped container, unjudged as origin wrote it, and the save says the limit
+                //    was not verified; the limit is on the pool. Counted (by hand: the deploy counts only a root that
+                //    reads nothing), its deploy runs it.
                 Row row = Models.get(InstanceModel.class).findById(id);
                 Map<String, Object> sized = new LinkedHashMap<>(settings);
                 sized.put(RootDisk.SETTING, 3);
                 row.set(InstanceModel.SETTINGS, sized);
-                Models.get(InstanceModel.class).save(row);
+                List<String> said = OperationTold.around(() -> {
+                    Models.get(InstanceModel.class).save(row);
+                    return null;
+                }).told().stream().map(HohenheimViolations::textOf).toList();
+                System.out.println("=== step 3 said: " + said);
+                assertThat(said).as("step 3: the save says the limit was not verified")
+                    .contains("This app's root disk was given 3 GB, and as the pool " + pool + " could not be read,"
+                        + " that the limit holds what the root holds was not verified.");
+                assertThat(RootDisk.declaredGb(InstanceModel.settingsOf(stored(id)))).as("step 3: stored")
+                    .isEqualTo(3);
+                assertThat(remote.hostCommand("incus", "config", "device", "get", handle, "root", "size").trim())
+                    .as("step 3: on Incus at the save").isEqualTo("3GiB");
+                assertThat(remote.rootLimitOnPool(handle, pool, "step 3 after the save"))
+                    .as("step 3: held on the pool at the save")
+                    .isEqualTo("3221225472");
+                remote.hostCommand("sh", "-c", HostShell.quote("btrfs quota rescan -w " + mount + " >/dev/null"));
                 assertThat(service.deploy(id).state()).as("step 3: deployed with its first size")
                     .isEqualTo(ContainerState.RUNNING);
                 assertThat(remote.hostCommand("sh", "-c", HostShell.quote("btrfs qgroup show " + mount
@@ -273,6 +294,134 @@ class IncusDiskSignalLiveTest {
                 }
             }
         });
+    }
+
+    /**
+     * (G2, G2b 2026-12-08) A container's root limit given, raised and lowered by a save, read on the btrfs pool itself
+     * with {@code btrfs qgroup show} after each change: a first size below what the root holds is refused, a running
+     * raise lands, a lowering below use is refused, a STOPPED lowering is on the pool when the save returns, and a pool
+     * that lost the limit while Incus kept its config is repaired by the next change.
+     */
+    @Test
+    void aContainersRootLimitIsJudgedAndHeldOnThePoolAtEverySave() {
+        Db.run(datasource, () -> {
+            remote.enrollSshLaneThroughProduct(HOST);
+            Map<String, Object> settings = new LinkedHashMap<>();
+            settings.put("image", IMAGE);
+            settings.put("memory_limit_mb", 256);
+            int id = instanceRecord("g2-root-live", settings);
+            String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
+            InstanceService service = new InstanceService();
+            try {
+                // 1. A running container with NO size, holding 700 MB that do not compress: a first size of 1 GiB
+                //    is below what it holds and its room, refused in words; the record and the pool keep none.
+                assertThat(service.deploy(id).state()).as("step 1: running").isEqualTo(ContainerState.RUNNING);
+                // A root with no size is the default profile's device, which Incus does not give per instance.
+                String pool = remote.hostCommand("incus", "profile", "device", "get", "default", "root", "pool").trim();
+                String mount = PrivilegedHelper.INCUS_POOLS + "/" + pool;
+                assertThat(remote.exec(handle, "head -c 734003200 /dev/urandom > /root/filler; sync; echo written"))
+                    .as("step 1: 700 MB written").contains("written");
+                remote.hostCommand("sh", "-c", HostShell.quote("btrfs filesystem sync " + mount));
+                assertThat(remote.rootLimitOnPool(handle, pool, "step 1 before")).as("step 1: no limit on the pool")
+                    .isEqualTo("none");
+                String pid = remote.exec(handle, "sleep 900 >/dev/null 2>&1 & echo $!").trim();
+                Throwable first = catchThrowable(() -> saveRoot(id, settings, 1));
+                System.out.println("=== step 1 refusal: " + first);
+                assertThat(first).as("step 1: THE ASSERTION, a first size below its use refused")
+                    .isInstanceOf(Violations.class);
+                assertThat(((Violations) first).all().get(0).message().key()).as("step 1: in its words")
+                    .isEqualTo("root_disk_below_use");
+                assertThat(RootDisk.declaredGb(InstanceModel.settingsOf(stored(id))))
+                    .as("step 1: the record keeps none")
+                    .isNull();
+                assertThat(remote.rootLimitOnPool(handle, pool, "step 1 after the refusal"))
+                    .as("step 1: the pool keeps none")
+                    .isEqualTo("none");
+
+                // 2. A first size above it, saved while it runs, is on the pool when the save returns, and the guest
+                //    kept running (its process lives).
+                saveRoot(id, settings, 2);
+                assertThat(remote.rootLimitOnPool(handle, pool, "step 2 after the first size"))
+                    .as("step 2: 2 GiB on the pool")
+                    .isEqualTo("2147483648");
+                assertThat(remote.exec(handle, "kill -0 " + pid + " && echo alive")).as("step 2: never restarted")
+                    .contains("alive");
+
+                // 3. A lowering to 1 GiB is below what it holds: refused in words, the record and the pool keep 2 GiB.
+                Throwable below = catchThrowable(() -> saveRoot(id, settings, 1));
+                System.out.println("=== step 3 refusal: " + below);
+                assertThat(below).as("step 3: THE ASSERTION, refused below its use").isInstanceOf(Violations.class);
+                assertThat(((Violations) below).all().get(0).message().key()).as("step 3: in its words")
+                    .isEqualTo("root_disk_below_use");
+                assertThat(RootDisk.declaredGb(InstanceModel.settingsOf(stored(id)))).as("step 3: the record keeps 2")
+                    .isEqualTo(2);
+                assertThat(remote.rootLimitOnPool(handle, pool, "step 3 after the refusal"))
+                    .as("step 3: the pool keeps 2 GiB")
+                    .isEqualTo("2147483648");
+
+                // 4. Freed and STOPPED, the lowering is on Incus and on the pool when the save returns, before any
+                //    deploy; its deploy then runs it at that size.
+                remote.exec(handle, "rm -f /root/filler; sync; echo freed");
+                remote.hostCommand("sh", "-c", HostShell.quote("btrfs filesystem sync " + mount));
+                service.stop(id);
+                saveRoot(id, settings, 1);
+                assertThat(remote.rootLimitOnPool(handle, pool, "step 4 after the stopped lowering"))
+                    .as("step 4: THE ASSERTION, 1 GiB on the pool at the save").isEqualTo("1073741824");
+                assertThat(remote.hostCommand("incus", "config", "device", "get", handle, "root", "size").trim())
+                    .as("step 4: and on Incus").isEqualTo("1GiB");
+                assertThat(service.deploy(id).state()).as("step 4: its deploy runs it")
+                    .isEqualTo(ContainerState.RUNNING);
+                assertThat(remote.rootLimitOnPool(handle, pool, "step 4 after the deploy")).as("step 4: still 1 GiB")
+                    .isEqualTo("1073741824");
+
+                // 5. The pool loses the limit while Incus keeps its config (here: Incus set to 2 GiB by hand, then
+                //    the quota group's limit cleared); saving 2 GiB writes what Incus already holds, which alone
+                //    would change nothing, and the change repairs it.
+                remote.hostCommand("incus", "config", "device", "set", handle, "root", "size=2GiB");
+                remote.hostCommand("sh", "-c", HostShell.quote("M=" + mount
+                    + "; id=$(btrfs subvolume show $M/containers/" + handle + " | awk '/Subvolume ID:/{print $3}');"
+                    + " btrfs qgroup limit none 0/$id $M"));
+                assertThat(remote.rootLimitOnPool(handle, pool, "step 5 after the limit was lost")).as("step 5: none")
+                    .isEqualTo("none");
+                saveRoot(id, settings, 2);
+                assertThat(remote.rootLimitOnPool(handle, pool, "step 5 after the change"))
+                    .as("step 5: THE ASSERTION, repaired")
+                    .isEqualTo("2147483648");
+
+                // 6. (third review) A deploy never lowers a root: Incus holding more than the record (as a save
+                //    interrupted between its write and its read-back leaves it; here set by hand) is kept by the
+                //    stopped container's deploy, which says it, the pool's limit as it was.
+                service.stop(id);
+                remote.hostCommand("incus", "config", "device", "set", handle, "root", "size=3GiB");
+                String heldLimit = remote.rootLimitOnPool(handle, pool, "step 6 before the deploy");
+                assertThat(service.deploy(id).state()).as("step 6: its deploy runs it")
+                    .isEqualTo(ContainerState.RUNNING);
+                assertThat(List.of(remote.hostCommand("incus", "config", "device", "get", handle, "root", "size")
+                            .trim(),
+                        remote.rootLimitOnPool(handle, pool, "step 6 after the deploy")))
+                    .as("step 6: THE ASSERTION, the larger size kept on Incus and on the pool")
+                    .containsExactly("3GiB", heldLimit);
+            } catch (IOException daemon) {
+                throw new RuntimeException(daemon);
+            } finally {
+                try {
+                    service.destroy(id);
+                } catch (RuntimeException ignored) {
+                    // best effort
+                }
+                remote.forceDelete(handle);
+            }
+        });
+    }
+
+    /** Saves the root size through the model, as the panel and the assistant's tools write it. */
+    private static void saveRoot(int id, Map<String, Object> settings, int rootGb) {
+        Map<String, Object> sized = new LinkedHashMap<>(InstanceModel.settingsOf(stored(id)));
+        sized.putAll(settings);
+        sized.put(RootDisk.SETTING, rootGb);
+        Row row = stored(id);
+        row.set(InstanceModel.SETTINGS, sized);
+        Models.get(InstanceModel.class).save(row);
     }
 
     /** The disk attention items as "severity url"; scoped by the caller's own ids. */

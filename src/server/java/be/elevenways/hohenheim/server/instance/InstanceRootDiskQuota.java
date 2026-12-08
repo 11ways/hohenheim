@@ -112,14 +112,18 @@ public final class InstanceRootDiskQuota {
     }
 
     /**
-     * A root disk can only ever grow, so the DECLARATION can only ever grow.
+     * A machine's root disk can only ever grow, so its DECLARATION can only ever grow; a system container's may be
+     * lowered, judged against what its root holds in the same save ({@link RootDiskChanges}). Clearing is refused
+     * for every kind.
      *
      * AIDEV-NOTE: enforced at the WRITE and not only at deploy, and the reason is the
      * ledger. A record allowed to declare less than the daemon already gave it would
      * release the difference while the storage stays occupied -- the owner's disk cap
      * would then permit more than the host can hold, which is precisely the hole this
      * charge exists to close. Clearing the field counts as a shrink for the same reason:
-     * the volume does not go back to the image default just because the field is blank.
+     * the volume does not go back to the image default just because the field is blank. A
+     * container's lowering is the exception because its root is a limit on its pool that is
+     * really lowered in the save that releases the difference, or the save is refused.
      */
     private static void requireNoShrink(@NonNull Row row, @Nullable Row stored) {
         if (stored == null) {
@@ -130,10 +134,16 @@ public final class InstanceRootDiskQuota {
             return;
         }
         int after = effectiveGb(row, stored);
-        if (after < before) {
-            throw Violations.ofField(RootDisk.SETTING, after,
-                HohenheimMicrocopy.VIOLATIONS.of("root_disk_shrink").withArg("current", ByteUnit.GIGABYTE.bytes(before)));
+        if (after >= before) {
+            return;
         }
+        InstanceKindHandler handler = InstanceKinds.getHandler(row.afterWrite(InstanceModel.KIND, stored));
+        boolean lowerable = handler != null && handler.rootIsPoolFolder();
+        if (lowerable && after > 0) {
+            return;
+        }
+        throw Violations.ofField(RootDisk.SETTING, after, HohenheimMicrocopy.VIOLATIONS.of(lowerable
+            ? "root_disk_clear" : "root_disk_shrink").withArg("current", ByteUnit.GIGABYTE.bytes(before)));
     }
 
     // -- amounts -------------------------------------------------------------

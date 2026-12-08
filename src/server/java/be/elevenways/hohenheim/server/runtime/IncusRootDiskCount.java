@@ -231,13 +231,65 @@ public final class IncusRootDiskCount {
             () -> tell(HohenheimMicrocopy.INSTANCE.of("root_disk_still_counting").withArg("pool", pool)));
     }
 
-    private boolean isBtrfs(@NonNull String pool) throws IOException {
+    /**
+     * @param within the longest the read may take
+     * @return what the btrfs pool says of its count and of the quota group of {@code handle}'s root, in one call
+     *         ({@link QuotaCount#root})
+     */
+    public QuotaCount.@NonNull RootRead root(@NonNull String handle, @NonNull String pool, @NonNull Duration within) {
+        return count(pool).root(handle, within);
+    }
+
+    /**
+     * @return whether {@code pool} is a btrfs pool of the daemon, whose container roots are quota groups; false for a
+     *         pool it lists with another driver, whose roots take the grow-only path (a lowering refused); null when
+     *         the daemon lists no pool of that name, so what a root on it is on is unknown (grown as on origin, only a
+     *         lowering refused: IncusRootLimit)
+     * @throws IOException when the daemon does not list its pools; a deploy says it and keeps the root
+     */
+    public @Nullable Boolean onBtrfs(@NonNull String pool) throws IOException {
         for (IncusPools.Pool listed : IncusPools.listed(this.incus)) {
             if (listed.name().equals(pool)) {
                 return IncusPools.BTRFS.equals(listed.driver());
             }
         }
-        return false;
+        return null;
+    }
+
+    /**
+     * @return the words saying the pool could not be asked for a container root's limit: the cause's, the command
+     *         the installer's where the helper is the cause
+     */
+    public @NonNull Microcopy unread(@NonNull String pool, QuotaCount.@NonNull RootRead read) {
+        QuotaCount.Cause cause = read.cannot() == null ? QuotaCount.Cause.COUNT : read.cannot();
+        Row server = server();
+        String command = switch (cause) {
+            case HELPER_OLDER, HELPER_MISSING -> server == null ? command(pool)
+                : PrivilegedHelperCheck.levelCommand(server);
+            case COUNT, NO_LANE -> command(pool);
+        };
+        return HohenheimMicrocopy.VIOLATIONS.of("root_disk_limit_unread").withArg("pool", pool)
+            .withArg("cause", cause.token()).withArg("command", command).withArg("said", read.said())
+            .withArg("needed", PrivilegedHelper.ROOT_LIMIT_SINCE);
+    }
+
+    /**
+     * @return the words saying a limit on a container root of {@code pool} cannot be judged while the pool's count
+     *         stands as {@code state} says, each standing in its own words with what an operator does
+     */
+    public @NonNull Microcopy notCounted(@NonNull String pool, QuotaCount.@NonNull State state) {
+        String mount = PrivilegedHelper.INCUS_POOLS + "/" + pool;
+        String command = switch (state.standing()) {
+            case OFF -> "btrfs quota enable " + mount;
+            case COUNTED, COUNTING, INCONSISTENT, UNKNOWN -> command(pool);
+        };
+        return HohenheimMicrocopy.VIOLATIONS.of("root_disk_pool_not_counted").withArg("pool", pool)
+            .withArg("standing", state.standing().token()).withArg("command", command).withArg("said", state.said());
+    }
+
+    /** @return whether {@code pool} is a btrfs pool the daemon lists: a count is only ever started on one */
+    private boolean isBtrfs(@NonNull String pool) throws IOException {
+        return Boolean.TRUE.equals(onBtrfs(pool));
     }
 
     /** A container's root always holds its system, so no figure or zero is a count that has not run. */

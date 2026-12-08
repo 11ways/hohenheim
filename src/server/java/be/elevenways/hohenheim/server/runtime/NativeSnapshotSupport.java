@@ -52,6 +52,14 @@ public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentit
             throws IOException;
 
     /**
+     * @return the root disk size, in GiB, the named snapshot holds and its restore brings back; null where it holds
+     *         none
+     * @throws IOException when the daemon cannot be asked or holds no such snapshot
+     */
+    @Nullable Integer snapshotRootDiskGb(@NonNull InstanceSpec spec, @NonNull String snapshotName)
+            throws IOException;
+
+    /**
      * Remove the named daemon-side snapshot; observed-absent is success, an
      * unreachable or refusing daemon is not.
      */

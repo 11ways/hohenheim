@@ -435,6 +435,12 @@ public final class FakeNativeDaemons {
      */
     static final AtomicReference<String> CUT_OFF_AFTER = new AtomicReference<>();
 
+    /**
+     * Consumed by the next {@code replaceFromBackup}: once the stand-in landed and before anything of the workload is
+     * replaced, the replace is refused with this, as the root's judgement refuses a backup that does not fit.
+     */
+    static final AtomicReference<RuntimeException> REFUSE_REPLACE = new AtomicReference<>();
+
     /** Consumed by the next {@code returnTo}: the daemon refuses to put the way back. */
     static final AtomicBoolean FAIL_RETURN = new AtomicBoolean();
 
@@ -811,6 +817,15 @@ public final class FakeNativeDaemons {
         }
 
         @Override
+        public @Nullable Integer snapshotRootDiskGb(@NonNull InstanceSpec spec, @NonNull String name)
+                throws IOException {
+            if (!require(spec.handle()).snapshots.contains(name)) {
+                throw new IOException("no snapshot " + name + " of " + spec.handle());
+            }
+            return spec.rootDiskGb();
+        }
+
+        @Override
         public void deleteSnapshot(@NonNull InstanceSpec spec, @NonNull String name)
                 throws IOException {
             require(spec.handle()).snapshots.remove(name);
@@ -1058,6 +1073,11 @@ public final class FakeNativeDaemons {
             }
             made.workload(standIn);
             this.daemon.put(standIn, exported);
+            RuntimeException refused = REFUSE_REPLACE.getAndSet(null);
+            if (refused != null) {
+                removeNoted(standIn, standInVolumes, made);
+                throw refused;
+            }
             workload.data.clear();
             workload.data.putAll(exported.data);
             workload.definedFor = standIn;

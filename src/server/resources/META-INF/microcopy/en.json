@@ -9782,7 +9782,7 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "Size of the app's own root disk. Leave blank to inherit the image size. It can only grow, and only while the app is stopped.",
+      "text": "Size of the app's own root disk. Leave blank to inherit the image size. A virtual machine's can only grow, and only while it is stopped; a system container's on a btrfs pool changes when you save, also while it runs, and can be made smaller down to what it holds and some room to spare.",
       "scope": "help"
     }
   ],
@@ -25685,5 +25685,32 @@
   "local_network_name_add": {"text": "{$actor} added a name to {$subject}", "scope": "hohenheim", "target": "happened"},
   "keep_local_networks": [{"text": "Keep the local networks", "scope": "hohenheim", "target": "task_label"}, {"text": "Every server's local network kept, and those answering names read and answered", "scope": "hohenheim", "target": "task_description"}],
   "ln_read_failed": {"text": "{$server} did not answer when its network was read; what is shown was read before.", "scope": "local_network"},
-  "local_network_label_taken": {"text": "The network {$network} is labelled local, so its names would answer for the apps on this local network: rename it first", "scope": "violations"}
+  "local_network_label_taken": {"text": "The network {$network} is labelled local, so its names would answer for the apps on this local network: rename it first", "scope": "violations"},
+  "root_disk_clear": {"text": "The root disk size cannot be cleared: this app's root holds a limit of {$current :bytes}. Give a smaller size instead", "scope": "violations"},
+  "root_disk_below_use": {"text": "This app's root disk holds {$used :bytes}, so its size can be {$smallest :bytes} at the least: with less, its writes fail", "scope": "violations"},
+  "root_disk_lower_pool": {"text": "This app's root disk is on the pool {$pool}, which is no btrfs pool, so it cannot be made smaller", "scope": "violations"},
+  "root_disk_limit_unread": {"text": ".match {$cause :string}\nhelper_older {{The privileged helper of this server is older than this Hohenheim and cannot read the limit of this app's root disk on the pool {$pool} yet (that needs version {$needed}). Bring the helper level with the installer ({$command})}}\nhelper_missing {{No privileged helper is installed on this server to read the limit of this app's root disk on the pool {$pool}. Install it with the installer ({$command})}}\nno_lane {{Hohenheim reaches this server's Incus over https without an ssh lane, so it cannot read the limit of this app's root disk on the pool {$pool}. Give the server an ssh lane}}\n* {{The pool {$pool} did not say the limit of this app's root disk (it said: {$said})}}", "scope": "violations"},
+  "root_disk_limit_not_held": {"text": "The pool {$pool} does not hold the limit of {$size :bytes} on this app's root disk it was just given (it said: {$said})", "scope": "violations"},
+  "root_disk_change_failed": {"text": "The root disk of {$name} was not changed: {$reason}", "scope": "violations"},
+  "root_disk_kept": {"text": "The root disk keeps {$current}, not the {$size :bytes} its settings ask: {$reason}", "scope": "instance"},
+  "root_disk_unverified": {"text": "The root disk was to be given {$size :bytes}, and that the pool holds it could not be verified: {$reason}", "scope": "instance"},
+  "root_disk_limit_repaired": {"text": "The pool {$pool} had lost the limit of this app's root disk ({$said}); it holds {$size :bytes} again.", "scope": "instance"},
+  "root_disk_runs": {"text": "A deploy never changes the root disk of an app that runs: save its size to change it", "scope": "violations"},
+  "root_disk_pool_not_counted": {"text": ".match {$standing :string}\ncounting {{The pool {$pool} is counting what its disks hold, so what this app's root disk holds cannot be read now: try again in a minute}}\ninconsistent {{The pool {$pool} has not counted what its disks hold, so what this app's root disk holds cannot be read and no size limit holds there now. Run {$command} on the server as root, then try again}}\noff {{Quotas are switched off on the pool {$pool}, so it cannot say what this app's root disk holds and no size limit holds there. Switch them on with {$command} on the server as root, let the pool count, then try again}}\n* {{The pool {$pool} did not say whether it has counted what its disks hold (it said: {$said}), so what this app's root disk holds cannot be read now: try again later}}", "scope": "violations"},
+  "root_disk_lost_below_use": {"text": "The pool {$pool} lost the limit of this app's root disk, which now holds {$used :bytes}, more than its size of {$size :bytes}: it keeps no limit, as the smallest that would hold is {$smallest :bytes}. Save that size or more", "scope": "violations"},
+  "root_disk_daemon_failed": {"text": "Incus did not do it: {$said}", "scope": "violations"},
+  "root_disk_too_slow": {"text": "The server did not answer within {$bound :duration style=hours precision=exact}", "scope": "violations"},
+  "root_disk_put_back": {"text": "{$reason}; the root disk holds {$previous} again, as before the save", "scope": "violations"},
+  "root_disk_undo_failed": {"text": "{$reason}; putting the size back failed too ({$failed}): Incus now holds {$incus} for this app's root disk, while its settings keep {$record}", "scope": "violations"},
+  "root_disk_size_of": {"text": ".match {$set :string}\nyes {{a size of {$size :bytes}}}\nno {{no size}}\n* {{what could not be read}}", "scope": "violations"},
+  "root_disk_restore_below": {"text": "What is put back holds {$used :bytes}, more than this app's root disk of {$size :bytes} holds with room to spare: raise its size to {$smallest :bytes} at the least first, then restore again", "scope": "violations"},
+  "root_disk_holds_other": {"text": "{$reason}: Incus now holds {$incus} for this app's root disk, while its settings keep {$record}", "scope": "violations"},
+  "root_disk_pool_unknown": {"text": "Incus lists no pool {$pool}, which this app's root disk is on, so what the root is on cannot be told and its size is not changed", "scope": "violations"},
+  "root_disk_deploy_lowers": {"text": "A deploy never makes a root disk smaller: saving its size applies it", "scope": "violations"},
+  "snapshot_root_over_budget": {"text": "Snapshot {$snapshot} of {$name} brings back the root disk size it was taken with, {$size :bytes}, {$more :bytes} more than its settings keep, and its owner's disk quota of {$limit :bytes} has {$left :bytes} left, so nothing was restored. Raise the quota or free disk space first", "scope": "violations"},
+  "root_disk_follows_snapshot": {"text": "Snapshot {$snapshot} brought back the root disk size it was taken with, {$size :bytes}, instead of {$was}: the app's settings keep that size now.", "scope": "instance"},
+  "root_disk_snapshot_smaller": {"text": "Snapshot {$snapshot} brought back the root disk size it was taken with, {$size :bytes}, smaller than the {$record :bytes} its settings keep, and raising it again did not work ({$reason}): Incus holds the smaller size, and saving the size applies it.", "scope": "instance"},
+  "root_disk_grows_at_deploy": {"text": "its next deploy while it is stopped grows it", "scope": "violations"},
+  "root_disk_unread_unverified": {"text": ".match {$what :string}\nrestore {{What was put back was not weighed against this app's root disk of {$size :bytes}, as the pool {$pool} could not be read, so that it fits within its limit was not verified.}}\n* {{This app's root disk was given {$size :bytes}, and as the pool {$pool} could not be read, that the limit holds what the root holds was not verified.}}", "scope": "instance"},
+  "root_disk_grew_past": {"text": "While its size was being changed, this app's root disk came to hold {$used :bytes}, more than the {$size :bytes} it was given", "scope": "violations"}
 }

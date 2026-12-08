@@ -1,19 +1,30 @@
 package be.elevenways.hohenheim.server.runtime;
 
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.host.IncusPools;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusNetworkPolicy;
+import be.elevenways.hohenheim.server.instance.DeployFailure;
+import be.elevenways.hohenheim.server.instance.RootDisk;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import be.elevenways.hohenheim.instance.GuestDrivers;
 import be.elevenways.hohenheim.instance.DeviceType;
+import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.async.ProgressSink;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.text.Texts;
+import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.OperationTold;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -162,7 +173,7 @@ final class IncusDeviceLane {
     }
 
     /** @return the size the instance's own root device declares, null where it declares none */
-    private static @Nullable Integer rootSizeOf(@NonNull Map<String, Object> instance) {
+    static @Nullable Integer rootSizeOf(@NonNull Map<String, Object> instance) {
         if (instance.get("devices") instanceof Map<?, ?> devices
                 && devices.get(ROOT_DEVICE) instanceof Map<?, ?> root) {
             return IncusDefinitions.parseSizeGb(root.get("size"));
@@ -204,65 +215,150 @@ final class IncusDeviceLane {
         return new RootDiskUsageSupport.DiskUsage(used.longValue(), Math.max(0, total));
     }
 
-    void resizeRootDisk(@NonNull InstanceSpec spec, int sizeGb) throws IOException {
-        resizeRootDisk(spec, sizeGb, ProgressSink.SILENT);
+    /**
+     * Brings a root size an operator just saved to an EXISTING workload: a system container's on a btrfs pool is
+     * written and verified on its pool in the save, running or stopped, or the save is refused in words with Incus as
+     * it was; a virtual machine's, and a raise or a first size of a container's on another pool or on one the daemon
+     * does not list, wait for a stopped deploy as on origin, a lowering of the latter refused (IncusRootLimit). A
+     * workload the daemon does not hold yet is made at its size by its first deploy.
+     *
+     * @param keptGb the size the record keeps should the save be refused, for the words of an undo that failed
+     * @param bound  the longest the change may take ({@link IncusRootLimit#BOUND}), its one deadline made here as the
+     *               save's host work starts; an undo takes one more
+     * @throws Violations the refusal in words, the root as it was or what it holds said
+     * @throws IOException when the daemon cannot be asked
+     */
+    void changeRootDisk(@NonNull InstanceSpec spec, int sizeGb, @Nullable Integer keptGb, @NonNull Duration bound)
+            throws IOException {
+        Now.Deadline within = Now.deadline(bound);
+        Map<String, Object> instance;
+        try {
+            instance = this.incus.until(within).instance(spec.handle());
+        } catch (IncusClient.ApiException e) {
+            if (e.isNotFound()) {
+                return;
+            }
+            throw e;
+        }
+        if (this.type != IncusWorkloadType.CONTAINER) {
+            return;
+        }
+        String pool = poolOf(instance, spec);
+        IncusRootLimit.Change change = limit(spec, pool, this.incus, bound, ProgressSink.SILENT,
+            poolKind(pool, this.incus.until(within))).change(IncusRootLimit.Purpose.SAVE, sizeGb, keptGb, within);
+        if (change.refused() != null) {
+            throw refusal(sizeGb, change.refused());
+        }
     }
 
     /**
-     * Grow the stopped workload's root disk, then have its pool count what it holds before this returns.
+     * Refuses, before anything of the workload is replaced, content landed as the container {@code landed} that the
+     * root's size standing afterwards (what {@code before} holds, which the replace puts back) would not hold with room
+     * to spare, and only where that size is smaller than the one the content was taken under, or the content was taken
+     * under none: judged on the pool's read of {@code landed} through the gate; a size at or above the stand-in's is
+     * left to Incus as before.
      *
-     * AIDEV-NOTE: on a btrfs pool the size is a quota group limit, and a first size on an existing container read 0
-     * used until the pool's quota groups were counted again (Kumulus 2026-12-07, {@link IncusRootDiskCount}).
+     * AIDEV-NOTE: measured on daystrom 2026-12-08 (Incus 7.3, btrfs): a refresh copy onto a root whose size is below
+     * what the copy holds (611 MiB into 400 MiB) rsyncs into it until "Disk quota exceeded", the root then full at its
+     * limit and the restore failed half-way, so a size lowered since the backup was taken (which only a btrfs root can
+     * be) is refused here instead; a native snapshot's restore brings the snapshot's own size back with its content
+     * (2 GiB with 611 MiB over a size of 400 MiB), so it never needs this.
+     * AIDEV-NOTE: the stand-in carries the root size the workload had when its backup was taken (the import overrides
+     * no root key). Where the size that stands is at or above it, the content fits by construction, as on every
+     * restore before a size could be lowered (origin 930161f5d): nothing is read and nothing refused, so a server whose
+     * helper cannot read a root, or a pool that is counting, restores exactly as before (third review of 2026-12-08).
+     * A smaller standing size needs a pool that can be read; a stand-in with none under a standing one is judged where
+     * the pool can be read and restored as before, said unverified, where it cannot (IncusRootLimit's one rule).
+     *
+     * @throws Violations the refusal in words naming what the backup holds, the size and the smallest that would hold
+     * @throws IOException when the daemon cannot be asked
      */
-    private void resizeRootDisk(@NonNull InstanceSpec spec, int sizeGb, @NonNull ProgressSink progress)
+    void requireRootHolds(@NonNull InstanceSpec spec, @NonNull Map<String, Object> before, @NonNull String landed)
             throws IOException {
-        ContainerState state = this.runtime.status(spec.handle()).state();
-        if (state != ContainerState.STOPPED) {
-            // The load-bearing guard, not a convenience: a running grow is ACCEPTED and
-            // not performed, and the accepted config then blocks the correct retry.
-            throw new IOException("REFUSED to resize the root disk of '" + spec.handle()
-                + "': the workload is " + state + " and a root disk can only be resized"
-                + " while it is STOPPED. Stop it and deploy again.");
+        Integer size = rootSizeOf(before);
+        if (this.type != IncusWorkloadType.CONTAINER || size == null) {
+            return;
         }
-        Integer current = rootDiskGb(spec);
-        if (current != null && sizeGb < current) {
-            throw new IOException("REFUSED to shrink the root disk of '" + spec.handle()
-                + "' from " + current + "GiB to " + sizeGb + "GiB: a root disk can only"
-                + " grow. Create a smaller workload and migrate the data instead.");
+        Integer taken = rootSizeOf(this.incus.instance(landed));
+        if (taken != null && size >= taken) {
+            return;
         }
-        // The pool the root disk already lives on stays its pool: a resize never moves it. Only the size (and the bus
-        // the spec says) changes: what else the device carries, its boot priority above the media's, stays.
-        String pool = poolOf(this.incus.instance(spec.handle()), ROOT_DEVICE);
-        Map<String, Object> fresh = rootDevice(spec, pool != null ? pool : poolFor(spec), sizeGb);
-        this.incus.editInstance(spec.handle(), (config, devices) -> {
-            Map<String, Object> root = new LinkedHashMap<>();
-            if (devices.get(ROOT_DEVICE) instanceof Map<?, ?> existing) {
-                existing.forEach((key, value) -> root.put(String.valueOf(key), value));
-            }
-            root.putAll(fresh);
-            applyBus(root, diskBus(spec.guestDrivers()));
-            devices.put(ROOT_DEVICE, root);
-        });
-        Integer actual = rootDiskGb(spec);
-        if (actual == null || actual != sizeGb) {
-            throw new IOException("Resize of the root disk of '" + spec.handle() + "' to "
-                + sizeGb + "GiB did not take: the daemon reports " + actual + "GiB");
+        Now.Deadline within = Now.deadline(IncusRootLimit.BOUND);
+        String pool = poolOf(before, spec);
+        Microcopy refused = limit(spec, pool, this.incus, IncusRootLimit.BOUND, ProgressSink.SILENT,
+            poolKind(pool, this.incus.until(within))).holds(landed, size, taken, within);
+        if (refused != null) {
+            throw Violations.ofForm(refused);
         }
-        count(progress).settle(spec.handle(), pool != null ? pool : poolFor(spec), this.type);
+    }
+
+    /** @return the refusal on the root disk setting */
+    private static @NonNull Violations refusal(int sizeGb, @NonNull Microcopy words) {
+        return Violations.ofField(RootDisk.SETTING, sizeGb, words);
+    }
+
+    /** Says what a deploy did not do to the root, or did to repair it, on its run, to whoever asked, and in the log. */
+    private static void report(@NonNull ProgressSink progress, @NonNull InstanceSpec spec, @NonNull Microcopy words) {
+        String text = HohenheimViolations.textOf(words);
+        Blast.log("INCUS ROOT DISK:", spec.handle(), "-", text);
+        progress.reportProgressMessage(text);
+        OperationTold.tell(words);
     }
 
     /** @return the count of a root disk's pool this lane's deploy waits for, telling {@code progress} */
-    private @NonNull IncusRootDiskCount count(@NonNull ProgressSink progress) {
-        return new IncusRootDiskCount(this.incus, this.runtime.serverName(), progress, IncusRootDiskCount.BUDGET);
+    private @NonNull IncusRootDiskCount count(@NonNull IncusClient client, @NonNull ProgressSink progress) {
+        return new IncusRootDiskCount(client, this.runtime.serverName(), progress, IncusRootDiskCount.BUDGET);
+    }
+
+    /** @return the gate of {@code spec}'s root on {@code pool}, its repairs said on {@code progress} */
+    private @NonNull IncusRootLimit limit(@NonNull InstanceSpec spec, @NonNull String pool, @NonNull IncusClient client,
+                                          @NonNull Duration bound, @NonNull ProgressSink progress,
+                                          IncusRootLimit.@NonNull Kind kind) {
+        return new IncusRootLimit(this, client, count(client, progress), spec, pool, kind, bound,
+            words -> report(progress, spec, words));
     }
 
     /**
-     * Bring an EXISTING workload's root disk to its declared size, or refuse by name.
+     * @return what this lane's root on {@code pool} lets the gate read: a quota group for a system container's on a
+     *         pool the daemon lists as btrfs; grown for a machine's or a container's on a pool it lists with another
+     *         driver (a raise while stopped, a lowering refused); unlisted for a container's on a pool the daemon does
+     *         not list, whose kind is unknown, grown as on origin with only a lowering refused
+     */
+    private IncusRootLimit.@NonNull Kind poolKind(@NonNull String pool, @NonNull IncusClient client)
+            throws IOException {
+        if (this.type != IncusWorkloadType.CONTAINER) {
+            return IncusRootLimit.Kind.GROWN;
+        }
+        Boolean btrfs = count(client, ProgressSink.SILENT).onBtrfs(pool);
+        return btrfs == null ? IncusRootLimit.Kind.UNLISTED
+            : btrfs ? IncusRootLimit.Kind.QUOTA_GROUP : IncusRootLimit.Kind.GROWN;
+    }
+
+    /** @return the pool the root disk lives on, which a resize never moves: the device's, else the spec's */
+    private @NonNull String poolOf(@NonNull Map<String, Object> instance, @NonNull InstanceSpec spec)
+            throws IOException {
+        String found = poolOf(instance, ROOT_DEVICE);
+        return found != null ? found : poolFor(spec);
+    }
+
+    /**
+     * Bring an EXISTING workload's root disk to its declared size where a deploy may.
      *
      * A declaration that already matches costs the instance read and, for a container, one read of its root's usage
-     * (a count a failed deploy left undone is retried there: IncusRootDiskCount.settleUnread); a declaration that is
-     * absent leaves the daemon alone entirely (the knob is opt-in, and clearing it must not silently shrink anything).
+     * (a count a failed deploy left undone is retried there: IncusRootDiskCount.settleUnread), said and never thrown;
+     * a declaration that is absent leaves the daemon alone entirely (the knob is opt-in, and clearing it must not
+     * silently shrink anything).
      *
+     * AIDEV-NOTE: a system container's root on a btrfs pool (G2b, 2026-12-08): a deploy changes nothing by itself and
+     * never fails on its root. It never writes a RUNNING container's limit (the operator's save does that) and never
+     * LOWERS one (third review: origin refused a lowering at deploy); a stored size below what Incus holds is kept and
+     * said with both sizes, saving the size applying it. Only a stopped one whose stored size is above Incus's (or
+     * Incus holds none) goes through the judged change, as origin raised, unjudged and said where the pool cannot be
+     * read; every refusal, failure or size below use is said on the run and in the log while the deploy goes on, and
+     * so is a size Incus holds that a save interrupted between its write and its read-back left apart from the record.
+     * A container on another pool, or on one the daemon does not list, is grown while stopped as on origin, a first
+     * size included. Before (origin d2763f72f) such a running root failed the deploy, a stopped one was written
+     * unjudged, and an uncounted pool failed the deploy.
      * AIDEV-NOTE: known limitation, and it belongs to the daemon rather than to us. If
      * something OUTSIDE this product grows a RUNNING instance's root device, Incus 7.3
      * records the new size and does not apply it, and every API read-back then echoes
@@ -270,6 +366,9 @@ final class IncusDeviceLane {
      * skip -- correctly, by every fact it can obtain. Refusing a running grow HERE is
      * what keeps the product from creating that state; it cannot repair one it did not
      * create. The only detection is inside the guest.
+     *
+     * @throws IOException for a root that is no quota group, as before: a running one that differs, a shrink, or a
+     *                     daemon that refuses; for a container's root only a real interrupt
      */
     void reconcileRootDisk(@NonNull InstanceSpec spec, @NonNull ProgressSink progress) throws IOException {
         Integer declared = spec.rootDiskGb();
@@ -280,12 +379,92 @@ final class IncusDeviceLane {
         Integer current = rootSizeOf(instance);
         if (current != null && current.equals(declared)) {
             if (this.type == IncusWorkloadType.CONTAINER) {
-                String pool = poolOf(instance, ROOT_DEVICE);
-                count(progress).settleUnread(spec.handle(), pool != null ? pool : poolFor(spec), this.type);
+                settleAtSize(spec, instance, declared, progress);
             }
             return;
         }
-        resizeRootDisk(spec, declared, progress);
+        if (this.type != IncusWorkloadType.CONTAINER) {
+            grow(spec, poolOf(instance, spec), declared, progress, IncusRootLimit.Kind.GROWN);
+            return;
+        }
+        String pool;
+        IncusRootLimit.Kind kind;
+        try {
+            pool = poolOf(instance, spec);
+            kind = poolKind(pool, this.incus);
+        } catch (IOException | RuntimeException failed) {
+            if (failed instanceof IOException io) {
+                IncusRootLimit.rethrowIfInterrupted(io);
+            }
+            kept(progress, spec, current, declared, HohenheimMicrocopy.VIOLATIONS.of("root_disk_daemon_failed")
+                .withArg("said", HohenheimViolations.reasonOf(failed)));
+            return;
+        }
+        if (kind == IncusRootLimit.Kind.QUOTA_GROUP) {
+            reconcileLimit(spec, pool, current, declared, progress);
+        } else {
+            grow(spec, pool, declared, progress, kind);
+        }
+    }
+
+    /** Grows a root that is no quota group to {@code declared}, as before: only while stopped, never smaller. */
+    private void grow(@NonNull InstanceSpec spec, @NonNull String pool, int declared, @NonNull ProgressSink progress,
+                      IncusRootLimit.@NonNull Kind kind) throws IOException {
+        limit(spec, pool, this.incus, IncusRootLimit.BOUND, progress, kind).grow(declared,
+            this.runtime.status(spec.handle()).state());
+        count(this.incus, progress).settle(spec.handle(), pool, this.type);
+    }
+
+    /** A container's root already at its declared size: a count an earlier deploy left undone retried, said. */
+    private void settleAtSize(@NonNull InstanceSpec spec, @NonNull Map<String, Object> instance, int declared,
+                              @NonNull ProgressSink progress) throws InterruptedIOException {
+        try {
+            count(this.incus, progress).settleUnread(spec.handle(), poolOf(instance, spec), this.type);
+        } catch (IOException failed) {
+            IncusRootLimit.rethrowIfInterrupted(failed);
+            report(progress, spec, HohenheimMicrocopy.INSTANCE.of("root_disk_unverified")
+                .withArg("size", ByteUnit.GIGABYTE.bytes(declared)).withArg("reason", DeployFailure.reasonOf(failed)));
+        }
+    }
+
+    /** {@link #reconcileRootDisk} of a quota-group root whose size differs from the declared one: said, not thrown. */
+    private void reconcileLimit(@NonNull InstanceSpec spec, @NonNull String pool, @Nullable Integer current,
+                                int declared, @NonNull ProgressSink progress) throws InterruptedIOException {
+        Microcopy reason;
+        try {
+            if (current != null && declared < current) {
+                reason = HohenheimMicrocopy.VIOLATIONS.of("root_disk_deploy_lowers");
+            } else if (this.runtime.status(spec.handle()).state() != ContainerState.STOPPED) {
+                reason = HohenheimMicrocopy.VIOLATIONS.of("root_disk_runs");
+            } else {
+                IncusRootLimit.Change change = limit(spec, pool, this.incus, IncusRootLimit.BOUND, progress,
+                    IncusRootLimit.Kind.QUOTA_GROUP)
+                    .change(IncusRootLimit.Purpose.DEPLOY, declared, null, Now.deadline(IncusRootLimit.BOUND));
+                if (change.refused() == null) {
+                    return;
+                }
+                if (change.written()) {
+                    report(progress, spec, HohenheimMicrocopy.INSTANCE.of("root_disk_unverified")
+                        .withArg("size", ByteUnit.GIGABYTE.bytes(declared)).withArg("reason", change.refused()));
+                    return;
+                }
+                reason = change.refused();
+            }
+        } catch (IOException failed) {
+            IncusRootLimit.rethrowIfInterrupted(failed);
+            reason = HohenheimMicrocopy.VIOLATIONS.of("root_disk_daemon_failed")
+                .withArg("said", HohenheimViolations.reasonOf(failed));
+        }
+        kept(progress, spec, current, declared, reason);
+    }
+
+    /** Says on the run that the root keeps {@code current}, not {@code declared}, and why. */
+    private static void kept(@NonNull ProgressSink progress, @NonNull InstanceSpec spec, @Nullable Integer current,
+                             int declared, @NonNull Microcopy reason) {
+        report(progress, spec, HohenheimMicrocopy.INSTANCE.of("root_disk_kept")
+            .withArg("size", ByteUnit.GIGABYTE.bytes(declared))
+            .withArg("current", RootDiskSizeSupport.sizeOf(current, true))
+            .withArg("reason", reason));
     }
 
     // -- extra devices -------------------------------------------------------------

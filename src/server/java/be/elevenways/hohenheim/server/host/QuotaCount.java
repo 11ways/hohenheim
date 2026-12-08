@@ -110,6 +110,21 @@ public final class QuotaCount {
             return "running " + this.running + ", consistent " + this.consistent;
         }
 
+        /** @return where the count stands, judged as {@link #counted} judges it */
+        public @NonNull Standing standing() {
+            if (counted()) {
+                return Standing.COUNTED;
+            }
+            if (counting()) {
+                return Standing.COUNTING;
+            }
+            return switch (this.consistent) {
+                case "off" -> Standing.OFF;
+                case "no" -> Standing.INCONSISTENT;
+                default -> Standing.UNKNOWN;
+            };
+        }
+
         /** @return the state a helper printed, null for anything else */
         static @Nullable State of(@NonNull String printed) {
             String running = null;
@@ -126,6 +141,39 @@ public final class QuotaCount {
                 }
             }
             return running == null || consistent == null ? null : new State(running, consistent);
+        }
+    }
+
+    /**
+     * Where a filesystem's count stands, as a {@link State} says it: only {@link #COUNTED} lets a size limit be judged
+     * against what a quota group references. The token is what a caller's sentence matches on (RootDiskSizeTest
+     * drift-tests the root disk's).
+     */
+    public enum Standing {
+
+        /** No count runs and the count is consistent. */
+        COUNTED("counted"),
+
+        /** A count runs now. */
+        COUNTING("counting"),
+
+        /** No count runs and the count is inconsistent: no limit holds until it is counted again. */
+        INCONSISTENT("inconsistent"),
+
+        /** Quotas are switched off: the filesystem counts nothing and holds no limit. */
+        OFF("off"),
+
+        /** The helper could not read whether a count runs or whether it is consistent. */
+        UNKNOWN("unknown");
+
+        private final String token;
+
+        Standing(@NonNull String token) {
+            this.token = token;
+        }
+
+        public @NonNull String token() {
+            return this.token;
         }
     }
 
@@ -214,6 +262,111 @@ public final class QuotaCount {
         }
         HostShell.Result result = this.shell.run(script("sync"), SYNC_SECONDS);
         return result.ok() ? null : PrivilegedHelper.saidBy(result.text());
+    }
+
+    /**
+     * What the pool says of a container's root disk ({@link PrivilegedHelper#INCUS_QUOTA_LINES} {@code root}), read in
+     * one call: the state of the pool's count, then the root's quota group.
+     *
+     * @param state           the pool's count as the {@code state} action prints it
+     * @param limitBytes      the quota group's limit, null where it has none
+     * @param referencedBytes what the quota group references, which is what the limit counts; null where the pool
+     *                        printed no figures (quotas off, no quota group)
+     */
+    public record Root(@NonNull State state, @Nullable Long limitBytes, @Nullable Long referencedBytes) {
+
+        /**
+         * @return the root a helper printed, null for anything else: a figure that is no count of bytes, one past
+         *         {@link Long#MAX_VALUE} included, makes the whole read unreadable
+         */
+        static @Nullable Root of(@NonNull String printed) {
+            State state = State.of(printed);
+            if (state == null) {
+                return null;
+            }
+            Long referenced = null;
+            Long limit = null;
+            boolean limited = false;
+            boolean none = false;
+            for (String line : printed.split("\n")) {
+                String[] words = line.trim().split(" ");
+                if (words.length != 2) {
+                    continue;
+                }
+                switch (words[0]) {
+                    case "referenced" -> {
+                        referenced = bytes(words[1]);
+                        if (referenced == null) {
+                            return null;
+                        }
+                    }
+                    case "limit" -> {
+                        limited = true;
+                        if (!"none".equals(words[1])) {
+                            limit = bytes(words[1]);
+                            if (limit == null) {
+                                return null;
+                            }
+                        }
+                    }
+                    case "figures" -> none = "none".equals(words[1]);
+                    default -> {
+                    }
+                }
+            }
+            if (none) {
+                return new Root(state, null, null);
+            }
+            return referenced == null || !limited ? null : new Root(state, limit, referenced);
+        }
+
+        /** @return the bytes a helper printed, null for anything that is no count of bytes a long holds */
+        private static @Nullable Long bytes(@NonNull String printed) {
+            if (!printed.matches("\\d{1,19}")) {
+                return null;
+            }
+            try {
+                return Long.parseLong(printed);
+            } catch (NumberFormatException past) {
+                return null;
+            }
+        }
+    }
+
+    /**
+     * What one read of a container's root disk answered.
+     *
+     * @param root   the root, null when it could not be read
+     * @param cannot why it could not be read, null when it was
+     * @param said   the root or the failure as read, for the caller's words
+     */
+    public record RootRead(@Nullable Root root, @Nullable Cause cannot, @NonNull String said) {
+    }
+
+    /**
+     * Reads the state of this Incus pool's count and the quota group of {@code container}'s root on it, in one call
+     * through a helper of {@link PrivilegedHelper#ROOT_LIMIT_SINCE} or later.
+     *
+     * @param within the longest the call may take, at least a second: the shell's whole seconds round it DOWN, so the
+     *               call never outlasts it
+     * @return what the pool says, or why it could not be asked
+     */
+    public @NonNull RootRead root(@NonNull String container, @NonNull Duration within) {
+        if (this.shell == null) {
+            return new RootRead(null, Cause.NO_LANE, "no ssh lane to the server");
+        }
+        HostShell.Result result = this.shell.run(script(this.shell, this.target,
+            Math.max(this.since, PrivilegedHelper.ROOT_LIMIT_SINCE), "root", container),
+            Math.max(1, within.toMillis() / 1000));
+        if (result.ok()) {
+            Root root = Root.of(result.text());
+            return root == null ? new RootRead(null, Cause.COUNT, "unreadable: "
+                + PrivilegedHelper.saidBy(result.text()))
+                : new RootRead(root, null, root.state().said() + (root.referencedBytes() == null ? ", no figures"
+                    : ", limit " + (root.limitBytes() == null ? "none" : root.limitBytes()) + ", referenced "
+                    + root.referencedBytes()));
+        }
+        return new RootRead(null, causeOf(result), PrivilegedHelper.saidBy(result.text()));
     }
 
     /**
@@ -425,12 +578,20 @@ public final class QuotaCount {
      */
     public static @NonNull String script(@NonNull HostShell shell, @NonNull String target, int since,
                                         @NonNull String action) {
+        return script(shell, target, since, action, null);
+    }
+
+    /** {@link #script(HostShell, String, int, String)} for an action that names a container ({@code root}). */
+    static @NonNull String script(@NonNull HostShell shell, @NonNull String target, int since,
+                                  @NonNull String action, @Nullable String name) {
         if (shell.elevated()) {
             List<String> areas = target.startsWith("/") ? StorageAreas.rootsOnMachine(shell.machine()) : List.of();
             return "set --" + HostShell.quoteEach(areas) + "; pool=" + HostShell.quote(target) + "; action=" + action
-                + "; " + PrivilegedHelper.INCUS_QUOTA_LINES;
+                + (name == null ? "" : "; name=" + HostShell.quote(name)) + "; " + PrivilegedHelper.INCUS_QUOTA_LINES;
         }
-        return PrivilegedHelper.throughHelper(shell, since, PrivilegedHelper.Verb.INCUS_QUOTA, target, action);
+        return name == null ? PrivilegedHelper.throughHelper(shell, since, PrivilegedHelper.Verb.INCUS_QUOTA, target,
+            action) : PrivilegedHelper.throughHelper(shell, since, PrivilegedHelper.Verb.INCUS_QUOTA, target, action,
+            name);
     }
 
     private static @NonNull Cause causeOf(HostShell.@NonNull Result result) {

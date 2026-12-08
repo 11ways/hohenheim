@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.server.host.HostAdmission;
 import be.elevenways.hohenheim.server.host.HostKeys;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.HostPreflight;
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.incus.ControllerPresence;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusEndpoint;
@@ -998,6 +999,18 @@ public final class LiveIncusHost {
     /** The MAC address the daemon minted for the workload's main NIC, read over the host's own CLI. */
     public String macOf(String handle) throws IOException {
         return hostCommand("incus", "config", "get", handle, "volatile.eth0.hwaddr");
+    }
+
+    /**
+     * @return the limit of the container {@code handle}'s root on the btrfs pool {@code pool} as {@code btrfs qgroup
+     *         show} prints it, read on the host itself, the whole line printed with {@code when}
+     */
+    public String rootLimitOnPool(String handle, String pool, String when) throws IOException {
+        String line = hostCommand("sh", "-c", HostShell.quote("btrfs qgroup show -rf --raw "
+            + PrivilegedHelper.INCUS_POOLS + "/" + pool + "/containers/" + handle + " | tail -1")).trim();
+        System.out.println("=== qgroup " + when + ": " + line);
+        String[] columns = line.split("\\s+");
+        return columns.length >= 4 ? columns[3] : line;
     }
 
     /** The workload's global IPv4 on eth0, or null while DHCP has not answered yet. */

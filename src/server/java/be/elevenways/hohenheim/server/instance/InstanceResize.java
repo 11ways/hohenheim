@@ -56,6 +56,10 @@ import java.util.function.ObjIntConsumer;
  * (a recreate drops every live connection, so "the operator pressed Save" must never mean
  * "bounce the workload"), and a STOPPED workload only persists -- it has no container
  * carrying a stale definition, and the next start reads the stored settings anyway.
+ * AIDEV-NOTE: a root disk size is not applied here but in the save itself (RootDiskChanges): a system container's on
+ * a btrfs pool is changed and verified on its pool before the save stands, running or stopped, so a refusal refuses
+ * the save.
+ *
  *
  * Localization: nothing here is user-facing text; the consequence is NAMED on the form by the limits section's note,
  * the Ports section's note ({@code HohenheimFormSections.portsNote}) and by each restart-bound setting's help.

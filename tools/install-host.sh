@@ -1996,7 +1996,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=29
+HELPER_VERSION=30
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -2853,7 +2853,7 @@ usage() {
     printf '       hohenheim-helper remote-mount <name> mount|read nfs|smb <machine> <folder> <version> <options|-> [<account>] | unmount\n' >&2
     printf '       hohenheim-helper remote-kerberos set <realm> <domain> <kdc>[,<kdc>...] [take-over] < base64 keytab | read | clear\n' >&2
     printf '       hohenheim-helper remote-ticket <name> <uid> <principal> [host-user] < base64 keytab\n' >&2
-    printf '       hohenheim-helper incus-quota <pool> state|rescan\n' >&2
+    printf '       hohenheim-helper incus-quota <pool>|<area root> state|rescan|sync | <pool> root <container>\n' >&2
     exit 64
 }
 
@@ -5731,11 +5731,15 @@ case "$verb" in
         # 2026-12-07), and no size limit holds while a btrfs filesystem's count is inconsistent (daystrom 2026-12-08).
         # The line after the arguments and the machine's storage areas is PrivilegedHelper.INCUS_QUOTA_LINES
         # (PrivilegedHelperDriftTest binds the two), whose check of a root a root controller runs with its own records.
-        [ $# -eq 2 ] || usage
+        # A container's root disk on a pool (root <container>, since 30) prints the pool's count, then its quota group's
+        # limit and what it references: Incus repeats its own config and counts exclusive bytes, so a limit is judged
+        # and verified here, and only on a count that is consistent and not running.
+        [ $# -eq 2 ] || { [ $# -eq 3 ] && [ "$2" = root ]; } || usage
         pool="$1"
         action="$2"
+        name="${3:-}"
         set -- "$VOLUME_ROOT_FIRST" ${AREA_ROOTS[@]+"${AREA_ROOTS[@]}"} $(pool_roots)
-        case "$pool" in /*) k=''; for r in "$@"; do [ "$r" != "$pool" ] || k=yes; done; if [ -z "$k" ]; then echo "hohenheim-helper: refused: '$pool' is no storage area of this machine" >&2; exit 77; fi; m="$pool"; if [ -L "$m" ] || [ "$(stat -f -c %T "$m" 2>/dev/null || true)" != btrfs ]; then echo 'hohenheim-helper: refused: not a btrfs storage area' >&2; exit 77; fi ;; ''|.*|-*|*[!A-Za-z0-9_.-]*) echo 'hohenheim-helper: refused: not a plain pool name' >&2; exit 77 ;; *) m="/var/lib/incus/storage-pools/$pool"; if [ -L "$m" ] || [ "$(findmnt -n -f -o FSTYPE --mountpoint "$m" 2>/dev/null || true)" != btrfs ]; then echo 'hohenheim-helper: refused: not a mounted btrfs pool of Incus' >&2; exit 77; fi ;; esac; case "$action" in state) r="$(btrfs quota rescan -s "$m" 2>&1 || true)"; case "$r" in *'operation running'*) echo 'running yes' ;; *'no rescan operation in progress'*) echo 'running no' ;; *) echo 'running unknown' ;; esac; if q="$(btrfs qgroup show "$m" 2>&1)"; then case "$q" in *'not enabled'*) echo 'consistent off' ;; *inconsistent*) echo 'consistent no' ;; *) echo 'consistent yes' ;; esac; else case "$q" in *'not enabled'*) echo 'consistent off' ;; *) echo 'consistent unknown' ;; esac; fi ;; rescan) if ! btrfs quota rescan "$m" >/dev/null 2>&1; then case "$(btrfs quota rescan -s "$m" 2>&1 || true)" in *'operation running'*) ;; *) echo 'hohenheim-helper: refused: the count of the pool did not start' >&2; exit 77 ;; esac; fi; echo started ;; sync) if ! timeout 120 btrfs subvolume sync "$m" >/dev/null 2>&1; then echo 'hohenheim-helper: refused: what was deleted there was not cleaned within 120 seconds' >&2; exit 77; fi; echo synced ;; *) echo 'hohenheim-helper: refused: a quota action is state, rescan or sync' >&2; exit 77 ;; esac
+        case "$pool" in /*) k=''; for r in "$@"; do [ "$r" != "$pool" ] || k=yes; done; if [ -z "$k" ]; then echo "hohenheim-helper: refused: '$pool' is no storage area of this machine" >&2; exit 77; fi; m="$pool"; if [ -L "$m" ] || [ "$(stat -f -c %T "$m" 2>/dev/null || true)" != btrfs ]; then echo 'hohenheim-helper: refused: not a btrfs storage area' >&2; exit 77; fi ;; ''|.*|-*|*[!A-Za-z0-9_.-]*) echo 'hohenheim-helper: refused: not a plain pool name' >&2; exit 77 ;; *) m="/var/lib/incus/storage-pools/$pool"; if [ -L "$m" ] || [ "$(findmnt -n -f -o FSTYPE --mountpoint "$m" 2>/dev/null || true)" != btrfs ]; then echo 'hohenheim-helper: refused: not a mounted btrfs pool of Incus' >&2; exit 77; fi ;; esac; case "$action" in root) case "$pool" in /*) echo 'hohenheim-helper: refused: a root disk is read on a pool of Incus' >&2; exit 77 ;; esac; case "${name:-}" in ''|.*|-*|*[!A-Za-z0-9-]*) echo 'hohenheim-helper: refused: not a plain container name' >&2; exit 77 ;; esac; v="$m/containers/$name"; if [ -L "$v" ] || [ "$(stat -c %i "$v" 2>/dev/null || true)" != 256 ]; then echo 'hohenheim-helper: refused: no root disk of that container on the pool' >&2; exit 77; fi ;; esac; case "$action" in state|root) r="$(btrfs quota rescan -s "$m" 2>&1 || true)"; case "$r" in *'operation running'*) echo 'running yes' ;; *'no rescan operation in progress'*) echo 'running no' ;; *) echo 'running unknown' ;; esac; if q="$(btrfs qgroup show "$m" 2>&1)"; then case "$q" in *'not enabled'*) echo 'consistent off' ;; *inconsistent*) echo 'consistent no' ;; *) echo 'consistent yes' ;; esac; else case "$q" in *'not enabled'*) echo 'consistent off' ;; *) echo 'consistent unknown' ;; esac; fi ;; esac; case "$action" in state) ;; rescan) if ! btrfs quota rescan "$m" >/dev/null 2>&1; then case "$(btrfs quota rescan -s "$m" 2>&1 || true)" in *'operation running'*) ;; *) echo 'hohenheim-helper: refused: the count of the pool did not start' >&2; exit 77 ;; esac; fi; echo started ;; sync) if ! timeout 120 btrfs subvolume sync "$m" >/dev/null 2>&1; then echo 'hohenheim-helper: refused: what was deleted there was not cleaned within 120 seconds' >&2; exit 77; fi; echo synced ;; root) if timeout 10 btrfs filesystem sync "$m" >/dev/null 2>&1 && q="$(btrfs qgroup show -rf --raw "$v" 2>&1)"; then printf '%s\n' "$q" | awk '$1 ~ /^0\/[0-9]+$/ { print "referenced " $2; print "limit " $4; f = 1 } END { if (!f) exit 1 }' || echo 'figures none'; else echo 'figures none'; fi ;; *) echo 'hohenheim-helper: refused: a quota action is state, rescan, sync or root' >&2; exit 77 ;; esac
         ;;
     remote-ticket)
         # The ticket of principal $3 for number $2 of this machine, which rpc.gssd hands the NFS client for that

@@ -22,11 +22,14 @@ import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.server.runtime.LandingSupport;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
+import be.elevenways.hohenheim.server.runtime.RootDiskSizeSupport;
 import be.elevenways.hohenheim.server.runtime.VolumeSnapshotSupport;
 import be.elevenways.hohenheim.instance.NamedVolumeSettings;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.hohenheim.server.util.UtcStamp;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
@@ -35,6 +38,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.OperationTold;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -1215,6 +1219,8 @@ public final class InstanceSnapshots {
      * no bytes onto the host (the snapshot already lives in the instance's own pool),
      * and the daemon's own operation is the authority that fails loudly if the pool
      * cannot complete it.
+     * The one thing judged before it is the owner's disk budget for a root size the snapshot brings back larger than
+     * the record's ({@link #rootBroughtBack}): the record follows what Incus holds afterwards.
      */
     private void restoreNative(int instanceId, @NonNull Resolved resolved,
                                @NonNull Row snapshot, @NonNull String nativeName) {
@@ -1235,6 +1241,23 @@ public final class InstanceSnapshots {
             throw HohenheimViolations.instanceRefusal("instance_restore_failed", resolved.row(), unanswerable);
         }
         boolean wasRunning = live.running();
+        Integer recorded = RootDisk.declaredGb(InstanceModel.settingsOf(resolved.row()));
+        Integer brought;
+        boolean preRead = true;
+        try {
+            brought = rootBroughtBack(support, resolved, nativeName, recorded);
+        } catch (IOException unread) {
+            if (RootDiskSizeSupport.interrupted(unread)) {
+                Thread.currentThread().interrupt();
+                throw HohenheimViolations.instanceRefusal("instance_restore_failed", resolved.row(), unread);
+            }
+            // A size that could not be read first never refuses the restore, as on origin 930161f5d: the record
+            // follows what Incus holds after it.
+            Blast.log("SNAPSHOT: the root size of snapshot", nativeName, "could not be read before its restore -",
+                unread.getMessage());
+            brought = null;
+            preRead = false;
+        }
 
         // -- the point of no return --------------------------------------------
         try {
@@ -1244,7 +1267,131 @@ public final class InstanceSnapshots {
             throw HohenheimViolations.instanceRefusal("instance_restore_failed", resolved.row(), error);
         }
         recordRestore(instanceId, Map.of(HohenheimActivityAction.NATIVE_SNAPSHOT_KEY, nativeName));
+        if (!preRead) {
+            brought = rootHeldAfter(resolved, recorded);
+        }
+        if (brought != null && (recorded == null || brought > recorded)) {
+            followRoot(instanceId, nativeName, brought, recorded);
+        } else if (brought != null) {
+            raiseBack(resolved, nativeName, brought, recorded);
+        }
         Blast.log("SNAPSHOT: restored native snapshot", nativeName, "onto instance", instanceId);
+    }
+
+    /**
+     * The root size a native snapshot's restore brings back where it differs from the record's, read from the daemon
+     * before anything changes; a larger size the owner's disk budget cannot take refuses the restore here.
+     *
+     * AIDEV-NOTE: only a kind whose root is a folder of its pool (a system container) is asked: its size may have
+     * been lowered since the snapshot, and Incus then holds the snapshot's larger size after the restore (measured on
+     * daystrom 2026-12-08, IncusArchiveLane.restoreSnapshot); a machine's root only grows and is left as before. A
+     * SMALLER size (raised since the snapshot) needs no budget: the root is raised back after the restore.
+     *
+     * @return the size Incus will hold, null where it holds the record's or none
+     * @throws Violations  the budget's refusal naming the snapshot's size
+     * @throws IOException when the daemon could not be asked, which the restore goes on past
+     */
+    private static @Nullable Integer rootBroughtBack(@NonNull NativeSnapshotSupport support, @NonNull Resolved resolved,
+                                                     @NonNull String nativeName, @Nullable Integer recorded)
+            throws IOException {
+        if (!resolved.handler().rootIsPoolFolder()) {
+            return null;
+        }
+        Integer taken = support.snapshotRootDiskGb(resolved.spec(), nativeName);
+        if (taken == null || taken.equals(recorded)) {
+            return null;
+        }
+        if (recorded != null && taken < recorded) {
+            return taken;
+        }
+        Microcopy over = RootDiskChanges.overBudget(resolved.row(), taken, HohenheimViolations.instanceRefusalText(
+                "snapshot_root_over_budget", resolved.row(), null)
+            .withArg("snapshot", nativeName).withArg("size", ByteUnit.GIGABYTE.bytes(taken)));
+        if (over != null) {
+            throw Violations.ofForm(over);
+        }
+        return taken;
+    }
+
+    /**
+     * The root size Incus holds after a native snapshot's restore whose snapshot could not be read before it, so the
+     * record follows it afterwards (charged then, or said where the budget cannot take it).
+     *
+     * @return that size where it differs from the record's, null where it does not or cannot be read either
+     */
+    private static @Nullable Integer rootHeldAfter(@NonNull Resolved resolved, @Nullable Integer recorded) {
+        if (!resolved.handler().rootIsPoolFolder() || !(resolved.runtime() instanceof RootDiskSizeSupport sizes)) {
+            return null;
+        }
+        try {
+            Integer held = sizes.rootDiskGb(resolved.spec());
+            return held == null || held.equals(recorded) ? null : held;
+        } catch (IOException unread) {
+            if (RootDiskSizeSupport.interrupted(unread)) {
+                Thread.currentThread().interrupt();
+            }
+            Blast.log("SNAPSHOT: the root size of", String.valueOf((Object) resolved.row().get(InstanceModel.NAME)),
+                "could not be read after its restore either -", unread.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * The record set to the root size Incus holds after a native snapshot's restore, through the ledger, and said;
+     * where the budget refuses it after all (another took it meanwhile), what Incus and the record hold is said.
+     */
+    private static void followRoot(int instanceId, @NonNull String nativeName, int brought,
+                                   @Nullable Integer recorded) {
+        try {
+            RootDiskChanges.recordHeld(instanceId, brought);
+            OperationTold.tell(HohenheimMicrocopy.INSTANCE.of("root_disk_follows_snapshot")
+                .withArg("snapshot", nativeName).withArg("size", ByteUnit.GIGABYTE.bytes(brought))
+                .withArg("was", RootDiskSizeSupport.sizeOf(recorded, true)));
+        } catch (Violations refused) {
+            Microcopy reason = refused.all().isEmpty() ? HohenheimMicrocopy.VIOLATIONS.of("root_disk_daemon_failed")
+                .withArg("said", HohenheimViolations.reasonOf(refused)) : refused.all().getFirst().message();
+            OperationTold.tell(HohenheimMicrocopy.VIOLATIONS.of("root_disk_holds_other").withArg("reason", reason)
+                .withArg("incus", RootDiskSizeSupport.sizeOf(brought, true))
+                .withArg("record", RootDiskSizeSupport.sizeOf(recorded, true)));
+            Blast.log("SNAPSHOT: the record of instance", instanceId, "keeps its root size after the restore -",
+                refused.getMessage());
+        }
+    }
+
+    /**
+     * The root raised back to the record's size after a native snapshot's restore brought back a smaller one, through
+     * the gate as a save's raise (which needs no room), so an install whose sizes were only ever raised ends as on
+     * origin, where the next stopped deploy grew it back; where the raise cannot be done the restore stands and says
+     * Incus holds the smaller size. Nothing is refused or stopped here.
+     */
+    private static void raiseBack(@NonNull Resolved resolved, @NonNull String nativeName, int brought,
+                                  @NonNull Integer recorded) {
+        if (!(resolved.runtime() instanceof RootDiskSizeSupport sizes)) {
+            return;
+        }
+        Microcopy reason;
+        try {
+            sizes.changeRootDisk(resolved.spec(), recorded, recorded, RootDiskSizeSupport.SAVE_BOUND);
+            if (recorded.equals(sizes.rootDiskGb(resolved.spec()))) {
+                return;
+            }
+            // A root that is no quota group (another pool) is grown by its next stopped deploy, as before.
+            reason = HohenheimMicrocopy.VIOLATIONS.of("root_disk_grows_at_deploy");
+        } catch (Violations refused) {
+            reason = refused.all().isEmpty() ? HohenheimMicrocopy.VIOLATIONS.of("root_disk_daemon_failed")
+                .withArg("said", HohenheimViolations.reasonOf(refused)) : refused.all().getFirst().message();
+        } catch (IOException failed) {
+            if (RootDiskSizeSupport.interrupted(failed)) {
+                Thread.currentThread().interrupt();
+            }
+            reason = HohenheimMicrocopy.VIOLATIONS.of("root_disk_daemon_failed")
+                .withArg("said", HohenheimViolations.reasonOf(failed));
+        }
+        OperationTold.tell(HohenheimMicrocopy.INSTANCE.of("root_disk_snapshot_smaller")
+            .withArg("snapshot", nativeName).withArg("size", ByteUnit.GIGABYTE.bytes(brought))
+            .withArg("record", ByteUnit.GIGABYTE.bytes(recorded)).withArg("reason", reason));
+        Blast.log("SNAPSHOT: the root of", String.valueOf((Object) resolved.row().get(InstanceModel.NAME)),
+            "keeps the snapshot's", brought, "GiB after the restore, its record", recorded, "GiB");
     }
 
     /**

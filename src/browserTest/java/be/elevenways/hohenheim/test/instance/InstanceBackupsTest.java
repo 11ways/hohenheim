@@ -21,6 +21,7 @@ import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.HohenheimCapabilities;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
@@ -877,6 +878,21 @@ class InstanceBackupsTest {
                             Map.of("note", began ? "before-6e" : "live-6e"), false, "null", undoneBefore6e + 1);
                 }
 
+                // 6f. (third review) A replace refused before anything of the machine is replaced, as the root's
+                //     judgement refuses a backup that a size lowered since cannot hold, puts the machine back from the
+                //     way back it kept: a machine that ran runs again on what it held, the answer the refusal's, and
+                //     the way back goes (step 7b: a stopped one stays stopped).
+                machine.data.clear();
+                machine.data.put("note", "before-6f");
+                FakeNativeDaemons.REFUSE_REPLACE.set(rootRestoreBelow());
+                Throwable refusedRunning = catchThrowable(() -> backups.restoreInPlace(backupBefore, () -> { }));
+                assertThat(List.of(violationKeys(refusedRunning), machine.running,
+                        String.valueOf((Object) freshRow(nativeId).get(InstanceModel.STATUS)), Map.copyOf(machine.data),
+                        machine.snapshots.stream().noneMatch(name -> name.startsWith("hib-restore-"))))
+                    .as("step 6f: THE ASSERTION, refused, put back from its way back and running again")
+                    .containsExactly("instance_restore_undone ", true, InstanceModel.STATUS_RUNNING,
+                        Map.of("note", "before-6f"), true);
+
                 // 7. A stopped machine restored in place is handed back stopped: nothing started it on the restored
                 //    data, so its answer names the backup taken just before as the way back, and the daemon's way back
                 //    goes with the restore, as every kind's does.
@@ -892,6 +908,17 @@ class InstanceBackupsTest {
                     .as("step 7: THE ASSERTION, restored, handed back stopped, its answer naming the backup before")
                     .containsExactly(OperationRunStatus.SUCCEEDED, "restored_in_place_unproven", false,
                         InstanceModel.STATUS_STOPPED, Map.of("note", "first"), true);
+
+                // 7b. (third review) The same refused replace of a stopped machine: put back and handed back stopped,
+                //     nothing started it.
+                FakeNativeDaemons.REFUSE_REPLACE.set(rootRestoreBelow());
+                Throwable refusedStopped = catchThrowable(() -> backups.restoreInPlace(backupBefore, () -> { }));
+                assertThat(List.of(violationKeys(refusedStopped), machine.running,
+                        String.valueOf((Object) freshRow(nativeId).get(InstanceModel.STATUS)),
+                        Map.copyOf(machine.data)))
+                    .as("step 7b: THE ASSERTION, refused, put back and still stopped")
+                    .containsExactly("instance_restore_undone ", false, InstanceModel.STATUS_STOPPED,
+                        Map.of("note", "first"));
 
                 // 8. (G4) A restore of the volume lane's backup to a new app lands only under names nothing holds: a
                 //    workload, a named volume or (SF2e) the volume its image keeps holding one refuses it naming it,
@@ -1842,6 +1869,12 @@ class InstanceBackupsTest {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    /** The refusal a root's judgement gives a backup a size lowered since cannot hold, as IncusDeviceLane words it. */
+    private static Violations rootRestoreBelow() {
+        return Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("root_disk_restore_below")
+            .withArg("used", 3L << 30).withArg("size", 2L << 30).withArg("smallest", 4L << 30));
     }
 
     /**

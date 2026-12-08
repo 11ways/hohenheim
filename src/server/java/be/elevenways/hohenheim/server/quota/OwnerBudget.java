@@ -144,6 +144,15 @@ public enum OwnerBudget {
     }
 
     /**
+     * @return what is left of the cap of the owner behind {@code bucket}, judged as {@link #reserve} judges, never
+     *         below zero; null where it is uncapped
+     */
+    public @Nullable Long leftIn(@NonNull String bucket) {
+        Integer limit = this.limitIn(bucket);
+        return limit == null ? null : Math.max(0, limit - Quotas.usedOf(bucket));
+    }
+
+    /**
      * Spend {@code amount} of one bucket against its owner's cap, refusing by name.
      *
      * @throws Violations this budget's violation key

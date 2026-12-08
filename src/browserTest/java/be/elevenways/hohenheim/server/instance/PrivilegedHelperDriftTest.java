@@ -99,7 +99,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("29 da7c8bd1956f35de6368e0f55577f9646a5469770c8b9912088b85a497557b3b");
+            .isEqualTo("30 ec90ba6fcc9447ec916cb279dc1b2802a2aed1c65d38617cb9a2f71d752898d0");
 
         // 7. The SMART read is one text: the helper's smart-health arm runs exactly the lines a root controller runs
         //    itself, so the two cannot drift apart (one waking sleeping drives, one dropping smartctl's status).
@@ -407,10 +407,29 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.needed()).as("step 21: so it raises what a server needs not").isLessThan(27);
         assertThat(PrivilegedHelper.INCUS_QUOTA_LINES).as("step 21: the one text refuses a root of no area given it")
             .contains("is no storage area of this machine");
-        assertThat(body).as("step 21: the arm runs the one text after its two arguments and its own areas")
+        assertThat(body).as("step 21: the arm runs the one text after its arguments and its own areas")
             .contains("\n    incus-quota)\n")
-            .contains("\n        pool=\"$1\"\n        action=\"$2\"\n        set -- \"$VOLUME_ROOT_FIRST\""
-                + " ${AREA_ROOTS[@]+\"${AREA_ROOTS[@]}\"} $(pool_roots)\n        " + PrivilegedHelper.INCUS_QUOTA_LINES
-                + "\n");
+            .contains("\n        pool=\"$1\"\n        action=\"$2\"\n        name=\"${3:-}\"\n        set --"
+                + " \"$VOLUME_ROOT_FIRST\" ${AREA_ROOTS[@]+\"${AREA_ROOTS[@]}\"} $(pool_roots)\n        "
+                + PrivilegedHelper.INCUS_QUOTA_LINES + "\n");
+
+        // 22. (G2, 2026-12-08) A container's root limit is read on its btrfs pool by the same arm, since 30: the root
+        //     action takes the container's name as a third argument (no other action takes one), reads a pool of
+        //     Incus only, and needs the container's folder to be a subvolume root, so a plain folder never answers for
+        //     the pool's own quota group. The version stands beside the verb's, so no server's helper is behind for
+        //     anything else.
+        assertThat(List.of(PrivilegedHelper.ROOT_LIMIT_SINCE, PrivilegedHelper.VERSION))
+            .as("step 22: the root read is new in 30, the helper's version").containsExactly(30, 30);
+        assertThat(PrivilegedHelper.needed()).as("step 22: it raises what a server needs not").isLessThan(27);
+        assertThat(body).as("step 22: only the root action takes a third argument")
+            .contains("\n        [ $# -eq 2 ] || { [ $# -eq 3 ] && [ \"$2\" = root ]; } || usage\n");
+        assertThat(PrivilegedHelper.INCUS_QUOTA_LINES).as("step 22: the root read refuses an area and a plain folder")
+            .contains("a root disk is read on a pool of Incus").contains("!= 256 ]")
+            .contains("btrfs qgroup show -rf --raw \"$v\"")
+            .as("step 22: and prints the pool's count in the same call, by the state's own lines")
+            .contains("case \"$action\" in state|root) r=")
+            .as("step 22: and reads the figures only after the pool's filesystem was synced (second review), the sync"
+                + " bounded at 10 seconds within a save's bound (third review)")
+            .contains("root) if timeout 10 btrfs filesystem sync \"$m\" >/dev/null 2>&1 && q=");
     }
 }

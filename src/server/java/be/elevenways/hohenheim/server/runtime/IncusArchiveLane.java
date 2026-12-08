@@ -61,9 +61,28 @@ final class IncusArchiveLane {
         return IncusClient.found(() -> this.incus.snapshot(spec.handle(), snapshotName));
     }
 
+    /**
+     * Rolls the workload back onto its pool-resident snapshot.
+     *
+     * AIDEV-NOTE: the snapshot brings its own root size back with its content (measured on daystrom 2026-12-08,
+     * Incus 7.3, btrfs: a container snapshotted at 2 GiB holding 611 MiB, its size lowered to 400 MiB since, is 2 GiB
+     * on Incus and on its quota group after the restore; and again 2026-12-08: the snapshot object's own
+     * {@code devices.root.size} says that size before, {@link #snapshotRootDiskGb}), so the content always lands under
+     * the limit it was taken under and a size lowered since never wedges it. Where it brings back a larger size than
+     * the record's, the record follows (InstanceSnapshots.restoreNative, through the ledger), refused before the
+     * restore where the owner's disk budget cannot take it; a smaller one is raised back to the record's after it.
+     */
     void restoreSnapshot(@NonNull InstanceSpec spec, @NonNull String snapshotName)
             throws IOException {
         this.incus.restoreSnapshot(spec.handle(), snapshotName);
+    }
+
+    /**
+     * @return the root size the daemon's snapshot holds, which its restore brings back; null where it holds none
+     * @throws IOException when the daemon cannot be asked or holds no such snapshot
+     */
+    @Nullable Integer snapshotRootDiskGb(@NonNull InstanceSpec spec, @NonNull String snapshotName) throws IOException {
+        return IncusDeviceLane.rootSizeOf(this.incus.snapshot(spec.handle(), snapshotName));
     }
 
     void deleteSnapshot(@NonNull InstanceSpec spec, @NonNull String snapshotName)
@@ -497,6 +516,12 @@ final class IncusArchiveLane {
      * btrfs). The stand-in lands only under names nothing holds (importWithDisks): an instance or volume at its name
      * that this replace did not note is a stranger, which refuses the replace naming it and is left as it is. A
      * stand-in an earlier replace left is in that restore's journal and was taken back by it before this one began.
+     * AIDEV-NOTE: on a btrfs pool the refresh rsyncs into the target's root under the target's own limit (measured on
+     * daystrom 2026-12-08), so where the size put back is below the one the backup was taken under, what the stand-in
+     * holds is judged against it before the refresh starts ({@link IncusDeviceLane#requireRootHolds}): one that does
+     * not fit is refused in words before anything of the workload is replaced, and the restore around this puts the
+     * workload back from the way back it kept, running again where it ran and stopped where it was stopped
+     * (InstanceSnapshots.replaceInPlace); the operator raises the size first.
      */
     void replaceFromBackup(@NonNull InstanceSpec spec, @NonNull Path archive, @NonNull Map<String, Path> disks,
                            boolean extraNics, LandingSupport.@NonNull Made made) throws IOException {
@@ -514,6 +539,10 @@ final class IncusArchiveLane {
         Exception failed = null;
         try {
             importBackup(standIn, archive, disks, extraNics, notes);
+            // Before anything of the workload is replaced: where the size the definition put back below keeps is
+            // smaller than the backup's, it must hold what the stand-in holds, or the refresh would fill the root to
+            // its limit and fail half-way.
+            this.runtime.requireRootHolds(spec, before, standIn.handle());
             this.incus.copyInstance(standIn.handle(), spec.handle(), true, Map.of(), Map.of());
             String standInPool = IncusPools.poolFor(this.incus, standIn.storagePool());
             for (String device : disks.keySet()) {
